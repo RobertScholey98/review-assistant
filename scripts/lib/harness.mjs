@@ -1,0 +1,210 @@
+// What the verify scripts and the demo seed share: a temp home, the built CLI, a headless server whose UI token is
+// read from its stdout, the window's routes as a client, git in a temp repo, and pictures made without a dependency.
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { deflateSync } from "node:zlib";
+
+// resolve() drops the trailing separator, which would otherwise escape the closing quote on a Windows command line.
+export const root = resolve(fileURLToPath(new URL("../..", import.meta.url)));
+export const cliPath = join(root, "bin", "review.mjs");
+export const fakeT3Cli = join(root, "test", "fake-t3", process.platform === "win32" ? "t3.cmd" : "t3");
+
+export function requireBuilt(...paths) {
+  for (const path of paths) {
+    if (!existsSync(join(root, path))) {
+      console.error(`${path} is missing; run npm run build first`);
+      process.exit(1);
+    }
+  }
+}
+
+/** A temp folder with symlinks and Windows short names resolved, so it compares equal to what git prints. */
+export const tempDir = (prefix) => realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
+
+export function removeQuietly(dir) {
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  } catch {
+    // A file Windows still holds is left for the OS to clear.
+  }
+}
+
+/** The environment every process of a run shares: its own home, the fake T3, and no thread of the caller's. */
+export function runEnv(home, statePath, extra = {}) {
+  const { T3CODE_THREAD_ID: _thread, T3CODE_CLI_PATH: _cli, ELECTRON_RUN_AS_NODE: _node, ...env } = process.env;
+  return { ...env, REVIEW_HOME: home, REVIEW_APP: "headless", REVIEW_T3_CLI: fakeT3Cli, REVIEW_FAKE_T3_STATE: statePath, ...extra };
+}
+
+/** Runs the built `review` CLI. */
+export function cli(env, args, options = {}) {
+  const out = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", cliPath, ...args], { env, cwd: options.cwd ?? root, encoding: "utf8" });
+  return { code: out.status, stdout: out.stdout ?? "", stderr: out.stderr ?? "" };
+}
+
+/** The CLI with --json, parsed. */
+export function cliJson(env, args, options) {
+  const out = cli(env, [...args, "--json"], options);
+  try {
+    return { code: out.code, result: JSON.parse(out.stdout) };
+  } catch {
+    throw new Error(`review ${args.join(" ")} printed no JSON (exit ${out.code}): ${out.stdout}${out.stderr}`);
+  }
+}
+
+/** Starts the headless server and resolves once it prints its UI URL, which is the only place the UI token appears. */
+export function startHeadless(env) {
+  return new Promise((done, reject) => {
+    const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", join(root, "dist", "server", "headless.js")], { env, stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    let err = "";
+    const timer = setTimeout(() => reject(new Error(`the headless server printed no URL within 20 s: ${out}${err}`)), 20_000);
+    child.stderr.setEncoding("utf8").on("data", (d) => (err += d));
+    child.stdout.setEncoding("utf8").on("data", (d) => {
+      out += d;
+      const url = /http:\/\/127\.0\.0\.1:(\d+)\/#ui=(\S+)/.exec(out);
+      if (url === null) return;
+      clearTimeout(timer);
+      done({
+        url: url[0],
+        origin: `http://127.0.0.1:${url[1]}`,
+        uiToken: url[2],
+        child,
+        stop: () =>
+          new Promise((stopped) => {
+            if (child.exitCode !== null) return stopped();
+            child.once("exit", () => stopped());
+            child.kill();
+          }),
+      });
+    });
+    child.once("exit", (code) => {
+      clearTimeout(timer);
+      reject(new Error(`the headless server exited with ${code}: ${err}`));
+    });
+  });
+}
+
+/** The window's routes, called the way the window calls them. */
+export function uiClient(server) {
+  const headers = { authorization: `Bearer ${server.uiToken}`, "content-type": "application/json" };
+  const call = async (method, path, body) => {
+    const res = await fetch(`${server.origin}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    const result = await res.json();
+    if (!result.ok) throw new Error(`${method} ${path}: ${result.error.code}: ${result.error.message}`);
+    return result.data;
+  };
+  return {
+    call,
+    reviews: () => call("GET", "/v1/ui/reviews"),
+    view: (id) => call("GET", `/v1/ui/reviews/${id}`),
+    item: (id, item) => call("GET", `/v1/ui/reviews/${id}/items/${item}`),
+    act: (id, action) => call("POST", `/v1/ui/reviews/${id}/actions`, action),
+    /** Asks T3 and git now, then polls until `check(view)` holds. */
+    async until(id, check, what, timeoutMs = 20_000) {
+      const deadline = Date.now() + timeoutMs;
+      for (;;) {
+        const view = await call("POST", `/v1/ui/reviews/${id}/actions`, { kind: "check" });
+        if (check(view)) return view;
+        if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    },
+  };
+}
+
+// ---- git ----
+
+export const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+export function write(cwd, path, content) {
+  const file = join(cwd, ...path.split("/"));
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, content);
+}
+
+export function commit(cwd, message) {
+  git(cwd, "add", "-A");
+  git(cwd, "commit", "-q", "-m", message);
+  return git(cwd, "rev-parse", "HEAD");
+}
+
+/** An empty repo on `main` whose commits need no global identity and never sign. */
+export function initRepo(dir) {
+  mkdirSync(dir, { recursive: true });
+  git(dir, "init", "-q", "-b", "main");
+  git(dir, "config", "user.name", "Demo");
+  git(dir, "config", "user.email", "demo@example.invalid");
+  git(dir, "config", "commit.gpgsign", "false");
+  git(dir, "config", "core.autocrlf", "false");
+  return dir;
+}
+
+/** Commits `edit`'s changes on `branch` through a throwaway worktree, as an agent in a T3 worktree would. */
+export function commitOnBranch(repo, branch, message, edit) {
+  const parent = tempDir("review-tree-");
+  const tree = join(parent, "tree");
+  git(repo, "worktree", "add", "-q", tree, branch);
+  try {
+    edit(tree);
+    return commit(tree, message);
+  } finally {
+    git(repo, "worktree", "remove", "--force", tree);
+    removeQuietly(parent);
+  }
+}
+
+// ---- pictures ----
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(bytes) {
+  let crc = 0xffffffff;
+  for (const b of bytes) crc = CRC_TABLE[(crc ^ b) & 0xff] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+const rgb = (hex) => [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16));
+
+/**
+ * A PNG drawn from flat rectangles: `background` then each `{ x, y, w, h, fill }` in order. Enough to mock a screen
+ * with a header, cards and buttons, so a before and after differ in a way a reader can see.
+ */
+export function mockPng(width, height, background, rects) {
+  const pixels = Buffer.alloc(width * height * 3);
+  const paint = (x0, y0, w, h, hex) => {
+    const [r, g, b] = rgb(hex);
+    for (let y = Math.max(0, y0); y < Math.min(height, y0 + h); y += 1) {
+      for (let x = Math.max(0, x0); x < Math.min(width, x0 + w); x += 1) pixels.set([r, g, b], (y * width + x) * 3);
+    }
+  };
+  paint(0, 0, width, height, background);
+  for (const rect of rects) paint(rect.x, rect.y, rect.w, rect.h, rect.fill);
+  const raw = Buffer.alloc((width * 3 + 1) * height);
+  for (let y = 0; y < height; y += 1) pixels.copy(raw, y * (width * 3 + 1) + 1, y * width * 3, (y + 1) * width * 3);
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([length, body, crc]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", header), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+}
+
+export const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));

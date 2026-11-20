@@ -1,0 +1,130 @@
+# The review loop
+
+Review Assistant stores reviews in its own database. You edit a disposable working copy that `pull` writes and `commit` reads. Rob's approvals, his drafts and his threads live in the app, never in the working copy. Diffs, line counts and the file map come from git each time the app looks, so nothing you write stores them.
+
+## Commands
+
+```
+review new      --title <t> --base <ref> --tip <ref>      # an empty review of tip against base, for this thread to write
+review list                                              # the reviews of this folder's repo
+review context  <review> [--item <id>]                    # what this thread is for, and what to run next
+review pull     <review> [--item <id>]... [--out <dir>]    # default .review/<review>; with no --item, every item
+review validate <review> [--from <dir>]                   # commit's checks, with nothing written
+review commit   <review> [--from <dir>] [--note <text>]
+review remove   <review> <item>...
+review note     <review> <text> [--item <id>]             # a progress line, shown live under this thread
+```
+
+- `--thread` defaults to `$T3CODE_THREAD_ID` and `--project` to the current folder. Leave both off.
+- Run `pull`, `validate` and `commit` from the root of your checkout, so their default `.review/<review>` is one folder. `pull` writes a `.gitignore` there, so the copy stays out of git.
+- When the thread's first message gives a `node "<path>"` form, that is the `review` command in this thread. When it names `REVIEW_HOME`, set it on every command.
+- Text output is compiler-style and enough to act on. Add `--json` when you need a field exactly, or the whole list of uncovered files, which the text output cuts at 60. It prints one `{ "ok": true, "data": … }` or `{ "ok": false, "error": { "code", "message", … } }`.
+- Exit codes are 0 for ok, 1 when the server rejected the request, 2 for bad usage and 3 when the app is unavailable. On 3, tell Rob in one line that Review Assistant isn't reachable and stop.
+- `validate` gives a commit's errors and warnings and saves nothing. A commit that changes an item saves a new revision of it, warnings included, so validate first and commit once.
+
+## The message
+
+```
+[review] review r_8f2k3a · thread 4 · item search-back-position
+Back still jumps to the top when a filter is on. Keep the place there too.
+
+Handle with the use-review skill: run `review context r_8f2k3a`.
+If `review` is not on your PATH, run it as `node "C:\…\bin\review.mjs"`.
+```
+
+The first line names the review, the thread's number in it, and the scope: `item <id>`, `review`, `generate` or `cover`. Rob's words follow. `context` repeats all of it and adds what the message can't hold: the mode, the branch, the refs as they resolve now, the item's files as the diff has them, each item's freshness, the uncovered files, and `next`.
+
+## Modes
+
+Rob picks a mode when he starts a thread. `context` says which this thread has.
+
+**Own worktree.** T3 made a new git worktree for this thread on a branch of its own, `review/<review>/<item>-<n>`, cut from the tip. The thread already runs there.
+
+- Commit on that branch. A new worktree has no installed dependencies, so install them the project's way before you run its checks.
+- Rob sees the branch on the item as pending work: its commits, its files and each file's diff against the tip.
+- Merge, rebase or push it only when Rob asks. When he asks for a merge, merge the branch into the tip and say so in the reply. The item then shows the work as merged.
+
+**On the tip branch.** The thread runs in the project folder, and `context` names the checkout that has the tip branch out. Work in that checkout.
+
+- Commit on the tip. The item shows the change as soon as the commit lands.
+- Other threads may share that working tree. Stage only the files you changed, and leave every other change as it is.
+- If `context` says no checkout has the tip out, add a worktree for it with `git worktree add` and work there. The project folder keeps the branch Rob left it on.
+
+## Notes
+
+`review note <review> "<line>"` puts a line under this thread on the item while you work.
+
+- Write one line in the present tense that says what is happening now: "Reading how the results page keeps its place", "Running the search e2e suite", "Rewriting the item".
+- Post one as each stage starts: reading, changing, checking, rewriting. Results go in the item and the reply.
+
+## Working copy
+
+```
+.review/<review>/
+  .gitignore                    written by pull
+  GUIDE.md                      generated format reference
+  review.json                   edit "chapters" and "items"
+  items/<item-id>/item.json     one item; the folder name is its id
+  items/<item-id>/<image>       the screenshots and diagrams item.json names
+```
+
+`GUIDE.md` is generated from the code that validates your commit and gives every field of `item.json`. Where it and this skill disagree, follow `GUIDE.md`. [The worked example](example/) is a valid working copy with one item.
+
+- A commit upserts. It writes the chapters, and each item in the copy whose content differs from what the review has. An item that is not in the copy is left alone, so pull one item to change one item.
+- `pull` replaces `items/` wholesale. Pull into a fresh copy at the start of each turn, since Rob or another thread may have changed the review.
+- `chapters` is the whole list. A chapter you leave out is removed, and a chapter with an item in it can't be removed.
+- `items` is the reading order of every item in the review, whichever items the copy holds. Add a new item's id where it belongs.
+- An item's id is its folder name, and it never changes: Rob's approval, his threads and the item's history hang off it. To call an item something else, change its `title`.
+- An image is a file in the item's folder, named in `item.json` by its bare file name. `commit` uploads it.
+- A commit that changes nothing saves nothing.
+
+## Freshness
+
+The app fingerprints the files an item lists, as they are at a commit. `context` turns that into each item's freshness. Its text output prints the phrase, and `--json` gives the word:
+
+| Freshness | `context` prints | Do this |
+|---|---|---|
+| `current` | its words match the code | Nothing. |
+| `pending` | its words describe a thread's branch that isn't in the tip yet | Nothing. It turns `current` when the branch is merged. |
+| `behind` | the code has moved since its words were written | Rewrite the item, or commit it unchanged from its own thread if its words still hold. |
+| `unknown` | git can't say whether its words match the code | Read `context`'s git line. If a ref or the repo is gone, tell Rob in one line. |
+
+Three rules follow from the fingerprint:
+
+- Commit the code with git before you run `review commit`. The app records the words against the commit your branch is on, so words committed first read `behind` as soon as the code lands.
+- List every file the item covers in `files`, tests and docs included. A change to a file the item doesn't list never marks it `behind`, and never makes Rob's approval stale.
+- When your change touched a file that other items list, those items are now `behind` too. Run `review pull <review>` for every item, search `items/*/item.json` for each path you changed, and rewrite each item that lists one. The commit warns `out_of_scope` for each, which is expected here.
+
+## Responses
+
+Errors mean nothing was saved:
+
+| Code | Do this |
+|---|---|
+| `validation_failed` | Fix every listed issue, then commit again. |
+| `not_found` | The review or item id is wrong. Run `review list` for reviews, or `review context <review>` for its items. |
+| `git_unavailable` | Git couldn't read the repo or one of the review's refs. Tell Rob which in one line and stop. |
+| `usage` | Fix the command. |
+
+Each issue names its file, and a JSON pointer when it is about one field:
+
+| Issue | Do this |
+|---|---|
+| `invalid_json` | Fix the file's JSON syntax. |
+| `invalid_manifest` | `review.json` is missing, has a field of the wrong type, or lists a chapter twice. Pull again if you deleted it. |
+| `invalid_item` | A field of `item.json` is missing, misspelt or of the wrong type, or the folder's name is not an item id. A field `GUIDE.md` doesn't list is an error, so delete it. |
+| `unknown_chapter` | The item's `chapter` is not in `review.json`. Add the chapter there, or correct the number. |
+| `missing_image` | `item.json` names an image that is not in the item's folder. Add the file, or take the name out. |
+| `bad_image` | The file is not an image the review can hold. Save it as png, webp, jpg, gif or svg. |
+| `unexpected_file` | Delete it. A working copy holds `review.json`, and in each item's folder `item.json` and its images. |
+| `review_mismatch` | The copy belongs to another review. Pull this review into its own folder. |
+
+Warnings arrive with a saved commit, or from `validate` before one. Fix the ones you caused and commit again:
+
+| Warning | Do this |
+|---|---|
+| `file_not_in_diff` | A path in `files` that the review's diff doesn't change. Correct the path, or take it out if the tip no longer changes that file. |
+| `no_files` | The item lists no files, so the review can't tell when its code changes. List them. Leave the warning only for a decision that touches no file. |
+| `unused_image` | An image no `item.json` names, which is not kept. Name it, or delete it. |
+| `out_of_scope` | An item thread rewrote an item other than its own. Keep the rewrite when your code change touched that item's files or Rob asked for it. Otherwise delete that item's folder from the copy before you commit, which leaves the item as it was. |
+| `empty_review` | The review has no items and this commit adds none. Write the first chapter's items before you commit. |

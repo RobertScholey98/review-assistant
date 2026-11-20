@@ -1,0 +1,331 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "./design.css";
+
+/*
+ * Closed scales, as Brainstorm keeps them. Each namespace is cleared and then listed in full, so an off-scale utility
+ * such as p-7 or text-[15px] generates nothing, and `npm run lint:design` fails it.
+ */
+@theme {
+  --spacing: initial;
+  --spacing-*: initial;
+  --text-*: initial;
+  --font-weight-*: initial;
+  --leading-*: initial;
+  --tracking-*: initial;
+  --radius-*: initial;
+  --inset-shadow-*: initial;
+  --drop-shadow-*: initial;
+  --text-shadow-*: initial;
+  --container-*: initial;
+  --font-*: initial;
+
+  /* Spacing: padding, margin, gap and offsets use only these. */
+  --spacing-0: 0px;
+  --spacing-0\.5: 2px;
+  --spacing-1: 4px;
+  --spacing-1\.5: 6px;
+  --spacing-2: 8px;
+  --spacing-3: 12px;
+  --spacing-4: 16px;
+  --spacing-5: 20px;
+  --spacing-6: 24px;
+  --spacing-8: 32px;
+  --spacing-10: 40px;
+  --spacing-12: 48px;
+
+  /* Sizing only: icons, dots and control heights. The lint keeps these off padding, margin and gap. */
+  --spacing-2\.5: 10px;
+  --spacing-3\.5: 14px;
+  --spacing-4\.5: 18px;
+  --spacing-7: 28px;
+  --spacing-16: 64px;
+
+  /* Layout widths. */
+  --spacing-inspector: 280px;
+  --spacing-popover-sm: 320px;
+  --spacing-popover-md: 380px;
+  --spacing-menu: 144px;
+  --spacing-picker: 220px;
+  /* A page's reading width, for a table read row by row. */
+  --spacing-sheet: 720px;
+  /* A review page's column, wide enough for a screenshot pair side by side. */
+  --spacing-page: 920px;
+  /* The New review dialog. */
+  --spacing-dialog: 560px;
+  /* The least an empty picture or a loading box stands. */
+  --spacing-shot: 96px;
+  /* The header's progress track. */
+  --spacing-meter: 120px;
+  /* The most of a tall screenshot an item page shows before the panel opens it whole. */
+  --spacing-thumb: 400px;
+  --container-xs: 20rem;
+  --container-sm: 24rem;
+  --container-md: 28rem;
+
+  /* Type. Each size carries its line height. 2xs is for numerals in badges only; title is the page heading, which only the kit's PageHeader sets. */
+  --text-2xs: 11px;
+  --text-2xs--line-height: 14px;
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 13px;
+  --text-sm--line-height: 18px;
+  --text-base: 14px;
+  --text-base--line-height: 20px;
+  --text-lg: 16px;
+  --text-lg--line-height: 22px;
+  --text-title: 22px;
+  --text-title--line-height: 28px;
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --leading-none: 1;
+  --leading-snug: 1.375;
+  --leading-relaxed: 1.55;
+  --tracking-tight: -0.01em;
+
+  /* Radius: badges and swatches, controls, rows and popovers, the main card. rounded-full is for dots and switches. */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+
+  /* Layers. Numeric z-* still compiles, so the lint allows only these names. */
+  --z-index-raised: 10;
+  --z-index-sticky: 20;
+  --z-index-popover: 40;
+  --z-index-tooltip: 50;
+  --z-index-toast: 60;
+}
+
+@theme inline {
+  --color-*: initial;
+  --color-app: var(--app);
+  --color-canvas: var(--canvas);
+  --color-card: var(--card);
+  --color-raised: var(--raised);
+  --color-muted: var(--muted);
+  --color-hover: var(--hover);
+  --color-selected: var(--selected);
+  --color-fg: var(--fg);
+  --color-fg-muted: var(--fg-muted);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-separator: var(--separator);
+  --color-shade: var(--shade);
+  --color-ring: var(--ring);
+  --color-inverse: var(--inverse);
+  --color-inverse-fg: var(--inverse-fg);
+  --color-accent: var(--accent);
+  --color-accent-fg: var(--accent-fg);
+  --color-accent-hover: var(--accent-hover);
+  --color-success: var(--success);
+  --color-success-subtle: var(--success-subtle);
+  --color-warning: var(--warning);
+  --color-warning-subtle: var(--warning-subtle);
+  --color-danger: var(--danger);
+  --color-danger-subtle: var(--danger-subtle);
+  --color-danger-ink: var(--danger-ink);
+  --color-info: var(--info);
+  --color-info-subtle: var(--info-subtle);
+
+  --font-sans: var(--font-ui);
+  --font-mono: var(--font-code);
+
+  --shadow-*: initial;
+  --shadow-xs: var(--elevation-xs);
+  --shadow-sm: var(--elevation-sm);
+  --shadow-md: var(--elevation-md);
+  --shadow-lg: var(--elevation-lg);
+}
+
+/* tw-animate-css reads this at runtime for its slide offsets. It is not a theme key, so it opens no spacing utilities. */
+:root {
+  --spacing: 4px;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring;
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    @apply bg-app font-sans text-sm text-fg antialiased;
+    margin: 0;
+    overflow: hidden;
+  }
+  /* Prose never ends on a lone word, whichever overlay, empty state or callout it sits in. */
+  p {
+    text-wrap: pretty;
+  }
+}
+
+/* While a pane is dragged, the sidebar's width transition would lag it. A window resize moves the sidebar's width too. */
+body[data-resizing] {
+  cursor: col-resize;
+  user-select: none;
+}
+body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-gap"],
+body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"] {
+  transition: none;
+}
+
+/*
+ * A Truncate that overflows paints its measured cut, which never ends on a space or a comma, over its own text. The
+ * text stays for copy and the accessible name, and the cut's alt text is empty so a screen reader hears the title once.
+ */
+[data-slot="truncate"][data-cut] {
+  position: relative;
+  -webkit-text-fill-color: transparent;
+  text-decoration-color: transparent;
+}
+[data-slot="truncate"][data-cut]::after {
+  content: attr(data-cut) / "";
+  position: absolute;
+  inset: 0;
+  padding: inherit;
+  overflow: hidden;
+  -webkit-text-fill-color: currentColor;
+  text-decoration: inherit;
+  text-decoration-color: currentColor;
+}
+
+/* Home's review cards and an overview's chapter cards: as many columns as fit, sharing the spare width. */
+@utility grid-cards {
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+}
+
+/* A before and after pair, of pictures or of code: side by side while each keeps 320 px, else one under the other. */
+@utility grid-pair {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+}
+
+/* A table of two columns: a name as wide as it needs, up to two fifths, then what is said about it. */
+@utility grid-facts {
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+}
+
+/* A list of keys and what each does: the keys as wide as the widest, then the words. */
+@utility grid-keys {
+  grid-template-columns: max-content minmax(0, 1fr);
+}
+
+/*
+ * A scroller keeps its scrollbar's room on both sides whether or not it overflows, so its content never shifts
+ * sideways and sits as far off each edge. Its padding is its inset less the gutter (--scrollbar).
+ */
+@utility scroll-gutter {
+  scrollbar-gutter: stable both-edges;
+}
+
+/*
+ * Inside a ScrollPane while it can scroll: its thumb then stands in the right gutter, 8 px in from the pane's edge, so
+ * a fill that reaches into the padding stops short of it by as much as it stands off the left edge.
+ */
+@custom-variant scrolling {
+  @container scroll-state(scrollable: block) {
+    @slot;
+  }
+}
+
+/* Room for a word that shows elsewhere, such as a row action laid over its row: the word sizes the box from data-label, out of the text. */
+@utility content-label {
+  &::after {
+    content: attr(data-label);
+  }
+}
+
+/* A running count holds the room of its unit's widest form, from data-count-slot, so what sits before it stays still as it counts. */
+@utility count-slot {
+  display: inline-grid;
+  justify-items: end;
+  font-variant-numeric: tabular-nums;
+  &::before {
+    content: attr(data-count-slot) / "";
+    visibility: hidden;
+    grid-area: 1 / 1;
+  }
+  & > * {
+    grid-area: 1 / 1;
+  }
+}
+
+/*
+ * A diff. A line that came is tinted with success and one that went with danger, each mixed into the card so the text
+ * keeps its contrast in both themes; the part of a changed line that differs takes a deeper mix of the same hue.
+ */
+@utility diff-add {
+  background-color: color-mix(in oklab, var(--success) 14%, var(--card));
+}
+@utility diff-del {
+  background-color: color-mix(in oklab, var(--danger) 13%, var(--card));
+}
+@utility diff-add-mark {
+  background-color: color-mix(in oklab, var(--success) 36%, var(--card));
+  color: inherit;
+  border-radius: 2px;
+}
+@utility diff-del-mark {
+  background-color: color-mix(in oklab, var(--danger) 32%, var(--card));
+  color: inherit;
+  border-radius: 2px;
+}
+@utility diff-hunk {
+  background-color: var(--muted);
+  color: var(--fg-muted);
+}
+/* The side of a pair with nothing on it. */
+@utility diff-none {
+  background-image: repeating-linear-gradient(135deg, var(--border) 0 1px, transparent 1px 7px);
+}
+/* Side by side: one grid of four columns (old number, old line, new number, new line), so a wrapped line keeps its pair level with it. */
+@utility grid-split {
+  grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr);
+}
+/* Code keeps its tabs at two columns, as the reviewed repos indent. */
+@utility tab-2 {
+  tab-size: 2;
+}
+
+/* The part of a progress track that is in a thread: the accent, hatched, so it never reads as done. */
+@utility meter-thread {
+  background-image: repeating-linear-gradient(135deg, var(--accent) 0 3px, color-mix(in oklab, var(--accent) 45%, transparent) 3px 6px);
+}
+
+/*
+ * The window has no native title bar, so the app's header row moves it. Anything in it that takes a click or focus
+ * opts out, so a control in the header never turns into a drag handle.
+ */
+[data-drag-region] {
+  -webkit-app-region: drag;
+}
+[data-drag-region] :is(a, button, input, select, textarea, [role="tab"], [tabindex]) {
+  -webkit-app-region: no-drag;
+}
+
+/*
+ * Room at the header's right end for the native window buttons. The browser reports the space they leave as the
+ * titlebar area, and the main column already ends 8 px short of the window edge; with no overlay this is 12 px.
+ */
+@utility titlebar-inset {
+  padding-right: max(12px, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)));
+}
+
+/*
+ * Room at the window's top left for macOS's traffic lights, which main.ts puts 16 px in on the header. The row that
+ * starts at the window's left edge, the sidebar's header or the top bar's lead when the sidebar is hidden, puts its
+ * first control 90 px in, T3 Code's inset. Full screen hides the lights, and the row takes the room back.
+ */
+:root[data-traffic-lights]:not([data-fullscreen]) {
+  & [data-slot="sidebar-header"][data-window-start] {
+    padding-left: 82px;
+  }
+  & [data-topbar] [data-window-start] {
+    padding-left: 78px;
+  }
+}

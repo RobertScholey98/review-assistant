@@ -1,0 +1,543 @@
+import { createHash, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { z } from "zod";
+import type { AppAbout, SkillHost } from "../core/about";
+import { packageRoot } from "../core/packageRoot";
+import { zBranded } from "../core/parse";
+import { uiPrefsPatch, type AppSettings } from "../core/prefs";
+import type { Reviews } from "../core/reviews";
+import {
+  parseBlobHash,
+  parseItemId,
+  parseReviewId,
+  parseThreadId,
+  parseThreadN,
+  type Failure,
+  type FailureCode,
+  type ItemId,
+  type Result,
+  type ReviewId,
+  type RobAction,
+  type ThreadScope,
+} from "../core/types";
+
+/** JSON bodies: a commit is text and hashes, and an import is a whole review's text. */
+const MAX_BODY_BYTES = 48 * 1024 * 1024;
+/** One image, sent as its bytes. */
+const MAX_BLOB_BYTES = 33 * 1024 * 1024;
+
+/** The window shows images as object URLs made from fetched bytes, hence `blob:`. */
+const RENDERER_CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'";
+/** An image answered on its own can do nothing: an SVG opened directly runs no script and loads nothing. */
+const BLOB_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+const ASSET_TYPES: Record<string, string> = {
+  js: "text/javascript; charset=utf-8",
+  css: "text/css; charset=utf-8",
+  svg: "image/svg+xml",
+  png: "image/png",
+  woff2: "font/woff2",
+};
+const HEARTBEAT_MS = 15_000;
+
+const STATUS: Record<FailureCode, number> = {
+  usage: 400,
+  unauthorized: 401,
+  not_found: 404,
+  invalid_action: 409,
+  git_unavailable: 409,
+  validation_failed: 422,
+  unavailable: 503,
+  internal: 500,
+};
+
+const threadId = zBranded(z.string(), parseThreadId, "T3 thread id");
+const itemId = zBranded(z.string(), parseItemId, "item id");
+const blobHash = zBranded(z.string(), parseBlobHash, "image hash");
+const threadN = zBranded(z.number(), parseThreadN, "thread number");
+const callingThread = threadId.nullable().default(null);
+const wireFiles = z.record(z.string(), z.union([z.strictObject({ text: z.string() }), z.strictObject({ blob: blobHash })]));
+
+const newReviewBody = z.strictObject({ title: z.string(), base: z.string(), tip: z.string(), thread: callingThread, path: z.string().trim().min(1) });
+const commitBody = z.strictObject({ thread: callingThread, files: wireFiles, note: z.string().nullable().default(null) });
+const removeBody = z.strictObject({ thread: callingThread, items: z.array(itemId).min(1) });
+const noteBody = z.strictObject({ thread: callingThread, item: itemId.nullable().default(null), text: z.string() });
+const missingBody = z.strictObject({ hashes: z.array(z.string()).max(10_000) });
+const importBody = z.strictObject({
+  path: z.string().trim().min(1),
+  title: z.string(),
+  base: z.string(),
+  tip: z.string(),
+  describedAt: z.string().nullable().default(null),
+  files: wireFiles,
+  verdicts: z.array(z.strictObject({ item: itemId, state: z.enum(["approved", "changes", "none"]), note: z.string().default("") })).default([]),
+});
+const uiNewReviewBody = z.strictObject({
+  path: z.string().trim().min(1),
+  title: z.string(),
+  base: z.string(),
+  tip: z.string(),
+  instructions: z.string().default(""),
+});
+
+const scope: z.ZodType<ThreadScope> = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("item"), item: itemId }),
+  z.strictObject({ kind: z.literal("review"), purpose: z.enum(["generate", "cover", "general"]) }),
+]);
+const mode = z.enum(["worktree", "tip"]);
+
+const ACTIONS: { readonly [K in RobAction["kind"]]: z.ZodType<Extract<RobAction, { kind: K }>> } = {
+  approve: z.strictObject({ kind: z.literal("approve"), item: itemId }),
+  unapprove: z.strictObject({ kind: z.literal("unapprove"), item: itemId }),
+  start_thread: z.strictObject({ kind: z.literal("start_thread"), scope, message: z.string(), mode }),
+  send: z.strictObject({ kind: z.literal("send"), thread: threadN, message: z.string() }),
+  retry_start: z.strictObject({ kind: z.literal("retry_start"), thread: threadN }),
+  close_thread: z.strictObject({ kind: z.literal("close_thread"), thread: threadN }),
+  reopen_thread: z.strictObject({ kind: z.literal("reopen_thread"), thread: threadN }),
+  check: z.strictObject({ kind: z.literal("check") }),
+  set_draft: z.strictObject({ kind: z.literal("set_draft"), item: itemId, text: z.string() }),
+  set_refs: z.strictObject({ kind: z.literal("set_refs"), base: z.string(), tip: z.string() }),
+  rename: z.strictObject({ kind: z.literal("rename"), title: z.string() }),
+  archive: z.strictObject({ kind: z.literal("archive"), archived: z.boolean() }),
+};
+
+const isActionKind = (k: unknown): k is RobAction["kind"] => typeof k === "string" && Object.hasOwn(ACTIONS, k);
+
+function parseAction(raw: unknown): Result<RobAction> {
+  const kind = typeof raw === "object" && raw !== null ? (raw as { kind?: unknown }).kind : undefined;
+  if (!isActionKind(kind)) return usage(`kind must be one of ${Object.keys(ACTIONS).join(", ")}`);
+  const schema: z.ZodType<RobAction> = ACTIONS[kind];
+  return parseBody(schema, raw);
+}
+
+const usage = (message: string): { ok: false; error: Failure } => ({ ok: false, error: { code: "usage", message } });
+
+function parseBody<T>(schema: z.ZodType<T>, raw: unknown): Result<T> {
+  const parsed = schema.safeParse(raw);
+  if (parsed.success) return { ok: true, data: parsed.data };
+  return usage(parsed.error.issues.map((i) => `${i.path.length > 0 ? `${i.path.join(".")}: ` : ""}${i.message}`).join("; "));
+}
+
+const decodeSegment = (raw: string): string | null => {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+};
+
+/** An answer that is a file's bytes, not JSON. */
+type Bytes = { readonly bytes: Buffer; readonly mime: string };
+const isBytes = (v: Result<unknown> | Bytes): v is Bytes => "bytes" in v;
+
+type Auth = "agent" | "ui" | "none";
+type Input = { readonly params: string[]; readonly query: URLSearchParams; readonly body: unknown; readonly contentType: string };
+type Route = {
+  readonly method: "GET" | "POST";
+  readonly path: RegExp;
+  readonly auth: Auth;
+  /** The body is one image's bytes, handed over as a Buffer; otherwise it is parsed as JSON. */
+  readonly raw?: boolean;
+  readonly handle: (input: Input) => Promise<Result<unknown> | Bytes>;
+};
+
+const digest = (s: string) => createHash("sha256").update(s).digest();
+const sameToken = (given: string, expected: string) => timingSafeEqual(digest(given), digest(expected));
+
+export type HttpOptions = {
+  readonly service: Reviews;
+  readonly agentToken: string;
+  readonly uiToken: string;
+  readonly version: string;
+  /** The window's native folder dialog, or null where there's no window to show one. */
+  readonly pickFolder: (() => Promise<string | null>) | null;
+  /** The app's home folder, which Settings shows. */
+  readonly home: string;
+  /** The `review` command's launcher in this install. */
+  readonly cli: string;
+  /** The agent skill the app keeps, or null where it leaves the user's skills alone. */
+  readonly skill?: SkillHost | null;
+  /** Told the settings each time a save changes any, so the main process can act on its own. */
+  readonly onSettings?: (settings: AppSettings) => void;
+};
+
+export function createHttpHandler(options: HttpOptions, port: () => number) {
+  const { service } = options;
+  const streams = new Set<ServerResponse>();
+  let closing = false;
+
+  const withReview =
+    (fn: (id: ReviewId, input: Input) => Promise<Result<unknown> | Bytes>) =>
+    async (input: Input): Promise<Result<unknown> | Bytes> => {
+      const decoded = decodeSegment(input.params[0] ?? "");
+      const id = decoded === null ? null : parseReviewId(decoded);
+      return id === null ? ({ ok: false, error: { code: "not_found", message: `"${input.params[0]}" is not a review id (r_…)` } } as const) : fn(id, input);
+    };
+
+  const queryThread = (query: URLSearchParams): Result<ReturnType<typeof parseThreadId>> => {
+    const raw = query.get("thread");
+    if (raw === null || raw === "") return { ok: true, data: null };
+    const thread = parseThreadId(raw);
+    return thread === null ? usage(`"${raw}" is not a T3 thread id`) : { ok: true, data: thread };
+  };
+
+  const queryItems = (query: URLSearchParams): Result<ItemId[]> => {
+    const items: ItemId[] = [];
+    for (const raw of query.getAll("item")) {
+      const item = parseItemId(raw);
+      if (item === null) return usage(`"${raw}" is not an item id`);
+      items.push(item);
+    }
+    return { ok: true, data: items };
+  };
+
+  const hashParam = (raw: string | undefined) => parseBlobHash(decodeSegment(raw ?? "") ?? "");
+  const readBlob = async ({ params }: Input): Promise<Result<unknown> | Bytes> => {
+    const hash = hashParam(params[0]);
+    const blob = hash === null ? null : service.readBlob(hash);
+    return blob ?? { ok: false, error: { code: "not_found", message: `there is no image ${params[0]}` } };
+  };
+
+  const routes: readonly Route[] = [
+    // ---- agent ----
+    {
+      method: "POST",
+      path: /^\/v1\/agent\/reviews$/,
+      auth: "agent",
+      handle: async ({ body }) => {
+        const b = parseBody(newReviewBody, body);
+        return b.ok ? service.newReview(b.data) : b;
+      },
+    },
+    { method: "GET", path: /^\/v1\/agent\/reviews$/, auth: "agent", handle: async ({ query }) => service.listReviews(query.get("path")) },
+    {
+      method: "GET",
+      path: /^\/v1\/agent\/reviews\/([^/]+)\/context$/,
+      auth: "agent",
+      handle: withReview(async (id, { query }) => {
+        const thread = queryThread(query);
+        const items = queryItems(query);
+        if (!thread.ok) return thread;
+        if (!items.ok) return items;
+        return service.context(id, { thread: thread.data, item: items.data[0] ?? null });
+      }),
+    },
+    {
+      method: "GET",
+      path: /^\/v1\/agent\/reviews\/([^/]+)\/pull$/,
+      auth: "agent",
+      handle: withReview(async (id, { query }) => {
+        const items = queryItems(query);
+        return items.ok ? service.pull(id, items.data) : items;
+      }),
+    },
+    {
+      method: "POST",
+      path: /^\/v1\/agent\/reviews\/([^/]+)\/validate$/,
+      auth: "agent",
+      handle: withReview(async (id, { body }) => {
+        const b = parseBody(commitBody, body);
+        return b.ok ? service.validate(id, b.data) : b;
+      }),
+    },
+    {
+      method: "POST",
+      path: /^\/v1\/agent\/reviews\/([^/]+)\/commit$/,
+      auth: "agent",
+      handle: withReview(async (id, { body }) => {
+        const b = parseBody(commitBody, body);
+        return b.ok ? service.commit(id, b.data) : b;
+      }),
+    },
+    {
+      method: "POST",
+      path: /^\/v1\/agent\/reviews\/([^/]+)\/remove$/,
+      auth: "agent",
+      handle: withReview(async (id, { body }) => {
+        const b = parseBody(removeBody, body);
+        return b.ok ? service.remove(id, b.data) : b;
+      }),
+    },
+    {
+      method: "POST",
+      path: /^\/v1\/agent\/reviews\/([^/]+)\/notes$/,
+      auth: "agent",
+      handle: withReview(async (id, { body }) => {
+        const b = parseBody(noteBody, body);
+        return b.ok ? service.note(id, b.data) : b;
+      }),
+    },
+    {
+      method: "POST",
+      path: /^\/v1\/agent\/blobs\/missing$/,
+      auth: "agent",
+      handle: async ({ body }) => {
+        const b = parseBody(missingBody, body);
+        return b.ok ? service.missingBlobs(b.data.hashes) : b;
+      },
+    },
+    {
+      method: "POST",
+      path: /^\/v1\/agent\/blobs\/([0-9a-f]{64})$/,
+      auth: "agent",
+      raw: true,
+      handle: async ({ params, body, contentType }) => {
+        const hash = hashParam(params[0]);
+        if (hash === null || !Buffer.isBuffer(body)) return usage("an image upload is its bytes, posted to its SHA-256");
+        return service.putBlob(hash, contentType, body);
+      },
+    },
+    { method: "GET", path: /^\/v1\/agent\/blobs\/([^/]+)$/, auth: "agent", handle: readBlob },
+    {
+      method: "POST",
+      path: /^\/v1\/agent\/import$/,
+      auth: "agent",
+      handle: async ({ body }) => {
+        const b = parseBody(importBody, body);
+        return b.ok ? service.importReview(b.data) : b;
+      },
+    },
+
+    // ---- window ----
+    { method: "GET", path: /^\/v1\/ui\/reviews$/, auth: "ui", handle: () => service.list() },
+    {
+      method: "POST",
+      path: /^\/v1\/ui\/reviews$/,
+      auth: "ui",
+      handle: async ({ body }) => {
+        const b = parseBody(uiNewReviewBody, body);
+        return b.ok ? service.createReview(b.data) : b;
+      },
+    },
+    { method: "GET", path: /^\/v1\/ui\/reviews\/([^/]+)$/, auth: "ui", handle: withReview((id) => service.view(id)) },
+    {
+      method: "GET",
+      path: /^\/v1\/ui\/reviews\/([^/]+)\/items\/([^/]+)$/,
+      auth: "ui",
+      handle: withReview(async (id, { params }) => {
+        const item = parseItemId(decodeSegment(params[1] ?? "") ?? "");
+        return item === null ? usage(`"${params[1]}" is not an item id`) : service.item(id, item);
+      }),
+    },
+    {
+      method: "GET",
+      path: /^\/v1\/ui\/reviews\/([^/]+)\/diff$/,
+      auth: "ui",
+      handle: withReview(async (id, { query }) => {
+        const path = query.get("path");
+        if (path === null || path === "") return usage("path is required");
+        const rawThread = query.get("thread");
+        const thread = rawThread === null ? null : parseThreadN(Number(rawThread));
+        if (rawThread !== null && thread === null) return usage(`"${rawThread}" is not a thread number`);
+        return service.diff(id, path, thread);
+      }),
+    },
+    {
+      method: "POST",
+      path: /^\/v1\/ui\/reviews\/([^/]+)\/actions$/,
+      auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const action = parseAction(body);
+        return action.ok ? service.act(id, action.data) : action;
+      }),
+    },
+    { method: "GET", path: /^\/v1\/ui\/blobs\/([^/]+)$/, auth: "ui", handle: readBlob },
+    {
+      method: "GET",
+      path: /^\/v1\/ui\/repo$/,
+      auth: "ui",
+      handle: async ({ query }) => {
+        const path = query.get("path");
+        return path === null || path.trim() === "" ? usage("path is required") : service.repo(path.trim());
+      },
+    },
+    {
+      method: "POST",
+      path: /^\/v1\/ui\/pick-folder$/,
+      auth: "ui",
+      handle: async () => {
+        const pick = options.pickFolder;
+        if (pick === null) return { ok: false, error: { code: "unavailable", message: "Only the app's window can open a folder dialog. Paste the folder's path instead." } };
+        return { ok: true, data: { path: await pick() } };
+      },
+    },
+    { method: "GET", path: /^\/v1\/ui\/prefs$/, auth: "ui", handle: async () => service.prefs() },
+    {
+      method: "POST",
+      path: /^\/v1\/ui\/prefs$/,
+      auth: "ui",
+      handle: async ({ body }) => {
+        const patch = parseBody(uiPrefsPatch, body);
+        if (!patch.ok) return patch;
+        const saved = service.setPrefs(patch.data);
+        if (saved.ok && patch.data.settings !== undefined) options.onSettings?.(saved.data.settings);
+        return saved;
+      },
+    },
+    {
+      method: "GET",
+      path: /^\/v1\/ui\/about$/,
+      auth: "ui",
+      handle: async () => {
+        const skill = options.skill ?? null;
+        const about: AppAbout = {
+          version: options.version,
+          platform: process.platform,
+          home: options.home,
+          cli: options.cli,
+          skill: skill === null ? null : { target: skill.target, backups: skill.backups },
+        };
+        return { ok: true, data: about };
+      },
+    },
+    {
+      method: "POST",
+      path: /^\/v1\/ui\/skill\/install$/,
+      auth: "ui",
+      handle: async () => {
+        const skill = options.skill ?? null;
+        if (skill === null) return { ok: false, error: { code: "unavailable", message: "Only the app on your own home manages the agent skill." } };
+        try {
+          return { ok: true, data: skill.install() };
+        } catch (e) {
+          return { ok: false, error: { code: "unavailable", message: `The skill didn't install: ${e instanceof Error ? e.message : String(e)}` } };
+        }
+      },
+    },
+    { method: "GET", path: /^\/health$/, auth: "none", handle: async () => ({ ok: true, data: { pid: process.pid, version: options.version } }) },
+  ];
+
+  const send = (res: ServerResponse, result: Result<unknown>) => {
+    res.writeHead(result.ok ? 200 : STATUS[result.error.code], { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+    res.end(JSON.stringify(result));
+  };
+
+  const sendBytes = (res: ServerResponse, { bytes, mime }: Bytes) => {
+    // An image is named by its hash, so what a URL answers never changes.
+    res.writeHead(200, {
+      "content-type": mime,
+      "content-length": bytes.length,
+      "content-security-policy": BLOB_CSP,
+      "x-content-type-options": "nosniff",
+      "cache-control": "private, max-age=31536000, immutable",
+    });
+    res.end(bytes);
+  };
+
+  const refuse = (res: ServerResponse, message: string) => send(res, { ok: false, error: { code: "unauthorized", message } });
+
+  const allowedHosts = () => [`127.0.0.1:${port()}`, `localhost:${port()}`];
+
+  const authorized = (req: IncomingMessage, auth: Auth): boolean => {
+    if (auth === "none") return true;
+    const header = req.headers.authorization ?? "";
+    const token = header.startsWith("Bearer ") ? header.slice("Bearer ".length) : "";
+    return sameToken(token, auth === "agent" ? options.agentToken : options.uiToken);
+  };
+
+  const openEvents = (req: IncomingMessage, res: ServerResponse) => {
+    // The window reopens its stream as soon as one ends, and one that opens during shutdown would hold the server open.
+    if (closing) {
+      res.writeHead(503, { connection: "close" });
+      res.end();
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", connection: "keep-alive" });
+    res.write(": connected\n\n");
+    streams.add(res);
+    const unsubscribe = service.subscribe((event) =>
+      res.write(event.kind === "review" ? `event: review\ndata: ${JSON.stringify({ review: event.review })}\n\n` : "event: reviews\ndata: {}\n\n"),
+    );
+    const heartbeat = setInterval(() => res.write(": heartbeat\n\n"), HEARTBEAT_MS);
+    req.on("close", () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+      streams.delete(res);
+    });
+  };
+
+  async function listener(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    try {
+      if (!allowedHosts().includes(req.headers.host ?? "")) return refuse(res, "unexpected Host header");
+      const origin = req.headers.origin;
+      if (origin !== undefined && !allowedHosts().some((h) => origin === `http://${h}`)) return refuse(res, "cross-origin requests are refused");
+
+      const url = new URL(req.url ?? "/", `http://${req.headers.host}`);
+      if (req.method === "GET" && url.pathname === "/v1/ui/events") {
+        return authorized(req, "ui") ? openEvents(req, res) : refuse(res, "a UI token is required");
+      }
+      if (req.method === "GET" && (url.pathname === "/" || url.pathname.startsWith("/assets/"))) return serveRenderer(res, url.pathname);
+
+      for (const route of routes) {
+        const match = route.path.exec(url.pathname);
+        if (match === null || route.method !== req.method) continue;
+        if (!authorized(req, route.auth)) return refuse(res, `${route.auth === "agent" ? "an agent" : "a UI"} token is required`);
+        const body = route.method !== "POST" ? undefined : route.raw === true ? await readBytes(req, MAX_BLOB_BYTES) : await readJson(req);
+        if (body instanceof BodyError) return send(res, usage(body.message));
+        const contentType = (req.headers["content-type"] ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+        const result = await route.handle({ params: match.slice(1), query: url.searchParams, body, contentType });
+        return isBytes(result) ? sendBytes(res, result) : send(res, result);
+      }
+      send(res, usage(`no route ${req.method} ${url.pathname}`));
+    } catch (e) {
+      send(res, { ok: false, error: { code: "internal", message: e instanceof Error ? e.message : String(e) } });
+    }
+  }
+
+  return {
+    listener: (req: IncomingMessage, res: ServerResponse) => void listener(req, res),
+    closeStreams: () => {
+      closing = true;
+      for (const res of streams) res.end();
+      streams.clear();
+    },
+  };
+}
+
+/** The built renderer: index.html at /, and Vite's hashed files under /assets/. Nothing else under dist/ is reachable. */
+function serveRenderer(res: ServerResponse, pathname: string): void {
+  const name = pathname === "/" ? "index.html" : /^\/assets\/([\w.-]+)$/.exec(pathname)?.[1];
+  const type = name === "index.html" ? "text/html; charset=utf-8" : ASSET_TYPES[name?.split(".").pop() ?? ""];
+  let body: Buffer;
+  try {
+    if (name === undefined || type === undefined) throw new Error("not a renderer file");
+    body = readFileSync(new URL(`dist/renderer/${name === "index.html" ? "" : "assets/"}${name}`, packageRoot()));
+  } catch {
+    res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+    res.end(pathname === "/" ? "The renderer isn't built; run npm run build." : "Not found.");
+    return;
+  }
+  res.writeHead(200, {
+    "content-type": type,
+    "content-security-policy": RENDERER_CSP,
+    "x-content-type-options": "nosniff",
+    "cache-control": name === "index.html" ? "no-store" : "max-age=31536000, immutable",
+  });
+  res.end(body);
+}
+
+class BodyError extends Error {}
+
+async function readBytes(req: IncomingMessage, max: number): Promise<Buffer | BodyError> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length;
+    if (size > max) return new BodyError(`the request body is over ${Math.floor(max / 1024 / 1024)} MB`);
+    chunks.push(chunk as Buffer);
+  }
+  return Buffer.concat(chunks);
+}
+
+async function readJson(req: IncomingMessage): Promise<unknown> {
+  const bytes = await readBytes(req, MAX_BODY_BYTES);
+  if (bytes instanceof BodyError) return bytes;
+  const text = bytes.toString("utf8");
+  if (text.trim() === "") return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return new BodyError("the request body is not JSON");
+  }
+}

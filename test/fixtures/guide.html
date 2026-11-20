@@ -1,0 +1,110 @@
+<!doctype html><html><head><meta charset=utf8></head><body>
+<title>Checkout &amp; Basket Review Guide</title>
+<style>body { font: 15px sans-serif }</style>
+
+<main id="main"></main>
+
+<script id="gi" type="application/json">{
+  "base": "aaa1111",
+  "tip": "bbb2222",
+  "m1": "ccc3333",
+  "chapters": [
+    { "n": 1, "title": "Basket", "blurb": "The basket's total and how it reaches the API.", "ready": true, "files": 3 },
+    { "n": 2, "title": "Payment", "blurb": "What a failed payment does next.", "ready": true, "files": 1 }
+  ],
+  "items": [
+    { "id": "basket-total", "ch": 1, "title": "The total counts a discount once", "visible": true, "ruling": "ruled", "partly": true, "rev": "111aaa" },
+    { "id": "basket-layers", "ch": 1, "title": "The basket reaches the API through one client", "visible": false, "ruling": "attributed", "partly": false, "rev": "222bbb" },
+    { "id": "pay-retry", "ch": 2, "title": "A failed payment can be retried in place", "visible": true, "ruling": "not-ruled", "partly": false, "rev": "333ccc" }
+  ],
+  "files": [
+    ["src/basket/total.ts", 12, 4, "M", 1, [0]],
+    ["src/basket/total.test.ts", 30, 0, "A", 1, [0]],
+    ["src/basket/client.ts", 40, 22, "M", 1, [1]],
+    ["src/pay/retry.tsx", 18, 2, "M", 2, [2]],
+    ["src/basket/api.ts", 5, 1, "M", 1, [1, 0]]
+  ]
+}</script>
+<script type="application/json" id="d-ch01">{
+  "items": {
+    "basket-total": {
+      "summary": "A basket with a voucher and a sale price used to take the discount off twice. Now the total takes it off once.",
+      "history": "",
+      "quotes": [
+        { "question": "Should a voucher stack with a sale price?", "answer": "No, the better of the two", "date": "2026-10-02", "source": "docs/basket/decisions.md" },
+        { "question": "Totals round to the penny at the end, not per line.", "answer": null, "date": "2026-10-03", "source": "notes of the basket thread" }
+      ],
+      "notRuled": ["Which of two equal discounts is named on the receipt."],
+      "pros": ["One place works out the total."],
+      "cons": ["The receipt still lists both discounts."],
+      "open": ["Should the receipt name only the discount that applied?"],
+      "excerpts": [
+        { "file": "src/basket/total.ts", "caption": "The better discount wins.", "before": "total -= voucher;\ntotal -= sale;", "after": "total -= Math.max(voucher, sale);" },
+        { "file": "src/basket/total.test.ts", "caption": "A new test pins it.", "before": null, "after": "expect(total(basket)).toBe(900);" }
+      ],
+      "tests": [
+        { "file": "src/basket/total.test.ts", "name": "takes the better discount once", "kind": "unit", "proves": "A voucher and a sale price never stack.", "mutation": "subtracting both again fails it" },
+        { "file": "e2e/basket.spec.ts", "name": "shows the discounted total", "kind": "e2e", "proves": "The page shows the same total the API charges." }
+      ],
+      "arch": null,
+      "shots": [
+        { "label": "The basket with a voucher and a sale item.", "before": "shots/0a1b2c.webp", "after": "shots/3d4e5f.webp", "same": false, "note": "The total drops by the voucher only." },
+        { "label": "The empty basket, which did not move.", "before": "shots/778899.webp", "after": "shots/778899.webp", "same": true, "note": "" }
+      ],
+      "noShots": "",
+      "files": [["src/basket/total.ts", 12, 4, "ch01"], ["src/basket/total.test.ts", 30, 0, "ch01"]]
+    },
+    "basket-layers": {
+      "summary": "Every basket call now goes through one client, so a failure is handled in one place.",
+      "history": "The client moved twice on this branch before it settled in src/basket.",
+      "quotes": [],
+      "notRuled": [],
+      "pros": ["A failed call is retried the same way everywhere."],
+      "cons": [],
+      "open": [],
+      "excerpts": [],
+      "tests": [],
+      "arch": {
+        "caption": "Before, each screen called fetch itself.",
+        "before": { "src": "BasketPage -> fetch\nMiniBasket -> fetch" },
+        "after": {
+          "light": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 40 20\"><rect width=\"40\" height=\"20\" fill=\"#fff\"/></svg>",
+          "dark": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 40 20\"><rect width=\"40\" height=\"20\" fill=\"#111\"/></svg>"
+        }
+      },
+      "shots": [],
+      "noShots": "Nothing a user sees changed.",
+      "files": [["src/basket/client.ts", 40, 22, "ch01"]],
+      "mood": "calm"
+    }
+  }
+}</script>
+<script type="application/json" id="d-ch02">{
+  "items": {
+    "pay-retry": {
+      "summary": "When a card is declined the form stays as it was, with Try again beside the error.",
+      "history": "",
+      "quotes": [],
+      "notRuled": ["How many times a card can be tried."],
+      "pros": [],
+      "cons": ["A second decline looks the same as the first."],
+      "open": [],
+      "excerpts": [],
+      "tests": [],
+      "arch": null,
+      "shots": [],
+      "noShots": "",
+      "files": [["src/pay/retry.tsx", 18, 2, "ch02"], ["src/pay/retry.tsx", 18, 2, "ch02"]]
+    }
+  }
+}</script>
+<script type="application/json" id="x-ch01">{"src/basket/total.ts":"diff --git a/src/basket/total.ts b/src/basket/total.ts\n@@ -1,2 +1 @@\n-total -= voucher;\n-total -= sale;\n+total -= Math.max(voucher, sale);\n"}</script>
+<script>
+(() => {
+  // The page's own code, which the importer never reads.
+  const G = JSON.parse(document.getElementById('gi').textContent);
+  document.getElementById('main').textContent = `${G.items.length} items`;
+})();
+</script>
+
+</body></html>

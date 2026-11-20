@@ -1,0 +1,92 @@
+import { ImageOff } from "lucide-react";
+import type { ReactNode } from "react";
+import { cn } from "cn";
+import { Skeleton } from "@/components/ui/skeleton";
+import type { FileChange, StoredImage } from "../core/types";
+import type { Api } from "./api";
+import { useBlob } from "./useBlob";
+
+/**
+ * One section of a review page: a card on the page's canvas, under its heading. `aside` sits at the heading's end, such
+ * as a count or one action.
+ */
+export function Section({
+  heading,
+  aside,
+  note,
+  children,
+  ...data
+}: {
+  heading: ReactNode;
+  aside?: ReactNode;
+  /** A muted line under the heading, saying how to read the section. */
+  note?: ReactNode;
+  children: ReactNode;
+} & { id?: string } & { [attr: `data-${string}`]: unknown }) {
+  return (
+    <section className="grid min-w-0 gap-3 rounded-lg bg-card p-4 shadow-xs ring-1 ring-border" {...data}>
+      <div className="grid gap-1">
+        <div className="flex min-w-0 items-center gap-2">
+          <h2 className="min-w-0 text-base font-semibold">{heading}</h2>
+          {aside !== undefined && <div className="ml-auto flex shrink-0 items-center gap-2">{aside}</div>}
+        </div>
+        {note !== undefined && <p className="text-xs text-fg-muted">{note}</p>}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+/** A dashed box that says what isn't there, where a picture or a piece of code would be. */
+export function Absent({ children, className }: { children: ReactNode; className?: string }) {
+  return <div className={cn("grid min-h-shot place-items-center rounded-md border border-dashed border-border-strong p-4 text-center text-sm text-fg-muted", className)}>{children}</div>;
+}
+
+/**
+ * A stored picture, shown through <img> from an object URL. It holds its room while it loads and says so when it can't
+ * be had. An SVG goes through the same <img>, so a diagram can never run script in the window.
+ */
+export function BlobImage({ api, image, alt, className }: { api: Api; image: StoredImage; alt: string; className?: string }) {
+  const blob = useBlob(api, image.blob);
+  if (blob.kind === "loading") return <Skeleton className="min-h-shot w-full" data-image-loading />;
+  if (blob.kind === "failed") {
+    return (
+      <Absent>
+        <span className="flex items-center gap-2">
+          <ImageOff aria-hidden className="size-4" />
+          The picture didn't load.
+        </span>
+      </Absent>
+    );
+  }
+  return <img src={blob.url} alt={alt} loading="lazy" draggable={false} className={className} data-image={image.name} />;
+}
+
+/** A file's lines added and removed, as git counts them. */
+export function Lines({ change, className }: { change: Pick<FileChange, "added" | "removed" | "binary">; className?: string }) {
+  if (change.binary) return <span className={cn("shrink-0 text-xs text-fg-muted", className)}>binary</span>;
+  return (
+    <span className={cn("flex shrink-0 gap-1.5 text-xs tabular-nums", className)} data-lines>
+      <span className="text-success">+{change.added.toLocaleString("en-GB")}</span>
+      <span className="text-danger">−{change.removed.toLocaleString("en-GB")}</span>
+    </span>
+  );
+}
+
+/** A repo path in the code face. It breaks anywhere rather than run out of its box. */
+export function PathText({ path, className }: { path: string; className?: string }) {
+  return <span className={cn("min-w-0 font-mono text-xs wrap-anywhere", className)}>{path}</span>;
+}
+
+/** A plain list of sentences, as For, Against and the questions are. */
+export function Points({ items, className }: { items: readonly string[]; className?: string }) {
+  return (
+    <ul className={cn("grid min-w-0 list-disc gap-1.5 pl-5 text-sm/relaxed", className)}>
+      {items.map((text, i) => (
+        <li key={i} className="min-w-0 wrap-anywhere">
+          {text}
+        </li>
+      ))}
+    </ul>
+  );
+}

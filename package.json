@@ -1,0 +1,53 @@
+{
+  "name": "review-assistant",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A living code review attached to T3 Code threads",
+  "type": "module",
+  "main": "dist/electron/main.cjs",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "prepare": "node scripts/build.mjs",
+    "start": "node scripts/build.mjs && electron .",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.web.json",
+    "lint:design": "node scripts/design/lint.mjs",
+    "lint:skill": "node scripts/lint-skill.mjs",
+    "design:tokens": "node scripts/design/tokens.mjs",
+    "install-skill": "node scripts/install-skill.mjs",
+    "seed": "node scripts/seed-demo.mjs",
+    "verify:1": "node scripts/verify/1-cli.mjs",
+    "verify:2": "node scripts/verify/2-window.mjs"
+  },
+  "dependencies": {
+    "@base-ui/react": "1.9.0",
+    "class-variance-authority": "0.7.1",
+    "cn": "0.5.2",
+    "lucide-react": "0.564.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tailwindcss": "4.3.4",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.3.4",
+    "@types/node": "22.20.5",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.2.1",
+    "electron": "44.10.2",
+    "esbuild": "0.28.2",
+    "playwright": "1.64.1",
+    "shadcn": "4.23.0",
+    "tw-animate-css": "1.4.0",
+    "typescript": "7.0.2",
+    "vite": "8.3.6",
+    "vitest": "5.1.0"
+  },
+  "bin": {
+    "review": "bin/review.mjs"
+  }
+}

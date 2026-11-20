@@ -1,0 +1,81 @@
+---
+name: use-review
+description: Write and keep current a Review Assistant review, a guide to everything on one branch that is not yet on another, as items Rob approves or starts T3 threads from. Use when a turn starts with `[review]`; when asked to pick up a review thread; or when asked to write a review of a branch, or a review guide, in Review Assistant. The review is the guide Rob judges the code from, and the verdicts are his. A request for findings on a diff or pull request is a code review, not this.
+---
+
+# Use Review
+
+A review is a guide to everything on one branch (the **tip**) that is not yet on another (the **base**): chapters of **items**, each one behaviour or decision Rob can say yes or no to. Rob reads it in Review Assistant, approves items, and starts **threads** from them, which arrive here as `[review]` messages. The app reads every diff from git itself. Your part is the code and the item's words about it. The two move together, so a turn that changes the code rewrites the item.
+
+Pick the branch that matches the turn:
+
+- For a turn that starts with `[review] review <id> · thread <n> · item <item>`, follow **Work a thread**.
+- For one that ends `· thread <n> · review`, follow **Work a thread**. Rob's message is about the review as a whole.
+- For one that ends `· thread <n> · generate`, follow **Write the review**.
+- For one that ends `· thread <n> · cover`, follow **Cover new changes**.
+- For "write a review of <branch>" or "make a review guide", with no `[review]` line, follow **Start a review**.
+- For "pick up the review thread on <item>", with no `[review]` line, follow **Take over a thread**.
+
+Every branch runs `review` commands. Read [the review loop](references/review-loop.md) before the first one. It holds the command reference, the working copy, what each thread mode allows, and what to do with each error and warning.
+
+## Working contract
+
+- `review context` is the source of truth for a thread, not the message. It gives the scope, Rob's words, the mode, the branch and the exact `next` commands.
+- The words follow the code. Commit the code with git first and the item second, because the app records an item's words against the commit your branch is on.
+- An item says what the code does now. Rewrite it whole. A changelog of this thread belongs in the commit's `--note`.
+- Approval is Rob's. Report what you did, and leave the verdict to him.
+- A ruling is Rob's recorded words. Quote him only from a record you can name. Every other choice is `not-ruled`.
+- Every branch ends with a short reply in the thread. The detail lives in the item.
+
+## Work a thread
+
+1. If the message gives a `node "<path>"` form of the command or names `REVIEW_HOME`, use them on every `review` command. T3 started this thread with its own environment.
+2. Run `review context <id>`. Read Rob's message, the mode, the branch, and the item with its files as the diff has them now. When the message is a question, answer it in the reply, rewrite the item only if its words caused the question, and go to step 8.
+3. Post a `review note` as each stage of the work starts, so the item shows what is happening.
+4. When Rob asks for a change to the code, make it where the mode allows, run the project's checks for what you touched, and commit with git.
+5. Run `review pull <id> --item <item>` into a fresh copy. Rewrite `item.json` to describe the code as it now is, following [Write each field](references/writing-a-review.md#write-each-field). Rewrite every other item whose files you changed, as the loop reference's **Freshness** says.
+6. Run `review validate <id>` and fix every issue you caused. Then run `review commit <id> --note "<what changed>"`.
+7. Run `review context <id>` again and read the item's freshness. `current` is done. `pending` is done on a worktree thread whose branch waits for a merge. `behind` means code landed after the words, so commit the code and then the item again.
+8. Reply in a few lines: what changed, the branch and commit, and what Rob should look at. A question for Rob is the reply itself, asked plainly.
+
+## Write the review
+
+The app made the review and started this thread to fill it.
+
+1. Run `review context <id>`. It gives the two refs as they resolve now, and the changed files no item covers yet, which at the start is all of them.
+2. Read [writing a review](references/writing-a-review.md), then the diff and the project's decision records, as it says.
+3. Plan the chapters, then work one chapter at a time: write its items, commit, post a note, move on. Rob watches the review fill in.
+4. Run `review context <id>` until it lists no uncovered file.
+5. Reply in a few lines: how many chapters and items, and the open questions that most need Rob.
+
+## Cover new changes
+
+The tip moved after the review was written, and some changed files have no item.
+
+1. Run `review context <id>` for the uncovered files, then `review pull <id>` for every item.
+2. Place each file as **Cover new changes** in [writing a review](references/writing-a-review.md#cover-new-changes) says: in the item whose behaviour it belongs to, or in a new item.
+3. Commit, and run `review context <id>` until it lists no uncovered file.
+4. Reply in a few lines: the items you added and the items you changed.
+
+## Start a review
+
+Rob asked for a review in this thread, with no `[review]` line.
+
+1. Settle the two refs. The tip is the branch Rob named, else the one checked out here. The base is the branch Rob named, else the repo's main branch. Ask only when neither reading fits.
+2. Run `review list`. If a review of the same two refs exists, tell Rob in one line and carry on with that one from **Cover new changes**.
+3. Run `review new --title "<title>" --base <ref> --tip <ref>`. It prints the review's id (`r_…`).
+4. Follow **Write the review** from step 1.
+
+## Take over a thread
+
+Rob asked this thread to carry on work a review thread began.
+
+1. Run `review list` for the review's id, then `review context <id> --item <item>`.
+2. Follow **Work a thread** from step 3, in the checkout and on the branch Rob names. Notes and commits from this thread still reach the item.
+
+## Boundaries
+
+- Reach Review Assistant only through the `review` CLI. Its data folder (`REVIEW_HOME` if set, else `%APPDATA%\review-assistant` on Windows, `~/Library/Application Support/review-assistant` on macOS or `~/.config/review-assistant` on Linux) belongs to the app, so leave it unread and unwritten.
+- In `review.json`, edit only `chapters` and `items`. The other fields belong to the app.
+- Merge, rebase or push a thread's branch only when Rob asks.
+- Run `review remove` only when Rob asks, or on an item you wrote earlier in the same thread.

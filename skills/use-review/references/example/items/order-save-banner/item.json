@@ -1,0 +1,82 @@
+{
+  "chapter": 1,
+  "title": "A failed save shows on the order form, and keeps what you typed",
+  "visible": true,
+  "ruling": "ruled",
+  "partly": true,
+  "summary": "On main, a save that failed raised a red toast reading \"Something went wrong\" and cleared the form four seconds later. On this branch the form stays as it was. A banner above the Save button names the fault, for example \"Couldn't save the order: the delivery date is in the past\", and Save is ready to press again straight away. This case no longer raises a toast.",
+  "history": "The first version on this branch kept the toast and added the banner beside it. Commit 4c1e9aa removed the toast after one failure showed both.",
+  "quotes": [
+    {
+      "question": "Where should a failed save say so?",
+      "answer": "On the form, next to the button I just pressed. Not in a toast I have to catch.",
+      "date": "2026-11-03",
+      "source": "docs/decisions/errors.md, \"Failed saves\""
+    },
+    {
+      "question": "A failed save never clears the form.",
+      "answer": null,
+      "date": "2026-11-03",
+      "source": "notes of the save-errors thread"
+    }
+  ],
+  "notRuled": [
+    "The banner's wording, which puts what failed before why.",
+    "Dropping the toast for this case, where the first version showed both."
+  ],
+  "pros": [
+    "What you typed survives a failed save, so a wrong delivery date costs one correction and no re-entry.",
+    "Every order failure gets its words from one function, describeSaveFailure, so they all read the same way."
+  ],
+  "cons": [
+    "No end-to-end test fails a save, so nothing checks the banner against the real API's error bodies.",
+    "A failure the API gives no reason for reads \"Couldn't save the order\" with no why.",
+    "toastStore.error() has no caller left in src/orders and is still exported."
+  ],
+  "open": [
+    "When the API gives no reason, should the banner say to try again, or to contact support?"
+  ],
+  "excerpts": [
+    {
+      "file": "src/orders/OrderForm.tsx",
+      "caption": "The catch block keeps the failure on the form. It used to raise a toast and reset the fields.",
+      "before": "} catch (error) {\n  toastStore.error(\"Something went wrong\");\n  reset();\n}",
+      "after": "} catch (error) {\n  setFailure(describeSaveFailure(error));\n}"
+    },
+    {
+      "file": "src/orders/saveFailure.ts",
+      "caption": "New: what failed comes first, then the API's reason when it gives one.",
+      "before": null,
+      "after": "export function describeSaveFailure(error: unknown): string {\n  const reason = reasonOf(error);\n  return reason === null ? \"Couldn't save the order\" : `Couldn't save the order: ${reason}`;\n}"
+    }
+  ],
+  "tests": [
+    {
+      "file": "src/orders/OrderForm.test.tsx",
+      "name": "keeps the form and shows why the save failed",
+      "kind": "unit",
+      "proves": "A rejected save leaves every field as typed and shows the reason above Save.",
+      "mutation": "Calling reset() in the catch block again fails it."
+    },
+    {
+      "file": "src/orders/OrderForm.test.tsx",
+      "name": "lets Save be pressed again after a failure",
+      "kind": "unit",
+      "proves": "Save is enabled as soon as the failed request settles.",
+      "mutation": null
+    }
+  ],
+  "arch": {
+    "caption": "Before, the form handed a failure to the toast store. Now it keeps the failure and draws it.",
+    "before": { "kind": "text", "src": "OrderForm -> saveOrder()\nOrderForm -> toastStore.error()" },
+    "after": { "kind": "svg", "light": "arch-after.light.svg", "dark": "arch-after.dark.svg" }
+  },
+  "shots": [],
+  "noShots": "The order form's Storybook story has no failed-save state yet, so there is no picture of the banner.",
+  "files": [
+    "src/orders/OrderForm.tsx",
+    "src/orders/OrderForm.test.tsx",
+    "src/orders/saveFailure.ts",
+    "docs/decisions/errors.md"
+  ]
+}

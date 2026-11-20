@@ -1,0 +1,120 @@
+import { z } from "zod";
+import type { ThreadMode } from "./types";
+
+/**
+ * How Rob left the window, and what he chose in Settings. The window's origin changes with each launch's port, so its
+ * own storage forgets these; the server keeps them, one row per preference.
+ */
+export type UiPrefs = {
+  /** Pane widths in px; null is the pane's own default. */
+  readonly panes: { readonly sidebar: number | null; readonly viewer: number | null };
+  /** How a file's diff is laid out, and whether a unified diff wraps. */
+  readonly diff: DiffPrefs;
+  /** The mode the thread composer starts on: Rob's last choice. */
+  readonly threadMode: ThreadMode;
+  readonly settings: AppSettings;
+};
+
+export type DiffPrefs = { readonly layout: "split" | "unified"; readonly wrap: boolean };
+export const DEFAULT_DIFF: DiffPrefs = { layout: "split", wrap: false };
+
+/** `system` follows the OS. */
+export type ThemeChoice = "system" | "light" | "dark";
+/** System alerts for a thread that needs Rob while the window is in the background. */
+export type NotifyChoice = "off" | "silent" | "sound";
+
+/** The choices Settings holds. The main process acts on `theme` and `skillUpdate`; the window acts on the rest. */
+export type AppSettings = {
+  readonly theme: ThemeChoice;
+  readonly notifications: NotifyChoice;
+  /** Copy the bundled /use-review skill to ~/.claude each time the app starts. */
+  readonly skillUpdate: boolean;
+};
+
+export const DEFAULT_SETTINGS: AppSettings = { theme: "system", notifications: "sound", skillUpdate: true };
+
+export type UiPrefsPatch = {
+  readonly panes?: { readonly sidebar?: number; readonly viewer?: number };
+  readonly diff?: DiffPrefs;
+  readonly threadMode?: ThreadMode;
+  readonly settings?: Partial<AppSettings>;
+};
+
+export const NO_PREFS: UiPrefs = {
+  panes: { sidebar: null, viewer: null },
+  diff: DEFAULT_DIFF,
+  threadMode: "worktree",
+  settings: DEFAULT_SETTINGS,
+};
+
+const width = z.number().int().min(120).max(2400);
+const diff: z.ZodType<DiffPrefs> = z.strictObject({ layout: z.enum(["split", "unified"]), wrap: z.boolean() });
+const threadMode = z.enum(["worktree", "tip"]);
+
+/** One schema per setting, so each stored row reads back on its own and a bad one costs only itself. */
+const SETTING = {
+  theme: z.enum(["system", "light", "dark"]),
+  notifications: z.enum(["off", "silent", "sound"]),
+  skillUpdate: z.boolean(),
+} satisfies { [K in keyof AppSettings]: z.ZodType<AppSettings[K]> };
+const isSetting = (name: string): name is keyof AppSettings => Object.hasOwn(SETTING, name);
+
+export const uiPrefsPatch: z.ZodType<UiPrefsPatch> = z.strictObject({
+  panes: z.strictObject({ sidebar: width.optional(), viewer: width.optional() }).optional(),
+  diff: diff.optional(),
+  threadMode: threadMode.optional(),
+  settings: z.strictObject(SETTING).partial().optional(),
+});
+
+/** The settings `patch` names, without the ones it leaves out. */
+const namedSettings = (patch: Partial<AppSettings> | undefined): [keyof AppSettings, unknown][] =>
+  Object.entries(patch ?? {}).filter(([name, value]) => isSetting(name) && value !== undefined) as [keyof AppSettings, unknown][];
+
+/** One stored row per preference, so changing one never rewrites another. */
+export function prefRows(patch: UiPrefsPatch): [key: string, value: unknown][] {
+  const rows: [string, unknown][] = [];
+  if (patch.panes?.sidebar !== undefined) rows.push(["pane.sidebar", patch.panes.sidebar]);
+  if (patch.panes?.viewer !== undefined) rows.push(["pane.viewer", patch.panes.viewer]);
+  if (patch.diff !== undefined) rows.push(["diff", patch.diff]);
+  if (patch.threadMode !== undefined) rows.push(["thread.mode", patch.threadMode]);
+  for (const [name, value] of namedSettings(patch.settings)) rows.push([`setting.${name}`, value]);
+  return rows;
+}
+
+/** The stored rows read back. A row an older or newer build wrote in another shape is skipped, not trusted. */
+export function readPrefs(rows: readonly { readonly key: string; readonly json: string }[]): UiPrefs {
+  let prefs: UiPrefs = NO_PREFS;
+  for (const { key, json } of rows) {
+    let value: unknown;
+    try {
+      value = JSON.parse(json);
+    } catch {
+      continue;
+    }
+    if (key === "pane.sidebar" || key === "pane.viewer") {
+      const w = width.safeParse(value);
+      if (w.success) prefs = { ...prefs, panes: { ...prefs.panes, [key.slice(5)]: w.data } };
+    } else if (key === "diff") {
+      const d = diff.safeParse(value);
+      if (d.success) prefs = { ...prefs, diff: d.data };
+    } else if (key === "thread.mode") {
+      const m = threadMode.safeParse(value);
+      if (m.success) prefs = { ...prefs, threadMode: m.data };
+    } else if (key.startsWith("setting.")) {
+      const name = key.slice(8);
+      const s = isSetting(name) ? SETTING[name].safeParse(value) : null;
+      if (s?.success) prefs = { ...prefs, settings: { ...prefs.settings, [name]: s.data } };
+    }
+  }
+  return prefs;
+}
+
+/** `prefs` with `patch` applied, as the server will store it, so the window needn't wait for the answer. */
+export function applyPrefs(prefs: UiPrefs, patch: UiPrefsPatch): UiPrefs {
+  return {
+    panes: { ...prefs.panes, ...patch.panes },
+    diff: patch.diff ?? prefs.diff,
+    threadMode: patch.threadMode ?? prefs.threadMode,
+    settings: { ...prefs.settings, ...Object.fromEntries(namedSettings(patch.settings)) },
+  };
+}

@@ -1,0 +1,96 @@
+import { randomBytes } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { resolve } from "node:path";
+import type { SkillHost } from "../core/about";
+import { createT3Bridge } from "../core/bridge/t3";
+import { DEFAULT_SETTINGS, type AppSettings } from "../core/prefs";
+import { Reviews } from "../core/reviews";
+import type { AgentBridge } from "../core/types";
+import { blobsDir, cliPath, dbFile, packageVersion, reviewHome, writeApi } from "./appData";
+import { createHttpHandler } from "./http";
+
+const TRACKER_MS = 3000;
+
+export type ServerOptions = {
+  /** Defaults to REVIEW_HOME, then %APPDATA%\review-assistant. */
+  readonly home?: string;
+  readonly bridge?: AgentBridge;
+  /** How often the tracker asks T3 and git what moved; 0 turns it off, for tests that tick by hand. */
+  readonly trackerMs?: number;
+  /** The app's native folder dialog, resolving to the chosen folder or null when cancelled; the headless server has none. */
+  readonly pickFolder?: () => Promise<string | null>;
+  /** The agent skill the app keeps; the headless server and an app on another home have none. */
+  readonly skill?: SkillHost;
+  /** Called with the stored settings once the database opens, before the server listens, and again on each change. */
+  readonly onSettings?: (settings: AppSettings) => void;
+};
+
+export type RunningServer = {
+  /** Opens the UI: `http://127.0.0.1:<port>/#ui=<uiToken>`. */
+  readonly url: string;
+  readonly port: number;
+  readonly uiToken: string;
+  /** The service behind the routes, for tests that move it by hand. */
+  readonly service: Reviews;
+  close(): Promise<void>;
+};
+
+const token = () => randomBytes(32).toString("base64url");
+
+/** A home other than the default, which an agent in a thread the app starts can't know, since T3 gives it its own environment. */
+function agentHomeOf(home: string): string | null {
+  const fallback = reviewHome({ ...process.env, REVIEW_HOME: "" });
+  return resolve(home).toLowerCase() === resolve(fallback).toLowerCase() ? null : resolve(home);
+}
+
+export async function startServer(options: ServerOptions = {}): Promise<RunningServer> {
+  const home = options.home ?? reviewHome();
+  mkdirSync(blobsDir(home), { recursive: true });
+  const cli = cliPath();
+  const service = Reviews.open({
+    dbPath: dbFile(home),
+    blobsDir: blobsDir(home),
+    bridge: options.bridge ?? createT3Bridge(),
+    cli,
+    agentHome: agentHomeOf(home),
+  });
+  const agentToken = token();
+  const uiToken = token();
+  const version = packageVersion();
+
+  let port = 0;
+  const stored = service.prefs();
+  options.onSettings?.(stored.ok ? stored.data.settings : DEFAULT_SETTINGS);
+  const http = createHttpHandler(
+    { service, agentToken, uiToken, version, pickFolder: options.pickFolder ?? null, home, cli, skill: options.skill ?? null, onSettings: options.onSettings },
+    () => port,
+  );
+  const server: Server = createServer(http.listener);
+  await new Promise<void>((done, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => done());
+  });
+  port = (server.address() as AddressInfo).port;
+  writeApi(home, { port, agentToken, pid: process.pid, version, startedAt: new Date().toISOString() });
+
+  const trackerMs = options.trackerMs ?? TRACKER_MS;
+  const tracker = trackerMs > 0 ? setInterval(() => void service.tick().catch(() => {}), trackerMs) : null;
+  return {
+    url: `http://127.0.0.1:${port}/#ui=${uiToken}`,
+    port,
+    uiToken,
+    service,
+    async close() {
+      if (tracker !== null) clearInterval(tracker);
+      http.closeStreams();
+      await new Promise<void>((done) => {
+        server.close(() => done());
+        // A request still open, such as a thread start waiting on T3, would otherwise hold the server up.
+        server.closeAllConnections();
+      });
+      service.close();
+    },
+  };
+}

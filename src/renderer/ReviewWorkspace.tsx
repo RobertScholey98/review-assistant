@@ -1,0 +1,445 @@
+import { CloudOff, FileX } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { ScrollPane } from "@/components/ui/scroll-pane";
+import { SidebarInset } from "@/components/ui/sidebar";
+import { Skeleton } from "@/components/ui/skeleton";
+import { isBusy, nextUnreviewed } from "../core/machines";
+import type { UiPrefs, UiPrefsPatch } from "../core/prefs";
+import type { ItemId, ItemView, ReviewId, ReviewView, RobAction, ThreadMode } from "../core/types";
+import type { Api } from "./api";
+import { clampWidth, usePaneWidth, type PaneLimits } from "./hooks/use-pane-width";
+import { ItemPage } from "./ItemPage";
+import { failedTitle, type Notice } from "./notice";
+import { Overview } from "./Overview";
+import { ReviewPanel, type ItemFilter, type SidebarTab } from "./ReviewSidebar";
+import type { Act } from "./Threads";
+import { useNow } from "./time";
+import { ReviewBar, TopBar } from "./TopBar";
+import type { TreeFilter } from "./tree";
+import { VerdictBar, VerdictBarSkeleton, type VerdictHandle } from "./VerdictBar";
+import { stepViewer, Viewer, type ViewerState } from "./Viewer";
+
+/** How often the open review asks T3 and git for news, besides on window focus. */
+const CHECK_MS = 15_000;
+const VIEWER: PaneLimits = { fallback: 640, min: 360, max: 1600 };
+/** The least the page keeps beside the panel, so an item is still readable with a diff open. */
+const PAGE_MIN = 400;
+
+/** What the main panel shows of an open review. */
+export type Page = { readonly kind: "overview" } | { readonly kind: "item"; readonly item: ItemId };
+
+/** Whether a key press belongs to something Rob is typing in or a layer over the page, which keep their own keys. */
+function busyElsewhere(target: EventTarget | null): boolean {
+  const el = target instanceof HTMLElement ? target : null;
+  if (el?.closest("input, textarea, select, [contenteditable='true']") != null) return true;
+  return document.querySelector("[data-slot='dialog-content'], [data-slot='select-content'], [data-slot='popover-content']") !== null;
+}
+
+function PageSkeleton() {
+  return (
+    <div className="mx-auto grid w-full max-w-page gap-4 px-6 pt-6" aria-busy data-page-loading>
+      <Skeleton className="h-7 w-2/3" />
+      <Skeleton className="h-4 w-1/3" />
+      <Skeleton className="h-16 w-full max-w-sheet" />
+      <div className="grid gap-3 rounded-lg bg-card p-4 ring-1 ring-border">
+        <Skeleton className="h-5 w-1/4" />
+        <Skeleton className="h-4 w-full" />
+        <Skeleton className="h-4 w-3/4" />
+      </div>
+      <div className="grid gap-3 rounded-lg bg-card p-4 ring-1 ring-border">
+        <Skeleton className="h-5 w-1/3" />
+        <Skeleton className="h-shot w-full" />
+      </div>
+    </div>
+  );
+}
+
+/** One open review. It is keyed by review, so everything here starts fresh when another one opens. */
+export function ReviewWorkspace({
+  api,
+  reviewId,
+  title,
+  revision,
+  page,
+  onPage,
+  sidebar,
+  homePanel,
+  onHome,
+  prefs,
+  savePrefs,
+  showNotice,
+  clearNotice,
+  toast,
+}: {
+  api: Api;
+  reviewId: ReviewId;
+  /** The review's title from the list, shown until the review itself has loaded. */
+  title: string;
+  /** Bumped each time the server says this review changed. */
+  revision: number;
+  page: Page;
+  onPage: (page: Page) => void;
+  sidebar: (panel: ReactNode) => ReactNode;
+  /** The home list in the sidebar's place, while Rob picks another review with this one still open. */
+  homePanel: ReactNode | null;
+  onHome: () => void;
+  prefs: UiPrefs;
+  savePrefs: (patch: UiPrefsPatch) => void;
+  showNotice: (notice: Notice) => void;
+  clearNotice: () => void;
+  toast: ReactNode;
+}) {
+  const [view, setView] = useState<ReviewView | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [item, setItem] = useState<ItemView | null>(null);
+  const [itemError, setItemError] = useState<string | null>(null);
+  const [viewer, setViewer] = useState<ViewerState | null>(null);
+  const [tab, setTab] = useState<SidebarTab>("items");
+  const [filter, setFilter] = useState<ItemFilter>("all");
+  const [treeFilter, setTreeFilter] = useState<TreeFilter>("all");
+  const [attempt, setAttempt] = useState(0);
+  const [itemTurn, setItemTurn] = useState(0);
+  const itemId = page.kind === "item" ? page.item : null;
+  const shown = item !== null && item.id === itemId ? item : null;
+  const loaded = useRef(false);
+  const scroller = useRef<HTMLDivElement>(null);
+  const verdict = useRef<VerdictHandle>(null);
+  const reveal = useRef(false);
+  const now = useNow(view?.threads.some((t) => t.open && isBusy(t.phase.kind)) === true ? 10_000 : undefined);
+
+  // The review, read again whenever the server says it changed.
+  useEffect(() => {
+    let live = true;
+    void api.view(reviewId).then((r) => {
+      if (!live) return;
+      if (r.ok) {
+        loaded.current = true;
+        setView(r.data);
+        setLoadError(null);
+      } else if (loaded.current) showNotice({ title: failedTitle("load"), detail: r.error.message });
+      else setLoadError(r.error.message);
+    });
+    return () => {
+      live = false;
+    };
+  }, [api, reviewId, revision, attempt, showNotice]);
+
+  // The item on the page, read again with the review, and after each of Rob's actions.
+  useEffect(() => {
+    if (itemId === null) return;
+    let live = true;
+    void api.item(reviewId, itemId).then((r) => {
+      if (!live) return;
+      if (r.ok) {
+        setItem(r.data);
+        setItemError(null);
+      } else setItemError(r.error.message);
+    });
+    return () => {
+      live = false;
+    };
+  }, [api, reviewId, itemId, revision, itemTurn]);
+
+  const send = useCallback(
+    async (action: RobAction): Promise<ReviewView | null> => {
+      const result = await api.act(reviewId, action);
+      if (!result.ok) {
+        showNotice({ title: failedTitle(action), detail: result.error.message });
+        return null;
+      }
+      clearNotice();
+      setView(result.data);
+      setItemTurn((n) => n + 1);
+      return result.data;
+    },
+    [api, reviewId, showNotice, clearNotice],
+  );
+  const act: Act = useCallback(async (action) => (await send(action)) !== null, [send]);
+  // A draft is kept without a notice or a refetch: losing one is no reason to interrupt Rob mid-sentence.
+  const saveDraft = useCallback((target: ItemId, text: string) => void api.act(reviewId, { kind: "set_draft", item: target, text }), [api, reviewId]);
+
+  // T3 and git are asked for news on focus and every so often. The server tells the window of anything it finds.
+  useEffect(() => {
+    const check = () => {
+      if (document.hidden) return;
+      void api.act(reviewId, { kind: "check" }).then((r) => r.ok && setView(r.data));
+    };
+    const timer = setInterval(check, CHECK_MS);
+    addEventListener("focus", check);
+    return () => {
+      clearInterval(timer);
+      removeEventListener("focus", check);
+    };
+  }, [api, reviewId]);
+
+  // A new item starts at its top.
+  useLayoutEffect(() => {
+    scroller.current?.scrollTo({ top: 0 });
+  }, [itemId, page.kind]);
+
+  // A thread Rob just started is brought into view once the item shows it.
+  useEffect(() => {
+    if (!reveal.current || shown === null || shown.threads.length === 0) return;
+    reveal.current = false;
+    scroller.current?.querySelector("[data-section='threads']")?.scrollIntoView({ block: "start", behavior: "smooth" });
+  }, [shown]);
+
+  // An item rewritten while Rob is on it says so, since its words change under him without a click.
+  const seen = useRef<{ readonly id: ItemId; readonly n: number } | null>(null);
+  useEffect(() => {
+    if (shown === null) return;
+    const before = seen.current;
+    seen.current = { id: shown.id, n: shown.revision.n };
+    if (before === null || before.id !== shown.id || shown.revision.n <= before.n) return;
+    showNotice({ title: "This item was rewritten", detail: shown.revision.thread === null ? "Its words changed just now." : `Thread ${shown.revision.thread} changed its words just now.`, tone: "success" });
+  }, [shown, showNotice]);
+
+  // Moving to another item keeps the panel open, on that item's first screenshot or its first file's diff.
+  useEffect(() => {
+    setViewer((v) => {
+      if (v === null) return v;
+      if (page.kind === "overview") return v.kind === "shot" || (v.item !== null && v.thread === null) ? null : v;
+      if (shown === null) return v;
+      if (v.item === null || v.item === shown.id) return v;
+      const firstFile = shown.files.find((f) => f.change !== null);
+      if (v.kind === "shot" && shown.content.shots.length > 0) return { kind: "shot", item: shown.id, index: 0, side: v.side };
+      return firstFile === undefined ? null : { kind: "diff", path: firstFile.path, thread: null, item: shown.id };
+    });
+  }, [shown, page.kind]);
+
+  const items = view?.items ?? [];
+  const position = itemId === null ? -1 : items.findIndex((i) => i.id === itemId);
+  const go = useCallback((target: ItemId) => onPage({ kind: "item", item: target }), [onPage]);
+  const nextOpen = useMemo(() => nextUnreviewed(items, itemId), [items, itemId]);
+  const goNext = nextOpen === null ? null : () => go(nextOpen.id);
+  const approveNext = useCallback(async () => {
+    if (shown === null) return;
+    const after = shown.approval.state === "approved" ? view : await send({ kind: "approve", item: shown.id });
+    if (after === null) return;
+    const next = nextUnreviewed(after.items, shown.id);
+    onPage(next === null ? { kind: "overview" } : { kind: "item", item: next.id });
+  }, [shown, view, send, onPage]);
+
+  const mode: ThreadMode = view?.tipCheckout === null ? "worktree" : prefs.threadMode;
+  const setMode = useCallback((threadMode: ThreadMode) => savePrefs({ threadMode }), [savePrefs]);
+
+  // The page's own keys. A text box, a dialog and a menu keep theirs.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || busyElsewhere(e.target)) return;
+      const key = e.key.toLowerCase();
+      if (viewer !== null && view !== null) {
+        if (key === "escape") return setViewer(null);
+        if (key === "[" || key === "]") {
+          const next = stepViewer(viewer, key === "[" ? -1 : 1, view, shown);
+          if (next !== null) setViewer(next);
+          return;
+        }
+        if (key === "b" && viewer.kind === "shot") {
+          const shot = shown?.content.shots[viewer.index];
+          if (shot?.before != null && shot.after != null) setViewer({ ...viewer, side: viewer.side === "before" ? "after" : "before" });
+          return;
+        }
+      }
+      const at = items[position + 1];
+      const before = items[position - 1];
+      if (key === "j" && at !== undefined) go(at.id);
+      else if (key === "k" && position > 0 && before !== undefined) go(before.id);
+      else if (key === "n" && nextOpen !== null) go(nextOpen.id);
+      else if (key === "a" && shown !== null) void approveNext();
+      else if (key === "t" && shown !== null) {
+        e.preventDefault();
+        verdict.current?.focus();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [viewer, view, shown, items, position, nextOpen, go, approveNext]);
+
+  // The panel never takes more than leaves the page readable, however wide Rob left it in a wider window.
+  const row = useRef<HTMLDivElement>(null);
+  const [room, setRoom] = useState(0);
+  useLayoutEffect(() => {
+    const el = row.current;
+    if (el === null) return;
+    const read = () => setRoom(el.clientWidth);
+    read();
+    const sizes = new ResizeObserver(read);
+    sizes.observe(el);
+    return () => sizes.disconnect();
+  }, []);
+  const [viewerWidth, setViewerWidth] = usePaneWidth(prefs.panes.viewer, VIEWER, (w) => savePrefs({ panes: { viewer: w } }));
+  const limits = useMemo<PaneLimits>(() => ({ ...VIEWER, max: Math.max(VIEWER.min, room - PAGE_MIN) }), [room]);
+  const width = clampWidth(viewerWidth, limits);
+
+  const file = viewer?.kind === "diff" && viewer.item === null && viewer.thread === null ? viewer.path : null;
+  const panel = homePanel ?? (
+    <ReviewPanel
+      review={view}
+      failed={loadError !== null}
+      current={itemId}
+      overview={page.kind === "overview"}
+      tab={tab}
+      onTab={setTab}
+      filter={filter}
+      onFilter={setFilter}
+      treeFilter={treeFilter}
+      onTreeFilter={setTreeFilter}
+      file={file}
+      onFile={(path) => setViewer(path === null ? null : { kind: "diff", path, thread: null, item: null })}
+      onHome={onHome}
+      onOverview={() => onPage({ kind: "overview" })}
+      onItem={go}
+    />
+  );
+
+  const scroll = (children: ReactNode) => (
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <ScrollPane ref={scroller} inset={6} data-page-scroll>
+        <div className="mx-auto w-full max-w-page pt-6 pb-8">{children}</div>
+      </ScrollPane>
+      {toast}
+    </div>
+  );
+
+  let content: ReactNode;
+  const scrolls = view !== null && (page.kind === "overview" || shown !== null);
+  if (view === null && loadError !== null) {
+    content = (
+      <Empty tone="danger" data-review-error>
+        <EmptyHeader>
+          <EmptyMedia variant="icon">
+            <CloudOff aria-hidden className="text-danger" />
+          </EmptyMedia>
+          <EmptyTitle>The review didn't load</EmptyTitle>
+          <EmptyDescription>{loadError}</EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent>
+          <Button onClick={() => setAttempt((a) => a + 1)} data-review-retry>
+            Try again
+          </Button>
+        </EmptyContent>
+      </Empty>
+    );
+  } else if (view === null) {
+    content = <PageSkeleton />;
+  } else if (page.kind === "overview") {
+    content = scroll(
+      <Overview
+        review={view}
+        now={now}
+        act={act}
+        viewer={viewer}
+        onViewer={setViewer}
+        onItem={go}
+        onNext={goNext}
+        onUncovered={() => {
+          setTab("files");
+          setTreeFilter("uncovered");
+        }}
+        mode={mode}
+        onMode={setMode}
+      />,
+    );
+  } else if (shown === null && itemError !== null) {
+    content = (
+      <Empty tone="danger" data-item-error>
+        <EmptyHeader>
+          <EmptyMedia variant="icon">
+            <FileX aria-hidden className="text-danger" />
+          </EmptyMedia>
+          <EmptyTitle>This item didn't load</EmptyTitle>
+          <EmptyDescription>{itemError}</EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent>
+          <Button onClick={() => setItemTurn((n) => n + 1)}>Try again</Button>
+          <Button variant="ghost" onClick={() => onPage({ kind: "overview" })}>
+            Back to the overview
+          </Button>
+        </EmptyContent>
+      </Empty>
+    );
+  } else if (shown === null) {
+    content = (
+      <>
+        <div className="min-h-0 flex-1 overflow-hidden">
+          <PageSkeleton />
+        </div>
+        <VerdictBarSkeleton />
+      </>
+    );
+  } else {
+    const before = items[position - 1];
+    const after = items[position + 1];
+    content = (
+      <>
+        {scroll(<ItemPage api={api} review={view} item={shown} now={now} act={act} viewer={viewer} onViewer={setViewer} onAsk={(text) => verdict.current?.ask(text)} mode={mode} />)}
+        <VerdictBar
+          key={shown.id}
+          ref={verdict}
+          review={view}
+          item={shown}
+          act={act}
+          saveDraft={(text) => saveDraft(shown.id, text)}
+          mode={mode}
+          onMode={setMode}
+          onPrevious={before === undefined ? null : () => go(before.id)}
+          onNext={after === undefined ? null : () => go(after.id)}
+          onApproveNext={() => void approveNext()}
+          onStarted={() => (reveal.current = true)}
+        />
+      </>
+    );
+  }
+
+  return (
+    <>
+      {sidebar(panel)}
+      <SidebarInset
+        header={
+          <TopBar>
+            <ReviewBar
+              project={view?.project.name ?? null}
+              title={view?.review.title ?? title}
+              base={view?.review.base ?? null}
+              tip={view?.review.tip ?? null}
+              tally={view?.tally ?? null}
+              threads={view?.threads ?? []}
+              page={shown?.content.title ?? (itemId !== null ? (items[position]?.title ?? null) : null)}
+              onOverview={() => onPage({ kind: "overview" })}
+              onThreads={() => {
+                onPage({ kind: "overview" });
+                requestAnimationFrame(() => scroller.current?.querySelector("#threads")?.scrollIntoView({ block: "start" }));
+              }}
+              onNext={goNext}
+            />
+          </TopBar>
+        }
+      >
+        <div ref={row} className="flex min-h-0 min-w-0 flex-1">
+          <section className="relative flex min-w-0 flex-1 flex-col bg-canvas" aria-label={view?.review.title ?? title} data-review-page={page.kind}>
+            {content}
+            {/* A page that scrolls holds the notice itself, clear of the verdict bar; any other state shows it here. */}
+            {!scrolls && toast}
+          </section>
+          {viewer !== null && view !== null && (
+            <Viewer
+              api={api}
+              review={view}
+              item={shown}
+              state={viewer}
+              onState={setViewer}
+              width={width}
+              limits={limits}
+              onWidth={setViewerWidth}
+              diff={prefs.diff}
+              onDiffPrefs={(diff) => savePrefs({ diff })}
+            />
+          )}
+        </div>
+      </SidebarInset>
+    </>
+  );
+}

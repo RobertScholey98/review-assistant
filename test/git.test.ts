@@ -1,0 +1,104 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { fingerprint, Git } from "../src/core/git";
+import { disposeTemps, git as run, makeReviewedRepo, png, tempDir, type TestRepo } from "./helpers";
+
+let repo: TestRepo;
+const git = new Git();
+
+beforeAll(() => {
+  repo = makeReviewedRepo();
+});
+afterAll(disposeTemps);
+
+describe("Git", () => {
+  it("finds a folder's repo, from its main checkout or a worktree, and none outside one", async () => {
+    const found = await git.repoOf(`${repo.root}/src`);
+    expect(found?.root.toLowerCase()).toBe(repo.root.toLowerCase());
+    expect(found?.name).toBe(repo.root.split(/[\\/]/).pop());
+    run(repo.root, "branch", "side", "main");
+    const tree = repo.worktree("side");
+    expect((await git.repoOf(tree))?.gitDir.toLowerCase()).toBe(found?.gitDir.toLowerCase());
+    expect(await git.repoOf(tempDir("review-plain-"))).toBeNull();
+  });
+
+  it("resolves both refs and where they part", async () => {
+    const state = await git.state(repo.root, "main", "feature");
+    expect(state).toEqual({ kind: "ok", baseSha: repo.sha("main"), tipSha: repo.sha("feature"), mergeBase: repo.sha("main") });
+  });
+
+  it("says which ref is missing, and refuses a name that isn't a ref", async () => {
+    const state = await git.state(repo.root, "main", "no-such-branch");
+    expect(state).toEqual({ kind: "unavailable", reason: 'The repository has no "no-such-branch".' });
+    expect(await git.resolve(repo.root, "--upload-pack=x")).toBeNull();
+    expect(await git.resolve(repo.root, "main")).toBe(repo.sha("main"));
+  });
+
+  it("says git can't read a folder that isn't a repo", async () => {
+    const state = await git.state(tempDir("review-plain-"), "main", "feature");
+    expect(state.kind).toBe("unavailable");
+    expect(state.kind === "unavailable" && state.reason).toMatch(/Git can't read the repository/);
+  });
+
+  it("lists what changed with line counts, statuses and renames", async () => {
+    const changes = await git.changes(repo.root, repo.sha("main"), repo.sha("feature"));
+    expect(changes).toEqual([
+      { path: "legacy.txt", added: 0, removed: 1, status: "deleted", binary: false, from: null },
+      { path: "src/added.ts", added: 1, removed: 0, status: "added", binary: false, from: null },
+      { path: "src/app.ts", added: 2, removed: 1, status: "modified", binary: false, from: null },
+      { path: "src/new-name.ts", added: 0, removed: 0, status: "renamed", binary: false, from: "src/old-name.ts" },
+    ]);
+  });
+
+  it("marks a binary file and gives it no text diff", async () => {
+    const before = repo.sha("feature");
+    repo.write("docs/shot.png", "");
+    const { writeFileSync } = await import("node:fs");
+    writeFileSync(`${repo.root}/docs/shot.png`, png(4, 4, [200, 30, 30]));
+    const after = repo.commit("a picture");
+    const changes = await git.changes(repo.root, before, after);
+    expect(changes).toEqual([{ path: "docs/shot.png", added: 0, removed: 0, status: "added", binary: true, from: null }]);
+    expect(await git.diff(repo.root, before, after, "docs/shot.png", null)).toBeNull();
+    run(repo.root, "reset", "-q", "--hard", before);
+  });
+
+  it("gives one file's unified diff, and null for a pure rename", async () => {
+    const [from, to] = [repo.sha("main"), repo.sha("feature")];
+    const diff = await git.diff(repo.root, from, to, "src/app.ts", null);
+    expect(diff).toContain("@@ -1,3 +1,4 @@");
+    expect(diff).toContain("-export const b = 2;");
+    expect(diff).toContain("+export const b = 20;");
+    expect(await git.diff(repo.root, from, to, "src/new-name.ts", "src/old-name.ts")).toBeNull();
+  });
+
+  it("fingerprints an item's files by content, whatever order they are listed in", async () => {
+    const [base, tip] = await Promise.all([git.blobs(repo.root, repo.sha("main")), git.blobs(repo.root, repo.sha("feature"))]);
+    expect(tip.has("src/added.ts")).toBe(true);
+    expect(base.has("src/added.ts")).toBe(false);
+    expect(fingerprint(["src/app.ts", "docs/notes.md"], tip)).toBe(fingerprint(["docs/notes.md", "src/app.ts", "src/app.ts"], tip));
+    expect(fingerprint(["src/app.ts"], tip)).not.toBe(fingerprint(["src/app.ts"], base));
+    expect(fingerprint(["docs/notes.md"], tip)).toBe(fingerprint(["docs/notes.md"], base));
+    // A file that isn't there fingerprints too, so adding it later reads as a change.
+    expect(fingerprint(["src/added.ts"], base)).not.toBe(fingerprint(["src/added.ts"], tip));
+  });
+
+  it("finds the checkout that has a branch out, and counts a branch's commits ahead of the tip", async () => {
+    expect((await git.checkoutOf(repo.root, "feature"))?.toLowerCase()).toBe(repo.root.toLowerCase());
+    expect(await git.checkoutOf(repo.root, "main")).toBeNull();
+    run(repo.root, "branch", "thread-work", "feature");
+    const tree = repo.worktree("thread-work");
+    expect((await git.checkoutOf(repo.root, "thread-work"))?.toLowerCase()).toBe(tree.toLowerCase());
+    repo.write("src/app.ts", "export const a = 100;\n", tree);
+    const head = repo.commit("thread work", tree);
+    expect((await git.heads(repo.root)).get("thread-work")).toBe(head);
+    expect(await git.ahead(repo.root, repo.sha("feature"), head)).toBe(1);
+    expect(await git.ahead(repo.root, head, repo.sha("feature"))).toBe(0);
+  });
+
+  it("describes a folder for the New review dialog", async () => {
+    const info = await git.info(repo.root);
+    expect(info?.current).toBe("feature");
+    expect(info?.defaultBase).toBe("main");
+    expect(info?.branches).toEqual(expect.arrayContaining(["main", "feature"]));
+    expect(await git.info(tempDir("review-plain-"))).toBeNull();
+  });
+});

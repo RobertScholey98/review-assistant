@@ -1,0 +1,131 @@
+import type { AppAbout, SkillInstall } from "../core/about";
+import type { UiPrefs, UiPrefsPatch } from "../core/prefs";
+import type {
+  BlobHash,
+  FileDiff,
+  ItemId,
+  ItemView,
+  NewReviewInput,
+  RepoInfo,
+  Result,
+  ReviewId,
+  ReviewListing,
+  ReviewView,
+  RobAction,
+  ThreadN,
+} from "../core/types";
+
+/**
+ * Everything the window asks the server. docs/design.md lists the routes; this file and `src/server/http.ts` are the
+ * two ends of them.
+ */
+export type Api = {
+  reviews(): Promise<Result<ReviewListing[]>>;
+  /** Makes an empty review and starts the T3 thread that writes it. */
+  newReview(input: NewReviewInput): Promise<Result<{ readonly review: ReviewId }>>;
+  view(id: ReviewId): Promise<Result<ReviewView>>;
+  item(id: ReviewId, item: ItemId): Promise<Result<ItemView>>;
+  /** One file's diff: the review's own, or with `thread` what that worktree thread's branch changes against the tip. */
+  diff(id: ReviewId, path: string, thread?: ThreadN): Promise<Result<FileDiff>>;
+  act(id: ReviewId, action: RobAction): Promise<Result<ReviewView>>;
+  /** An image as an object URL, cached by hash for the life of the window. Null when it can't be fetched. */
+  blobUrl(hash: BlobHash): Promise<string | null>;
+  /** What the New review dialog needs to know about a folder. */
+  repo(path: string): Promise<Result<RepoInfo>>;
+  /** Opens the app's native folder dialog; `path` is null when Rob cancels it. */
+  pickFolder(): Promise<Result<{ readonly path: string | null }>>;
+  prefs(): Promise<Result<UiPrefs>>;
+  setPrefs(patch: UiPrefsPatch): Promise<Result<UiPrefs>>;
+  about(): Promise<Result<AppAbout>>;
+  /** Copies the bundled /use-review skill to ~/.claude now. */
+  installSkill(): Promise<Result<SkillInstall>>;
+  /**
+   * Calls `onReview` with each review that changed and `onReviews` when the list did, until `signal` aborts,
+   * reconnecting after a drop. `onOpen` runs on each connection, since changes may have been missed before it.
+   */
+  events(on: { onReview: (id: ReviewId) => void; onReviews: () => void; onOpen: () => void }, signal: AbortSignal): Promise<void>;
+};
+
+const RECONNECT_MS = 1000;
+
+/** The UI token stays in this closure; nothing else in the renderer can read it. */
+export function createApi(token: string): Api {
+  const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+  const blobs = new Map<BlobHash, Promise<string | null>>();
+
+  async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<Result<T>> {
+    try {
+      const res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+      return (await res.json()) as Result<T>;
+    } catch {
+      return { ok: false, error: { code: "unavailable", message: "Review Assistant's server didn't answer. If it happens again, restart the app." } };
+    }
+  }
+
+  /** An image can't carry the bearer header from an <img>, so it is fetched here and handed over as an object URL. */
+  function blobUrl(hash: BlobHash): Promise<string | null> {
+    const cached = blobs.get(hash);
+    if (cached !== undefined) return cached;
+    const loading = fetch(`/v1/ui/blobs/${hash}`, { headers: { authorization: headers.authorization } })
+      .then(async (res) => (res.ok ? URL.createObjectURL(await res.blob()) : null))
+      .catch(() => null)
+      .then((url) => {
+        if (url === null) blobs.delete(hash);
+        return url;
+      });
+    blobs.set(hash, loading);
+    return loading;
+  }
+
+  async function events({ onReview, onReviews, onOpen }: Parameters<Api["events"]>[0], signal: AbortSignal): Promise<void> {
+    while (!signal.aborted) {
+      try {
+        // EventSource can't send the bearer header, so the stream is read with fetch.
+        const res = await fetch("/v1/ui/events", { headers, signal });
+        const reader = res.body?.getReader();
+        if (!res.ok || reader === undefined) throw new Error(`events answered ${res.status}`);
+        onOpen();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let end: number;
+          while ((end = buffer.indexOf("\n\n")) >= 0) {
+            const event = buffer.slice(0, end);
+            buffer = buffer.slice(end + 2);
+            const data = /^data: (.*)$/m.exec(event)?.[1];
+            if (data === undefined) continue;
+            if (/^event: review$/m.test(event)) onReview((JSON.parse(data) as { review: ReviewId }).review);
+            else if (/^event: reviews$/m.test(event)) onReviews();
+          }
+        }
+      } catch {
+        if (signal.aborted) return;
+      }
+      await new Promise((r) => setTimeout(r, RECONNECT_MS));
+    }
+  }
+
+  return {
+    reviews: () => call("GET", "/v1/ui/reviews"),
+    newReview: (input) => call("POST", "/v1/ui/reviews", input),
+    view: (id) => call("GET", `/v1/ui/reviews/${id}`),
+    item: (id, item) => call("GET", `/v1/ui/reviews/${id}/items/${item}`),
+    diff: (id, path, thread) => {
+      const query = new URLSearchParams({ path });
+      if (thread !== undefined) query.set("thread", String(thread));
+      return call("GET", `/v1/ui/reviews/${id}/diff?${query.toString()}`);
+    },
+    act: (id, action) => call("POST", `/v1/ui/reviews/${id}/actions`, action),
+    blobUrl,
+    repo: (path) => call("GET", `/v1/ui/repo?${new URLSearchParams({ path }).toString()}`),
+    pickFolder: () => call("POST", "/v1/ui/pick-folder"),
+    prefs: () => call("GET", "/v1/ui/prefs"),
+    setPrefs: (patch) => call("POST", "/v1/ui/prefs", patch),
+    about: () => call("GET", "/v1/ui/about"),
+    installSkill: () => call("POST", "/v1/ui/skill/install"),
+    events,
+  };
+}

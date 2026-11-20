@@ -1,0 +1,1267 @@
+/**
+ * The `Reviews` service: everything the CLI and the window can ask, over the store, git and the T3 bridge. It holds the
+ * rules that need more than one of those, and leaves the pure ones to `machines.ts`.
+ */
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fingerprint, Git } from "./git";
+import {
+  approvalOf,
+  canSend,
+  formatThreadMessage,
+  freshnessOf,
+  isBusy,
+  itemStatus,
+  needsRob,
+  observe,
+  parseMarker,
+  tally,
+  threadBranch,
+  threadPhase,
+  threadTitle,
+  type Observation,
+} from "./machines";
+import { applyPrefs, prefRows, readPrefs, type UiPrefs, type UiPrefsPatch } from "./prefs";
+import { Store, type ItemRow, type ProjectRow, type ThreadRow } from "./store";
+import {
+  fail,
+  IMAGE_TYPES,
+  issue,
+  ok,
+  parseBlobHash,
+  REF_PATTERN,
+  type AgentBridge,
+  type AgentContext,
+  type AgentNote,
+  type AgentThread,
+  type BlobHash,
+  type BranchWork,
+  type Chapter,
+  type ChapterView,
+  type CommitInput,
+  type CommitResult,
+  type FileChange,
+  type FileDiff,
+  type FileView,
+  type Freshness,
+  type GitState,
+  type ImportInput,
+  type ImportResult,
+  type Issue,
+  type ItemContent,
+  type ItemId,
+  type ItemListing,
+  type ItemRevision,
+  type ItemView,
+  type NewReviewInput,
+  type NewReviewResult,
+  type ProjectId,
+  type PullResult,
+  type RepoInfo,
+  type Result,
+  type ReviewId,
+  type ReviewListing,
+  type ReviewSummary,
+  type ReviewView,
+  type RobAction,
+  type StartResult,
+  type StoredImage,
+  type ThreadId,
+  type ThreadMessageView,
+  type ThreadMode,
+  type ThreadN,
+  type ThreadPhase,
+  type ThreadScope,
+  type ThreadSnapshot,
+  type ThreadView,
+} from "./types";
+import { emitWorkingCopy, parseWorkingCopy, type ParsedCopy } from "./workingCopy";
+
+/** How long one reading of a review's refs, diff and branches serves, so a burst of requests asks git once. */
+const LIVE_TTL_MS = 1500;
+/** A thread that isn't moving is asked about this often; a busy one every tick. */
+const IDLE_CHECK_MS = 20_000;
+/** How often the tracker looks for a branch that moved in a review someone is watching. */
+const GIT_WATCH_MS = 5000;
+/** A review counts as watched for this long after the window last read it. */
+const WATCHED_MS = 120_000;
+const SNAPSHOT_MESSAGES = 12;
+const MESSAGES_SHOWN = 8;
+/** A message is kept and shown up to this length; the thread in T3 has the rest. */
+const MESSAGE_MAX = 12_000;
+const NOTE_MAX = 500;
+const TITLE_MAX = 200;
+const DRAFT_MAX = 20_000;
+const BLOB_MAX_BYTES = 32 * 1024 * 1024;
+const CHECK_POOL = 4;
+const IMAGE_MIMES = new Set(Object.values(IMAGE_TYPES));
+/** What the t3 CLI says of a folder that is in no project it knows. */
+const NO_T3_PROJECT = /No T3 Code project matches/i;
+/** How many folders a start is tried from before giving up. */
+const START_FOLDERS_MAX = 8;
+
+export type ReviewsEvent = { readonly kind: "review"; readonly review: ReviewId } | { readonly kind: "reviews" };
+
+export type ReviewsOptions = {
+  readonly dbPath: string;
+  /** The folder images are kept in, one file per hash. */
+  readonly blobsDir: string;
+  readonly bridge: AgentBridge;
+  readonly git?: Git;
+  /** The `review` command's own path, named in a thread's first message; null leaves the line out. */
+  readonly cli?: string | null;
+  /** The app's home when it isn't the default, which an agent must be told since T3 gives it its own environment. */
+  readonly agentHome?: string | null;
+  readonly now?: () => Date;
+};
+
+/** What git says about a review right now. Everything in it is read, never stored. */
+type Live = {
+  readonly git: GitState;
+  readonly files: readonly FileChange[];
+  readonly tipBlobs: ReadonlyMap<string, string> | null;
+  /** Local branches and their commits. */
+  readonly heads: ReadonlyMap<string, string>;
+  readonly tipCheckout: string | null;
+};
+
+type Loaded = { readonly row: ItemRow; readonly content: ItemContent<StoredImage> };
+
+const NO_GIT = (reason: string): Live => ({ git: { kind: "unavailable", reason }, files: [], tipBlobs: null, heads: new Map(), tipCheckout: null });
+
+const samePath = (a: string, b: string): boolean => {
+  const norm = (p: string) => (process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p));
+  return norm(a) === norm(b);
+};
+
+const projectIdOf = (gitDir: string): ProjectId => {
+  const norm = (process.platform === "win32" ? resolve(gitDir).toLowerCase() : resolve(gitDir)).replaceAll("\\", "/");
+  return `p_${createHash("sha256").update(norm).digest("hex").slice(0, 12)}` as ProjectId;
+};
+
+const newReviewId = (): ReviewId => {
+  const alphabet = "0123456789abcdefghijklmnopqrstuvwxyz";
+  return `r_${[...randomBytes(8)].map((b) => alphabet[b % alphabet.length]).join("")}` as ReviewId;
+};
+
+const observationOf = (row: ThreadRow): Observation => (row.lostAt !== null ? { kind: "missing" } : row.snapshot === null ? { kind: "none" } : observe(row.snapshot));
+const phaseOf = (row: ThreadRow): ThreadPhase => threadPhase(row.state, row.error, observationOf(row));
+const scopeOf = (row: ThreadRow): ThreadScope => (row.item !== null ? { kind: "item", item: row.item } : { kind: "review", purpose: row.purpose ?? "general" });
+
+/** The snapshot as it is kept: each message cut to what the window would show, so a long reply doesn't bloat the row. */
+function trimmed(snapshot: ThreadSnapshot): ThreadSnapshot {
+  return { thread: snapshot.thread, messages: snapshot.messages.map((m) => (m.text.length > MESSAGE_MAX + 1 ? { ...m, text: m.text.slice(0, MESSAGE_MAX + 1) } : m)) };
+}
+
+function messagesOf(row: ThreadRow): ThreadMessageView[] {
+  const out: ThreadMessageView[] = [];
+  for (const m of row.snapshot?.messages ?? []) {
+    if (m.role === "other") continue;
+    // The thread's first message carries the marker and the skill's instructions; Rob reads back only his own words.
+    const text = m.role === "user" && parseMarker(m.text) !== null ? (row.message ?? "") : m.text;
+    if (text.trim() === "") continue;
+    out.push({ role: m.role, text: text.slice(0, MESSAGE_MAX), truncated: text.length > MESSAGE_MAX });
+  }
+  return out.slice(-MESSAGES_SHOWN);
+}
+
+async function pool<T>(items: readonly T[], size: number, run: (item: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(size, items.length) }, async () => {
+      while (next < items.length) await run(items[next++] as T);
+    }),
+  );
+}
+
+export class Reviews {
+  readonly #store: Store;
+  readonly #git: Git;
+  readonly #bridge: AgentBridge;
+  readonly #blobsDir: string;
+  readonly #cli: string | null;
+  readonly #agentHome: string | null;
+  readonly #now: () => Date;
+  readonly #listeners = new Set<(event: ReviewsEvent) => void>();
+  readonly #pending = new Map<string, ReviewsEvent>();
+  readonly #live = new Map<ReviewId, { readonly at: number; readonly key: string; readonly value: Promise<Live> }>();
+  readonly #contents = new Map<string, ItemContent<StoredImage>>();
+  readonly #watched = new Map<ReviewId, number>();
+  readonly #signatures = new Map<ReviewId, { at: number; signature: string }>();
+  readonly #launches = new Set<Promise<void>>();
+  /** The folder T3 last took a start from, by project, so the next start goes there first. */
+  readonly #t3Folders = new Map<ProjectId, string>();
+  #ticking = false;
+  #closed = false;
+
+  private constructor(options: ReviewsOptions) {
+    this.#store = new Store(options.dbPath);
+    this.#git = options.git ?? new Git();
+    this.#bridge = options.bridge;
+    this.#blobsDir = options.blobsDir;
+    this.#cli = options.cli ?? null;
+    this.#agentHome = options.agentHome ?? null;
+    this.#now = options.now ?? (() => new Date());
+  }
+
+  static open(options: ReviewsOptions): Reviews {
+    mkdirSync(options.blobsDir, { recursive: true });
+    const service = new Reviews(options);
+    // A start the last run never heard back from. T3 may or may not have made the thread, and nothing here can tell.
+    for (const row of service.#store.threadsInState("starting")) {
+      service.#store.updateThread(row.review, row.n, {
+        state: "start_failed",
+        error: "Review Assistant closed before T3 answered. Look in T3 before retrying, in case the thread did start.",
+      });
+    }
+    return service;
+  }
+
+  close(): void {
+    this.#closed = true;
+    this.#listeners.clear();
+    this.#store.close();
+  }
+
+  /** Resolves once no thread start is in flight. Tests wait on it; the server never needs to. */
+  async idle(): Promise<void> {
+    while (this.#launches.size > 0) await Promise.allSettled([...this.#launches]);
+  }
+
+  // ---- events ----
+
+  subscribe(listener: (event: ReviewsEvent) => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  /** Listeners hear a review once per microtask, however many writes made it change. */
+  #emit(event: ReviewsEvent): void {
+    const key = event.kind === "review" ? `review:${event.review}` : "reviews";
+    if (this.#pending.size === 0) {
+      queueMicrotask(() => {
+        const events = [...this.#pending.values()];
+        this.#pending.clear();
+        for (const e of events) for (const listener of this.#listeners) listener(e);
+      });
+    }
+    this.#pending.set(key, event);
+  }
+  #changed(review: ReviewId, list = true): void {
+    this.#emit({ kind: "review", review });
+    if (list) this.#emit({ kind: "reviews" });
+  }
+
+  #at(): string {
+    return this.#now().toISOString();
+  }
+
+  // ---- git, read live ----
+
+  #liveOf(review: ReviewSummary, project: ProjectRow, fresh = false): Promise<Live> {
+    const key = `${project.repoPath}\0${review.base}\0${review.tip}`;
+    const hit = this.#live.get(review.id);
+    if (!fresh && hit !== undefined && hit.key === key && Date.now() - hit.at < LIVE_TTL_MS) return hit.value;
+    const value = this.#readLive(review, project);
+    this.#live.set(review.id, { at: Date.now(), key, value });
+    return value;
+  }
+
+  async #readLive(review: ReviewSummary, project: ProjectRow): Promise<Live> {
+    const repo = project.repoPath;
+    try {
+      if (!existsSync(repo)) return NO_GIT(`The repository at ${repo} is gone.`);
+      const git = await this.#git.state(repo, review.base, review.tip);
+      if (git.kind !== "ok") return { ...NO_GIT(""), git };
+      const [files, tipBlobs, heads, tipCheckout] = await Promise.all([
+        this.#git.changes(repo, git.mergeBase, git.tipSha),
+        this.#git.blobs(repo, git.tipSha),
+        this.#git.heads(repo),
+        this.#git.checkoutOf(repo, review.tip),
+      ]);
+      return { git, files, tipBlobs, heads, tipCheckout };
+    } catch (e) {
+      return NO_GIT(`Git couldn't read the repository at ${repo}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  /** A worktree thread's branch against the tip, or null when it has none to show. */
+  async #work(repo: string, live: Live, row: ThreadRow): Promise<BranchWork | null> {
+    if (row.mode !== "worktree" || row.branch === null || live.git.kind !== "ok" || row.threadId === null) return null;
+    const branch = row.branch;
+    const sha = live.heads.get(branch);
+    if (sha === undefined) return { branch, state: "missing", ahead: 0, files: [] };
+    try {
+      const ahead = await this.#git.ahead(repo, live.git.tipSha, sha);
+      if (ahead === 0) return { branch, state: row.startSha !== null && sha !== row.startSha ? "merged" : "empty", ahead: 0, files: [] };
+      const from = await this.#git.mergeBase(repo, live.git.tipSha, sha);
+      return { branch, state: "ahead", ahead, files: from === null ? [] : await this.#git.changes(repo, from, sha) };
+    } catch {
+      return null;
+    }
+  }
+
+  // ---- loading ----
+
+  #found(id: ReviewId): { readonly review: ReviewSummary; readonly project: ProjectRow } | null {
+    const review = this.#store.review(id);
+    const project = review === null ? null : this.#store.project(review.projectId);
+    return review === null || project === null ? null : { review, project };
+  }
+  #missing(id: ReviewId) {
+    return fail("not_found", `there is no review ${id}`);
+  }
+
+  #content(review: ReviewId, row: ItemRow): ItemContent<StoredImage> {
+    const key = `${review}\0${row.id}\0${row.revision}`;
+    const hit = this.#contents.get(key);
+    if (hit !== undefined) return hit;
+    const content = this.#store.content(review, row.id, row.revision);
+    if (content === null) throw new Error(`item ${row.id} of ${review} has no revision ${row.revision}`);
+    this.#contents.set(key, content);
+    return content;
+  }
+
+  /** Every item in reading order: by chapter, then as the agent ordered them. */
+  #items(review: ReviewId): Loaded[] {
+    return this.#store
+      .items(review)
+      .map((row) => ({ row, content: this.#content(review, row) }))
+      .sort((a, b) => a.content.chapter - b.content.chapter || a.row.position - b.row.position);
+  }
+
+  /** The fingerprints of an item's files on each open worktree thread's branch, read only when its words aren't current. */
+  async #pendingRevs(repo: string, live: Live, threads: readonly ThreadRow[], files: readonly string[]): Promise<(string | null)[]> {
+    const revs: (string | null)[] = [];
+    for (const t of threads) {
+      if (t.state === "closed" || t.mode !== "worktree" || t.branch === null) continue;
+      const sha = live.heads.get(t.branch);
+      if (sha === undefined) continue;
+      try {
+        revs.push(fingerprint(files, await this.#git.blobs(repo, sha)));
+      } catch {
+        // A branch git can't read is simply not a candidate.
+      }
+    }
+    return revs;
+  }
+
+  async #listings(id: ReviewId, repo: string, live: Live, items: readonly Loaded[], threads: readonly ThreadRow[]): Promise<ItemListing[]> {
+    const verdicts = this.#store.verdicts(id);
+    const listings: ItemListing[] = [];
+    for (const { row, content } of items) {
+      const tipRev = live.tipBlobs === null ? null : fingerprint(content.files, live.tipBlobs);
+      const approval = approvalOf(verdicts.get(row.id) ?? null, tipRev);
+      let freshness: Freshness = freshnessOf(row.describedRev, tipRev, []);
+      if (freshness === "behind") freshness = freshnessOf(row.describedRev, tipRev, await this.#pendingRevs(repo, live, threads, content.files));
+      const open = threads.filter((t) => t.item === row.id && t.state !== "closed").map((t) => ({ n: t.n, phase: phaseOf(t).kind }));
+      listings.push({
+        id: row.id,
+        chapter: content.chapter,
+        title: content.title,
+        visible: content.visible,
+        ruling: content.ruling,
+        partly: content.partly,
+        approval,
+        freshness,
+        threads: open,
+        status: itemStatus(
+          approval,
+          open.map((t) => t.phase),
+        ),
+        files: content.files.length,
+        updatedAt: row.createdAt,
+      });
+    }
+    return listings;
+  }
+
+  async #threadViews(id: ReviewId, review: ReviewSummary, repo: string, live: Live, rows: readonly ThreadRow[]): Promise<ThreadView[]> {
+    const notes = this.#store.notes(id);
+    const revisions = this.#store.revisionCounts(id);
+    return Promise.all(
+      rows.map(async (row): Promise<ThreadView> => ({
+        n: row.n,
+        scope: scopeOf(row),
+        thread: row.threadId,
+        title: row.snapshot?.thread.title ?? row.title,
+        link: row.snapshot?.thread.link ?? null,
+        message: row.message,
+        mode: row.mode,
+        branch: row.mode === "worktree" ? row.branch : review.tip,
+        phase: phaseOf(row),
+        open: row.state !== "closed",
+        createdAt: row.createdAt,
+        closedAt: row.closedAt,
+        activeAt: row.activeAt,
+        messages: messagesOf(row),
+        notes: notes.get(row.n) ?? [],
+        revisions: revisions.get(row.n) ?? 0,
+        work: await this.#work(repo, live, row),
+        checkError: row.checkError,
+      })),
+    );
+  }
+
+  // ---- what the window reads ----
+
+  async list(): Promise<Result<ReviewListing[]>> {
+    const listings: ReviewListing[] = [];
+    for (const review of this.#store.reviews()) {
+      const listing = await this.#listing(review);
+      if (listing !== null) listings.push(listing);
+    }
+    return ok(listings.sort((a, b) => (a.activeAt < b.activeAt ? 1 : a.activeAt > b.activeAt ? -1 : 0)));
+  }
+
+  async #listing(review: ReviewSummary): Promise<ReviewListing | null> {
+    const project = this.#store.project(review.projectId);
+    if (project === null) return null;
+    // An archived review is not asked about: its approvals read as they were given.
+    const live = review.archivedAt === null ? await this.#liveOf(review, project) : NO_GIT("archived");
+    const items = this.#items(review.id);
+    const threads = this.#store.threads(review.id);
+    const listings = await this.#listings(review.id, project.repoPath, live, items, threads);
+    const open = threads.filter((t) => t.state !== "closed").map((t) => phaseOf(t).kind);
+    const moments = [review.createdAt, this.#store.latestRevisionAt(review.id), ...threads.map((t) => t.activeAt), ...[...this.#store.verdicts(review.id).values()].map((v) => v.at)];
+    return {
+      ...review,
+      projectName: project.name,
+      tally: tally(listings),
+      threads: { working: open.filter(isBusy).length, attention: open.filter(needsRob).length },
+      generating: items.length === 0 && threads.some((t) => t.state !== "closed" && t.purpose === "generate"),
+      activeAt: moments.reduce<string>((latest, at) => (at !== null && at > latest ? at : latest), review.createdAt),
+    };
+  }
+
+  async view(id: ReviewId): Promise<Result<ReviewView>> {
+    const found = this.#found(id);
+    if (found === null) return this.#missing(id);
+    const { review, project } = found;
+    this.#watched.set(id, Date.now());
+    const live = await this.#liveOf(review, project);
+    const items = this.#items(id);
+    const rows = this.#store.threads(id);
+    const [listings, threads] = await Promise.all([this.#listings(id, project.repoPath, live, items, rows), this.#threadViews(id, review, project.repoPath, live, rows)]);
+
+    const covers = new Map<string, ItemId[]>();
+    for (const { row, content } of items) for (const path of content.files) (covers.get(path) ?? covers.set(path, []).get(path)!).push(row.id);
+    const chapterOf = new Map(items.map(({ row, content }) => [row.id, content.chapter]));
+    const files: FileView[] = live.files.map((change) => ({
+      ...change,
+      items: [...new Set([...(covers.get(change.path) ?? []), ...(change.from === null ? [] : (covers.get(change.from) ?? []))])],
+    }));
+    const chapters: ChapterView[] = this.#store.chapters(id).map((c) => ({
+      ...c,
+      ready: items.some((i) => i.content.chapter === c.n),
+      files: files.filter((f) => f.items.some((item) => chapterOf.get(item) === c.n)).length,
+    }));
+    return ok({
+      review,
+      project: { id: project.id, name: project.name, repoPath: project.repoPath },
+      git: live.git,
+      chapters,
+      items: listings,
+      files,
+      threads,
+      tally: tally(listings),
+      tipCheckout: live.tipCheckout,
+      defaultMode: this.#prefs().threadMode,
+    });
+  }
+
+  async item(id: ReviewId, itemId: ItemId): Promise<Result<ItemView>> {
+    const found = this.#found(id);
+    if (found === null) return this.#missing(id);
+    const { review, project } = found;
+    const row = this.#store.item(id, itemId);
+    if (row === null) return fail("not_found", `review ${id} has no item ${itemId}`);
+    this.#watched.set(id, Date.now());
+    const live = await this.#liveOf(review, project);
+    const content = this.#content(id, row);
+    const rows = this.#store.threads(id);
+    const [listing] = await this.#listings(id, project.repoPath, live, [{ row, content }], rows);
+    if (listing === undefined) return fail("internal", "the item could not be read");
+    const threads = await this.#threadViews(id, review, project.repoPath, live, rows.filter((t) => t.item === itemId));
+    const byPath = new Map<string, FileChange>();
+    for (const change of live.files) {
+      byPath.set(change.path, change);
+      if (change.from !== null && !byPath.has(change.from)) byPath.set(change.from, change);
+    }
+    const history: ItemRevision[] = this.#store.revisions(id, itemId).map((r) => ({ n: r.n, at: r.at, thread: r.threadN, note: r.note }));
+    const revision = history.find((r) => r.n === row.revision) ?? { n: row.revision, at: row.createdAt, thread: row.threadN, note: row.note };
+    return ok({
+      id: itemId,
+      content,
+      revision,
+      history: history.filter((r) => r.n !== row.revision),
+      approval: listing.approval,
+      freshness: listing.freshness,
+      status: listing.status,
+      files: content.files.map((path) => ({ path, change: byPath.get(path) ?? null })),
+      threads: [...threads.filter((t) => t.open), ...threads.filter((t) => !t.open)],
+      draft: this.#store.draft(id, itemId),
+    });
+  }
+
+  async diff(id: ReviewId, path: string, threadN: ThreadN | null): Promise<Result<FileDiff>> {
+    const found = this.#found(id);
+    if (found === null) return this.#missing(id);
+    const { review, project } = found;
+    const live = await this.#liveOf(review, project);
+    if (live.git.kind !== "ok") return fail("git_unavailable", live.git.reason);
+    const repo = project.repoPath;
+    try {
+      if (threadN === null) {
+        const change = live.files.find((f) => f.path === path || f.from === path);
+        if (change === undefined) return fail("not_found", `the review's diff doesn't change ${path}`);
+        const text = change.binary ? null : await this.#git.diff(repo, live.git.mergeBase, live.git.tipSha, change.path, change.from);
+        return ok({ path: change.path, text, from: review.base, to: review.tip });
+      }
+      const row = this.#store.thread(id, threadN);
+      if (row === null) return fail("not_found", `review ${id} has no thread ${threadN}`);
+      const work = await this.#work(repo, live, row);
+      const sha = row.branch === null ? undefined : live.heads.get(row.branch);
+      const change = work?.files.find((f) => f.path === path || f.from === path);
+      if (work === null || sha === undefined || change === undefined) return fail("not_found", `thread ${threadN}'s branch doesn't change ${path}`);
+      const from = await this.#git.mergeBase(repo, live.git.tipSha, sha);
+      if (from === null) return fail("git_unavailable", `${work.branch} and ${review.tip} share no history`);
+      const text = change.binary ? null : await this.#git.diff(repo, from, sha, change.path, change.from);
+      return ok({ path: change.path, text, from: review.tip, to: work.branch });
+    } catch (e) {
+      return fail("git_unavailable", e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async repo(path: string): Promise<Result<RepoInfo>> {
+    const info = existsSync(path) ? await this.#git.info(path) : null;
+    return info === null ? fail("not_found", `${path} is not inside a git repository`) : ok(info);
+  }
+
+  // ---- preferences ----
+
+  #prefs(): UiPrefs {
+    return readPrefs(this.#store.prefRows());
+  }
+  prefs(): Result<UiPrefs> {
+    return ok(this.#prefs());
+  }
+  setPrefs(patch: UiPrefsPatch): Result<UiPrefs> {
+    const next = applyPrefs(this.#prefs(), patch);
+    this.#store.transaction(() => {
+      for (const [key, value] of prefRows(patch)) this.#store.setPref(key, value);
+    });
+    return ok(next);
+  }
+
+  // ---- making a review ----
+
+  /** The checks every new review passes: a repo, a title, and two refs git can resolve. */
+  async #prepare(input: { path: string; title: string; base: string; tip: string }, strict: boolean): Promise<Result<{ project: ProjectRow; title: string }>> {
+    const title = input.title.trim();
+    if (title === "" || title.length > TITLE_MAX) return fail("usage", `a review's title is 1 to ${TITLE_MAX} characters`);
+    for (const ref of [input.base, input.tip]) {
+      if (!REF_PATTERN.test(ref)) return fail("usage", `"${ref}" is not a branch, tag or commit name the app can use`);
+    }
+    const repo = existsSync(input.path) ? await this.#git.repoOf(input.path) : null;
+    if (repo === null) return fail("not_found", `${input.path} is not inside a git repository`);
+    if (strict) {
+      const state = await this.#git.state(repo.root, input.base, input.tip);
+      if (state.kind !== "ok") return fail("git_unavailable", state.reason);
+    }
+    const project: ProjectRow = { id: projectIdOf(repo.gitDir), repoGit: repo.gitDir, repoPath: repo.root, name: repo.name };
+    this.#store.upsertProject(project, this.#at());
+    return ok({ project, title });
+  }
+
+  /** `review new`: an empty review, with the calling thread recorded as the one writing it. */
+  async newReview(input: { title: string; base: string; tip: string; thread: ThreadId | null; path: string }): Promise<Result<NewReviewResult>> {
+    const prepared = await this.#prepare(input, true);
+    if (!prepared.ok) return prepared;
+    const review: ReviewSummary = { id: newReviewId(), projectId: prepared.data.project.id, title: prepared.data.title, base: input.base, tip: input.tip, createdAt: this.#at(), archivedAt: null };
+    const seen = input.thread === null ? null : await this.#bridge.snapshot(input.thread, { messages: SNAPSHOT_MESSAGES });
+    let n: ThreadN | null = null;
+    this.#store.transaction(() => {
+      this.#store.insertReview(review);
+      if (input.thread === null) return;
+      n = this.#store.nextThreadN(review.id);
+      // The agent's own thread works wherever T3 put it, which is none of the review's business, so it carries no branch.
+      this.#store.insertThread({
+        review: review.id,
+        n,
+        item: null,
+        purpose: "generate",
+        threadId: input.thread,
+        title: seen?.kind === "found" ? seen.snapshot.thread.title : threadTitle({ kind: "review", purpose: "generate" }, null, review.title),
+        message: null,
+        mode: "tip",
+        branch: null,
+        startSha: null,
+        state: "started",
+        createdAt: review.createdAt,
+      });
+      if (seen?.kind === "found") this.#store.updateThread(review.id, n, { snapshot: trimmed(seen.snapshot), checkedAt: review.createdAt });
+    });
+    this.#changed(review.id);
+    return ok({ review, thread: n });
+  }
+
+  /** The New review dialog: an empty review, and the T3 thread that writes it. */
+  async createReview(input: NewReviewInput): Promise<Result<{ readonly review: ReviewId }>> {
+    const prepared = await this.#prepare(input, true);
+    if (!prepared.ok) return prepared;
+    const { project, title } = prepared.data;
+    const review: ReviewSummary = { id: newReviewId(), projectId: project.id, title, base: input.base, tip: input.tip, createdAt: this.#at(), archivedAt: null };
+    this.#store.insertReview(review);
+    const live = await this.#liveOf(review, project, true);
+    // Writing a review changes no code, so it runs in the project folder when that already has the tip out, where the
+    // app's dependencies are installed for screenshots; otherwise it gets a worktree of the tip.
+    const mode: ThreadMode = live.tipCheckout !== null && samePath(live.tipCheckout, project.repoPath) ? "tip" : "worktree";
+    const started = this.#start(review, project, live, { kind: "review", purpose: "generate" }, input.instructions, mode);
+    if (!started.ok) return started;
+    this.#changed(review.id);
+    return ok({ review: review.id });
+  }
+
+  // ---- threads ----
+
+  /** Writes the thread's row and starts it in T3 without waiting: the window shows "Starting in T3" until T3 answers. */
+  #start(review: ReviewSummary, project: ProjectRow, live: Live, scope: ThreadScope, message: string, mode: ThreadMode): Result<ThreadN> {
+    if (live.git.kind !== "ok") return fail("git_unavailable", live.git.reason);
+    if (mode === "tip" && live.tipCheckout === null) {
+      return fail("invalid_action", `No checkout has ${review.tip} out, so a thread can't work on it directly. Start it in its own worktree.`);
+    }
+    const itemTitle = scope.kind === "item" ? (this.#items(review.id).find((i) => i.row.id === scope.item)?.content.title ?? null) : null;
+    if (scope.kind === "item" && itemTitle === null) return fail("not_found", `review ${review.id} has no item ${scope.item}`);
+    const n = this.#store.transaction(() => {
+      const next = this.#store.nextThreadN(review.id);
+      this.#store.insertThread({
+        review: review.id,
+        n: next,
+        item: scope.kind === "item" ? scope.item : null,
+        purpose: scope.kind === "review" ? scope.purpose : null,
+        threadId: null,
+        title: threadTitle(scope, itemTitle, review.title),
+        message: message.trim(),
+        mode,
+        branch: mode === "worktree" ? threadBranch(review.id, scope, next) : null,
+        startSha: live.git.kind === "ok" ? live.git.tipSha : null,
+        state: "starting",
+        createdAt: this.#at(),
+      });
+      return next;
+    });
+    this.#launch(review.id, n);
+    return ok(n);
+  }
+
+  /**
+   * The folders a thread's start is tried from, most likely first: the one that worked last time, the repo's own folder,
+   * the checkouts that have the review's base and tip out, then the checkouts beside a bare repo.
+   */
+  async #startFolders(review: ReviewSummary, project: ProjectRow): Promise<readonly string[]> {
+    const trees = (await this.#git.worktrees(project.repoPath)).filter((t) => t.head !== null && existsSync(t.path));
+    const beside = dirname(project.repoGit);
+    const ordered = [
+      this.#t3Folders.get(project.id),
+      project.repoPath,
+      trees.find((t) => t.branch === review.base)?.path,
+      trees.find((t) => t.branch === review.tip)?.path,
+      ...trees.filter((t) => samePath(dirname(t.path), beside)).map((t) => t.path),
+    ].filter((p): p is string => p !== undefined);
+    const seen = new Set<string>();
+    return ordered.filter((p) => (seen.has(p.toLowerCase()) ? false : (seen.add(p.toLowerCase()), true))).slice(0, START_FOLDERS_MAX);
+  }
+
+  #launch(id: ReviewId, n: ThreadN): void {
+    const run = this.#startInT3(id, n).catch((e: unknown) => {
+      if (this.#closed) return;
+      this.#store.updateThread(id, n, { state: "start_failed", error: e instanceof Error ? e.message : String(e) });
+      this.#changed(id);
+    });
+    this.#launches.add(run);
+    void run.finally(() => this.#launches.delete(run));
+  }
+
+  async #startInT3(id: ReviewId, n: ThreadN): Promise<void> {
+    const found = this.#found(id);
+    const row = this.#store.thread(id, n);
+    if (found === null || row === null) return;
+    const { review, project } = found;
+    const input = {
+      title: row.title,
+      message: formatThreadMessage({ review: id, thread: n, scope: scopeOf(row), message: row.message ?? "", cli: this.#cli, home: this.#agentHome }),
+      worktree: row.mode === "worktree" && row.branch !== null ? { base: review.tip, branch: row.branch } : null,
+    };
+    // T3 knows a project by a folder, and which of a repo's folders that is isn't recorded anywhere the app can read.
+    // A bare repo with worktrees beside it has no folder of its own to be one. So the start is tried from each likely
+    // folder until T3 knows one; a folder it doesn't know is refused at once and starts nothing.
+    const folders = await this.#startFolders(review, project);
+    let result: StartResult = { kind: "failed", error: `T3 has no project for ${project.name}. Add one of its folders as a project in T3 Code.` };
+    for (const cwd of folders) {
+      result = await this.#bridge.start({ cwd, ...input });
+      if (result.kind === "started") this.#t3Folders.set(project.id, cwd);
+      if (result.kind === "started" || !NO_T3_PROJECT.test(result.error)) break;
+      result = { kind: "failed", error: `T3 has no project for ${project.name}. Add one of its folders, such as ${folders[0]}, as a project in T3 Code.` };
+    }
+    if (this.#closed) return;
+    // Rob may have closed it while T3 was answering; a closed thread stays closed, and keeps what T3 said.
+    const closed = this.#store.thread(id, n)?.state === "closed";
+    if (result.kind === "failed") {
+      this.#store.updateThread(id, n, { ...(closed ? {} : { state: "start_failed" as const }), error: result.error });
+      this.#changed(id);
+      return;
+    }
+    this.#store.updateThread(id, n, { threadId: result.thread, ...(closed ? {} : { state: "started" as const }), error: null, activeAt: this.#at() });
+    // A worktree start made a branch, which the last reading of the repo doesn't have.
+    this.#live.delete(id);
+    this.#changed(id);
+    const started = this.#store.thread(id, n);
+    if (started !== null) await this.#check(started);
+  }
+
+  /** Asks T3 about one thread and records what it says. Tells the window only when something Rob would see moved. */
+  async #check(row: ThreadRow): Promise<void> {
+    if (row.threadId === null) return;
+    const result = await this.#bridge.snapshot(row.threadId, { messages: SNAPSHOT_MESSAGES });
+    if (this.#closed) return;
+    const at = this.#at();
+    const before = phaseOf(row).kind;
+    if (result.kind === "found") {
+      const snapshot = trimmed(result.snapshot);
+      const said = JSON.stringify(snapshot.messages) !== JSON.stringify(row.snapshot?.messages ?? []);
+      const moved = said || JSON.stringify(snapshot.thread) !== JSON.stringify(row.snapshot?.thread ?? null) || row.lostAt !== null || row.checkError !== null;
+      this.#store.updateThread(row.review, row.n, { snapshot, lostAt: null, checkError: null, checkedAt: at, ...(said ? { activeAt: at } : {}) });
+      if (moved) this.#changed(row.review, threadPhase(row.state, row.error, observe(snapshot)).kind !== before);
+    } else if (result.kind === "missing") {
+      this.#store.updateThread(row.review, row.n, { lostAt: row.lostAt ?? at, checkError: null, checkedAt: at });
+      if (row.lostAt === null) this.#changed(row.review);
+    } else {
+      this.#store.updateThread(row.review, row.n, { checkError: result.error, checkedAt: at });
+      if (row.checkError !== result.error) this.#changed(row.review, false);
+    }
+  }
+
+  /**
+   * The tracker. Asks T3 about each open thread, every tick while it is busy or asking and every 20 s otherwise, then
+   * looks for a branch that moved in each review someone is watching, so a commit shows without a refresh.
+   */
+  async tick(): Promise<void> {
+    if (this.#ticking || this.#closed) return;
+    this.#ticking = true;
+    try {
+      const now = Date.now();
+      const rows = this.#store.watchedThreads();
+      const due = rows.filter((row) => {
+        const kind = phaseOf(row).kind;
+        const every = isBusy(kind) || kind === "asking" ? 0 : IDLE_CHECK_MS;
+        return row.checkedAt === null || now - Date.parse(row.checkedAt) >= every;
+      });
+      await pool(due, CHECK_POOL, (row) => this.#check(row));
+      if (this.#closed) return;
+      const watching = new Set<ReviewId>(rows.map((r) => r.review));
+      for (const [id, at] of this.#watched) {
+        if (now - at < WATCHED_MS) watching.add(id);
+        else this.#watched.delete(id);
+      }
+      for (const id of watching) await this.#watchGit(id, now);
+    } finally {
+      this.#ticking = false;
+    }
+  }
+
+  async #watchGit(id: ReviewId, now: number): Promise<void> {
+    const last = this.#signatures.get(id);
+    if (last !== undefined && now - last.at < GIT_WATCH_MS) return;
+    const found = this.#found(id);
+    if (found === null || found.review.archivedAt !== null || this.#closed) return;
+    const live = await this.#liveOf(found.review, found.project, true);
+    if (this.#closed) return;
+    const branches = this.#store
+      .threads(id)
+      .filter((t) => t.mode === "worktree" && t.branch !== null)
+      .map((t) => `${t.branch}=${live.heads.get(t.branch ?? "") ?? "-"}`);
+    const signature = [live.git.kind === "ok" ? `${live.git.baseSha}:${live.git.tipSha}` : live.git.reason, live.tipCheckout ?? "", ...branches].join("|");
+    this.#signatures.set(id, { at: now, signature });
+    if (last !== undefined && last.signature !== signature) this.#changed(id);
+  }
+
+  // ---- what Rob does ----
+
+  async act(id: ReviewId, action: RobAction): Promise<Result<ReviewView>> {
+    const found = this.#found(id);
+    if (found === null) return this.#missing(id);
+    const { review, project } = found;
+    const done = await this.#act(review, project, action);
+    return done.ok ? this.view(id) : done;
+  }
+
+  async #act(review: ReviewSummary, project: ProjectRow, action: RobAction): Promise<Result<null>> {
+    const id = review.id;
+    const threadRow = (n: ThreadN): ThreadRow | null => this.#store.thread(id, n);
+    const noThread = (n: ThreadN) => fail("not_found", `review ${id} has no thread ${n}`);
+    switch (action.kind) {
+      case "approve": {
+        const row = this.#store.item(id, action.item);
+        if (row === null) return fail("not_found", `review ${id} has no item ${action.item}`);
+        const live = await this.#liveOf(review, project, true);
+        const rev = live.tipBlobs === null ? null : fingerprint(this.#content(id, row).files, live.tipBlobs);
+        const at = this.#at();
+        this.#store.transaction(() => {
+          this.#store.setVerdict(id, action.item, rev, at);
+          // Approving says Rob is done with the item, so its threads that aren't mid-run are done with too.
+          for (const t of this.#store.threads(id)) {
+            const kind = phaseOf(t).kind;
+            if (t.item === action.item && t.state !== "closed" && !isBusy(kind) && kind !== "asking") this.#store.updateThread(id, t.n, { state: "closed", closedAt: at });
+          }
+        });
+        this.#changed(id);
+        return ok(null);
+      }
+      case "unapprove": {
+        this.#store.clearVerdict(id, action.item);
+        this.#changed(id);
+        return ok(null);
+      }
+      case "start_thread": {
+        const message = action.message.trim();
+        const needsWords = action.scope.kind === "item" || action.scope.purpose === "general";
+        if (needsWords && message === "") return fail("usage", "say what the thread should do");
+        const live = await this.#liveOf(review, project, true);
+        const started = this.#start(review, project, live, action.scope, message, action.mode);
+        if (!started.ok) return started;
+        this.#store.transaction(() => {
+          this.#store.setPref("thread.mode", action.mode);
+          if (action.scope.kind === "item") this.#store.setDraft(id, action.scope.item, "");
+        });
+        this.#changed(id);
+        return ok(null);
+      }
+      case "send": {
+        const row = threadRow(action.thread);
+        if (row === null) return noThread(action.thread);
+        const message = action.message.trim();
+        if (message === "") return fail("usage", "a follow-up needs some words");
+        if (row.threadId === null || !canSend(phaseOf(row).kind)) return fail("invalid_action", "This thread can't take a message as it is now.");
+        const sent = await this.#bridge.send(row.threadId, message);
+        if (sent.kind === "failed") return fail("unavailable", `T3 didn't take the message: ${sent.error}`);
+        this.#store.updateThread(id, row.n, { activeAt: this.#at() });
+        const again = threadRow(action.thread);
+        if (again !== null) await this.#check(again);
+        this.#changed(id);
+        return ok(null);
+      }
+      case "retry_start": {
+        const row = threadRow(action.thread);
+        if (row === null) return noThread(action.thread);
+        if (row.state !== "start_failed") return fail("invalid_action", "Only a thread that failed to start can be started again.");
+        const live = await this.#liveOf(review, project, true);
+        if (live.git.kind !== "ok") return fail("git_unavailable", live.git.reason);
+        this.#store.updateThread(id, row.n, { state: "starting", error: null, startSha: live.git.tipSha, activeAt: this.#at() });
+        this.#launch(id, row.n);
+        this.#changed(id);
+        return ok(null);
+      }
+      case "close_thread": {
+        const row = threadRow(action.thread);
+        if (row === null) return noThread(action.thread);
+        if (row.state !== "closed") this.#store.updateThread(id, row.n, { state: "closed", closedAt: this.#at() });
+        this.#changed(id);
+        return ok(null);
+      }
+      case "reopen_thread": {
+        const row = threadRow(action.thread);
+        if (row === null) return noThread(action.thread);
+        if (row.state === "closed") {
+          // What it goes back to is what it was: started when T3 has a thread for it, else a start that failed.
+          this.#store.updateThread(id, row.n, { state: row.threadId !== null ? "started" : "start_failed", closedAt: null, checkedAt: null });
+          const reopened = threadRow(action.thread);
+          if (reopened !== null && reopened.threadId !== null) await this.#check(reopened);
+        }
+        this.#changed(id);
+        return ok(null);
+      }
+      case "check": {
+        await pool(
+          this.#store.threads(id).filter((t) => t.state === "started" && t.threadId !== null),
+          CHECK_POOL,
+          (row) => this.#check(row),
+        );
+        await this.#liveOf(review, project, true);
+        return ok(null);
+      }
+      case "set_draft": {
+        if (this.#store.item(id, action.item) === null) return fail("not_found", `review ${id} has no item ${action.item}`);
+        this.#store.setDraft(id, action.item, action.text.slice(0, DRAFT_MAX));
+        return ok(null);
+      }
+      case "set_refs": {
+        for (const ref of [action.base, action.tip]) {
+          if (!REF_PATTERN.test(ref)) return fail("usage", `"${ref}" is not a branch, tag or commit name the app can use`);
+        }
+        const state = await this.#git.state(project.repoPath, action.base, action.tip);
+        if (state.kind !== "ok") return fail("git_unavailable", state.reason);
+        this.#store.updateReview(id, { base: action.base, tip: action.tip });
+        this.#live.delete(id);
+        this.#changed(id);
+        return ok(null);
+      }
+      case "rename": {
+        const title = action.title.trim();
+        if (title === "" || title.length > TITLE_MAX) return fail("usage", `a review's title is 1 to ${TITLE_MAX} characters`);
+        this.#store.updateReview(id, { title });
+        this.#changed(id);
+        return ok(null);
+      }
+      case "archive": {
+        this.#store.updateReview(id, { archivedAt: action.archived ? (review.archivedAt ?? this.#at()) : null });
+        this.#changed(id);
+        return ok(null);
+      }
+    }
+  }
+
+  // ---- what an agent asks ----
+
+  /** Reviews in the project a folder is in, or every review when no folder is given. */
+  async listReviews(path: string | null): Promise<Result<ReviewListing[]>> {
+    const all = await this.list();
+    if (!all.ok || path === null) return all;
+    const repo = existsSync(path) ? await this.#git.repoOf(path) : null;
+    if (repo === null) return fail("not_found", `${path} is not inside a git repository`);
+    const project = projectIdOf(repo.gitDir);
+    return ok(all.data.filter((r) => r.projectId === project));
+  }
+
+  async context(id: ReviewId, asked: { thread: ThreadId | null; item: ItemId | null }): Promise<Result<AgentContext>> {
+    const found = this.#found(id);
+    if (found === null) return this.#missing(id);
+    const { review, project } = found;
+    const live = await this.#liveOf(review, project, true);
+    const items = this.#items(id);
+    const rows = this.#store.threads(id);
+    const row = asked.thread === null ? null : this.#store.threadByT3(id, asked.thread);
+    const itemId = asked.item ?? row?.item ?? null;
+    const loaded = itemId === null ? null : (items.find((i) => i.row.id === itemId) ?? null);
+    if (itemId !== null && loaded === null) return fail("not_found", `review ${id} has no item ${itemId}`);
+    const listings = await this.#listings(id, project.repoPath, live, items, rows);
+    const byPath = new Map(live.files.map((f) => [f.path, f]));
+    const covered = new Set(items.flatMap((i) => i.content.files));
+    const thread: AgentThread | null = row === null ? null : { n: row.n, scope: scopeOf(row), mode: row.mode, branch: row.mode === "worktree" ? row.branch : review.tip, message: row.message };
+    const scope = thread?.scope ?? null;
+    const next =
+      loaded !== null
+        ? [`review note ${id} "<what you are doing>"`, `review pull ${id} --item ${loaded.row.id}`, `review commit ${id} --note "<what changed>"`]
+        : scope?.kind === "review" && scope.purpose !== "general"
+          ? [`review note ${id} "<what you are doing>"`, `review pull ${id}`, `review commit ${id} --note "<what you wrote>"`]
+          : [`review pull ${id}`, `review commit ${id} --note "<what changed>"`];
+    return ok({
+      review,
+      repoPath: project.repoPath,
+      git: live.git,
+      chapters: this.#store.chapters(id),
+      items: listings.map((l) => ({ id: l.id, chapter: l.chapter, title: l.title, freshness: l.freshness })),
+      thread,
+      item:
+        loaded === null
+          ? null
+          : {
+              id: loaded.row.id,
+              title: loaded.content.title,
+              chapter: loaded.content.chapter,
+              freshness: listings.find((l) => l.id === loaded.row.id)?.freshness ?? "unknown",
+              files: loaded.content.files.map((path) => ({ path, change: byPath.get(path) ?? null })),
+            },
+      uncovered: live.files.filter((f) => !covered.has(f.path) && (f.from === null || !covered.has(f.from))).map((f) => f.path),
+      tipCheckout: live.tipCheckout,
+      next,
+    });
+  }
+
+  async pull(id: ReviewId, only: readonly ItemId[]): Promise<Result<PullResult>> {
+    const found = this.#found(id);
+    if (found === null) return this.#missing(id);
+    const items = this.#items(id);
+    const unknown = only.filter((item) => !items.some((i) => i.row.id === item));
+    if (unknown.length > 0) return fail("not_found", `review ${id} has no item ${unknown.join(", ")}`);
+    const picked = only.length === 0 ? items : items.filter((i) => only.includes(i.row.id));
+    return ok({
+      files: emitWorkingCopy({
+        review: found.review,
+        chapters: this.#store.chapters(id),
+        order: items.map((i) => i.row.id),
+        items: picked.map((i) => ({ id: i.row.id, content: i.content })),
+      }),
+      items: picked.map((i) => i.row.id),
+    });
+  }
+
+  validate(id: ReviewId, input: CommitInput): Promise<Result<CommitResult>> {
+    return this.#commit(id, input, false);
+  }
+  commit(id: ReviewId, input: CommitInput): Promise<Result<CommitResult>> {
+    return this.#commit(id, input, true);
+  }
+
+  /** The issues a parsed working copy still has once the store is consulted: images not uploaded, and chapters that go while an item stays in them. */
+  #storeIssues(parsed: ParsedCopy, staying: readonly Loaded[]): Issue[] {
+    const issues: Issue[] = [];
+    for (const hash of parsed.blobs) {
+      if (!this.#hasBlob(hash)) issues.push(issue("missing_image", `image ${hash} was named but never uploaded; run the commit again`));
+    }
+    const chapters = new Set<number>(parsed.chapters.map((c) => c.n));
+    for (const { row, content } of staying) {
+      if (!chapters.has(content.chapter)) {
+        issues.push(issue("unknown_chapter", `chapter ${content.chapter} still holds item ${row.id}; keep the chapter, or move or remove the item first`, { file: "review.json", pointer: "/chapters" }));
+      }
+    }
+    return issues;
+  }
+
+  async #commit(id: ReviewId, input: CommitInput, write: boolean): Promise<Result<CommitResult>> {
+    const found = this.#found(id);
+    if (found === null) return this.#missing(id);
+    const { review, project } = found;
+    const parsed = parseWorkingCopy(input.files, id);
+    if (!parsed.ok) return { ok: false, error: { code: "validation_failed", message: `${parsed.issues.length} problem${parsed.issues.length === 1 ? "" : "s"} in the working copy`, issues: parsed.issues } };
+    const copy = parsed.value;
+    const existing = this.#items(id);
+    const byId = new Map(existing.map((i) => [i.row.id, i]));
+    const inCopy = new Set(copy.items.map((i) => i.id));
+    const issues = this.#storeIssues(copy, existing.filter((i) => !inCopy.has(i.row.id)));
+    if (issues.length > 0) return { ok: false, error: { code: "validation_failed", message: `${issues.length} problem${issues.length === 1 ? "" : "s"} in the working copy`, issues } };
+
+    const live = await this.#liveOf(review, project, true);
+    const thread = input.thread === null ? null : this.#store.threadByT3(id, input.thread);
+    // The words describe the code the agent was looking at: its own branch for a worktree thread, else the tip.
+    const branchSha = thread !== null && thread.mode === "worktree" && thread.branch !== null ? (live.heads.get(thread.branch) ?? null) : null;
+    const describedAt = branchSha ?? (live.git.kind === "ok" ? live.git.tipSha : null);
+    let blobsAt: ReadonlyMap<string, string> | null = null;
+    const changedPaths = new Set<string>(live.files.flatMap((f) => (f.from === null ? [f.path] : [f.path, f.from])));
+    try {
+      if (describedAt !== null) blobsAt = await this.#git.blobs(project.repoPath, describedAt);
+      if (branchSha !== null && live.git.kind === "ok") {
+        const from = await this.#git.mergeBase(project.repoPath, live.git.tipSha, branchSha);
+        if (from !== null) for (const f of await this.#git.changes(project.repoPath, from, branchSha)) changedPaths.add(f.path);
+      }
+    } catch {
+      blobsAt = null;
+    }
+
+    const created: ItemId[] = [];
+    const changed: ItemId[] = [];
+    const restamped: { item: ItemId; n: number; rev: string }[] = [];
+    let unchanged = 0;
+    const warnings: Issue[] = [...copy.warnings];
+    for (const item of copy.items) {
+      const file = `items/${item.id}/item.json`;
+      const before = byId.get(item.id);
+      const rev = blobsAt === null ? null : fingerprint(item.content.files, blobsAt);
+      if (before === undefined) created.push(item.id);
+      else if (before.row.hash !== item.hash) changed.push(item.id);
+      else {
+        unchanged += 1;
+        // An item thread that commits its own item unchanged is saying the words still hold for the code as it is now.
+        if (thread?.item === item.id && rev !== null && before.row.describedRev !== rev) restamped.push({ item: item.id, n: before.row.revision, rev });
+        continue;
+      }
+      if (live.git.kind === "ok") {
+        const strangers = item.content.files.filter((path) => !changedPaths.has(path));
+        if (strangers.length > 0) {
+          warnings.push(issue("file_not_in_diff", `the review's diff doesn't change ${strangers.slice(0, 5).join(", ")}${strangers.length > 5 ? ` and ${strangers.length - 5} more` : ""}`, { file, pointer: "/files", severity: "warning" }));
+        }
+      }
+      if (thread !== null && thread.item !== null && thread.item !== item.id) {
+        warnings.push(issue("out_of_scope", `thread ${thread.n} was started on ${thread.item}; this commit also rewrites ${item.id}`, { file, severity: "warning" }));
+      }
+    }
+    const storedChapters = this.#store.chapters(id);
+    const chapters = JSON.stringify(storedChapters) !== JSON.stringify(copy.chapters);
+    if (existing.length === 0 && copy.items.length === 0) warnings.push(issue("empty_review", "the review has no items yet, and this working copy adds none", { severity: "warning" }));
+    const result: CommitResult = { created, changed, unchanged, chapters, warnings };
+    if (!write) return ok(result);
+
+    // Reading order: what review.json lists, then every other item as it was, then new ones it didn't place.
+    const all = new Set<ItemId>([...existing.map((i) => i.row.id), ...created]);
+    const listed = copy.order.filter((item) => all.has(item));
+    const placed = new Set(listed);
+    const order = [
+      ...listed,
+      ...[...existing].sort((a, b) => a.row.position - b.row.position).map((i) => i.row.id).filter((item) => !placed.has(item)),
+      ...[...created].sort().filter((item) => !placed.has(item)),
+    ];
+    const position = new Map(order.map((item, index) => [item, index]));
+    const reorder = listed.length > 0 || created.length > 0;
+    const at = this.#at();
+    this.#store.transaction(() => {
+      if (chapters) this.#store.replaceChapters(id, copy.chapters);
+      for (const item of copy.items) {
+        if (!created.includes(item.id) && !changed.includes(item.id)) continue;
+        this.#store.writeRevision({
+          review: id,
+          item: item.id,
+          position: position.get(item.id) ?? order.length,
+          hash: item.hash,
+          content: item.content,
+          describedRev: blobsAt === null ? null : fingerprint(item.content.files, blobsAt),
+          threadN: thread?.n ?? null,
+          note: input.note === null || input.note.trim() === "" ? null : input.note.trim().slice(0, NOTE_MAX),
+          at,
+        });
+      }
+      for (const r of restamped) this.#store.restamp(id, r.item, r.n, r.rev);
+      if (reorder) for (const i of existing) if (position.get(i.row.id) !== i.row.position) this.#store.setPosition(id, i.row.id, position.get(i.row.id) ?? i.row.position);
+      if (thread !== null && (created.length > 0 || changed.length > 0 || restamped.length > 0)) this.#store.updateThread(id, thread.n, { activeAt: at });
+    });
+    if (created.length > 0 || changed.length > 0 || chapters || restamped.length > 0 || reorder) this.#changed(id);
+    return ok(result);
+  }
+
+  async remove(id: ReviewId, input: { thread: ThreadId | null; items: readonly ItemId[] }): Promise<Result<{ readonly removed: readonly ItemId[] }>> {
+    const found = this.#found(id);
+    if (found === null) return this.#missing(id);
+    const unknown = input.items.filter((item) => this.#store.item(id, item) === null);
+    if (unknown.length > 0) return fail("not_found", `review ${id} has no item ${unknown.join(", ")}`);
+    const at = this.#at();
+    this.#store.transaction(() => {
+      for (const item of input.items) this.#store.deleteItem(id, item);
+      // A thread about an item that is gone has nothing left to show under.
+      for (const t of this.#store.threads(id)) {
+        if (t.item !== null && input.items.includes(t.item) && t.state !== "closed") this.#store.updateThread(id, t.n, { state: "closed", closedAt: at });
+      }
+    });
+    this.#changed(id);
+    return ok({ removed: input.items });
+  }
+
+  /** A progress line from an agent, shown under its thread. A note needs a thread the review knows, since that is where it shows. */
+  async note(id: ReviewId, input: { thread: ThreadId | null; item: ItemId | null; text: string }): Promise<Result<AgentNote>> {
+    const found = this.#found(id);
+    if (found === null) return this.#missing(id);
+    const text = input.text.trim().replace(/\s+/g, " ");
+    if (text === "") return fail("usage", "a note needs some words");
+    if (input.item !== null && this.#store.item(id, input.item) === null) return fail("not_found", `review ${id} has no item ${input.item}`);
+    const row = input.thread === null ? null : this.#store.threadByT3(id, input.thread);
+    if (row === null) {
+      return fail("usage", input.thread === null ? "a note shows under a thread; pass --thread <id> or run it inside the T3 thread" : `review ${id} doesn't know thread ${input.thread}, so it has nowhere to show the note`);
+    }
+    const at = this.#at();
+    const note = this.#store.transaction(() => {
+      this.#store.updateThread(id, row.n, { activeAt: at });
+      return this.#store.addNote(id, row.n, text.length > NOTE_MAX ? `${text.slice(0, NOTE_MAX - 1)}…` : text, at);
+    });
+    this.#changed(id, false);
+    return ok(note);
+  }
+
+  // ---- images ----
+
+  #blobFile(hash: BlobHash): string {
+    return join(this.#blobsDir, hash);
+  }
+  #hasBlob(hash: BlobHash): boolean {
+    return this.#store.blob(hash) !== null && existsSync(this.#blobFile(hash));
+  }
+
+  missingBlobs(hashes: readonly string[]): Result<{ readonly missing: readonly BlobHash[] }> {
+    const missing: BlobHash[] = [];
+    for (const raw of hashes) {
+      const hash = parseBlobHash(raw);
+      if (hash === null) return fail("usage", `"${raw}" is not an image hash`);
+      if (!this.#hasBlob(hash)) missing.push(hash);
+    }
+    return ok({ missing });
+  }
+
+  putBlob(hash: BlobHash, mime: string, bytes: Buffer): Result<{ readonly hash: BlobHash }> {
+    if (!IMAGE_MIMES.has(mime)) return fail("usage", `${mime || "no content-type"} is not an image type the review keeps (png, webp, jpeg, gif, svg)`);
+    if (bytes.length === 0 || bytes.length > BLOB_MAX_BYTES) return fail("usage", `an image is 1 byte to ${BLOB_MAX_BYTES / 1024 / 1024} MB`);
+    if (createHash("sha256").update(bytes).digest("hex") !== hash) return fail("usage", "the bytes sent don't hash to the name they were sent under");
+    if (!this.#hasBlob(hash)) {
+      const file = this.#blobFile(hash);
+      writeFileSync(`${file}.${process.pid}.tmp`, bytes);
+      renameSync(`${file}.${process.pid}.tmp`, file);
+      this.#store.insertBlob(hash, mime, bytes.length, this.#at());
+    }
+    return ok({ hash });
+  }
+
+  readBlob(hash: BlobHash): { readonly mime: string; readonly bytes: Buffer } | null {
+    const row = this.#store.blob(hash);
+    if (row === null) return null;
+    try {
+      return { mime: row.mime, bytes: readFileSync(this.#blobFile(hash)) };
+    } catch {
+      return null;
+    }
+  }
+
+  // ---- import ----
+
+  /**
+   * A whole review from a guide published before the app existed. It only ever makes a new review. An approval comes
+   * over with the fingerprint of the commit the guide was written against, so code that has moved since shows as changed.
+   */
+  async importReview(input: ImportInput): Promise<Result<ImportResult>> {
+    // The refs needn't resolve: a guide is worth reading even where its branches have gone.
+    const prepared = await this.#prepare(input, false);
+    if (!prepared.ok) return prepared;
+    const { project, title } = prepared.data;
+    const parsed = parseWorkingCopy(input.files, null);
+    if (!parsed.ok) return { ok: false, error: { code: "validation_failed", message: `${parsed.issues.length} problem${parsed.issues.length === 1 ? "" : "s"} in the guide`, issues: parsed.issues } };
+    const copy = parsed.value;
+    const issues = this.#storeIssues(copy, []);
+    if (issues.length > 0) return { ok: false, error: { code: "validation_failed", message: `${issues.length} problem${issues.length === 1 ? "" : "s"} in the guide`, issues } };
+
+    const review: ReviewSummary = { id: newReviewId(), projectId: project.id, title, base: input.base, tip: input.tip, createdAt: this.#at(), archivedAt: null };
+    const repo = project.repoPath;
+    let blobsAt: ReadonlyMap<string, string> | null = null;
+    try {
+      const commit = (input.describedAt === null ? null : await this.#git.resolve(repo, input.describedAt)) ?? (await this.#git.resolve(repo, input.tip));
+      if (commit !== null) blobsAt = await this.#git.blobs(repo, commit);
+    } catch {
+      blobsAt = null;
+    }
+    const ids = new Set(copy.items.map((i) => i.id));
+    const listed = copy.order.filter((item) => ids.has(item));
+    const order = [...listed, ...copy.items.map((i) => i.id).filter((item) => !listed.includes(item))];
+    const position = new Map(order.map((item, index) => [item, index]));
+    const files = new Map(copy.items.map((i) => [i.id, i.content.files]));
+    let approved = 0;
+    let drafts = 0;
+    const at = review.createdAt;
+    this.#store.transaction(() => {
+      this.#store.insertReview(review);
+      this.#store.replaceChapters(review.id, copy.chapters);
+      for (const item of copy.items) {
+        this.#store.writeRevision({
+          review: review.id,
+          item: item.id,
+          position: position.get(item.id) ?? 0,
+          hash: item.hash,
+          content: item.content,
+          describedRev: blobsAt === null ? null : fingerprint(item.content.files, blobsAt),
+          threadN: null,
+          note: "Imported from the published guide",
+          at,
+        });
+      }
+      for (const verdict of input.verdicts) {
+        const itemFiles = files.get(verdict.item);
+        if (itemFiles === undefined) continue;
+        if (verdict.state === "approved") {
+          this.#store.setVerdict(review.id, verdict.item, blobsAt === null ? null : fingerprint(itemFiles, blobsAt), at);
+          approved += 1;
+        }
+        // What Rob wrote in the guide's note box waits in the item's composer, one press from being a thread.
+        if (verdict.note.trim() !== "") {
+          this.#store.setDraft(review.id, verdict.item, verdict.note.trim().slice(0, DRAFT_MAX));
+          drafts += 1;
+        }
+      }
+    });
+    this.#changed(review.id);
+    return ok({ review, items: copy.items.length, approved, drafts, warnings: copy.warnings });
+  }
+}

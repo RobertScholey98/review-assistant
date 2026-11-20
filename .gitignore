@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.review/
+test-results/
+release/
+# The window's screenshot fixture is built on a real published guide, so it and its tools stay on this machine.
+src/renderer/fixture.ts
+src/renderer/fixture-data.ts
+scripts/verify/shots.mjs
+scripts/verify/make-fixture.mjs

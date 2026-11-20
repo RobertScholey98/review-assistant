@@ -1,0 +1,194 @@
+// npm run verify:1 — the built CLI and the headless server against a temp repo and the fake T3, end to end: an agent
+// writes a review, Rob starts a thread from an item, the agent works in it, and the review follows. Prints VERIFIED or
+// exits non-zero with what failed.
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { initFakeT3 } from "../../test/fake-t3/control.mjs";
+import { cli, cliJson, commit, commitOnBranch, git, initRepo, mockPng, readJson, removeQuietly, requireBuilt, root, runEnv, startHeadless, tempDir, uiClient, write } from "../lib/harness.mjs";
+
+requireBuilt("dist/cli/main.js", "dist/server/headless.js");
+
+const home = tempDir("review-verify-home-");
+const work = tempDir("review-verify-work-");
+const statePath = join(work, "t3-state.json");
+const repo = initRepo(join(work, "repo"));
+const env = runEnv(home, statePath);
+const t3 = initFakeT3(statePath, { createBranches: true });
+const AGENT = "5a000000-0000-4000-8000-0000000000aa";
+
+let failures = 0;
+function check(what, ok, detail = "") {
+  if (ok) return console.log(`ok    ${what}`);
+  failures += 1;
+  console.log(`FAIL  ${what}${detail === "" ? "" : `\n      ${String(detail).split("\n").join("\n      ")}`}`);
+}
+const said = (out) => `exit ${out.code}\n${out.stdout}${out.stderr}`;
+
+let server = null;
+let stray = null;
+try {
+  // ---- a repo with a base and a tip that really differ ----
+  write(repo, "src/app.ts", "export const a = 1;\nexport const b = 2;\n");
+  write(repo, "src/helper.ts", "export const help = () => 'help';\n");
+  write(repo, "legacy.txt", "going away\n");
+  commit(repo, "base");
+  git(repo, "checkout", "-q", "-b", "feature");
+  write(repo, "src/app.ts", "export const a = 1;\nexport const b = 20;\nexport const c = 3;\n");
+  write(repo, "src/added.ts", "export const added = true;\n");
+  git(repo, "rm", "-q", "legacy.txt");
+  commit(repo, "feature work");
+
+  server = await startHeadless(env);
+  const ui = uiClient(server);
+  t3.addThread(AGENT, { title: "Review the feature branch" });
+
+  // ---- an agent writes the review ----
+  const bare = cli(env, []);
+  check("no command prints the usage and exits 2", bare.code === 2 && bare.stdout.includes("review commit"), said(bare));
+
+  const made = cliJson(env, ["new", "--title", "Feature work", "--base", "main", "--tip", "feature", "--thread", AGENT, "--project", repo]);
+  check("review new makes a review with the calling thread on it", made.result.ok && made.result.data.thread === 1, JSON.stringify(made.result));
+  const id = made.result.data.review.id;
+
+  const badRef = cli(env, ["new", "--title", "X", "--base", "main", "--tip", "no-such", "--project", repo]);
+  check("review new refuses a ref the repo doesn't have, exit 1", badRef.code === 1 && badRef.stderr.includes("git_unavailable"), said(badRef));
+
+  const listed = cli(env, ["list", "--project", repo]);
+  check("review list shows it", listed.code === 0 && listed.stdout.includes(id) && listed.stdout.includes("feature against main"), said(listed));
+
+  const copy = join(work, "copy");
+  const pulled = cli(env, ["pull", id, "--out", copy]);
+  check("review pull writes an empty working copy with its guide", pulled.code === 0 && existsSync(join(copy, "GUIDE.md")) && readJson(join(copy, "review.json")).review === id, said(pulled));
+
+  const nothing = cli(env, ["commit", id, "--from", copy]);
+  check("committing it untouched changes nothing, and says the review is empty", nothing.code === 0 && nothing.stdout.includes("empty_review") && nothing.stdout.includes("nothing changed"), said(nothing));
+
+  const shot = mockPng(64, 40, "#f6f5f2", [{ x: 0, y: 0, w: 64, h: 8, fill: "#0b7570" }]);
+  writeFileSync(join(copy, "review.json"), JSON.stringify({ ...readJson(join(copy, "review.json")), chapters: [{ n: 1, title: "Core", blurb: "The app's own code." }], items: ["app-constants", "added-flag"] }, null, 2));
+  write(copy, "items/app-constants/item.json", JSON.stringify({ chapter: 1, title: "b is 20, and c arrives", summary: "Two constants changed.", visible: true, files: ["src/app.ts"], shots: [{ label: "Settings", after: "after.png" }] }));
+  writeFileSync(join(copy, "items", "app-constants", "after.png"), shot);
+  write(copy, "items/added-flag/item.json", JSON.stringify({ chapter: 1, title: "A flag is added", sumary: "typo", files: ["src/added.ts"] }));
+
+  const invalid = cli(env, ["validate", id, "--from", copy]);
+  check("review validate reports a misspelt field by file, exit 1", invalid.code === 1 && invalid.stderr.includes("items/added-flag/item.json") && invalid.stderr.includes("invalid_item"), said(invalid));
+  write(copy, "items/added-flag/item.json", JSON.stringify({ chapter: 1, title: "A flag is added", summary: "A new file exports a flag.", files: ["src/added.ts"] }));
+
+  const valid = cli(env, ["validate", id, "--from", copy]);
+  check("review validate says what a commit would do", valid.code === 0 && valid.stdout.includes("ok: would create added-flag, app-constants"), said(valid));
+  check("validate wrote nothing", (await ui.view(id)).items.length === 0);
+
+  const committed = cli(env, ["commit", id, "--from", copy, "--thread", AGENT, "--note", "First chapter"]);
+  check("review commit creates the items", committed.code === 0 && committed.stdout.includes("created added-flag, app-constants") && committed.stdout.includes("chapters updated"), said(committed));
+  const replay = cli(env, ["commit", id, "--from", copy, "--thread", AGENT]);
+  check("committing again changes nothing", replay.code === 0 && replay.stdout.includes("nothing changed; 2 items unchanged"), said(replay));
+
+  let view = await ui.view(id);
+  check("the window reads the items in review.json's order", view.items.map((i) => i.id).join() === "app-constants,added-flag", JSON.stringify(view.items.map((i) => i.id)));
+  check("the file map is read from git, with the file no item covers", view.files.map((f) => `${f.path}:${f.items.length}`).join() === "legacy.txt:0,src/added.ts:1,src/app.ts:1", JSON.stringify(view.files));
+  const item = await ui.item(id, "app-constants");
+  const stored = await fetch(`${server.origin}/v1/ui/blobs/${item.content.shots[0].after.blob}`, { headers: { authorization: `Bearer ${server.uiToken}` } });
+  check("the screenshot was uploaded whole", Buffer.from(await stored.arrayBuffer()).equals(shot));
+
+  const context = cli(env, ["context", id, "--thread", AGENT]);
+  check("review context names the thread's job and what is uncovered", context.code === 0 && context.stdout.includes("thread 1 · generate") && context.stdout.includes("uncovered files: 1") && context.stdout.includes("  legacy.txt"), said(context));
+
+  const foreign = join(work, "foreign");
+  write(foreign, "notes.md", "mine\n");
+  const refused = cli(env, ["pull", id, "--out", foreign]);
+  check("review pull refuses a directory that holds something else, exit 2", refused.code === 2 && readFileSync(join(foreign, "notes.md"), "utf8") === "mine\n", said(refused));
+
+  // ---- Rob starts a thread from an item, and the agent works in it ----
+  view = await ui.act(id, { kind: "start_thread", scope: { kind: "item", item: "app-constants" }, message: "Why is b 20? Make it 42.", mode: "worktree" });
+  view = await ui.until(id, (v) => v.threads[0]?.thread != null, "T3 to answer the start");
+  const thread = view.threads[0];
+  const started = t3.started().at(-1);
+  const branch = `review/${id}/app-constants-2`;
+  check("the thread starts in the repo, in a worktree of the tip", started.cwd.toLowerCase() === repo.toLowerCase() && started.worktree?.base === "feature" && started.worktree?.branch === branch, JSON.stringify(started));
+  check("its first message is the marker, Rob's words and how to begin", started.message.startsWith(`[review] review ${id} · thread 2 · item app-constants\nWhy is b 20? Make it 42.\n\nHandle with the use-review skill: run \`review context ${id}\`.`), started.message);
+  check("the message names this run's home, since it isn't the default", started.message.includes(`Set REVIEW_HOME=${home}`), started.message);
+  check("the item is in a thread, queued", thread.phase.kind === "queued" && view.items[0].status === "working" && thread.work?.state === "empty", JSON.stringify([thread.phase, view.items[0].status, thread.work]));
+
+  t3.startRun(thread.thread);
+  view = await ui.until(id, (v) => v.threads[0].phase.kind === "working", "the thread to be working");
+  check("the thread shows as working once its run begins", true);
+
+  const agentEnv = { ...env, T3CODE_THREAD_ID: thread.thread };
+  const itemContext = cli(agentEnv, ["context", id]);
+  check(
+    "inside the thread, review context finds the item and says where to commit",
+    itemContext.code === 0 && itemContext.stdout.includes("thread 2 · item app-constants") && itemContext.stdout.includes(`you are on branch ${branch}`) && itemContext.stdout.includes(`review pull ${id} --item app-constants`),
+    said(itemContext),
+  );
+  const noted = cli(agentEnv, ["note", id, "Running the unit tests"]);
+  check("review note posts a progress line", noted.code === 0 && noted.stdout.includes("noted: Running the unit tests"), said(noted));
+
+  commitOnBranch(repo, branch, "b is 42", (tree) => write(tree, "src/app.ts", "export const a = 1;\nexport const b = 42;\nexport const c = 3;\n"));
+  const mine = join(work, "mine");
+  const one = cli(agentEnv, ["pull", id, "--item", "app-constants", "--out", mine]);
+  check("review pull --item writes one item, with its image", one.code === 0 && existsSync(join(mine, "items", "app-constants", "after.png")) && !existsSync(join(mine, "items", "added-flag")), said(one));
+  check("the pulled image is the one committed", readFileSync(join(mine, "items", "app-constants", "after.png")).equals(shot));
+  const itemFile = join(mine, "items", "app-constants", "item.json");
+  writeFileSync(itemFile, JSON.stringify({ ...readJson(itemFile), title: "b is 42, and c arrives", summary: "b is the answer now." }, null, 2));
+  const rewrote = cli(agentEnv, ["commit", id, "--from", mine, "--note", "b is 42"]);
+  check("the thread's commit rewrites its item", rewrote.code === 0 && rewrote.stdout.includes("rewrote app-constants"), said(rewrote));
+
+  t3.reply(thread.thread, "b is 42 on my branch, and the item says so.");
+  t3.endRun(thread.thread);
+  view = await ui.until(id, (v) => v.threads[0].phase.kind === "replied", "the thread to have replied");
+  const live = view.threads[0];
+  check("the thread shows the reply, the note and the rewrite", live.messages.at(-1)?.text === "b is 42 on my branch, and the item says so." && live.notes[0]?.text === "Running the unit tests" && live.revisions === 1, JSON.stringify(live));
+  check("its branch shows as pending work against the tip", live.work?.state === "ahead" && live.work.ahead === 1 && live.work.files[0]?.path === "src/app.ts", JSON.stringify(live.work));
+  check("the item's words are marked as describing that branch", view.items[0].title === "b is 42, and c arrives" && view.items[0].freshness === "pending", JSON.stringify(view.items[0]));
+
+  view = await ui.act(id, { kind: "send", thread: 2, message: "Merge it." });
+  check("a follow-up reaches the thread", t3.sent().at(-1)?.message === "Merge it." && view.threads[0].phase.kind === "queued", JSON.stringify(t3.sent()));
+  t3.startRun(thread.thread);
+  git(repo, "merge", "-q", "--ff-only", branch);
+  t3.reply(thread.thread, "Merged.");
+  t3.endRun(thread.thread);
+  view = await ui.until(id, (v) => v.threads[0].phase.kind === "replied" && v.threads[0].work?.state === "merged", "the merge to show");
+  check("once merged, the item's words are current", view.items[0].freshness === "current", JSON.stringify(view.items[0]));
+
+  view = await ui.act(id, { kind: "approve", item: "app-constants" });
+  check("approving closes the thread that has replied", view.items[0].approval.state === "approved" && view.threads[0].open === false && view.tally.approved === 1, JSON.stringify(view.tally));
+
+  const removed = cli(agentEnv, ["remove", id, "added-flag"]);
+  check("review remove deletes an item", removed.code === 0 && (await ui.view(id)).items.length === 1, said(removed));
+
+  // ---- a published guide comes in as a new review ----
+  const guide = join(root, "test", "fixtures", "guide.html");
+  if (existsSync(guide)) {
+    const strict = cli(env, ["import", guide, "--project", repo]);
+    check("review import refuses a guide whose images aren't beside it, exit 2", strict.code === 2 && strict.stderr.includes("not beside it"), said(strict));
+    const imported = cliJson(env, ["import", guide, "--project", repo, "--base", "main", "--tip", "feature", "--allow-missing-images"]);
+    check("review import makes a new review from the guide", imported.result.ok && imported.result.data.items > 0 && imported.result.data.review.id !== id, JSON.stringify(imported.result));
+  } else console.log("skip  review import (test/fixtures/guide.html is not there)");
+
+  // ---- with no server running, the CLI starts one ----
+  await server.stop();
+  server = null;
+  const again = cliJson(env, ["list", "--project", repo]);
+  check("the CLI starts the app when none is running, on the same data", again.result.ok && again.result.data.some((r) => r.id === id && r.tally.approved === 1), JSON.stringify(again.result));
+  stray = readJson(join(home, "api.json")).pid;
+} catch (e) {
+  failures += 1;
+  console.log(`FAIL  the script threw: ${e instanceof Error ? e.stack : e}`);
+} finally {
+  if (server !== null) await server.stop();
+  if (stray !== null) {
+    try {
+      process.kill(stray);
+    } catch {
+      // It was already gone.
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  removeQuietly(home);
+  removeQuietly(work);
+}
+
+if (failures > 0) {
+  console.log(`\n${failures} check${failures === 1 ? "" : "s"} failed`);
+  process.exit(1);
+}
+console.log("\nVERIFIED");

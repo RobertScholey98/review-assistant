@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 150" width="520" height="150" font-family="Segoe UI, system-ui, sans-serif" font-size="14">
+  <rect width="520" height="150" fill="#1f1f1d"/>
+  <g fill="#3b3b37" stroke="#94938d" stroke-width="1.5">
+    <rect x="20" y="53" width="130" height="44" rx="6"/>
+    <rect x="330" y="14" width="170" height="44" rx="6"/>
+    <rect x="330" y="92" width="170" height="44" rx="6"/>
+  </g>
+  <g fill="#ecebe8" text-anchor="middle">
+    <text x="85" y="80">OrderForm</text>
+    <text x="415" y="41">saveOrder()</text>
+    <text x="415" y="119">SaveFailureBanner</text>
+  </g>
+  <g fill="none" stroke="#94938d" stroke-width="1.5">
+    <path d="M150 67 L322 38"/>
+    <path d="M150 83 L322 112"/>
+  </g>
+  <g fill="#94938d">
+    <path d="M330 36 L319 33 L321 43 Z"/>
+    <path d="M330 114 L321 107 L319 117 Z"/>
+  </g>
+  <g fill="#a8a7a1" font-size="12" text-anchor="middle">
+    <text x="236" y="40">saves</text>
+    <text x="236" y="118">draws its own failure</text>
+  </g>
+</svg>

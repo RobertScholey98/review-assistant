@@ -1,0 +1,3 @@
+*.cmd -text
+*.sh text eol=lf
+test/fake-t3/t3 text eol=lf

@@ -1,0 +1,86 @@
+# Writing a review
+
+Rob reads a review to decide, item by item, whether the tip is what he wants. A good item lets him say yes or no without opening the diff, and tells him what the yes costs. The diff is one click away in the app, so an item never repeats it.
+
+## Read before you write
+
+`review context <review>` gives the two refs as they resolve now and their merge base. The review covers `mergeBase..tip`, which is what a pull request would show.
+
+- Read the whole range: `git diff --stat <mergeBase>..<tip>` for its shape, `git log --oneline <mergeBase>..<tip>` for its order, then the diffs themselves.
+- Read the project's decision records for that range: ADRs, briefs, design docs, commit bodies, and notes of earlier threads. Rob's rulings come from these and from nowhere else.
+- Find the project's own way to show a screen: its Storybook, its Playwright gallery, its e2e screenshots. Screenshots come from there.
+
+## Split the diff into chapters and items
+
+A **chapter** is an area of the product or a kind of work: "Checkout", "Search", "Build and tooling". Order the chapters so each builds on the ones before it, with the foundations first and the rules that hold the code in place last. Give each a title and a one-sentence blurb.
+
+An **item** is one behaviour or decision Rob can say yes or no to.
+
+- Test the split with one question. Could Rob approve this and send its neighbour back? If so they are two items. If approving one forces the other, they are one.
+- Title the item with the behaviour as a fact: "Back returns to the same place in the results". An area name such as "Search fixes" tells Rob nothing to approve.
+- Changes with no behaviour of their own, such as renames and test upkeep, share one under-the-hood item per chapter.
+- Give each id a short chapter prefix and a kebab-case name: `search-back-position`, `checkout-card-declined`. An id is permanent.
+- Cover every changed file. A file belongs in every item whose behaviour it carries, so one file can sit in several. `context` lists the files no item covers, and the review is complete when that list is empty.
+
+## Commit chapter by chapter
+
+1. Pull the working copy with `review pull <review>`, and write the full chapter list into `review.json`.
+2. Write one chapter's items, add their ids to `review.json` `items` in reading order, and run `review validate <review>`, then `review commit <review> --note "Chapter 3: Checkout"`. A chapter with no item yet shows in the app as still to come.
+3. Post a note for the next chapter, such as `review note <review> "Writing chapter 4 of 9: Search"`, and write it.
+
+Each commit only adds or changes the items in the copy, so the copy can stay in place across chapters within one turn.
+
+## Write each field
+
+`GUIDE.md` in the working copy gives each field's type. This is what to put in it. [The worked example](example/items/order-save-banner/item.json) shows one item written this way.
+
+**`summary`.** Say what the reviewed app did on the base and what it does on the tip, in the terms of someone using it: the words on screen, the sizes, the order things happen in. Name files only in an under-the-hood item. Two to six sentences.
+
+**`visible`.** True when a user of the reviewed app would see the change.
+
+**`history`.** Fill it only when the route matters: the branch tried it another way first, or reverted something. Otherwise null.
+
+**`ruling`, `quotes`, `notRuled`.** These say who decided.
+
+- `ruled` needs Rob's own words. Quote them exactly in `answer`, with what he was asked in `question`, the `date`, and the `source` where the words are: a file, a document section, a thread.
+- `attributed` is for a record that says Rob decided without giving his words. Put the recorded decision in `question` and leave `answer` null.
+- `not-ruled` is everything else, and it is the common case.
+- Set `partly` when his ruling covers part of the item, and list each choice it leaves open in `notRuled`.
+- `answer` holds his exact words or null. A paraphrase there is a false record.
+
+**`pros` and `cons`.** Say what the change buys and what it costs. A cost is specific: the debt it leaves, the case no test pins, what a user loses, a document it makes wrong. When you find no cost, look again at what is untested and what is half-moved, and then leave `cons` empty.
+
+**`open`.** Ask only questions that are Rob's to decide, each one answerable with a yes, a no or a choice between named options. "Is this acceptable?" is the approval itself, so leave it out.
+
+**`excerpts`.** Show the few lines that carry the change, before and after, about fifteen lines a side at most. The caption says what to notice. `before` is null for new code, and `after` is null for code that went.
+
+**`tests`.** List the tests that pin this behaviour: the file, the test's name as written, its kind, and in `proves` the behaviour it holds in one sentence. Fill `mutation` only when you put the old behaviour back and watched this test fail, and say what you put back. An item with no test has an empty list and says so in `cons`.
+
+**`arch`.** Add a diagram only when the structure changed: what imports what, or where a thing lives. Give each side an SVG per theme, or a few lines of text with `kind: "text"`. The app shows an SVG as an image, so keep it self-contained: inline styles, system fonts and no script.
+
+**`files`.** List every repo path the item covers, with forward slashes, its tests and docs included. The app reads these files to know when the code has changed since the words were written and since Rob approved.
+
+## Screenshots
+
+A visible item shows its screen before and after.
+
+- Take both from the project's own harness with made-up data, at the same viewport and in the same state. Take the after shots on the tip. Take the before shots on the merge base, in a temporary `git worktree` that you remove afterwards.
+- Save each as webp or png in the item's folder under a name that says what it is: `results-before.webp`, `results-after.webp`.
+- `label` says what to look at: "The results after going back: the fourth product at the top, the filter still set."
+- A screen that is new has `before: null`. A screen that should not have moved, and didn't, is worth a shot with `same: true`.
+- `note` holds a caveat about the pair, such as data that differs between the two.
+- When a visible item has no screenshot, say why in `noShots` in one sentence: "The harness can't reach the MFA screen without a real code."
+
+## Cover new changes
+
+A `cover` thread starts when the tip has changed files that no item lists. Place each file `context` names:
+
+- If an existing item's behaviour includes the file, add the path to that item's `files`. Bring the item's words up to date when the file changes what they say.
+- If the file carries a behaviour no item describes, write a new item in the chapter it belongs to. Add a chapter only when no existing one fits.
+- If the tip no longer changes a file an item lists, take the path out of that item. An item left with nothing to describe goes in the reply for Rob to remove.
+
+The job is complete when `review context <review>` lists no uncovered file.
+
+## Finish
+
+Read the review through in order once it is whole. Each item's title should make sense on its own in the app's contents list, and no two items should claim the same behaviour. Then reply in a few lines with the counts and the open questions that most need Rob.

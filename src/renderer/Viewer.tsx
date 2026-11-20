@@ -1,0 +1,277 @@
+import { ChevronLeft, ChevronRight, CloudOff, WrapText, X, ZoomIn } from "lucide-react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { cn } from "cn";
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { ResizeHandle } from "@/components/ui/resize-handle";
+import { Segmented } from "@/components/ui/segmented";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Hint } from "@/components/ui/tooltip";
+import type { DiffPrefs } from "../core/prefs";
+import type { FileChange, FileDiff, ItemId, ItemView, ReviewView, Shot, StoredImage, ThreadN } from "../core/types";
+import type { Api } from "./api";
+import { DiffView } from "./DiffView";
+import type { PaneLimits } from "./hooks/use-pane-width";
+import { BlobImage, Lines } from "./page";
+
+/** What the panel on the right shows: one screenshot pair of an item, or one file's diff. */
+export type ViewerState =
+  | { readonly kind: "shot"; readonly item: ItemId; readonly index: number; readonly side: Side }
+  /** `thread` is a worktree thread whose branch the diff is of; null is the review's own diff. `item` is the item whose files `[` and `]` step through. */
+  | { readonly kind: "diff"; readonly path: string; readonly thread: ThreadN | null; readonly item: ItemId | null };
+
+export type Side = "before" | "after" | "both";
+
+/** Two columns of code need this much; under it a diff is unified whatever Rob chose. */
+const SPLIT_MIN = 620;
+
+type Loaded = { readonly key: string; readonly result: { readonly ok: true; readonly diff: FileDiff } | { readonly ok: false; readonly message: string } };
+
+/** The files `[` and `]` step through: a thread's branch files, or the item's files the diff still changes. */
+export function diffList(state: Extract<ViewerState, { kind: "diff" }>, review: ReviewView, item: ItemView | null): readonly FileChange[] {
+  if (state.thread !== null) return review.threads.find((t) => t.n === state.thread)?.work?.files ?? [];
+  if (state.item !== null && item !== null && item.id === state.item) return item.files.flatMap((f) => (f.change === null ? [] : [f.change]));
+  return [];
+}
+
+/** The state one step on, or null at either end. */
+export function stepViewer(state: ViewerState, by: -1 | 1, review: ReviewView, item: ItemView | null): ViewerState | null {
+  if (state.kind === "shot") {
+    const count = item !== null && item.id === state.item ? item.content.shots.length : 0;
+    const at = state.index + by;
+    return at < 0 || at >= count ? null : { ...state, index: at };
+  }
+  const list = diffList(state, review, item);
+  const at = list.findIndex((f) => f.path === state.path) + by;
+  const next = list[at];
+  return at < 0 || next === undefined ? null : { ...state, path: next.path };
+}
+
+function Tool({ label, shortcut, pressed, disabled, onClick, children, ...data }: { label: string; shortcut?: string; pressed?: boolean; disabled?: boolean; onClick: () => void; children: ReactNode } & { [attr: `data-${string}`]: unknown }) {
+  const button = (
+    <Button variant="ghost" size="icon" aria-label={label} aria-pressed={pressed} disabled={disabled} onClick={onClick} {...data}>
+      {children}
+    </Button>
+  );
+  return disabled ? (
+    button
+  ) : (
+    <Hint label={label} shortcut={shortcut} side="bottom">
+      {button}
+    </Hint>
+  );
+}
+
+function Shots({ api, shot, side, zoom, onZoom, base, tip }: { api: Api; shot: Shot<StoredImage>; side: Side; zoom: "fit" | "full"; onZoom: () => void; base: string; tip: string }) {
+  const sides = (["before", "after"] as const).filter((s) => shot[s] !== null && (side === "both" || side === s));
+  return (
+    <div className={cn("grid gap-4 p-3", zoom === "full" && "w-max min-w-full")} data-viewer-shot data-zoom={zoom}>
+      {sides.map((s) => (
+        <figure key={s} className="grid min-w-0 gap-1.5" data-side={s}>
+          <figcaption className="sticky left-3 w-fit text-xs font-medium text-fg-muted">{s === "before" ? `Before · ${base}` : `After · ${tip}`}</figcaption>
+          <button type="button" onClick={onZoom} aria-label={zoom === "fit" ? "Show at actual size" : "Fit to the panel"} className={cn("block rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring", zoom === "fit" ? "cursor-zoom-in" : "cursor-zoom-out")}>
+            <BlobImage
+              api={api}
+              image={shot[s]!}
+              alt={`${s === "before" ? "Before" : "After"}: ${shot.label}`}
+              className={cn("block rounded-md ring-1 ring-border", zoom === "fit" ? "h-auto w-full" : "max-w-none")}
+            />
+          </button>
+        </figure>
+      ))}
+      {shot.note !== null && <p className="sticky left-3 max-w-sm text-sm text-fg-muted">{shot.note}</p>}
+    </div>
+  );
+}
+
+/**
+ * The panel on the right of the page: one screenshot pair, or one file's diff. Its left edge drags, and its width and
+ * the diff's layout are kept. `[` and `]` step through the item's screenshots or files, and Escape closes it; the
+ * workspace owns those keys.
+ */
+export function Viewer({
+  api,
+  review,
+  item,
+  state,
+  onState,
+  width,
+  limits,
+  onWidth,
+  diff: prefs,
+  onDiffPrefs,
+}: {
+  api: Api;
+  review: ReviewView;
+  /** The item on the page, which a screenshot or an item's file list comes from. */
+  item: ItemView | null;
+  state: ViewerState;
+  onState: (state: ViewerState | null) => void;
+  width: number;
+  limits: PaneLimits;
+  onWidth: (width: number) => void;
+  diff: DiffPrefs;
+  onDiffPrefs: (prefs: DiffPrefs) => void;
+}) {
+  const [zoom, setZoom] = useState<"fit" | "full">("fit");
+  const [loaded, setLoaded] = useState<Loaded | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const id = review.review.id;
+  // A diff is read again when the commits under it move: the review's own with the tip, a thread's with its branch.
+  const thread = state.kind === "diff" && state.thread !== null ? review.threads.find((t) => t.n === state.thread) : undefined;
+  const under = review.git.kind === "ok" ? `${review.git.mergeBase}..${review.git.tipSha}` : "none";
+  const key = state.kind === "diff" ? `${state.path}|${state.thread ?? ""}|${under}|${thread?.work?.ahead ?? ""}|${attempt}` : null;
+  const path = state.kind === "diff" ? state.path : null;
+  const threadN = state.kind === "diff" ? state.thread : null;
+  useEffect(() => {
+    if (key === null || path === null) return;
+    let live = true;
+    void api.diff(id, path, threadN ?? undefined).then((r) => {
+      if (live) setLoaded({ key, result: r.ok ? { ok: true, diff: r.data } : { ok: false, message: r.error.message } });
+    });
+    return () => {
+      live = false;
+    };
+  }, [api, id, key, path, threadN]);
+  const step = useCallback((by: -1 | 1) => stepViewer(state, by, review, item), [state, review, item]);
+  const stepper = (what: string) => {
+    const [prev, next] = [step(-1), step(1)];
+    if (prev === null && next === null) return null;
+    return (
+      <span className="flex items-center">
+        <Tool label={`Previous ${what}`} shortcut="[" disabled={prev === null} onClick={() => prev !== null && onState(prev)} data-viewer-prev>
+          <ChevronLeft aria-hidden />
+        </Tool>
+        <Tool label={`Next ${what}`} shortcut="]" disabled={next === null} onClick={() => next !== null && onState(next)} data-viewer-next>
+          <ChevronRight aria-hidden />
+        </Tool>
+      </span>
+    );
+  };
+  const close = (
+    <Tool label="Close" shortcut="Esc" onClick={() => onState(null)} data-viewer-close>
+      <X aria-hidden />
+    </Tool>
+  );
+
+  let eyebrow: ReactNode;
+  let heading: ReactNode;
+  let tools: ReactNode;
+  let body: ReactNode;
+  if (state.kind === "shot") {
+    const shots = item !== null && item.id === state.item ? item.content.shots : [];
+    const shot = shots[state.index];
+    const sides = shot === undefined ? [] : (["before", "after"] as const).filter((s) => shot[s] !== null);
+    const side: Side = sides.length < 2 ? (sides[0] ?? "after") : state.side;
+    eyebrow = `Screenshot ${state.index + 1} of ${shots.length}${shot?.same ? " · no pixel differs" : ""}`;
+    heading = <span className="line-clamp-2 text-sm font-medium wrap-anywhere">{shot?.label ?? "This screenshot is gone"}</span>;
+    tools = (
+      <>
+        {sides.length === 2 && (
+          <Segmented
+            aria-label="Which side to show"
+            fit="content"
+            itemData="viewer-side"
+            value={side}
+            onValueChange={(next) => onState({ ...state, side: next })}
+            options={[
+              { value: "before", label: "Before" },
+              { value: "after", label: "After" },
+              { value: "both", label: "Both" },
+            ]}
+          />
+        )}
+        <Tool label={zoom === "fit" ? "Actual size" : "Fit to the panel"} pressed={zoom === "full"} onClick={() => setZoom((z) => (z === "fit" ? "full" : "fit"))} data-viewer-zoom>
+          <ZoomIn aria-hidden />
+        </Tool>
+        {stepper("screenshot")}
+        {close}
+      </>
+    );
+    body =
+      shot === undefined ? (
+        <p className="p-4 text-sm text-fg-muted">The item no longer has this screenshot.</p>
+      ) : (
+        <Shots api={api} shot={shot} side={side} zoom={zoom} onZoom={() => setZoom((z) => (z === "fit" ? "full" : "fit"))} base={review.review.base} tip={review.review.tip} />
+      );
+  } else {
+    const list = diffList(state, review, item);
+    const at = list.findIndex((f) => f.path === state.path);
+    const change = list[at] ?? review.files.find((f) => f.path === state.path) ?? null;
+    const roomy = width >= SPLIT_MIN;
+    const layout = prefs.layout === "split" && roomy ? "split" : "unified";
+    const result = loaded !== null && loaded.key === key ? loaded.result : null;
+    eyebrow = (
+      <span className="flex min-w-0 flex-wrap items-center gap-x-2">
+        <span>{state.thread !== null ? `Thread ${state.thread}'s branch against ${review.review.tip}` : at >= 0 ? `Full diff · file ${at + 1} of ${list.length} in this item` : "Full diff"}</span>
+        {change !== null && <Lines change={change} />}
+      </span>
+    );
+    heading = <span className="font-mono text-sm font-medium wrap-anywhere">{state.path}</span>;
+    tools = (
+      <>
+        <Segmented
+          aria-label="How the diff is laid out"
+          fit="content"
+          itemData="viewer-layout"
+          value={layout}
+          onValueChange={(next) => roomy && onDiffPrefs({ ...prefs, layout: next })}
+          options={[
+            { value: "split", label: "Side by side", hint: roomy ? undefined : "Side by side needs a wider panel" },
+            { value: "unified", label: "Unified" },
+          ]}
+        />
+        {layout === "unified" && (
+          <Tool label="Wrap lines" pressed={prefs.wrap} onClick={() => onDiffPrefs({ ...prefs, wrap: !prefs.wrap })} data-viewer-wrap>
+            <WrapText aria-hidden />
+          </Tool>
+        )}
+        {stepper("file")}
+        {close}
+      </>
+    );
+    body =
+      result === null ? (
+        <div className="grid gap-2 p-4" aria-busy data-diff-loading>
+          {["w-2/3", "w-1/2", "w-3/4", "w-1/3", "w-2/3", "w-1/2"].map((w, i) => (
+            <Skeleton key={i} className={cn("h-3.5", w)} />
+          ))}
+        </div>
+      ) : !result.ok ? (
+        <Empty tone="danger" data-diff-failed>
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <CloudOff aria-hidden className="text-danger" />
+            </EmptyMedia>
+            <EmptyTitle>The diff didn't load</EmptyTitle>
+            <EmptyDescription>{result.message}</EmptyDescription>
+          </EmptyHeader>
+          <EmptyContent>
+            <Button onClick={() => setAttempt((a) => a + 1)}>Try again</Button>
+          </EmptyContent>
+        </Empty>
+      ) : result.diff.text === null ? (
+        <p className="p-4 text-sm text-fg-muted" data-diff-none>
+          No text diff for this file: it is binary, or it was only renamed.
+        </p>
+      ) : (
+        <DiffView key={key} text={result.diff.text} layout={layout} wrap={prefs.wrap} from={result.diff.from} to={result.diff.to} />
+      );
+  }
+
+  return (
+    <aside className="relative flex min-w-0 shrink-0 flex-col border-l border-border bg-card" style={{ width }} aria-label="Screenshot and diff panel" data-viewer={state.kind}>
+      <ResizeHandle edge="left" value={width} min={limits.min} max={limits.max} reset={limits.fallback} onValueChange={onWidth} aria-label="Panel width" />
+      <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-border py-2 pr-2 pl-4" data-viewer-head>
+        <div className="grid min-w-0 flex-1 basis-picker gap-0.5">
+          <div className="min-w-0 text-xs text-fg-muted">{eyebrow}</div>
+          {heading}
+        </div>
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">{tools}</div>
+      </div>
+      <div className="min-h-0 flex-1 overflow-auto bg-canvas" tabIndex={0} data-viewer-body>
+        {body}
+      </div>
+    </aside>
+  );
+}

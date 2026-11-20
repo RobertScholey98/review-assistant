@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "review": "r_8f2k3a",
+  "title": "Orders: when a save fails",
+  "base": "main",
+  "tip": "orders/save-errors",
+  "chapters": [
+    { "n": 1, "title": "Saving an order", "blurb": "What the order form does when a save fails." }
+  ],
+  "items": ["order-save-banner"]
+}

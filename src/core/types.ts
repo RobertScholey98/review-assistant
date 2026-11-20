@@ -1,0 +1,634 @@
+/**
+ * The contract every part of Review Assistant builds against: the ids, what an agent writes, what the window reads, and
+ * what Rob can do. docs/design.md explains the shape; when the two disagree, fix one of them in the same change.
+ */
+
+declare const brand: unique symbol;
+export type Brand<T, B extends string> = T & { readonly [brand]: B };
+
+export type ReviewId = Brand<string, "ReviewId">;
+/** Review Assistant's own id for a repo, `p_` and 12 hex digits of the hash of its main `.git` path. */
+export type ProjectId = Brand<string, "ProjectId">;
+export type ThreadId = Brand<string, "ThreadId">;
+export type RunId = Brand<string, "RunId">;
+/** A review item's slug, such as `search-back-position`. It is the item's folder name in a working copy. */
+export type ItemId = Brand<string, "ItemId">;
+export type ChapterN = Brand<number, "ChapterN">;
+/** A thread's number in its review, counted from 1 across every item. */
+export type ThreadN = Brand<number, "ThreadN">;
+/** The SHA-256 of a stored image, in hex. */
+export type BlobHash = Brand<string, "BlobHash">;
+
+export const REVIEW_ID_PATTERN = /^r_[0-9a-z]{6,16}$/;
+export const PROJECT_ID_PATTERN = /^p_[0-9a-f]{12}$/;
+// T3 prefixes threads that agents create, e.g. "mcp:<uuid>".
+export const THREAD_ID_PATTERN = /^(?:[a-z]+:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export const ITEM_ID_PATTERN = /^[a-z][a-z0-9-]{0,63}$/;
+const BLOB_HASH_PATTERN = /^[0-9a-f]{64}$/;
+/**
+ * A branch, tag or commit as it may go on a command line: what git allows in a ref, less everything cmd.exe or git's
+ * own revision syntax would read as more than a name.
+ */
+export const REF_PATTERN = /^(?![-/.])(?!.*(?:\.\.|\/\/|@\{))[A-Za-z0-9._/-]{1,200}(?<![/.])$/;
+/** The image files an item's folder may hold, by extension. */
+export const IMAGE_TYPES: Readonly<Record<string, string>> = {
+  png: "image/png",
+  webp: "image/webp",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  svg: "image/svg+xml",
+};
+/** An image's file name inside an item's folder: no folders, one of the extensions above. */
+export const IMAGE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.(?:png|webp|jpe?g|gif|svg)$/;
+
+const matching =
+  <T extends string>(pattern: RegExp) =>
+  (raw: string): T | null =>
+    pattern.test(raw) ? (raw as T) : null;
+
+const positiveInt =
+  <T extends number>() =>
+  (raw: number): T | null =>
+    Number.isSafeInteger(raw) && raw > 0 ? (raw as T) : null;
+
+export const parseReviewId = matching<ReviewId>(REVIEW_ID_PATTERN);
+export const parseProjectId = matching<ProjectId>(PROJECT_ID_PATTERN);
+export const parseThreadId = matching<ThreadId>(THREAD_ID_PATTERN);
+export const parseItemId = matching<ItemId>(ITEM_ID_PATTERN);
+export const parseBlobHash = matching<BlobHash>(BLOB_HASH_PATTERN);
+export const parseRef = matching<string>(REF_PATTERN);
+export const parseRunId = (raw: string): RunId | null => (raw.length > 0 ? (raw as RunId) : null);
+export const parseChapterN = positiveInt<ChapterN>();
+export const parseThreadN = positiveInt<ThreadN>();
+
+export const imageType = (name: string): string | null => IMAGE_TYPES[name.split(".").pop()?.toLowerCase() ?? ""] ?? null;
+
+// ---- results, failures and issues ----
+
+export type IssueCode =
+  | "invalid_json"
+  | "invalid_manifest"
+  | "invalid_item"
+  | "unexpected_file"
+  | "unknown_chapter"
+  | "missing_image"
+  | "unused_image"
+  | "bad_image"
+  | "review_mismatch"
+  | "file_not_in_diff"
+  | "no_files"
+  | "out_of_scope"
+  | "empty_review";
+
+export type Issue = {
+  readonly code: IssueCode;
+  readonly severity: "error" | "warning";
+  readonly message: string;
+  /** The working copy file the issue is in, or null when it is about the commit as a whole. */
+  readonly file: string | null;
+  /** A JSON pointer into that file, or null. */
+  readonly pointer: string | null;
+};
+
+export function issue(
+  code: IssueCode,
+  message: string,
+  at: { file?: string | null; pointer?: string | null; severity?: Issue["severity"] } = {},
+): Issue {
+  return { code, severity: at.severity ?? "error", message, file: at.file ?? null, pointer: at.pointer ?? null };
+}
+
+export type FailureCode =
+  | "usage"
+  | "unauthorized"
+  | "not_found"
+  | "validation_failed"
+  /** Rob asked for something the review's state doesn't allow, such as a follow-up on a closed thread. */
+  | "invalid_action"
+  /** Git couldn't answer: the repo is gone, or a ref no longer exists. */
+  | "git_unavailable"
+  | "unavailable"
+  | "internal";
+
+export type Failure =
+  | { readonly code: Exclude<FailureCode, "validation_failed">; readonly message: string }
+  | { readonly code: "validation_failed"; readonly message: string; readonly issues: readonly Issue[] };
+
+export type Result<T> = { readonly ok: true; readonly data: T } | { readonly ok: false; readonly error: Failure };
+
+export const ok = <T>(data: T): Result<T> => ({ ok: true, data });
+export const fail = (code: Exclude<FailureCode, "validation_failed">, message: string): { readonly ok: false; readonly error: Failure } => ({
+  ok: false,
+  error: { code, message },
+});
+
+// ---- what an agent writes: a review's chapters and items ----
+
+export type Chapter = { readonly n: ChapterN; readonly title: string; readonly blurb: string };
+
+/** Who decided what an item does. `ruled` means Rob's own words are quoted; `attributed` that a record says he decided, without his words. */
+export type Ruling = "ruled" | "attributed" | "not-ruled";
+
+/** Something Rob was asked, and his answer. `answer` null is a decision recorded as his without his words. */
+export type Quote = {
+  readonly question: string | null;
+  readonly answer: string | null;
+  /** YYYY-MM-DD. */
+  readonly date: string | null;
+  /** Where the words are: a file, a thread, a document section. */
+  readonly source: string | null;
+};
+
+/** A few lines of code that carry the change. `before` null is new code; `after` null is code that went. */
+export type Excerpt = { readonly file: string; readonly caption: string; readonly before: string | null; readonly after: string | null };
+
+export type TestRef = {
+  readonly file: string;
+  readonly name: string;
+  /** Such as `unit`, `story` or `e2e`. */
+  readonly kind: string | null;
+  readonly proves: string;
+  /** The change that was put back to see the test fail, when the agent checked. */
+  readonly mutation: string | null;
+};
+
+/**
+ * An image in an item. In a working copy `I` is the file's name in the item's folder; in the window it is the stored
+ * blob.
+ */
+export type StoredImage = { readonly blob: BlobHash; readonly name: string };
+
+/** One side of a diagram: an SVG drawn for each theme, or plain text when there is no drawing. */
+export type DiagramSide<I> = { readonly kind: "svg"; readonly light: I; readonly dark: I | null } | { readonly kind: "text"; readonly src: string };
+
+export type Diagram<I> = { readonly caption: string | null; readonly before: DiagramSide<I> | null; readonly after: DiagramSide<I> | null };
+
+/** A screen before and after. `same` says no pixel differs, which is itself worth showing. */
+export type Shot<I> = { readonly label: string; readonly before: I | null; readonly after: I | null; readonly same: boolean; readonly note: string | null };
+
+/** Everything an item says. `I` is how its images are named: file names in a working copy, stored blobs in the window. */
+export type ItemContent<I> = {
+  readonly chapter: ChapterN;
+  readonly title: string;
+  /** True when a user of the reviewed app would see the change; false for what is under the hood. */
+  readonly visible: boolean;
+  readonly ruling: Ruling;
+  /** With `ruled`: only part of the item was ruled on. */
+  readonly partly: boolean;
+  readonly summary: string;
+  /** How the item got to where it is, when that isn't obvious from the change. */
+  readonly history: string | null;
+  readonly quotes: readonly Quote[];
+  /** Choices made without a ruling. */
+  readonly notRuled: readonly string[];
+  readonly pros: readonly string[];
+  readonly cons: readonly string[];
+  /** Questions for Rob. */
+  readonly open: readonly string[];
+  readonly excerpts: readonly Excerpt[];
+  readonly tests: readonly TestRef[];
+  readonly arch: Diagram<I> | null;
+  readonly shots: readonly Shot<I>[];
+  /** Why there are no screenshots, when a reader would expect some. */
+  readonly noShots: string | null;
+  /** The repo-relative POSIX paths the item covers. Their line counts and diffs are read from git, never stored. */
+  readonly files: readonly string[];
+};
+
+/** A working copy's `review.json`. */
+export type ReviewManifest = {
+  readonly format: 1;
+  readonly review: ReviewId;
+  readonly title: string;
+  readonly base: string;
+  readonly tip: string;
+  readonly chapters: readonly Chapter[];
+  /**
+   * Every item of the review in reading order, whichever items the working copy holds. A commit that lists them sets
+   * the order; an item it leaves out keeps its place after the listed ones.
+   */
+  readonly items: readonly ItemId[];
+};
+
+/** A file moving between the CLI and the server: text inline, an image by the hash it was uploaded under. */
+export type WireFile = { readonly text: string } | { readonly blob: BlobHash };
+/** Relative POSIX path to its content. */
+export type WireFiles = Readonly<Record<string, WireFile>>;
+
+// ---- T3, through the bridge ----
+
+export type ThreadStatus = "running" | "completed" | "failed" | "unknown";
+
+export type ThreadInfo = {
+  readonly threadId: ThreadId;
+  /** T3's own project id. */
+  readonly projectId: string;
+  readonly title: string;
+  readonly link: string;
+  readonly status: ThreadStatus;
+  readonly activeRunId: RunId | null;
+  readonly latestRunId: RunId | null;
+  readonly pendingRequestCount: number;
+  readonly worktreePath: string | null;
+  readonly branch: string | null;
+};
+
+export type ThreadMessage = { readonly role: "user" | "assistant" | "other"; readonly runId: RunId | null; readonly text: string };
+export type ThreadSnapshot = { readonly thread: ThreadInfo; readonly messages: readonly ThreadMessage[] };
+
+export type SendResult = { readonly kind: "sent" } | { readonly kind: "failed"; readonly error: string };
+export type SnapshotResult =
+  | { readonly kind: "found"; readonly snapshot: ThreadSnapshot }
+  | { readonly kind: "missing" }
+  | { readonly kind: "failed"; readonly error: string };
+export type StartResult = { readonly kind: "started"; readonly thread: ThreadId } | { readonly kind: "failed"; readonly error: string };
+
+export type StartInput = {
+  /** A folder inside the T3 project. The CLI runs there and names the project as `.`, so no path reaches a command line. */
+  readonly cwd: string;
+  readonly title: string;
+  readonly message: string;
+  /** A new git worktree on `branch`, based on `base`; null runs the thread in the project folder. */
+  readonly worktree: { readonly base: string; readonly branch: string } | null;
+};
+
+/** The only way the app talks to T3. `src/core/bridge/t3.ts` implements it over the `t3` CLI. */
+export interface AgentBridge {
+  start(input: StartInput): Promise<StartResult>;
+  send(thread: ThreadId, message: string): Promise<SendResult>;
+  snapshot(thread: ThreadId, options: { readonly messages: number }): Promise<SnapshotResult>;
+}
+
+// ---- git, read live ----
+
+export type FileStatus = "added" | "modified" | "deleted" | "renamed";
+
+export type FileChange = {
+  readonly path: string;
+  /** Lines added and removed; both 0 for a binary file. */
+  readonly added: number;
+  readonly removed: number;
+  readonly status: FileStatus;
+  readonly binary: boolean;
+  /** The path it was renamed from. */
+  readonly from: string | null;
+};
+
+/** What the review's two refs resolve to now. The diff the review shows is `mergeBase..tipSha`. */
+export type GitState =
+  | { readonly kind: "ok"; readonly baseSha: string; readonly tipSha: string; readonly mergeBase: string }
+  | { readonly kind: "unavailable"; readonly reason: string };
+
+export type FileDiff = {
+  readonly path: string;
+  /** A unified diff, or null when the file is binary or only renamed. */
+  readonly text: string | null;
+  /** The two sides, named for the column headings. */
+  readonly from: string;
+  readonly to: string;
+};
+
+/** What the New review dialog needs to know about a folder. */
+export type RepoInfo = {
+  /** The main checkout, which a worktree's path resolves to. */
+  readonly root: string;
+  readonly name: string;
+  /** Local branches, most recently committed first. */
+  readonly branches: readonly string[];
+  /** The branch checked out in the folder given, or null on a detached head. */
+  readonly current: string | null;
+  /** `main` or `master` when the repo has one. */
+  readonly defaultBase: string | null;
+};
+
+// ---- threads ----
+
+/** `worktree` gives the thread a new git worktree branched from the review's tip. `tip` works on the tip branch itself. */
+export type ThreadMode = "worktree" | "tip";
+
+export type ThreadPurpose =
+  /** Write the review's chapters and items from the diff. */
+  | "generate"
+  /** Write items for the changed files no item covers. */
+  | "cover"
+  | "general";
+
+export type ThreadScope = { readonly kind: "item"; readonly item: ItemId } | { readonly kind: "review"; readonly purpose: ThreadPurpose };
+
+/** Where a thread is, as Rob reads it. `src/core/machines.ts` derives it from the stored row and the last look at T3. */
+export type ThreadPhase =
+  /** `t3 thread start` hasn't answered yet. */
+  | { readonly kind: "starting" }
+  | { readonly kind: "start_failed"; readonly error: string }
+  /** Started, and its first run hasn't begun. */
+  | { readonly kind: "queued" }
+  | { readonly kind: "working" }
+  /** The agent is waiting for an answer in T3. */
+  | { readonly kind: "asking" }
+  /** Its run ended. The agent's last message is its reply. */
+  | { readonly kind: "replied" }
+  | { readonly kind: "failed" }
+  /** T3 no longer has the thread. */
+  | { readonly kind: "lost" }
+  /** Rob closed it. */
+  | { readonly kind: "closed" };
+
+export type ThreadPhaseKind = ThreadPhase["kind"];
+
+/** A line the agent posted with `review note`, to say what it is doing. */
+export type AgentNote = { readonly seq: number; readonly text: string; readonly at: string };
+
+export type ThreadMessageView = { readonly role: "user" | "assistant"; readonly text: string; readonly truncated: boolean };
+
+/**
+ * A worktree thread's branch against the review's tip. `empty` has no commit of its own yet, `ahead` has commits the
+ * tip lacks, `merged` had commits and the tip now holds them, `missing` is a branch git no longer has.
+ */
+export type BranchWork = {
+  readonly branch: string;
+  readonly state: "empty" | "ahead" | "merged" | "missing";
+  /** Commits on the branch that the tip lacks. */
+  readonly ahead: number;
+  /** What those commits change, against the tip. */
+  readonly files: readonly FileChange[];
+};
+
+export type ThreadView = {
+  readonly n: ThreadN;
+  readonly scope: ThreadScope;
+  /** Null until T3 answers the start. */
+  readonly thread: ThreadId | null;
+  readonly title: string;
+  readonly link: string | null;
+  /** Rob's first message. Null for a thread an agent attached itself with `review new`. */
+  readonly message: string | null;
+  readonly mode: ThreadMode;
+  /** A worktree thread's own branch, or the tip ref. */
+  readonly branch: string | null;
+  readonly phase: ThreadPhase;
+  /** False once Rob closes it. An open thread is what puts an item "in a thread". */
+  readonly open: boolean;
+  readonly createdAt: string;
+  readonly closedAt: string | null;
+  /** When it last moved: a message, a note, a rewrite, or its start. */
+  readonly activeAt: string;
+  /** The thread's latest messages, oldest first. */
+  readonly messages: readonly ThreadMessageView[];
+  /** Oldest first. */
+  readonly notes: readonly AgentNote[];
+  /** How many item rewrites this thread has committed. */
+  readonly revisions: number;
+  /** Null for a thread on the tip branch, and when git can't say. */
+  readonly work: BranchWork | null;
+  /** Why the last look at T3 failed, when it did; the phase is then the last one seen. */
+  readonly checkError: string | null;
+};
+
+// ---- what the window reads ----
+
+/**
+ * Rob's verdict on an item. `stale` is an approval given to code that has since changed: one of the item's files is not
+ * what it was when he approved.
+ */
+export type Approval = { readonly state: "none" } | { readonly state: "approved"; readonly at: string } | { readonly state: "stale"; readonly at: string };
+
+/**
+ * Whether an item's words describe the code the tip has now. `pending` describes a thread's branch that isn't in the tip
+ * yet; `behind` means the tip's code moved after the words were written; `unknown` when git can't say.
+ */
+export type Freshness = "current" | "pending" | "behind" | "unknown";
+
+/** One item's standing, as one word, for a dot or a tag. A thread that needs Rob outranks one that is working, which outranks his verdict. */
+export type ItemStatus = "failed" | "asking" | "working" | "replied" | "stale" | "approved" | "none";
+
+export type ItemListing = {
+  readonly id: ItemId;
+  readonly chapter: ChapterN;
+  readonly title: string;
+  readonly visible: boolean;
+  readonly ruling: Ruling;
+  readonly partly: boolean;
+  readonly approval: Approval;
+  readonly freshness: Freshness;
+  /** The item's open threads, newest first. */
+  readonly threads: readonly { readonly n: ThreadN; readonly phase: ThreadPhaseKind }[];
+  readonly status: ItemStatus;
+  /** How many paths it lists. */
+  readonly files: number;
+  /** When its words were last written. */
+  readonly updatedAt: string;
+};
+
+export type ChapterView = Chapter & {
+  /** False until the chapter has an item: it is still to come. */
+  readonly ready: boolean;
+  /** How many changed files its items cover. */
+  readonly files: number;
+};
+
+/** A changed file, and the items that cover it. No items means nothing in the review describes it. */
+export type FileView = FileChange & { readonly items: readonly ItemId[] };
+
+export type ReviewSummary = {
+  readonly id: ReviewId;
+  readonly projectId: ProjectId;
+  readonly title: string;
+  /** The two refs as given: a branch, tag or commit each. */
+  readonly base: string;
+  readonly tip: string;
+  readonly createdAt: string;
+  readonly archivedAt: string | null;
+};
+
+export type Tally = {
+  readonly total: number;
+  readonly approved: number;
+  readonly stale: number;
+  /** Not approved, with an open thread. */
+  readonly inThread: number;
+  /** Not approved, no open thread. */
+  readonly none: number;
+};
+
+export type ReviewListing = ReviewSummary & {
+  readonly projectName: string;
+  readonly tally: Tally;
+  /** Open threads by what they are doing. */
+  readonly threads: { readonly working: number; readonly attention: number };
+  /** True while a generate thread is open and the review has no items yet. */
+  readonly generating: boolean;
+  readonly activeAt: string;
+};
+
+export type ReviewView = {
+  readonly review: ReviewSummary;
+  readonly project: { readonly id: ProjectId; readonly name: string; readonly repoPath: string };
+  readonly git: GitState;
+  readonly chapters: readonly ChapterView[];
+  /** In reading order: by chapter, then as the agent ordered them. */
+  readonly items: readonly ItemListing[];
+  /** Every file the diff changes, by path. Empty when git is unavailable. */
+  readonly files: readonly FileView[];
+  /** Every thread of the review, newest first. */
+  readonly threads: readonly ThreadView[];
+  readonly tally: Tally;
+  /**
+   * The checkout that has the tip branch out, which a thread on the tip branch works in. Null when no checkout has it,
+   * and then only a worktree thread can start.
+   */
+  readonly tipCheckout: string | null;
+  /** The mode the composer starts on: Rob's last choice. */
+  readonly defaultMode: ThreadMode;
+};
+
+/** One writing of an item's words. */
+export type ItemRevision = {
+  readonly n: number;
+  readonly at: string;
+  /** The thread that wrote it; null for an import. */
+  readonly thread: ThreadN | null;
+  readonly note: string | null;
+};
+
+export type ItemView = {
+  readonly id: ItemId;
+  readonly content: ItemContent<StoredImage>;
+  readonly revision: ItemRevision;
+  /** Earlier writings, newest first, without their content. */
+  readonly history: readonly ItemRevision[];
+  readonly approval: Approval;
+  readonly freshness: Freshness;
+  readonly status: ItemStatus;
+  /** The item's files as the diff has them now. A path the diff no longer changes has `change` null. */
+  readonly files: readonly { readonly path: string; readonly change: FileChange | null }[];
+  /** Every thread of the item, newest first. */
+  readonly threads: readonly ThreadView[];
+  /** What Rob has typed in the composer and not sent. */
+  readonly draft: string;
+};
+
+// ---- what Rob does ----
+
+export type RobAction =
+  | { readonly kind: "approve"; readonly item: ItemId }
+  | { readonly kind: "unapprove"; readonly item: ItemId }
+  | { readonly kind: "start_thread"; readonly scope: ThreadScope; readonly message: string; readonly mode: ThreadMode }
+  /** A follow-up message to a thread that started. */
+  | { readonly kind: "send"; readonly thread: ThreadN; readonly message: string }
+  /** Tries a start that failed again, with the same message. */
+  | { readonly kind: "retry_start"; readonly thread: ThreadN }
+  | { readonly kind: "close_thread"; readonly thread: ThreadN }
+  | { readonly kind: "reopen_thread"; readonly thread: ThreadN }
+  /** Looks at T3 and git now rather than at the next poll. */
+  | { readonly kind: "check" }
+  | { readonly kind: "set_draft"; readonly item: ItemId; readonly text: string }
+  | { readonly kind: "set_refs"; readonly base: string; readonly tip: string }
+  | { readonly kind: "rename"; readonly title: string }
+  | { readonly kind: "archive"; readonly archived: boolean };
+
+/** The New review dialog: a review the app creates empty and hands to a new T3 thread to write. */
+export type NewReviewInput = {
+  /** A folder inside the repo, which must be a T3 project. */
+  readonly path: string;
+  readonly title: string;
+  readonly base: string;
+  readonly tip: string;
+  /** What Rob wants the review to attend to. May be empty. */
+  readonly instructions: string;
+};
+
+// ---- what an agent reads and gets back ----
+
+/** The calling thread, when it is one the review knows. */
+export type AgentThread = {
+  readonly n: ThreadN;
+  readonly scope: ThreadScope;
+  readonly mode: ThreadMode;
+  readonly branch: string | null;
+  readonly message: string | null;
+};
+
+export type AgentItem = {
+  readonly id: ItemId;
+  readonly title: string;
+  readonly chapter: ChapterN;
+  readonly freshness: Freshness;
+  /** The item's files as the diff has them now. */
+  readonly files: readonly { readonly path: string; readonly change: FileChange | null }[];
+};
+
+export type AgentContext = {
+  readonly review: ReviewSummary;
+  readonly repoPath: string;
+  readonly git: GitState;
+  readonly chapters: readonly Chapter[];
+  readonly items: readonly { readonly id: ItemId; readonly chapter: ChapterN; readonly title: string; readonly freshness: Freshness }[];
+  readonly thread: AgentThread | null;
+  /** The item `--item` named, or the calling thread's own. */
+  readonly item: AgentItem | null;
+  /** Changed files no item covers. */
+  readonly uncovered: readonly string[];
+  /** The checkout that has the tip branch out, where a thread on the tip branch commits; null when none has. */
+  readonly tipCheckout: string | null;
+  /** The exact commands to run next. */
+  readonly next: readonly string[];
+};
+
+export type NewReviewResult = { readonly review: ReviewSummary; readonly thread: ThreadN | null };
+
+export type PullResult = { readonly files: WireFiles; readonly items: readonly ItemId[] };
+
+export type CommitInput = {
+  /** The committing thread, which a rewrite is credited to. Null outside T3. */
+  readonly thread: ThreadId | null;
+  readonly files: WireFiles;
+  readonly note: string | null;
+};
+
+export type CommitResult = {
+  readonly created: readonly ItemId[];
+  readonly changed: readonly ItemId[];
+  /** Items in the working copy that are what the review already has. */
+  readonly unchanged: number;
+  /** Whether the chapter list changed. */
+  readonly chapters: boolean;
+  readonly warnings: readonly Issue[];
+};
+
+/**
+ * A working copy file as an importer hands it over, before anything is uploaded: text, an image to read from beside the
+ * guide (a path relative to the guide's folder), or an SVG given as its markup.
+ */
+export type ImportFile = { readonly text: string } | { readonly asset: string } | { readonly svg: string };
+
+/** A published review guide read into a working copy. `src/core/importArtifact.ts` makes it; the CLI uploads it. */
+export type ArtifactReview = {
+  readonly title: string;
+  /** The two commits the guide compared, as it names them. */
+  readonly baseSha: string;
+  readonly tipSha: string;
+  /** `review.json` and each `items/<id>/…` file, by working copy path. */
+  readonly files: Readonly<Record<string, ImportFile>>;
+  readonly items: number;
+  /** What the guide held that the review has no place for, in words. */
+  readonly warnings: readonly string[];
+};
+
+/** What Rob said about an item in the guide a review is imported from. */
+export type ImportedVerdict = { readonly item: ItemId; readonly state: "approved" | "changes" | "none"; readonly note: string };
+
+/** A whole review written at once, from a guide published before the app existed. It only ever makes a new review. */
+export type ImportInput = {
+  /** A folder inside the repo. */
+  readonly path: string;
+  readonly title: string;
+  readonly base: string;
+  readonly tip: string;
+  /** The tip commit the guide's words were written against, when it is known. */
+  readonly describedAt: string | null;
+  readonly files: WireFiles;
+  readonly verdicts: readonly ImportedVerdict[];
+};
+
+export type ImportResult = { readonly review: ReviewSummary; readonly items: number; readonly approved: number; readonly drafts: number; readonly warnings: readonly Issue[] };

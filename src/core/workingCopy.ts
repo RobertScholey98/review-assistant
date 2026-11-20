@@ -1,0 +1,418 @@
+/**
+ * A review's working copy in both directions: what `review pull` writes for an agent, and what `review commit` reads
+ * back. This is the only file that knows the layout, `item.json`'s shape and how an item's content is hashed.
+ */
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import { parseWith, zBranded } from "./parse";
+import {
+  IMAGE_NAME_PATTERN,
+  imageType,
+  issue,
+  parseBlobHash,
+  parseChapterN,
+  parseItemId,
+  parseReviewId,
+  type BlobHash,
+  type Chapter,
+  type DiagramSide,
+  type Issue,
+  type ItemContent,
+  type ItemId,
+  type ReviewId,
+  type ReviewSummary,
+  type StoredImage,
+  type WireFile,
+  type WireFiles,
+} from "./types";
+
+export const MANIFEST_FILE = "review.json";
+export const GUIDE_FILE = "GUIDE.md";
+const IGNORE_FILE = ".gitignore";
+/** Files `pull` writes for the agent's benefit, which a commit skips. */
+const IGNORED = new Set([GUIDE_FILE, IGNORE_FILE]);
+
+// ---- images inside an item ----
+
+/** An item's content with each image renamed by `f`: file names to stored blobs on a commit, and back on a pull. */
+export function mapImages<A, B>(content: ItemContent<A>, f: (image: A) => B): ItemContent<B> {
+  const side = (s: DiagramSide<A> | null): DiagramSide<B> | null =>
+    s === null ? null : s.kind === "text" ? s : { kind: "svg", light: f(s.light), dark: s.dark === null ? null : f(s.dark) };
+  return {
+    ...content,
+    arch: content.arch === null ? null : { caption: content.arch.caption, before: side(content.arch.before), after: side(content.arch.after) },
+    shots: content.shots.map((s) => ({ ...s, before: s.before === null ? null : f(s.before), after: s.after === null ? null : f(s.after) })),
+  };
+}
+
+export function imagesOf<A>(content: ItemContent<A>): A[] {
+  const images: A[] = [];
+  mapImages(content, (image) => {
+    images.push(image);
+    return image;
+  });
+  return images;
+}
+
+// ---- hashing ----
+
+function stable(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stable);
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>)
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([k, v]) => [k, stable(v)]),
+    );
+  }
+  return value;
+}
+
+/** The hash of everything an item says, its images' own hashes included, so a commit that changes nothing writes nothing. */
+export function contentHash(content: ItemContent<StoredImage>): string {
+  return createHash("sha256").update(JSON.stringify(stable(content))).digest("hex");
+}
+
+// ---- item.json and review.json ----
+
+/** Text that may be left out: missing, null and blank all read as null. */
+const optionalText = z
+  .string()
+  .nullable()
+  .optional()
+  .transform((v) => (v === undefined || v === null || v.trim() === "" ? null : v));
+const text = z.string().trim().min(1, "must not be empty");
+const lines = z.array(text).default([]);
+const imageName = z.string().regex(IMAGE_NAME_PATTERN, "an image is a bare file name ending .png, .webp, .jpg, .gif or .svg");
+
+/** A path inside the repo, as git prints it: forward slashes, no leading slash, no `..`. */
+const repoPath = z
+  .string()
+  .trim()
+  .min(1)
+  .transform((p) => p.replaceAll("\\", "/").replace(/^\.\//, ""))
+  .refine((p) => !/^(?:[A-Za-z]:|\/)/.test(p) && !p.split("/").includes("..") && !p.endsWith("/"), "a repo-relative file path, such as src/app/main.ts");
+
+const quote = z.strictObject({ question: optionalText, answer: optionalText, date: optionalText, source: optionalText });
+const excerpt = z.strictObject({
+  file: repoPath,
+  caption: z.string().default(""),
+  before: z.string().nullable().default(null),
+  after: z.string().nullable().default(null),
+});
+const testRef = z.strictObject({ file: repoPath, name: text, kind: optionalText, proves: z.string().default(""), mutation: optionalText });
+const diagramSide = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("svg"), light: imageName, dark: imageName.nullable().default(null) }),
+  z.strictObject({ kind: z.literal("text"), src: z.string() }),
+]);
+const diagram = z.strictObject({ caption: optionalText, before: diagramSide.nullable().default(null), after: diagramSide.nullable().default(null) });
+const shot = z.strictObject({
+  label: text,
+  before: imageName.nullable().default(null),
+  after: imageName.nullable().default(null),
+  same: z.boolean().default(false),
+  note: optionalText,
+});
+
+const itemShape = z.strictObject({
+  chapter: zBranded(z.number(), parseChapterN, "chapter number"),
+  title: text,
+  visible: z.boolean().default(false),
+  ruling: z.enum(["ruled", "attributed", "not-ruled"]).default("not-ruled"),
+  partly: z.boolean().default(false),
+  summary: text,
+  history: optionalText,
+  quotes: z.array(quote).default([]),
+  notRuled: lines,
+  pros: lines,
+  cons: lines,
+  open: lines,
+  excerpts: z.array(excerpt).default([]),
+  tests: z.array(testRef).default([]),
+  arch: diagram.nullable().default(null),
+  shots: z.array(shot).default([]),
+  noShots: optionalText,
+  files: z.array(repoPath).transform((paths) => [...new Set(paths)]),
+});
+
+const chapterShape = z.strictObject({ n: zBranded(z.number(), parseChapterN, "chapter number"), title: text, blurb: z.string().default("") });
+const manifestShape = z.object({
+  format: z.literal(1),
+  review: z.string(),
+  chapters: z.array(chapterShape).default([]),
+  items: z.array(zBranded(z.string(), parseItemId, "item id")).default([]),
+});
+
+export type ParsedItem = { readonly id: ItemId; readonly content: ItemContent<StoredImage>; readonly hash: string };
+
+export type ParsedCopy = {
+  readonly chapters: readonly Chapter[];
+  /** The reading order `review.json` gives, which may name items the working copy doesn't hold. */
+  readonly order: readonly ItemId[];
+  readonly items: readonly ParsedItem[];
+  /** Every image the items name, for the server to check it holds. */
+  readonly blobs: readonly BlobHash[];
+  readonly warnings: readonly Issue[];
+};
+
+export type Parsed = { readonly ok: true; readonly value: ParsedCopy } | { readonly ok: false; readonly issues: readonly Issue[] };
+
+function parseJson(file: string, body: WireFile): { ok: true; json: unknown } | { ok: false; issue: Issue } {
+  if (!("text" in body)) return { ok: false, issue: issue("invalid_json", "this file must be sent as text", { file }) };
+  try {
+    return { ok: true, json: JSON.parse(body.text) };
+  } catch (e) {
+    return { ok: false, issue: issue("invalid_json", `not valid JSON: ${(e as Error).message}`, { file }) };
+  }
+}
+
+/**
+ * Reads a working copy. Every problem comes back at once, so an agent fixes them in one pass. `expect` is the review
+ * being committed to; an import passes null, since its manifest names no review yet.
+ */
+export function parseWorkingCopy(files: WireFiles, expect: ReviewId | null): Parsed {
+  const issues: Issue[] = [];
+  const warnings: Issue[] = [];
+  const itemJson = new Map<string, WireFile>();
+  const images = new Map<string, Map<string, WireFile>>();
+  const folders = new Set<string>();
+
+  for (const [path, body] of Object.entries(files)) {
+    if (IGNORED.has(path) || path === MANIFEST_FILE) continue;
+    const m = /^items\/([^/]+)\/([^/]+)$/.exec(path);
+    if (m === null) {
+      issues.push(issue("unexpected_file", "a working copy holds only review.json and items/<item-id>/ folders; delete this file", { file: path }));
+      continue;
+    }
+    const [, folder = "", name = ""] = m;
+    folders.add(folder);
+    if (name === "item.json") itemJson.set(folder, body);
+    else if (IMAGE_NAME_PATTERN.test(name)) (images.get(folder) ?? images.set(folder, new Map()).get(folder)!).set(name, body);
+    else issues.push(issue("unexpected_file", "an item's folder holds item.json and the images it names (png, webp, jpg, gif, svg); delete this file", { file: path }));
+  }
+
+  // review.json
+  let chapters: Chapter[] = [];
+  let order: ItemId[] = [];
+  const manifestBody = files[MANIFEST_FILE];
+  if (manifestBody === undefined) {
+    issues.push(issue("invalid_manifest", "review.json is missing; run review pull to get it back", { file: MANIFEST_FILE }));
+  } else {
+    const json = parseJson(MANIFEST_FILE, manifestBody);
+    if (!json.ok) issues.push(json.issue);
+    else {
+      const parsed = parseWith(manifestShape, json.json, "invalid_manifest", { file: MANIFEST_FILE });
+      if (!parsed.ok) issues.push(...parsed.issues);
+      else {
+        if (expect !== null && parsed.data.review !== expect) {
+          issues.push(issue("review_mismatch", `this working copy is of ${parsed.data.review}, not ${expect}; pull ${expect} into another directory`, { file: MANIFEST_FILE, pointer: "/review" }));
+        }
+        chapters = parsed.data.chapters.map((c) => ({ n: c.n, title: c.title, blurb: c.blurb }));
+        order = [...new Set(parsed.data.items)];
+        const seen = new Set<number>();
+        chapters.forEach((c, i) => {
+          if (seen.has(c.n)) issues.push(issue("invalid_manifest", `chapter ${c.n} is listed twice`, { file: MANIFEST_FILE, pointer: `/chapters/${i}/n` }));
+          seen.add(c.n);
+        });
+      }
+    }
+  }
+  const chapterNs = new Set<number>(chapters.map((c) => c.n));
+
+  // items
+  const items: ParsedItem[] = [];
+  const blobs = new Set<BlobHash>();
+  for (const folder of [...folders].sort()) {
+    const file = `items/${folder}/item.json`;
+    const id = parseItemId(folder);
+    if (id === null) {
+      issues.push(issue("invalid_item", `"${folder}" is not an item id: lower-case letters, digits and hyphens, starting with a letter`, { file }));
+      continue;
+    }
+    const body = itemJson.get(folder);
+    if (body === undefined) {
+      issues.push(issue("invalid_item", "this item's folder has no item.json", { file }));
+      continue;
+    }
+    const json = parseJson(file, body);
+    if (!json.ok) {
+      issues.push(json.issue);
+      continue;
+    }
+    const parsed = parseWith(itemShape, json.json, "invalid_item", { file });
+    if (!parsed.ok) {
+      issues.push(...parsed.issues);
+      continue;
+    }
+    const named: ItemContent<string> = parsed.data;
+    if (manifestBody !== undefined && chapterNs.size > 0 && !chapterNs.has(named.chapter)) {
+      issues.push(issue("unknown_chapter", `chapter ${named.chapter} is not in review.json's chapters (${[...chapterNs].join(", ")})`, { file, pointer: "/chapter" }));
+    } else if (manifestBody !== undefined && chapterNs.size === 0) {
+      issues.push(issue("unknown_chapter", `review.json lists no chapters; add chapter ${named.chapter} to it`, { file, pointer: "/chapter" }));
+    }
+    const folderImages = images.get(folder) ?? new Map<string, WireFile>();
+    const used = new Set<string>();
+    let broken = false;
+    const stored = mapImages(named, (name): StoredImage => {
+      used.add(name);
+      const image = folderImages.get(name);
+      const hash = image !== undefined && "blob" in image ? parseBlobHash(image.blob) : null;
+      if (image === undefined) {
+        issues.push(issue("missing_image", `item.json names ${name}, which is not in the item's folder`, { file }));
+        broken = true;
+      } else if (hash === null) {
+        issues.push(issue("bad_image", `${name} must be uploaded as an image, not sent as text`, { file: `items/${folder}/${name}` }));
+        broken = true;
+      } else blobs.add(hash);
+      return { blob: (hash ?? "") as BlobHash, name };
+    });
+    for (const name of folderImages.keys()) {
+      if (!used.has(name)) warnings.push(issue("unused_image", "item.json doesn't name this image, so it is not kept", { file: `items/${folder}/${name}`, severity: "warning" }));
+    }
+    if (named.files.length === 0) warnings.push(issue("no_files", "this item lists no files, so the review can't tell when its code changes", { file, pointer: "/files", severity: "warning" }));
+    if (!broken) items.push({ id, content: stored, hash: contentHash(stored) });
+  }
+
+  return issues.length > 0 ? { ok: false, issues } : { ok: true, value: { chapters, order, items, blobs: [...blobs], warnings } };
+}
+
+/** The working copy `pull` writes: the manifest, each item's JSON with its images by name, and the generated guide. */
+export function emitWorkingCopy(input: {
+  readonly review: ReviewSummary;
+  readonly chapters: readonly Chapter[];
+  readonly order: readonly ItemId[];
+  readonly items: readonly { readonly id: ItemId; readonly content: ItemContent<StoredImage> }[];
+}): WireFiles {
+  const files: Record<string, WireFile> = {
+    [IGNORE_FILE]: { text: "*\n" },
+    [GUIDE_FILE]: { text: GUIDE },
+    [MANIFEST_FILE]: {
+      text:
+        JSON.stringify(
+          {
+            format: 1,
+            review: input.review.id,
+            title: input.review.title,
+            base: input.review.base,
+            tip: input.review.tip,
+            chapters: input.chapters,
+            items: input.order,
+          },
+          null,
+          2,
+        ) + "\n",
+    },
+  };
+  for (const item of input.items) {
+    files[`items/${item.id}/item.json`] = { text: JSON.stringify(mapImages(item.content, (image) => image.name), null, 2) + "\n" };
+    for (const image of imagesOf(item.content)) files[`items/${item.id}/${image.name}`] = { blob: image.blob };
+  }
+  return files;
+}
+
+/** Paths `pull` owns and replaces. Anything else in the directory is the agent's and stays. */
+export const ownedByPull = (path: string): boolean => path === MANIFEST_FILE || IGNORED.has(path) || path.startsWith("items/");
+
+/** The review a directory is a working copy of, read from its review.json, or null when it has none that says. */
+export function manifestReview(manifestText: string | undefined): ReviewId | null {
+  if (manifestText === undefined) return null;
+  try {
+    const review = (JSON.parse(manifestText) as { review?: unknown }).review;
+    return typeof review === "string" ? parseReviewId(review) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a working copy path is an image, which travels as bytes; everything else travels as text. */
+export const isImagePath = (path: string): boolean => imageType(path) !== null;
+
+/** The format reference `pull` writes as GUIDE.md, complete enough to write an item from. */
+export const GUIDE = `# Review working copy
+
+This folder is a working copy of one review. Edit the files, then run \`review commit <review>\`.
+\`review validate <review>\` checks without writing. This file and .gitignore are generated; a commit ignores them.
+
+## Layout
+
+\`\`\`
+review.json                   the review's chapters, and its items in reading order
+items/<item-id>/item.json     one item; the folder name is its id
+items/<item-id>/<image>       screenshots and diagrams that item.json names
+\`\`\`
+
+A commit upserts. It writes the chapters, and each item here whose content differs from what the review has. Items that
+are not in this folder are left alone, so a pull of one item (\`review pull <review> --item <id>\`) commits one item.
+\`review remove <review> <item>\` deletes an item. Any file other than these is an error.
+
+## review.json
+
+\`\`\`json
+{
+  "format": 1,
+  "review": "r_8f2k3a",
+  "title": "Storefront search",
+  "base": "main",
+  "tip": "search/back",
+  "chapters": [ { "n": 1, "title": "Search", "blurb": "Results, filters and going back." } ],
+  "items": [ "search-back-position", "search-empty-results" ]
+}
+\`\`\`
+
+- \`chapters\` is the whole list: a chapter you leave out is removed, and it can't be removed while an item is in it.
+- \`items\` is the reading order of every item in the review. Add a new item's id where it belongs. An item you leave
+  out keeps its place after the listed ones.
+- \`title\`, \`base\` and \`tip\` are for you to read. A commit never changes them.
+
+## item.json
+
+An item is one behaviour or decision Rob can say yes or no to. Only \`chapter\`, \`title\`, \`summary\` and \`files\`
+are required.
+
+\`\`\`jsonc
+{
+  "chapter": 1,                    // one of review.json's chapters
+  "title": "Going back from a product returns to the same place in the results",
+  "visible": true,                 // a user of the reviewed app would see it; false (the default) is under the hood
+  "ruling": "ruled",               // "ruled": Rob's own words are quoted. "attributed": a record says he decided,
+                                   // without his words. "not-ruled" (the default): nobody recorded a decision of his.
+  "partly": true,                  // with "ruled": only part of the item was ruled on
+  "summary": "What changed and what it is like now, in plain words.",
+  "history": null,                 // how it got here, when the change alone doesn't say
+  "quotes": [                      // answer null: recorded as his decision, without his words
+    { "question": "Should Back restore the scroll position or only the page number?", "answer": "The position. I lose my place every time.", "date": "2026-03-02", "source": "docs/decisions.md" }
+  ],
+  "notRuled": [ "Each choice made without a ruling." ],
+  "pros": [ "What it gains." ],
+  "cons": [ "What it costs, and what is still wrong with it." ],
+  "open": [ "A question for Rob." ],
+  "excerpts": [                    // the few lines that carry the change; before null is new code, after null is code that went
+    { "file": "src/search/results.ts", "caption": "The place is saved on leaving.", "before": "navigate(product.url);", "after": "remember(scrollY); navigate(product.url);" }
+  ],
+  "tests": [
+    { "file": "test/results.test.ts", "name": "restores the place after going back", "kind": "unit",
+      "proves": "Back lands on the row that was left.", "mutation": null }   // mutation: the change you put back to see it fail
+  ],
+  "arch": {                        // a diagram of how it fits together, before and after; null when there is none
+    "caption": "Where the place is kept.",
+    "before": { "kind": "svg", "light": "arch-before.light.svg", "dark": "arch-before.dark.svg" },   // dark may be null
+    "after": { "kind": "text", "src": "results -> place -> history" }
+  },
+  "shots": [                       // a screen before and after; a side with no image is null
+    { "label": "The results after going back.", "before": "results-before.webp", "after": "results-after.webp", "same": false, "note": null }
+  ],
+  "noShots": null,                 // why there are no screenshots, when a reader would expect some
+  "files": [ "src/search/results.ts", "src/search/place.ts" ]
+}
+\`\`\`
+
+- An item id is lower-case letters, digits and hyphens, starting with a letter, at most 64 characters.
+- \`files\` are repo-relative paths with forward slashes. Line counts and diffs come from git, so don't write them. The
+  review compares these files' contents to know when the item's code has changed since its words were written, and
+  since Rob approved it. A path the diff doesn't change draws a warning.
+- An image is a file in the item's folder, named in item.json by its bare file name: png, webp, jpg, gif or svg. Every
+  image item.json names must be there. An image nothing names draws a warning and isn't kept.
+- \`same: true\` on a shot says no pixel differs, which is worth showing when a reader would expect a change.
+- Write for Rob: plain words, what a user sees first, no praise. Quote him only from a record you can name in
+  \`source\`. If nobody recorded his decision, the item is "not-ruled" and the choices go in \`notRuled\`.
+`;

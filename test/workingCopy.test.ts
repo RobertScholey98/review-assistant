@@ -1,0 +1,164 @@
+import { describe, expect, it } from "vitest";
+import type { BlobHash, ItemContent, ItemId, ReviewId, ReviewSummary, StoredImage, WireFile } from "../src/core/types";
+import { contentHash, emitWorkingCopy, GUIDE, imagesOf, manifestReview, ownedByPull, parseWorkingCopy } from "../src/core/workingCopy";
+
+const REVIEW = "r_8f2k3a" as ReviewId;
+const blob = (n: number) => String(n).repeat(64).slice(0, 64) as BlobHash;
+
+const manifest = (extra: Record<string, unknown> = {}): WireFile => ({
+  text: JSON.stringify({ format: 1, review: REVIEW, chapters: [{ n: 1, title: "Foundations", blurb: "Tokens." }], items: ["colours"], ...extra }),
+});
+const item = (fields: Record<string, unknown> = {}): WireFile => ({
+  text: JSON.stringify({ chapter: 1, title: "Colours by job", summary: "Each colour is named for what it does.", files: ["src/colors.css"], ...fields }),
+});
+
+function parsed(files: Record<string, WireFile>, expect_: ReviewId | null = REVIEW) {
+  const result = parseWorkingCopy(files, expect_);
+  if (!result.ok) throw new Error(result.issues.map((i) => `${i.file}: ${i.code}: ${i.message}`).join("\n"));
+  return result.value;
+}
+function issuesOf(files: Record<string, WireFile>) {
+  const result = parseWorkingCopy(files, REVIEW);
+  if (result.ok) throw new Error("expected the working copy to be refused");
+  return result.issues.map((i) => ({ code: i.code, file: i.file, pointer: i.pointer }));
+}
+
+describe("parseWorkingCopy", () => {
+  it("fills in everything an item may leave out", () => {
+    const copy = parsed({ "review.json": manifest(), "items/colours/item.json": item(), ".gitignore": { text: "*\n" }, "GUIDE.md": { text: "x" } });
+    expect(copy.chapters).toEqual([{ n: 1, title: "Foundations", blurb: "Tokens." }]);
+    expect(copy.order).toEqual(["colours"]);
+    expect(copy.items).toHaveLength(1);
+    expect(copy.items[0]?.content).toEqual({
+      chapter: 1,
+      title: "Colours by job",
+      visible: false,
+      ruling: "not-ruled",
+      partly: false,
+      summary: "Each colour is named for what it does.",
+      history: null,
+      quotes: [],
+      notRuled: [],
+      pros: [],
+      cons: [],
+      open: [],
+      excerpts: [],
+      tests: [],
+      arch: null,
+      shots: [],
+      noShots: null,
+      files: ["src/colors.css"],
+    });
+    expect(copy.warnings).toEqual([]);
+  });
+
+  it("turns the images an item names into stored blobs, and warns about one it doesn't name", () => {
+    const copy = parsed({
+      "review.json": manifest(),
+      "items/colours/item.json": item({
+        shots: [{ label: "Home in dark", before: "before.png", after: "after.webp" }],
+        arch: { caption: "How it fits", before: { kind: "svg", light: "arch.light.svg" }, after: { kind: "text", src: "a -> b" } },
+      }),
+      "items/colours/before.png": { blob: blob(1) },
+      "items/colours/after.webp": { blob: blob(2) },
+      "items/colours/arch.light.svg": { blob: blob(3) },
+      "items/colours/stray.png": { blob: blob(4) },
+    });
+    const content = copy.items[0]?.content as ItemContent<StoredImage>;
+    expect(content.shots).toEqual([{ label: "Home in dark", before: { blob: blob(1), name: "before.png" }, after: { blob: blob(2), name: "after.webp" }, same: false, note: null }]);
+    expect(content.arch).toEqual({ caption: "How it fits", before: { kind: "svg", light: { blob: blob(3), name: "arch.light.svg" }, dark: null }, after: { kind: "text", src: "a -> b" } });
+    expect([...copy.blobs].sort()).toEqual([blob(1), blob(2), blob(3)]);
+    expect(copy.warnings.map((w) => [w.code, w.file, w.severity])).toEqual([["unused_image", "items/colours/stray.png", "warning"]]);
+    expect(imagesOf(content).map((i) => i.name)).toEqual(["arch.light.svg", "before.png", "after.webp"]);
+  });
+
+  it("normalises file paths, drops repeats, and warns about an item with no files", () => {
+    const copy = parsed({ "review.json": manifest(), "items/colours/item.json": item({ files: ["./src\\colors.css", "src/colors.css", "tailwind.config.ts"] }) });
+    expect(copy.items[0]?.content.files).toEqual(["src/colors.css", "tailwind.config.ts"]);
+    const empty = parsed({ "review.json": manifest(), "items/colours/item.json": item({ files: [] }) });
+    expect(empty.warnings.map((w) => w.code)).toEqual(["no_files"]);
+  });
+
+  it("reports every problem at once, each keyed by its file", () => {
+    expect(
+      issuesOf({
+        "review.json": manifest({ review: "r_other1" }),
+        "items/colours/item.json": item({ chapter: 7, shots: [{ label: "x", before: "gone.png" }] }),
+        "items/Bad_Id/item.json": item(),
+        "items/empty/readme.txt": { text: "hi" },
+        "items/typo/item.json": item({ sumary: "oops" }),
+        "items/broken/item.json": { text: "{ not json" },
+        "items/escape/item.json": item({ files: ["../outside.ts"] }),
+        "notes.md": { text: "mine" },
+      }),
+    ).toEqual([
+      { code: "unexpected_file", file: "items/empty/readme.txt", pointer: null },
+      { code: "unexpected_file", file: "notes.md", pointer: null },
+      { code: "review_mismatch", file: "review.json", pointer: "/review" },
+      { code: "invalid_item", file: "items/Bad_Id/item.json", pointer: null },
+      { code: "invalid_json", file: "items/broken/item.json", pointer: null },
+      { code: "unknown_chapter", file: "items/colours/item.json", pointer: "/chapter" },
+      { code: "missing_image", file: "items/colours/item.json", pointer: null },
+      { code: "invalid_item", file: "items/empty/item.json", pointer: null },
+      { code: "invalid_item", file: "items/escape/item.json", pointer: "/files/0" },
+      { code: "invalid_item", file: "items/typo/item.json", pointer: "" },
+    ]);
+  });
+
+  it("refuses a copy with no manifest, a repeated chapter, and an image sent as text", () => {
+    expect(issuesOf({ "items/colours/item.json": item() })).toEqual([{ code: "invalid_manifest", file: "review.json", pointer: null }]);
+    expect(issuesOf({ "review.json": manifest({ chapters: [{ n: 1, title: "A" }, { n: 1, title: "B" }] }), "items/colours/item.json": item() })).toEqual([
+      { code: "invalid_manifest", file: "review.json", pointer: "/chapters/1/n" },
+    ]);
+    expect(issuesOf({ "review.json": manifest(), "items/colours/item.json": item({ shots: [{ label: "x", after: "a.svg" }] }), "items/colours/a.svg": { text: "<svg/>" } })).toEqual([
+      { code: "bad_image", file: "items/colours/a.svg", pointer: null },
+    ]);
+  });
+
+  it("takes any review's manifest for an import", () => {
+    expect(parsed({ "review.json": manifest({ review: "whatever" }), "items/colours/item.json": item() }, null).items).toHaveLength(1);
+  });
+});
+
+describe("emitWorkingCopy", () => {
+  const review: ReviewSummary = { id: REVIEW, projectId: "p_000000000000" as never, title: "Storefront", base: "main", tip: "ui/refresh", createdAt: "t", archivedAt: null };
+
+  it("round-trips through a commit with the same hash", () => {
+    const source = parsed({
+      "review.json": manifest(),
+      "items/colours/item.json": item({ visible: true, ruling: "ruled", quotes: [{ question: "Keep the banner?", answer: "yes", date: "2026-10-31", source: "docs/brief.md" }], shots: [{ label: "Home", after: "after.png", same: true }] }),
+      "items/colours/after.png": { blob: blob(5) },
+    });
+    const original = source.items[0]!;
+    const files = emitWorkingCopy({ review, chapters: source.chapters, order: ["colours" as ItemId, "other" as ItemId], items: [{ id: original.id, content: original.content }] });
+    expect(Object.keys(files).sort()).toEqual([".gitignore", "GUIDE.md", "items/colours/after.png", "items/colours/item.json", "review.json"]);
+    expect(files["items/colours/after.png"]).toEqual({ blob: blob(5) });
+    expect(files["GUIDE.md"]).toEqual({ text: GUIDE });
+    const manifestText = (files["review.json"] as { text: string }).text;
+    expect(JSON.parse(manifestText)).toEqual({ format: 1, review: REVIEW, title: "Storefront", base: "main", tip: "ui/refresh", chapters: source.chapters, items: ["colours", "other"] });
+    expect(manifestReview(manifestText)).toBe(REVIEW);
+    const again = parsed(files);
+    expect(again.items[0]?.hash).toBe(original.hash);
+    expect(again.order).toEqual(["colours", "other"]);
+  });
+
+  it("hashes content whatever order its keys are written in, and differently when an image changes", () => {
+    const a = parsed({ "review.json": manifest(), "items/colours/item.json": item({ shots: [{ label: "x", after: "a.png" }] }), "items/colours/a.png": { blob: blob(6) } }).items[0]!;
+    const reordered = parsed({
+      "review.json": manifest(),
+      "items/colours/item.json": { text: JSON.stringify({ files: ["src/colors.css"], shots: [{ after: "a.png", label: "x" }], summary: "Each colour is named for what it does.", title: "Colours by job", chapter: 1 }) },
+      "items/colours/a.png": { blob: blob(6) },
+    }).items[0]!;
+    const repainted = parsed({ "review.json": manifest(), "items/colours/item.json": item({ shots: [{ label: "x", after: "a.png" }] }), "items/colours/a.png": { blob: blob(7) } }).items[0]!;
+    expect(reordered.hash).toBe(a.hash);
+    expect(repainted.hash).not.toBe(a.hash);
+    expect(contentHash(a.content)).toBe(a.hash);
+  });
+
+  it("knows which paths a pull replaces", () => {
+    expect(["review.json", "GUIDE.md", ".gitignore", "items/a/item.json"].every(ownedByPull)).toBe(true);
+    expect(["notes.md", "scratch/items/a.json"].some(ownedByPull)).toBe(false);
+    expect(manifestReview("{ nope")).toBeNull();
+    expect(manifestReview(undefined)).toBeNull();
+  });
+});
