@@ -2,6 +2,8 @@
 
 This is the contract the code builds against. `src/core/types.ts` holds the same contract as types. When code and this file disagree, fix the code or change this file in the same commit, and say why.
 
+The sections below describe the code as it is. [Decided for v0.2, not yet built](#decided-for-v02-not-yet-built) lists the changes that are settled and still to land.
+
 ## What it is
 
 A review is a guide to everything on one branch (the **tip**) that is not yet on another (the **base**): chapters of **items**, each one behaviour or decision Rob can say yes or no to. An agent writes the items once. After that the review is a living overview:
@@ -280,3 +282,132 @@ Brainstorm's shell and kit: Vite, React 19, Tailwind v4, shadcn components in th
 - **`npm run verify:2`** opens the Electron app on a temp home with a seeded review, starts a thread from an item, moves it through its phases with the fake T3, and approves. It saves screenshots to `test-results/`.
 - **`npm run seed`** opens the app on a temp home with a demo review, for looking at the window.
 - **A screenshot fixture** is kept on Rob's machine and out of git, because its content is made from a real published guide: `src/renderer/fixture.ts` (an in-memory server the window loads for `#fixture`), its content `src/renderer/fixture-data.ts`, and the scripts `scripts/verify/shots.mjs` and `scripts/verify/make-fixture.mjs`. It reaches states the seed doesn't: a lost thread, a failed run, git unavailable. A copy without those files says so when asked for `#fixture`.
+
+## Decided for v0.2, not yet built
+
+Rob settled these changes on 2026-11-20. Each numbered part lands as one commit. That commit moves its part into the sections above and deletes it here. The commit that lands the last part removes this section and changes the title to v0.2.
+
+Why they exist: an item was hard to read. Every section was open, the questions and costs sat halfway down the page, and nothing held an agent to a length. A question about an item needed a new conversation.
+
+### 1. The app stops following T3
+
+The app starts a thread and learns nothing more about it from T3. Rob follows a thread in T3.
+
+- The tracker stops asking T3 about threads. `bridge.snapshot` and `bridge.send` go. So do the stored snapshot, the `lost_at`, `check_error` and `checked_at` columns, and every phase except `starting`, `start_failed`, `started` and `closed`.
+- `review note` goes, with the `note` table. Nothing is left to show a note.
+- The Threads section above the fold goes, with its messages, its notes and its follow-up box. The header's thread counts go.
+- The foot of an item page has one line for each open thread: `Thread "<title>" owns changes on branch <branch>`, then Open in T3 and Close. A thread on the tip branch reads `works on <tip>`.
+- The line says what git knows about the branch: no commits yet, how many commits it is ahead of the tip, merged, or gone. A branch that is ahead lists its files, and each file opens its diff against the tip.
+- A worktree thread closes itself when git shows its branch merged into the tip.
+- A start that fails says so on the line, with Retry.
+- Approving an item closes every open thread of the item.
+- An item's status mark comes only from what the app holds. In order of precedence: a thread that couldn't start, in a thread, changed since approved, approved, words behind the code, not reviewed.
+- The sidebar's item filter chips go: All, Needs you, Not reviewed, In a thread, Changed and Not ruled. The Files tab keeps its chips.
+- The overview lists the review's open threads as the same lines.
+
+### 2. A review is settled, and a settled review can be deleted
+
+Settle replaces Archive.
+
+- Settled reviews sit in a Settled group on Home and in the sidebar. Bring back restores one.
+- Settling closes the review's open threads in the app.
+- Settling sends each started thread that Rob had not closed one message through `t3 thread send`. Its first line ends `· settled`, and the skill tells the agent to settle its own T3 thread and stop. The app can't settle a T3 thread itself, because the `t3` CLI has no command for it.
+- The confirm dialog warns when an open thread's branch has commits the tip lacks: "2 threads have branches that aren't merged into `<tip>`". Settling never touches git.
+- A settled review is frozen. The app stops asking git about it, and its approvals read as they were given.
+- A review's card suggests settling when every item is approved and the tip is an ancestor of the base: "Merged into `<base>` · Settle". The app never settles a review by itself. A squash merge leaves the tip off the base's history, so the card can't see one.
+- Delete is offered only on a settled review, behind a confirm dialog that names the review. It removes the review's rows and each image no other review uses. It never touches git or T3.
+
+### 3. An item reads top down
+
+An item page has a skim layer and, under it, folds that start shut. No field is new: the layout draws on what `item.json` already holds.
+
+The skim layer, in order:
+
+1. The banners for a stale approval and for words behind the code.
+2. The title and the tags.
+3. The summary.
+4. The first screenshot pair. A visible item with no screenshot shows its `noShots` reason here.
+5. **Needs you**: the `open` questions, each with Answer. Left out when there are none.
+6. **Risk**: the first two `cons`. The skill tells the agent to put the costliest first.
+
+The folds, in order: What you ruled, Before and after (the pairs after the first), How it fits together, The code, For and against, Tests, Files, How it got here.
+
+- A fold shows a one-line preview while shut, such as "2 tests · 1 checked by mutation".
+- A section with nothing in it is left out.
+- The app remembers which folds Rob opens, by kind, in `ui_pref`. A fold he opens on one item is open on every item.
+
+`review validate` and `review commit` warn about length and voice. The warnings never block a commit.
+
+- `over_limit`: a title over 90 characters, a summary over 3 sentences, more than 3 `open` questions, or more than 3 `excerpts`.
+- `style`: an em dash, an en dash used as a dash, a curly quote, a word on the banned list, or a bold label that opens a line.
+- The checks read every prose field. They skip `quotes[].answer`, which holds Rob's exact words, and they skip code.
+- The skill gains `references/voice.md`, which holds the rules an agent writes to. The banned words live in code, and `npm run lint:skill` fails when `voice.md` names a different list.
+
+### 4. A review has a reading order
+
+`review.json` gains an optional `path`: the order to read the items in, as groups that each say why their items belong together.
+
+```json
+"path": [
+  { "why": "Data model comes first", "items": ["orders-schema", "orders-migration"] },
+  { "why": "Same failed-save path", "items": ["order-save-banner", "order-save-retry"] }
+]
+```
+
+- A group can hold items from any chapter. Chapters stay as they are.
+- A `why` of more than 5 words is an error. So is an item in two groups, and an id the review doesn't have.
+- An item in no group is a warning. The window shows it in a last group, "Not placed yet".
+- A commit that leaves `path` out keeps the stored one. `review.json` stays at format 1.
+- The agent that writes a review writes the `path` last, when every chapter exists. A `cover` thread places each item it adds.
+- The sidebar has an In order toggle beside Review items and Files. It shows only on Review items. With it on, the accordion's groups are the path's groups, and each group's row is its `why`.
+- The toggle is off and disabled while the review has no `path`, with the hint "This review has no reading order yet".
+- With In order on, Next unreviewed, `J` and `K` follow the path.
+- The overview offers a thread when the review has no `path` or has items with `over_limit` or `style` warnings: "38 items need tightening, and there is no reading order". That thread has the purpose `tighten`. It rewrites those items to the limits and the voice rules, then writes the `path`. It writes no code, so it starts the way a `generate` thread does. Rob's approvals survive it, because an approval is tied to the item's files and not to its words.
+
+### 5. Rob asks about an item where he reads it
+
+A dive is a question Rob asks from a selection on an item page. A new T3 thread answers it, and the answer lands in the section he selected in.
+
+**Starting one.**
+
+- Rob selects prose or code inside one section of an item page. A pill reading "Dive deeper" shows centred under the selection. `D` does the same. A selection across two sections belongs to the section it starts in.
+- A selection inside a landed dive starts a dive nested in that one.
+- Every dive, nested or not, starts its own T3 thread. The thread runs with no worktree, in the checkout that has the tip out, or in a worktree of the tip when no checkout has it.
+- The thread's title is `DEEP_DIVE_<chapter title> - <item id>`, with a number after it from the item's second dive on.
+- The first message ends `· dive item <item>` and quotes the selection. `review context` gives the agent the item, the section, the selection, and every dive this one is nested in.
+
+**The conversation.**
+
+- A chat window opens where the pill was, with a text box that works at once.
+- The agent asks with `review ask <review> <question> --option <text>...`. The window shows the options as buttons. The app holds the question, so it never reads a T3 message.
+- Rob's choice or his typed words go to the thread through `t3 thread send`. Words he sends before the agent asks reach the agent as its next turn.
+- The agent asks again, or lands the dive with `review dive <review> --from <dive.json>`.
+- After Rob's last answer the window shrinks to a row where the dive will land. An unfinished dive waits there, on any later visit, until Rob answers or discards it. The row reopens the chat.
+- The sidebar marks an item that has a dive waiting on Rob.
+- Any number of dives can be in progress at once.
+- Discard sends the thread a message whose first line ends `· dropped`. The agent settles its thread and stops.
+- For a dive in progress the app asks T3 for the thread's status, and only its status, every 3 seconds. A run that failed, or that ended with no question and no dive, shows on the row with Open in T3, Retry and Discard.
+- The questions and answers are not kept once the dive lands. The dive links to its thread.
+
+**A landed dive.**
+
+```json
+{
+  "topic": "No-reason failures",
+  "answer": "The banner falls back to \"Couldn't save the order\", because reasonOf returns null for an error with no body.",
+  "detail": "Optional. The markdown subset the window already draws.",
+  "snippets": [{ "file": "src/orders/saveFailure.ts", "caption": "The fallback branch", "code": "return reason === null ? …" }]
+}
+```
+
+- It shows at the foot of its section as a fold, "Deeper dive: `<topic>`", shut by default. Open, it shows the selection as a quote, then the answer, the detail and the snippets.
+- `over_limit` warns for a `topic` over 6 words, an `answer` over 2 sentences, a `detail` over 150 words, or more than 2 `snippets`. The `style` checks apply.
+- A snippet shows the code as the tip has it. Its file opens the full diff when the review's diff changes that file.
+- The agent settles its own T3 thread once `review dive` succeeds.
+- A dive lives apart from the item's words, keyed by item, section and the dive it is nested in. A rewrite of the item never touches it.
+- A dive records the fingerprint of the item's files when it landed. When that differs from the tip's, the dive reads "Written before the code changed" and offers Ask again, which starts a new dive with the same selection and topic.
+- A bin button in the dive's header removes it and every dive nested in it, with Undo for a few seconds.
+- A section left with nothing but dives still shows.
+- A fold's preview counts its dives.
+- Dives exist on item pages only. An agent that rewrites an item does not see them.
+- Settling a review discards its dives in progress.
