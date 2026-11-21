@@ -52,4 +52,13 @@ describe("takeDrafts", () => {
     expect(takeDrafts(review)).toEqual([]);
     expect([...draftsOf(other).values()].map((draft) => draft.text)).toEqual(["And the dark theme?"]);
   });
+
+  it("keeps one map for a review, so words a page Rob left writes after a settle are there for the next take", () => {
+    const review = "r_drafts_late" as ReviewId;
+    const held = draftsOf(review);
+    held.set(1 as DiveN, { item: HERE, text: "Mostly the second paragraph." });
+    expect(takeDrafts(review)).toEqual(["Mostly the second paragraph."]);
+    held.set(2 as DiveN, { item: HERE, text: "Only the light theme." });
+    expect(takeDrafts(review)).toEqual(["Only the light theme."]);
+  });
 });

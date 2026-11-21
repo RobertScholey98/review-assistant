@@ -24,11 +24,15 @@ export const draftsOf = (review: ReviewId): Map<DiveN, Draft> => forReview(DRAFT
 /** Every dive a page of the review has shown in this window. */
 export const seenOf = (review: ReviewId): Set<DiveN> => forReview(SEEN, review, () => new Set());
 
-/** Takes every draft of a review. A settle drops each dive that takes words, so none has a chat left to show them. */
+/**
+ * Takes every draft of a review. A settle drops each dive that takes words, so none has a chat left to show them. The
+ * review keeps its one map, which a page Rob left may still write to.
+ */
 export function takeDrafts(review: ReviewId): string[] {
   const drafts = DRAFTS.get(review);
-  DRAFTS.delete(review);
-  return drafts === undefined ? [] : [...drafts.values()].map((draft) => draft.text);
+  const texts = drafts === undefined ? [] : [...drafts.values()].map((draft) => draft.text);
+  drafts?.clear();
+  return texts;
 }
 
 /**
