@@ -238,7 +238,10 @@ export class Dives {
       if (!isDiveOpen(phase)) return [];
       const turns = turnsOf(row);
       const sent = turns.findLast((turn) => turn.kind !== "question" && turn.delivery.state === "sent");
-      return [{ ...common, state: "open", phase, turns, since: sent !== undefined && sent.kind !== "question" && sent.delivery.state === "sent" ? sent.delivery.at : row.createdAt }];
+      const sentAt = sent !== undefined && sent.kind !== "question" && sent.delivery.state === "sent" ? sent.delivery.at : null;
+      // The clock runs from whatever last set the agent going: the start, Rob's Retry of it, or a send T3 took.
+      const since = [row.createdAt, row.restartedAt, sentAt].reduce<string>((latest, at) => (at !== null && at > latest ? at : latest), row.createdAt);
+      return [{ ...common, state: "open", phase, turns, since }];
     });
   }
 
@@ -499,11 +502,11 @@ export class Dives {
       }
       case "retry_dive": {
         if (phase.kind === "start_failed") {
-          this.#store.setDiveStartError(id, n, null);
+          this.#store.restartDive(id, n, this.#at());
           this.#launch(id, n);
         } else if (phase.kind === "lost") {
           // A new thread for the same selection. Rob's words go to it again, in the order he wrote them.
-          this.#store.transaction(() => this.#store.resetDiveThread(id, n));
+          this.#store.transaction(() => this.#store.resetDiveThread(id, n, this.#at()));
           this.#launch(id, n);
         } else if (phase.kind === "unsent") {
           this.#store.clearDiveTurnErrors(id, n);

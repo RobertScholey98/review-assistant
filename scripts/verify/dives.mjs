@@ -536,10 +536,10 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   t3.setFail(false);
   land(testsThread, { topic: "What the test checks", answer: "It renders a button and reads its label. No test reads a colour in either theme." });
   await fold(fourth).waitFor({ timeout: 10_000 });
-  const untaken = toast.filter({ hasText: "A dive landed before T3 had all your words" });
+  const untaken = toast.filter({ hasText: "A dive landed before your words were sent" });
   await untaken.waitFor({ timeout: 5000 });
   same(await untaken.locator("p").nth(1).innerText(), "Only the light theme, then.", "the notice that quotes the words T3 never took");
-  same(await told(), "The dive landed: What the test checks. T3 didn't have all your words yet.", "what a screen reader hears when a dive lands before T3 took the words");
+  same(await told(), "The dive landed: What the test checks. Your words were not sent.", "what a screen reader hears when a dive lands before T3 took the words");
   await untaken.locator("[data-toast-close]").click();
   await say("a dive that lands while T3 has refused Rob's words says so, and quotes them");
   await tests.locator("[data-fold-toggle]").click();

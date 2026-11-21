@@ -792,6 +792,7 @@ describe("a database from before dives", () => {
     dropped_at: null,
     removed_at: null,
     item_gone_at: null,
+    restarted_at: null,
     created_at: AT,
   };
   /** What a landing writes on a dive. */
@@ -844,6 +845,7 @@ describe("a database from before dives", () => {
       "dropped_at",
       "removed_at",
       "item_gone_at",
+      "restarted_at",
       "created_at",
     ]);
     // No column holds a run id: a dive's phase is derived from these facts and a reading of T3.

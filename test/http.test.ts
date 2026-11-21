@@ -2932,24 +2932,35 @@ describe("dive deeper", () => {
     });
 
     it("says why a start failed, takes no words meanwhile, and starts again when Rob retries", async () => {
-      const ctx = await setup();
-      const id = await reviewed(ctx);
-      ctx.bridge.startMode = "fail";
-      await started(ctx, id);
-      expect(await diveOf(ctx, id)).toMatchObject({ link: null, phase: { kind: "start_failed", error: T3_ERROR } });
-      expect(await markOf(ctx, id)).toBe("trouble");
-      expect(await refused(ctx, id, { kind: "answer_dive", dive: 1, key: "k1", text: "Hello", replyTo: null })).toEqual({ status: 409, code: "invalid_action", message: "This dive's thread never started. Retry it first." });
+      // Only the clock is faked, so the Retry comes a minute after the dive was made.
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        const ctx = await setup();
+        const id = await reviewed(ctx);
+        ctx.bridge.startMode = "fail";
+        await started(ctx, id);
+        expect(await diveOf(ctx, id)).toMatchObject({ link: null, phase: { kind: "start_failed", error: T3_ERROR } });
+        expect(await markOf(ctx, id)).toBe("trouble");
+        expect(await refused(ctx, id, { kind: "answer_dive", dive: 1, key: "k1", text: "Hello", replyTo: null })).toEqual({ status: 409, code: "invalid_action", message: "This dive's thread never started. Retry it first." });
 
-      ctx.bridge.startMode = "deliver";
-      await retry(ctx, id, "r1");
-      await ctx.server.service.idle();
-      expect(await diveOf(ctx, id)).toMatchObject({ link: linkOf(FIRST), phase: { kind: "working", step: "preparing" } });
-      expect(ctx.bridge.started.map((s) => [s.title, s.message])).toEqual([["DEEP_DIVE_Core - app-constants", firstMessage(ctx, id, 1)]]);
-      expect(await markOf(ctx, id)).toBeNull();
-      // A second Retry finds nothing to retry.
-      await retry(ctx, id, "r2");
-      await ctx.server.service.idle();
-      expect([ctx.bridge.started.length, ctx.bridge.sent]).toEqual([1, []]);
+        ctx.bridge.startMode = "deliver";
+        vi.setSystemTime(Date.now() + 60_000);
+        const retriedAt = new Date().toISOString();
+        await retry(ctx, id, "r1");
+        await ctx.server.service.idle();
+        const dive = await diveOf(ctx, id);
+        expect(dive).toMatchObject({ link: linkOf(FIRST), phase: { kind: "working", step: "preparing" } });
+        // The row's clock runs from the Retry, not from when the dive was made.
+        expect(dive.state === "open" ? [dive.since, dive.createdAt < retriedAt] : null).toEqual([retriedAt, true]);
+        expect(ctx.bridge.started.map((s) => [s.title, s.message])).toEqual([["DEEP_DIVE_Core - app-constants", firstMessage(ctx, id, 1)]]);
+        expect(await markOf(ctx, id)).toBeNull();
+        // A second Retry finds nothing to retry.
+        await retry(ctx, id, "r2");
+        await ctx.server.service.idle();
+        expect([ctx.bridge.started.length, ctx.bridge.sent]).toEqual([1, []]);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("stores a start that throws as the reason it failed", async () => {

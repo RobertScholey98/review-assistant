@@ -93,6 +93,7 @@ const MIGRATIONS: readonly Migration[] = [
     dropped_at TEXT,
     removed_at TEXT,
     item_gone_at TEXT,
+    restarted_at TEXT,
     created_at TEXT NOT NULL,
     PRIMARY KEY(review_id, n),
     UNIQUE(review_id, n, item_id, section),
@@ -228,6 +229,8 @@ export type DiveRow = {
   /** The thread's page in T3, as a status reading gave it. */
   readonly link: string | null;
   readonly createdAt: string;
+  /** When Rob's Retry last started the dive's thread again, or null if it never did. */
+  readonly restartedAt: string | null;
   readonly facts: DiveFacts;
 };
 
@@ -630,6 +633,7 @@ export class Store {
       againOf: numOrNull(r.again_of) as DiveN | null,
       link: strOrNull(r.link),
       createdAt: str(r.created_at),
+      restartedAt: strOrNull(r.restarted_at),
       facts: factsOf(r, () => turnsOf(this.#all("SELECT * FROM dive_turn WHERE review_id = ? AND dive_n = ? ORDER BY seq", review, n))),
     };
   };
@@ -699,9 +703,13 @@ export class Store {
   setDiveThread(review: ReviewId, n: DiveN, thread: ThreadId): void {
     this.#run("UPDATE dive SET thread_id = ?, start_error = NULL WHERE review_id = ? AND n = ? AND thread_id IS NULL", thread, review, n);
   }
-  /** Why a dive's start failed, or null to clear it for another try. */
-  setDiveStartError(review: ReviewId, n: DiveN, error: string | null): void {
+  /** Why a dive's start failed. */
+  setDiveStartError(review: ReviewId, n: DiveN, error: string): void {
     this.#run("UPDATE dive SET start_error = ? WHERE review_id = ? AND n = ? AND thread_id IS NULL", error, review, n);
+  }
+  /** Rob's Retry starts a dive's thread again after a start that failed. */
+  restartDive(review: ReviewId, n: DiveN, at: string): void {
+    this.#run("UPDATE dive SET start_error = NULL, restarted_at = ? WHERE review_id = ? AND n = ? AND thread_id IS NULL", at, review, n);
   }
   /** Gives every dive in progress whose start was never answered this error. */
   failUnansweredDiveStarts(error: string): void {
@@ -711,8 +719,8 @@ export class Store {
    * Takes a dive back to before its thread started, for a thread T3 lost. Rob's words stay, each waiting to be sent
    * again as plain words, and the agent's questions and the retries go, since the new thread never saw them.
    */
-  resetDiveThread(review: ReviewId, n: DiveN): void {
-    this.#run("UPDATE dive SET thread_id = NULL, link = NULL WHERE review_id = ? AND n = ?", review, n);
+  resetDiveThread(review: ReviewId, n: DiveN, at: string): void {
+    this.#run("UPDATE dive SET thread_id = NULL, link = NULL, restarted_at = ? WHERE review_id = ? AND n = ?", at, review, n);
     this.#run("UPDATE dive_turn SET sent_at = NULL, send_error = NULL, reply_to = NULL WHERE review_id = ? AND dive_n = ? AND kind = 'words'", review, n);
     this.#run("DELETE FROM dive_turn WHERE review_id = ? AND dive_n = ? AND kind <> 'words'", review, n);
   }

@@ -1061,11 +1061,18 @@ export function DiveLayer({
     for (const news of diveNews(was, dives)) {
       const { dive } = news;
       if (news.kind === "landed") {
-        // A landing takes the dive's log with it, so words T3 never took would go without a word to Rob.
+        // A landing takes the dive's log and its chat with it, so words that never reached the agent would go without a word to Rob.
         const earlier = was.find((other) => other.n === dive.n);
-        const untaken = earlier?.state === "open" ? earlier.turns.flatMap((turn) => (turn.kind === "words" && turn.delivery.state !== "sent" ? [turn.text] : [])) : [];
-        say(`The dive landed: ${plainProse(news.dive.topic)}.${untaken.length > 0 ? " T3 didn't have all your words yet." : ""}`);
-        if (untaken.length > 0) showNotice({ title: "A dive landed before T3 had all your words", detail: untaken.join("\n") });
+        const waiting = earlier?.state === "open" ? earlier.turns.flatMap((turn) => (turn.kind === "words" && turn.delivery.state !== "sent" ? [turn] : [])) : [];
+        // An open chat keeps its own box, and says why it takes no more.
+        const draft = state.current.chat?.n === dive.n ? undefined : drafts.current.get(dive.n);
+        drafts.current.delete(dive.n);
+        // Behind a message T3 refused, nothing is on its way. Otherwise the app is still sending the first that waits.
+        const onTheirWay = waiting.length > 0 && waiting.every((turn) => turn.delivery.state === "waiting");
+        const words = [...waiting.map((turn) => turn.text), ...(draft === undefined ? [] : [draft])];
+        const missed = words.length === 0 ? "" : onTheirWay ? " Your words were still on their way to T3." : " Your words were not sent.";
+        say(`The dive landed: ${plainProse(news.dive.topic)}.${missed}`);
+        if (words.length > 0) showNotice({ title: onTheirWay ? "A dive landed while your words were on their way to T3" : "A dive landed before your words were sent", detail: words.join("\n") });
         setFresh((set) => new Set(set).add(dive.n));
         setTimeout(() => setFresh((set) => new Set([...set].filter((n) => n !== dive.n))), FRESH_MS);
         // The row the focus was on is gone, and its fold takes the focus in its place.
