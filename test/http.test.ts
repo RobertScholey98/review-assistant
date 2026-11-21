@@ -4059,6 +4059,7 @@ describe("dive deeper", () => {
     it("hides a binned dive with the dive nested in it, brings both back on Undo, and drops the nested one once Undo has passed", async () => {
       const ctx = await setup();
       const id = await reviewed(ctx);
+      expect((await itemView(ctx, id, "app-constants")).lastDive).toBe(null);
       await started(ctx, id);
       await good(land(ctx, id, FIRST));
       expect(await good(startDive(ctx, id, { kind: "dive", parent: 1 as never, quote: "twenty rows" }))).toEqual({ dive: 2 });
@@ -4085,6 +4086,8 @@ describe("dive deeper", () => {
       try {
         await act(ctx, id, { kind: "remove_dive", dive: 1 as never });
         expect([await shown(), await markOf(ctx, id), ctx.bridge.sent]).toEqual([[], null, []]);
+        // The page still names the last dive, so the window can tell one hidden here from one still starting.
+        expect((await itemView(ctx, id, "app-constants")).lastDive).toBe(2);
         // Nothing can be nested in a dive that is off the page, or asked of it again.
         expect(await bad(startDive(ctx, id, { kind: "dive", parent: 1 as never, quote: "twenty rows" }))).toMatchObject({ status: 409, code: "invalid_action" });
         expect(await bad(startDive(ctx, id, { kind: "again", dive: 1 as never }))).toMatchObject({ status: 409, code: "invalid_action" });

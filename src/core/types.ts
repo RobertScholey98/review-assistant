@@ -680,6 +680,11 @@ export type ItemView = {
   readonly draft: string;
   /** The item's dives that show, by number. The window builds the tree from each one's `parent`. */
   readonly dives: readonly DiveView[];
+  /**
+   * The highest number a dive of the review has, shown or not, or null before its first. A dive the window started
+   * with a number up to it that `dives` leaves out has ended, or is hidden in a dive Rob binned.
+   */
+  readonly lastDive: DiveN | null;
 };
 
 // ---- what Rob does ----

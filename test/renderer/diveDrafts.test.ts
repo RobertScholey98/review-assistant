@@ -9,35 +9,41 @@ const common = (n: number) => ({ n: n as DiveN, section: "risk" as const, parent
 const talking = (n: number): DiveView => ({ ...common(n), state: "open", phase: { kind: "working", step: "running" }, turns: [], since: T0 });
 const landed = (n: number): DiveView => ({ ...common(n), state: "landed", topic: "No-reason failures", answer: "A failure with no reason shows the fallback line.", detail: null, snippets: [], stale: false, landedAt: T0 });
 const drafts = (...all: [number, ItemId, string][]): Map<DiveN, Draft> => new Map(all.map(([n, item, text]) => [n as DiveN, { item, text }]));
-const seen = (...all: number[]): Set<DiveN> => new Set(all as DiveN[]);
+const last = (n: number | null): DiveN | null => n as DiveN | null;
 
 describe("stranded", () => {
   const page = { item: HERE, items: [HERE, THERE], settled: false };
 
   it("keeps a draft whose dive on this item still takes words", () => {
-    expect(stranded(drafts([1, HERE, "Mostly the second paragraph."]), { ...page, dives: [talking(1)], seen: seen(1) })).toEqual([]);
+    expect(stranded(drafts([1, HERE, "Mostly the second paragraph."]), { ...page, dives: [talking(1)], last: last(1) })).toEqual([]);
   });
 
-  it("strands a draft whose dive this window showed and that landed or went from the page while Rob was away", () => {
+  it("strands a draft whose dive landed or went from the page while Rob was away", () => {
     const left = drafts([1, HERE, "Mostly the second paragraph."], [2, HERE, "And the dark theme?"]);
-    expect(stranded(left, { ...page, dives: [landed(1)], seen: seen(1, 2) })).toEqual([1, 2]);
+    expect(stranded(left, { ...page, dives: [landed(1)], last: last(2) })).toEqual([1, 2]);
   });
 
-  it("keeps a draft for a dive on this item that no page has shown yet, since it may still be starting", () => {
-    expect(stranded(drafts([3, HERE, "Only the light theme."]), { ...page, dives: [], seen: seen() })).toEqual([]);
+  it("strands a draft whose dive the page was read after, though no page ever showed it", () => {
+    // Rob binned the dive it is nested in before the page was read again, so the page hides it.
+    expect(stranded(drafts([3, HERE, "Only the light theme."]), { ...page, dives: [landed(1)], last: last(3) })).toEqual([3]);
+  });
+
+  it("keeps a draft for a dive on this item the page was read before, since it may still be starting", () => {
+    expect(stranded(drafts([3, HERE, "Only the light theme."]), { ...page, dives: [landed(1)], last: last(2) })).toEqual([]);
+    expect(stranded(drafts([1, HERE, "Only the light theme."]), { ...page, dives: [], last: last(null) })).toEqual([]);
   });
 
   it("leaves another item's drafts to that item's page", () => {
-    expect(stranded(drafts([4, THERE, "Why three tries?"]), { ...page, dives: [], seen: seen(4) })).toEqual([]);
+    expect(stranded(drafts([4, THERE, "Why three tries?"]), { ...page, dives: [], last: last(4) })).toEqual([]);
   });
 
   it("strands a draft whose item the review no longer has", () => {
-    expect(stranded(drafts([4, THERE, "Why three tries?"]), { ...page, items: [HERE], dives: [], seen: seen() })).toEqual([4]);
+    expect(stranded(drafts([4, THERE, "Why three tries?"]), { ...page, items: [HERE], dives: [], last: last(null) })).toEqual([4]);
   });
 
   it("strands every draft of a settled review, on any item", () => {
     const left = drafts([1, HERE, "Mostly the second paragraph."], [4, THERE, "Why three tries?"]);
-    expect(stranded(left, { ...page, settled: true, dives: [talking(1)], seen: seen() })).toEqual([1, 4]);
+    expect(stranded(left, { ...page, settled: true, dives: [talking(1)], last: last(null) })).toEqual([1, 4]);
   });
 });
 

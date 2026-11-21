@@ -660,6 +660,41 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   await openItem(DIVE_ITEM);
   await say("a start that fails after Rob left the item quotes the words he sent from its chat before it answered");
 
+  // The server takes the next start at once, and the window hears its answer only once Rob has binned the dive it nests in.
+  at("words left in a dive no page showed, nested in a dive Rob bins");
+  if ((await tests.getAttribute("data-fold")) !== "open") await tests.locator("[data-fold-toggle]").click();
+  await fold(fourth).waitFor({ timeout: 5000 });
+  if ((await itemPage.locator(`[data-dive-body="${fourth}"]`).count()) === 0) await head(fourth).locator("[data-dive-toggle]").click();
+  await page.evaluate(() => {
+    const real = window.fetch;
+    window.fetch = (input, init) => {
+      if (init?.method !== "POST" || !String(input).endsWith("/dives")) return real(input, init);
+      window.fetch = real;
+      return real(input, init).then((answer) => new Promise((resolve) => (window.answerDiveStart = () => resolve(answer))));
+    };
+  });
+  const beforeHidden = t3.started().length;
+  await select(`[data-dive-body="${fourth}"] [data-dive-answer]`);
+  same(await pillFor(), ["tests", String(fourth)], "a selection inside the dive in the Tests fold");
+  await pill.click();
+  await chat.waitFor({ timeout: 5000 });
+  const hiddenStart = await startedAfter(beforeHidden, "the dive nested in the Tests fold's dive");
+  const hidden = Number(/· dive (\d+) ·/.exec(firstLine(hiddenStart.message))?.[1]);
+  await page.waitForFunction(() => typeof window.answerDiveStart === "function", null, { timeout: 5000 });
+  await chat.locator("[data-chat-box]").fill("Does a test read the dark values?");
+  await page.keyboard.press("Escape");
+  await chat.waitFor({ state: "detached", timeout: 5000 });
+  await head(fourth).locator("[data-dive-remove]").click();
+  await fold(fourth).waitFor({ state: "detached", timeout: 10_000 });
+  await page.evaluate(() => window.answerDiveStart());
+  const hiddenWords = toast.filter({ hasText: "A dive ended before your words were sent" });
+  await hiddenWords.waitFor({ timeout: 10_000 });
+  same(await hiddenWords.locator("p").nth(1).innerText(), "Does a test read the dark values?", "the notice of words left in a dive no page showed, once Rob binned the dive it nests in");
+  await hiddenWords.locator("[data-toast-close]").click();
+  // Past the ten seconds Undo has, the nested dive is dropped and its thread told.
+  same(firstLine((await sentTo(hiddenStart.thread, 1))[0]), `[review] review ${seed.review} · dive ${hidden} · dropped`, "what the thread of a dive nested in a binned one was sent");
+  await say("words left in a dive whose start answered only after Rob binned the dive it nests in are quoted in a notice, and its thread is told it was dropped");
+
   // The commit and the rewrite left the approval behind the code. Rob approves the item as it is now, as the steps
   // after these expect it.
   const approveAgain = itemPage.locator("[data-approve-again]");
@@ -671,7 +706,7 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   if (statuses.has("thread") || statuses.has("failed")) throw new Error(`during the dives the item's status read ${JSON.stringify([...statuses])}`);
   tell("through every dive step the item's status never read In a thread");
 
-  return { left: [{ n: left, thread: leftThread, words: "Mostly the second paragraph." }], landed: [again, fourth] };
+  return { left: [{ n: left, thread: leftThread, words: "Mostly the second paragraph." }], landed: [again] };
 }
 
 /** On a settled review: the item shows its landed dives, and offers none of the dive actions. */

@@ -56,6 +56,14 @@ describe("missedLanding", () => {
     });
   });
 
+  it("marks each line of a draft that holds words from more than one try", () => {
+    expect(missedLanding([], ["And the chart?"], "And the dark theme?\nAnd the light one?")).toEqual({
+      line: " Your words may not have reached it. The words left in its chat were not sent.",
+      title: "A dive landed, and your words may not have reached it",
+      detail: "And the chart?\nNot sent: And the dark theme?\nNot sent: And the light one?",
+    });
+  });
+
   it("claims nothing of messages no view showed", () => {
     expect(missedLanding([], ["And the chart?"], undefined)).toEqual({
       line: " Your words may not have reached it.",

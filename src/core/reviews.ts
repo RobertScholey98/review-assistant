@@ -612,6 +612,7 @@ export class Reviews {
       threads: [...threads.filter((t) => isOpen(t.phase.kind)), ...threads.filter((t) => !isOpen(t.phase.kind))],
       draft: this.#store.draft(id, itemId),
       dives: this.#dives.views(review, itemId, live),
+      lastDive: this.#store.lastDiveN(id),
     });
   }
 

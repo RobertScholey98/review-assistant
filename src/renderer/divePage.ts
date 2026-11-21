@@ -222,7 +222,9 @@ export function missedLanding(
 ): { readonly line: string; readonly title: string; readonly detail: string } | null {
   const how = waiting.some((turn) => turn.delivery.state !== "waiting") ? "unsent" : waiting.length > 0 ? "sending" : unseen.length > 0 ? "unknown" : "unsent";
   const apart = draft !== undefined && how !== "unsent";
-  const words = [...waiting.map((turn) => turn.text), ...unseen, ...(draft === undefined ? [] : [apart ? `Not sent: ${draft}` : draft])];
+  // A draft may hold words from more than one try, so each of its lines is marked.
+  const left = draft === undefined ? [] : apart ? draft.split("\n").map((line) => `Not sent: ${line}`) : [draft];
+  const words = [...waiting.map((turn) => turn.text), ...unseen, ...left];
   if (words.length === 0) return null;
   return { line: `${MISSED[how].line}${apart ? " The words left in its chat were not sent." : ""}`, title: MISSED[how].title, detail: words.join("\n") };
 }

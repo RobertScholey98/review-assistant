@@ -638,8 +638,12 @@ export class Store {
     };
   };
 
+  /** The highest number a dive of the review has, or null before its first. */
+  lastDiveN(review: ReviewId): DiveN | null {
+    return numOrNull(this.#get("SELECT MAX(n) AS n FROM dive WHERE review_id = ?", review)?.n) as DiveN | null;
+  }
   nextDiveN(review: ReviewId): DiveN {
-    return ((numOrNull(this.#get("SELECT MAX(n) AS n FROM dive WHERE review_id = ?", review)?.n) ?? 0) + 1) as DiveN;
+    return ((this.lastDiveN(review) ?? 0) + 1) as DiveN;
   }
   insertDive(d: NewDive): void {
     this.#run(

@@ -15,7 +15,7 @@ import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import { arrowFocus } from "./arrowFocus";
 import { sendOnChord } from "./Composer";
-import { draftsOf, ENDED_TITLE, seenOf, stranded } from "./diveDrafts";
+import { draftsOf, ENDED_TITLE, stranded } from "./diveDrafts";
 import { diveNews, diveSteps, diveTarget, diveTree, hasClock, missedLanding, nestedIn, phaseLine, quoteLine, quoteOf, turnNote, type DiveNode, type DiveTarget, type LandedDive, type OpenDive, type PhaseLine } from "./divePage";
 import { Markdown } from "./Markdown";
 import { failedTitle, type Notice } from "./notice";
@@ -825,9 +825,10 @@ export function DiveLayer({
 
   const chatDive = chat === null || chat.n === null ? undefined : dives.find((dive) => dive.n === chat.n);
   const now = useSeconds((chat !== null && chat.n === null && chat.failed === null) || dives.some((dive) => dive.state === "open" && hasClock(dive.phase)));
-  /** Every dive a page of the review has shown, so one that is gone reads as dropped and not as still to come. */
-  const seen = useRef(seenOf(reviewId));
-  /** Why the open chat's dive takes no more words. The chat keeps what Rob typed and says this above it. */
+  /**
+   * Why the open chat's dive takes no more words. The chat keeps what Rob typed and says this above it. A dive the page
+   * leaves out reads as dropped once the page was read after it started, and as still to come before.
+   */
   const over =
     chat === null || chat.n === null
       ? null
@@ -835,7 +836,7 @@ export function DiveLayer({
         ? "This review is settled."
         : chatDive?.state === "landed"
           ? "This dive landed before your words were sent."
-          : chatDive === undefined && seen.current.has(chat.n)
+          : chatDive === undefined && item.lastDive !== null && chat.n <= item.lastDive
             ? "This dive was dropped."
             : null;
 
@@ -1107,7 +1108,7 @@ export function DiveLayer({
   /** Takes the drafts no dive takes now. Words left in a tucked chat whose dive takes no more would have nowhere to show. */
   const takeStranded = (): Map<DiveN, string> => {
     const left = new Map<DiveN, string>();
-    for (const n of stranded(drafts.current, { item: item.id, items, settled, dives, seen: seen.current })) {
+    for (const n of stranded(drafts.current, { item: item.id, items, settled, dives, last: item.lastDive })) {
       left.set(n, drafts.current.get(n)?.text ?? "");
       drafts.current.delete(n);
     }
@@ -1117,7 +1118,6 @@ export function DiveLayer({
   useEffect(() => {
     const was = before.current;
     before.current = dives;
-    for (const dive of dives) seen.current.add(dive.n);
     const left = takeStranded();
     const tellLeft = () => {
       if (left.size > 0) showNotice({ title: ENDED_TITLE, detail: [...left.values()].join("\n") });
