@@ -486,11 +486,11 @@ export class Dives {
     const phase = this.#phase(row);
     switch (action.kind) {
       case "answer_dive": {
+        // One click posted twice is one turn, and the second is answered as the first was, whatever the dive did since.
+        if (this.#store.hasDiveTurnKey(id, n, action.key)) return ok(null);
         if (!diveActions(phase).answer) return fail("invalid_action", NO_WORDS[phase.kind] ?? "This dive takes no words now.");
         const text = action.text.trim();
         if (text === "" || text.length > WORDS_MAX) return fail("usage", `a message to a dive is 1 to ${WORDS_MAX.toLocaleString("en-GB")} characters`);
-        // One click posted twice is one turn.
-        if (this.#store.hasDiveTurnKey(id, n, action.key)) return ok(null);
         const turns = turnsOf(row);
         const answered = turns.some((t) => t.kind === "words" && t.replyTo === action.replyTo);
         // A question takes one reply. Words that name a question already answered, or none of this dive, go as plain words.

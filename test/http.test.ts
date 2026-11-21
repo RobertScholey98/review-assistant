@@ -3646,6 +3646,9 @@ describe("dive deeper", () => {
       expect(await phaseOf(ctx, id)).toEqual({ kind: "unsent", error: `Thread ${FIRST} was not found.` });
       await poll(ctx);
       expect(await phaseOf(ctx, id)).toEqual({ kind: "lost" });
+      // The same click posted again is answered as the first was, though a lost thread takes no new words.
+      await say(ctx, id, "The fourth constant", "k1", 1);
+      expect((await turnsOf(ctx, id)).filter((turn) => turn.kind === "words")).toHaveLength(1);
 
       // Retry starts a new thread for the same selection, and his words go to it again as plain words.
       await retry(ctx, id, "r1");

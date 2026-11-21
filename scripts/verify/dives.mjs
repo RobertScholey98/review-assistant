@@ -587,9 +587,18 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   await leftRow.waitFor({ timeout: 10_000 });
   const left = Number(await leftRow.getAttribute("data-dive-row"));
   const leftThread = (await startedAfter(beforeLeft, "the dive in the summary")).thread;
+  await chat.locator("[data-chat-box]").fill("Mostly the second paragraph.");
+  await openItem("retry-with-backoff");
+  await chat.waitFor({ state: "detached", timeout: 5000 });
+  await openItem(DIVE_ITEM);
+  await leftRow.waitFor({ timeout: 10_000 });
+  await leftRow.locator("[data-dive-chat-open]").click();
+  await chat.waitFor({ timeout: 5000 });
+  same(await chat.locator("[data-chat-box]").inputValue(), "Mostly the second paragraph.", "the words in a dive's chat after a move to another item and back");
+  await chat.locator("[data-chat-box]").fill("");
   await page.keyboard.press("Escape");
   await chat.waitFor({ state: "detached", timeout: 5000 });
-  await say("a dive from the summary waits in a row under it");
+  await say("a dive from the summary waits in a row under it, and the words left in its chat wait through a move to another item and back");
 
   // The commit and the rewrite left the approval behind the code. Rob approves the item as it is now, as the steps
   // after these expect it.
