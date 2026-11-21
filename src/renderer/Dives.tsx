@@ -847,8 +847,11 @@ export function DiveLayer({
   const drafts = useRef(new Map<DiveN, string>());
   /** The words in the open chat's box. */
   const box = useRef("");
-  /** The dives whose words are on their way to T3, which are said to be sent only once T3 has them. */
-  const sent = useRef(new Set<DiveN>());
+  /**
+   * The dives whose words are on their way to T3, which are said to be sent only once T3 has them, with how many of
+   * Rob's messages each dive showed when the last one was sent.
+   */
+  const sent = useRef(new Map<DiveN, number>());
   /** The dive whose row or chat last held the focus. */
   const focused = useRef<number | null>(null);
   /** The dive to put the focus on once the page shows it. */
@@ -938,15 +941,20 @@ export function DiveLayer({
     const n = open.n ?? (await starts.current.get(open.id)) ?? null;
     if (n === null) return "The dive didn't start, so these words were not sent.";
     const action: RobAction = { kind: "answer_dive", dive: n, key: crypto.randomUUID(), text, replyTo };
-    sent.current.add(n);
+    const dive = state.current.dives.find((other) => other.n === n);
+    sent.current.set(n, dive?.state === "open" ? dive.turns.filter((turn) => turn.kind !== "question").length : 0);
     const refused = await tell(action);
     if (refused === null) return null;
     sent.current.delete(n);
-    // A chat Rob closed while its send was on the way can't take the words back, so the dive's draft does.
+    // A chat Rob closed while its send was on the way can't take the words back. A dive that still takes words keeps
+    // them as its draft, and the notice quotes them for one that no longer does.
     if (state.current.chat?.id !== open.id) {
-      const kept = drafts.current.get(n);
-      drafts.current.set(n, kept === undefined ? text : `${text}\n${kept}`);
-      showNotice({ title: failedTitle(action), detail: refused });
+      const live = state.current.dives.some((other) => other.n === n && other.state === "open");
+      if (live) {
+        const kept = drafts.current.get(n);
+        drafts.current.set(n, kept === undefined ? text : `${text}\n${kept}`);
+      }
+      showNotice({ title: failedTitle(action), detail: live ? refused : `${refused}\n${text}` });
     }
     return refused;
   };
@@ -975,6 +983,7 @@ export function DiveLayer({
     },
     retry: (dive) => void act({ kind: "retry_dive", dive: dive.n, key: crypto.randomUUID() }),
     discard: (dive, from) => {
+      drafts.current.delete(dive.n);
       leave(dive.n, from);
       void act({ kind: "drop_dive", dive: dive.n }).then((ok) => {
         if (!ok && afterGone.current?.n === dive.n) afterGone.current = null;
@@ -1048,12 +1057,24 @@ export function DiveLayer({
     const was = before.current;
     before.current = dives;
     for (const dive of dives) shown.current.add(dive.n);
-    if (was === null) return;
-    for (const n of sent.current) {
+    // Words left in a tucked chat whose dive no longer takes any would have nowhere to show, so a notice quotes them.
+    const left = new Map<DiveN, string>();
+    for (const n of shown.current) {
+      const draft = drafts.current.get(n);
+      if (draft === undefined || state.current.chat?.n === n || dives.some((dive) => dive.n === n && dive.state === "open")) continue;
+      left.set(n, draft);
+      drafts.current.delete(n);
+    }
+    const tellLeft = () => {
+      if (left.size > 0) showNotice({ title: "A dive ended before your words were sent", detail: [...left.values()].join("\n") });
+    };
+    if (was === null) return tellLeft();
+    for (const [n, before] of sent.current) {
       const dive = dives.find((other) => other.n === n);
       const words = dive?.state === "open" ? dive.turns.filter((turn) => turn.kind !== "question") : [];
       if (dive?.state !== "open" || words.some((turn) => turn.delivery.state === "failed")) sent.current.delete(n);
-      else if (words.length > 0 && words.every((turn) => turn.delivery.state === "sent")) {
+      // The words count only once the new message is among them, and an earlier one T3 took says nothing of it.
+      else if (words.length > before && words.every((turn) => turn.delivery.state === "sent")) {
         sent.current.delete(n);
         say(`Sent. The dive waits at the foot of ${placeOf(dive)}.`);
       }
@@ -1064,9 +1085,9 @@ export function DiveLayer({
         // A landing takes the dive's log and its chat with it, so words that never reached the agent would go without a word to Rob.
         const earlier = was.find((other) => other.n === dive.n);
         const waiting = earlier?.state === "open" ? earlier.turns.flatMap((turn) => (turn.kind === "words" && turn.delivery.state !== "sent" ? [turn] : [])) : [];
-        // An open chat keeps its own box, and says why it takes no more.
-        const draft = state.current.chat?.n === dive.n ? undefined : drafts.current.get(dive.n);
-        drafts.current.delete(dive.n);
+        // An open chat keeps its own box, and says why it takes no more. A tucked one's words are quoted with the rest.
+        const draft = left.get(dive.n);
+        left.delete(dive.n);
         // Behind a message T3 refused, nothing is on its way. Otherwise the app is still sending the first that waits.
         const onTheirWay = waiting.length > 0 && waiting.every((turn) => turn.delivery.state === "waiting");
         const words = [...waiting.map((turn) => turn.text), ...(draft === undefined ? [] : [draft])];
@@ -1092,6 +1113,7 @@ export function DiveLayer({
         showNotice({ title: `A dive in ${SECTION_HEADING[dive.section]} has a question`, detail: words, tone: "info", ms: ASKED_MS, action: { label: "Show", run: () => show(dive.n) } });
       }
     }
+    tellLeft();
   }, [dives]);
 
   // The focus that waits for the page: on a dive once it shows, or off one once it is gone.

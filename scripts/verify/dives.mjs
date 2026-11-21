@@ -534,14 +534,19 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   await chat.locator("[data-chat-send]").click();
   await reads(async () => (await lineOf(inTests)()).startsWith("Your words didn't reach T3"), true, "the row once T3 refused the words");
   t3.setFail(false);
+  // More words, left in the chat as Rob tucks it away.
+  if (!(await chat.isVisible())) await inTests.locator("[data-dive-chat-open]").click();
+  await chat.locator("[data-chat-box]").fill("And the dark theme?");
+  await page.keyboard.press("Escape");
+  await chat.waitFor({ state: "detached", timeout: 5000 });
   land(testsThread, { topic: "What the test checks", answer: "It renders a button and reads its label. No test reads a colour in either theme." });
   await fold(fourth).waitFor({ timeout: 10_000 });
   const untaken = toast.filter({ hasText: "A dive landed before your words were sent" });
   await untaken.waitFor({ timeout: 5000 });
-  same(await untaken.locator("p").nth(1).innerText(), "Only the light theme, then.", "the notice that quotes the words T3 never took");
+  same(await untaken.locator("p").nth(1).innerText(), "Only the light theme, then.\nAnd the dark theme?", "the notice that quotes the words T3 never took and the words left in the tucked chat");
   same(await told(), "The dive landed: What the test checks. Your words were not sent.", "what a screen reader hears when a dive lands before T3 took the words");
   await untaken.locator("[data-toast-close]").click();
-  await say("a dive that lands while T3 has refused Rob's words says so, and quotes them");
+  await say("a dive that lands while T3 has refused Rob's words, and while its tucked chat holds more, says so and quotes them all");
   await tests.locator("[data-fold-toggle]").click();
   await reads(() => tests.locator("[data-fold-preview]").textContent(), "1 test · 1 dive", "the shut Tests fold's preview with a landed dive");
   await say("a dive that asks while its fold is shut raises a notice with Show, which opens the fold and the chat, and the shut fold counts its dive");

@@ -49,7 +49,7 @@ function Toast({
       <Icon aria-hidden className={cn("mt-0.5 size-4 shrink-0", ink)} />
       <div className="grid min-w-0 flex-1 gap-0.5 py-0.5">
         <p className={cn("font-medium", ink)} data-toast-title>{heading}</p>
-        <p className="text-xs/relaxed text-fg">{message}</p>
+        <p className="text-xs/relaxed whitespace-pre-line text-fg">{message}</p>
       </div>
       {action !== undefined && (
         <Button size="xs" onClick={action.run} data-toast-action>
