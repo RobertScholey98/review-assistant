@@ -26,7 +26,7 @@ An **item** is one behaviour or decision Rob can say yes or no to.
 
 1. Pull the working copy with `review pull <review>`, and write the full chapter list into `review.json`.
 2. Write one chapter's items, add their ids to `review.json` `items` in reading order, and run `review validate <review>`, then `review commit <review> --note "Chapter 3: Checkout"`. A chapter with no item yet shows in the app as still to come.
-3. Post a note for the next chapter, such as `review note <review> "Writing chapter 4 of 9: Search"`, and write it.
+3. Write the next chapter the same way.
 
 Each commit only adds or changes the items in the copy, so the copy can stay in place across chapters within one turn.
 

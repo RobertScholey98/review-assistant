@@ -1,80 +1,50 @@
 import { describe, expect, it } from "vitest";
-import {
-  approvalOf,
-  canSend,
-  formatThreadMessage,
-  freshnessOf,
-  itemStatus,
-  nextUnreviewed,
-  observe,
-  parseMarker,
-  tally,
-  threadBranch,
-  threadPhase,
-  threadTitle,
-  type Observation,
-} from "../src/core/machines";
-import type { Approval, ItemId, ReviewId, RunId, ThreadId, ThreadMessage, ThreadN, ThreadSnapshot, ThreadStatus } from "../src/core/types";
-
-const run = (n: number) => `run:${n}` as RunId;
-
-function snapshot(fields: { status?: ThreadStatus; active?: RunId | null; latest?: RunId | null; pending?: number; messages?: ThreadMessage[] }): ThreadSnapshot {
-  return {
-    thread: {
-      threadId: "5a000000-0000-4000-8000-000000000001" as ThreadId,
-      projectId: "p",
-      title: "T",
-      link: "https://example.invalid",
-      status: fields.status ?? "completed",
-      activeRunId: fields.active ?? null,
-      latestRunId: fields.latest ?? null,
-      pendingRequestCount: fields.pending ?? 0,
-      worktreePath: null,
-      branch: null,
-    },
-    messages: fields.messages ?? [],
-  };
-}
-
-const seen = (fields: Parameters<typeof snapshot>[0]): Observation => observe(snapshot(fields));
-const user = (runId: RunId | null): ThreadMessage => ({ role: "user", runId, text: "do it" });
-const assistant = (runId: RunId | null): ThreadMessage => ({ role: "assistant", runId, text: "done" });
+import { approvalOf, formatThreadMessage, freshnessOf, isOpen, itemStatus, nextUnreviewed, tally, threadBranch, threadPhase, threadTitle } from "../src/core/machines";
+import type { Approval, BranchWork, ItemId, ReviewId, ThreadN } from "../src/core/types";
 
 describe("threadPhase", () => {
-  it("reads the stored state before anything T3 says", () => {
-    expect(threadPhase("closed", null, { kind: "missing" })).toEqual({ kind: "closed" });
-    expect(threadPhase("starting", null, { kind: "none" })).toEqual({ kind: "starting" });
-    expect(threadPhase("start_failed", "t3 is down", { kind: "none" })).toEqual({ kind: "start_failed", error: "t3 is down" });
-    expect(threadPhase("start_failed", null, { kind: "none" })).toEqual({ kind: "start_failed", error: "T3 didn't start the thread." });
+  const work = (state: BranchWork["state"]): BranchWork => ({ branch: "review/r_1/x-1", state, ahead: state === "ahead" ? 2 : 0, files: [] });
+
+  it("reads a started thread as merged while the tip holds its branch, and as started whatever else git says or can't say", () => {
+    expect(threadPhase("started", null, null)).toEqual({ kind: "started" });
+    expect(threadPhase("started", null, work("empty"))).toEqual({ kind: "started" });
+    expect(threadPhase("started", null, work("ahead"))).toEqual({ kind: "started" });
+    expect(threadPhase("started", null, work("merged"))).toEqual({ kind: "merged" });
+    expect(threadPhase("started", null, work("missing"))).toEqual({ kind: "started" });
   });
 
-  it("is queued until a run takes the first message", () => {
-    expect(threadPhase("started", null, { kind: "none" }).kind).toBe("queued");
-    expect(threadPhase("started", null, seen({ messages: [user(null)] })).kind).toBe("queued");
-    expect(threadPhase("started", null, seen({ status: "unknown" })).kind).toBe("queued");
+  it("reads a closed thread as closed whatever git says of its branch", () => {
+    expect(threadPhase("closed", null, null)).toEqual({ kind: "closed" });
+    expect(threadPhase("closed", null, work("empty"))).toEqual({ kind: "closed" });
+    expect(threadPhase("closed", null, work("ahead"))).toEqual({ kind: "closed" });
+    expect(threadPhase("closed", null, work("merged"))).toEqual({ kind: "closed" });
+    expect(threadPhase("closed", null, work("missing"))).toEqual({ kind: "closed" });
   });
 
-  it("is working in an active run, and asking when that run waits on an answer", () => {
-    expect(threadPhase("started", null, seen({ status: "running", active: run(1), latest: run(1), messages: [user(run(1))] })).kind).toBe("working");
-    expect(threadPhase("started", null, seen({ status: "running", active: run(1), latest: run(1), pending: 1 })).kind).toBe("asking");
+  it("reads a thread that is starting, or couldn't start, as that whatever git says of its branch", () => {
+    expect(threadPhase("starting", null, null)).toEqual({ kind: "starting" });
+    expect(threadPhase("starting", null, work("empty"))).toEqual({ kind: "starting" });
+    expect(threadPhase("starting", null, work("ahead"))).toEqual({ kind: "starting" });
+    expect(threadPhase("starting", null, work("merged"))).toEqual({ kind: "starting" });
+    expect(threadPhase("starting", null, work("missing"))).toEqual({ kind: "starting" });
+    expect(threadPhase("start_failed", "t3 is down", null)).toEqual({ kind: "start_failed", error: "t3 is down" });
+    expect(threadPhase("start_failed", "t3 is down", work("empty"))).toEqual({ kind: "start_failed", error: "t3 is down" });
+    expect(threadPhase("start_failed", "t3 is down", work("ahead"))).toEqual({ kind: "start_failed", error: "t3 is down" });
+    expect(threadPhase("start_failed", "t3 is down", work("merged"))).toEqual({ kind: "start_failed", error: "t3 is down" });
+    expect(threadPhase("start_failed", "t3 is down", work("missing"))).toEqual({ kind: "start_failed", error: "t3 is down" });
   });
 
-  it("is replied once the run ends, and failed when the thread failed", () => {
-    expect(threadPhase("started", null, seen({ latest: run(1), messages: [user(run(1)), assistant(run(1))] })).kind).toBe("replied");
-    expect(threadPhase("started", null, seen({ status: "failed", latest: run(1), messages: [user(run(1))] })).kind).toBe("failed");
+  it("gives a failed start a reason when T3 gave none, and no error to a thread that isn't failed", () => {
+    expect(threadPhase("start_failed", null, null)).toEqual({ kind: "start_failed", error: "T3 didn't start the thread." });
+    expect(threadPhase("closed", "t3 is down", null)).toEqual({ kind: "closed" });
   });
 
-  it("is queued again when a follow-up waits behind a finished run", () => {
-    expect(threadPhase("started", null, seen({ latest: run(1), messages: [user(run(1)), assistant(run(1)), user(null)] })).kind).toBe("queued");
-  });
-
-  it("is lost when T3 no longer has the thread", () => {
-    expect(threadPhase("started", null, { kind: "missing" }).kind).toBe("lost");
-  });
-
-  it("lets a follow-up go only to a thread T3 has", () => {
-    expect((["queued", "working", "asking", "replied", "failed"] as const).every(canSend)).toBe(true);
-    expect((["starting", "start_failed", "lost", "closed"] as const).some(canSend)).toBe(false);
+  it("counts a thread as open while it is starting, started or couldn't start, and not once it is merged or closed", () => {
+    expect(isOpen("starting")).toBe(true);
+    expect(isOpen("start_failed")).toBe(true);
+    expect(isOpen("started")).toBe(true);
+    expect(isOpen("merged")).toBe(false);
+    expect(isOpen("closed")).toBe(false);
   });
 });
 
@@ -91,21 +61,26 @@ describe("an item's standing", () => {
 
   it("says whether the words describe the tip, a pending branch, or neither", () => {
     expect(freshnessOf("a", "a", [])).toBe("current");
+    expect(freshnessOf("a", "a", ["b"])).toBe("current");
     expect(freshnessOf("b", "a", ["b"])).toBe("pending");
-    expect(freshnessOf("b", "a", ["c", null])).toBe("behind");
+    expect(freshnessOf("b", "a", ["c", "b"])).toBe("pending");
+    expect(freshnessOf("b", "a", ["c"])).toBe("behind");
+    expect(freshnessOf("b", "a", [])).toBe("behind");
     expect(freshnessOf(null, "a", [])).toBe("unknown");
-    expect(freshnessOf("a", null, [])).toBe("unknown");
+    expect(freshnessOf("a", null, ["a"])).toBe("unknown");
   });
 
-  it("puts a thread that needs Rob above one that is working, above his verdict", () => {
-    expect(itemStatus(approved, ["working", "failed"])).toBe("failed");
-    expect(itemStatus(approved, ["lost"])).toBe("failed");
-    expect(itemStatus(approved, ["working", "asking"])).toBe("asking");
-    expect(itemStatus(approved, ["replied", "queued"])).toBe("working");
-    expect(itemStatus(approved, ["replied"])).toBe("replied");
-    expect(itemStatus(approved, [])).toBe("approved");
-    expect(itemStatus({ state: "stale", at: "t" }, [])).toBe("stale");
-    expect(itemStatus({ state: "none" }, [])).toBe("none");
+  it("ranks a failed start, then an open thread, then the verdict, then words behind the code", () => {
+    const stale: Approval = { state: "stale", at: "t" };
+    const none: Approval = { state: "none" };
+    expect(itemStatus(approved, ["started", "start_failed"], "behind")).toBe("failed");
+    expect(itemStatus(stale, ["starting"], "behind")).toBe("thread");
+    expect(itemStatus(approved, ["started"], "current")).toBe("thread");
+    expect(itemStatus(stale, [], "behind")).toBe("stale");
+    expect(itemStatus(approved, [], "behind")).toBe("approved");
+    expect(itemStatus(none, [], "behind")).toBe("behind");
+    expect(itemStatus(none, [], "pending")).toBe("none");
+    expect(itemStatus(none, [], "current")).toBe("none");
   });
 
   it("tallies each item once", () => {
@@ -137,10 +112,9 @@ describe("a thread's first message", () => {
   const review = "r_8f2k3a" as ReviewId;
   const n = 4 as ThreadN;
 
-  it("opens with a marker that parses back", () => {
+  it("opens with a marker that names the review, the thread and the item", () => {
     const text = formatThreadMessage({ review, thread: n, scope: { kind: "item", item: "search-back-position" as ItemId }, message: "  Keep the filter.  ", cli: null, home: null });
     expect(text).toBe("[review] review r_8f2k3a · thread 4 · item search-back-position\nKeep the filter.\n\nHandle with the use-review skill: run `review context r_8f2k3a`.");
-    expect(parseMarker(text)).toEqual({ review, thread: n });
   });
 
   it("names the CLI's path and the home only when told them", () => {
@@ -153,11 +127,6 @@ describe("a thread's first message", () => {
       "Set REVIEW_HOME=C:\\tmp\\home on every review command.",
     ]);
     expect(formatThreadMessage({ review, thread: n, scope: { kind: "review", purpose: "general" }, message: "x", cli: null, home: null })).toContain("· review\n");
-  });
-
-  it("reads no marker out of other text", () => {
-    expect(parseMarker("Please look at [review] review r_8f2k3a · thread 4 · generate")).toBeNull();
-    expect(parseMarker("[review] review nope · thread 4 · generate")).toBeNull();
   });
 
   it("names a worktree's branch by review, scope and thread, and titles the thread", () => {

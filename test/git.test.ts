@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { fingerprint, Git } from "../src/core/git";
-import { disposeTemps, git as run, makeReviewedRepo, png, tempDir, type TestRepo } from "./helpers";
+import { disposeTemps, git as run, makeRepo, makeReviewedRepo, png, tempDir, type TestRepo } from "./helpers";
 
 let repo: TestRepo;
 const git = new Git();
@@ -92,6 +92,34 @@ describe("Git", () => {
     expect((await git.heads(repo.root)).get("thread-work")).toBe(head);
     expect(await git.ahead(repo.root, repo.sha("feature"), head)).toBe(1);
     expect(await git.ahead(repo.root, head, repo.sha("feature"))).toBe(0);
+  });
+
+  it("finds the commit a branch was made at, from its reflog or else from where it stands", async () => {
+    run(repo.root, "branch", "cut-here", "feature");
+    const tree = repo.worktree("cut-here");
+    repo.write("src/app.ts", "export const a = 7;\n", tree);
+    const head = repo.commit("work after the cut", tree);
+    expect(await git.branchStart(repo.root, "cut-here")).toBe(repo.sha("feature"));
+    // Without a reflog, which a bare repo may not keep, where the branch stands is all git can say.
+    run(repo.root, "reflog", "expire", "--expire=all", "refs/heads/cut-here");
+    expect(await git.branchStart(repo.root, "cut-here")).toBe(head);
+    expect(await git.branchStart(repo.root, "no-such-branch")).toBeNull();
+  });
+
+  it("asks again for a merge base git couldn't read, and gives none for commits that share no history", async () => {
+    // A commit made in another repo is one git can't read here until it is fetched.
+    const elsewhere = makeRepo();
+    run(elsewhere.root, "fetch", "-q", repo.root, "main");
+    run(elsewhere.root, "reset", "-q", "--hard", "FETCH_HEAD");
+    elsewhere.write("docs/notes.md", "# Notes\n\nFrom elsewhere.\n");
+    const far = elsewhere.commit("made elsewhere");
+    const main = repo.sha("main");
+    await expect(git.mergeBase(repo.root, main, far)).rejects.toThrow();
+    run(repo.root, "fetch", "-q", elsewhere.root, "main");
+    expect(await git.mergeBase(repo.root, main, far)).toBe(main);
+
+    const orphan = run(repo.root, "commit-tree", `${main}^{tree}`, "-m", "no parent");
+    expect(await git.mergeBase(repo.root, main, orphan)).toBeNull();
   });
 
   it("describes a folder for the New review dialog", async () => {

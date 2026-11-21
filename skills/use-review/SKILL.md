@@ -30,13 +30,12 @@ Every branch runs `review` commands. Read [the review loop](references/review-lo
 ## Work a thread
 
 1. If the message gives a `node "<path>"` form of the command or names `REVIEW_HOME`, use them on every `review` command. T3 started this thread with its own environment.
-2. Run `review context <id>`. Read Rob's message, the mode, the branch, and the item with its files as the diff has them now. When the message is a question, answer it in the reply, rewrite the item only if its words caused the question, and go to step 8.
-3. Post a `review note` as each stage of the work starts, so the item shows what is happening.
-4. When Rob asks for a change to the code, make it where the mode allows, run the project's checks for what you touched, and commit with git.
-5. Run `review pull <id> --item <item>` into a fresh copy. Rewrite `item.json` to describe the code as it now is, following [Write each field](references/writing-a-review.md#write-each-field). Rewrite every other item whose files you changed, as the loop reference's **Freshness** says.
-6. Run `review validate <id>` and fix every issue you caused. Then run `review commit <id> --note "<what changed>"`.
-7. Run `review context <id>` again and read the item's freshness. `current` is done. `pending` is done on a worktree thread whose branch waits for a merge. `behind` means code landed after the words, so commit the code and then the item again.
-8. Reply in a few lines: what changed, the branch and commit, and what Rob should look at. A question for Rob is the reply itself, asked plainly.
+2. Run `review context <id>`. Read Rob's message, the mode, the branch, and the item with its files as the diff has them now. When the message is a question, answer it in the reply, rewrite the item only if its words caused the question, and go to step 7.
+3. When Rob asks for a change to the code, make it where the mode allows, run the project's checks for what you touched, and commit with git.
+4. Run `review pull <id> --item <item>` into a fresh copy. Rewrite `item.json` to describe the code as it now is, following [Write each field](references/writing-a-review.md#write-each-field). Rewrite every other item whose files you changed, as the loop reference's **Freshness** says.
+5. Run `review validate <id>` and fix every issue you caused. Then run `review commit <id> --note "<what changed>"`.
+6. Run `review context <id>` again and read the item's freshness. `current` is done. `pending` is done on a worktree thread whose branch waits for a merge. `behind` means code landed after the words, so commit the code and then the item again.
+7. Reply in a few lines: what changed, the branch and commit, and what Rob should look at. A question for Rob is the reply itself, asked plainly.
 
 ## Write the review
 
@@ -44,7 +43,7 @@ The app made the review and started this thread to fill it.
 
 1. Run `review context <id>`. It gives the two refs as they resolve now, and the changed files no item covers yet, which at the start is all of them.
 2. Read [writing a review](references/writing-a-review.md), then the diff and the project's decision records, as it says.
-3. Plan the chapters, then work one chapter at a time: write its items, commit, post a note, move on. Rob watches the review fill in.
+3. Plan the chapters, then work one chapter at a time: write its items, commit, move on. Rob watches the review fill in.
 4. Run `review context <id>` until it lists no uncovered file.
 5. Reply in a few lines: how many chapters and items, and the open questions that most need Rob.
 
@@ -71,7 +70,7 @@ Rob asked for a review in this thread, with no `[review]` line.
 Rob asked this thread to carry on work a review thread began.
 
 1. Run `review list` for the review's id, then `review context <id> --item <item>`.
-2. Follow **Work a thread** from step 3, in the checkout and on the branch Rob names. Notes and commits from this thread still reach the item.
+2. Follow **Work a thread** from step 3, in the checkout and on the branch Rob names. Commits from this thread still reach the item.
 
 ## Boundaries
 

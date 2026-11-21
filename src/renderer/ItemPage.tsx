@@ -1,18 +1,17 @@
-import { ChevronRight, MessageSquarePlus } from "lucide-react";
+import { MessageSquarePlus } from "lucide-react";
 import { useMemo } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Count } from "@/components/ui/count";
 import { PageHeader } from "@/components/ui/page-header";
-import { STATUS_LABEL } from "../core/machines";
+import { isOpen, STATUS_LABEL } from "../core/machines";
 import type { Diagram, DiagramSide, Excerpt, ItemContent, ItemView, Quote, ReviewView, Shot, StoredImage, ThreadMode } from "../core/types";
 import type { Api } from "./api";
 import { lineDiff } from "./diff";
 import { Absent, BlobImage, Lines, PathText, Points, Section } from "./page";
 import { STATUS, Tag, type Tone } from "./status";
-import { ThreadCard, type Act, type OpenBranchDiff } from "./Threads";
+import { ClosedThreads, ThreadLine, type Act, type OpenBranchDiff } from "./Threads";
 import { ago } from "./time";
 import { useDark } from "./useBlob";
 import type { Side, ViewerState } from "./Viewer";
@@ -174,7 +173,7 @@ function Architecture({ api, arch, base, tip }: { api: Api; arch: Diagram<Stored
 
 /**
  * One review item, in the published guide's order: what changed, what Rob ruled, before and after, how it fits, the
- * code, for and against, questions, tests and files. Its threads sit above all of that, since they are what moves.
+ * code, for and against, questions, tests and files. Its threads close the page, one line each.
  */
 export function ItemPage({
   api,
@@ -203,8 +202,8 @@ export function ItemPage({
   const { base, tip } = review.review;
   const chapter = review.chapters.find((ch) => ch.n === c.chapter);
   const position = review.items.findIndex((i) => i.id === item.id);
-  const open = item.threads.filter((t) => t.open);
-  const closed = item.threads.filter((t) => !t.open);
+  const open = item.threads.filter((t) => isOpen(t.phase.kind));
+  const closed = item.threads.filter((t) => !isOpen(t.phase.kind));
   const changes = new Map(item.files.map((f) => [f.path, f.change]));
   const diffOn = (path: string) => viewer?.kind === "diff" && viewer.thread === null && viewer.path === path;
   const openDiff = (path: string) => onViewer(diffOn(path) ? null : { kind: "diff", path, thread: null, item: item.id });
@@ -288,27 +287,6 @@ export function ItemPage({
             {tip} doesn't have that work yet, so the diffs below show the tip without it. The item reads true once the branch is merged.
           </p>
         </Callout>
-      )}
-
-      {item.threads.length > 0 && (
-        <Section heading="Threads" aside={<Count>{open.length === 0 ? "none open" : `${open.length} open`}</Count>} data-section="threads" id="threads">
-          {open.map((t) => (
-            <ThreadCard key={t.n} thread={t} tip={tip} now={now} act={act} onDiff={openBranch} viewing={viewer?.kind === "diff" && viewer.thread === t.n ? viewer.path : null} />
-          ))}
-          {closed.length > 0 && (
-            <Collapsible>
-              <CollapsibleTrigger className="group/fold flex h-7 items-center gap-1 rounded-md px-1 text-sm text-fg-muted outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring" data-closed-threads>
-                <ChevronRight aria-hidden className="size-4 transition-transform group-data-[panel-open]/fold:rotate-90" />
-                {closed.length} closed thread{closed.length === 1 ? "" : "s"}
-              </CollapsibleTrigger>
-              <CollapsibleContent className="grid gap-3 pt-2">
-                {closed.map((t) => (
-                  <ThreadCard key={t.n} thread={t} tip={tip} now={now} act={act} onDiff={openBranch} viewing={null} />
-                ))}
-              </CollapsibleContent>
-            </Collapsible>
-          )}
-        </Section>
       )}
 
       {(c.quotes.length > 0 || c.notRuled.length > 0 || c.ruling === "not-ruled") && (
@@ -428,6 +406,25 @@ export function ItemPage({
           </ul>
         )}
       </Section>
+
+      {item.threads.length > 0 && (
+        <Section heading="Threads" aside={<Count>{open.length === 0 ? "none open" : `${open.length} open`}</Count>} data-section="threads">
+          {open.length > 0 && (
+            <ul className="grid min-w-0">
+              {open.map((t) => (
+                <ThreadLine key={t.n} thread={t} tip={tip} act={act} onDiff={openBranch} viewing={viewer?.kind === "diff" && viewer.thread === t.n ? viewer.path : null} />
+              ))}
+            </ul>
+          )}
+          {closed.length > 0 && (
+            <ClosedThreads count={closed.length}>
+              {closed.map((t) => (
+                <ThreadLine key={t.n} thread={t} tip={tip} act={act} onDiff={openBranch} viewing={viewer?.kind === "diff" && viewer.thread === t.n ? viewer.path : null} />
+              ))}
+            </ClosedThreads>
+          )}
+        </Section>
+      )}
     </div>
   );
 }

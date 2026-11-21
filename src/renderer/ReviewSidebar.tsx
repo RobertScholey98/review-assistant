@@ -18,53 +18,17 @@ import {
   SidebarMenuSubItem,
 } from "@/components/ui/sidebar";
 import { Truncate } from "@/components/ui/truncate";
-import { needsRob, STATUS_LABEL } from "../core/machines";
+import { STATUS_LABEL } from "../core/machines";
 import type { ChapterN, ItemId, ItemListing, ItemStatus, ReviewView } from "../core/types";
 import { FileTree } from "./FileTree";
 import { StatusMark } from "./status";
 import type { TreeFilter } from "./tree";
 
 export type SidebarTab = "items" | "files";
-export type ItemFilter = "all" | "needs" | "open" | "thread" | "changed" | "unruled";
-
-/** In the order the chips read: everything, then what waits on Rob, then what is left, then the rest. */
-const ITEM_FILTERS: Record<ItemFilter, string> = {
-  all: "All",
-  needs: "Needs you",
-  open: "Not reviewed",
-  thread: "In a thread",
-  changed: "Changed",
-  unruled: "Not ruled",
-};
-
 const TREE_FILTERS: Record<TreeFilter, string> = { all: "All files", open: "Not yet approved", uncovered: "No item covers" };
 
-/** A thread that waits on Rob: one that asks, failed or was lost, or one whose agent has replied and is done. */
-const waitsOnRob = (item: ItemListing): boolean => item.threads.some((t) => needsRob(t.phase) || t.phase === "replied");
-
-/**
- * Whether an item passes a filter. `needs` is an item whose thread waits on Rob; `changed` is an approval gone stale,
- * or words the code has moved on from.
- */
-export function passes(item: ItemListing, filter: ItemFilter): boolean {
-  switch (filter) {
-    case "all":
-      return true;
-    case "needs":
-      return waitsOnRob(item);
-    case "open":
-      return item.approval.state === "none" && item.threads.length === 0;
-    case "thread":
-      return item.threads.length > 0;
-    case "changed":
-      return item.approval.state === "stale" || item.freshness === "behind";
-    case "unruled":
-      return item.ruling !== "ruled" || item.partly;
-  }
-}
-
-/** What a shut chapter says of the threads inside it: the one that most needs Rob, else one that is working. */
-const THREAD_STATUSES: readonly ItemStatus[] = ["failed", "asking", "replied", "working"];
+/** What a shut chapter says of the threads inside it: one that couldn't start, else that one is open. */
+const THREAD_STATUSES: readonly ItemStatus[] = ["failed", "thread"];
 const chapterThreads = (items: readonly ItemListing[]): ItemStatus | null => THREAD_STATUSES.find((s) => items.some((i) => i.status === s)) ?? null;
 
 /**
@@ -102,11 +66,10 @@ function FilterChips<T extends string>({
 
 /**
  * The sidebar for one open review: the way back, the overview, then its items by chapter or its changed files as a
- * tree. The tabs and the filters stay put above the list, which scrolls.
+ * tree. The tabs and the file filters stay put above the list, which scrolls.
  *
  * The chapters are an accordion. One is open at a time, the chapter of the item on the page, so the whole review's
- * chapters and their counts stay in sight and the open one's items sit indented under it. A filter opens every chapter
- * that has a match, since what it leaves is short.
+ * chapters and their counts stay in sight and the open one's items sit indented under it.
  */
 export function ReviewPanel({
   review,
@@ -115,8 +78,6 @@ export function ReviewPanel({
   overview,
   tab,
   onTab,
-  filter,
-  onFilter,
   treeFilter,
   onTreeFilter,
   file,
@@ -133,8 +94,6 @@ export function ReviewPanel({
   overview: boolean;
   tab: SidebarTab;
   onTab: (tab: SidebarTab) => void;
-  filter: ItemFilter;
-  onFilter: (filter: ItemFilter) => void;
   treeFilter: TreeFilter;
   onTreeFilter: (filter: TreeFilter) => void;
   /** The file whose diff the panel shows from the tree. */
@@ -144,10 +103,6 @@ export function ReviewPanel({
   onOverview: () => void;
   onItem: (item: ItemId) => void;
 }) {
-  const counts = useMemo(() => {
-    const items = review?.items ?? [];
-    return Object.fromEntries((Object.keys(ITEM_FILTERS) as ItemFilter[]).map((f) => [f, items.filter((i) => passes(i, f)).length])) as Record<ItemFilter, number>;
-  }, [review]);
   const uncovered = useMemo(() => (review?.files ?? []).filter((f) => f.items.length === 0).length, [review]);
   const currentChapter = review?.items.find((i) => i.id === current)?.chapter ?? null;
 
@@ -157,20 +112,6 @@ export function ReviewPanel({
   useEffect(() => {
     if (currentChapter !== null) setOpen(currentChapter);
   }, [currentChapter]);
-  // Under a filter every chapter with a match is open, less the ones Rob shut.
-  const [shut, setShut] = useState<ReadonlySet<ChapterN>>(new Set());
-  useEffect(() => setShut(new Set()), [filter]);
-  const isOpen = (n: ChapterN) => (filter === "all" ? open === n : !shut.has(n));
-  const toggle = (n: ChapterN, next: boolean) => {
-    if (filter === "all") return setOpen(next ? n : null);
-    setShut((s) => {
-      const copy = new Set(s);
-      if (next) copy.delete(n);
-      else copy.add(n);
-      return copy;
-    });
-  };
-
   // The row of the item on the page stays in sight as J, K and Next unreviewed move it.
   useEffect(() => {
     if (current === null || tab !== "items") return;
@@ -205,9 +146,7 @@ export function ReviewPanel({
             { value: "files", label: "Files" },
           ]}
         />
-        {tab === "items" ? (
-          <FilterChips label="Which items to show" labels={ITEM_FILTERS} counts={review === null ? {} : counts} keep={["all", "open"]} value={filter} onChange={onFilter} />
-        ) : (
+        {tab === "files" && (
           <FilterChips
             label="Which files to show"
             labels={TREE_FILTERS}
@@ -254,8 +193,6 @@ export function ReviewPanel({
             <SidebarMenu data-chapters>
               {review.chapters.map((chapter) => {
                 const all = review.items.filter((i) => i.chapter === chapter.n);
-                const shown = all.filter((i) => passes(i, filter));
-                if (filter !== "all" && shown.length === 0) return null;
                 if (!chapter.ready) {
                   return (
                     <SidebarMenuItem key={chapter.n} data-chapter={chapter.n} data-ready="false">
@@ -269,9 +206,9 @@ export function ReviewPanel({
                 }
                 const approved = all.filter((i) => i.approval.state === "approved").length;
                 const threads = chapterThreads(all);
-                const expanded = isOpen(chapter.n);
+                const expanded = open === chapter.n;
                 return (
-                  <Collapsible key={chapter.n} open={expanded} onOpenChange={(next) => toggle(chapter.n, next)} render={<SidebarMenuItem data-chapter={chapter.n} />}>
+                  <Collapsible key={chapter.n} open={expanded} onOpenChange={(next) => setOpen(next ? chapter.n : null)} render={<SidebarMenuItem data-chapter={chapter.n} />}>
                     {/* The open chapter's row stays at the top while its items scroll under it, so the chapter Rob is in is always named. */}
                     <div className={cn(expanded && "sticky top-0 z-sticky bg-app")} data-chapter-head>
                       <SidebarMenuButton render={<CollapsibleTrigger />} data-chapter-label>
@@ -284,14 +221,14 @@ export function ReviewPanel({
                               <span className="sr-only">{STATUS_LABEL[threads]}</span>
                             </>
                           )}
-                          <Count className={cn("text-xs", approved === all.length && "text-success")}>{filter === "all" ? `${approved}/${all.length}` : shown.length}</Count>
+                          <Count className={cn("text-xs", approved === all.length && "text-success")}>{`${approved}/${all.length}`}</Count>
                         </span>
                         <ChevronRight aria-hidden className="text-fg-muted transition-transform group-data-[panel-open]/menu-button:rotate-90" />
                       </SidebarMenuButton>
                     </div>
                     <CollapsibleContent>
                       <SidebarMenuSub className="mr-0 pr-0" data-chapter-items={chapter.n}>
-                        {shown.map((item) => (
+                        {all.map((item) => (
                           <SidebarMenuSubItem key={item.id}>
                             <SidebarMenuSubButton
                               render={<button type="button" />}
@@ -318,11 +255,6 @@ export function ReviewPanel({
               })}
             </SidebarMenu>
           </SidebarGroup>
-        )}
-        {review !== null && tab === "items" && filter !== "all" && counts[filter] === 0 && (
-          <p className="px-4 py-3 text-sm/relaxed text-fg-muted" data-none-pass>
-            No item is {filter === "needs" ? "waiting on you" : ITEM_FILTERS[filter].toLowerCase()}.
-          </p>
         )}
       </SidebarContent>
     </>

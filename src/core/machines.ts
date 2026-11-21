@@ -4,91 +4,39 @@
  */
 import type {
   Approval,
+  BranchWork,
   Freshness,
   ItemId,
   ItemStatus,
+  OpenThreadPhase,
   ReviewId,
-  RunId,
   Tally,
   ThreadMode,
   ThreadN,
   ThreadPhase,
   ThreadPhaseKind,
   ThreadScope,
-  ThreadSnapshot,
-  ThreadStatus,
+  ThreadState,
 } from "./types";
-import { parseReviewId, parseThreadN } from "./types";
 
 // ---- a thread's phase ----
 
-/** What a thread's stored row says, before any look at T3. */
-export type StoredThreadState = "starting" | "started" | "start_failed" | "closed";
-
-/** What the last look at T3 found. */
-export type Observation =
-  | { readonly kind: "none" }
-  | { readonly kind: "missing" }
-  | {
-      readonly kind: "seen";
-      readonly status: ThreadStatus;
-      readonly activeRunId: RunId | null;
-      readonly latestRunId: RunId | null;
-      readonly pendingRequestCount: number;
-      /** A message from Rob that no run has taken yet: the thread's next turn. */
-      readonly queued: boolean;
-    };
-
 /**
- * Reads a snapshot down to what the phase needs. A user message is queued while it has no run, or while its run is
- * neither the active one nor the latest, which is how T3 shows a message waiting behind a turn.
+ * A thread's phase: what its row stores, read against what git says of its branch. A started thread whose branch the
+ * tip now holds reads `merged`, and reads `started` again by itself once the branch is ahead. `work` is null for a
+ * thread with no branch of its own and when git can't say, and then the thread reads as stored. `error` is why its
+ * start failed, when T3 said.
  */
-export function observe(snapshot: ThreadSnapshot): Observation {
-  const { thread, messages } = snapshot;
-  const last = messages.at(-1);
-  const queued =
-    last !== undefined && last.role === "user" && (last.runId === null || (last.runId !== thread.latestRunId && last.runId !== thread.activeRunId));
-  return {
-    kind: "seen",
-    status: thread.status,
-    activeRunId: thread.activeRunId,
-    latestRunId: thread.latestRunId,
-    pendingRequestCount: thread.pendingRequestCount,
-    queued,
-  };
-}
-
-export function threadPhase(state: StoredThreadState, error: string | null, seen: Observation): ThreadPhase {
-  if (state === "closed") return { kind: "closed" };
-  if (state === "starting") return { kind: "starting" };
+export function threadPhase(state: ThreadState, error: string | null, work: BranchWork | null): ThreadPhase {
   if (state === "start_failed") return { kind: "start_failed", error: error ?? "T3 didn't start the thread." };
-  if (seen.kind === "none") return { kind: "queued" };
-  if (seen.kind === "missing") return { kind: "lost" };
-  if (seen.activeRunId !== null) return seen.pendingRequestCount > 0 ? { kind: "asking" } : { kind: "working" };
-  if (seen.status === "running") return { kind: "working" };
-  if (seen.queued || seen.latestRunId === null) return { kind: "queued" };
-  return seen.status === "failed" ? { kind: "failed" } : { kind: "replied" };
+  if (state === "started" && work?.state === "merged") return { kind: "merged" };
+  return { kind: state };
 }
 
-/** One line per phase, the same in the window and the CLI. */
-export const PHASE_LABEL: Readonly<Record<ThreadPhaseKind, string>> = {
-  starting: "Starting in T3",
-  start_failed: "Couldn't start the thread",
-  queued: "Queued in T3",
-  working: "The agent is working",
-  asking: "The agent is asking something in T3",
-  replied: "The agent replied",
-  failed: "The agent's run failed in T3",
-  lost: "Thread lost",
-  closed: "Closed",
-};
-
-/** The phases where the thread is moving without Rob. */
-export const isBusy = (kind: ThreadPhaseKind): boolean => kind === "starting" || kind === "queued" || kind === "working";
-/** The phases that wait on Rob: an answer, a retry, or a look at what went wrong. */
-export const needsRob = (kind: ThreadPhaseKind): boolean => kind === "asking" || kind === "failed" || kind === "start_failed" || kind === "lost";
-/** A follow-up can go to a thread T3 has. */
-export const canSend = (kind: ThreadPhaseKind): boolean => kind === "queued" || kind === "working" || kind === "asking" || kind === "replied" || kind === "failed";
+/** Whether a thread in this phase is open: starting, started, or a start that failed. A merged or closed one is not. */
+export function isOpen(phase: ThreadPhaseKind): phase is OpenThreadPhase {
+  return phase === "starting" || phase === "start_failed" || phase === "started";
+}
 
 // ---- an item's standing ----
 
@@ -101,29 +49,28 @@ export function approvalOf(verdict: { readonly rev: string | null; readonly at: 
 
 /**
  * Whether an item's words describe the tip's code. `describedRev` is the fingerprint of its files when the words were
- * written; `pendingRevs` are the fingerprints of the same files on each open worktree thread's branch.
+ * written. `branchRevs` are the fingerprints of the same files on the branches the words may describe: that of the
+ * thread that wrote them and those of the item's own threads, each a started worktree thread whose branch changed them.
  */
-export function freshnessOf(describedRev: string | null, tipRev: string | null, pendingRevs: readonly (string | null)[]): Freshness {
+export function freshnessOf(describedRev: string | null, tipRev: string | null, branchRevs: readonly string[]): Freshness {
   if (describedRev === null || tipRev === null) return "unknown";
   if (describedRev === tipRev) return "current";
-  return pendingRevs.includes(describedRev) ? "pending" : "behind";
+  return branchRevs.includes(describedRev) ? "pending" : "behind";
 }
 
-export function itemStatus(approval: Approval, openThreads: readonly ThreadPhaseKind[]): ItemStatus {
-  if (openThreads.some((k) => k === "failed" || k === "start_failed" || k === "lost")) return "failed";
-  if (openThreads.includes("asking")) return "asking";
-  if (openThreads.some(isBusy)) return "working";
-  if (openThreads.includes("replied")) return "replied";
-  return approval.state;
+export function itemStatus(approval: Approval, openThreads: readonly OpenThreadPhase[], freshness: Freshness): ItemStatus {
+  if (openThreads.includes("start_failed")) return "failed";
+  if (openThreads.length > 0) return "thread";
+  if (approval.state !== "none") return approval.state;
+  return freshness === "behind" ? "behind" : "none";
 }
 
 export const STATUS_LABEL: Readonly<Record<ItemStatus, string>> = {
-  failed: "Thread needs a look",
-  asking: "Agent is asking",
-  working: "Agent is working",
-  replied: "Agent replied",
+  failed: "Thread couldn't start",
+  thread: "In a thread",
   stale: "Changed since you approved",
   approved: "Approved",
+  behind: "Words behind the code",
   none: "Not reviewed",
 };
 
@@ -178,15 +125,6 @@ export function formatThreadMessage(input: {
     ...(input.cli === null ? [] : [`If \`review\` is not on your PATH, run it as \`node "${input.cli}"\`.`]),
     ...(input.home === null ? [] : [`Set REVIEW_HOME=${input.home} on every review command.`]),
   ].join("\n");
-}
-
-/** The review and thread a `[review]` message names, or null for any other text. */
-export function parseMarker(text: string): { readonly review: ReviewId; readonly thread: ThreadN } | null {
-  const m = /^\[review\] review (\S+) · thread (\d+) · /.exec(text);
-  if (m === null) return null;
-  const review = parseReviewId(m[1] ?? "");
-  const thread = parseThreadN(Number(m[2]));
-  return review === null || thread === null ? null : { review, thread };
 }
 
 /** A worktree thread's branch. The review's id keeps two reviews of one repo apart. */

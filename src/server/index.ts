@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 import type { SkillHost } from "../core/about";
 import { createT3Bridge } from "../core/bridge/t3";
+import type { Git } from "../core/git";
 import { DEFAULT_SETTINGS, type AppSettings } from "../core/prefs";
 import { Reviews } from "../core/reviews";
 import type { AgentBridge } from "../core/types";
@@ -17,7 +18,9 @@ export type ServerOptions = {
   /** Defaults to REVIEW_HOME, then %APPDATA%\review-assistant. */
   readonly home?: string;
   readonly bridge?: AgentBridge;
-  /** How often the tracker asks T3 and git what moved; 0 turns it off, for tests that tick by hand. */
+  /** How the service reads git, for tests that hold a reading back or fail one. */
+  readonly git?: Git;
+  /** How often the tracker asks git what moved; 0 turns it off, for tests that tick by hand. */
   readonly trackerMs?: number;
   /** The app's native folder dialog, resolving to the chosen folder or null when cancelled; the headless server has none. */
   readonly pickFolder?: () => Promise<string | null>;
@@ -53,6 +56,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     dbPath: dbFile(home),
     blobsDir: blobsDir(home),
     bridge: options.bridge ?? createT3Bridge(),
+    git: options.git,
     cli,
     agentHome: agentHomeOf(home),
   });

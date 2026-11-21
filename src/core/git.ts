@@ -141,11 +141,18 @@ export class Git {
     return out.code === 0 && /^[0-9a-f]{40,64}$/.test(sha) ? sha : null;
   }
 
-  async mergeBase(repo: string, a: string, b: string): Promise<string | null> {
+  /**
+   * Where two commits part, or null when they share no history, which is `git merge-base` exiting 1. Any other failure
+   * throws, and is asked again next time rather than remembered as no history.
+   */
+  mergeBase(repo: string, a: string, b: string): Promise<string | null> {
     const key = `${repo}\0${a}\0${b}`;
-    return memo(this.#mergeBases, key, () =>
-      run(repo, ["merge-base", a, b]).then((out) => (out.code === 0 && firstLine(out.stdout) !== "" ? firstLine(out.stdout) : null)),
-    );
+    return memo(this.#mergeBases, key, async () => {
+      const out = await run(repo, ["merge-base", a, b]);
+      if (out.code === 0 && firstLine(out.stdout) !== "") return firstLine(out.stdout);
+      if (out.code === 1) return null;
+      throw new Error(firstLine(out.stderr) || "git merge-base failed");
+    });
   }
 
   /** What a review's two refs resolve to now, and where they part. */
@@ -171,7 +178,12 @@ export class Git {
         reason: inRepo ? `The repository has no ${missing.map((r) => `"${r}"`).join(" or ")}.` : `Git can't read the repository at ${repo}.`,
       };
     }
-    const mergeBase = await this.mergeBase(repo, baseSha, tipSha);
+    let mergeBase: string | null;
+    try {
+      mergeBase = await this.mergeBase(repo, baseSha, tipSha);
+    } catch {
+      return { kind: "unavailable", reason: `Git couldn't compare "${base}" and "${tip}".` };
+    }
     if (mergeBase === null) return { kind: "unavailable", reason: `"${base}" and "${tip}" share no history.` };
     return { kind: "ok", baseSha, tipSha, mergeBase };
   }
@@ -229,6 +241,16 @@ export class Git {
       if (space > 0) map.set(line.slice(space + 1), line.slice(0, space));
     }
     return map;
+  }
+
+  /**
+   * The commit a local branch was made at: the oldest entry of its reflog. Where git keeps no reflog for the branch, as a
+   * bare repo may not, it is the commit the branch is at now. Null when git has no such branch.
+   */
+  async branchStart(repo: string, branch: string): Promise<string | null> {
+    const log = await run(repo, ["reflog", "show", "--format=%H", `refs/heads/${branch}`]);
+    const oldest = log.code === 0 ? log.stdout.trim().split(/\r?\n/).at(-1) : undefined;
+    return oldest || ((await this.heads(repo)).get(branch) ?? null);
   }
 
   /** How many commits `branch` has that `tip` lacks. */

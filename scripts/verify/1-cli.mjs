@@ -1,6 +1,6 @@
 // npm run verify:1 — the built CLI and the headless server against a temp repo and the fake T3, end to end: an agent
-// writes a review, Rob starts a thread from an item, the agent works in it, and the review follows. Prints VERIFIED or
-// exits non-zero with what failed.
+// writes a review, Rob starts a thread from an item, the agent commits on its branch, and the review follows git alone.
+// Prints VERIFIED or exits non-zero with what failed.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { initFakeT3 } from "../../test/fake-t3/control.mjs";
@@ -40,7 +40,6 @@ try {
 
   server = await startHeadless(env);
   const ui = uiClient(server);
-  t3.addThread(AGENT, { title: "Review the feature branch" });
 
   // ---- an agent writes the review ----
   const bare = cli(env, []);
@@ -99,18 +98,24 @@ try {
 
   // ---- Rob starts a thread from an item, and the agent works in it ----
   view = await ui.act(id, { kind: "start_thread", scope: { kind: "item", item: "app-constants" }, message: "Why is b 20? Make it 42.", mode: "worktree" });
-  view = await ui.until(id, (v) => v.threads[0]?.thread != null, "T3 to answer the start");
+  view = await ui.until(id, (v) => v.threads[0]?.link != null, "T3 to start the thread and say where it is");
   const thread = view.threads[0];
   const started = t3.started().at(-1);
   const branch = `review/${id}/app-constants-2`;
   check("the thread starts in the repo, in a worktree of the tip", started.cwd.toLowerCase() === repo.toLowerCase() && started.worktree?.base === "feature" && started.worktree?.branch === branch, JSON.stringify(started));
   check("its first message is the marker, Rob's words and how to begin", started.message.startsWith(`[review] review ${id} · thread 2 · item app-constants\nWhy is b 20? Make it 42.\n\nHandle with the use-review skill: run \`review context ${id}\`.`), started.message);
   check("the message names this run's home, since it isn't the default", started.message.includes(`Set REVIEW_HOME=${home}`), started.message);
-  check("the item is in a thread, queued", thread.phase.kind === "queued" && view.items[0].status === "working" && thread.work?.state === "empty", JSON.stringify([thread.phase, view.items[0].status, thread.work]));
+  check(
+    "the item is in a thread that owns a branch with no commits yet",
+    thread.phase.kind === "started" && thread.branch === branch && thread.work?.state === "empty" && view.items[0].status === "thread",
+    JSON.stringify([thread.phase, thread.branch, thread.work, view.items[0].status]),
+  );
+  check("the thread has the link T3 gave for it", thread.link === `https://app.t3.codes/threads/fake/${thread.thread}`, String(thread.link));
+  const counted = cli(env, ["list", "--project", repo]);
+  check("review list counts the open threads", counted.code === 0 && counted.stdout.includes("2 open threads"), said(counted));
 
-  t3.startRun(thread.thread);
-  view = await ui.until(id, (v) => v.threads[0].phase.kind === "working", "the thread to be working");
-  check("the thread shows as working once its run begins", true);
+  // From here T3 answers nothing. The app has asked all it asks about this thread, and everything below comes from its own rows and git.
+  t3.setFail(true);
 
   const agentEnv = { ...env, T3CODE_THREAD_ID: thread.thread };
   const itemContext = cli(agentEnv, ["context", id]);
@@ -119,10 +124,12 @@ try {
     itemContext.code === 0 && itemContext.stdout.includes("thread 2 · item app-constants") && itemContext.stdout.includes(`you are on branch ${branch}`) && itemContext.stdout.includes(`review pull ${id} --item app-constants`),
     said(itemContext),
   );
-  const noted = cli(agentEnv, ["note", id, "Running the unit tests"]);
-  check("review note posts a progress line", noted.code === 0 && noted.stdout.includes("noted: Running the unit tests"), said(noted));
 
   commitOnBranch(repo, branch, "b is 42", (tree) => write(tree, "src/app.ts", "export const a = 1;\nexport const b = 42;\nexport const c = 3;\n"));
+  view = await ui.until(id, (v) => v.threads[0].work?.state === "ahead", "the branch's commit to show");
+  const ahead = view.threads[0].work;
+  check("a commit on the branch shows as ahead of the tip, with its file", ahead.ahead === 1 && ahead.files.map((f) => f.path).join() === "src/app.ts" && view.threads[0].phase.kind === "started", JSON.stringify(ahead));
+
   const mine = join(work, "mine");
   const one = cli(agentEnv, ["pull", id, "--item", "app-constants", "--out", mine]);
   check("review pull --item writes one item, with its image", one.code === 0 && existsSync(join(mine, "items", "app-constants", "after.png")) && !existsSync(join(mine, "items", "added-flag")), said(one));
@@ -131,26 +138,45 @@ try {
   writeFileSync(itemFile, JSON.stringify({ ...readJson(itemFile), title: "b is 42, and c arrives", summary: "b is the answer now." }, null, 2));
   const rewrote = cli(agentEnv, ["commit", id, "--from", mine, "--note", "b is 42"]);
   check("the thread's commit rewrites its item", rewrote.code === 0 && rewrote.stdout.includes("rewrote app-constants"), said(rewrote));
-
-  t3.reply(thread.thread, "b is 42 on my branch, and the item says so.");
-  t3.endRun(thread.thread);
-  view = await ui.until(id, (v) => v.threads[0].phase.kind === "replied", "the thread to have replied");
-  const live = view.threads[0];
-  check("the thread shows the reply, the note and the rewrite", live.messages.at(-1)?.text === "b is 42 on my branch, and the item says so." && live.notes[0]?.text === "Running the unit tests" && live.revisions === 1, JSON.stringify(live));
-  check("its branch shows as pending work against the tip", live.work?.state === "ahead" && live.work.ahead === 1 && live.work.files[0]?.path === "src/app.ts", JSON.stringify(live.work));
+  view = await ui.view(id);
   check("the item's words are marked as describing that branch", view.items[0].title === "b is 42, and c arrives" && view.items[0].freshness === "pending", JSON.stringify(view.items[0]));
 
-  view = await ui.act(id, { kind: "send", thread: 2, message: "Merge it." });
-  check("a follow-up reaches the thread", t3.sent().at(-1)?.message === "Merge it." && view.threads[0].phase.kind === "queued", JSON.stringify(t3.sent()));
-  t3.startRun(thread.thread);
+  // Nobody asks for the review after the merge: the list reads the thread's branch from git by itself.
   git(repo, "merge", "-q", "--ff-only", branch);
-  t3.reply(thread.thread, "Merged.");
-  t3.endRun(thread.thread);
-  view = await ui.until(id, (v) => v.threads[0].phase.kind === "replied" && v.threads[0].work?.state === "merged", "the merge to show");
-  check("once merged, the item's words are current", view.items[0].freshness === "current", JSON.stringify(view.items[0]));
+  const openThreads = async () => (await ui.reviews()).find((r) => r.id === id).threads.open;
+  const settles = async (count) => {
+    const deadline = Date.now() + 30_000;
+    while ((await openThreads()) !== count && Date.now() < deadline) await new Promise((r) => setTimeout(r, 250));
+    return openThreads();
+  };
+  check("the list stops counting the thread once its branch is merged into the tip", (await settles(1)) === 1, String(await openThreads()));
+  view = await ui.view(id);
+  const merged = view.threads.find((t) => t.n === 2);
+  check("the thread reads as merged", merged.phase.kind === "merged" && merged.work?.state === "merged", JSON.stringify(merged));
+  check("once merged, the item's words are current and it is out of the thread", view.items[0].freshness === "current" && view.items[0].status === "none", JSON.stringify(view.items[0]));
 
+  commitOnBranch(repo, branch, "c is 7", (tree) => write(tree, "src/app.ts", "export const a = 1;\nexport const b = 42;\nexport const c = 7;\n"));
+  check("a new commit on the merged branch has the list count the thread again", (await settles(2)) === 2, String(await openThreads()));
+  view = await ui.act(id, { kind: "check" });
+  const reopened = view.threads.find((t) => t.n === 2);
+  check(
+    "the thread is open again by itself, one commit ahead of the tip",
+    reopened.phase.kind === "started" && reopened.work?.state === "ahead" && reopened.work.ahead === 1 && view.items[0].status === "thread",
+    JSON.stringify([reopened.phase, reopened.work, view.items[0].status]),
+  );
+
+  // ---- approving an item closes every thread it has open ----
+  t3.setFail(false);
+  await ui.act(id, { kind: "start_thread", scope: { kind: "item", item: "app-constants" }, message: "And c?", mode: "tip" });
+  await ui.act(id, { kind: "start_thread", scope: { kind: "item", item: "app-constants" }, message: "And a?", mode: "worktree" });
+  view = await ui.until(id, (v) => v.items[0].threads.length === 3 && v.items[0].threads.every((t) => t.phase === "started"), "the two new threads to start");
+  check("the item has three threads open", view.items[0].status === "thread" && view.items[0].threads.map((t) => t.n).sort().join() === "2,3,4", JSON.stringify(view.items[0].threads));
   view = await ui.act(id, { kind: "approve", item: "app-constants" });
-  check("approving closes the thread that has replied", view.items[0].approval.state === "approved" && view.threads[0].open === false && view.tally.approved === 1, JSON.stringify(view.tally));
+  check(
+    "approving the item closes all three",
+    view.items[0].approval.state === "approved" && view.items[0].status === "approved" && view.items[0].threads.length === 0 && view.threads.filter((t) => t.n >= 2).every((t) => t.phase.kind === "closed") && view.tally.approved === 1,
+    JSON.stringify([view.items[0], view.tally]),
+  );
 
   const removed = cli(agentEnv, ["remove", id, "added-flag"]);
   check("review remove deletes an item", removed.code === 0 && (await ui.view(id)).items.length === 1, said(removed));

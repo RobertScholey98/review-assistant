@@ -5,7 +5,7 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { ScrollPane } from "@/components/ui/scroll-pane";
 import { SidebarInset } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
-import { isBusy, nextUnreviewed } from "../core/machines";
+import { nextUnreviewed } from "../core/machines";
 import type { UiPrefs, UiPrefsPatch } from "../core/prefs";
 import type { ItemId, ItemView, ReviewId, ReviewView, RobAction, ThreadMode } from "../core/types";
 import type { Api } from "./api";
@@ -13,7 +13,7 @@ import { clampWidth, usePaneWidth, type PaneLimits } from "./hooks/use-pane-widt
 import { ItemPage } from "./ItemPage";
 import { failedTitle, type Notice } from "./notice";
 import { Overview } from "./Overview";
-import { ReviewPanel, type ItemFilter, type SidebarTab } from "./ReviewSidebar";
+import { ReviewPanel, type SidebarTab } from "./ReviewSidebar";
 import type { Act } from "./Threads";
 import { useNow } from "./time";
 import { ReviewBar, TopBar } from "./TopBar";
@@ -21,7 +21,7 @@ import type { TreeFilter } from "./tree";
 import { VerdictBar, VerdictBarSkeleton, type VerdictHandle } from "./VerdictBar";
 import { stepViewer, Viewer, type ViewerState } from "./Viewer";
 
-/** How often the open review asks T3 and git for news, besides on window focus. */
+/** How often the open review asks git for news, besides on window focus. */
 const CHECK_MS = 15_000;
 const VIEWER: PaneLimits = { fallback: 640, min: 360, max: 1600 };
 /** The least the page keeps beside the panel, so an item is still readable with a diff open. */
@@ -97,7 +97,6 @@ export function ReviewWorkspace({
   const [itemError, setItemError] = useState<string | null>(null);
   const [viewer, setViewer] = useState<ViewerState | null>(null);
   const [tab, setTab] = useState<SidebarTab>("items");
-  const [filter, setFilter] = useState<ItemFilter>("all");
   const [treeFilter, setTreeFilter] = useState<TreeFilter>("all");
   const [attempt, setAttempt] = useState(0);
   const [itemTurn, setItemTurn] = useState(0);
@@ -107,7 +106,7 @@ export function ReviewWorkspace({
   const scroller = useRef<HTMLDivElement>(null);
   const verdict = useRef<VerdictHandle>(null);
   const reveal = useRef(false);
-  const now = useNow(view?.threads.some((t) => t.open && isBusy(t.phase.kind)) === true ? 10_000 : undefined);
+  const now = useNow();
 
   // The review, read again whenever the server says it changed.
   useEffect(() => {
@@ -160,7 +159,7 @@ export function ReviewWorkspace({
   // A draft is kept without a notice or a refetch: losing one is no reason to interrupt Rob mid-sentence.
   const saveDraft = useCallback((target: ItemId, text: string) => void api.act(reviewId, { kind: "set_draft", item: target, text }), [api, reviewId]);
 
-  // T3 and git are asked for news on focus and every so often. The server tells the window of anything it finds.
+  // Git is asked for news on focus and every so often. The server tells the window of anything it finds.
   useEffect(() => {
     const check = () => {
       if (document.hidden) return;
@@ -283,8 +282,6 @@ export function ReviewWorkspace({
       overview={page.kind === "overview"}
       tab={tab}
       onTab={setTab}
-      filter={filter}
-      onFilter={setFilter}
       treeFilter={treeFilter}
       onTreeFilter={setTreeFilter}
       file={file}
@@ -329,7 +326,6 @@ export function ReviewWorkspace({
     content = scroll(
       <Overview
         review={view}
-        now={now}
         act={act}
         viewer={viewer}
         onViewer={setViewer}
@@ -406,13 +402,8 @@ export function ReviewWorkspace({
               base={view?.review.base ?? null}
               tip={view?.review.tip ?? null}
               tally={view?.tally ?? null}
-              threads={view?.threads ?? []}
               page={shown?.content.title ?? (itemId !== null ? (items[position]?.title ?? null) : null)}
               onOverview={() => onPage({ kind: "overview" })}
-              onThreads={() => {
-                onPage({ kind: "overview" });
-                requestAnimationFrame(() => scroller.current?.querySelector("#threads")?.scrollIntoView({ block: "start" }));
-              }}
               onNext={goNext}
             />
           </TopBar>

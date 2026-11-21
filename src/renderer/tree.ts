@@ -23,7 +23,7 @@ export type TreeDir = {
 
 export type TreeFilter = "all" | "open" | "uncovered";
 
-const IN_THREAD: ReadonlySet<ItemStatus> = new Set<ItemStatus>(["failed", "asking", "working", "replied"]);
+const IN_THREAD: ReadonlySet<ItemStatus> = new Set<ItemStatus>(["failed", "thread"]);
 
 export function fileState(items: readonly ItemId[], statusOf: (item: ItemId) => ItemStatus | undefined): FileState {
   if (items.length === 0) return "uncovered";

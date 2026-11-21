@@ -7,16 +7,18 @@ import type { ThreadId } from "../src/core/types";
 import { disposeTemps, tempDir } from "./helpers";
 
 const CLI = fileURLToPath(new URL(process.platform === "win32" ? "./fake-t3/t3.cmd" : "./fake-t3/t3", import.meta.url));
+/** The id the fake gives the first thread it starts. */
+const FIRST = "5a000000-0000-4000-8000-000000000001" as ThreadId;
 
 let statePath: string;
 let folder: string;
-const state = () => JSON.parse(readFileSync(statePath, "utf8")) as { threads: Record<string, Record<string, unknown>>; started: Record<string, unknown>[]; sent: unknown[] };
+const state = () => JSON.parse(readFileSync(statePath, "utf8")) as { started: Record<string, unknown>[] };
 const setState = (patch: Record<string, unknown>) => writeFileSync(statePath, JSON.stringify({ ...state(), ...patch }));
 
 beforeEach(() => {
   folder = tempDir("review-bridge-");
   statePath = join(folder, "t3-state.json");
-  writeFileSync(statePath, JSON.stringify({ threads: {}, started: [], sent: [] }));
+  writeFileSync(statePath, JSON.stringify({ threads: {}, started: [] }));
   process.env.REVIEW_FAKE_T3_STATE = statePath;
 });
 afterAll(disposeTemps);
@@ -26,7 +28,7 @@ describe("the T3 bridge", () => {
     const bridge = createT3Bridge({ cli: CLI });
     const message = '[review] review r_8f2k3a · thread 1 · item a\nMake "it" 100% better & safer\n\nHandle with the use-review skill.';
     const result = await bridge.start({ cwd: folder, title: 'Colours: "named" for their job & more', message, worktree: null });
-    expect(result.kind).toBe("started");
+    expect(result).toEqual({ kind: "started", thread: "5a000000-0000-4000-8000-000000000001" });
     const [started] = state().started;
     expect(started?.message).toBe(message);
     expect(started?.title).toBe("Colours named for their job more");
@@ -50,35 +52,40 @@ describe("the T3 bridge", () => {
     expect(result).toEqual({ kind: "failed", error: expect.stringContaining("No T3 Code project matches") });
   });
 
-  it("reads a thread's state and messages, and tells a missing thread from a failure", async () => {
+  it("says where a thread's page is in T3", async () => {
     const bridge = createT3Bridge({ cli: CLI });
-    const started = await bridge.start({ cwd: folder, title: "T", message: "first", worktree: { base: "main", branch: "review/x-1" } });
-    if (started.kind !== "started") throw new Error("the fake didn't start");
-    const sent = await bridge.send(started.thread, "a follow-up\nover two lines");
-    expect(sent).toEqual({ kind: "sent" });
-    const found = await bridge.snapshot(started.thread, { messages: 5 });
-    expect(found.kind).toBe("found");
-    if (found.kind !== "found") return;
-    expect(found.snapshot.thread).toMatchObject({ threadId: started.thread, status: "completed", activeRunId: null, latestRunId: null, pendingRequestCount: 0, branch: "review/x-1" });
-    expect(found.snapshot.thread.worktreePath).not.toBeNull();
-    expect(found.snapshot.messages.map((m) => [m.role, m.text])).toEqual([
-      ["user", "first"],
-      ["user", "a follow-up\nover two lines"],
-    ]);
-
-    const s = state();
-    s.threads[started.thread]!.missing = true;
-    writeFileSync(statePath, JSON.stringify(s));
-    expect(await bridge.snapshot(started.thread, { messages: 1 })).toEqual({ kind: "missing" });
-    setState({ fail: true });
-    expect(await bridge.snapshot(started.thread, { messages: 1 })).toEqual({ kind: "failed", error: "fake t3 failure: the server is not responding" });
-    expect(await bridge.send(started.thread, "x")).toEqual({ kind: "failed", error: "fake t3 failure: the server is not responding" });
+    await bridge.start({ cwd: folder, title: "T", message: "m", worktree: null });
+    expect(await bridge.link(FIRST)).toBe("https://app.t3.codes/threads/fake/5a000000-0000-4000-8000-000000000001");
   });
 
-  it("refuses an id that isn't a thread's before any command runs", async () => {
+  it("starts a thread while show prints something other than JSON, and gives it no link", async () => {
+    setState({ garble: ["show"] });
     const bridge = createT3Bridge({ cli: CLI });
-    expect(await bridge.send('x" & calc' as ThreadId, "m")).toEqual({ kind: "failed", error: expect.stringContaining("is not a T3 thread id") });
-    expect(state().sent).toEqual([]);
+    expect(await bridge.start({ cwd: folder, title: "T", message: "m", worktree: null })).toEqual({ kind: "started", thread: FIRST });
+    expect(await bridge.link(FIRST)).toBeNull();
+  });
+
+  it("gives no link when T3 fails, or names one that is empty or isn't a web address", async () => {
+    const bridge = createT3Bridge({ cli: CLI });
+    await bridge.start({ cwd: folder, title: "T", message: "m", worktree: null });
+    setState({ fail: ["show"] });
+    expect(await bridge.link(FIRST)).toBeNull();
+    setState({ fail: false, threads: { [FIRST]: { link: "" } } });
+    expect(await bridge.link(FIRST)).toBeNull();
+    setState({ threads: { [FIRST]: { link: "t3code://threads/1" } } });
+    expect(await bridge.link(FIRST)).toBeNull();
+    setState({ threads: { [FIRST]: { link: "javascript:alert(1)" } } });
+    expect(await bridge.link(FIRST)).toBeNull();
+    setState({ threads: { [FIRST]: { link: "http://localhost:3773/threads/1" } } });
+    expect(await bridge.link(FIRST)).toBe("http://localhost:3773/threads/1");
+    setState({ threads: { [FIRST]: {} } });
+    expect(await bridge.link(FIRST)).toBe("https://app.t3.codes/threads/fake/5a000000-0000-4000-8000-000000000001");
+  });
+
+  it("asks T3 nothing about an id that isn't a thread id", async () => {
+    // The fake would answer for this id, so a null shows the bridge never ran the command.
+    setState({ threads: { "not-a-thread": {} } });
+    expect(await createT3Bridge({ cli: CLI }).link("not-a-thread" as ThreadId)).toBeNull();
   });
 
   it("keeps only plain characters in a title, and finds the CLI from the environment", () => {

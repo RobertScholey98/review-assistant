@@ -108,7 +108,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
     void api.events(
       {
         onReview: (id) => {
-          // A review that changed may have changed its row in the list too: its tally, or what its threads are doing.
+          // A review that changed may have changed its row in the list too: its tally, or how many threads it has open.
           void refreshList();
           if (id === current.current) setRevision((r) => r + 1);
         },

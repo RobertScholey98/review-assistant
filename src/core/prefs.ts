@@ -20,7 +20,7 @@ export const DEFAULT_DIFF: DiffPrefs = { layout: "split", wrap: false };
 
 /** `system` follows the OS. */
 export type ThemeChoice = "system" | "light" | "dark";
-/** System alerts for a thread that needs Rob while the window is in the background. */
+/** System alerts for a thread that couldn't start, raised while the window is in the background. */
 export type NotifyChoice = "off" | "silent" | "sound";
 
 /** The choices Settings holds. The main process acts on `theme` and `skillUpdate`; the window acts on the rest. */

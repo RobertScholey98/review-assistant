@@ -14,14 +14,14 @@ import { Truncate } from "@/components/ui/truncate";
 import type { ReviewId, ReviewListing } from "../core/types";
 import { Meter } from "./Meter";
 import { groupByProject } from "./Sidebar";
-import { LiveDot, PhaseMark, TONE_TEXT } from "./status";
+import { StatusMark, TONE_TEXT } from "./status";
 import { age, useNow } from "./time";
 
 /** Every message home shows in place of cards starts where the first card would, so the page top never moves. */
 const MESSAGE = "flex-none rounded-none pt-0 pb-12";
 
 /**
- * One review: where it is, how far it has got, what its threads are doing and how long ago it moved. The title is the
+ * One review: where it is, how far it has got, how many threads it has open and how long ago it moved. The title is the
  * button that opens it, stretched over the whole card. Archive sits over the bottom right corner, above the stretched
  * button, and shows on hover or focus.
  */
@@ -45,9 +45,8 @@ function ReviewCard({ review: r, now, onOpen, onArchive }: { review: ReviewListi
         <Truncate>{`${r.base} ← ${r.tip}`}</Truncate>
       </span>
       {r.generating ? (
-        <span className={cn("flex items-center gap-1.5 text-sm font-medium", TONE_TEXT.accent)} data-card-writing>
-          <LiveDot tone="accent" />
-          The agent is writing it
+        <span className="text-sm text-fg-muted" data-card-writing>
+          A thread was started to write it
         </span>
       ) : t.total === 0 ? (
         <span className="text-sm text-fg-muted">No items yet</span>
@@ -62,16 +61,15 @@ function ReviewCard({ review: r, now, onOpen, onArchive }: { review: ReviewListi
         </span>
       )}
       <span className="mt-auto flex min-w-0 items-center gap-3 pt-1 text-xs whitespace-nowrap text-fg-muted" data-card-foot>
-        {!archived && r.threads.attention > 0 && (
-          <span className={cn("flex items-center gap-1 font-medium", TONE_TEXT.info)}>
-            <PhaseMark phase="asking" />
-            {r.threads.attention} need{r.threads.attention === 1 ? "s" : ""} you
+        {!archived && r.threads.failed > 0 && (
+          <span className={cn("flex items-center gap-1 font-medium", TONE_TEXT.danger)} data-card-failed>
+            <StatusMark status="failed" />
+            {r.threads.failed} couldn't start
           </span>
         )}
-        {!archived && !r.generating && r.threads.working > 0 && (
-          <span className={cn("flex items-center gap-1 font-medium", TONE_TEXT.accent)}>
-            <LiveDot tone="accent" />
-            {r.threads.working} working
+        {!archived && r.threads.open > 0 && (
+          <span data-card-threads>
+            {r.threads.open} thread{r.threads.open === 1 ? "" : "s"} open
           </span>
         )}
         <span>{archived ? `Archived ${age(r.archivedAt ?? r.activeAt, now)}` : age(r.activeAt, now)}</span>

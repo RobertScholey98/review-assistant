@@ -26,7 +26,7 @@ import { Truncate } from "@/components/ui/truncate";
 import type { ProjectId, ReviewId, ReviewListing } from "../core/types";
 import type { PaneLimits } from "./hooks/use-pane-width";
 import { Mark } from "./Mark";
-import { LiveDot, PhaseMark } from "./status";
+import { StatusMark } from "./status";
 import { age, useNow } from "./time";
 
 export function AppSidebar({
@@ -197,7 +197,7 @@ export function HomePanel({
   );
 }
 
-/** One line: the title, then what its threads are doing, or how long ago it last moved. */
+/** One line: the title, a mark when a thread of it couldn't start, and how long ago it last moved. */
 function ReviewRow({ review: r, now, active, onOpen }: { review: ReviewListing; now: number; active: boolean; onOpen: () => void }) {
   const archived = r.archivedAt !== null;
   return (
@@ -205,17 +205,14 @@ function ReviewRow({ review: r, now, active, onOpen }: { review: ReviewListing; 
       <SidebarMenuButton isActive={active} tone={archived ? "quiet" : "default"} onClick={onOpen} data-review-row={r.id}>
         <Truncate className="flex-1">{r.title}</Truncate>
         <span className="flex shrink-0 items-center gap-1.5 text-xs font-normal text-fg-muted tabular-nums">
-          {!archived && r.threads.attention > 0 ? (
+          {!archived && r.threads.failed > 0 && (
             <>
-              <PhaseMark phase="asking" />
-              <span className="sr-only">{r.threads.attention} threads need you</span>
+              <StatusMark status="failed" />
+              <span className="sr-only">
+                {r.threads.failed} thread{r.threads.failed === 1 ? "" : "s"} couldn't start
+              </span>
             </>
-          ) : !archived && r.threads.working > 0 ? (
-            <>
-              <LiveDot tone="accent" />
-              <span className="sr-only">{r.threads.working} threads working</span>
-            </>
-          ) : null}
+          )}
           <span>{age(r.archivedAt ?? r.activeAt, now)}</span>
         </span>
       </SidebarMenuButton>

@@ -62,7 +62,6 @@ const wireFiles = z.record(z.string(), z.union([z.strictObject({ text: z.string(
 const newReviewBody = z.strictObject({ title: z.string(), base: z.string(), tip: z.string(), thread: callingThread, path: z.string().trim().min(1) });
 const commitBody = z.strictObject({ thread: callingThread, files: wireFiles, note: z.string().nullable().default(null) });
 const removeBody = z.strictObject({ thread: callingThread, items: z.array(itemId).min(1) });
-const noteBody = z.strictObject({ thread: callingThread, item: itemId.nullable().default(null), text: z.string() });
 const missingBody = z.strictObject({ hashes: z.array(z.string()).max(10_000) });
 const importBody = z.strictObject({
   path: z.string().trim().min(1),
@@ -91,7 +90,6 @@ const ACTIONS: { readonly [K in RobAction["kind"]]: z.ZodType<Extract<RobAction,
   approve: z.strictObject({ kind: z.literal("approve"), item: itemId }),
   unapprove: z.strictObject({ kind: z.literal("unapprove"), item: itemId }),
   start_thread: z.strictObject({ kind: z.literal("start_thread"), scope, message: z.string(), mode }),
-  send: z.strictObject({ kind: z.literal("send"), thread: threadN, message: z.string() }),
   retry_start: z.strictObject({ kind: z.literal("retry_start"), thread: threadN }),
   close_thread: z.strictObject({ kind: z.literal("close_thread"), thread: threadN }),
   reopen_thread: z.strictObject({ kind: z.literal("reopen_thread"), thread: threadN }),
@@ -257,15 +255,6 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       handle: withReview(async (id, { body }) => {
         const b = parseBody(removeBody, body);
         return b.ok ? service.remove(id, b.data) : b;
-      }),
-    },
-    {
-      method: "POST",
-      path: /^\/v1\/agent\/reviews\/([^/]+)\/notes$/,
-      auth: "agent",
-      handle: withReview(async (id, { body }) => {
-        const b = parseBody(noteBody, body);
-        return b.ok ? service.note(id, b.data) : b;
       }),
     },
     {

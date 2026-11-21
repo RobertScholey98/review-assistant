@@ -1,14 +1,14 @@
 // A stand-in for `t3 thread …`, driven by the JSON file named in REVIEW_FAKE_T3_STATE:
-// { "fail": false | true | ["send", "show", "start"],
-//   "failAfter": ["send"],  commands that do their work and then exit 1, as when the CLI loses the reply
-//   "hold": ["send"],  commands that wait, before doing anything, until they are no longer listed
+// { "fail": false | true | ["show", "start"],
+//   "hold": ["start"],  commands that wait, before doing anything, until they are no longer listed
+//   "garble": ["show"],  commands that exit 0 having printed something that is not JSON
 //   "projects": ["C:\\repo"],  folders that are T3 projects; when absent, every folder is one
 //   "createBranches": true,  a start with --worktree makes its branch in the repo, as T3's worktree does
 //   "threads": { "<threadId>": { "projectId", "title", "status", "activeRunId", "latestRunId", "pendingRequestCount",
-//                               "messages": [{ "role", "runId", "text" }], "missing", "worktreePath", "branch" } },
-//   "sent": [{ "thread", "message" }],
+//                               "messages": [{ "role", "runId", "text" }], "worktreePath", "branch",
+//                               "link" } },  a thread's "link" stands in for the one the fake makes up
 //   "started": [{ "thread", "cwd", "title", "message", "worktree": { "base", "branch" } | null }] }  newest last
-// Output mirrors the real shapes recorded in docs/t3-cli.md. control.mjs moves threads through runs for verify scripts.
+// Output mirrors the real shapes recorded in docs/t3-cli.md. control.mjs reads and sets this file for the verify scripts.
 import { execFileSync } from "node:child_process";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
@@ -44,12 +44,16 @@ const state = load();
 state.threads ??= {};
 if (group !== "thread") fail(`fake t3 implements only "thread", not "${group}"`);
 if (state.fail === true || (Array.isArray(state.fail) && state.fail.includes(command))) fail("fake t3 failure: the server is not responding");
+if (state.garble?.includes(command)) {
+  process.stdout.write("A newer t3 is out.\n");
+  process.exit(0);
+}
 
 const threadJson = (id, t) => ({
   threadId: id,
   projectId: t.projectId,
   title: t.title ?? "Fake thread",
-  link: `https://app.t3.codes/threads/fake/${id}`,
+  link: t.link ?? `https://app.t3.codes/threads/fake/${id}`,
   createdBy: "user",
   status: t.status ?? "completed",
   latestRunId: t.latestRunId ?? null,
@@ -65,7 +69,7 @@ const threadJson = (id, t) => ({
 
 const findThread = (id) => {
   const t = state.threads[id];
-  if (t === undefined || t.missing) fail(`Thread ${id} is no longer available.`);
+  if (t === undefined) fail(`Thread ${id} is no longer available.`);
   return t;
 };
 
@@ -80,17 +84,6 @@ switch (command) {
     const t = findThread(id);
     const count = Number(flags.get("messages") ?? 20);
     process.stdout.write(JSON.stringify({ thread: threadJson(id, t), messages: (t.messages ?? []).slice(-count) }));
-    break;
-  }
-  case "send": {
-    const [id, message] = positionals;
-    const t = findThread(id);
-    const text = message === "-" ? readFileSync(0, "utf8") : message;
-    t.messages = [...(t.messages ?? []), { role: "user", runId: null, text }];
-    state.sent = [...(state.sent ?? []), { thread: id, message: text }];
-    save(state);
-    if (state.failAfter?.includes("send")) fail("fake t3 failure: the reply was lost");
-    process.stdout.write(`Sent to ${id}.\n`);
     break;
   }
   case "start": {
@@ -122,7 +115,6 @@ switch (command) {
     };
     state.started = [...(state.started ?? []), { thread: id, cwd: folder, title, message: text, worktree }];
     save(state);
-    if (state.failAfter?.includes("start")) fail("fake t3 failure: the reply was lost");
     process.stdout.write(flags.get("json") ? JSON.stringify({ threadId: id, projectId: state.projectId ?? "fake-project", runId: null }) : `Started ${id}.\n`);
     break;
   }

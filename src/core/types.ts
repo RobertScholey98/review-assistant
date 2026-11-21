@@ -10,7 +10,6 @@ export type ReviewId = Brand<string, "ReviewId">;
 /** Review Assistant's own id for a repo, `p_` and 12 hex digits of the hash of its main `.git` path. */
 export type ProjectId = Brand<string, "ProjectId">;
 export type ThreadId = Brand<string, "ThreadId">;
-export type RunId = Brand<string, "RunId">;
 /** A review item's slug, such as `search-back-position`. It is the item's folder name in a working copy. */
 export type ItemId = Brand<string, "ItemId">;
 export type ChapterN = Brand<number, "ChapterN">;
@@ -22,7 +21,7 @@ export type BlobHash = Brand<string, "BlobHash">;
 export const REVIEW_ID_PATTERN = /^r_[0-9a-z]{6,16}$/;
 export const PROJECT_ID_PATTERN = /^p_[0-9a-f]{12}$/;
 // T3 prefixes threads that agents create, e.g. "mcp:<uuid>".
-export const THREAD_ID_PATTERN = /^(?:[a-z]+:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const THREAD_ID_PATTERN = /^(?:[a-z]+:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const ITEM_ID_PATTERN = /^[a-z][a-z0-9-]{0,63}$/;
 const BLOB_HASH_PATTERN = /^[0-9a-f]{64}$/;
 /**
@@ -58,7 +57,6 @@ export const parseThreadId = matching<ThreadId>(THREAD_ID_PATTERN);
 export const parseItemId = matching<ItemId>(ITEM_ID_PATTERN);
 export const parseBlobHash = matching<BlobHash>(BLOB_HASH_PATTERN);
 export const parseRef = matching<string>(REF_PATTERN);
-export const parseRunId = (raw: string): RunId | null => (raw.length > 0 ? (raw as RunId) : null);
 export const parseChapterN = positiveInt<ChapterN>();
 export const parseThreadN = positiveInt<ThreadN>();
 
@@ -104,7 +102,7 @@ export type FailureCode =
   | "unauthorized"
   | "not_found"
   | "validation_failed"
-  /** Rob asked for something the review's state doesn't allow, such as a follow-up on a closed thread. */
+  /** Rob asked for something the review's state doesn't allow, such as a thread on a tip branch no checkout has out. */
   | "invalid_action"
   /** Git couldn't answer: the repo is gone, or a ref no longer exists. */
   | "git_unavailable"
@@ -218,30 +216,6 @@ export type WireFiles = Readonly<Record<string, WireFile>>;
 
 // ---- T3, through the bridge ----
 
-export type ThreadStatus = "running" | "completed" | "failed" | "unknown";
-
-export type ThreadInfo = {
-  readonly threadId: ThreadId;
-  /** T3's own project id. */
-  readonly projectId: string;
-  readonly title: string;
-  readonly link: string;
-  readonly status: ThreadStatus;
-  readonly activeRunId: RunId | null;
-  readonly latestRunId: RunId | null;
-  readonly pendingRequestCount: number;
-  readonly worktreePath: string | null;
-  readonly branch: string | null;
-};
-
-export type ThreadMessage = { readonly role: "user" | "assistant" | "other"; readonly runId: RunId | null; readonly text: string };
-export type ThreadSnapshot = { readonly thread: ThreadInfo; readonly messages: readonly ThreadMessage[] };
-
-export type SendResult = { readonly kind: "sent" } | { readonly kind: "failed"; readonly error: string };
-export type SnapshotResult =
-  | { readonly kind: "found"; readonly snapshot: ThreadSnapshot }
-  | { readonly kind: "missing" }
-  | { readonly kind: "failed"; readonly error: string };
 export type StartResult = { readonly kind: "started"; readonly thread: ThreadId } | { readonly kind: "failed"; readonly error: string };
 
 export type StartInput = {
@@ -253,11 +227,11 @@ export type StartInput = {
   readonly worktree: { readonly base: string; readonly branch: string } | null;
 };
 
-/** The only way the app talks to T3. `src/core/bridge/t3.ts` implements it over the `t3` CLI. */
+/** The only way the app talks to T3: it starts a thread and asks where its page is. `src/core/bridge/t3.ts` implements it over the `t3` CLI. */
 export interface AgentBridge {
   start(input: StartInput): Promise<StartResult>;
-  send(thread: ThreadId, message: string): Promise<SendResult>;
-  snapshot(thread: ThreadId, options: { readonly messages: number }): Promise<SnapshotResult>;
+  /** The page that opens the thread in T3, or null when T3 doesn't say. */
+  link(thread: ThreadId): Promise<string | null>;
 }
 
 // ---- git, read live ----
@@ -316,30 +290,26 @@ export type ThreadPurpose =
 
 export type ThreadScope = { readonly kind: "item"; readonly item: ItemId } | { readonly kind: "review"; readonly purpose: ThreadPurpose };
 
-/** Where a thread is, as Rob reads it. `src/core/machines.ts` derives it from the stored row and the last look at T3. */
+/** What a thread's row stores. A start, Rob and the removal of its item change it. Nothing git says is ever written to it. */
+export type ThreadState = "starting" | "started" | "start_failed" | "closed";
+
+/**
+ * Where a thread is: its stored state, read against what git says of its branch now. `src/core/machines.ts` derives it.
+ * What the agent does after the start shows in T3 only.
+ */
 export type ThreadPhase =
   /** `t3 thread start` hasn't answered yet. */
   | { readonly kind: "starting" }
   | { readonly kind: "start_failed"; readonly error: string }
-  /** Started, and its first run hasn't begun. */
-  | { readonly kind: "queued" }
-  | { readonly kind: "working" }
-  /** The agent is waiting for an answer in T3. */
-  | { readonly kind: "asking" }
-  /** Its run ended. The agent's last message is its reply. */
-  | { readonly kind: "replied" }
-  | { readonly kind: "failed" }
-  /** T3 no longer has the thread. */
-  | { readonly kind: "lost" }
-  /** Rob closed it. */
+  | { readonly kind: "started" }
+  /** Stored as started, and the tip now holds its branch's commits. It reads `started` again once the branch is ahead. */
+  | { readonly kind: "merged" }
+  /** Rob closed it, or approving or removing its item did. */
   | { readonly kind: "closed" };
 
 export type ThreadPhaseKind = ThreadPhase["kind"];
-
-/** A line the agent posted with `review note`, to say what it is doing. */
-export type AgentNote = { readonly seq: number; readonly text: string; readonly at: string };
-
-export type ThreadMessageView = { readonly role: "user" | "assistant"; readonly text: string; readonly truncated: boolean };
+/** The phase of an open thread. An open thread is what puts an item "in a thread"; a merged or closed one doesn't. */
+export type OpenThreadPhase = Exclude<ThreadPhaseKind, "merged" | "closed">;
 
 /**
  * A worktree thread's branch against the review's tip. `empty` has no commit of its own yet, `ahead` has commits the
@@ -360,29 +330,14 @@ export type ThreadView = {
   /** Null until T3 answers the start. */
   readonly thread: ThreadId | null;
   readonly title: string;
+  /** Opens the thread in T3. Null when T3 didn't say where the thread is. */
   readonly link: string | null;
-  /** Rob's first message. Null for a thread an agent attached itself with `review new`. */
-  readonly message: string | null;
   readonly mode: ThreadMode;
   /** A worktree thread's own branch, or the tip ref. */
   readonly branch: string | null;
   readonly phase: ThreadPhase;
-  /** False once Rob closes it. An open thread is what puts an item "in a thread". */
-  readonly open: boolean;
-  readonly createdAt: string;
-  readonly closedAt: string | null;
-  /** When it last moved: a message, a note, a rewrite, or its start. */
-  readonly activeAt: string;
-  /** The thread's latest messages, oldest first. */
-  readonly messages: readonly ThreadMessageView[];
-  /** Oldest first. */
-  readonly notes: readonly AgentNote[];
-  /** How many item rewrites this thread has committed. */
-  readonly revisions: number;
   /** Null for a thread on the tip branch, and when git can't say. */
   readonly work: BranchWork | null;
-  /** Why the last look at T3 failed, when it did; the phase is then the last one seen. */
-  readonly checkError: string | null;
 };
 
 // ---- what the window reads ----
@@ -394,13 +349,17 @@ export type ThreadView = {
 export type Approval = { readonly state: "none" } | { readonly state: "approved"; readonly at: string } | { readonly state: "stale"; readonly at: string };
 
 /**
- * Whether an item's words describe the code the tip has now. `pending` describes a thread's branch that isn't in the tip
- * yet; `behind` means the tip's code moved after the words were written; `unknown` when git can't say.
+ * Whether an item's words describe the code the tip has now. `pending` means they describe a branch that isn't in the
+ * tip yet: that of the started worktree thread that wrote them, or of a started worktree thread of the item itself.
+ * `behind` means the tip's code moved after the words were written; `unknown` when git can't say.
  */
 export type Freshness = "current" | "pending" | "behind" | "unknown";
 
-/** One item's standing, as one word, for a dot or a tag. A thread that needs Rob outranks one that is working, which outranks his verdict. */
-export type ItemStatus = "failed" | "asking" | "working" | "replied" | "stale" | "approved" | "none";
+/**
+ * One item's standing, as one word, for a dot or a tag, from what the app holds and git. In order of precedence: a
+ * thread that couldn't start, any other open thread, Rob's verdict, then words that are behind the code.
+ */
+export type ItemStatus = "failed" | "thread" | "stale" | "approved" | "behind" | "none";
 
 export type ItemListing = {
   readonly id: ItemId;
@@ -412,7 +371,7 @@ export type ItemListing = {
   readonly approval: Approval;
   readonly freshness: Freshness;
   /** The item's open threads, newest first. */
-  readonly threads: readonly { readonly n: ThreadN; readonly phase: ThreadPhaseKind }[];
+  readonly threads: readonly { readonly n: ThreadN; readonly phase: OpenThreadPhase }[];
   readonly status: ItemStatus;
   /** How many paths it lists. */
   readonly files: number;
@@ -454,9 +413,9 @@ export type Tally = {
 export type ReviewListing = ReviewSummary & {
   readonly projectName: string;
   readonly tally: Tally;
-  /** Open threads by what they are doing. */
-  readonly threads: { readonly working: number; readonly attention: number };
-  /** True while a generate thread is open and the review has no items yet. */
+  /** By phase: `open` counts the threads that are starting or started, and `failed` the ones whose start failed. */
+  readonly threads: { readonly open: number; readonly failed: number };
+  /** True while a generate thread is starting or started and the review has no items yet. */
   readonly generating: boolean;
   readonly activeAt: string;
 };
@@ -502,7 +461,7 @@ export type ItemView = {
   readonly status: ItemStatus;
   /** The item's files as the diff has them now. A path the diff no longer changes has `change` null. */
   readonly files: readonly { readonly path: string; readonly change: FileChange | null }[];
-  /** Every thread of the item, newest first. */
+  /** Every thread of the item, the open ones first and then the rest, newest first within each. */
   readonly threads: readonly ThreadView[];
   /** What Rob has typed in the composer and not sent. */
   readonly draft: string;
@@ -514,13 +473,11 @@ export type RobAction =
   | { readonly kind: "approve"; readonly item: ItemId }
   | { readonly kind: "unapprove"; readonly item: ItemId }
   | { readonly kind: "start_thread"; readonly scope: ThreadScope; readonly message: string; readonly mode: ThreadMode }
-  /** A follow-up message to a thread that started. */
-  | { readonly kind: "send"; readonly thread: ThreadN; readonly message: string }
   /** Tries a start that failed again, with the same message. */
   | { readonly kind: "retry_start"; readonly thread: ThreadN }
   | { readonly kind: "close_thread"; readonly thread: ThreadN }
   | { readonly kind: "reopen_thread"; readonly thread: ThreadN }
-  /** Looks at T3 and git now rather than at the next poll. */
+  /** Looks at git now rather than at the tracker's next look. */
   | { readonly kind: "check" }
   | { readonly kind: "set_draft"; readonly item: ItemId; readonly text: string }
   | { readonly kind: "set_refs"; readonly base: string; readonly tip: string }

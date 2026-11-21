@@ -14,7 +14,6 @@ import {
   parseReviewId,
   parseThreadId,
   type AgentContext,
-  type AgentNote,
   type BlobHash,
   type CommitResult,
   type Failure,
@@ -51,7 +50,6 @@ const USAGE = `usage:
   review validate <review> [--from <dir>] [--thread <id>]
   review commit   <review> [--from <dir>] [--thread <id>] [--note <text>]
   review remove   <review> <item>... [--thread <id>]
-  review note     <review> <text> [--item <id>] [--thread <id>]
   review import   <guide.html> --project <path> [--base <ref>] [--tip <ref>] [--title <t>] [--verdicts <file.json>] [--allow-missing-images]
 Every command takes --json. --thread defaults to $T3CODE_THREAD_ID; --out and --from default to .review/<review>;
 --project defaults to this folder.`;
@@ -471,7 +469,7 @@ const COMMANDS: Record<string, Command> = {
             ? ["no reviews in this project; make one with review new"]
             : result.data.map(
                 (r) =>
-                  `${r.id}  "${r.title}"  ${r.tip} against ${r.base}  ${r.tally.approved} of ${plural(r.tally.total, "item")} approved${r.threads.working + r.threads.attention > 0 ? `  ${plural(r.threads.working + r.threads.attention, "open thread")}` : ""}${r.archivedAt === null ? "" : "  (archived)"}`,
+                  `${r.id}  "${r.title}"  ${r.tip} against ${r.base}  ${r.tally.approved} of ${plural(r.tally.total, "item")} approved${r.threads.open > 0 ? `  ${plural(r.threads.open, "open thread")}` : ""}${r.archivedAt === null ? "" : "  (archived)"}`,
               ),
       };
     },
@@ -536,18 +534,6 @@ const COMMANDS: Record<string, Command> = {
       }
       const result = await call<{ removed: ItemId[] }>("POST", `/v1/agent/reviews/${review}/remove`, { thread, items });
       return { result, lines: result.ok ? [`removed ${result.data.removed.join(", ")}`] : [] };
-    },
-  },
-  note: {
-    options: { item: { type: "string" }, ...threadOption },
-    positionals: { names: "<review> <text>", min: 2, max: 2 },
-    async run({ flags, positionals }) {
-      const review = reviewFrom(positionals[0]);
-      if (isFailure(review)) return failed(review);
-      const thread = threadFrom(flags);
-      if (isFailure(thread)) return failed(thread);
-      const result = await call<AgentNote>("POST", `/v1/agent/reviews/${review}/notes`, { thread, item: str(flags, "item") ?? null, text: positionals[1] ?? "" });
-      return { result, lines: result.ok ? [`noted: ${result.data.text}`] : [] };
     },
   },
   import: {

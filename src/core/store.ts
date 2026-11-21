@@ -1,8 +1,8 @@
 /** SQL only. The `Reviews` service is the one caller; nothing here knows a rule. */
+import { existsSync, renameSync, rmSync } from "node:fs";
+import { basename, dirname, extname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { StoredThreadState } from "./machines";
 import type {
-  AgentNote,
   BlobHash,
   Chapter,
   ChapterN,
@@ -16,7 +16,7 @@ import type {
   ThreadMode,
   ThreadN,
   ThreadPurpose,
-  ThreadSnapshot,
+  ThreadState,
 } from "./types";
 
 type Migration = string;
@@ -45,6 +45,17 @@ const MIGRATIONS: readonly Migration[] = [
     PRIMARY KEY(review_id, thread_n, seq));
   CREATE TABLE blob(hash TEXT PRIMARY KEY, mime TEXT NOT NULL, bytes INTEGER NOT NULL, created_at TEXT NOT NULL);
   CREATE TABLE ui_pref(key TEXT PRIMARY KEY, value_json TEXT NOT NULL);
+  `,
+  `
+  ALTER TABLE thread ADD COLUMN link TEXT;
+  UPDATE thread SET link = json_extract(snapshot_json, '$.thread.link')
+    WHERE CASE WHEN json_valid(snapshot_json) THEN json_type(snapshot_json, '$.thread.link') = 'text'
+      AND (json_extract(snapshot_json, '$.thread.link') LIKE 'http://_%' OR json_extract(snapshot_json, '$.thread.link') LIKE 'https://_%') ELSE 0 END;
+  ALTER TABLE thread DROP COLUMN snapshot_json;
+  ALTER TABLE thread DROP COLUMN lost_at;
+  ALTER TABLE thread DROP COLUMN check_error;
+  ALTER TABLE thread DROP COLUMN checked_at;
+  DROP TABLE note;
   `,
 ];
 
@@ -83,12 +94,10 @@ export type ThreadRow = {
   readonly mode: ThreadMode;
   readonly branch: string | null;
   readonly startSha: string | null;
-  readonly state: StoredThreadState;
+  readonly state: ThreadState;
   readonly error: string | null;
-  readonly snapshot: ThreadSnapshot | null;
-  readonly lostAt: string | null;
-  readonly checkError: string | null;
-  readonly checkedAt: string | null;
+  /** The thread's page in T3, as T3 gave it when the app asked. */
+  readonly link: string | null;
   readonly createdAt: string;
   readonly closedAt: string | null;
   readonly activeAt: string;
@@ -108,15 +117,6 @@ const reviewOf = (r: Row): ReviewSummary => ({
 
 const projectOf = (r: Row): ProjectRow => ({ id: str(r.id) as ProjectId, repoGit: str(r.repo_git), repoPath: str(r.repo_path), name: str(r.name) });
 
-function snapshotOf(json: string | null): ThreadSnapshot | null {
-  if (json === null) return null;
-  try {
-    return JSON.parse(json) as ThreadSnapshot;
-  } catch {
-    return null;
-  }
-}
-
 const threadOf = (r: Row): ThreadRow => ({
   review: str(r.review_id) as ReviewId,
   n: num(r.n) as ThreadN,
@@ -128,12 +128,9 @@ const threadOf = (r: Row): ThreadRow => ({
   mode: str(r.mode) as ThreadMode,
   branch: strOrNull(r.branch),
   startSha: strOrNull(r.start_sha),
-  state: str(r.state) as StoredThreadState,
+  state: str(r.state) as ThreadState,
   error: strOrNull(r.error),
-  snapshot: snapshotOf(strOrNull(r.snapshot_json)),
-  lostAt: strOrNull(r.lost_at),
-  checkError: strOrNull(r.check_error),
-  checkedAt: strOrNull(r.checked_at),
+  link: strOrNull(r.link),
   createdAt: str(r.created_at),
   closedAt: strOrNull(r.closed_at),
   activeAt: str(r.active_at),
@@ -153,23 +150,59 @@ const itemOf = (r: Row): ItemRow => ({
   createdAt: str(r.created_at),
 });
 
+/**
+ * Saves the database as it is beside itself, before a migration that can't be undone: `review.v<version>.db`, or the
+ * first `review.v<version>-<n>.db` that no file has. It is written under another name first, so a copy is whole or absent.
+ */
+function saveCopy(db: DatabaseSync, path: string, version: number): void {
+  const ext = extname(path);
+  const stem = join(dirname(path), `${basename(path, ext)}.v${version}`);
+  const unfinished = `${stem}${ext}.tmp`;
+  try {
+    // VACUUM INTO refuses a file that exists, and one left under this name was never finished.
+    rmSync(unfinished, { force: true });
+    db.prepare("VACUUM INTO ?").run(unfinished);
+    let copy = `${stem}${ext}`;
+    for (let n = 1; existsSync(copy); n += 1) copy = `${stem}-${n}${ext}`;
+    renameSync(unfinished, copy);
+  } catch (e) {
+    throw new Error(`Review Assistant couldn't save a copy of ${path} before bringing it up to date, so it left it as it was: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
 export class Store {
   readonly #db: DatabaseSync;
 
+  /**
+   * Opens the database and brings it to this build's schema. A database that already holds data is copied beside itself
+   * first, as it was, since a migration can't be undone, and is not migrated when the copy can't be made. One written by
+   * a newer build is refused.
+   */
   constructor(path: string) {
     this.#db = new DatabaseSync(path);
-    this.#db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
-    const version = num((this.#db.prepare("PRAGMA user_version").get() as Row).user_version);
-    for (let v = version; v < MIGRATIONS.length; v += 1) {
-      this.#db.exec("BEGIN");
-      try {
-        this.#db.exec(MIGRATIONS[v] ?? "");
-        this.#db.exec(`PRAGMA user_version = ${v + 1}`);
-        this.#db.exec("COMMIT");
-      } catch (e) {
-        this.#db.exec("ROLLBACK");
-        throw e;
+    try {
+      const version = num((this.#db.prepare("PRAGMA user_version").get() as Row).user_version);
+      if (version > MIGRATIONS.length) {
+        throw new Error(
+          `${path} was written by a newer Review Assistant. Its data is at version ${version}, and this build reads up to version ${MIGRATIONS.length}. Update Review Assistant to open it.`,
+        );
       }
+      this.#db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+      if (version > 0 && version < MIGRATIONS.length) saveCopy(this.#db, path, version);
+      for (let v = version; v < MIGRATIONS.length; v += 1) {
+        this.#db.exec("BEGIN");
+        try {
+          this.#db.exec(MIGRATIONS[v] ?? "");
+          this.#db.exec(`PRAGMA user_version = ${v + 1}`);
+          this.#db.exec("COMMIT");
+        } catch (e) {
+          this.#db.exec("ROLLBACK");
+          throw e;
+        }
+      }
+    } catch (e) {
+      this.#db.close();
+      throw e;
     }
   }
 
@@ -318,10 +351,6 @@ export class Store {
     this.#run("DELETE FROM verdict WHERE review_id = ? AND item_id = ?", review, item);
     this.#run("DELETE FROM draft WHERE review_id = ? AND item_id = ?", review, item);
   }
-  revisionCounts(review: ReviewId): Map<ThreadN, number> {
-    const rows = this.#all("SELECT thread_n, COUNT(*) AS c FROM item_revision WHERE review_id = ? AND thread_n IS NOT NULL GROUP BY thread_n", review);
-    return new Map(rows.map((r) => [num(r.thread_n) as ThreadN, num(r.c)]));
-  }
   latestRevisionAt(review: ReviewId): string | null {
     return strOrNull(this.#get("SELECT MAX(created_at) AS at FROM item_revision WHERE review_id = ?", review)?.at);
   }
@@ -346,7 +375,7 @@ export class Store {
     else this.#run("INSERT INTO draft(review_id, item_id, text) VALUES (?, ?, ?) ON CONFLICT(review_id, item_id) DO UPDATE SET text = excluded.text", review, item, text);
   }
 
-  // ---- threads and notes ----
+  // ---- threads ----
 
   nextThreadN(review: ReviewId): ThreadN {
     return ((numOrNull(this.#get("SELECT MAX(n) AS n FROM thread WHERE review_id = ?", review)?.n) ?? 0) + 1) as ThreadN;
@@ -383,14 +412,11 @@ export class Store {
     const r = this.#get("SELECT * FROM thread WHERE review_id = ? AND thread_id = ? ORDER BY (state = 'closed'), n DESC LIMIT 1", review, thread);
     return r === undefined ? null : threadOf(r);
   }
-  /** Every thread T3 could say something about: started, not closed, in a review that isn't archived. */
-  watchedThreads(): ThreadRow[] {
-    return this.#all(
-      `SELECT t.* FROM thread t JOIN review r ON r.id = t.review_id
-       WHERE t.state = 'started' AND t.thread_id IS NOT NULL AND r.archived_at IS NULL ORDER BY t.review_id, t.n`,
-    ).map(threadOf);
+  /** Archived reviews are left out. */
+  reviewsWithStartedThreads(): ReviewId[] {
+    return this.#all("SELECT DISTINCT t.review_id FROM thread t JOIN review r ON r.id = t.review_id WHERE t.state = 'started' AND r.archived_at IS NULL").map((r) => str(r.review_id) as ReviewId);
   }
-  threadsInState(state: StoredThreadState): ThreadRow[] {
+  threadsInState(state: ThreadState): ThreadRow[] {
     return this.#all("SELECT * FROM thread WHERE state = ?", state).map(threadOf);
   }
   updateThread(
@@ -399,15 +425,12 @@ export class Store {
     patch: {
       threadId?: ThreadId | null;
       title?: string;
-      state?: StoredThreadState;
+      state?: ThreadState;
       error?: string | null;
+      link?: string | null;
       mode?: ThreadMode;
       branch?: string | null;
       startSha?: string | null;
-      snapshot?: ThreadSnapshot | null;
-      lostAt?: string | null;
-      checkError?: string | null;
-      checkedAt?: string | null;
       closedAt?: string | null;
       activeAt?: string;
     },
@@ -417,31 +440,14 @@ export class Store {
     if (patch.title !== undefined) columns.push(["title", patch.title]);
     if (patch.state !== undefined) columns.push(["state", patch.state]);
     if (patch.error !== undefined) columns.push(["error", patch.error]);
+    if (patch.link !== undefined) columns.push(["link", patch.link]);
     if (patch.mode !== undefined) columns.push(["mode", patch.mode]);
     if (patch.branch !== undefined) columns.push(["branch", patch.branch]);
     if (patch.startSha !== undefined) columns.push(["start_sha", patch.startSha]);
-    if (patch.snapshot !== undefined) columns.push(["snapshot_json", patch.snapshot === null ? null : JSON.stringify(patch.snapshot)]);
-    if (patch.lostAt !== undefined) columns.push(["lost_at", patch.lostAt]);
-    if (patch.checkError !== undefined) columns.push(["check_error", patch.checkError]);
-    if (patch.checkedAt !== undefined) columns.push(["checked_at", patch.checkedAt]);
     if (patch.closedAt !== undefined) columns.push(["closed_at", patch.closedAt]);
     if (patch.activeAt !== undefined) columns.push(["active_at", patch.activeAt]);
     if (columns.length === 0) return;
     this.#run(`UPDATE thread SET ${columns.map(([c]) => `${c} = ?`).join(", ")} WHERE review_id = ? AND n = ?`, ...columns.map(([, v]) => v), review, n);
-  }
-
-  addNote(review: ReviewId, thread: ThreadN, text: string, at: string): AgentNote {
-    const seq = (numOrNull(this.#get("SELECT MAX(seq) AS s FROM note WHERE review_id = ? AND thread_n = ?", review, thread)?.s) ?? 0) + 1;
-    this.#run("INSERT INTO note(review_id, thread_n, seq, text, at) VALUES (?, ?, ?, ?, ?)", review, thread, seq, text, at);
-    return { seq, text, at };
-  }
-  notes(review: ReviewId): Map<ThreadN, AgentNote[]> {
-    const map = new Map<ThreadN, AgentNote[]>();
-    for (const r of this.#all("SELECT thread_n, seq, text, at FROM note WHERE review_id = ? ORDER BY thread_n, seq", review)) {
-      const n = num(r.thread_n) as ThreadN;
-      (map.get(n) ?? map.set(n, []).get(n)!).push({ seq: num(r.seq), text: str(r.text), at: str(r.at) });
-    }
-    return map;
   }
 
   // ---- blobs ----

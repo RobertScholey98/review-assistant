@@ -7,13 +7,13 @@ import { Count } from "@/components/ui/count";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Code, Kbd } from "@/components/ui/kbd";
 import { PageHeader } from "@/components/ui/page-header";
-import { tally as tallyOf } from "../core/machines";
-import type { ItemId, ReviewView, ThreadMode, ThreadView } from "../core/types";
+import { isOpen, tally as tallyOf } from "../core/machines";
+import type { ItemId, ReviewView, ThreadMode, ThreadPurpose, ThreadView } from "../core/types";
 import { Composer } from "./Composer";
 import { EditReview } from "./EditReview";
 import { Meter } from "./Meter";
 import { Section } from "./page";
-import { ThreadCard, ThreadRow, threadItem, type Act, type OpenBranchDiff } from "./Threads";
+import { ClosedThreads, ThreadLine, type Act, type OpenBranchDiff } from "./Threads";
 import type { ViewerState } from "./Viewer";
 
 const COVER = "Write items for the changed files that no item covers yet, in the chapters they belong to.";
@@ -24,7 +24,7 @@ const KEYS: readonly (readonly [string, string])[] = [
   ["J  K", "Next and previous item"],
   ["N", "Next item you haven't reviewed"],
   ["T", "Put the caret in the thread composer"],
-  ["Ctrl+Enter", "Start the thread, or send a follow-up"],
+  ["Ctrl+Enter", "Start the thread"],
   ["B", "Flip a screenshot between before and after"],
   ["[  ]", "Step through the item's screenshots or files in the panel"],
   ["Esc", "Close the panel"],
@@ -42,16 +42,15 @@ function Stat({ value, of, label, tone }: { value: number; of?: number; label: s
   );
 }
 
-const reviewThreadTitle = (t: ThreadView): string =>
-  t.scope.kind === "item" ? t.title : t.scope.purpose === "generate" ? "Writing the review" : t.scope.purpose === "cover" ? "Covering new files" : "About the whole review";
+/** What a thread about the review as a whole is for. */
+const PURPOSE: Record<ThreadPurpose, string> = { generate: "To write the review", cover: "To cover new files", general: "About the whole review" };
 
 /**
- * One review at a glance: how far it has got, what its threads are doing, what nothing covers yet, and its chapters.
+ * One review at a glance: how far it has got, which threads are open, what nothing covers yet, and its chapters.
  * It is also where a thread about the review as a whole starts.
  */
 export function Overview({
   review,
-  now,
   act,
   viewer,
   onViewer,
@@ -62,7 +61,6 @@ export function Overview({
   onMode,
 }: {
   review: ReviewView;
-  now: number;
   act: Act;
   viewer: ViewerState | null;
   onViewer: (state: ViewerState | null) => void;
@@ -79,14 +77,16 @@ export function Overview({
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false);
-  const open = review.threads.filter((th) => th.open);
-  const whole = open.filter((th) => th.scope.kind === "review");
-  const onItems = open.filter((th) => th.scope.kind === "item");
+  const open = review.threads.filter((th) => isOpen(th.phase.kind));
+  /** The review's own threads that are no longer open. An item's are on the item's page. */
+  const past = review.threads.filter((th) => th.scope.kind === "review" && !isOpen(th.phase.kind));
   const uncovered = review.files.filter((f) => f.items.length === 0);
   const covered = review.files.filter((f) => f.items.length > 0);
   const filesDone = covered.filter((f) => f.items.every((id) => review.items.find((i) => i.id === id)?.approval.state === "approved")).length;
-  const writing = whole.some((th) => th.scope.kind === "review" && th.scope.purpose === "generate");
-  const covering = whole.some((th) => th.scope.kind === "review" && th.scope.purpose === "cover");
+  /** Whether a thread with this purpose was started and is still open. Whether its agent is still at work, only T3 knows. */
+  const startedFor = (purpose: ThreadPurpose) => open.some((th) => th.phase.kind !== "start_failed" && th.scope.kind === "review" && th.scope.purpose === purpose);
+  const writerStarted = review.items.length === 0 && startedFor("generate");
+  const coverStarted = startedFor("cover");
   const titles = new Map(review.items.map((i) => [i.id, i.title]));
   const openBranch: OpenBranchDiff = (path, thread) =>
     onViewer(viewer?.kind === "diff" && viewer.thread === thread && viewer.path === path ? null : { kind: "diff", path, thread, item: null });
@@ -95,6 +95,36 @@ export function Overview({
     const started = await act({ kind: "start_thread", scope: { kind: "review", purpose }, message, mode });
     setBusy(false);
     return started;
+  };
+  const line = (th: ThreadView) => {
+    const { scope } = th;
+    return (
+      <ThreadLine
+        key={th.n}
+        thread={th}
+        tip={tip}
+        act={act}
+        onDiff={openBranch}
+        viewing={viewer?.kind === "diff" && viewer.thread === th.n ? viewer.path : null}
+        titled={scope.kind === "review"}
+        lead={
+          scope.kind === "review" ? (
+            <p className="text-sm font-medium" data-thread-purpose={scope.purpose}>
+              {PURPOSE[scope.purpose]}
+            </p>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onItem(scope.item)}
+              className="justify-self-start rounded-sm text-left text-sm font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+              data-thread-item={scope.item}
+            >
+              {titles.get(scope.item) ?? th.title}
+            </button>
+          )
+        }
+      />
+    );
   };
 
   return (
@@ -135,30 +165,22 @@ export function Overview({
       )}
 
       {review.items.length === 0 ? (
-        writing ? (
-          <Section heading="The agent is writing this review" note="Chapters and items appear here, and in the sidebar, as it commits them." data-section="writing">
-            {whole.map((th) => (
-              <ThreadCard key={th.n} thread={th} tip={tip} now={now} act={act} onDiff={openBranch} viewing={viewer?.kind === "diff" && viewer.thread === th.n ? viewer.path : null} />
-            ))}
-          </Section>
-        ) : (
-          <Empty className="rounded-lg bg-card ring-1 ring-border" data-review-empty>
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <FileSearch aria-hidden />
-              </EmptyMedia>
-              <EmptyTitle>This review has no items yet</EmptyTitle>
-              <EmptyDescription>
-                An agent writes them from the diff. Start a thread here, or run <Code>/use-review</Code> in a T3 thread on {review.project.name}.
-              </EmptyDescription>
-            </EmptyHeader>
-            <EmptyContent>
-              <Button variant="accent" disabled={busy} onClick={() => void start("generate", GENERATE)} data-start-generate>
-                Start a thread to write it
-              </Button>
-            </EmptyContent>
-          </Empty>
-        )
+        <Empty className="rounded-lg bg-card ring-1 ring-border" data-review-empty>
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <FileSearch aria-hidden />
+            </EmptyMedia>
+            <EmptyTitle>This review has no items yet</EmptyTitle>
+            <EmptyDescription>
+              An agent writes them from the diff. Start a thread here, or run <Code>/use-review</Code> in a T3 thread on {review.project.name}.
+            </EmptyDescription>
+          </EmptyHeader>
+          <EmptyContent>
+            <Button variant="accent" disabled={busy} onClick={() => void start("generate", GENERATE)} data-start-generate>
+              Start a thread to write it
+            </Button>
+          </EmptyContent>
+        </Empty>
       ) : (
         <section className="grid min-w-0 gap-4 rounded-lg bg-card p-4 shadow-xs ring-1 ring-border" data-section="progress">
           <div className="flex flex-wrap gap-x-10 gap-y-3">
@@ -182,31 +204,15 @@ export function Overview({
         </section>
       )}
 
-      {review.items.length > 0 && whole.length > 0 && (
-        <Section heading="About the whole review" aside={<Count>{`${whole.length} open`}</Count>} data-section="review-threads">
-          {whole.map((th) => (
-            <ThreadCard
-              key={th.n}
-              thread={th}
-              tip={tip}
-              now={now}
-              act={act}
-              onDiff={openBranch}
-              viewing={viewer?.kind === "diff" && viewer.thread === th.n ? viewer.path : null}
-              lead={<p className="text-sm font-medium">{reviewThreadTitle(th)}</p>}
-            />
-          ))}
-        </Section>
-      )}
-
-      {onItems.length > 0 && (
-        <Section heading="Threads on items" aside={<Count>{`${onItems.length} open`}</Count>} note="Each one is live. Select an item to see its thread in full." id="threads" data-section="item-threads">
-          <ul className="grid min-w-0">
-            {onItems.map((th) => {
-              const item = threadItem(th);
-              return <ThreadRow key={th.n} thread={th} now={now} title={item === null ? th.title : (titles.get(item) ?? th.title)} onOpen={item === null ? null : () => onItem(item)} />;
-            })}
-          </ul>
+      {(open.length > 0 || past.length > 0) && (
+        <Section
+          heading={writerStarted ? "A thread was started to write this review" : "Threads"}
+          aside={<Count>{open.length === 0 ? "none open" : `${open.length} open`}</Count>}
+          note={writerStarted ? "Chapters and items appear here, and in the sidebar, as it commits them." : undefined}
+          data-section="threads"
+        >
+          {open.length > 0 && <ul className="grid min-w-0">{open.map(line)}</ul>}
+          {past.length > 0 && <ClosedThreads count={past.length}>{past.map(line)}</ClosedThreads>}
         </Section>
       )}
 
@@ -216,8 +222,8 @@ export function Overview({
           heading={`${uncovered.length} changed file${uncovered.length === 1 ? " isn't" : "s aren't"} covered by any item`}
           actions={
             <>
-              <Button disabled={busy || covering} onClick={() => void start("cover", COVER)} data-start-cover>
-                {covering ? "A thread is covering them" : "Start a thread to cover them"}
+              <Button disabled={busy} onClick={() => void start("cover", COVER)} data-start-cover>
+                Start a thread to cover them
               </Button>
               <Button variant="ghost" onClick={onUncovered} data-show-uncovered>
                 Show them
@@ -227,6 +233,7 @@ export function Overview({
           data-banner="uncovered"
         >
           <p>They changed on {tip} after the review was written, or were left out of it. Nothing here describes them yet.</p>
+          {coverStarted && <p data-cover-started>A thread was started to cover them.</p>}
         </Callout>
       )}
 

@@ -5,23 +5,16 @@ import type { ReviewId, ReviewListing } from "../core/types";
 export type Alert = { readonly review: ReviewId; readonly title: string; readonly body: string };
 
 /**
- * What changed for Rob between two readings of the list, one alert per review at most: a thread that started needing
- * him (an agent asking, a run that failed, a thread lost), else threads that finished working. A review the first
- * reading didn't have says nothing, since Rob or his agent just made it, and a count that was already showing says
- * nothing again.
+ * What changed for Rob between two readings of the list, one alert per review at most: a thread that couldn't start.
+ * A review the first reading didn't have says nothing, since Rob or his agent just made it, and a count that was
+ * already showing says nothing again.
  */
 export function alertsBetween(before: readonly ReviewListing[], after: readonly ReviewListing[]): Alert[] {
   const was = new Map(before.map((r) => [r.id, r]));
   return after.flatMap((r): Alert[] => {
     const prev = was.get(r.id);
-    if (prev === undefined || r.archivedAt !== null) return [];
-    if (r.threads.attention > prev.threads.attention) {
-      return [{ review: r.id, title: "A thread needs you", body: `${r.title} · Open it to answer or retry` }];
-    }
-    if (r.threads.working < prev.threads.working && r.threads.attention === prev.threads.attention) {
-      return [{ review: r.id, title: prev.generating && !r.generating ? "The review is written" : "An agent replied", body: r.title }];
-    }
-    return [];
+    if (prev === undefined || r.archivedAt !== null || r.threads.failed <= prev.threads.failed) return [];
+    return [{ review: r.id, title: "A thread couldn't start", body: `${r.title} · Open it to retry` }];
   });
 }
 

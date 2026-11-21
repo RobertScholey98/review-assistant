@@ -25,8 +25,6 @@ export function failedTitle(action: RobAction | Step): string {
       return "Couldn't take the approval back";
     case "start_thread":
       return "Couldn't start the thread";
-    case "send":
-      return "Couldn't send the follow-up";
     case "retry_start":
       return "Couldn't start the thread again";
     case "close_thread":
@@ -34,7 +32,7 @@ export function failedTitle(action: RobAction | Step): string {
     case "reopen_thread":
       return "Couldn't reopen the thread";
     case "check":
-      return "Couldn't check the threads";
+      return "Couldn't check git";
     case "set_draft":
       return "Couldn't keep the draft";
     case "set_refs":

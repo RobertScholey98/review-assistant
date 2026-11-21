@@ -29,6 +29,7 @@
     "vitest.config.ts"
   ],
   "exclude": [
-    "src/renderer"
+    "src/renderer",
+    "test/renderer"
   ]
 }

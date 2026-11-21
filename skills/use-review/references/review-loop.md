@@ -12,7 +12,6 @@ review pull     <review> [--item <id>]... [--out <dir>]    # default .review/<re
 review validate <review> [--from <dir>]                   # commit's checks, with nothing written
 review commit   <review> [--from <dir>] [--note <text>]
 review remove   <review> <item>...
-review note     <review> <text> [--item <id>]             # a progress line, shown live under this thread
 ```
 
 - `--thread` defaults to `$T3CODE_THREAD_ID` and `--project` to the current folder. Leave both off.
@@ -41,21 +40,14 @@ Rob picks a mode when he starts a thread. `context` says which this thread has.
 **Own worktree.** T3 made a new git worktree for this thread on a branch of its own, `review/<review>/<item>-<n>`, cut from the tip. The thread already runs there.
 
 - Commit on that branch. A new worktree has no installed dependencies, so install them the project's way before you run its checks.
-- Rob sees the branch on the item as pending work: its commits, its files and each file's diff against the tip.
-- Merge, rebase or push it only when Rob asks. When he asks for a merge, merge the branch into the tip and say so in the reply. The item then shows the work as merged.
+- Rob sees the branch on the item's thread line: how many commits it is ahead of the tip, its files, and each file's diff against the tip.
+- Merge, rebase or push it only when Rob asks. When he asks for a merge, merge the branch into the tip and say so in the reply. The thread then reads merged in the app and is no longer open. It is open again by itself if you commit to the branch after that.
 
 **On the tip branch.** The thread runs in the project folder, and `context` names the checkout that has the tip branch out. Work in that checkout.
 
 - Commit on the tip. The item shows the change as soon as the commit lands.
 - Other threads may share that working tree. Stage only the files you changed, and leave every other change as it is.
 - If `context` says no checkout has the tip out, add a worktree for it with `git worktree add` and work there. The project folder keeps the branch Rob left it on.
-
-## Notes
-
-`review note <review> "<line>"` puts a line under this thread on the item while you work.
-
-- Write one line in the present tense that says what is happening now: "Reading how the results page keeps its place", "Running the search e2e suite", "Rewriting the item".
-- Post one as each stage starts: reading, changing, checking, rewriting. Results go in the item and the reply.
 
 ## Working copy
 
@@ -88,6 +80,8 @@ The app fingerprints the files an item lists, as they are at a commit. `context`
 | `pending` | its words describe a thread's branch that isn't in the tip yet | Nothing. It turns `current` when the branch is merged. |
 | `behind` | the code has moved since its words were written | Rewrite the item, or commit it unchanged from its own thread if its words still hold. |
 | `unknown` | git can't say whether its words match the code | Read `context`'s git line. If a ref or the repo is gone, tell Rob in one line. |
+
+An item reads `pending` only from the branch of a started worktree thread that wrote its words or is the item's own, and only when that branch changes a file the item lists. Any other branch leaves it `behind`, even one that still has the code the words describe.
 
 Three rules follow from the fingerprint:
 

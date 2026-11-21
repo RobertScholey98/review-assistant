@@ -2,7 +2,7 @@
 
 # Review Assistant
 
-A local Electron app that keeps a code review current. A review is a guide to everything on one branch (the tip) that is not yet on another (the base): chapters of items, each one behaviour or decision Rob can say yes or no to. An agent in a T3 Code thread writes the items through the `review` CLI. Rob approves an item, or starts a T3 thread from it, and the item shows that thread live while the agent works.
+A local Electron app that keeps a code review current. A review is a guide to everything on one branch (the tip) that is not yet on another (the base): chapters of items, each one behaviour or decision Rob can say yes or no to. An agent in a T3 Code thread writes the items through the `review` CLI. Rob approves an item, or starts a T3 thread from it. He follows the thread in T3, and the item shows the thread's branch and what git knows of it.
 
 - `docs/design.md` is the contract the code builds against.
 - `docs/t3-cli.md` records the T3 CLI facts the app relies on.
@@ -21,7 +21,7 @@ Review Assistant keeps the guide's layout and replaces what was frozen:
 
 Rob starts a thread from an item, or from the review as a whole, and picks where it works:
 
-- **Own worktree.** T3 makes a git worktree for the thread on a branch of its own, cut from the tip. Threads on different items can run at once, and the item shows the branch as pending work.
+- **Own worktree.** T3 makes a git worktree for the thread on a branch of its own, cut from the tip. Threads on different items can run at once, and the item shows how far the branch is ahead of the tip.
 - **On the tip branch.** The thread works in the checkout that has the tip branch out, and a commit shows in the review as soon as it lands.
 
 The thread's first message looks like this:
@@ -34,7 +34,14 @@ Handle with the use-review skill: run `review context r_8f2k3a`.
 If `review` is not on your PATH, run it as `node "C:\…\bin\review.mjs"`.
 ```
 
-The app polls T3 for each open thread and shows its phase, its latest messages and the progress lines the agent posts with `review note`. When the agent changes the code, it rewrites the item through the CLI and the window updates at once. The app talks to T3 only through the `t3` CLI, in `src/core/bridge/t3.ts`.
+The app starts the thread and asks T3 for its link. If T3 gives none, the app asks again each time it starts. It learns nothing else from T3. Rob follows the thread in T3, and the app watches git. A thread the agent attaches to a review it writes gets its link the same way.
+
+- The foot of the item has one line for each open thread: the branch it owns, how many commits that branch is ahead of the tip, Open in T3 and Close.
+- A branch that is ahead lists its files, and each file opens its diff against the tip.
+- A worktree thread whose branch is merged into the tip reads merged and is no longer open. It is open again by itself once its branch has a new commit.
+- Approving an item closes every thread of it that isn't closed, a merged one too. Rob can reopen a thread he or an approval closed.
+
+When the agent changes the code, it rewrites the item through the CLI and the window updates at once. The app talks to T3 only through the `t3` CLI, in `src/core/bridge/t3.ts`.
 
 ## Develop
 
@@ -48,7 +55,7 @@ npm run typecheck
 npm start            # builds, then opens the app
 npm run seed         # opens the app on a temp home with a demo review
 npm run verify:1     # the built CLI and the headless server against a temp repo and a fake T3
-npm run verify:2     # the Electron app: a thread from start to reply, then an approval
+npm run verify:2     # the Electron app: a thread from start to merge, then an approval
 npm run lint:skill   # the skill against the CLI, the validator and the issue codes
 npm run lint:design  # renderer classes stay on the closed scales and colour tokens
 ```
@@ -83,6 +90,5 @@ The guide's baked diffs, its file map and each item's `rev` fingerprint are left
 ## What v0.1 leaves out
 
 - **Installers and auto-update.** The app runs from a checkout. There is no packaged build, so `review` reaches PATH through `npm link`.
-- **Live T3 events.** The T3 CLI has no push, so the app polls: every 3 s for a busy thread and every 20 s for an idle one.
-- **Tool activity.** T3's CLI gives a thread's messages only. What the agent is doing between messages shows only when it posts a `review note`.
+- **What a thread says.** The app doesn't read a thread's messages or its state from T3. Open in T3 goes to the thread.
 - **Merging.** The app never writes to git. A worktree thread's branch is merged by asking its agent, or by hand.

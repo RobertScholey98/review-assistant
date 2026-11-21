@@ -26,7 +26,7 @@ const SHORTCUTS: readonly { readonly keys: string; readonly title: string; reado
   { keys: "J  K", title: "Next and previous", description: "Move through the review's items in reading order." },
   { keys: "N", title: "Next unreviewed", description: "Go to the next item that is neither approved nor in a thread." },
   { keys: "T", title: "Thread composer", description: "Put the caret in the composer at the foot of the item." },
-  { keys: "Ctrl+Enter", title: "Send", description: "Start the thread, send a follow-up, or start a new review." },
+  { keys: "Ctrl+Enter", title: "Send", description: "Start the thread, or start a new review." },
   { keys: "B", title: "Before and after", description: "Flip the screenshot in the panel between its two sides." },
   { keys: "[  ]", title: "Step the panel", description: "Move through the item's screenshots, or its files' diffs." },
   { keys: "Esc", title: "Close the panel", description: "Close the screenshot and diff panel, or a dialog." },
@@ -60,7 +60,7 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
         {
           id: "notifications",
           title: "Thread notifications",
-          description: "A system alert when a thread starts needing you (an agent asking, a run that failed, a thread lost) or an agent replies, while the app is in the background.",
+          description: "A system alert when a thread couldn't start, while the app is in the background.",
           control: (
             <Select value={s.notifications} onValueChange={(v) => v !== null && setting("notifications", v as NotifyChoice)} items={NOTIFY}>
               <SelectTrigger aria-label="Thread notifications" data-setting-control="notifications">

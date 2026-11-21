@@ -86,7 +86,7 @@ console.log("CLI commands:", [...allowed.keys()].join(", "));
 expect(allowed.size > 0, "review --help lists its commands as indented `review <command>` lines");
 
 const used = new Map();
-const commands = [...allowed.keys()].join("|") || "new|list|context|pull|validate|commit|remove|note|import";
+const commands = [...allowed.keys()].join("|") || "new|list|context|pull|validate|commit|remove|import";
 for (const file of mdFiles) {
   for (const m of read(file).matchAll(new RegExp("\\breview (" + commands + ")\\b([^\\n`]*)", "g"))) {
     if (!used.has(m[1])) used.set(m[1], new Set());
@@ -97,7 +97,7 @@ for (const [command, flags] of used) {
   for (const flag of flags) expect(allowed.get(command)?.has(flag), `flag ${flag} on review ${command} is in review --help`);
   console.log(`review ${command} ${[...flags].join(" ")}`);
 }
-for (const command of ["new", "list", "context", "pull", "validate", "commit", "remove", "note"]) {
+for (const command of ["new", "list", "context", "pull", "validate", "commit", "remove"]) {
   expect(allowed.has(command), `review ${command} is in review --help`);
   expect(used.has(command), `the skill says how to use review ${command}`);
 }
