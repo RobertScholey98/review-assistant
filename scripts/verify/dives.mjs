@@ -630,6 +630,36 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   await chat.waitFor({ state: "detached", timeout: 5000 });
   await say("a send that fails after Rob left the item by the keyboard raises a notice that quotes its words, and puts them back in the dive's chat");
 
+  // The window's next start never reaches the server either: it fails once Rob has sent words from its chat and left.
+  await page.evaluate(() => {
+    const real = window.fetch;
+    window.fetch = (input, init) => {
+      if (init?.method !== "POST" || !String(input).endsWith("/dives")) return real(input, init);
+      window.fetch = real;
+      return new Promise((_, reject) => {
+        window.dropDiveStart = () => reject(new TypeError("Failed to fetch"));
+      });
+    };
+  });
+  await select('[data-section="risk"] li');
+  await pill.waitFor({ timeout: 5000 });
+  await pill.click();
+  await chat.waitFor({ timeout: 5000 });
+  await page.waitForFunction(() => typeof window.dropDiveStart === "function", null, { timeout: 5000 });
+  await chat.locator("[data-chat-box]").fill("Is the fallback line tested?");
+  await chat.locator("[data-chat-send]").click();
+  await reads(() => chat.locator("[data-chat-box]").inputValue(), "", "the box once its words were sent before the start answered");
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press("j");
+  await itemPage.waitFor({ state: "detached", timeout: 5000 });
+  await page.evaluate(() => window.dropDiveStart());
+  const notStarted = toast.filter({ hasText: "Couldn't start the dive" });
+  await notStarted.waitFor({ timeout: 5000 });
+  same(await notStarted.locator("p").nth(1).innerText(), "Review Assistant's server didn't answer. If it happens again, restart the app.\nIs the fallback line tested?", "the notice of a start that failed after Rob left, with the words he sent before it answered");
+  await notStarted.locator("[data-toast-close]").click();
+  await openItem(DIVE_ITEM);
+  await say("a start that fails after Rob left the item quotes the words he sent from its chat before it answered");
+
   // The commit and the rewrite left the approval behind the code. Rob approves the item as it is now, as the steps
   // after these expect it.
   const approveAgain = itemPage.locator("[data-approve-again]");

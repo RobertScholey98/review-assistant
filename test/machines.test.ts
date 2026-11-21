@@ -721,6 +721,9 @@ describe("snippetInFile", () => {
     // CRLF line endings and spaces after a line's end, in the snippet or in the file.
     expect(snippetInFile("  if (error.body === null) {  \r\n    return null;\t\r\n  }\r\n", FILE)).toBe(true);
     expect(snippetInFile("    return null;\n  }", FILE.replaceAll("\n", " \r\n"))).toBe(true);
+    // A lone CR ends a line too, as old Mac files have it.
+    expect(snippetInFile("    return null;\n  }", FILE.replaceAll("\n", "\r"))).toBe(true);
+    expect(snippetInFile("  if (error.body === null) {\r    return null;\r  }", FILE)).toBe(true);
     // A blank line inside, and blank lines around.
     expect(snippetInFile("\n\n  }\n\n  return error.body.reason;\n}\n\n", FILE)).toBe(true);
     expect(snippetInFile("return null;", FILE)).toBe(true);

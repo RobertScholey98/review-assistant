@@ -16,7 +16,7 @@ import type { Api } from "./api";
 import { arrowFocus } from "./arrowFocus";
 import { sendOnChord } from "./Composer";
 import { draftsOf, ENDED_TITLE, seenOf, stranded } from "./diveDrafts";
-import { diveNews, diveSteps, diveTarget, diveTree, hasClock, nestedIn, phaseLine, quoteLine, quoteOf, turnNote, type DiveNode, type DiveTarget, type LandedDive, type OpenDive, type PhaseLine } from "./divePage";
+import { diveNews, diveSteps, diveTarget, diveTree, hasClock, missedLanding, nestedIn, phaseLine, quoteLine, quoteOf, turnNote, type DiveNode, type DiveTarget, type LandedDive, type OpenDive, type PhaseLine } from "./divePage";
 import { Markdown } from "./Markdown";
 import { failedTitle, type Notice } from "./notice";
 import { CodeBox, PathText, Prose } from "./page";
@@ -768,16 +768,6 @@ const FRESH_MS = 2400;
 const ASKED_MS = 8000;
 const UNDO_NOTICE_MS = 6000;
 
-/**
- * How a landing tells of Rob's words that missed it: refused or never sent, being sent, or not known. A message no view
- * showed may have reached the agent before the landing or not, and the window claims neither.
- */
-const MISSED = {
-  unsent: { line: " Your words were not sent.", title: "A dive landed before your words were sent" },
-  sending: { line: " Your words were still on their way to T3.", title: "A dive landed while your words were on their way to T3" },
-  unknown: { line: " Your words may not have reached it.", title: "A dive landed, and your words may not have reached it" },
-} as const;
-
 const foldOf = (section: SectionId): FoldId | null => FOLD_SECTIONS.find((fold) => fold === section) ?? null;
 const selectorOf = (n: DiveN): string => `[data-dive-row="${n}"] button, [data-dive="${n}"] [data-dive-toggle]`;
 
@@ -859,6 +849,8 @@ export function DiveLayer({
   const answered = useRef(new Map<number, { readonly n: DiveN } | { readonly error: string }>());
   /** The words a chat left before its start answered, by chat. The answer takes them. */
   const held = useRef(new Map<number, string>());
+  /** The words of sends that wait for their chat's start, by chat. */
+  const early = useRef(new Map<number, readonly string[]>());
   /** What Rob left in each dive's box, kept for the review across its items' pages. */
   const drafts = useRef(draftsOf(reviewId));
   /** The words in the open chat's box. */
@@ -974,7 +966,9 @@ export function DiveLayer({
         const error = result.error.message;
         answered.current.set(open.id, { error });
         if (still) setChat((at) => (at?.id === open.id ? { ...at, failed: error } : at));
-        if (!still || words !== undefined) showNotice({ title: failedTitle("dive"), detail: words === undefined ? error : `${error}\n${words}` });
+        // An open chat takes back the words it sent. One that is gone can't, so the notice quotes them with what it held.
+        const lost = [...(still ? [] : (early.current.get(open.id) ?? [])), ...(words === undefined ? [] : [words])];
+        if (!still || words !== undefined) showNotice({ title: failedTitle("dive"), detail: [error, ...lost].join("\n") });
         return null;
       }),
     );
@@ -982,7 +976,9 @@ export function DiveLayer({
 
   const send = async (open: Chat, text: string, replyTo: number | null): Promise<string | null> => {
     // Words sent before the start answered wait here for the dive's number.
+    if (open.n === null) early.current.set(open.id, [...(early.current.get(open.id) ?? []), text]);
     const n = open.n ?? (await starts.current.get(open.id)) ?? null;
+    early.current.delete(open.id);
     if (n === null) return "The dive didn't start, so these words were not sent.";
     const action: RobAction = { kind: "answer_dive", dive: n, key: crypto.randomUUID(), text, replyTo };
     // Each send joins the ones on their way, so a second send made before the view shows the first is waited for too.
@@ -1153,12 +1149,9 @@ export function DiveLayer({
         // An open chat keeps its own box, and says why it takes no more. A tucked one's words are quoted with the rest.
         const draft = left.get(dive.n);
         left.delete(dive.n);
-        // Behind a message T3 refused, nothing is sent. Otherwise the app is still sending the first that waits.
-        const words = [...waiting.map((turn) => turn.text), ...unseen.map((one) => one.text), ...(draft === undefined ? [] : [draft])];
-        const how = waiting.some((turn) => turn.delivery.state !== "waiting") ? "unsent" : waiting.length > 0 ? "sending" : unseen.length > 0 ? "unknown" : "unsent";
-        const missed = words.length === 0 ? null : MISSED[how];
+        const missed = missedLanding(waiting, unseen.map((one) => one.text), draft);
         say(`The dive landed: ${plainProse(news.dive.topic)}.${missed?.line ?? ""}`);
-        if (missed !== null) showNotice({ title: missed.title, detail: words.join("\n") });
+        if (missed !== null) showNotice({ title: missed.title, detail: missed.detail });
         setFresh((set) => new Set(set).add(dive.n));
         setTimeout(() => setFresh((set) => new Set([...set].filter((n) => n !== dive.n))), FRESH_MS);
         // The row the focus was on is gone, and its fold takes the focus in its place.
@@ -1312,6 +1305,7 @@ export function DiveLayer({
           onRetry={() => chatDive?.state === "open" && ops.retry(chatDive)}
           onDiscard={() => {
             if (chatDive?.state !== "open") return;
+            drafts.current.delete(chatDive.n);
             const button = page.current?.querySelector<HTMLElement>(`[data-dive-row="${chatDive.n}"] button`);
             closeChat("discard");
             if (button == null) void act({ kind: "drop_dive", dive: chatDive.n });

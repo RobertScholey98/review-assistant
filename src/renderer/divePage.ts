@@ -201,6 +201,32 @@ export function turnNote(turn: Exclude<DiveTurn, { readonly kind: "question" }>,
   return phase.kind === "starting" || phase.kind === "start_failed" ? "waiting for the thread" : "sending";
 }
 
+/** How a landing tells of Rob's messages that missed it: refused or never sent, being sent, or not known. */
+const MISSED = {
+  unsent: { line: " Your words were not sent.", title: "A dive landed before your words were sent" },
+  sending: { line: " Your words were still on their way to T3.", title: "A dive landed while your words were on their way to T3" },
+  unknown: { line: " Your words may not have reached it.", title: "A dive landed, and your words may not have reached it" },
+} as const;
+
+/**
+ * What a landing tells Rob of his words that never reached its agent, or null when none missed it: the live region's
+ * line, and a notice that quotes them. `waiting` are the turns the last view showed as not sent, `unseen` the messages
+ * the server took that no view showed, and `draft` the words left in the tucked chat. Behind a message T3 refused,
+ * nothing is sent. A message no view showed may have reached the agent or not, and the window claims neither. A draft
+ * was never sent, so it is told apart from messages that may have been.
+ */
+export function missedLanding(
+  waiting: readonly Extract<DiveTurn, { readonly kind: "words" }>[],
+  unseen: readonly string[],
+  draft: string | undefined,
+): { readonly line: string; readonly title: string; readonly detail: string } | null {
+  const how = waiting.some((turn) => turn.delivery.state !== "waiting") ? "unsent" : waiting.length > 0 ? "sending" : unseen.length > 0 ? "unknown" : "unsent";
+  const apart = draft !== undefined && how !== "unsent";
+  const words = [...waiting.map((turn) => turn.text), ...unseen, ...(draft === undefined ? [] : [apart ? `Not sent: ${draft}` : draft])];
+  if (words.length === 0) return null;
+  return { line: `${MISSED[how].line}${apart ? " The words left in its chat were not sent." : ""}`, title: MISSED[how].title, detail: words.join("\n") };
+}
+
 // ---- what changed between two readings ----
 
 /** Something about a dive that Rob should hear of, since it changed under him without a click. */

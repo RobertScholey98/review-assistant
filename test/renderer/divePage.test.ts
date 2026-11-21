@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DiveN, DiveTurn, DiveView, OpenDivePhase, SectionId } from "../../src/core/types";
-import { diveCounts, diveNews, diveSteps, diveTarget, diveTree, hasClock, nestedIn, phaseLine, quoteLine, quoteOf, turnNote, type DiveNode, type LandedDive, type OpenDive, type SelectionRead } from "../../src/renderer/divePage";
+import { diveCounts, diveNews, diveSteps, diveTarget, diveTree, hasClock, missedLanding, nestedIn, phaseLine, quoteLine, quoteOf, turnNote, type DiveNode, type LandedDive, type OpenDive, type SelectionRead } from "../../src/renderer/divePage";
 
 const T0 = "2026-01-01T00:00:00.000Z";
 const at = (seconds: number): number => Date.parse(T0) + seconds * 1000;
@@ -32,6 +32,42 @@ const SENT = { state: "sent", at: T0 } as const;
 const WAITING = { state: "waiting" } as const;
 const FAILED = { state: "failed", error: "T3 is not running" } as const;
 const working = (step: Extract<OpenDivePhase, { kind: "working" }>["step"]): OpenDivePhase => ({ kind: "working", step });
+
+describe("missedLanding", () => {
+  const said = (text: string, delivery: Extract<DiveTurn, { kind: "words" }>["delivery"]): Extract<DiveTurn, { kind: "words" }> => ({ kind: "words", seq: 2, text, replyTo: null, delivery });
+
+  it("tells nothing when no words missed the landing", () => {
+    expect(missedLanding([], [], undefined)).toBe(null);
+  });
+
+  it("calls every word not sent behind a message T3 refused, the draft with them", () => {
+    expect(missedLanding([said("Only the light theme, then.", FAILED)], ["And the chart?"], "And the dark theme?")).toEqual({
+      line: " Your words were not sent.",
+      title: "A dive landed before your words were sent",
+      detail: "Only the light theme, then.\nAnd the chart?\nAnd the dark theme?",
+    });
+  });
+
+  it("says words the app was still sending were on their way, and the draft was not sent", () => {
+    expect(missedLanding([said("Only the light theme, then.", WAITING)], [], "And the dark theme?")).toEqual({
+      line: " Your words were still on their way to T3. The words left in its chat were not sent.",
+      title: "A dive landed while your words were on their way to T3",
+      detail: "Only the light theme, then.\nNot sent: And the dark theme?",
+    });
+  });
+
+  it("claims nothing of messages no view showed", () => {
+    expect(missedLanding([], ["And the chart?"], undefined)).toEqual({
+      line: " Your words may not have reached it.",
+      title: "A dive landed, and your words may not have reached it",
+      detail: "And the chart?",
+    });
+  });
+
+  it("calls words left in the tucked chat alone not sent", () => {
+    expect(missedLanding([], [], "And the dark theme?")).toEqual({ line: " Your words were not sent.", title: "A dive landed before your words were sent", detail: "And the dark theme?" });
+  });
+});
 
 describe("diveTree", () => {
   const shape = (nodes: readonly DiveNode[]): unknown => nodes.map((node) => [node.dive.n, shape(node.nested)]);

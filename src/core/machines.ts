@@ -548,7 +548,7 @@ export function sectionText(content: ItemContent<unknown>, section: SectionId): 
 const bareLines = (text: string): string[] =>
   text
     .replace(/^\uFEFF/, "")
-    .split(/\r?\n/)
+    .split(/\r\n|\r|\n/)
     .map((line) => line.trimEnd());
 
 /** A line with its indentation taken off. */
