@@ -1,0 +1,87 @@
+# Length and voice
+
+Rob reads an item from the top and stops as soon as he can decide. Write it short and plain. `review validate` checks the rules a machine can check and warns about each break.
+
+## What Rob reads first
+
+The item page opens on four things, in this order. Everything else is a fold that stays shut until he opens it.
+
+1. The `summary`.
+2. The first screenshot pair in `shots`, or the `noShots` reason.
+3. Needs you, which lists every question in `open` with an Answer button.
+4. Risk, which lists the first two `cons`.
+
+Order the item for that page:
+
+- Put the costliest con first and the next costliest second. A third con waits in a fold.
+- Put the most telling screenshot pair first.
+- Keep `open` for a question Rob must answer before he can approve. Settle every other question yourself, or leave it out.
+
+## Limits
+
+| Field | Limit |
+|---|---|
+| `title` | 90 characters |
+| `summary` | 3 sentences |
+| `open` | 3 questions |
+| `excerpts` | 3 excerpts |
+
+A title is counted as Rob reads it, without the backticks around its code.
+
+Cut an item that runs over a limit. If the cut would lose something Rob needs, the item holds two decisions, so split it into two items.
+
+## Voice
+
+- Write short declarative sentences with one idea each.
+- Use the active voice and name the actor. Write "the form keeps the fields", and never "the fields are kept".
+- Say what the code does, and leave out how it feels. Give the mechanism or a number, as in "a rejected save leaves every field as typed".
+- Give as many points as there are. A list padded to three, or cut to three, reads as a formula.
+- State the point directly. Leave out the frame "not just X, but Y".
+- Use no em dash, and no en dash as a dash. End the sentence, or use a comma. An en dash with no space on either side, as in a range of numbers, is fine.
+- Use straight quotes, never curly ones.
+- Start a line with its sentence. A bold label and a colon, such as `**Why:**`, adds nothing the sentence can't say.
+- Pick the plain word, such as "use", "help", "many" and "show".
+
+An item uses none of these words:
+
+```banned-words
+additionally, crucial, delve, enduring, enhance, facilitate, foster, garner, interplay,
+intricate, leverage, numerous, pivotal, showcase, tapestry, testament, utilize, vibrant
+```
+
+A chapter's `title` and `blurb` in `review.json` follow the same voice rules, with no limit on their length.
+
+## Code and exact strings
+
+Put code and an exact UI string in backticks, as in `describeSaveFailure` and `Couldn't save the order`. The item page draws what sits between a pair of backticks as code. The checks skip it, so a string that holds a dash or a banned word draws no warning. Keep both backticks of a pair on one line.
+
+The checks also skip Rob's own words in a quote's `answer`, which you copy exactly, and every `before` and `after`.
+
+## A dive
+
+A dive answers one question Rob asked about words he selected on an item's page. He reads it in a fold under those words, so write it shorter than an item.
+
+| Part of a dive | Limit |
+|---|---|
+| `topic` | 6 words |
+| `answer` | 2 sentences |
+| `detail` | 150 words |
+| `snippets` | 2 snippets |
+
+- The `topic` is the fold's title. Name the thing Rob asked about, as in "No-reason failures".
+- The `answer` answers outright in its first sentence. Rob may read nothing else.
+- The `detail` is optional. Use it for the steps or the cases behind the answer. A code block in it counts toward no limit.
+- A snippet shows the lines the answer rests on. Copy whole lines that sit next to each other in the file, with no ellipsis, and say in the `caption` what they show.
+
+The voice rules above hold for the `topic`, the `answer`, the `detail` and each `caption`. The checks skip a snippet's `code`, a code block in the `detail`, and what sits between a pair of backticks.
+
+## What validate warns about
+
+`review validate` and `review commit` print two warnings for these rules:
+
+- `over_limit` says a title, a summary, `open` or `excerpts` is past its limit.
+- `style` says a field holds an em dash, an en dash used as a dash, a curly quote, a banned word or a bold label that opens a line. The message names what it found, and the pointer names the field. A field draws one `style` warning for each rule it breaks, and the warning names the first break. Fix it and validate again to see the next.
+
+`review dive` prints the same two warnings for a dive, with `over_limit` for a part past its limit in **A dive** above. A warning never blocks a landing either. Fix the file and run `review dive` again, which replaces the dive.
+
+A warning never blocks a commit. A clean validate is still the bar, so fix each warning you caused and validate again before you commit. The checks can't see a passive sentence, a padded list or a vague claim. Catch those yourself.

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BlobHash, ItemContent, ItemId, ReviewId, ReviewSummary, StoredImage, WireFile } from "../src/core/types";
-import { contentHash, emitWorkingCopy, GUIDE, imagesOf, manifestReview, ownedByPull, parseWorkingCopy } from "../src/core/workingCopy";
+import { contentHash, diveHash, emitWorkingCopy, GUIDE, imagesOf, manifestReview, ownedByPull, parseDive, parseWorkingCopy } from "../src/core/workingCopy";
 
 const REVIEW = "r_8f2k3a" as ReviewId;
 const blob = (n: number) => String(n).repeat(64).slice(0, 64) as BlobHash;
@@ -24,6 +24,12 @@ function issuesOf(files: Record<string, WireFile>) {
 }
 
 describe("parseWorkingCopy", () => {
+  it("reads a review.json and an item.json that start with a byte order mark, as Windows PowerShell 5.1 writes one", () => {
+    const marked = (file: WireFile): WireFile => ("text" in file ? { text: `﻿${file.text}` } : file);
+    const copy = parsed({ "review.json": marked(manifest()), "items/colours/item.json": marked(item()) });
+    expect([copy.order, copy.items[0]?.content.title]).toEqual([["colours"], "Colours by job"]);
+  });
+
   it("fills in everything an item may leave out", () => {
     const copy = parsed({ "review.json": manifest(), "items/colours/item.json": item(), ".gitignore": { text: "*\n" }, "GUIDE.md": { text: "x" } });
     expect(copy.chapters).toEqual([{ n: 1, title: "Foundations", blurb: "Tokens." }]);
@@ -79,6 +85,38 @@ describe("parseWorkingCopy", () => {
     expect(empty.warnings.map((w) => w.code)).toEqual(["no_files"]);
   });
 
+  it("warns about an item's length and voice, and still takes the item", () => {
+    const copy = parsed({
+      "review.json": manifest(),
+      "items/colours/item.json": item({
+        summary: "Each colour has a job. The job names it. Dark has its own values. Light kept its greys. Nothing else moved.",
+        cons: ["No test checks contrast.", "The old names are gone \u2014 no alias catches them."],
+        excerpts: [{ file: "src/colors.css", caption: "The tokens.", before: "--indigo: #4f46e5; /* \u2014 */", after: "--accent: #4f46e5;" }],
+      }),
+    });
+    expect(copy.items.map((i) => i.id)).toEqual(["colours"]);
+    expect(copy.warnings).toEqual([
+      { code: "over_limit", severity: "warning", message: "the summary is 5 sentences, over the limit of 3; cut it, or split the item", file: "items/colours/item.json", pointer: "/summary" },
+      { code: "style", severity: "warning", message: "an em dash (\u2014); use a full stop or a comma", file: "items/colours/item.json", pointer: "/cons/1" },
+    ]);
+  });
+
+  it("warns about a chapter's voice in its title and its blurb, and still takes the chapters", () => {
+    const chapters = [
+      { n: 1, title: "Foundations", blurb: "Tokens." },
+      { n: 2, title: "A vibrant new look", blurb: "Buttons and cards \u2014 and the spinner." },
+      // A chapter is held to no length, and what sits between backticks is code.
+      { n: 3, title: "T".repeat(120), blurb: "One. Two. Three. Four. It calls `leverage()`." },
+    ];
+    const copy = parsed({ "review.json": manifest({ chapters }), "items/colours/item.json": item() });
+    expect(copy.warnings).toEqual([
+      { code: "style", severity: "warning", message: '"vibrant" is a banned word; use a plain one', file: "review.json", pointer: "/chapters/1/title" },
+      { code: "style", severity: "warning", message: "an em dash (\u2014); use a full stop or a comma", file: "review.json", pointer: "/chapters/1/blurb" },
+    ]);
+    expect(copy.chapters).toEqual(chapters);
+    expect(copy.items.map((i) => i.id)).toEqual(["colours"]);
+  });
+
   it("reports every problem at once, each keyed by its file", () => {
     expect(
       issuesOf({
@@ -115,13 +153,82 @@ describe("parseWorkingCopy", () => {
     ]);
   });
 
+  it("says once that review.json could not be read, and nothing about each item's chapter", () => {
+    const items = { "items/colours/item.json": item(), "items/banner/item.json": item({ title: "A banner on a failed save" }) };
+    expect(issuesOf({ "review.json": { text: "{ not json" }, ...items })).toEqual([{ code: "invalid_json", file: "review.json", pointer: null }]);
+    expect(issuesOf({ "review.json": manifest({ path: [{ why: "Colours", items: ["Not An Id"] }] }), ...items })).toEqual([{ code: "invalid_manifest", file: "review.json", pointer: "/path/0/items/0" }]);
+    expect(issuesOf({ "review.json": manifest({ chapters: [] }), ...items })).toEqual([
+      { code: "unknown_chapter", file: "items/banner/item.json", pointer: "/chapter" },
+      { code: "unknown_chapter", file: "items/colours/item.json", pointer: "/chapter" },
+    ]);
+  });
+
   it("takes any review's manifest for an import", () => {
     expect(parsed({ "review.json": manifest({ review: "whatever" }), "items/colours/item.json": item() }, null).items).toHaveLength(1);
   });
 });
 
+describe("a reading order in review.json", () => {
+  const copyWith = (path: unknown): Record<string, WireFile> => ({
+    "review.json": manifest({ items: ["colours", "banner"], ...(path === undefined ? {} : { path }) }),
+    "items/colours/item.json": item(),
+    "items/banner/item.json": item({ title: "A banner on a failed save" }),
+  });
+
+  it("is kept as written, trimmed, and is null when review.json gives none", () => {
+    expect(
+      parsed(
+        copyWith([
+          { why: "  Colour tokens by job ", items: ["colours"] },
+          { why: "Failed saves", items: ["banner"] },
+        ]),
+      ).path,
+    ).toEqual([
+      { why: "Colour tokens by job", items: ["colours"] },
+      { why: "Failed saves", items: ["banner"] },
+    ]);
+    expect(parsed(copyWith(undefined)).path).toBeNull();
+    expect(parsed(copyWith([])).path).toEqual([]);
+  });
+
+  it("refuses each rule a group breaks, with a pointer to the place", () => {
+    const result = parseWorkingCopy(
+      copyWith([
+        { why: "   ", items: ["colours"] },
+        { why: "Six words is one too many", items: [] },
+        { why: "Failed saves", items: ["banner", "banner"] },
+        { why: "Five words are just enough", items: ["colours"] },
+      ]),
+      REVIEW,
+    );
+    expect(result.ok ? [] : result.issues.map((i) => [i.code, i.file, i.pointer, i.message])).toEqual([
+      ["invalid_path", "review.json", "/path/0/why", "this group has no why; say in at most 5 words why its items belong together"],
+      ["invalid_path", "review.json", "/path/1/why", "the why is 6 words, over the limit of 5; cut it"],
+      ["invalid_path", "review.json", "/path/1/items", "this group has no items; name at least one, or delete the group"],
+      ["invalid_path", "review.json", "/path/2/items/1", "banner is named twice in this group; name it once"],
+      ["invalid_path", "review.json", "/path/3/items/0", "colours is already in the group at /path/0; an item belongs in one group"],
+    ]);
+  });
+
+  it("refuses an id that could not name an item, as it does in items", () => {
+    const about = issuesOf(copyWith([{ why: "Failed saves", items: ["Bad_Id"] }])).filter((i) => i.file === "review.json");
+    expect(about).toEqual([{ code: "invalid_manifest", file: "review.json", pointer: "/path/0/items/0" }]);
+  });
+
+  it("checks a why against the voice rules, and still takes the path", () => {
+    const copy = parsed(
+      copyWith([
+        { why: "Vibrant `colour` tokens", items: ["colours"] },
+        { why: "Failed saves", items: ["banner"] },
+      ]),
+    );
+    expect(copy.path).toHaveLength(2);
+    expect(copy.warnings.map((w) => [w.code, w.severity, w.file, w.pointer])).toEqual([["style", "warning", "review.json", "/path/0/why"]]);
+  });
+});
+
 describe("emitWorkingCopy", () => {
-  const review: ReviewSummary = { id: REVIEW, projectId: "p_000000000000" as never, title: "Storefront", base: "main", tip: "ui/refresh", createdAt: "t", archivedAt: null };
+  const review: ReviewSummary = { id: REVIEW, projectId: "p_000000000000" as never, title: "Storefront", base: "main", tip: "ui/refresh", createdAt: "t", settledAt: null };
 
   it("round-trips through a commit with the same hash", () => {
     const source = parsed({
@@ -130,7 +237,7 @@ describe("emitWorkingCopy", () => {
       "items/colours/after.png": { blob: blob(5) },
     });
     const original = source.items[0]!;
-    const files = emitWorkingCopy({ review, chapters: source.chapters, order: ["colours" as ItemId, "other" as ItemId], items: [{ id: original.id, content: original.content }] });
+    const files = emitWorkingCopy({ review, chapters: source.chapters, order: ["colours" as ItemId, "other" as ItemId], path: null, items: [{ id: original.id, content: original.content }] });
     expect(Object.keys(files).sort()).toEqual([".gitignore", "GUIDE.md", "items/colours/after.png", "items/colours/item.json", "review.json"]);
     expect(files["items/colours/after.png"]).toEqual({ blob: blob(5) });
     expect(files["GUIDE.md"]).toEqual({ text: GUIDE });
@@ -140,6 +247,17 @@ describe("emitWorkingCopy", () => {
     const again = parsed(files);
     expect(again.items[0]?.hash).toBe(original.hash);
     expect(again.order).toEqual(["colours", "other"]);
+    expect(again.path).toBeNull();
+  });
+
+  it("writes a reading order into review.json, and leaves the key out when there is none", () => {
+    const source = parsed({ "review.json": manifest(), "items/colours/item.json": item() });
+    const path = [{ why: "Colour tokens by job", items: ["colours" as ItemId] }];
+    const files = emitWorkingCopy({ review, chapters: source.chapters, order: ["colours" as ItemId], path, items: source.items });
+    expect(JSON.parse((files["review.json"] as { text: string }).text).path).toEqual([{ why: "Colour tokens by job", items: ["colours"] }]);
+    expect(parsed(files).path).toEqual(path);
+    const none = emitWorkingCopy({ review, chapters: source.chapters, order: ["colours" as ItemId], path: null, items: source.items });
+    expect("path" in JSON.parse((none["review.json"] as { text: string }).text)).toBe(false);
   });
 
   it("hashes content whatever order its keys are written in, and differently when an image changes", () => {
@@ -160,5 +278,93 @@ describe("emitWorkingCopy", () => {
     expect(["notes.md", "scratch/items/a.json"].some(ownedByPull)).toBe(false);
     expect(manifestReview("{ nope")).toBeNull();
     expect(manifestReview(undefined)).toBeNull();
+  });
+});
+
+describe("parseDive", () => {
+  const SNIPPET = { file: "src/orders/saveFailure.ts", caption: "The fallback branch", code: "  return reason === null ? GENERIC : reason;\n" };
+  const dive = (fields: Record<string, unknown> = {}): string =>
+    JSON.stringify({ topic: "No-reason failures", answer: "The banner falls back to a generic message.", detail: "It reads the body first.", snippets: [SNIPPET], ...fields });
+  /** The issues a refused file draws, as an agent reads them. */
+  function refused(body: string) {
+    const result = parseDive(body);
+    if (result.ok) throw new Error("expected the dive to be refused");
+    return result.issues.map((i) => [i.code, i.file, i.pointer, i.message]);
+  }
+
+  it("reads the contract's shape, keeps a snippet's code as written, and trims the prose", () => {
+    expect(parseDive(dive({ topic: "  No-reason failures ", snippets: [{ ...SNIPPET, file: ".\\src\\orders\\saveFailure.ts" }] }))).toEqual({
+      ok: true,
+      content: {
+        topic: "No-reason failures",
+        answer: "The banner falls back to a generic message.",
+        detail: "It reads the body first.",
+        snippets: [{ file: "src/orders/saveFailure.ts", caption: "The fallback branch", code: "  return reason === null ? GENERIC : reason;\n" }],
+      },
+    });
+  });
+
+  it("fills in the detail and the snippets a dive leaves out", () => {
+    expect(parseDive(JSON.stringify({ topic: "No-reason failures", answer: "It falls back." }))).toEqual({ ok: true, content: { topic: "No-reason failures", answer: "It falls back.", detail: null, snippets: [] } });
+    expect(parseDive(dive({ detail: "  ", snippets: [] }))).toEqual({ ok: true, content: { topic: "No-reason failures", answer: "The banner falls back to a generic message.", detail: null, snippets: [] } });
+    expect(parseDive(dive({ detail: null }))).toMatchObject({ ok: true, content: { detail: null } });
+  });
+
+  it("refuses a file that is not JSON", () => {
+    expect(refused("{ topic: ")).toEqual([["invalid_json", "dive.json", null, expect.stringMatching(/^not valid JSON/)]]);
+  });
+
+  it("reads a file that starts with a byte order mark, as Windows PowerShell 5.1 writes one", () => {
+    expect(parseDive(`\uFEFF${dive()}`)).toEqual({
+      ok: true,
+      content: {
+        topic: "No-reason failures",
+        answer: "The banner falls back to a generic message.",
+        detail: "It reads the body first.",
+        snippets: [{ file: "src/orders/saveFailure.ts", caption: "The fallback branch", code: "  return reason === null ? GENERIC : reason;\n" }],
+      },
+    });
+    // One mark is taken off. A second one is not JSON.
+    expect(refused(`\uFEFF\uFEFF${dive()}`)).toEqual([["invalid_json", "dive.json", null, expect.stringMatching(/^not valid JSON/)]]);
+  });
+
+  it("refuses each fault of the shape, with a pointer to the place", () => {
+    expect(refused(JSON.stringify({ topic: "No-reason failures" }))).toEqual([["invalid_dive", "dive.json", "/answer", 'missing "answer"']]);
+    expect(refused(dive({ answer: "  " }))).toEqual([["invalid_dive", "dive.json", "/answer", "must not be empty"]]);
+    expect(refused(dive({ topic: "" }))).toEqual([["invalid_dive", "dive.json", "/topic", "must not be empty"]]);
+    expect(refused(dive({ question: "Which part?" }))).toEqual([["invalid_dive", "dive.json", "", 'Unrecognized key: "question"']]);
+    expect(refused(dive({ snippets: [{ file: SNIPPET.file, caption: SNIPPET.caption }] }))).toEqual([["invalid_dive", "dive.json", "/snippets/0/code", 'missing "code"']]);
+    expect(refused(dive({ snippets: [{ ...SNIPPET, code: " \n" }] }))).toEqual([["invalid_dive", "dive.json", "/snippets/0/code", "must not be empty"]]);
+    expect(refused(dive({ snippets: [{ file: SNIPPET.file, code: SNIPPET.code }] }))).toEqual([["invalid_dive", "dive.json", "/snippets/0/caption", 'missing "caption"']]);
+    expect(refused(dive({ snippets: [SNIPPET, { ...SNIPPET, file: "../outside.ts" }] }))).toEqual([["invalid_dive", "dive.json", "/snippets/1/file", "a repo-relative file path, such as src/app/main.ts"]]);
+    expect(refused(dive({ snippets: [{ ...SNIPPET, line: 12 }] }))).toEqual([["invalid_dive", "dive.json", "/snippets/0", 'Unrecognized key: "line"']]);
+  });
+
+  it("takes each field at its cap, and refuses it one over", () => {
+    const code = (length: number) => "x".repeat(length);
+    expect(parseDive(dive({ topic: code(120), answer: code(1000), detail: code(8000), snippets: Array.from({ length: 8 }, () => ({ ...SNIPPET, code: code(8000) })) })).ok).toBe(true);
+    expect(refused(dive({ topic: code(121) }))).toEqual([["invalid_dive", "dive.json", "/topic", "must be at most 120 characters"]]);
+    expect(refused(dive({ answer: code(1001) }))).toEqual([["invalid_dive", "dive.json", "/answer", "must be at most 1,000 characters"]]);
+    expect(refused(dive({ detail: code(8001) }))).toEqual([["invalid_dive", "dive.json", "/detail", "must be at most 8,000 characters"]]);
+    expect(refused(dive({ snippets: [{ ...SNIPPET, code: code(8001) }] }))).toEqual([["invalid_dive", "dive.json", "/snippets/0/code", "must be at most 8,000 characters"]]);
+    expect(refused(dive({ snippets: Array.from({ length: 9 }, () => SNIPPET) }))).toEqual([["invalid_dive", "dive.json", "/snippets", "a dive holds at most 8 snippets"]]);
+  });
+
+  it("reports every fault at once", () => {
+    expect(refused(dive({ topic: "", answer: "x".repeat(1001), snippets: [{ ...SNIPPET, file: "/etc/passwd" }] })).map(([code, , pointer]) => [code, pointer])).toEqual([
+      ["invalid_dive", "/topic"],
+      ["invalid_dive", "/answer"],
+      ["invalid_dive", "/snippets/0/file"],
+    ]);
+  });
+
+  it("hashes a dive by what it says, whatever order its keys are written in", () => {
+    const one = parseDive(dive());
+    const reordered = parseDive(JSON.stringify({ snippets: [{ code: SNIPPET.code, caption: SNIPPET.caption, file: SNIPPET.file }], detail: "It reads the body first.", answer: "The banner falls back to a generic message.", topic: "No-reason failures" }));
+    const other = parseDive(dive({ answer: "The banner falls back to a generic message, always." }));
+    if (!one.ok || !reordered.ok || !other.ok) throw new Error("expected each dive to parse");
+    expect(diveHash(one.content)).toBe(diveHash(reordered.content));
+    expect(diveHash(one.content)).not.toBe(diveHash(other.content));
+    expect(diveHash(one.content)).toMatch(/^[0-9a-f]{64}$/);
   });
 });

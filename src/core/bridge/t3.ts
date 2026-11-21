@@ -3,24 +3,13 @@ import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
 import { z } from "zod";
 import { zBranded } from "../parse";
-import {
-  parseRunId,
-  parseThreadId,
-  REF_PATTERN,
-  THREAD_ID_PATTERN,
-  type AgentBridge,
-  type SendResult,
-  type SnapshotResult,
-  type StartResult,
-  type ThreadId,
-  type ThreadSnapshot,
-  type ThreadStatus,
-} from "../types";
+import { parseThreadId, REF_PATTERN, type AgentBridge, type SendResult, type StartResult, type StatusResult } from "../types";
 
 const TIMEOUT_MS = 15_000;
+/** A status reading is asked for every 3 s while a dive is in progress, so one that takes longer than this is given up on. */
+const STATUS_TIMEOUT_MS = 5000;
 /** A start that makes a worktree checks the repo out first, which a large repo takes a while over. */
 const START_TIMEOUT_MS = 120_000;
-const MISSING = /is no longer available/;
 
 const WINDOWS = process.platform === "win32";
 
@@ -28,66 +17,6 @@ export function resolveT3Cli(env: NodeJS.ProcessEnv = process.env, platform: Nod
   const fallback =
     platform === "win32" ? win32.join(env.USERPROFILE ?? homedir(), ".t3", "bin", "t3.cmd") : posix.join(env.HOME ?? homedir(), ".t3", "bin", "t3");
   return env.REVIEW_T3_CLI || env.T3CODE_CLI_PATH || fallback;
-}
-
-const runIdOrNull = zBranded(z.string(), parseRunId, "run id")
-  .nullable()
-  .optional()
-  .transform((v) => v ?? null);
-
-const textOrNull = z
-  .string()
-  .nullable()
-  .optional()
-  .transform((v) => (v === undefined || v === null || v === "" ? null : v));
-
-const threadShape = z.object({
-  threadId: zBranded(z.string(), parseThreadId, "thread id"),
-  projectId: z.string(),
-  title: z.string(),
-  link: z.string(),
-  status: z.string(),
-  activeRunId: runIdOrNull,
-  latestRunId: runIdOrNull,
-  pendingRequestCount: z.number().int().nonnegative(),
-  worktreePath: textOrNull,
-  branch: textOrNull,
-});
-
-const showShape = z.object({
-  thread: threadShape,
-  messages: z.array(z.object({ role: z.string(), runId: runIdOrNull, text: z.string() })),
-});
-
-/** T3 reports an idle thread whose run finished as `waiting`, which reads here as completed. */
-const STATUSES: ReadonlyMap<string, ThreadStatus> = new Map([
-  ["running", "running"],
-  ["completed", "completed"],
-  ["waiting", "completed"],
-  ["failed", "failed"],
-]);
-
-function toSnapshot(raw: z.infer<typeof showShape>): ThreadSnapshot {
-  const t = raw.thread;
-  return {
-    thread: {
-      threadId: t.threadId,
-      projectId: t.projectId,
-      title: t.title,
-      link: t.link,
-      status: STATUSES.get(t.status) ?? "unknown",
-      activeRunId: t.activeRunId,
-      latestRunId: t.latestRunId,
-      pendingRequestCount: t.pendingRequestCount,
-      worktreePath: t.worktreePath,
-      branch: t.branch,
-    },
-    messages: raw.messages.map((m) => ({
-      role: m.role === "user" || m.role === "assistant" ? m.role : "other",
-      runId: m.runId,
-      text: m.text,
-    })),
-  };
 }
 
 type Run = { code: number | null; stdout: string; stderr: string; timedOut: boolean };
@@ -132,6 +61,25 @@ function runThread(cli: string, args: readonly string[], stdin: string, timeoutM
 }
 
 const startShape = z.object({ threadId: zBranded(z.string(), parseThreadId, "thread id") });
+/** All the bridge reads of `thread show`: where the thread is in T3. */
+const showShape = z.object({ thread: z.object({ link: z.string() }) });
+/**
+ * All the bridge reads of `thread show` for a dive's status. It names no message field, so no message is ever parsed.
+ * `status` is T3's own word, kept as a string, since T3 may grow one the app has not seen.
+ */
+const statusShape = z.object({
+  thread: z.object({
+    status: z.string(),
+    activeRunId: z.string().nullable(),
+    latestRunId: z.string().nullable(),
+    pendingRequestCount: z.number().default(0),
+    link: z.string().optional(),
+  }),
+});
+/** What `thread show` says of a thread T3 no longer has. */
+const THREAD_GONE = /is no longer available/i;
+/** A link the window can follow: its open handler passes only these to the browser, so any other string would be a dead button. */
+const WEB_LINK = /^https?:\/\/./i;
 
 const TITLE_MAX = 80;
 
@@ -162,34 +110,15 @@ const describeFailure = (run: Run, timeoutMs: number): string =>
     ? `t3 did not answer within ${timeoutMs / 1000} s`
     : run.stderr.trim() || run.stdout.trim() || `t3 exited with code ${run.code ?? "unknown"}`;
 
-export function createT3Bridge(options: { cli?: string; timeoutMs?: number; startTimeoutMs?: number } = {}): AgentBridge {
+export function createT3Bridge(options: { cli?: string; timeoutMs?: number; startTimeoutMs?: number; statusTimeoutMs?: number } = {}): AgentBridge {
   const cli = options.cli ?? resolveT3Cli();
   const timeoutMs = options.timeoutMs ?? TIMEOUT_MS;
   const startTimeoutMs = options.startTimeoutMs ?? START_TIMEOUT_MS;
+  const statusTimeoutMs = options.statusTimeoutMs ?? STATUS_TIMEOUT_MS;
   const usable = !WINDOWS || !/["%\r\n]/.test(cli);
   const unusable = `the t3 CLI path ${JSON.stringify(cli)} contains characters cmd.exe would misread`;
 
-  const checked = (thread: ThreadId): string | null => (!usable ? unusable : THREAD_ID_PATTERN.test(thread) ? null : `"${thread}" is not a T3 thread id`);
-
   return {
-    async send(thread, message): Promise<SendResult> {
-      const refused = checked(thread);
-      if (refused !== null) return { kind: "failed", error: refused };
-      const run = await runThread(cli, ["send", thread, "-"], message, timeoutMs);
-      return run.code === 0 && !run.timedOut ? { kind: "sent" } : { kind: "failed", error: describeFailure(run, timeoutMs) };
-    },
-
-    async snapshot(thread, { messages }): Promise<SnapshotResult> {
-      const refused = checked(thread);
-      if (refused !== null) return { kind: "failed", error: refused };
-      const run = await runThread(cli, ["show", thread, "--json", "--messages", String(Math.trunc(messages))], "", timeoutMs);
-      if (run.code !== 0 || run.timedOut) {
-        return MISSING.test(run.stderr) ? { kind: "missing" } : { kind: "failed", error: describeFailure(run, timeoutMs) };
-      }
-      const parsed = parseJson(run.stdout, showShape, "show");
-      return parsed.ok ? { kind: "found", snapshot: toSnapshot(parsed.value) } : { kind: "failed", error: parsed.error };
-    },
-
     async start({ cwd, title, message, worktree }): Promise<StartResult> {
       if (!usable) return { kind: "failed", error: unusable };
       if (worktree !== null && !(REF_PATTERN.test(worktree.base) && REF_PATTERN.test(worktree.branch))) {
@@ -210,6 +139,40 @@ export function createT3Bridge(options: { cli?: string; timeoutMs?: number; star
       if (run.code !== 0 || run.timedOut) return { kind: "failed", error: describeFailure(run, limit) };
       const parsed = parseJson(run.stdout, startShape, "start");
       return parsed.ok ? { kind: "started", thread: parsed.value.threadId } : { kind: "failed", error: parsed.error };
+    },
+
+    /** One `thread show`, since `thread start` doesn't print the link. The id goes on a command line, so its pattern is checked again here. */
+    async link(thread): Promise<string | null> {
+      if (!usable || parseThreadId(thread) === null) return null;
+      const run = await runThread(cli, ["show", thread, "--json", "--messages", "1"], "", timeoutMs);
+      if (run.code !== 0 || run.timedOut) return null;
+      const parsed = parseJson(run.stdout, showShape, "show");
+      return parsed.ok && WEB_LINK.test(parsed.value.thread.link) ? parsed.value.thread.link : null;
+    },
+
+    /** `thread send <id> -`, with the message on stdin and no `--wait`. The id goes on a command line, so its pattern is checked again here. */
+    async send(thread, message): Promise<SendResult> {
+      if (!usable) return { kind: "failed", error: unusable };
+      if (parseThreadId(thread) === null) return { kind: "failed", error: `"${thread}" is not a T3 thread id` };
+      const run = await runThread(cli, ["send", thread, "-"], message, timeoutMs);
+      return run.code === 0 && !run.timedOut ? { kind: "sent" } : { kind: "failed", error: describeFailure(run, timeoutMs) };
+    },
+
+    /**
+     * The `thread show` that `link` runs, read for the thread's status alone. A thread T3 no longer has is `gone`. Any
+     * other failure, a timeout and an answer the bridge can't read are `unreachable`, which says nothing about a run.
+     */
+    async status(thread): Promise<StatusResult> {
+      if (!usable) return { kind: "unreachable", error: unusable };
+      if (parseThreadId(thread) === null) return { kind: "unreachable", error: `"${thread}" is not a T3 thread id` };
+      const run = await runThread(cli, ["show", thread, "--json", "--messages", "1"], "", statusTimeoutMs);
+      if (run.code !== 0 || run.timedOut) {
+        return !run.timedOut && THREAD_GONE.test(run.stderr + run.stdout) ? { kind: "gone" } : { kind: "unreachable", error: describeFailure(run, statusTimeoutMs) };
+      }
+      const parsed = parseJson(run.stdout, statusShape, "show");
+      if (!parsed.ok) return { kind: "unreachable", error: parsed.error };
+      const { status, activeRunId, latestRunId, pendingRequestCount, link } = parsed.value.thread;
+      return { kind: "ok", status: { status, activeRunId, latestRunId, pending: pendingRequestCount, link: link !== undefined && WEB_LINK.test(link) ? link : null } };
     },
   };
 }

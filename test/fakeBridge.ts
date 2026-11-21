@@ -1,92 +1,64 @@
-import type { AgentBridge, RunId, SendResult, SnapshotResult, StartInput, StartResult, ThreadId, ThreadInfo, ThreadMessage } from "../src/core/types";
-
-type FakeThread = { info: ThreadInfo; messages: ThreadMessage[]; missing: boolean };
+import type { AgentBridge, SendResult, StartInput, StartResult, StatusResult, ThreadId, ThreadStatus } from "../src/core/types";
 
 /**
- * An in-memory T3 for service tests. `sendMode` picks what the next sends do: deliver, fail without delivering,
- * deliver and still report failure (the CLI lost the reply), or hang until `release()`. `startMode` does the same for
- * `thread start`. `onStart` runs for each start that delivers, which a test uses to make the worktree's branch as T3
- * would.
+ * An in-memory T3 for service tests. `startMode` picks what the next starts do: deliver, fail without delivering,
+ * deliver and still report failure (the CLI lost the reply), or hang until `release()`. `onStart` runs for each start
+ * that delivers, which a test uses to make the worktree's branch as T3 would. `sendMode` picks whether a message to a
+ * thread that exists is delivered, fails, or hangs until `release()` and then does what the mode says by then.
+ *
+ * A thread's run moves the way the real T3 was measured to move it, and never by itself: a start leaves run 1
+ * preparing, a delivered send starts the next run on an idle thread and queues one on a busy thread, and a test ends a
+ * run with `finish`.
  */
 export class FakeBridge implements AgentBridge {
-  readonly threads = new Map<ThreadId, FakeThread>();
-  readonly sent: { thread: ThreadId; message: string }[] = [];
-  sendMode: "deliver" | "fail" | "deliver_then_fail" | "hang" = "deliver";
-  snapshotFails = false;
-  snapshotCalls = 0;
   startMode: "deliver" | "fail" | "deliver_then_fail" | "hang" = "deliver";
   onStart: ((input: StartInput) => void) | null = null;
   /** The folders T3 knows as projects. Null means it knows every folder; otherwise a start from outside them is refused as T3 refuses it. */
   projects: string[] | null = null;
+  /** Whether T3 says where a thread's page is. False is a `thread show` that failed. */
+  linkAnswers = true;
+  /** Whether an asking for a thread's page hangs until `release()`, as a slow `thread show` would. */
+  linkHangs = false;
   /** Every folder a start was tried from, refused ones included. */
   readonly tried: string[] = [];
   readonly started: (StartInput & { readonly thread: ThreadId })[] = [];
-  #nextThread = 1;
+  /** Every thread whose page was asked for, in order. */
+  readonly linked: ThreadId[] = [];
+  sendMode: "deliver" | "fail" | "hang" = "deliver";
+  /** False makes a delivered send leave the thread as it was, for the one test that needs an idle reading right after a send. */
+  sendStartsRun = true;
+  /** Every message a thread got after its first, in order. One that failed is not here. */
+  readonly sent: { readonly thread: ThreadId; readonly message: string }[] = [];
+  /**
+   * What `status` answers for each thread. A start that delivers sets preparing with run 1 active, and the link `link()`
+   * gives for the thread. A thread with no entry reads gone.
+   */
+  readonly statuses = new Map<ThreadId, StatusResult>();
+  /** Every thread whose status was asked, in order. */
+  readonly asked: ThreadId[] = [];
+  /** A status call made while this is true takes its answer at once and gives it at `release()`, as a slow `thread show` would. */
+  statusHangs = false;
+  /** How many runs each thread has had, a queued one included. */
+  readonly #runs = new Map<ThreadId, number>();
   #held: (() => void)[] = [];
 
-  add(id: string, fields: Partial<ThreadInfo> = {}): ThreadId {
-    const threadId = id as ThreadId;
-    this.threads.set(threadId, {
-      info: {
-        threadId,
-        projectId: "fake-project",
-        title: "Thread",
-        link: `https://app.t3.codes/threads/p/${id}`,
-        status: "completed",
-        activeRunId: null,
-        latestRunId: null,
-        pendingRequestCount: 0,
-        worktreePath: null,
-        branch: null,
-        ...fields,
-      },
-      messages: [],
-      missing: false,
-    });
-    return threadId;
-  }
-
-  thread(id: ThreadId): FakeThread {
-    const t = this.threads.get(id);
-    if (t === undefined) throw new Error(`no fake thread ${id}`);
-    return t;
-  }
-
-  /** A run begins and takes every message that was waiting. */
-  startRun(id: ThreadId, run: string, pendingRequestCount = 0): void {
-    const t = this.thread(id);
-    const runId = run as RunId;
-    t.messages = t.messages.map((m) => (m.runId === null ? { ...m, runId } : m));
-    t.info = { ...t.info, status: "running", activeRunId: runId, latestRunId: runId, pendingRequestCount };
-  }
-
-  ask(id: ThreadId): void {
-    const t = this.thread(id);
-    t.info = { ...t.info, pendingRequestCount: 1 };
-  }
-
-  reply(id: ThreadId, text: string): void {
-    const t = this.thread(id);
-    t.messages.push({ role: "assistant", runId: t.info.latestRunId, text });
-  }
-
-  endRun(id: ThreadId, status: "completed" | "failed" = "completed"): void {
-    const t = this.thread(id);
-    t.info = { ...t.info, status, activeRunId: null, pendingRequestCount: 0 };
+  /** How many calls are waiting for `release()`. */
+  get held(): number {
+    return this.#held.length;
   }
 
   release(): void {
     for (const resolve of this.#held.splice(0)) resolve();
   }
 
-  async send(thread: ThreadId, message: string): Promise<SendResult> {
-    const t = this.threads.get(thread);
-    if (t === undefined || t.missing) return { kind: "failed", error: `Thread ${thread} is no longer available.` };
-    if (this.sendMode === "hang") await new Promise<void>((resolve) => this.#held.push(resolve));
-    if (this.sendMode === "fail") return { kind: "failed", error: "t3 did not answer within 15 s" };
-    t.messages.push({ role: "user", runId: null, text: message });
-    this.sent.push({ thread, message });
-    return this.sendMode === "deliver_then_fail" ? { kind: "failed", error: "t3 did not answer within 15 s" } : { kind: "sent" };
+  #runId(thread: ThreadId, ordinal: number): string {
+    return `run:${thread}:ordinal:${ordinal}`;
+  }
+
+  /** Changes what a thread's status reads. A thread that reads gone or unreachable has no status to change. */
+  #change(thread: ThreadId, edit: (status: ThreadStatus) => ThreadStatus): void {
+    const now = this.statuses.get(thread);
+    if (now?.kind === "ok") this.statuses.set(thread, { kind: "ok", status: edit(now.status) });
   }
 
   async start(input: StartInput): Promise<StartResult> {
@@ -97,21 +69,68 @@ export class FakeBridge implements AgentBridge {
       return { kind: "failed", error: "No T3 Code project matches '.'. Pass a project id or a path inside a project." };
     }
     this.onStart?.(input);
-    const thread = this.add(`f0000000-0000-4000-8000-${String(this.#nextThread++).padStart(12, "0")}`, {
-      title: input.title,
-      worktreePath: input.worktree === null ? null : `${input.cwd}/.fake-worktree`,
-      branch: input.worktree?.branch ?? null,
-    });
-    this.thread(thread).messages.push({ role: "user", runId: null, text: input.message });
+    const thread = `f0000000-0000-4000-8000-${String(this.started.length + 1).padStart(12, "0")}` as ThreadId;
     this.started.push({ ...input, thread });
+    this.#runs.set(thread, 1);
+    const run = this.#runId(thread, 1);
+    this.statuses.set(thread, { kind: "ok", status: { status: "preparing", activeRunId: run, latestRunId: run, pending: 0, link: `https://app.t3.codes/threads/fake/${thread}` } });
     return this.startMode === "deliver_then_fail" ? { kind: "failed", error: "t3 did not answer within 15 s" } : { kind: "started", thread };
   }
 
-  async snapshot(thread: ThreadId, { messages }: { messages: number }): Promise<SnapshotResult> {
-    this.snapshotCalls += 1;
-    if (this.snapshotFails) return { kind: "failed", error: "t3 did not answer within 15 s" };
-    const t = this.threads.get(thread);
-    if (t === undefined || t.missing) return { kind: "missing" };
-    return { kind: "found", snapshot: { thread: t.info, messages: t.messages.slice(-messages) } };
+  async link(thread: ThreadId): Promise<string | null> {
+    this.linked.push(thread);
+    if (this.linkHangs) await new Promise<void>((resolve) => this.#held.push(resolve));
+    return this.linkAnswers ? `https://app.t3.codes/threads/fake/${thread}` : null;
+  }
+
+  async send(thread: ThreadId, message: string): Promise<SendResult> {
+    if (this.sendMode === "hang") await new Promise<void>((resolve) => this.#held.push(resolve));
+    if (this.sendMode === "fail") return { kind: "failed", error: "t3 did not answer within 15 s" };
+    if (this.statuses.get(thread)?.kind === "gone") return { kind: "failed", error: `Thread ${thread} was not found.` };
+    this.sent.push({ thread, message });
+    if (this.sendStartsRun) {
+      const ordinal = (this.#runs.get(thread) ?? 0) + 1;
+      this.#runs.set(thread, ordinal);
+      const run = this.#runId(thread, ordinal);
+      // T3 has made the run by the time send returns: active at once on an idle thread, queued behind the run on a busy one.
+      this.#change(thread, (status) => (status.activeRunId === null ? { ...status, status: "running", activeRunId: run, latestRunId: run } : { ...status, latestRunId: run }));
+    }
+    return { kind: "sent" };
+  }
+
+  async status(thread: ThreadId): Promise<StatusResult> {
+    this.asked.push(thread);
+    const answer = this.statuses.get(thread) ?? { kind: "gone" };
+    if (this.statusHangs) await new Promise<void>((resolve) => this.#held.push(resolve));
+    return answer;
+  }
+
+  /** The active run reads running, as a prepared run does. */
+  run(thread: ThreadId): void {
+    this.#change(thread, (status) => ({ ...status, status: "running" }));
+  }
+
+  /** The active run ends. A run queued behind it takes over and reads running. With none queued the thread is idle. */
+  finish(thread: ThreadId, failed = false): void {
+    this.#change(thread, (status) => {
+      const next = Number(status.activeRunId?.split(":").at(-1)) + 1;
+      const queued = status.activeRunId !== null && Number(status.latestRunId?.split(":").at(-1)) >= next;
+      return queued ? { ...status, status: "running", activeRunId: this.#runId(thread, next) } : { ...status, status: failed ? "failed" : "completed", activeRunId: null };
+    });
+  }
+
+  /** How many requests of the agent's own wait on Rob in T3. */
+  request(thread: ThreadId, count: number): void {
+    this.#change(thread, (status) => ({ ...status, pending: count }));
+  }
+
+  /** T3 no longer has the thread: its status answers gone, and a send to it fails as T3's does. */
+  gone(thread: ThreadId): void {
+    this.statuses.set(thread, { kind: "gone" });
+  }
+
+  /** T3 doesn't answer for the thread's status. A send to it still goes through. */
+  unreachable(thread: ThreadId): void {
+    this.statuses.set(thread, { kind: "unreachable", error: "t3 did not answer within 5 s" });
   }
 }

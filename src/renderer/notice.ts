@@ -1,9 +1,21 @@
 import type { RobAction } from "../core/types";
 
-/** A failure notice: what Rob tried, then why it didn't happen. A success one says what it did, for a step whose result shows nowhere else. */
-export type Notice = { readonly title: string; readonly detail: string; readonly tone?: "success" };
+/**
+ * A notice at the foot of the page. A failure says what Rob tried, then why it didn't happen, and stays until he closes
+ * it. A success says what the app did, for a step whose result shows nowhere else, and news says what changed while he
+ * looked elsewhere. Those two go by themselves, after `ms` when it is given. `action` is one way on from the notice,
+ * such as Undo.
+ */
+export type Notice = {
+  readonly title: string;
+  readonly detail: string;
+  readonly tone?: "success" | "info";
+  readonly action?: { readonly label: string; readonly run: () => void };
+  /** How long it shows before it goes by itself. */
+  readonly ms?: number;
+};
 
-type Step = "list" | "load" | "item" | "diff" | "new_review" | "skill" | "repo";
+type Step = "list" | "load" | "item" | "diff" | "new_review" | "skill" | "repo" | "dive" | "ask_again";
 
 const STEP: Record<Step, string> = {
   list: "Couldn't refresh the reviews",
@@ -13,6 +25,8 @@ const STEP: Record<Step, string> = {
   new_review: "Couldn't start the review",
   skill: "Couldn't reinstall the skill",
   repo: "Couldn't read that folder",
+  dive: "Couldn't start the dive",
+  ask_again: "Couldn't ask the dive again",
 };
 
 /** The step that failed, named as Rob took it, so a notice that came while he looked elsewhere still says what was lost. */
@@ -25,8 +39,6 @@ export function failedTitle(action: RobAction | Step): string {
       return "Couldn't take the approval back";
     case "start_thread":
       return "Couldn't start the thread";
-    case "send":
-      return "Couldn't send the follow-up";
     case "retry_start":
       return "Couldn't start the thread again";
     case "close_thread":
@@ -34,14 +46,24 @@ export function failedTitle(action: RobAction | Step): string {
     case "reopen_thread":
       return "Couldn't reopen the thread";
     case "check":
-      return "Couldn't check the threads";
+      return "Couldn't check git";
     case "set_draft":
       return "Couldn't keep the draft";
     case "set_refs":
       return "Couldn't change the branches";
     case "rename":
       return "Couldn't rename the review";
-    case "archive":
-      return action.archived ? "Couldn't archive the review" : "Couldn't bring the review back";
+    case "settle":
+      return action.settled ? "Couldn't settle the review" : "Couldn't bring the review back";
+    case "answer_dive":
+      return "Couldn't send your words to the dive";
+    case "retry_dive":
+      return "Couldn't retry the dive";
+    case "drop_dive":
+      return "Couldn't discard the dive";
+    case "remove_dive":
+      return "Couldn't remove the dive";
+    case "restore_dive":
+      return "Couldn't put the dive back";
   }
 }

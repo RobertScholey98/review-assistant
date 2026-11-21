@@ -19,7 +19,7 @@ function inline(nodes: readonly Inline[]): ReactNode {
   );
 }
 
-/** An agent's message, drawn from the markdown subset as elements. Nothing in it is parsed as HTML. */
+/** An agent's Markdown, drawn from the subset as elements. Nothing in it is parsed as HTML. */
 export function Markdown({ source, className }: { source: string; className?: string }) {
   const blocks = useMemo(() => parseMarkdown(source), [source]);
   return (

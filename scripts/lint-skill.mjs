@@ -2,7 +2,12 @@
 //   - its frontmatter and its links
 //   - every `review` command and flag it names is in `review --help`
 //   - every issue and failure code the server can send has a row in the loop reference, and no row names a code that is gone
-//   - its worked example is a working copy the server's own validator accepts
+//   - its voice reference lists the validator's banned words and limits exactly, and keeps to its own rules
+//   - its worked example is a working copy the server's own validator accepts, draws no warning, and places every item in its reading order
+//   - it gives a reading-order group's why the validator's word limit
+//   - its dive limits and its table of sections are the validator's, and its worked dive lands with no warning
+//   - the limits it gives `review ask` and the caps it gives dive.json are the server's
+//   - it names every first line the app sends a dive's thread
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -86,7 +91,7 @@ console.log("CLI commands:", [...allowed.keys()].join(", "));
 expect(allowed.size > 0, "review --help lists its commands as indented `review <command>` lines");
 
 const used = new Map();
-const commands = [...allowed.keys()].join("|") || "new|list|context|pull|validate|commit|remove|note|import";
+const commands = [...allowed.keys()].join("|") || "new|list|context|pull|validate|commit|remove|import";
 for (const file of mdFiles) {
   for (const m of read(file).matchAll(new RegExp("\\breview (" + commands + ")\\b([^\\n`]*)", "g"))) {
     if (!used.has(m[1])) used.set(m[1], new Set());
@@ -97,7 +102,7 @@ for (const [command, flags] of used) {
   for (const flag of flags) expect(allowed.get(command)?.has(flag), `flag ${flag} on review ${command} is in review --help`);
   console.log(`review ${command} ${[...flags].join(" ")}`);
 }
-for (const command of ["new", "list", "context", "pull", "validate", "commit", "remove", "note"]) {
+for (const command of ["new", "list", "context", "pull", "validate", "commit", "remove", "ask", "dive"]) {
   expect(allowed.has(command), `review ${command} is in review --help`);
   expect(used.has(command), `the skill says how to use review ${command}`);
 }
@@ -120,13 +125,85 @@ for (const code of rows) {
   expect(issueCodes.includes(code) || failureCodes.includes(code) || freshness.includes(code), `review-loop.md's row \`${code}\` is a code src/core/types.ts still has`);
 }
 
+// ---- the validator, bundled as the server runs it ----
+
+const bundles = join(repo, "dist", "lint-skill");
+mkdirSync(bundles, { recursive: true });
+await build({
+  entryPoints: ["workingCopy", "voice", "types", "machines", "dives"].map((name) => join(repo, "src", "core", `${name}.ts`)),
+  outdir: bundles,
+  outExtension: { ".js": ".mjs" },
+  bundle: true,
+  format: "esm",
+  platform: "node",
+  target: "node22",
+  logLevel: "error",
+});
+const bundled = (name) => import(`${pathToFileURL(join(bundles, `${name}.mjs`)).href}?${Date.now()}`);
+const { parseWorkingCopy, parseDive, DIVE_MAX } = await bundled("workingCopy");
+const { BANNED_WORDS, LIMITS, WHY_WORDS, DIVE_LIMITS, styleFindings, diveIssues } = await bundled("voice");
+const { SECTION_HEADING } = await bundled("types");
+const { formatDiveMessage, formatDiveReply, formatDroppedMessage } = await bundled("machines");
+const { QUESTION_MAX, OPTIONS_MAX, OPTION_MAX } = await bundled("dives");
+
+// ---- the voice reference ----
+
+/** Each key of the validator's LIMITS: the field its row in voice.md names, and the unit the row counts in. */
+const LIMIT_ROWS = {
+  title: { field: "title", unit: "characters" },
+  summarySentences: { field: "summary", unit: "sentences" },
+  open: { field: "open", unit: "questions" },
+  excerpts: { field: "excerpts", unit: "excerpts" },
+};
+
+const voiceFile = join(skill, "references", "voice.md");
+expect(existsSync(voiceFile), "references/voice.md is there");
+expect(Array.isArray(BANNED_WORDS) && typeof styleFindings === "function" && LIMITS !== undefined, "src/core/voice.ts exports BANNED_WORDS, LIMITS and styleFindings");
+if (existsSync(voiceFile) && Array.isArray(BANNED_WORDS) && typeof styleFindings === "function" && LIMITS !== undefined) {
+  const voice = read(voiceFile);
+  const block = /^```banned-words\n([\s\S]*?)\n```$/m.exec(voice);
+  expect(block !== null, "voice.md lists the banned words in one fenced block marked banned-words");
+  const listed = (block?.[1] ?? "").split(/[\s,]+/).filter(Boolean);
+  const missing = BANNED_WORDS.filter((word) => !listed.includes(word));
+  const extra = listed.filter((word) => !BANNED_WORDS.includes(word));
+  expect(missing.length === 0, `voice.md lists every banned word of src/core/voice.ts; it lacks ${missing.join(", ")}`);
+  expect(extra.length === 0, `voice.md lists only the banned words of src/core/voice.ts; it adds ${extra.join(", ")}`);
+  expect(new Set(listed).size === listed.length, "voice.md lists each banned word once");
+
+  // The table has one row for each key of LIMITS, in its order, and a row's whole text is checked: the field, the
+  // number and the unit. A key with no entry in LIMIT_ROWS fails, so a new limit can't go untaught.
+  const table = /^\| Field \| Limit \|\n\|[-|]+\|\n((?:\|.*\n)*)/m.exec(voice);
+  expect(table !== null, "voice.md has a table of limits headed | Field | Limit |");
+  const rows = (table?.[1] ?? "").split("\n").filter(Boolean);
+  const expected = Object.entries(LIMITS).map(([key, limit]) => {
+    const row = LIMIT_ROWS[key];
+    expect(row !== undefined, `scripts/lint-skill.mjs names the field and the unit of LIMITS.${key} in LIMIT_ROWS`);
+    return row === undefined ? `| \`${key}\` | ${limit} |` : `| \`${row.field}\` | ${limit} ${row.unit} |`;
+  });
+  expect(JSON.stringify(rows) === JSON.stringify(expected), `voice.md's table of limits has the rows\n  ${expected.join("\n  ")}\ngot\n  ${rows.join("\n  ")}`);
+
+  // Its own prose keeps to the rules it gives. The fenced list of banned words is the one place they may stand.
+  const prose = voice.replace(/^```[\s\S]*?^```$/gm, "");
+  for (const text of prose.split("\n")) {
+    for (const finding of styleFindings(text)) expect(false, `${shown(voiceFile)}: its own prose breaks a rule: ${finding.message} in "${text.slice(0, 60)}"`);
+  }
+  console.log(`voice.md: ${listed.length} banned words, limits ${rows.map((row) => row.replace(/^\| `(.+)` \| (.+) \|$/, "$1 $2")).join(", ")}`);
+}
+
+// ---- the reading order ----
+
+expect(Number.isInteger(WHY_WORDS), "src/core/voice.ts exports WHY_WORDS");
+for (const file of mdFiles) {
+  for (const [, words] of read(file).matchAll(/at most (\d+) words/g)) {
+    expect(Number(words) === WHY_WORDS, `${shown(file)} gives a why at most ${WHY_WORDS} words, got ${words}`);
+  }
+}
+const whyLimit = (name) => read(join(skill, "references", name)).includes(`at most ${WHY_WORDS} words`);
+expect(whyLimit("writing-a-review.md") && whyLimit("review-loop.md"), `writing-a-review.md and review-loop.md each say a why is at most ${WHY_WORDS} words`);
+
 // ---- the worked example ----
 
 const example = join(skill, "references", "example");
-const bundle = join(repo, "dist", "lint-skill", "workingCopy.mjs");
-mkdirSync(dirname(bundle), { recursive: true });
-await build({ entryPoints: [join(repo, "src", "core", "workingCopy.ts")], outfile: bundle, bundle: true, format: "esm", platform: "node", target: "node22", logLevel: "error" });
-const { parseWorkingCopy } = await import(`${pathToFileURL(bundle).href}?${Date.now()}`);
 expect(typeof parseWorkingCopy === "function", "src/core/workingCopy.ts exports parseWorkingCopy");
 if (typeof parseWorkingCopy === "function") {
   const copy = {};
@@ -139,7 +216,147 @@ if (typeof parseWorkingCopy === "function") {
   expect(parsed.ok, `the worked example is a valid working copy${parsed.ok ? "" : `:\n  ${parsed.issues.map(line).join("\n  ")}`}`);
   if (parsed.ok) {
     expect(parsed.value.warnings.length === 0, `the worked example draws no warning:\n  ${parsed.value.warnings.map(line).join("\n  ")}`);
+    // The server checks a reading order against the review's items, which a parse alone doesn't know.
+    const ids = parsed.value.items.map((i) => i.id);
+    const placed = (parsed.value.path ?? []).flatMap((group) => group.items);
+    expect(parsed.value.path !== null && parsed.value.path.length > 0, "the worked example has a reading order");
+    expect(ids.every((id) => placed.includes(id)), `the worked example's reading order places every item; it leaves out ${ids.filter((id) => !placed.includes(id)).join(", ")}`);
+    expect(placed.every((id) => ids.includes(id)), `the worked example's reading order names only its own items; it adds ${placed.filter((id) => !ids.includes(id)).join(", ")}`);
     console.log(`example: ${parsed.value.items.length} item, ${parsed.value.chapters.length} chapter, ${parsed.value.blobs.length} images`);
+  }
+}
+
+// ---- dives ----
+
+/** Each key of the validator's DIVE_LIMITS: the part of a dive its row in voice.md names, and the unit the row counts in. */
+const DIVE_LIMIT_ROWS = {
+  topicWords: { part: "topic", unit: "words" },
+  answerSentences: { part: "answer", unit: "sentences" },
+  detailWords: { part: "detail", unit: "words" },
+  snippets: { part: "snippets", unit: "snippets" },
+};
+
+expect(DIVE_LIMITS !== undefined && typeof diveIssues === "function", "src/core/voice.ts exports DIVE_LIMITS and diveIssues");
+expect(typeof parseDive === "function", "src/core/workingCopy.ts exports parseDive");
+expect(SECTION_HEADING !== undefined, "src/core/types.ts exports SECTION_HEADING");
+if (DIVE_LIMITS !== undefined && existsSync(voiceFile)) {
+  // voice.md's table has one row for each key of DIVE_LIMITS, in its order. The skill's step that writes dive.json gives
+  // the same numbers, in the words `<n> <unit> or fewer`, so the two can't drift from the validator or from each other.
+  const table = /^\| Part of a dive \| Limit \|\n\|[-|]+\|\n((?:\|.*\n)*)/m.exec(read(voiceFile));
+  expect(table !== null, "voice.md has a table of a dive's limits headed | Part of a dive | Limit |");
+  const rows = (table?.[1] ?? "").split("\n").filter(Boolean);
+  const expected = Object.entries(DIVE_LIMITS).map(([key, limit]) => {
+    const row = DIVE_LIMIT_ROWS[key];
+    expect(row !== undefined, `scripts/lint-skill.mjs names the part and the unit of DIVE_LIMITS.${key} in DIVE_LIMIT_ROWS`);
+    return row === undefined ? `| \`${key}\` | ${limit} |` : `| \`${row.part}\` | ${limit} ${row.unit} |`;
+  });
+  expect(JSON.stringify(rows) === JSON.stringify(expected), `voice.md's table of a dive's limits has the rows\n  ${expected.join("\n  ")}\ngot\n  ${rows.join("\n  ")}`);
+  for (const [key, limit] of Object.entries(DIVE_LIMITS)) {
+    const row = DIVE_LIMIT_ROWS[key];
+    if (row === undefined) continue;
+    const said = new RegExp(`\`${row.part}\`[^.]*\\b${limit} ${row.unit} or fewer|\\b${limit} \`${row.part}\` or fewer`);
+    expect(said.test(skillMd), `SKILL.md gives a dive's ${row.part} ${limit} ${row.unit} or fewer`);
+  }
+  console.log(`a dive's limits: ${rows.map((row) => row.replace(/^\| `(.+)` \| (.+) \|$/, "$1 $2")).join(", ")}`);
+}
+
+if (SECTION_HEADING !== undefined) {
+  // The heading comes first in a row, so the check of codes above never reads a section id as one.
+  const table = /^\| Heading on the page \| Section id \| Holds \|\n\|[-|]+\|\n((?:\|.*\n)*)/m.exec(loop);
+  expect(table !== null, "review-loop.md has a table of sections headed | Heading on the page | Section id | Holds |");
+  const rows = (table?.[1] ?? "").split("\n").filter(Boolean).map((row) => row.replace(/^(\| [^|]+ \| [^|]+ \|).*$/, "$1"));
+  const expected = Object.entries(SECTION_HEADING).map(([id, heading]) => `| ${heading} | \`${id}\` |`);
+  expect(JSON.stringify(rows) === JSON.stringify(expected), `review-loop.md's table of sections has the rows\n  ${expected.join("\n  ")}\ngot\n  ${rows.join("\n  ")}`);
+}
+
+/** A number as the skill writes one, with a comma at the thousands. */
+const written = (n) => n.toLocaleString("en-GB");
+/** Whether `text` holds `phrase`. A phrase that opens with a number is not found inside a longer number. */
+const states = (text, phrase) => new RegExp(`(?<![\\d,])${phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(text);
+
+const askLimits = [QUESTION_MAX, OPTIONS_MAX, OPTION_MAX];
+expect(askLimits.every(Number.isInteger), "src/core/dives.ts exports QUESTION_MAX, OPTIONS_MAX and OPTION_MAX");
+if (askLimits.every(Number.isInteger)) {
+  // One sentence of review-loop.md gives all three, so the sentence is checked whole.
+  const said = `\`review ask\` takes one question of ${written(QUESTION_MAX)} characters at the most, and up to ${written(OPTIONS_MAX)} \`--option\` values of ${written(OPTION_MAX)} characters at the most`;
+  expect(loop.includes(said), `review-loop.md says: ${said}`);
+  console.log(`review ask: a question of ${QUESTION_MAX} characters, ${OPTIONS_MAX} options of ${OPTION_MAX}`);
+}
+
+/** Each key of the validator's DIVE_MAX: the field whose line in review-loop.md gives the cap, and the words the line gives it in. */
+const DIVE_CAP_ROWS = {
+  topic: { field: "topic", said: (cap) => `${cap} characters at the most` },
+  answer: { field: "answer", said: (cap) => `${cap} characters at the most` },
+  detail: { field: "detail", said: (cap) => `${cap} characters at the most` },
+  code: { field: "snippets", said: (cap) => `\`code\` of ${cap} characters at the most` },
+  snippets: { field: "snippets", said: (cap) => `holds ${cap} at the most` },
+};
+
+expect(DIVE_MAX !== undefined, "src/core/workingCopy.ts exports DIVE_MAX");
+if (DIVE_MAX !== undefined) {
+  // review-loop.md lists dive.json's fields one to a line, and a field's line gives its caps. A key with no entry in
+  // DIVE_CAP_ROWS fails, so a new cap can't go untaught.
+  for (const [key, cap] of Object.entries(DIVE_MAX)) {
+    const row = DIVE_CAP_ROWS[key];
+    expect(row !== undefined, `scripts/lint-skill.mjs names the field and the words of DIVE_MAX.${key} in DIVE_CAP_ROWS`);
+    if (row === undefined) continue;
+    const line = new RegExp(`^- \`${row.field}\` .*$`, "m").exec(loop)?.[0] ?? "";
+    expect(states(line, row.said(written(cap))), `review-loop.md's line for dive.json's \`${row.field}\` says: ${row.said(written(cap))}`);
+  }
+  console.log(`dive.json's caps: ${Object.entries(DIVE_MAX).map(([key, cap]) => `${key} ${written(cap)}`).join(", ")}`);
+}
+
+const diveFormatters = [formatDiveMessage, formatDiveReply, formatDroppedMessage];
+expect(diveFormatters.every((format) => typeof format === "function"), "src/core/machines.ts exports formatDiveMessage, formatDiveReply and formatDroppedMessage");
+if (diveFormatters.every((format) => typeof format === "function")) {
+  // The app's own formatters build each message, from the placeholders the skill writes for a review's id, a dive's
+  // number, an item's id and a question's number. So a first line the app starts to send can't go untaught, and
+  // review-loop.md's table can't keep one that is gone.
+  const to = { review: "<id>", dive: "<n>" };
+  const first = { ...to, item: "<item>", sectionHeading: "Summary", quote: "words", parentTopic: null, previous: null, cli: null, home: null };
+  const messages = [
+    formatDiveMessage(first),
+    formatDiveMessage({ ...first, parentTopic: "a topic" }),
+    formatDiveMessage({ ...first, previous: { n: "<n>", topic: "a topic" } }),
+    formatDiveReply({ ...to, turn: { kind: "words", text: "words", question: "<q>" } }),
+    formatDiveReply({ ...to, turn: { kind: "words", text: "words", question: null } }),
+    formatDiveReply({ ...to, turn: { kind: "retry" } }),
+    formatDroppedMessage(to.review, to.dive),
+  ];
+  const head = `[review] review ${to.review} `;
+  const lines = messages.map((message) => message.split("\n")[0]);
+  expect(lines.every((line) => line.startsWith(head)), `every message to a dive's thread starts ${head}`);
+  const endings = [...new Set(lines.map((line) => line.slice(head.length)))];
+
+  // The ending comes first in a row, in backticks. The check of codes above reads only a cell of lower-case letters,
+  // so it takes none of these for a code.
+  const table = /^\| The first line ends \| The turn is \|\n\|[-|]+\|\n((?:\|.*\n)*)/m.exec(loop);
+  expect(table !== null, "review-loop.md has a table of a dive's first lines headed | The first line ends | The turn is |");
+  const rows = (table?.[1] ?? "").split("\n").filter(Boolean).map((row) => row.replace(/^(\| [^|]+ \|).*$/, "$1"));
+  const expected = endings.map((ending) => `| \`${ending}\` |`);
+  expect(JSON.stringify(rows) === JSON.stringify(expected), `review-loop.md's table of a dive's first lines has the rows\n  ${expected.join("\n  ")}\ngot\n  ${rows.join("\n  ")}`);
+
+  // SKILL.md's list of branches names a first line by how it ends, and may leave the dive's number off.
+  const branches = /^Pick the branch that matches the turn:\n\n((?:- .*\n)+)/m.exec(skillMd)?.[1] ?? "";
+  expect(branches !== "", "SKILL.md lists its branches under the line: Pick the branch that matches the turn:");
+  // Only a bullet that sends a turn somewhere counts. The last bullet names `· words` too, for a turn with no first line.
+  const routing = branches.split("\n").filter((bullet) => bullet.startsWith("- For "));
+  const named = routing.flatMap((bullet) => [...bullet.matchAll(/`(· [^`]+)`/g)].map((m) => m[1]));
+  for (const ending of endings) expect(named.some((end) => ending.endsWith(end)), `SKILL.md's list of branches has one for a first line that ends \`${ending}\``);
+  console.log(`a dive's first lines: ${endings.join(", ")}`);
+}
+
+// The worked dive sits outside references/example/, which is read whole as a working copy.
+const diveFile = join(skill, "references", "example-dive.json");
+expect(existsSync(diveFile), "references/example-dive.json is there");
+if (existsSync(diveFile) && typeof parseDive === "function" && typeof diveIssues === "function") {
+  const parsed = parseDive(read(diveFile));
+  const line = (i) => `${i.file ?? "the worked dive"}${i.pointer ? `#${i.pointer}` : ""}: ${i.code}: ${i.message}`;
+  expect(parsed.ok, `the worked dive is a dive.json the server reads${parsed.ok ? "" : `:\n  ${parsed.issues.map(line).join("\n  ")}`}`);
+  if (parsed.ok) {
+    const warnings = diveIssues(parsed.content, "dive.json");
+    expect(warnings.length === 0, `the worked dive draws no warning:\n  ${warnings.map(line).join("\n  ")}`);
+    console.log(`worked dive: "${parsed.content.topic}", ${parsed.content.snippets.length} snippet`);
   }
 }
 

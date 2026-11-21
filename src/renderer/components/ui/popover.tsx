@@ -78,9 +78,14 @@ function PopoverHeader({ heading, description, icon }: { heading: React.ReactNod
  * A popover placed by its caller rather than a Popover's positioner, such as the pin composer at the element Rob
  * picked: the same surface, widths, padding and gap. It is a flex column like PopoverContent, so a long row truncates
  * inside it; a grid's track would widen to the row and run its controls past the box's edge.
+ *
+ * Its place comes from the caller's inline style, which may be set a render after it mounts, once it has been
+ * measured. Nothing transitions, so it is at that place at once: the surface's duration would otherwise slide it
+ * there, and keep it hidden for the instant in which its caller gives it the focus. A caller that scrolls it into view
+ * gets 8 px of the page around it.
  */
 function OverlayPanel({ size = "sm", ...props }: Omit<React.ComponentProps<"div">, "className"> & { size?: keyof typeof WIDTH }) {
-  return <div data-slot="overlay-panel" className={cn(overlaySurface(), "absolute z-popover flex flex-col gap-3 p-3 text-sm", WIDTH[size])} {...props} />
+  return <div data-slot="overlay-panel" className={cn(overlaySurface(), "absolute z-popover flex scroll-my-2 flex-col gap-3 p-3 text-sm transition-none", WIDTH[size])} {...props} />
 }
 
 /** The popover header on an overlay that isn't a Popover, such as the pin composer, which it titles by `id`. */

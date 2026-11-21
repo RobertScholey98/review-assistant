@@ -12,7 +12,8 @@ import type { FileChange, FileDiff, ItemId, ItemView, ReviewView, Shot, StoredIm
 import type { Api } from "./api";
 import { DiffView } from "./DiffView";
 import type { PaneLimits } from "./hooks/use-pane-width";
-import { BlobImage, Lines } from "./page";
+import { plainProse } from "../core/voice";
+import { BlobImage, Lines, Prose } from "./page";
 
 /** What the panel on the right shows: one screenshot pair of an item, or one file's diff. */
 export type ViewerState =
@@ -73,13 +74,17 @@ function Shots({ api, shot, side, zoom, onZoom, base, tip }: { api: Api; shot: S
             <BlobImage
               api={api}
               image={shot[s]!}
-              alt={`${s === "before" ? "Before" : "After"}: ${shot.label}`}
+              alt={`${s === "before" ? "Before" : "After"}: ${plainProse(shot.label)}`}
               className={cn("block rounded-md ring-1 ring-border", zoom === "fit" ? "h-auto w-full" : "max-w-none")}
             />
           </button>
         </figure>
       ))}
-      {shot.note !== null && <p className="sticky left-3 max-w-sm text-sm text-fg-muted">{shot.note}</p>}
+      {shot.note !== null && (
+        <p className="sticky left-3 max-w-sm text-sm text-fg-muted">
+          <Prose text={shot.note} />
+        </p>
+      )}
     </div>
   );
 }
@@ -164,7 +169,7 @@ export function Viewer({
     const sides = shot === undefined ? [] : (["before", "after"] as const).filter((s) => shot[s] !== null);
     const side: Side = sides.length < 2 ? (sides[0] ?? "after") : state.side;
     eyebrow = `Screenshot ${state.index + 1} of ${shots.length}${shot?.same ? " · no pixel differs" : ""}`;
-    heading = <span className="line-clamp-2 text-sm font-medium wrap-anywhere">{shot?.label ?? "This screenshot is gone"}</span>;
+    heading = <span className="line-clamp-2 text-sm font-medium wrap-anywhere">{shot === undefined ? "This screenshot is gone" : <Prose text={shot.label} />}</span>;
     tools = (
       <>
         {sides.length === 2 && (

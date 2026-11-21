@@ -9,10 +9,13 @@ import { uiPrefsPatch, type AppSettings } from "../core/prefs";
 import type { Reviews } from "../core/reviews";
 import {
   parseBlobHash,
+  parseDiveN,
   parseItemId,
   parseReviewId,
+  parseSectionId,
   parseThreadId,
   parseThreadN,
+  type DiveFrom,
   type Failure,
   type FailureCode,
   type ItemId,
@@ -56,13 +59,17 @@ const threadId = zBranded(z.string(), parseThreadId, "T3 thread id");
 const itemId = zBranded(z.string(), parseItemId, "item id");
 const blobHash = zBranded(z.string(), parseBlobHash, "image hash");
 const threadN = zBranded(z.number(), parseThreadN, "thread number");
+const diveN = zBranded(z.number(), parseDiveN, "dive number");
+const sectionId = zBranded(z.string(), parseSectionId, "section of an item page");
 const callingThread = threadId.nullable().default(null);
 const wireFiles = z.record(z.string(), z.union([z.strictObject({ text: z.string() }), z.strictObject({ blob: blobHash })]));
 
 const newReviewBody = z.strictObject({ title: z.string(), base: z.string(), tip: z.string(), thread: callingThread, path: z.string().trim().min(1) });
 const commitBody = z.strictObject({ thread: callingThread, files: wireFiles, note: z.string().nullable().default(null) });
 const removeBody = z.strictObject({ thread: callingThread, items: z.array(itemId).min(1) });
-const noteBody = z.strictObject({ thread: callingThread, item: itemId.nullable().default(null), text: z.string() });
+/** The service checks a question's and an option's length, so its own sentence is the one the agent reads. */
+const askBody = z.strictObject({ thread: callingThread, question: z.string(), options: z.array(z.string()).default([]) });
+const diveBody = z.strictObject({ thread: callingThread, text: z.string() });
 const missingBody = z.strictObject({ hashes: z.array(z.string()).max(10_000) });
 const importBody = z.strictObject({
   path: z.string().trim().min(1),
@@ -83,15 +90,21 @@ const uiNewReviewBody = z.strictObject({
 
 const scope: z.ZodType<ThreadScope> = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("item"), item: itemId }),
-  z.strictObject({ kind: z.literal("review"), purpose: z.enum(["generate", "cover", "general"]) }),
+  z.strictObject({ kind: z.literal("review"), purpose: z.enum(["generate", "cover", "tighten", "general"]) }),
 ]);
 const mode = z.enum(["worktree", "tip"]);
+const diveFrom: z.ZodType<DiveFrom> = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("section"), item: itemId, section: sectionId, quote: z.string() }),
+  z.strictObject({ kind: z.literal("dive"), parent: diveN, quote: z.string() }),
+  z.strictObject({ kind: z.literal("again"), dive: diveN }),
+]);
+/** The window makes one key for each click, so a click posted twice is one turn. */
+const clientKey = z.string().min(1).max(100);
 
 const ACTIONS: { readonly [K in RobAction["kind"]]: z.ZodType<Extract<RobAction, { kind: K }>> } = {
   approve: z.strictObject({ kind: z.literal("approve"), item: itemId }),
   unapprove: z.strictObject({ kind: z.literal("unapprove"), item: itemId }),
   start_thread: z.strictObject({ kind: z.literal("start_thread"), scope, message: z.string(), mode }),
-  send: z.strictObject({ kind: z.literal("send"), thread: threadN, message: z.string() }),
   retry_start: z.strictObject({ kind: z.literal("retry_start"), thread: threadN }),
   close_thread: z.strictObject({ kind: z.literal("close_thread"), thread: threadN }),
   reopen_thread: z.strictObject({ kind: z.literal("reopen_thread"), thread: threadN }),
@@ -99,7 +112,12 @@ const ACTIONS: { readonly [K in RobAction["kind"]]: z.ZodType<Extract<RobAction,
   set_draft: z.strictObject({ kind: z.literal("set_draft"), item: itemId, text: z.string() }),
   set_refs: z.strictObject({ kind: z.literal("set_refs"), base: z.string(), tip: z.string() }),
   rename: z.strictObject({ kind: z.literal("rename"), title: z.string() }),
-  archive: z.strictObject({ kind: z.literal("archive"), archived: z.boolean() }),
+  settle: z.strictObject({ kind: z.literal("settle"), settled: z.boolean() }),
+  answer_dive: z.strictObject({ kind: z.literal("answer_dive"), dive: diveN, key: clientKey, text: z.string(), replyTo: z.number().int().positive().nullable() }),
+  retry_dive: z.strictObject({ kind: z.literal("retry_dive"), dive: diveN, key: clientKey }),
+  drop_dive: z.strictObject({ kind: z.literal("drop_dive"), dive: diveN }),
+  remove_dive: z.strictObject({ kind: z.literal("remove_dive"), dive: diveN }),
+  restore_dive: z.strictObject({ kind: z.literal("restore_dive"), dive: diveN }),
 };
 
 const isActionKind = (k: unknown): k is RobAction["kind"] => typeof k === "string" && Object.hasOwn(ACTIONS, k);
@@ -134,7 +152,7 @@ const isBytes = (v: Result<unknown> | Bytes): v is Bytes => "bytes" in v;
 type Auth = "agent" | "ui" | "none";
 type Input = { readonly params: string[]; readonly query: URLSearchParams; readonly body: unknown; readonly contentType: string };
 type Route = {
-  readonly method: "GET" | "POST";
+  readonly method: "GET" | "POST" | "DELETE";
   readonly path: RegExp;
   readonly auth: Auth;
   /** The body is one image's bytes, handed over as a Buffer; otherwise it is parsed as JSON. */
@@ -261,11 +279,20 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
     },
     {
       method: "POST",
-      path: /^\/v1\/agent\/reviews\/([^/]+)\/notes$/,
+      path: /^\/v1\/agent\/reviews\/([^/]+)\/ask$/,
       auth: "agent",
       handle: withReview(async (id, { body }) => {
-        const b = parseBody(noteBody, body);
-        return b.ok ? service.note(id, b.data) : b;
+        const b = parseBody(askBody, body);
+        return b.ok ? service.ask(id, b.data) : b;
+      }),
+    },
+    {
+      method: "POST",
+      path: /^\/v1\/agent\/reviews\/([^/]+)\/dive$/,
+      auth: "agent",
+      handle: withReview(async (id, { body }) => {
+        const b = parseBody(diveBody, body);
+        return b.ok ? service.landDive(id, b.data) : b;
       }),
     },
     {
@@ -311,6 +338,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       },
     },
     { method: "GET", path: /^\/v1\/ui\/reviews\/([^/]+)$/, auth: "ui", handle: withReview((id) => service.view(id)) },
+    { method: "DELETE", path: /^\/v1\/ui\/reviews\/([^/]+)$/, auth: "ui", handle: withReview((id) => service.deleteReview(id)) },
     {
       method: "GET",
       path: /^\/v1\/ui\/reviews\/([^/]+)\/items\/([^/]+)$/,
@@ -340,6 +368,15 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       handle: withReview(async (id, { body }) => {
         const action = parseAction(body);
         return action.ok ? service.act(id, action.data) : action;
+      }),
+    },
+    {
+      method: "POST",
+      path: /^\/v1\/ui\/reviews\/([^/]+)\/dives$/,
+      auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const from = parseBody(diveFrom, body);
+        return from.ok ? service.startDive(id, from.data) : from;
       }),
     },
     { method: "GET", path: /^\/v1\/ui\/blobs\/([^/]+)$/, auth: "ui", handle: readBlob },

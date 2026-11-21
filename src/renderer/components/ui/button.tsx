@@ -35,6 +35,9 @@ const buttonVariants = cva(
         strip: "h-full gap-1.5 px-4 text-sm [&_svg:not([class*='size-'])]:size-3",
         // A 24 px action that names itself, as a list row's hover action does.
         xs: "h-6 gap-1 px-1.5 text-xs font-normal [&_svg:not([class*='size-'])]:size-3.5",
+        // One of a short list of answers to pick from: as wide as the list, left-aligned, and as tall as its words,
+        // which may run to a second line.
+        choice: "h-auto min-h-7 w-full justify-start gap-1.5 px-2 py-1 text-left text-sm whitespace-normal",
         // A glyph over its count, for a narrow rail with no room to set a corner count clear of the glyph.
         "icon-count": "h-8 w-7 flex-col gap-0.5 text-2xs [&_svg:not([class*='size-'])]:size-3.5",
       },

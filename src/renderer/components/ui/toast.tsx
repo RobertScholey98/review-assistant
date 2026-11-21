@@ -1,8 +1,17 @@
-import { CircleAlert, CircleCheck, X } from "lucide-react"
+import { CircleAlert, CircleCheck, Info, X, type LucideIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
 import { overlaySurface } from "@/components/ui/overlay"
+
+type Tone = "danger" | "success" | "info"
+
+/** Each tone's glyph, its ink, and its edge at 40%, as a strip of that tone has it. */
+const TONE: Record<Tone, { readonly icon: LucideIcon; readonly ink: string; readonly edge: string }> = {
+  danger: { icon: CircleAlert, ink: "text-danger", edge: "ring-danger/40" },
+  success: { icon: CircleCheck, ink: "text-success", edge: "ring-success/40" },
+  info: { icon: Info, ink: "text-info", edge: "ring-info/40" },
+}
 
 /**
  * A failure notice on the shared overlay surface: a title naming what Rob tried, then why it failed, in the danger
@@ -12,21 +21,41 @@ import { overlaySurface } from "@/components/ui/overlay"
  * danger strip's does, so it reads as a failure over a dark frame and not by its icon alone. It stays
  * until Rob closes it or the next call he makes succeeds, so a notice that came while he looked elsewhere is still there.
  * The success tone, for a step whose result shows nowhere else such as a manual sync, swaps the danger hue for success.
+ * The info tone is for news that is neither: something changed while Rob looked elsewhere. An `action` is the one way
+ * on from the notice, such as Undo, and sits before the close button.
  */
-function Toast({ heading, message, onClose, tone = "danger" }: { heading: string; message: string; onClose: () => void; tone?: "danger" | "success" }) {
-  const Icon = tone === "success" ? CircleCheck : CircleAlert
+function Toast({
+  heading,
+  message,
+  onClose,
+  tone = "danger",
+  action,
+}: {
+  heading: string
+  message: string
+  onClose: () => void
+  tone?: Tone
+  action?: { readonly label: string; readonly run: () => void }
+}) {
+  const { icon: Icon, ink, edge } = TONE[tone]
   return (
     <div
-      role={tone === "success" ? "status" : "alert"}
+      role={tone === "danger" ? "alert" : "status"}
       data-slot="toast"
       data-open=""
-      className={cn(overlaySurface(), "absolute right-[calc(var(--spacing-4)+var(--scrollbar))] bottom-4 z-toast flex max-w-sm items-start gap-2 py-2 pr-1 pl-3 text-sm", tone === "success" ? "ring-success/40" : "ring-danger/40")}
+      data-tone={tone}
+      className={cn(overlaySurface(), "absolute right-[calc(var(--spacing-4)+var(--scrollbar))] bottom-4 z-toast flex max-w-sm items-start gap-2 py-2 pr-1 pl-3 text-sm", edge)}
     >
-      <Icon aria-hidden className={cn("mt-0.5 size-4 shrink-0", tone === "success" ? "text-success" : "text-danger")} />
+      <Icon aria-hidden className={cn("mt-0.5 size-4 shrink-0", ink)} />
       <div className="grid min-w-0 flex-1 gap-0.5 py-0.5">
-        <p className={cn("font-medium", tone === "success" ? "text-success" : "text-danger")} data-toast-title>{heading}</p>
-        <p className="text-xs/relaxed text-fg">{message}</p>
+        <p className={cn("font-medium", ink)} data-toast-title>{heading}</p>
+        <p className="text-xs/relaxed whitespace-pre-line text-fg">{message}</p>
       </div>
+      {action !== undefined && (
+        <Button size="xs" onClick={action.run} data-toast-action>
+          {action.label}
+        </Button>
+      )}
       <Button variant="ghost" size="icon-xs" aria-label="Close" onClick={onClose} data-toast-close>
         <X aria-hidden />
       </Button>

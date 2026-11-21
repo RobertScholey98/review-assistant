@@ -25,16 +25,37 @@ An **item** is one behaviour or decision Rob can say yes or no to.
 ## Commit chapter by chapter
 
 1. Pull the working copy with `review pull <review>`, and write the full chapter list into `review.json`.
-2. Write one chapter's items, add their ids to `review.json` `items` in reading order, and run `review validate <review>`, then `review commit <review> --note "Chapter 3: Checkout"`. A chapter with no item yet shows in the app as still to come.
-3. Post a note for the next chapter, such as `review note <review> "Writing chapter 4 of 9: Search"`, and write it.
+2. Write one chapter's items, add their ids to `review.json` `items` in the order they sit in the chapter, and run `review validate <review>`, then `review commit <review> --note "Chapter 3: Checkout"`. A chapter with no item yet shows in the app as still to come.
+3. Write the next chapter the same way.
 
 Each commit only adds or changes the items in the copy, so the copy can stay in place across chapters within one turn.
+
+## A reading order
+
+Chapters sort the items by area. The reading order sorts them for reading: Rob turns on In order in the app and reads the items group by group. `path` in `review.json` holds it.
+
+```json
+"path": [
+  { "why": "Data model comes first", "items": ["orders-schema", "orders-migration"] },
+  { "why": "Same failed-save path", "items": ["order-save-banner", "order-save-retry"] }
+]
+```
+
+- A group is a run of items Rob should read together, in the order to read them. Its items can come from any chapter.
+- `why` says in at most 5 words why the group's items belong together. It heads the group in the app, so write one plain line.
+- Put every item of the review in exactly one group. An item no group names draws an `unplaced_item` warning, and the app lists it under "Not placed yet".
+- Order the groups so each prepares the next, with what the rest depends on first.
+- The agent that writes a review writes `path` last, when every chapter exists.
+- When the review has a reading order, a `cover` thread adds each item it writes to the group it belongs with, or to a new group. When it has none, the thread leaves `path` out.
+- A commit that leaves `path` out keeps the order the review has.
 
 ## Write each field
 
 `GUIDE.md` in the working copy gives each field's type. This is what to put in it. [The worked example](example/items/order-save-banner/item.json) shows one item written this way.
 
-**`summary`.** Say what the reviewed app did on the base and what it does on the tip, in the terms of someone using it: the words on screen, the sizes, the order things happen in. Name files only in an under-the-hood item. Two to six sentences.
+Write every field to [the length and voice rules](voice.md). They give the limits, the plain voice an item is written in, and the warnings `review validate` prints for a break. Rob decides from the top of the item page, which shows the summary, the first screenshot pair, the `open` questions and the first two `cons`.
+
+**`summary`.** Say what the reviewed app did on the base and what it does on the tip, in the terms of someone using it: the words on screen, the sizes, the order things happen in. Name files only in an under-the-hood item. Stay within [the limit](voice.md#limits).
 
 **`visible`.** True when a user of the reviewed app would see the change.
 
@@ -48,9 +69,9 @@ Each commit only adds or changes the items in the copy, so the copy can stay in 
 - Set `partly` when his ruling covers part of the item, and list each choice it leaves open in `notRuled`.
 - `answer` holds his exact words or null. A paraphrase there is a false record.
 
-**`pros` and `cons`.** Say what the change buys and what it costs. A cost is specific: the debt it leaves, the case no test pins, what a user loses, a document it makes wrong. When you find no cost, look again at what is untested and what is half-moved, and then leave `cons` empty.
+**`pros` and `cons`.** Say what the change buys and what it costs. A cost is specific: the debt it leaves, the case no test pins, what a user loses, a document it makes wrong. When you find no cost, look again at what is untested and what is half-moved, and then leave `cons` empty. Put the costliest con first and the next costliest second, because the page shows Rob those two before he opens anything.
 
-**`open`.** Ask only questions that are Rob's to decide, each one answerable with a yes, a no or a choice between named options. "Is this acceptable?" is the approval itself, so leave it out.
+**`open`.** Ask only questions that are Rob's to decide, each one answerable with a yes, a no or a choice between named options. "Is this acceptable?" is the approval itself, so leave it out. The page lists every one under Needs you, so a question Rob need not answer costs him a read.
 
 **`excerpts`.** Show the few lines that carry the change, before and after, about fifteen lines a side at most. The caption says what to notice. `before` is null for new code, and `after` is null for code that went.
 
@@ -66,6 +87,7 @@ A visible item shows its screen before and after.
 
 - Take both from the project's own harness with made-up data, at the same viewport and in the same state. Take the after shots on the tip. Take the before shots on the merge base, in a temporary `git worktree` that you remove afterwards.
 - Save each as webp or png in the item's folder under a name that says what it is: `results-before.webp`, `results-after.webp`.
+- Put the most telling pair first. The page shows the first pair with the summary and folds the rest away.
 - `label` says what to look at: "The results after going back: the fourth product at the top, the filter still set."
 - A screen that is new has `before: null`. A screen that should not have moved, and didn't, is worth a shot with `same: true`.
 - `note` holds a caveat about the pair, such as data that differs between the two.
@@ -76,7 +98,7 @@ A visible item shows its screen before and after.
 A `cover` thread starts when the tip has changed files that no item lists. Place each file `context` names:
 
 - If an existing item's behaviour includes the file, add the path to that item's `files`. Bring the item's words up to date when the file changes what they say.
-- If the file carries a behaviour no item describes, write a new item in the chapter it belongs to. Add a chapter only when no existing one fits.
+- If the file carries a behaviour no item describes, write a new item in the chapter it belongs to. Add a chapter only when no existing one fits. When the review has a reading order, place the new item in it as [A reading order](#a-reading-order) says.
 - If the tip no longer changes a file an item lists, take the path out of that item. An item left with nothing to describe goes in the reply for Rob to remove.
 
 The job is complete when `review context <review>` lists no uncovered file.

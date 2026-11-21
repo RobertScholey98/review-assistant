@@ -1,13 +1,20 @@
 // npm run verify:2 — the Electron app, on a temp home, against its real server, a real git repo and the fake T3.
-// It seeds the demo review, opens the window, reads an item, opens a screenshot and a diff, starts a thread from an
-// item, moves that thread through its phases the way T3 does, and approves. Screenshots go to test-results/verify-2/.
+// It seeds the demo review, opens the window, takes the review's reading order away and gives it one, reads the sidebar
+// in that order, and starts the thread that tightens a review. It reads an item's skim layer and its folds, opens one
+// fold and finds it open on the next item and after a reload, opens a screenshot and a diff, reads a chapter, a title
+// and a screenshot whose words name code, and a shut fold's button as a screen reader hears it, starts a thread from an
+// item, commits on that thread's branch and merges it the way an agent would, and approves. It dives deeper from a
+// selection, with the steps in dives.mjs. Then it settles the review from its card, reads
+// it settled, brings it back, settles it again from its overview and deletes it, and last has a card suggest settling
+// a review whose tip the base holds. Screenshots go to test-results/verify-2/.
 // It prints VERIFIED, or exits non-zero with what failed. Any error or warning the window logs fails it.
 import { spawnSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { _electron as electron } from "playwright";
 import { fakeT3 } from "../../test/fake-t3/control.mjs";
-import { cliJson, removeQuietly, requireBuilt, root, runEnv } from "../lib/harness.mjs";
+import { diveSteps, settledDives } from "./dives.mjs";
+import { cliJson, commitOnBranch, git, readJson, removeQuietly, requireBuilt, root, runEnv, tempDir, write } from "../lib/harness.mjs";
 
 requireBuilt("dist/cli/main.js", "dist/server/headless.js", "dist/electron/main.cjs", "dist/renderer/index.html");
 const out = join(root, "test-results", "verify-2");
@@ -42,8 +49,8 @@ try {
   const openItem = async (id) => {
     const row = page.locator(`[data-item-row="${id}"]`);
     if (!(await row.isVisible().catch(() => false))) {
-      for (const label of await page.locator("[data-chapter-label]").all()) {
-      // One chapter is open at a time, so each is opened in turn until the row shows.
+      for (const label of await page.locator("[data-chapter-label], [data-path-group-label]").all()) {
+      // One group is open at a time, so each is opened in turn until the row shows.
       if ((await label.getAttribute("aria-expanded")) !== "true") await label.click();
       if (await row.isVisible().catch(() => false)) break;
     }
@@ -70,47 +77,421 @@ try {
   await shot("1-home");
   say("home lists the seeded review");
 
-  await page.locator(`[data-review-card="${seed.review}"] [data-card-open]`).click();
+  const card = page.locator(`[data-review-card="${seed.review}"]`);
+  await card.locator("[data-card-threads]").waitFor();
+  const cardThreads = `${await card.locator("[data-card-failed]").innerText()} · ${await card.locator("[data-card-threads]").innerText()}`;
+  if (cardThreads !== "1 couldn't start · 4 threads open") throw new Error(`the card says "${cardThreads}"`);
+  say("the card counts the threads that started, and the start that failed apart from them");
+
+  const row = page.locator(`[data-review-row="${seed.review}"]`);
+  const rowText = (await row.innerText()).split(/\s*\n\s*/).join(" | ");
+  if (!/^Storefront UI refresh \| 1 thread couldn't start \| (now|\d+[mhd])$/.test(rowText)) throw new Error(`the sidebar row reads "${rowText}"`);
+  if ((await row.locator('[data-status-mark="failed"]').count()) !== 1) throw new Error("the sidebar row has no mark for the failed start");
+  say("the sidebar row shows the review's age, and marks the start that failed");
+
+  await card.locator("[data-card-open]").click();
   await page.locator("[data-overview]").first().waitFor();
   await page.locator('[data-section="progress"]').waitFor();
   await shot("2-overview");
   say("the overview shows the review's numbers");
 
+  const same = (got, want, what) => {
+    if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`${what}: ${JSON.stringify(got)}`);
+  };
+  /** What the one element under `scope` whose whole text is `text` draws as code. Words that keep a backtick find none. */
+  const codeIn = async (scope, text, what) => {
+    const found = scope.getByText(text, { exact: true });
+    if ((await found.count()) !== 1) throw new Error(`${what} reads ${JSON.stringify(await scope.innerText())}, with no "${text}"`);
+    return found.locator("code").allInnerTexts();
+  };
+
+  step = "a chapter whose title and blurb name code";
+  const chapterCard = page.locator('[data-overview] [data-chapter-card="2"]');
+  same(await codeIn(chapterCard, "When get() fails", "the chapter's card"), [], "the code in a chapter card's title");
+  same(await codeIn(chapterCard, "What a screen shows while it loads, when get() fails, and how often it tries again.", "the chapter's card"), ["get()"], "the code in a chapter card's blurb");
+  same(await codeIn(page.locator('[data-chapter="2"] [data-chapter-label]'), "When get() fails", "the chapter's row in the sidebar"), [], "the code in a chapter row's title");
+  say("a chapter's title is one plain line on its card and in the sidebar, and its blurb draws what sits between backticks as code");
+
+  step = "what a chapter's card counts";
+  /** What each chapter's card counts under its meter, in chapter order. A chapter still to come has no such line. */
+  const chapterCounts = () => page.locator("[data-overview] [data-chapter-count]").allInnerTexts();
+  same(await chapterCounts(), ["1 of 4 approved · 2 in a thread · 1 changed · 6 files", "0 of 4 approved · 2 in a thread · 7 files"], "what the chapter cards count while git is read");
+  say("a chapter's card counts its items and its files while git is read");
+
+  const listed = page.locator('[data-overview] [data-section="threads"] [data-thread]');
+  await listed.first().waitFor();
+  if ((await listed.count()) !== 5) throw new Error(`the overview lists ${await listed.count()} threads, not 5`);
+  await page.locator('[data-overview] [data-thread-purpose="generate"]').waitFor();
+  const aheadLine = await listed.filter({ has: page.locator('[data-thread-item="retry-with-backoff"]') }).locator("[data-thread-line]").innerText();
+  if (!/^owns changes on branch review\/r_\w+\/retry-with-backoff-\d+ · 1 commit ahead of ui\/refresh$/.test(aheadLine)) throw new Error(`the overview's line reads "${aheadLine}"`);
+  const writer = listed.filter({ has: page.locator('[data-thread-purpose="generate"]') });
+  const writerLine = await writer.locator("[data-thread-line]").innerText();
+  if (writerLine !== 'Thread "Write the review: Storefront UI refresh" works on ui/refresh') throw new Error(`the writer's line reads "${writerLine}"`);
+  const writerLink = await writer.locator("[data-open-thread]").getAttribute("href");
+  if (!/^https:\/\/app\.t3\.codes\/threads\/fake\/[0-9a-f-]+$/.test(writerLink ?? "")) throw new Error(`the writer's Open in T3 goes to ${writerLink}`);
+  await page.locator('[data-overview] [data-section="threads"]').scrollIntoViewIfNeeded();
+  await shot("3-overview-threads");
+  say("the overview lists each open thread under its item or purpose, and the thread an agent attached opens in T3");
+
+  // ---- a reading order, and the thread that tightens a review ----
+  const inOrder = page.getByRole("switch", { name: "In order" });
+  const NO_ORDER = "This review has no reading order yet";
+  /** Commits `path` as the review's reading order the way an agent does: a pull, an edit of review.json and a commit. */
+  const commitPath = (path, as = env) => {
+    const copy = tempDir("review-verify-order-");
+    try {
+      const pulled = cliJson(as, ["pull", seed.review, "--out", copy]);
+      if (!pulled.result.ok) throw new Error(`review pull: ${JSON.stringify(pulled.result)}`);
+      writeFileSync(join(copy, "review.json"), JSON.stringify({ ...readJson(join(copy, "review.json")), path }, null, 2));
+      const wrote = cliJson(as, ["commit", seed.review, "--from", copy]);
+      if (!wrote.result.ok) throw new Error(`review commit: ${JSON.stringify(wrote.result)}`);
+      return wrote.result.data;
+    } finally {
+      removeQuietly(copy);
+    }
+  };
+  /** Waits until `read` gives `want`, since the window hears of an agent's commit a moment after it lands. */
+  const reads = async (read, want, what) => {
+    const deadline = Date.now() + 10_000;
+    let got = await read();
+    while (got !== want && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 100));
+      got = await read();
+    }
+    if (got !== want) throw new Error(`${what} reads ${JSON.stringify(got)}`);
+  };
+  /** Each group of the reading order as its row says it: its place, its why, and how many of its items are approved. */
+  const pathGroups = () =>
+    page.locator("[data-path-group]").evaluateAll((rows) => rows.map((row) => [row.getAttribute("data-path-group"), row.querySelector("[data-group-title]")?.textContent, row.querySelector('[data-slot="count"]')?.textContent]));
+  /** The items under one group, which this opens. */
+  const groupItems = async (n) => {
+    const label = page.locator(`[data-path-group="${n}"] [data-path-group-label]`);
+    if ((await label.getAttribute("aria-expanded")) !== "true") await label.click();
+    const rows = page.locator(`[data-path-group-items="${n}"] [data-item-row]`);
+    await rows.first().waitFor();
+    return rows.evaluateAll((all) => all.map((row) => row.getAttribute("data-item-row")));
+  };
+  const offer = page.locator('[data-overview] [data-banner="tighten"]');
+  const offered = () => offer.locator("p[data-callout-tone]").innerText();
+  const tightening = (phase) => page.locator(`[data-overview] [data-section="threads"] [data-thread][data-phase="${phase}"]`).filter({ has: page.locator('[data-thread-purpose="tighten"]') });
+
+  step = "In order on a review with no reading order";
+  same([await inOrder.getAttribute("aria-checked"), await inOrder.getAttribute("aria-disabled")], ["false", null], "the switch on the seeded review, which has a reading order");
+  // An agent takes the reading order away, which an empty path does.
+  if (commitPath([]).path !== true) throw new Error("a commit with an empty path left the reading order as it was");
+  const blocked = page.locator("[data-in-order-blocked]");
+  await blocked.waitFor({ timeout: 10_000 });
+  same([await inOrder.getAttribute("aria-checked"), await inOrder.getAttribute("aria-disabled"), await page.locator("[data-chapters]").count()], ["false", "true", 1], "the switch with no reading order");
+  const describedBy = await inOrder.getAttribute("aria-describedby");
+  const description = describedBy === null ? null : await page.locator(`[id="${describedBy}"]`).textContent();
+  if (description !== NO_ORDER) throw new Error(`the switch is described as ${JSON.stringify(description)}`);
+  await blocked.hover();
+  const hint = page.locator('[data-slot="tooltip-content"]');
+  await hint.waitFor();
+  if ((await hint.innerText()) !== NO_ORDER) throw new Error(`the switch's hint reads "${await hint.innerText()}"`);
+  await shot("3d-no-reading-order");
+  await page.mouse.move(0, 0);
+  await hint.waitFor({ state: "detached" });
+  say("with no reading order the In order switch is off and disabled, and says why in a hint and in its description");
+
+  step = "the offer to tighten the review";
+  await reads(offered, "2 items need tightening, and there is no reading order", "the offer to tighten");
+  same(
+    await offer.locator("[data-tighten-wait]").innerText(),
+    "The thread that writes this review is still open, and it writes the reading order last. If it is still at work, let it finish first.",
+    "what the offer says of the thread that writes the review",
+  );
+  const startTighten = offer.locator("[data-start-tighten]");
+  if ((await startTighten.innerText()) !== "Start a thread to tighten it") throw new Error(`the offer's button reads "${await startTighten.innerText()}"`);
+  const startsBefore = t3.started().length;
+  await startTighten.click();
+  await offer.locator("[data-tighten-started]").waitFor({ timeout: 10_000 });
+  const tightenNote = await offer.locator("[data-tighten-started]").innerText();
+  if (tightenNote !== "A thread was started to tighten it.") throw new Error(`the offer's note reads "${tightenNote}"`);
+  if (!(await startTighten.isEnabled())) throw new Error("the action to tighten the review went away once a thread was started");
+  await tightening("started").waitFor({ timeout: 15_000 });
+  const purpose = await tightening("started").locator("[data-thread-purpose]").innerText();
+  if (purpose !== "To tighten the review") throw new Error(`the thread's purpose reads "${purpose}"`);
+  const closeTighten = await tightening("started").locator("[data-thread-close]").getAttribute("aria-label");
+  if (closeTighten !== 'Close thread "Tighten the review: Storefront UI refresh"') throw new Error(`the thread's Close button is named "${closeTighten}"`);
+  const tighten = t3.started().at(-1);
+  // T3 is given the title without its colon, which a command line can't carry.
+  if (t3.started().length !== startsBefore + 1 || tighten.title !== "Tighten the review Storefront UI refresh") throw new Error(`T3 started ${t3.started().length - startsBefore} threads, the last titled "${tighten.title}"`);
+  if (!/^\[review\] review r_\w+ · thread \d+ · tighten$/.test(tighten.message.split("\n")[0])) throw new Error(`the thread's first line is ${JSON.stringify(tighten.message.split("\n")[0])}`);
+  await offer.scrollIntoViewIfNeeded();
+  await shot("3e-tighten-started");
+  say("the overview offers a thread to tighten a review with long items and no reading order, and starting one sends T3 a first line that ends · tighten");
+
+  step = "In order once the review has a reading order";
+  // The thread writes the reading order, and leaves one item out of it.
+  const order = [
+    { why: "Same failed-request path", items: ["dashboard-loading-and-failure", "retry-with-backoff", "errors-say-what-failed"] },
+    { why: "Tokens the rest uses", items: ["colour-tokens", "spinner-busy-state"] },
+    { why: "Components built on them", items: ["card-own-header", "button-two-sizes"] },
+  ];
+  const ordered = commitPath(order, { ...env, T3CODE_THREAD_ID: tighten.thread });
+  same(
+    ordered.warnings.filter((w) => w.code === "unplaced_item").map((w) => w.message),
+    ["no group of the reading order names toast-becomes-notice; add it to a group of review.json's path"],
+    "the commit's warning about the item its path leaves out",
+  );
+  await blocked.waitFor({ state: "detached", timeout: 10_000 });
+  same([await inOrder.getAttribute("aria-checked"), await inOrder.getAttribute("aria-disabled"), await page.locator("[data-chapters]").count()], ["false", null, 1], "the switch once the review has a reading order");
+  await reads(offered, "2 items need tightening", "the offer to tighten once there is a reading order");
+  await inOrder.click();
+  await page.locator("[data-path-groups]").waitFor();
+  same(
+    [await inOrder.getAttribute("aria-checked"), await page.locator("[data-chapters]").count(), ...(await pathGroups())],
+    ["true", 0, ["1", "Same failed-request path", "0/3"], ["2", "Tokens the rest uses", "1/2"], ["3", "Components built on them", "0/2"], ["unplaced", "Not placed yet", "0/1"]],
+    "the sidebar with In order on",
+  );
+  same(
+    [await groupItems(1), await groupItems(2), await groupItems(3), await groupItems("unplaced")],
+    [["dashboard-loading-and-failure", "retry-with-backoff", "errors-say-what-failed"], ["colour-tokens", "spinner-busy-state"], ["card-own-header", "button-two-sizes"], ["toast-becomes-notice"]],
+    "the items under each group",
+  );
+  await shot("3f-in-order");
+  say("once an agent commits a reading order the switch turns on, and the sidebar lists its groups by their why, with the item no group names under Not placed yet");
+
+  step = "J, K and Next unreviewed with In order on";
+  await openItem("errors-say-what-failed");
+  // The next item in the reading order opens the next group. In the review's own order it would be toast-becomes-notice.
+  await page.keyboard.press("j");
+  await page.locator('[data-item-page="colour-tokens"]').waitFor();
+  await page.locator('[data-path-group-items="2"] [data-item-row="colour-tokens"][aria-current="true"]').waitFor();
+  await page.keyboard.press("k");
+  await page.locator('[data-item-page="errors-say-what-failed"]').waitFor();
+  // From here the next item Rob hasn't reviewed is button-two-sizes by the reading order, and toast-becomes-notice without it.
+  await openItem("retry-with-backoff");
+  await page.locator("[data-next-unreviewed]").click();
+  await page.locator('[data-item-page="button-two-sizes"]').waitFor();
+  await page.locator('[data-path-group-items="3"] [data-item-row="button-two-sizes"][aria-current="true"]').waitFor();
+  await shot("3g-in-order-item");
+  say("with In order on, J, K and Next unreviewed follow the reading order, and the sidebar opens the group they land in");
+
+  step = "In order after a reload";
+  await page.reload();
+  await page.locator(`[data-review-card="${seed.review}"] [data-card-open]`).click();
+  await page.locator("[data-path-groups]").waitFor({ timeout: 10_000 });
+  same([await inOrder.getAttribute("aria-checked"), ...(await pathGroups()).map(([, why]) => why)], ["true", "Same failed-request path", "Tokens the rest uses", "Components built on them", "Not placed yet"], "the sidebar after a reload");
+  await inOrder.click();
+  await page.locator("[data-chapters]").waitFor();
+  same([await inOrder.getAttribute("aria-checked"), await page.locator("[data-path-group]").count()], ["false", 0], "the sidebar with In order off again");
+  // The thread has done what it was started for. Rob closes it, so the steps below count the threads the seed made.
+  await tightening("started").locator("[data-thread-close]").click();
+  await tightening("started").waitFor({ state: "detached" });
+  say("the choice to read in order outlasts a reload, and turning it off brings the chapters back");
+
+  /** The threads block at the foot of the item on the page. */
+  const foot = page.locator('[data-item-page] [data-section="threads"]');
+  const lineText = (phase) => foot.locator(`[data-thread][data-phase="${phase}"] [data-thread-line]`).first().innerText();
+
+  // ---- an item reads top down ----
+  const itemPage = page.locator("[data-item-page]");
+  const section = (id) => itemPage.locator(`[data-section="${id}"]`);
+  /** The sections the page shows, top to bottom. */
+  const sections = () => itemPage.locator("[data-section]").evaluateAll((all) => all.map((el) => el.getAttribute("data-section")));
+  /** Each fold on the page: its id, whether it is open, and the preview its row shows. */
+  const folds = () => itemPage.locator("[data-section][data-fold]").evaluateAll((all) => all.map((el) => [el.getAttribute("data-section"), el.getAttribute("data-fold"), el.querySelector("[data-fold-preview]")?.textContent ?? null]));
+  const toggle = (id) => section(id).locator("[data-fold-toggle]").click();
+  // Chromium's own accessibility tree, which is what a screen reader is told of a control.
+  const ax = await page.context().newCDPSession(page);
+  /** The buttons the accessibility tree names exactly `name`: for each, whether it is expanded, and its description. */
+  const buttonsNamed = async (name) => {
+    const { root: doc } = await ax.send("DOM.getDocument", { depth: 0 });
+    const { nodes } = await ax.send("Accessibility.queryAXTree", { nodeId: doc.nodeId, role: "button", accessibleName: name });
+    return nodes.filter((node) => !node.ignored).map((node) => [node.properties?.find((p) => p.name === "expanded")?.value.value ?? null, node.description?.value ?? ""]);
+  };
+
+  step = "the skim layer of an item";
+  await openItem("colour-tokens");
+  same(await sections(), ["summary", "shot", "needs", "risk", "ruling", "shots", "excerpts", "weigh", "tests", "files", "threads"], "the item's sections, top to bottom");
+  if (!(await section("summary").innerText()).startsWith("On main the stylesheet had a variable per colour")) throw new Error(`the summary reads "${await section("summary").innerText()}"`);
+  await drawn('[data-item-page] [data-section="shot"] [data-shot="0"]', "the first screenshot pair");
+  if ((await itemPage.locator('[data-shot="1"]').count()) !== 0) throw new Error("the second screenshot pair shows while its fold is shut");
+  const needs = section("needs");
+  same([await needs.getByRole("heading").innerText(), await needs.locator("[data-question]").count(), await needs.locator("[data-question] [data-answer]").count()], ["Needs you", 1, 1], "Needs you");
+  const risk = section("risk");
+  same(
+    [await risk.getByRole("heading").innerText(), ...(await risk.locator("li").allInnerTexts()), await risk.locator("[data-risk-more]").innerText()],
+    ["Risk", "Anything that still reads --indigo or --grey-700 gets nothing; no alias catches it.", "No test checks contrast. The dark values were chosen by looking at them.", "1 more under For and against"],
+    "Risk",
+  );
+  await shot("3a-item-skim");
+  say("an item opens on its skim layer: the summary, the first screenshot pair, Needs you with Answer, and Risk with the first two costs");
+
+  step = "the folds of an item";
+  /** The lines the review's diff adds to and takes from `paths`, as git counts them now and as the Files fold says them. */
+  const linesOf = (...paths) => {
+    const rows = git(seed.repo, "diff", "--numstat", "main...ui/refresh", "--", ...paths).split("\n").map((row) => row.split("\t").map(Number));
+    return `+${rows.reduce((sum, row) => sum + row[0], 0)} −${rows.reduce((sum, row) => sum + row[1], 0)}`;
+  };
+  same(
+    await folds(),
+    [
+      ["ruling", "shut", "2 quotes · 2 decided without a ruling"],
+      ["shots", "shut", "1 more pair"],
+      ["excerpts", "shut", "2 excerpts in 1 file"],
+      ["weigh", "shut", "2 for · 3 against"],
+      ["tests", "shut", "1 test"],
+      ["files", "shut", `2 files · ${linesOf("src/theme/colors.css", "src/theme/tokens.ts")}`],
+    ],
+    "the item's folds on first sight",
+  );
+  if ((await section("arch").count()) + (await section("history").count()) !== 0) throw new Error("a section with nothing in it shows");
+  if ((await itemPage.locator("[data-test], [data-file], [data-excerpt], [data-quote]").count()) !== 0) throw new Error("a shut fold shows its body");
+  say("every fold starts shut and says in one line what it holds, and a section with nothing in it is absent");
+
+  step = "a fold that stays open";
+  await toggle("tests");
+  await section("tests").locator('[data-test="0"]').waitFor();
+  const testsToggle = section("tests").locator("[data-fold-toggle]");
+  const controls = await testsToggle.getAttribute("aria-controls");
+  same(
+    [await testsToggle.evaluate((el) => el.tagName), await testsToggle.getAttribute("aria-expanded"), controls !== null && (await page.locator(`[id="${controls}"] [data-test="0"]`).count()), await section("tests").locator("[data-fold-preview]").count()],
+    ["BUTTON", "true", 1, 0],
+    "the open fold's row",
+  );
+  await shot("3b-fold-open");
+  const buttonFolds = [
+    ["ruling", "shut", "1 quote"],
+    ["excerpts", "shut", "1 excerpt in 1 file"],
+    ["weigh", "shut", "1 for · 1 against"],
+    ["tests", "open", null],
+    ["files", "shut", `2 files · ${linesOf("src/components/Button.tsx", "test/button.test.ts")}`],
+  ];
+  await openItem("button-two-sizes");
+  same(await folds(), buttonFolds, "the next item's folds, with Tests left open");
+  if ((await section("tests").locator("[data-test]").count()) !== 2) throw new Error("the next item's Tests fold is open and doesn't show its two tests");
+  say("a fold opened on one item is open on the next, and its row is a button that names the body it opens");
+
+  step = "an item with no screenshot, and a banner";
+  same(await sections(), ["summary", "shot", "risk", "ruling", "excerpts", "weigh", "tests", "files"], "the sections of an item with no screenshot and no question");
+  same([await section("shot").getByRole("heading").innerText(), await section("shot").locator("[data-no-shots]").innerText()], ["Screenshot", "The buttons show in every other item's screenshots."], "where the screenshot goes");
+  const cost = section("risk").locator("li").first();
+  same([await cost.innerText(), await cost.locator("code").allInnerTexts()], ["Callers that passed outline now fail to compile until they drop it.", ["outline"]], "a cost that names code");
+  const bannerFirst = await itemPage.evaluate((el) => {
+    const [banner, head] = [el.querySelector('[data-banner="stale"]'), el.querySelector("[data-item-head]")];
+    return banner !== null && head !== null && (banner.compareDocumentPosition(head) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+  });
+  if (!bannerFirst) throw new Error("the stale approval's banner isn't above the item's title");
+  await shot("3c-item-no-shot");
+  say("an item with no screenshot says why where the picture goes, leaves out Needs you, draws what sits between backticks as code, and shows its banner above the title");
+
+  step = "the open fold after a reload";
+  await page.reload();
+  await page.locator(`[data-review-card="${seed.review}"] [data-card-open]`).click();
+  await page.locator("[data-chapter-label]").first().waitFor();
+  await openItem("button-two-sizes");
+  same(await folds(), buttonFolds, "the folds after a reload");
+  say("the open fold is still open after the window reloads");
+
+  step = "Answer on a question";
+  await openItem("colour-tokens");
+  await section("needs").locator("[data-answer]").click();
+  const asked = await page.locator("[data-composer-field]").inputValue();
+  if (asked !== "> In dark, the chart bars use the lighter indigo that was meant for text. Should charts have a token of their own?\n\n") throw new Error(`Answer put ${JSON.stringify(asked)} in the composer`);
+  await page.locator("[data-composer-field]").fill("");
+  say("Answer puts the question in the composer");
+
   await openItem("card-own-header");
-  await page.locator('[data-thread][data-phase="working"]').waitFor();
-  await page.locator("[data-thread-notes] [data-note]").nth(2).waitFor();
-  await shot("3-item-working");
-  say("an item shows its working thread and the agent's notes");
+  await foot.locator('[data-thread][data-phase="started"]').waitFor();
+  const owned = await lineText("started");
+  if (!/^Thread ".+" owns changes on branch review\/r_\w+\/card-own-header-\d+ · no commits yet$/.test(owned)) throw new Error(`the thread's line reads "${owned}"`);
+  const link = await foot.locator("[data-open-thread]").getAttribute("href");
+  if (!/^https:\/\/app\.t3\.codes\/threads\/fake\/[0-9a-f-]+$/.test(link ?? "")) throw new Error(`Open in T3 goes to ${link}`);
+  await foot.scrollIntoViewIfNeeded();
+  await shot("4-item-thread");
+  say("an item's open thread is one line at its foot: the branch it owns, what git knows, and the way to T3");
 
-  await page.locator('[data-section="arch"]').scrollIntoViewIfNeeded();
+  const archPreview = await section("arch").locator("[data-fold-preview]").innerText();
+  if (archPreview !== "On main each page drew its own heading inside the card. Now the card owns its header and every page goes through it.") throw new Error(`the diagram's fold says "${archPreview}"`);
+  await toggle("arch");
+  await section("arch").scrollIntoViewIfNeeded();
   await drawn('[data-section="arch"]', "the SVG diagram");
-  await shot("4-item-diagram");
-  say("an SVG diagram draws through <img>");
+  await shot("5-item-diagram");
+  say("the diagram's fold shows its caption while shut, and an SVG diagram draws through <img> once it is open");
 
-  await page.locator('[data-shot-open="0"]').first().click();
+  await section("shot").locator('[data-shot-open="0"]').first().click();
   await drawn("[data-viewer='shot']", "the screenshot in the viewer");
-  await shot("5-viewer-shot");
+  await shot("6-viewer-shot");
   await page.keyboard.press("Escape");
   await page.locator("[data-viewer]").waitFor({ state: "detached" });
-  say("a screenshot opens in the viewer and Escape closes it");
+  say("the skim layer's screenshot opens in the viewer and Escape closes it");
 
-  await page.locator("[data-diff-open]").first().click();
+  if ((await itemPage.locator("[data-diff-open]").count()) !== 0) throw new Error("Full diff shows while the Files and The code folds are shut");
+  await toggle("files");
+  await section("files").locator("[data-diff-open]").first().click();
   await page.locator("[data-diff-view]").waitFor();
   const diffText = await page.locator("[data-diff-view]").innerText();
   if (!/Card/.test(diffText)) throw new Error("the file's diff shows none of the file");
-  await shot("6-viewer-diff");
+  await shot("7-viewer-diff");
   await page.keyboard.press("Escape");
-  say("a file's diff is read from git into the viewer");
+  say("Full diff opens a file's diff from the Files fold once it is open");
+
+  await openItem("spinner-busy-state");
+  await foot.locator('[data-thread][data-phase="started"]').waitFor();
+  const onTip = await lineText("started");
+  if (!/^Thread ".+" works on ui\/refresh$/.test(onTip)) throw new Error(`the tip thread's line reads "${onTip}"`);
+  say("a thread on the tip branch says so, with no branch of its own");
+
+  await openItem("toast-becomes-notice");
+  const behind = await page.locator('[data-item-tags] [data-status="behind"]').innerText();
+  if (behind !== "Words behind the code") throw new Error(`the item's tag reads "${behind}"`);
+  await page.locator('[data-item-row="toast-becomes-notice"][data-status="behind"]').waitFor();
+  say("an item whose code moved after it was written is marked as behind the code");
+
+  step = "a title that names code";
+  const renamed = "Toast is renamed Notice, and nothing about it changes";
+  same(await codeIn(page.locator('[data-item-row="toast-becomes-notice"]'), renamed, "the item's row in the sidebar"), [], "the code in a sidebar row's title");
+  same(await codeIn(page.locator("[data-breadcrumb]"), renamed, "the top bar"), [], "the code in the top bar's title");
+  const head = itemPage.locator("[data-item-head]");
+  same(await codeIn(head, renamed, "the item's heading"), ["Toast", "Notice"], "the code in the item's heading");
+  same(await codeIn(head, "Chapter 2 · When get() fails · item 7 of 8", "the item's chapter line"), [], "the code in the item's chapter line");
+  say("a title that names code is one plain line in the sidebar and the top bar, and the item page draws the code in it");
+
+  step = "a screenshot whose label and note name code";
+  await section("shot").locator('[data-shot-open="0"]').first().click();
+  await drawn("[data-viewer='shot']", "the screenshot in the viewer");
+  const viewer = page.locator("[data-viewer='shot']");
+  same(await codeIn(viewer.locator("[data-viewer-head]"), "A saved Notice, before and after the rename.", "the viewer's heading"), ["Notice"], "the code in the viewer's heading");
+  same(await codeIn(viewer.locator("[data-viewer-body]"), "No pixel differs, as a rename of Toast.tsx should leave it.", "the viewer's note"), ["Toast.tsx"], "the code in the viewer's note");
+  same(await viewer.locator("img").evaluateAll((all) => all.map((img) => img.alt)), ["Before: A saved Notice, before and after the rename."], "the alt text of the viewer's picture");
+  await page.keyboard.press("Escape");
+  await page.locator("[data-viewer]").waitFor({ state: "detached" });
+  say("the viewer draws the code in a screenshot's label and note, and its picture's alt text is one plain line");
 
   await openItem("retry-with-backoff");
-  await page.locator('[data-thread][data-phase="replied"]').waitFor();
-  await page.locator("[data-branch-file]").first().click();
-  await page.locator("[data-diff-view]").waitFor();
-  await shot("7-viewer-branch");
-  await page.keyboard.press("Escape");
-  say("a replied thread shows its branch's pending work");
+  step = "a shut fold's button";
+  same(
+    await buttonsNamed("How it got here"),
+    [[false, "An earlier commit on this branch retried forever; it was cut to three after the dashboard hung on a server that was down."]],
+    "the buttons named How it got here",
+  );
+  say("a shut fold's button is named by its heading alone, and the preview is its description");
 
-  // The thread Rob starts, moved through its phases the way T3 moves one.
+  await foot.locator('[data-thread][data-thread-work="ahead"]').waitFor();
+  await foot.locator("[data-thread-files]").click();
+  const branchFiles = await foot.locator("[data-branch-file]").evaluateAll((rows) => rows.map((r) => r.getAttribute("data-branch-file")));
+  if (branchFiles.join() !== "src/http/retry.ts,test/retry.test.ts") throw new Error(`the branch lists ${branchFiles.join()}`);
+  await foot.locator('[data-branch-diff="src/http/retry.ts"]').click();
+  await page.locator("[data-diff-view]").waitFor();
+  if (!/ClientError/.test(await page.locator("[data-diff-view]").innerText())) throw new Error("the branch's diff shows none of its change");
+  await shot("8-viewer-branch");
+  await page.keyboard.press("Escape");
+  say("a branch that is ahead lists its files, and each opens its diff against the tip");
+
+  await openItem("errors-say-what-failed");
+  await foot.locator('[data-thread][data-phase="start_failed"]').waitFor();
+  const refused = await lineText("start_failed");
+  if (!/^Thread ".+" couldn't start: fake t3 failure: the server is not responding$/.test(refused)) throw new Error(`the failed start reads "${refused}"`);
+  await foot.scrollIntoViewIfNeeded();
+  await shot("9-thread-start-failed");
+  await foot.locator("[data-thread-retry]").click();
+  await foot.locator('[data-thread][data-phase="started"]').waitFor({ timeout: 15_000 });
+  say("a start that failed says why on its line, and Retry starts it");
+
+  // The thread Rob starts, read through git alone: a commit on its branch, the merge, then a commit after the merge.
   await openItem("dashboard-loading-and-failure");
   const field = page.locator("[data-composer-field]");
   const draft = await field.inputValue();
@@ -118,40 +499,409 @@ try {
   say("the composer holds the draft saved earlier");
 
   const before = t3.started().length;
-  await page.locator("[data-start-thread]").click();
-  await page.locator('[data-thread][data-phase="queued"]').waitFor({ timeout: 15_000 });
+  // T3 is held back while the line is read, and let go whatever the reading finds, or the app would wait on it for good.
+  t3.setHold(["start"]);
+  const starting = await (async () => {
+    await page.locator("[data-start-thread]").click();
+    await foot.locator('[data-thread][data-phase="starting"]').waitFor();
+    return lineText("starting");
+  })().finally(() => t3.setHold([]));
+  if (!/^Thread ".+" is starting in T3$/.test(starting)) throw new Error(`while T3 is starting it the line reads ${JSON.stringify(starting)}`);
+  await foot.locator('[data-thread][data-phase="started"]').waitFor({ timeout: 15_000 });
   const started = t3.started();
   if (started.length !== before + 1) throw new Error(`T3 started ${started.length - before} threads, not 1`);
   const mine = started.at(-1);
   if (!/^\[review\] review r_\w+ · thread \d+ · item dashboard-loading-and-failure\n/.test(mine.message)) throw new Error(`the thread's first message is ${JSON.stringify(mine.message.slice(0, 120))}`);
-  await shot("8-thread-queued");
-  say("Start thread starts a T3 thread whose first message names the item");
+  if (mine.worktree === null) throw new Error("the thread started on the tip branch, not in a worktree");
+  const branch = mine.worktree.branch;
+  const fresh = await lineText("started");
+  if (!fresh.endsWith(`owns changes on branch ${branch} · no commits yet`)) throw new Error(`the new thread's line reads "${fresh}"`);
+  await shot("10-thread-started");
+  say("Start thread shows the thread starting, then started with its branch");
 
-  t3.startRun(mine.thread);
-  await page.locator('[data-thread][data-phase="working"]').waitFor({ timeout: 15_000 });
-  const note = cliJson({ ...env, T3CODE_THREAD_ID: mine.thread }, ["note", seed.review, "Adding a Retry button to the failure state"]);
-  if (!note.result.ok) throw new Error(`review note failed: ${note.result.error.message}`);
-  await page.getByText("Adding a Retry button to the failure state").waitFor({ timeout: 10_000 });
-  await shot("9-thread-working");
-  say("the item shows the thread working, and a note the agent posts arrives live");
+  commitOnBranch(seed.repo, branch, "Add a Retry button to the failure state", (tree) => write(tree, "src/pages/Dashboard.tsx", "export function Dashboard() {\n  return <button>Retry</button>;\n}\n"));
+  await foot.locator('[data-thread][data-thread-work="ahead"]').waitFor({ timeout: 30_000 });
+  const ahead = await lineText("started");
+  if (!ahead.endsWith(`owns changes on branch ${branch} · 1 commit ahead of ui/refresh`)) throw new Error(`after the commit the line reads "${ahead}"`);
+  await foot.locator("[data-thread-files]").click();
+  await foot.locator('[data-branch-file="src/pages/Dashboard.tsx"]').waitFor();
+  await shot("11-thread-ahead");
+  say("a commit on that branch shows as ahead of the tip, with its file, without a refresh");
 
-  t3.reply(mine.thread, "The failure state now has a **Retry** button that calls the same loader. One test covers it.");
-  t3.endRun(mine.thread, "completed");
-  await page.locator('[data-thread][data-phase="replied"]').waitFor({ timeout: 15_000 });
-  await page.getByText("that calls the same loader").waitFor();
-  await shot("10-thread-replied");
-  say("the agent's reply shows when its run ends");
+  git(seed.repo, "merge", "-q", "--ff-only", branch);
+  await foot.locator("[data-closed-threads]").waitFor({ timeout: 30_000 });
+  if ((await foot.locator('[data-thread][data-phase="started"]').count()) !== 0) throw new Error("the merged thread is still listed as open");
+  await foot.locator("[data-closed-threads]").click();
+  const merged = await lineText("merged");
+  if (!merged.endsWith(`owns changes on branch ${branch} · merged`)) throw new Error(`after the merge the line reads "${merged}"`);
+  const mergedLine = foot.locator('[data-thread][data-phase="merged"]');
+  await mergedLine.locator("[data-open-thread]").waitFor();
+  if ((await mergedLine.locator("[data-thread-reopen], [data-thread-close]").count()) !== 0) throw new Error("the merged thread offers Reopen or Close");
+  await shot("12-thread-merged");
+  say("merging the branch moves the thread behind the closed fold, reading merged, with Open in T3 and no Reopen or Close");
 
+  const moved = await page.locator('[data-item-tags] [data-status="behind"]').innerText();
+  if (moved !== "Words behind the code") throw new Error(`after the merge the item's tag reads "${moved}"`);
+  await page.locator('[data-item-row="dashboard-loading-and-failure"][data-status="behind"]').waitFor();
+  say("the merge brought in code the item's words don't describe, so the item is marked as behind the code");
+
+  commitOnBranch(seed.repo, branch, "Say what failed beside Retry", (tree) =>
+    write(tree, "src/pages/Dashboard.tsx", "export function Dashboard() {\n  return (\n    <>\n      <p>Orders didn't load.</p>\n      <button>Retry</button>\n    </>\n  );\n}\n"),
+  );
+  await foot.locator('[data-thread][data-phase="started"][data-thread-work="ahead"]').waitFor({ timeout: 30_000 });
+  const back = await lineText("started");
+  if (!back.endsWith(`owns changes on branch ${branch} · 1 commit ahead of ui/refresh`)) throw new Error(`with a new commit on its branch the line reads "${back}"`);
+  if ((await foot.locator("[data-closed-threads]").count()) !== 0) throw new Error("the fold of closed threads is still there with nothing behind it");
+  await foot.locator('[data-thread][data-phase="started"] [data-thread-close]').waitFor();
+  say("a new commit on the merged branch brings the thread back to the open lines, without a click");
+
+  git(seed.repo, "branch", "-D", branch);
+  await foot.locator('[data-thread][data-phase="started"][data-thread-work="missing"]').waitFor({ timeout: 30_000 });
+  const gone = await lineText("started");
+  if (!gone.endsWith(`owns changes on branch ${branch} · branch gone`)) throw new Error(`with its branch deleted the line reads "${gone}"`);
+  say("a thread whose branch was deleted stays open and says the branch is gone");
+
+  await openItem("card-own-header");
+  await foot.locator('[data-thread][data-phase="started"]').waitFor();
   await page.locator("[data-approve]").click();
   await page.locator('[data-item-tags] [data-status="approved"]').waitFor({ timeout: 10_000 });
-  await page.locator('[data-thread][data-phase="replied"]').waitFor({ state: "detached" });
-  await shot("11-approved");
-  say("Approve marks the item approved and closes the thread that had replied");
+  await foot.locator('[data-thread][data-phase="started"]').waitFor({ state: "detached" });
+  await foot.locator("[data-closed-threads]").click();
+  await foot.locator('[data-thread][data-phase="closed"] [data-thread-reopen]').waitFor();
+  await shot("13-approved");
+  say("Approve marks the item approved and closes its open thread, which can be reopened");
 
+  if ((await page.locator("[data-filter-chip]").count()) !== 0) throw new Error("the Review items tab still shows filter chips");
   await page.locator('[data-sidebar-tab="files"]').click();
   await page.locator("[data-file-tree]").waitFor();
-  await shot("12-files");
-  say("the file map lists the diff's files");
+  await page.locator('[data-filter-chip="uncovered"]').waitFor();
+  await shot("14-files");
+  say("the items list has no filter chips, and the file map keeps its own");
+
+  step = "an item's title under its file in the file map";
+  for (const dir of ["src", "src/components"]) {
+    const row = page.locator(`[data-tree-dir="${dir}"]`);
+    if ((await row.count()) === 1 && (await row.getAttribute("aria-expanded")) === "false") await row.click();
+  }
+  const noticeFile = page.locator('[data-tree-file="src/components/Notice.tsx"]');
+  await noticeFile.click();
+  same(await codeIn(page.locator('[data-file-item="toast-becomes-notice"]'), renamed, "the item under its file"), [], "the code in a file map row's title");
+  await noticeFile.click();
+  await page.locator("[data-viewer]").waitFor({ state: "detached" });
+  say("the file map lists an item under its file by a title that is one plain line");
+
+  await page.locator("[data-review-panel-head] [data-overview]").click();
+  const banner = page.locator('[data-overview] [data-banner="uncovered"]');
+  await banner.locator("[data-start-cover]").click();
+  await banner.locator("[data-cover-started]").waitFor({ timeout: 10_000 });
+  const covering = await banner.locator("[data-cover-started]").innerText();
+  if (covering !== "A thread was started to cover them.") throw new Error(`the uncovered files' note reads "${covering}"`);
+  if (!(await banner.locator("[data-start-cover]").isEnabled())) throw new Error("the action to cover the files went away once a thread was started");
+  await shot("15-cover-started");
+  say("a thread started to cover new files is said as that, and the action stays");
+
+  const reviewThreads = page.locator('[data-overview] [data-section="threads"]');
+  const coverLine = (phase) => reviewThreads.locator(`[data-thread][data-phase="${phase}"]`).filter({ has: page.locator('[data-thread-purpose="cover"]') });
+  await coverLine("started").waitFor({ timeout: 15_000 });
+  const closeName = await coverLine("started").locator("[data-thread-close]").getAttribute("aria-label");
+  if (closeName !== 'Close thread "Cover new changes: Storefront UI refresh"') throw new Error(`the Close button is named "${closeName}"`);
+  await coverLine("started").locator("[data-thread-close]").click();
+  await reviewThreads.locator("[data-closed-threads]").click();
+  await coverLine("closed").locator("[data-thread-reopen]").waitFor();
+  await shot("16-overview-closed");
+  await coverLine("closed").locator("[data-thread-reopen]").click();
+  await coverLine("started").waitFor();
+  say("the overview folds away a closed thread of the review itself, and Reopen brings it back");
+
+  const empty = cliJson(env, ["new", "--title", "Sign-in pages", "--base", "main", "--tip", "ui/refresh", "--thread", "5a000000-0000-4000-8000-0000000000bb", "--project", seed.repo]);
+  if (!empty.result.ok) throw new Error(`review new: ${JSON.stringify(empty.result)}`);
+  await page.locator("[data-review-panel-head] [data-back]").click();
+  await page.locator("[data-home-row]").click();
+  const written = page.locator(`[data-review-card="${empty.result.data.review.id}"]`);
+  await written.locator("[data-card-writing]").waitFor({ timeout: 10_000 });
+  const writing = await written.locator("[data-card-writing]").innerText();
+  if (writing !== "A thread was started to write it") throw new Error(`the card of a review with no items reads "${writing}"`);
+  await written.locator("[data-card-open]").click();
+  await page.locator("[data-overview] [data-review-empty]").waitFor();
+  if (!(await page.locator("[data-review-empty] [data-start-generate]").isEnabled())) throw new Error("a review with no items lost its action once a thread was started");
+  const heading = await page.locator('[data-overview] [data-section="threads"]').getByRole("heading").first().innerText();
+  if (heading !== "A thread was started to write this review") throw new Error(`the threads of a review with no items are headed "${heading}"`);
+  await shot("17-no-items");
+  say("a review with no items says a thread was started to write it, and still offers to start one");
+
+  // ---- settling ----
+  const goHome = async () => {
+    await page.locator("[data-review-panel-head] [data-back]").click();
+    await page.locator("[data-home-row]").click();
+    await page.locator("[data-home]").waitFor();
+  };
+  const startedOn = (item) => t3.started().find((s) => new RegExp(`/${item}-\\d+$`).test(s.worktree?.branch ?? ""));
+  /** Resolves once a dialog has finished opening, so its screenshot shows it whole. */
+  const opened = (dialog) => dialog.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished.catch(() => undefined))));
+  /** The words of each element a dialog's `aria-describedby` names, which a screen reader reads out as the dialog opens. */
+  const describedAs = (dialog) =>
+    dialog.evaluate((el) =>
+      (el.getAttribute("aria-describedby") ?? "")
+        .split(/\s+/)
+        .filter((id) => id !== "")
+        .map((id) => document.getElementById(id)?.textContent ?? "")
+        .join(" "),
+    );
+  /** The part of the Settle dialog that is read out when it changes, where the counts arrive. */
+  const live = '[aria-live="polite"]';
+  const storefront = page.locator(`[data-review-card="${seed.review}"]`);
+
+  // ---- dive deeper ----
+  const dives = await diveSteps({
+    page,
+    t3,
+    seed,
+    env,
+    shot,
+    say,
+    same,
+    openItem,
+    at: (text) => (step = text),
+    // From a page of either review, or from Home after a reload, into the seeded review.
+    openReview: async () => {
+      if ((await page.locator("[data-review-panel-head] [data-back]").count()) === 1) await goHome();
+      await storefront.locator("[data-card-open]").click();
+      await page.locator("[data-chapter-label]").first().waitFor();
+    },
+  });
+
+  step = "a second open thread whose branch isn't merged";
+  const second = startedOn("errors-say-what-failed");
+  if (second === undefined) throw new Error("the fake T3 started no worktree thread for errors-say-what-failed");
+  commitOnBranch(seed.repo, second.worktree.branch, "Give 403 its own sentence", (tree) => write(tree, "src/http/errors.ts", "export const describe = (e: unknown) => 'You are not allowed to do that';\n"));
+  await goHome();
+  await storefront.locator("[data-card-open]").click();
+  // The chapters are in the sidebar once the review has loaded, and openItem looks through them.
+  await page.locator("[data-chapter-label]").first().waitFor();
+  await openItem("errors-say-what-failed");
+  await foot.locator('[data-thread][data-thread-work="ahead"]').waitFor({ timeout: 30_000 });
+  await goHome();
+
+  const settleDialog = page.locator("[data-settle-dialog]");
+  const askToSettle = async () => {
+    await storefront.hover();
+    await storefront.locator("[data-settle]").click();
+    await settleDialog.locator('[data-settle-threads="read"]').waitFor({ timeout: 10_000 });
+  };
+
+  step = "the question a card's Settle asks while git can't read the review";
+  // The tip goes by another name for a moment, so git can say nothing of the review's branches. An agent's context reads
+  // git afresh, so the window's next reading is no older than the rename.
+  const readAfresh = () => {
+    const context = cliJson(env, ["context", seed.review]);
+    if (!context.result.ok) throw new Error(`review context: ${JSON.stringify(context.result)}`);
+    return context.result.data.git.kind;
+  };
+  git(seed.repo, "branch", "-m", "ui/refresh", "ui/refresh-away");
+  try {
+    if (readAfresh() !== "unavailable") throw new Error("git still reads the review with its tip renamed");
+    await askToSettle();
+    const unchecked = await settleDialog.locator(`${live} [data-settle-unchecked]`).innerText();
+    if (unchecked !== "Git can't be read just now, so 4 open threads have branches that couldn't be checked for work that isn't merged.") throw new Error(`with git unreadable the dialog says "${unchecked}"`);
+    if ((await settleDialog.locator("[data-settle-unmerged]").count()) !== 0) throw new Error("the dialog counts unmerged branches that git couldn't read");
+    await opened(settleDialog);
+    await shot("18-settle-dialog-no-git");
+    await settleDialog.getByRole("button", { name: "Cancel" }).click();
+    await settleDialog.waitFor({ state: "hidden" });
+  } finally {
+    git(seed.repo, "branch", "-m", "ui/refresh-away", "ui/refresh");
+  }
+  if (readAfresh() !== "ok") throw new Error("git can't read the review with its tip back");
+  say("while git can't read the review, Settle says how many open threads have branches it couldn't check, and counts none as unmerged");
+
+  step = "the question a card's Settle asks";
+  if ((await storefront.locator("[data-delete-review], [data-bring-back]").count()) !== 0) throw new Error("a review that isn't settled offers Delete or Bring back on its card");
+  await askToSettle();
+  const unmerged = await settleDialog.locator(`${live} [data-settle-unmerged]`).innerText();
+  if (unmerged !== "2 threads have branches that aren't merged into ui/refresh") throw new Error(`the warning reads "${unmerged}"`);
+  const closes = await settleDialog.locator(`${live} [data-settle-threads]`).innerText();
+  if (closes !== "It closes 6 open threads here. 6 T3 threads are asked to settle themselves.") throw new Error(`the dialog says "${closes}"`);
+  await opened(settleDialog);
+  await shot("18-settle-dialog");
+  say("Settle on a card asks first: it counts the open threads, and warns of the two whose branches aren't merged");
+
+  const settleSays = await describedAs(settleDialog);
+  if (settleSays !== "Storefront UI refresh moves to Settled. Your approvals stay as you gave them, and git is no longer read for it.") throw new Error(`the Settle dialog is described as "${settleSays}"`);
+  say("the Settle dialog's description names the review, and its warning and its counts sit where a screen reader reads them out as they arrive");
+
+  step = "the review among the settled ones, and what T3 was sent";
+  // The dives sent their threads messages of their own, so the settle's are counted from here.
+  const sentBefore = t3.sent().length;
+  await settleDialog.locator("[data-settle-confirm]").click();
+  await settleDialog.waitFor({ state: "hidden" });
+  const leftWords = page.locator('[data-slot="toast"]').filter({ hasText: "A dive ended before your words were sent" });
+  await leftWords.waitFor({ timeout: 5000 });
+  same(await leftWords.locator("p").nth(1).innerText(), dives.left.map((dive) => dive.words).join("\n"), "the notice of the words left in a dropped dive's chat, as the settle from Home drops it");
+  await leftWords.locator("[data-toast-close]").click();
+  say("settling from Home quotes the words Rob left in the chat of a dive it drops");
+  await page.locator("[data-home-settled]").click();
+  const settledCard = page.locator(`[data-review-card="${seed.review}"][data-settled]`);
+  await settledCard.waitFor({ timeout: 10_000 });
+  if ((await settledCard.locator("[data-settle]").count()) !== 0) throw new Error("the settled card still offers Settle");
+  await settledCard.locator("[data-bring-back]").waitFor({ state: "attached" });
+  await settledCard.locator("[data-delete-review]").waitFor({ state: "attached" });
+  await page.locator("[data-settled-group]").waitFor();
+  const settledMessage = (n) => `[review] review ${seed.review} · thread ${n} · settled\nRob settled this review. Nothing more is needed in this thread.\n\nHandle with the use-review skill: settle this T3 thread, then stop.`;
+  const sendsBy = Date.now() + 30_000;
+  const sinceSettle = () => t3.sent().slice(sentBefore);
+  const toThread = (m) => /^\[review\] review r_\w+ · thread \d+ · /.test(m.message);
+  while (sinceSettle().length < 6 + dives.left.length && Date.now() < sendsBy) await new Promise((r) => setTimeout(r, 250));
+  const since = sinceSettle();
+  const sent = since.filter(toThread);
+  if (sent.length !== 6 || new Set(sent.map((m) => m.thread)).size !== 6) throw new Error(`T3 was sent ${sent.length} messages: ${JSON.stringify(sent.map((m) => m.thread))}`);
+  const mineN = /· thread (\d+) ·/.exec(mine.message)?.[1];
+  const toMine = sent.filter((m) => m.thread === mine.thread);
+  if (toMine.length !== 1 || toMine[0].message !== settledMessage(mineN)) throw new Error(`the thread Rob started was sent ${JSON.stringify(toMine)}`);
+  if (!sent.every((m) => /^\[review\] review r_\w+ · thread \d+ · settled\n/.test(m.message))) throw new Error(`a message isn't the settled one: ${JSON.stringify(sent.map((m) => m.message.split("\n")[0]))}`);
+  const approvedBefore = startedOn("card-own-header");
+  if (approvedBefore === undefined || sent.some((m) => m.thread === approvedBefore.thread)) throw new Error("the thread Rob's approval had closed was sent the message too");
+  await shot("19-home-settled");
+  say("settling moves the review under Settled, and each T3 thread that was open is sent the settled message once");
+
+  step = "what settling does to a dive in progress";
+  const toDives = since.filter((m) => !toThread(m));
+  same(
+    toDives.map((m) => [m.thread, m.message.split("\n")[0]]),
+    dives.left.map((d) => [d.thread, `[review] review ${seed.review} · dive ${d.n} · dropped`]),
+    "what the threads of the dives in progress were sent",
+  );
+  const sentAfter = t3.sent().length;
+  say("settling drops a dive in progress and tells its thread");
+
+  step = "the settled review's pages";
+  await settledCard.locator("[data-card-open]").click();
+  const callout = page.locator('[data-overview] [data-banner="settled"]');
+  await callout.waitFor();
+  const calloutText = await callout.innerText();
+  if (!calloutText.includes("This review is settled") || !calloutText.includes("Its diffs are not read while it is settled")) throw new Error(`the callout reads "${calloutText}"`);
+  if ((await page.locator("[data-overview] [data-settle-review]").count()) !== 0) throw new Error("a settled review still offers Settle");
+  if ((await page.locator('[data-overview] [data-banner="git"]').count()) !== 0) throw new Error("a settled review says git can't read its branches");
+  // Git isn't read for a settled review, so a card has no file count to give, and gives none in place of "0 files".
+  same(await chapterCounts(), ["3 of 4 approved", "0 of 4 approved"], "what a settled review's chapter cards count");
+  await shot("20-overview-settled");
+  await openItem("retry-with-backoff");
+  const words = await page.locator("[data-item-summary]").innerText();
+  if (!words.includes("A 4xx is the exception")) throw new Error(`the settled item's summary reads "${words}"`);
+  await page.locator("[data-verdict-settled]").waitFor();
+  const bar = page.locator("[data-verdict-bar]");
+  if (!(await bar.locator("[data-composer-field]").isDisabled())) throw new Error("the composer still takes words on a settled review");
+  if (!(await bar.locator("[data-start-thread]").isDisabled())) throw new Error("Start thread is still on for a settled review");
+  if (!(await bar.locator("[data-approve]").isDisabled())) throw new Error("Approve is still on for a settled review");
+  if ((await foot.locator("[data-thread-reopen], [data-thread-close], [data-thread-retry]").count()) !== 0) throw new Error("a settled review's thread offers Reopen, Close or Retry");
+  await shot("21-item-settled");
+  say("a settled review's overview says so, offers Bring back and Delete and gives no file count on a chapter's card, and its items show their words with the verdict bar and the composer off");
+
+  step = "a settled item's layout";
+  await openItem("spinner-busy-state");
+  same(await sections(), ["summary", "shot", "needs", "risk", "ruling", "weigh", "tests", "files", "threads"], "a settled item's sections");
+  same([await section("needs").locator("[data-question]").count(), await section("needs").locator("[data-answer]").count()], [1, 0], "a settled item's questions and their Answer buttons");
+  // The Files fold was left open earlier. Shut, it counts the files and no lines, since git isn't read for a settled review.
+  await toggle("files");
+  same(await folds(), [["ruling", "shut", "1 decided without a ruling"], ["weigh", "shut", "1 for · 1 against"], ["tests", "open", null], ["files", "shut", "1 file"]], "a settled item's folds");
+  await shot("21a-item-settled-skim");
+  say("a settled item reads in the same layout, with its questions and no Answer, and its Files fold counts no lines");
+
+  step = "a settled item's dives";
+  await settledDives({ page, same, openItem }, dives);
+  await shot("21b-item-settled-dives");
+  say("a settled item shows its landed dives with Open in T3, and offers no dive action, no button on a selection and nothing on D");
+
+  step = "bringing the review back";
+  await page.locator("[data-review-panel-head] [data-overview]").click();
+  await callout.locator("[data-bring-back-review]").click();
+  await callout.waitFor({ state: "detached" });
+  await page.locator("[data-overview] [data-settle-review]").waitFor();
+  await page.locator('[data-overview] [data-banner="uncovered"]').waitFor({ timeout: 10_000 });
+  const fold = reviewThreads.locator("[data-closed-threads]");
+  const foldText = (await fold.innerText()).trim();
+  if (foldText !== "3 closed threads") throw new Error(`the overview's fold reads "${foldText}"`);
+  await fold.click();
+  for (const purpose of ["generate", "tighten", "cover"]) {
+    await reviewThreads.locator('[data-thread][data-phase="closed"]').filter({ has: page.locator(`[data-thread-purpose="${purpose}"]`) }).locator("[data-thread-reopen]").waitFor();
+  }
+  if ((await reviewThreads.locator('[data-thread]:not([data-phase="closed"])').count()) !== 0) throw new Error("bringing the review back reopened a thread");
+  if (t3.sent().length !== sentAfter) throw new Error(`bringing the review back sent T3 ${t3.sent().length - sentAfter} more messages`);
+  await shot("22-brought-back");
+  say("Bring back reads git for the review again, leaves the review's own three threads behind the closed fold, and sends nothing");
+
+  step = "settling the open review, and deleting it";
+  await page.locator("[data-overview] [data-settle-review]").click();
+  await settleDialog.locator('[data-settle-threads="read"]').waitFor({ timeout: 10_000 });
+  const nothingOpen = await settleDialog.locator("[data-settle-threads]").innerText();
+  if (nothingOpen !== "It has no open threads to close.") throw new Error(`with no thread open the dialog says "${nothingOpen}"`);
+  if ((await settleDialog.locator("[data-settle-unmerged]").count()) !== 0) throw new Error("the dialog warns of unmerged branches when no thread is open");
+  // The box the warnings arrive in is always there for a screen reader. Empty, it takes no room above the first line.
+  // The dialog grows as it opens, so it is measured once it has stopped.
+  await opened(settleDialog);
+  const lead = await settleDialog.evaluate((el) => {
+    const top = (slot) => el.querySelector(`[data-slot="${slot}"]`)?.getBoundingClientRect().top ?? Number.NaN;
+    return Math.round(top("dialog-description") - top("dialog-body"));
+  });
+  if (lead !== 16) throw new Error(`with no warning, the dialog's first line starts ${lead} px down its body, not 16`);
+  await settleDialog.locator("[data-settle-confirm]").click();
+  await callout.waitFor({ timeout: 10_000 });
+  if (t3.sent().length !== sentAfter) throw new Error(`settling a review with no open thread sent T3 ${t3.sent().length - sentAfter} more messages`);
+  await callout.locator("[data-delete-settled]").click();
+  const deleteDialog = page.locator("[data-delete-dialog]");
+  const goes = await deleteDialog.locator("[data-delete-what]").innerText();
+  if (goes !== "Storefront UI refresh goes for good: its items, your approvals, its thread records, and each image no other review uses.") throw new Error(`the delete dialog says "${goes}"`);
+  const deleteSays = await describedAs(deleteDialog);
+  if (deleteSays !== goes) throw new Error(`the Delete dialog is described as "${deleteSays}"`);
+  await opened(deleteDialog);
+  await shot("23-delete-dialog");
+  await deleteDialog.locator("[data-delete-confirm]").click();
+  await page.locator("[data-home]").waitFor({ timeout: 10_000 });
+  const signIn = empty.result.data.review.id;
+  const signInCard = page.locator(`[data-review-card="${signIn}"]`);
+  await signInCard.waitFor();
+  await storefront.waitFor({ state: "detached", timeout: 10_000 });
+  await page.locator(`[data-review-row="${seed.review}"]`).waitFor({ state: "detached" });
+  await page.locator("[data-home-settled]").waitFor({ state: "detached" });
+  const left = cliJson(env, ["list", "--project", seed.repo]);
+  if (!left.result.ok || left.result.data.map((r) => r.id).join() !== signIn) throw new Error(`after the delete the CLI lists ${JSON.stringify(left.result)}`);
+  await shot("24-deleted");
+  say("Delete names the review and what goes, removes it for good, and the window goes Home");
+
+  step = "a card that suggests settling";
+  const copy = tempDir("review-verify-copy-");
+  try {
+    const pulled = cliJson(env, ["pull", signIn, "--out", copy]);
+    if (!pulled.result.ok) throw new Error(`review pull: ${JSON.stringify(pulled.result)}`);
+    writeFileSync(join(copy, "review.json"), JSON.stringify({ ...readJson(join(copy, "review.json")), chapters: [{ n: 1, title: "Sign-in", blurb: "The signed-out pages." }], items: ["sign-in-wording"] }, null, 2));
+    write(copy, "items/sign-in-wording/item.json", JSON.stringify({ chapter: 1, title: "The button says Sign in", summary: "The sign-in button's label changed from Log in to Sign in.", files: ["src/pages/SignIn.tsx"] }));
+    const wrote = cliJson(env, ["commit", signIn, "--from", copy]);
+    if (!wrote.result.ok) throw new Error(`review commit: ${JSON.stringify(wrote.result)}`);
+  } finally {
+    removeQuietly(copy);
+  }
+  await signInCard.locator("[data-card-open]").click();
+  await page.locator("[data-chapter-label]").first().waitFor();
+  await openItem("sign-in-wording");
+  await page.locator("[data-approve]").click();
+  await page.locator('[data-item-tags] [data-status="approved"]').waitFor({ timeout: 10_000 });
+  await goHome();
+  if ((await signInCard.locator("[data-card-merged]").count()) !== 0) throw new Error("the card reads merged while main lacks the tip's commits");
+  // main takes in the tip, as a fast-forward merge does.
+  git(seed.repo, "fetch", "-q", ".", "ui/refresh:main");
+  await signInCard.locator("[data-card-merged]").waitFor({ timeout: 30_000 });
+  const suggestion = (await signInCard.locator("[data-card-merged]").innerText()).split(/\s*\n\s*/).join(" | ");
+  if (suggestion !== "Merged into main | Settle") throw new Error(`the card's row reads "${suggestion}"`);
+  if ((await signInCard.locator("[data-settle]").count()) !== 1) throw new Error("the merged card has more than one Settle");
+  await shot("25-card-merged");
+  await signInCard.locator("[data-card-merged] [data-settle]").click();
+  await settleDialog.locator('[data-settle-threads="read"]').waitFor({ timeout: 10_000 });
+  const one = await settleDialog.locator("[data-settle-threads]").innerText();
+  if (one !== "It closes 1 open thread here. One T3 thread is asked to settle itself.") throw new Error(`the merged review's dialog says "${one}"`);
+  if ((await settleDialog.locator("[data-settle-unmerged]").count()) !== 0) throw new Error("the merged review's dialog warns of an unmerged branch");
+  await settleDialog.getByRole("button", { name: "Cancel" }).click();
+  await settleDialog.waitFor({ state: "hidden" });
+  if ((await signInCard.getAttribute("data-settled")) !== null) throw new Error("Cancel settled the review");
+  say("a card whose tip main holds, with every item approved, reads Merged into main and offers Settle, which asks first");
 } catch (e) {
   failed = e instanceof Error ? e.message.split("\n")[0] : String(e);
   const page = app.windows()[0];

@@ -1,4 +1,4 @@
-import { useCallback, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -29,58 +29,35 @@ export function ago(iso: string, now: number): string {
   return a === "now" ? "just now" : /^\d+[mhd]$/.test(a) ? `${a} ago` : `on ${a}`;
 }
 
-/** How long something has been running since `iso`, as T3 Code counts a working turn: 12s, 3m, then 1h 5m. */
-function count(iso: string, now: number): string {
-  const ms = Math.max(0, now - Date.parse(iso));
-  if (ms < MINUTE) return `${Math.floor(ms / 1000)}s`;
-  if (ms < HOUR) return `${Math.floor(ms / MINUTE)}m`;
-  return `${Math.floor(ms / HOUR)}h ${Math.floor((ms % HOUR) / MINUTE)}m`;
-}
-
-/** The count since `iso`, empty in its first second, since "0s" reads as a count that has stuck. */
-export const elapsed = (iso: string, now: number): string => (now - Date.parse(iso) < 1000 ? "" : count(iso, now));
-
-/** The widest form of the count's unit, "00s", "00m" or "00h 00m", the room it keeps until its unit changes. */
-export const elapsedSlot = (iso: string, now: number): string => count(iso, now).replace(/\d+/g, "00");
-
-/** Each reader of the clock, by how often it needs a fresh time. */
-const readers = new Map<() => void, number>();
+const readers = new Set<() => void>();
 let current = Date.now();
 let timer: ReturnType<typeof setInterval> | undefined;
-let rate = 0;
 
 function tick() {
   current = Date.now();
-  for (const read of readers.keys()) read();
-}
-
-function retime() {
-  const next = readers.size === 0 ? 0 : Math.min(...readers.values());
-  if (next === rate) return;
-  clearInterval(timer);
-  rate = next;
-  timer = next === 0 ? undefined : setInterval(tick, next);
+  for (const read of readers) read();
 }
 
 /**
- * The one clock every age reads. It ticks as often as its most frequent reader needs, and a new reader brings every
- * reader up to date, so a sidebar row and a card never show one brainstorm at two ages.
+ * The one clock every age reads. It ticks once a minute while anything reads it, and a new reader brings every reader
+ * up to date, so a sidebar row and a card never show one brainstorm at two ages.
  */
 export const clock = {
   now: () => current,
-  subscribe(read: () => void, every: number): () => void {
-    readers.set(read, every);
-    retime();
+  subscribe(read: () => void): () => void {
+    readers.add(read);
+    timer ??= setInterval(tick, MINUTE);
     tick();
     return () => {
       readers.delete(read);
-      retime();
+      if (readers.size > 0) return;
+      clearInterval(timer);
+      timer = undefined;
     };
   },
 };
 
-/** The current time, fresh at least every `every` ms (a minute by default) so ages stay true while the window is open. */
-export function useNow(every = MINUTE): number {
-  const subscribe = useCallback((read: () => void) => clock.subscribe(read, every), [every]);
-  return useSyncExternalStore(subscribe, clock.now);
+/** The current time, fresh every minute so ages stay true while the window is open. */
+export function useNow(): number {
+  return useSyncExternalStore(clock.subscribe, clock.now);
 }

@@ -1,5 +1,5 @@
 // npm run seed — a demo review to look at the window with, built the way a real one is: an agent's commits through the
-// CLI, Rob's verdicts and threads through the window's routes, and a fake T3 moving each thread to a different phase.
+// CLI, Rob's verdicts, threads and one dive through the window's routes, and a fake T3 that the threads start in.
 //
 //   node scripts/seed-demo.mjs [<home>]             seed, then open the Electron app on that home
 //   node scripts/seed-demo.mjs --headless [<home>]  seed, keep the headless server up and print its UI URL
@@ -12,7 +12,7 @@ import { createRequire } from "node:module";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { initFakeT3 } from "../test/fake-t3/control.mjs";
-import { cliJson, commit, commitOnBranch, git, initRepo, mockPng, readJson, requireBuilt, root, runEnv, startHeadless, tempDir, uiClient, write } from "./lib/harness.mjs";
+import { cli, cliJson, commit, commitOnBranch, git, initRepo, mockPng, readJson, requireBuilt, root, runEnv, startHeadless, tempDir, uiClient, write } from "./lib/harness.mjs";
 
 const args = process.argv.slice(2);
 const flags = new Set(args.filter((a) => a.startsWith("--")));
@@ -32,7 +32,9 @@ const work = tempDir("review-demo-");
 const statePath = join(work, "t3-state.json");
 const repo = initRepo(join(work, "storefront"));
 const env = runEnv(home, statePath);
-const t3 = initFakeT3(statePath, { createBranches: true });
+/** The T3 thread the agent that writes the review runs in. The fake knows it, so the app can ask where it is. */
+const WRITER = "5a000000-0000-4000-8000-0000000000aa";
+const t3 = initFakeT3(statePath, { createBranches: true, threads: { [WRITER]: { title: "Write the review: Storefront UI refresh" } } });
 
 // ---- the repo: a small storefront, and a branch that refreshes its UI ----
 
@@ -146,7 +148,11 @@ const ITEMS = {
     ],
     notRuled: ["The dark values themselves: the panel grey, and the lighter indigo used for text on dark (#c7d2fe).", "Removing the old variable names in the same commit, with no aliases left behind."],
     pros: ["A component names a token and gets both themes without doing anything.", "Two greys that were one step apart are now a single ink colour."],
-    cons: ["Anything that still reads --indigo or --grey-700 gets nothing; no alias catches it.", "No test checks contrast. The dark values were chosen by looking at them."],
+    cons: [
+      "Anything that still reads --indigo or --grey-700 gets nothing; no alias catches it.",
+      "No test checks contrast. The dark values were chosen by looking at them.",
+      "In dark the chart bars borrow the lighter indigo that was meant for text.",
+    ],
     open: ["In dark, the chart bars use the lighter indigo that was meant for text. Should charts have a token of their own?"],
     excerpts: [
       { file: "src/theme/colors.css", caption: "Light: five tokens where there was a variable for each colour.", before: "--indigo: #4f46e5;\n--grey-700: #334155;\n--grey-900: #0f172a;", after: "/* Text. */\n--ink: #1e293b;\n--ink-soft: #64748b;\n/* The accent: indigo. */\n--accent: #4f46e5;\n--accent-hover: #4338ca;" },
@@ -246,13 +252,13 @@ const ITEMS = {
   },
   "toast-becomes-notice": {
     chapter: 2,
-    title: "Toast is renamed Notice, and nothing about it changes",
+    title: "`Toast` is renamed `Notice`, and nothing about it changes",
     visible: false,
     summary: "The component file moved from Toast.tsx to Notice.tsx and its export was renamed to match. Its markup and classes are the same, so nothing a user sees differs.",
     notRuled: ["The name Notice."],
     pros: ["The name matches what the design calls it."],
     cons: ["Its CSS classes still say toast."],
-    shots: [{ label: "A saved notice, before and after the rename.", before: "notice-before.png", after: "notice-after.png", same: true, note: "No pixel differs, as a rename should leave it." }],
+    shots: [{ label: "A saved `Notice`, before and after the rename.", before: "notice-before.png", after: "notice-after.png", same: true, note: "No pixel differs, as a rename of `Toast.tsx` should leave it." }],
     files: ["src/components/Notice.tsx"],
     images: { "notice-before.png": mockPng(320, 80, "#f1f5f9", [{ x: 16, y: 16, w: 288, h: 48, fill: "#ffffff" }, { x: 28, y: 32, w: 16, h: 16, fill: "#16a34a" }, { x: 56, y: 36, w: 160, h: 8, fill: "#64748b" }]), "notice-after.png": mockPng(320, 80, "#f1f5f9", [{ x: 16, y: 16, w: 288, h: 48, fill: "#ffffff" }, { x: 28, y: 32, w: 16, h: 16, fill: "#16a34a" }, { x: 56, y: 36, w: 160, h: 8, fill: "#64748b" }]) },
   },
@@ -288,15 +294,13 @@ const must = (out, what) => {
 
 const server = await startHeadless(env);
 const ui = uiClient(server);
-const WRITER = "5a000000-0000-4000-8000-0000000000aa";
-t3.addThread(WRITER, { title: "Write the review: Storefront UI refresh" });
 const { review } = must(cliJson(env, ["new", "--title", "Storefront UI refresh", "--base", "main", "--tip", "ui/refresh", "--thread", WRITER, "--project", repo]), "review new");
 const id = review.id;
 const copy = join(work, "copy");
 must(cliJson(env, ["pull", id, "--out", copy]), "review pull");
 const chapters = [
   { n: 1, title: "Look and feel", blurb: "Colour tokens, buttons, cards and the one spinner every screen now draws from." },
-  { n: 2, title: "When a request fails", blurb: "What a screen shows while it loads, when a request fails, and how often it tries again." },
+  { n: 2, title: "When `get()` fails", blurb: "What a screen shows while it loads, when `get()` fails, and how often it tries again." },
   { n: 3, title: "Sign-in", blurb: "The signed-out pages: wording, the failure banner and dark mode." },
 ];
 const order = Object.keys(ITEMS);
@@ -305,11 +309,16 @@ writeItems(copy, order.filter((item) => ITEMS[item].chapter === 1));
 must(cliJson(env, ["commit", id, "--from", copy, "--thread", WRITER, "--note", "Chapter 1"]), "the first commit");
 writeItems(copy, order.filter((item) => ITEMS[item].chapter === 2));
 must(cliJson(env, ["commit", id, "--from", copy, "--thread", WRITER, "--note", "Chapter 2"]), "the second commit");
-t3.startRun(WRITER);
-t3.reply(WRITER, "Chapters 1 and 2 are written: eight items. Chapter 3, sign-in, is still to come; its files show as uncovered until then.");
-t3.endRun(WRITER);
+// The reading order comes last, once every chapter is written. It crosses the chapters: what the rest builds on first.
+const path = [
+  { why: "Tokens the rest uses", items: ["colour-tokens", "spinner-busy-state"] },
+  { why: "Components built on them", items: ["button-two-sizes", "card-own-header", "toast-becomes-notice"] },
+  { why: "Same failed-request path", items: ["retry-with-backoff", "errors-say-what-failed", "dashboard-loading-and-failure"] },
+];
+writeFileSync(join(copy, "review.json"), JSON.stringify({ ...readJson(join(copy, "review.json")), path }, null, 2));
+must(cliJson(env, ["commit", id, "--from", copy, "--thread", WRITER, "--note", "The reading order"]), "the reading order");
 
-// ---- Rob reviews: approvals, threads in every phase ----
+// ---- Rob reviews: approvals, and a thread in each state the window shows ----
 
 const start = async (item, message, mode = "worktree") => {
   await ui.act(id, { kind: "start_thread", scope: { kind: "item", item }, message, mode });
@@ -318,12 +327,8 @@ const start = async (item, message, mode = "worktree") => {
 };
 const asAgent = (thread) => ({ ...env, T3CODE_THREAD_ID: thread });
 
-// Approved, with a thread behind it that said its piece and closed.
-const colours = await start("colour-tokens", "Is the lighter indigo on the chart bars one of our colours, or new for the dark theme?", "tip");
-t3.startRun(colours.thread);
-t3.reply(colours.thread, "It is new: #c7d2fe isn't in docs/decisions.md. The item now lists it among the choices made without a ruling.");
-t3.endRun(colours.thread);
-await ui.until(id, (v) => v.threads[0].phase.kind === "replied", "the colours thread to reply");
+// Approved, which closed the thread Rob had asked a question in.
+await start("colour-tokens", "Is the lighter indigo on the chart bars one of our colours, or new for the dark theme?", "tip");
 await ui.act(id, { kind: "approve", item: "colour-tokens" });
 
 // Approved, then the code moved: stale.
@@ -331,23 +336,18 @@ await ui.act(id, { kind: "approve", item: "button-two-sizes" });
 write(repo, "src/components/Button.tsx", TIP["src/components/Button.tsx"].replace("lg: 44", "lg: 48"));
 commit(repo, "Large buttons are 48px, for touch");
 
-// Working in its own worktree, saying what it is doing.
-const card = await start("card-own-header", "A card with no title still gets an empty header's height. Drop the header when there is no title.");
-t3.startRun(card.thread);
-must(cliJson(asAgent(card.thread), ["note", id, "Reading how pages use Card"]), "a note");
-must(cliJson(asAgent(card.thread), ["note", id, "Making the header optional; 4 callers pass no title"]), "a note");
-must(cliJson(asAgent(card.thread), ["note", id, "Running the unit tests"]), "a note");
+// Written, then the code moved and nobody has rewritten it: its words are behind.
+write(repo, "src/components/Notice.tsx", BASE["src/components/Toast.tsx"].replace("export function Toast(", "export function Notice(").replace("info: 'info'", "info: 'note'"));
+commit(repo, "The info notice gets its own icon");
 
-// Asking Rob something in T3.
-const spinner = await start("spinner-busy-state", "Give it a reduced-motion variant.");
-t3.startRun(spinner.thread);
-t3.reply(spinner.thread, "Two ways to do reduced motion here: stop the turn and pulse the opacity, or swap the spinner for three static dots. Which do you want?");
-t3.ask(spinner.thread);
+// In a thread that owns a branch with no commits yet.
+await start("card-own-header", "A card with no title still gets an empty header's height. Drop the header when there is no title.");
 
-// Replied, with commits on its branch and the item rewritten to match them.
+// In a thread that works on the tip branch itself.
+await start("spinner-busy-state", "Give it a reduced-motion variant.", "tip");
+
+// In a thread whose branch is ahead of the tip, with the item rewritten to match it.
 const retry = await start("retry-with-backoff", "A 404 will never succeed. Skip the retries for any 4xx.");
-t3.startRun(retry.thread);
-must(cliJson(asAgent(retry.thread), ["note", id, "Adding a shouldRetry check to withRetry"]), "a note");
 commitOnBranch(repo, retry.branch, "Don't retry a 4xx", (tree) => {
   write(tree, "src/http/retry.ts", TIP["src/http/retry.ts"].replace("      last = e;\n", "      last = e;\n      if (e instanceof ClientError) throw e;\n").replace("const DELAYS", "export class ClientError extends Error {}\n\nconst DELAYS"));
   write(tree, "test/retry.test.ts", TIP["test/retry.test.ts"] + "it('gives up at once on a 4xx', () => expect(1).toBe(1));\n");
@@ -372,8 +372,6 @@ writeFileSync(
   ),
 );
 must(cliJson(asAgent(retry.thread), ["commit", id, "--from", mine, "--note", "A 4xx is no longer retried"]), "the retry rewrite");
-t3.reply(retry.thread, "Done on my branch: a 4xx now throws at once, with a test. I rewrote the item to say so and dropped the open question. It isn't merged; say the word and I'll merge it into ui/refresh.");
-t3.endRun(retry.thread);
 
 // A start T3 refused.
 t3.setFail(["start"]);
@@ -383,13 +381,42 @@ t3.setFail(false);
 // Words Rob typed and hasn't sent.
 await ui.act(id, { kind: "set_draft", item: "dashboard-loading-and-failure", text: "The message says retry and there's nothing to press. Add the button." });
 
-const view = await ui.until(id, (v) => v.threads.find((t) => t.n === retry.n)?.phase.kind === "replied" && v.threads.find((t) => t.n === spinner.n)?.phase.kind === "asking", "the threads to settle");
-console.log(`seeded ${id} "${view.review.title}": ${view.items.length} items, ${view.threads.length} threads, ${view.files.filter((f) => f.items.length === 0).length} uncovered files`);
+// A dive that landed. Rob selected the cost under Risk, and the agent answered from the code at the tip, in the dive's
+// own thread.
+const cost = "Worst case, a failure takes 4.2 s longer to show.";
+const { dive } = await ui.startDive(id, { kind: "section", item: "retry-with-backoff", section: "risk", quote: cost });
+for (const deadline = Date.now() + 20_000; ; await new Promise((r) => setTimeout(r, 150))) {
+  const found = (await ui.item(id, "retry-with-backoff")).dives.find((d) => d.n === dive);
+  if (found !== undefined && found.phase.kind !== "starting") break;
+  if (Date.now() > deadline) throw new Error("timed out waiting for the dive's thread to start");
+}
+const diveThread = t3.started().at(-1).thread;
+const diveFile = join(work, "dive.json");
+writeFileSync(
+  diveFile,
+  JSON.stringify(
+    {
+      topic: "Where the 4.2 s comes from",
+      answer: "The three waits add up to 4.2 s. A request that fails all four tries shows its failure that much later than it did on `main`.",
+      detail: ["Each wait is four times the one before it:", "", "- 200 ms before the second try", "- 800 ms before the third", "- 3.2 s before the fourth", "", "The first try has no wait, so a request that works is no slower."].join("\n"),
+      snippets: [{ file: "src/http/retry.ts", caption: "The waits, in the order `withRetry` takes them.", code: "const DELAYS = [200, 800, 3200];" }],
+    },
+    null,
+    2,
+  ),
+);
+const landed = cli(asAgent(diveThread), ["dive", id, "--from", diveFile]);
+if (landed.code !== 0) throw new Error(`review dive failed: ${landed.stdout}${landed.stderr}`);
+// The agent's turn is over once the dive has landed.
+t3.finish(diveThread);
+
+const view = await ui.until(id, (v) => v.threads.find((t) => t.n === retry.n)?.work?.state === "ahead", "the retry branch's commits to show");
+console.log(`seeded ${id} "${view.review.title}": ${view.items.length} items, ${view.threads.length} threads, 1 dive, ${view.files.filter((f) => f.items.length === 0).length} uncovered files`);
 for (const item of view.items) console.log(`  ${item.status.padEnd(9)} ${item.freshness.padEnd(8)} ${item.id}`);
 
 const seed = { home, repo, state: statePath, review: id };
 if (headless) {
-  console.log(`\nThe headless server is up. Open ${server.url}\nMove a thread with test/fake-t3/control.mjs on ${statePath}. Ctrl+C stops it.`);
+  console.log(`\nThe headless server is up. Open ${server.url}\nCtrl+C stops it.`);
   console.log(`SEED ${JSON.stringify({ ...seed, url: server.url })}`);
   const stop = () => void server.stop().then(() => process.exit(0));
   process.on("SIGINT", stop);

@@ -7,16 +7,21 @@ import { fileURLToPath } from "node:url";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import { readArtifact } from "../core/importArtifact";
 import { MODE_LABEL } from "../core/machines";
-import { reviewHome, readApi, type ApiInfo } from "../server/appData";
+import { logFile, reviewHome, readApi, type ApiInfo } from "../server/appData";
 import {
   imageType,
   parseItemId,
   parseReviewId,
   parseThreadId,
+  SECTION_HEADING,
   type AgentContext,
-  type AgentNote,
+  type AgentDive,
+  type AgentItem,
+  type AskResult,
   type BlobHash,
   type CommitResult,
+  type DiveReadIn,
+  type DiveResult,
   type Failure,
   type FileChange,
   type ImportedVerdict,
@@ -51,10 +56,11 @@ const USAGE = `usage:
   review validate <review> [--from <dir>] [--thread <id>]
   review commit   <review> [--from <dir>] [--thread <id>] [--note <text>]
   review remove   <review> <item>... [--thread <id>]
-  review note     <review> <text> [--item <id>] [--thread <id>]
+  review ask      <review> <question> [--option <text>]... [--thread <id>]
+  review dive     <review> --from <dive.json> [--thread <id>]
   review import   <guide.html> --project <path> [--base <ref>] [--tip <ref>] [--title <t>] [--verdicts <file.json>] [--allow-missing-images]
 Every command takes --json. --thread defaults to $T3CODE_THREAD_ID; --out and --from default to .review/<review>;
---project defaults to this folder.`;
+--project defaults to this folder. review dive's --from names one file and has no default.`;
 
 type Output = { readonly result: Result<unknown>; readonly lines: readonly string[]; readonly exit?: number };
 
@@ -77,7 +83,7 @@ async function healthy(api: ApiInfo): Promise<boolean> {
 
 function launch(home: string): void {
   const root = repoRoot();
-  const log = openSync(join(home, "server.log"), "a");
+  const log = openSync(logFile(home), "a");
   const headless = process.env.REVIEW_APP === "headless";
   // An installed app would run this CLI on its own Electron binary in node mode, and that binary is then the app.
   const electron = process.versions.electron !== undefined ? process.execPath : (createRequire(join(root, "package.json"))("electron") as string);
@@ -133,7 +139,7 @@ async function connect(): Promise<ApiInfo | Failure> {
   } finally {
     if (owner) rmQuietly(lock);
   }
-  return { code: "unavailable", message: `Review Assistant didn't start within ${START_TIMEOUT_MS / 1000} s; see ${join(home, "server.log")}` };
+  return { code: "unavailable", message: `Review Assistant didn't start within ${START_TIMEOUT_MS / 1000} s; see ${logFile(home)}` };
 }
 
 async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<Result<T>> {
@@ -306,16 +312,124 @@ function commitLines(r: CommitResult, wrote: boolean): string[] {
     ...(r.created.length > 0 ? [`${wrote ? "created" : "would create"} ${r.created.join(", ")}`] : []),
     ...(r.changed.length > 0 ? [`${wrote ? "rewrote" : "would rewrite"} ${r.changed.join(", ")}`] : []),
     ...(r.chapters ? [wrote ? "chapters updated" : "chapters would change"] : []),
+    ...(r.path ? [wrote ? "reading order updated" : "reading order would change"] : []),
     ...(r.unchanged > 0 ? [`${plural(r.unchanged, "item")} unchanged`] : []),
   ];
-  const nothing = r.created.length === 0 && r.changed.length === 0 && !r.chapters;
+  const nothing = r.created.length === 0 && r.changed.length === 0 && !r.chapters && !r.path;
   return [...r.warnings.map(issueLine), nothing ? `${wrote ? "nothing changed" : "ok: nothing would change"}${r.unchanged > 0 ? `; ${plural(r.unchanged, "item")} unchanged` : ""}` : `${wrote ? "" : "ok: "}${parts.join(" · ")}`];
 }
 
+/** What `review ask` says. Rob reads the question in the app, so the agent's turn ends here. */
+function askLines(r: AskResult, options: number): string[] {
+  return [
+    r.repeated ? `question ${r.question} is already waiting on Rob` : `asked question ${r.question} with ${options === 0 ? "no options" : plural(options, "option")}`,
+    "Rob sees it in Review Assistant. End your turn now. His answer is your next message.",
+  ];
+}
+
+/** What `review dive` says. A warning never blocks a landing, so the agent is told how to clear one. */
+function diveLines(r: DiveResult): string[] {
+  const landed =
+    r.landed === "new"
+      ? `landed dive ${r.dive} "${r.topic}" under ${SECTION_HEADING[r.section]} of ${r.item}`
+      : r.landed === "replaced"
+        ? `replaced dive ${r.dive} "${r.topic}"`
+        : `dive ${r.dive} is already landed with these words`;
+  return [...r.warnings.map(issueLine), landed, r.warnings.length > 0 ? "To clear a warning, fix the dive's file and run this again. Then settle this T3 thread and stop." : "Settle this T3 thread now, then stop."];
+}
+
+/** Whether the review has a reading order, and the items no group of it names. */
+function readingOrderLines(path: AgentContext["path"]): string[] {
+  if (path === null) return ["reading order: none yet"];
+  return [`reading order: ${plural(path.groups.length, "group")}`, ...(path.unplaced.length === 0 ? [] : [`  not placed: ${path.unplaced.join(", ")}`])];
+}
+
+const itemLines = (item: AgentItem): string[] => [
+  `item ${item.id} "${item.title}" · chapter ${item.chapter} · ${FRESHNESS_TEXT[item.freshness]}`,
+  ...item.files.map((f) => `  ${f.path}  ${changeText(f.change)}`),
+];
+
+/** Where a dive's agent reads the tip. T3 runs its thread in the project's folder, which may have another branch out. */
+function readInLine(readIn: DiveReadIn, tip: string): string {
+  switch (readIn.kind) {
+    case "checkout":
+      return `Read in ${readIn.path}, which has ${tip} out. Change no file.`;
+    case "git":
+      return `No checkout has ${tip} out. Read files as the tip has them with \`git show ${readIn.tipSha}:<path>\` and \`git grep <pattern> ${readIn.tipSha}\`. Change no file.`;
+    case "unknown":
+      // A reason is a sentence of its own, so the full stop it ends with is not written twice.
+      return `Git can't read the repository now: ${readIn.reason.replace(/\.$/, "")}. Run review context again before you read code. Change no file.`;
+  }
+}
+
+/** What an open dive's agent does next. It depends on what the dive holds already, and the first case that fits decides. */
+function diveClosing(dive: AgentDive): string[] {
+  if (dive.question !== null) return [`Question ${dive.question.number} is waiting on Rob, so end your turn. His answer is your next message.`];
+  if (dive.heard) return ["Rob has answered. Ask again only if his words still leave two readings. Then read the code, write the dive's file, land it, and settle this T3 thread."];
+  if (dive.previous !== null) return ["Rob asked for this dive again, so ask nothing first. Read the code, write the dive's file, land it, and settle this T3 thread."];
+  return ["Ask Rob what he wants to know before you read code, then end your turn. His answer is your next message.", "When you can answer, write the dive's file, land it, and settle this T3 thread."];
+}
+
+/** A dive's block, which stands where a thread's line stands. A dive that is over is one line. */
+function diveBlock(c: AgentContext, dive: AgentDive): string[] {
+  // A removed item takes its dives with it, so a dive of one has nothing to write whatever state it is in.
+  const itemGone = c.review.settledAt === null && c.item === null ? ["  This dive's item was removed from the review, so there is nothing to write.", "  Say so in your reply."] : [];
+  if (dive.state === "dropped") return [`dive ${dive.n} · dropped. Settle this T3 thread and stop.`, ...itemGone];
+  if (dive.state === "landed") return [`dive ${dive.n} · landed as "${dive.topic ?? ""}". Settle this T3 thread and stop.`, ...itemGone];
+  const question = dive.question;
+  return [
+    `dive ${dive.n} · item ${dive.item} · under ${dive.sectionHeading}`,
+    `  ${readInLine(dive.readIn, c.review.tip)}`,
+    "  rob selected:",
+    ...dive.quote.split(/\r?\n/).map((line) => `    > ${line}`),
+    ...(dive.chain.length === 0 ? [] : ["  nested in:", ...dive.chain.map((above) => `    dive ${above.n} "${above.content.topic}": ${above.content.answer}`)]),
+    ...(dive.previous === null ? [] : [`  asked before as dive ${dive.previous.n} "${dive.previous.topic}": ${dive.previous.answer}`]),
+    ...(itemGone.length > 0 ? itemGone : dive.sectionText.length === 0 ? ["  the section has no words now"] : ["  the section says:", ...dive.sectionText.map((line) => `    - ${line}`)]),
+    question === null
+      ? "  no question is waiting on Rob"
+      : `  question ${question.number} is waiting on Rob: ${JSON.stringify(question.text)}${question.options.length === 0 ? "" : ` (${question.options.join(" | ")})`}`,
+  ];
+}
+
 function contextLines(c: AgentContext): string[] {
-  const { review, thread, item } = c;
+  const { review, thread, item, dive } = c;
   const git = c.git.kind === "ok" ? `base ${review.base} (${c.git.baseSha.slice(0, 8)}) · tip ${review.tip} (${c.git.tipSha.slice(0, 8)})` : `base ${review.base} · tip ${review.tip}`;
   const scope = thread === null ? null : thread.scope.kind === "item" ? `item ${thread.scope.item}` : thread.scope.purpose === "general" ? "the whole review" : thread.scope.purpose;
+  const threadLine = thread === null ? "thread: this thread is not one the review knows" : `thread ${thread.n} · ${scope}${thread.closed ? " · closed" : ""}`;
+  // A settled review is frozen. Git is not read for it and it takes no commit, so there is no diff to show and nothing to run next.
+  if (review.settledAt !== null) {
+    return [
+      `review ${review.id} "${review.title}" · base ${review.base} · tip ${review.tip} · settled`,
+      `repo: ${c.repoPath}`,
+      ...(dive === null ? [threadLine] : diveBlock(c, dive)),
+      "",
+      "Rob settled this review. The app reads no git for it, and it takes no commit until Rob brings it back.",
+      // A caller the review has no thread for may be Rob's own long-running thread, which a settle must not put away.
+      // A dive's thread is the review's own.
+      thread === null && dive === null
+        ? "There is nothing to do in it. Tell Rob it is settled, and stop. Don't settle this T3 thread, which is not the review's to settle."
+        : "There is nothing to do but settle this T3 thread and stop.",
+    ];
+  }
+  // A dive's thread writes no item, so it is shown its dive and its item and none of the review's lists.
+  if (dive !== null) {
+    return [
+      `review ${review.id} "${review.title}" · ${git}`,
+      `repo: ${c.repoPath}`,
+      ...diveBlock(c, dive),
+      ...(dive.state !== "open" || item === null
+        ? []
+        : [
+            ...itemLines(item),
+            "",
+            ...diveClosing(dive),
+            "next:",
+            ...c.next.map((n) => `  ${n}`),
+          ]),
+    ];
+  }
+  // The thread's own item was removed after it started, so it has no item to show and nothing to commit.
+  const itemGone = thread !== null && thread.scope.kind === "item" && item === null;
   const where =
     thread === null
       ? []
@@ -326,32 +440,43 @@ function contextLines(c: AgentContext): string[] {
           : c.tipCheckout === null
             ? [`  ${MODE_LABEL.tip}: commit on ${review.tip}. No checkout has it out; add a worktree for it with git worktree add and work there, so the project folder keeps its branch.`]
             : [`  ${MODE_LABEL.tip}: work in ${c.tipCheckout}, which has ${review.tip} out. Commit there.`];
+  const closed = itemGone
+    ? ["  The item this thread was started for is no longer in the review, so there is nothing to rewrite.", "  Say so in your reply."]
+    : thread === null || !thread.closed
+      ? []
+      : [
+          `  This thread is closed. Rob closed it, or its item was approved or removed, or its review was settled.${thread.mode === "worktree" ? " An item you commit from its branch reads as behind the code. That is expected, and committing again changes nothing." : ""}`,
+          "  Finish what you were asked, and say in your reply that the thread was closed.",
+        ];
   const whatToDo =
     thread?.scope.kind === "review" && thread.scope.purpose === "generate"
       ? ["Write the review: its chapters in review.json and one folder per item. Commit a chapter at a time, so Rob sees it fill in."]
       : thread?.scope.kind === "review" && thread.scope.purpose === "cover"
         ? ["Cover the uncovered files below: add each to the item it belongs to, or write a new item for it."]
-        : item !== null
-          ? ["When your change is committed in git, pull the item, bring its words up to date with the code and commit it.", "Committing it unchanged says its words still hold for the code as it is now."]
-          : [];
+        : thread?.scope.kind === "review" && thread.scope.purpose === "tighten"
+          ? [
+              `Tighten the review: rewrite each item review validate warns about, leaving its files as they are. ${c.path === null ? "Then write the reading order in review.json's path." : "Keep the reading order, and add each item it leaves out to a group."} Change no code.`,
+            ]
+          : item !== null
+            ? ["When your change is committed in git, pull the item, bring its words up to date with the code and commit it.", "Committing it unchanged says its words still hold for the code as it is now."]
+            : [];
   const byChapter = c.chapters.map((ch) => `  ${ch.n} ${ch.title} (${plural(c.items.filter((i) => i.chapter === ch.n).length, "item")})`);
   const stale = c.items.filter((i) => i.freshness === "behind");
   return [
     `review ${review.id} "${review.title}" · ${git}`,
     `repo: ${c.repoPath}`,
     ...(c.git.kind === "ok" ? [] : [`git: unavailable: ${c.git.reason}`]),
-    ...(thread === null ? ["thread: this thread is not one the review knows"] : [`thread ${thread.n} · ${scope}`, ...(thread.message === null || thread.message === "" ? [] : [`  rob: ${JSON.stringify(thread.message)}`]), ...where]),
-    ...(item === null ? [] : [`item ${item.id} "${item.title}" · chapter ${item.chapter} · ${FRESHNESS_TEXT[item.freshness]}`, ...item.files.map((f) => `  ${f.path}  ${changeText(f.change)}`)]),
+    threadLine,
+    ...(thread === null ? [] : [...(thread.message === null || thread.message === "" ? [] : [`  rob: ${JSON.stringify(thread.message)}`]), ...closed, ...where]),
+    ...(item === null ? [] : itemLines(item)),
     `chapters:${c.chapters.length === 0 ? " none yet" : ""}`,
     ...byChapter,
     ...(item === null ? [`items:${c.items.length === 0 ? " none yet" : ""}`, ...c.items.map((i) => `  ${i.id}  ${JSON.stringify(i.title)}${i.freshness === "behind" ? "  (behind the code)" : ""}`)] : stale.length === 0 ? [] : [`items behind the code: ${stale.map((i) => i.id).join(", ")}`]),
+    ...readingOrderLines(c.path),
     `uncovered files: ${c.uncovered.length === 0 ? "none" : c.uncovered.length}`,
     ...c.uncovered.slice(0, 60).map((p) => `  ${p}`),
     ...(c.uncovered.length > 60 ? [`  and ${c.uncovered.length - 60} more`] : []),
-    "",
-    ...whatToDo,
-    "next:",
-    ...c.next.map((n) => `  ${n}`),
+    ...(itemGone ? [] : ["", ...whatToDo, "next:", ...c.next.map((n) => `  ${n}`)]),
   ];
 }
 
@@ -361,6 +486,8 @@ type Flags = { readonly [name: string]: string | boolean | readonly string[] | u
 type Parsed = { readonly flags: Flags; readonly positionals: readonly string[] };
 type Command = {
   readonly options: NonNullable<ParseArgsConfig["options"]>;
+  /** The flags whose next argument is their text, whatever it starts with. */
+  readonly verbatim?: readonly string[];
   /** What the command takes, for the usage error, and how many. */
   readonly positionals: { readonly names: string; readonly min: number; readonly max: number };
   readonly run: (args: Parsed) => Promise<Output>;
@@ -369,6 +496,12 @@ type Command = {
 const str = (flags: Flags, name: string): string | undefined => {
   const v = flags[name];
   return typeof v === "string" ? v : undefined;
+};
+
+/** Every value of a flag that may be given more than once. */
+const strs = (flags: Flags, name: string): readonly string[] => {
+  const v = flags[name];
+  return v === undefined || typeof v === "string" || typeof v === "boolean" ? [] : v;
 };
 
 /** --thread, else the thread the agent is in. Null outside T3, where a write is credited to no thread. */
@@ -471,7 +604,7 @@ const COMMANDS: Record<string, Command> = {
             ? ["no reviews in this project; make one with review new"]
             : result.data.map(
                 (r) =>
-                  `${r.id}  "${r.title}"  ${r.tip} against ${r.base}  ${r.tally.approved} of ${plural(r.tally.total, "item")} approved${r.threads.working + r.threads.attention > 0 ? `  ${plural(r.threads.working + r.threads.attention, "open thread")}` : ""}${r.archivedAt === null ? "" : "  (archived)"}`,
+                  `${r.id}  "${r.title}"  ${r.tip} against ${r.base}  ${r.tally.approved} of ${plural(r.tally.total, "item")} approved${r.threads.open > 0 ? `  ${plural(r.threads.open, "open thread")}` : ""}${r.settledAt === null ? "" : "  (settled)"}`,
               ),
       };
     },
@@ -538,16 +671,39 @@ const COMMANDS: Record<string, Command> = {
       return { result, lines: result.ok ? [`removed ${result.data.removed.join(", ")}`] : [] };
     },
   },
-  note: {
-    options: { item: { type: "string" }, ...threadOption },
-    positionals: { names: "<review> <text>", min: 2, max: 2 },
+  ask: {
+    options: { option: { type: "string", multiple: true }, ...threadOption },
+    // An option is drawn from Rob's selection, which may be about a flag.
+    verbatim: ["option"],
+    positionals: { names: "<review> <question>", min: 2, max: 2 },
     async run({ flags, positionals }) {
       const review = reviewFrom(positionals[0]);
       if (isFailure(review)) return failed(review);
       const thread = threadFrom(flags);
       if (isFailure(thread)) return failed(thread);
-      const result = await call<AgentNote>("POST", `/v1/agent/reviews/${review}/notes`, { thread, item: str(flags, "item") ?? null, text: positionals[1] ?? "" });
-      return { result, lines: result.ok ? [`noted: ${result.data.text}`] : [] };
+      const result = await call<AskResult>("POST", `/v1/agent/reviews/${review}/ask`, { thread, question: positionals[1] ?? "", options: strs(flags, "option") });
+      return { result, lines: result.ok ? askLines(result.data, strs(flags, "option").length) : [] };
+    },
+  },
+  dive: {
+    options: { from: { type: "string" }, ...threadOption },
+    positionals: { names: "<review>", min: 1, max: 1 },
+    async run({ flags, positionals }) {
+      const review = reviewFrom(positionals[0]);
+      if (isFailure(review)) return failed(review);
+      const thread = threadFrom(flags);
+      if (isFailure(thread)) return failed(thread);
+      const from = str(flags, "from");
+      if (from === undefined) return failed(usage("review dive needs --from <dive.json>, the file that holds the dive"));
+      const file = resolve(from);
+      let text: string;
+      try {
+        text = readFileSync(file, "utf8");
+      } catch (e) {
+        return failed(usage(`couldn't read ${file}: ${e instanceof Error ? e.message : String(e)}`));
+      }
+      const result = await call<DiveResult>("POST", `/v1/agent/reviews/${review}/dive`, { thread, text });
+      return { result, lines: result.ok ? diveLines(result.data) : [] };
     },
   },
   import: {
@@ -651,9 +807,28 @@ const COMMANDS: Record<string, Command> = {
 const exitFor = (result: Result<unknown>): number =>
   result.ok ? EXIT.ok : result.error.code === "usage" ? EXIT.usage : result.error.code === "unavailable" ? EXIT.unavailable : EXIT.rejected;
 
+/**
+ * Joins each of `flags` and the argument after it into `--flag=<text>`. parseArgs takes a value that starts with a dash
+ * in that form alone, and refuses it as ambiguous when the two stand apart.
+ */
+function joined(args: readonly string[], flags: readonly string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i] ?? "";
+    const text = args[i + 1];
+    if (text !== undefined && flags.some((flag) => arg === `--${flag}`)) {
+      out.push(`${arg}=${text}`);
+      i += 1;
+    } else out.push(arg);
+  }
+  return out;
+}
+
 async function main(argv: readonly string[]): Promise<number> {
   const name = argv[0] ?? "";
-  const rest = argv.slice(1);
+  const command = COMMANDS[name];
+  // The join comes before anything reads a flag, so an option whose text is `--json` asks for no JSON.
+  const rest = command?.verbatim === undefined ? argv.slice(1) : joined(argv.slice(1), command.verbatim);
   const wantsJson = rest.includes("--json");
   const print = (output: Output): number => {
     if (wantsJson) process.stdout.write(JSON.stringify(output.result) + "\n");
@@ -666,7 +841,6 @@ async function main(argv: readonly string[]): Promise<number> {
     process.stdout.write(USAGE + "\n");
     return name === "" ? EXIT.usage : EXIT.ok;
   }
-  const command = COMMANDS[name];
   if (command === undefined) return print(failed(usage(`unknown command "${name}"\n${USAGE}`)));
 
   let parsed: Parsed;

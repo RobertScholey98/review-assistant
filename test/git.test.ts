@@ -1,6 +1,7 @@
+import { writeFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { fingerprint, Git } from "../src/core/git";
-import { disposeTemps, git as run, makeReviewedRepo, png, tempDir, type TestRepo } from "./helpers";
+import { disposeTemps, git as run, makeRepo, makeReviewedRepo, png, tempDir, type TestRepo } from "./helpers";
 
 let repo: TestRepo;
 const git = new Git();
@@ -81,6 +82,24 @@ describe("Git", () => {
     expect(fingerprint(["src/added.ts"], base)).not.toBe(fingerprint(["src/added.ts"], tip));
   });
 
+  it("reads a file's text as a commit has it, and gives none for a blob it can't show as text", async () => {
+    const [base, tip] = await Promise.all([git.blobs(repo.root, repo.sha("main")), git.blobs(repo.root, repo.sha("feature"))]);
+    expect(await git.text(repo.root, tip.get("src/app.ts") ?? "")).toBe("export const a = 1;\nexport const b = 20;\nexport const c = 3;\nexport const d = 4;\n");
+    expect(await git.text(repo.root, base.get("src/app.ts") ?? "")).toBe("export const a = 1;\nexport const b = 2;\nexport const c = 3;\n");
+    // An id no object of the repo has, and one that is no object id at all.
+    expect(await git.text(repo.root, "0123456789abcdef0123456789abcdef01234567")).toBeNull();
+    expect(await git.text(repo.root, "--batch")).toBeNull();
+    // A blob with a NUL character in it is binary. One over 1 MB is too long to check a snippet against.
+    const folder = tempDir("review-blobs-");
+    const blobOf = (name: string, bytes: string): string => {
+      writeFileSync(`${folder}/${name}`, bytes);
+      return run(repo.root, "hash-object", "-w", `${folder}/${name}`);
+    };
+    expect(await git.text(repo.root, blobOf("raw.bin", "a\0b"))).toBeNull();
+    expect(await git.text(repo.root, blobOf("long.txt", "x".repeat(1024 * 1024 + 1)))).toBeNull();
+    expect(await git.text(repo.root, blobOf("fits.txt", "x".repeat(1024 * 1024)))).toHaveLength(1024 * 1024);
+  });
+
   it("finds the checkout that has a branch out, and counts a branch's commits ahead of the tip", async () => {
     expect((await git.checkoutOf(repo.root, "feature"))?.toLowerCase()).toBe(repo.root.toLowerCase());
     expect(await git.checkoutOf(repo.root, "main")).toBeNull();
@@ -92,6 +111,34 @@ describe("Git", () => {
     expect((await git.heads(repo.root)).get("thread-work")).toBe(head);
     expect(await git.ahead(repo.root, repo.sha("feature"), head)).toBe(1);
     expect(await git.ahead(repo.root, head, repo.sha("feature"))).toBe(0);
+  });
+
+  it("finds the commit a branch was made at, from its reflog or else from where it stands", async () => {
+    run(repo.root, "branch", "cut-here", "feature");
+    const tree = repo.worktree("cut-here");
+    repo.write("src/app.ts", "export const a = 7;\n", tree);
+    const head = repo.commit("work after the cut", tree);
+    expect(await git.branchStart(repo.root, "cut-here")).toBe(repo.sha("feature"));
+    // Without a reflog, which a bare repo may not keep, where the branch stands is all git can say.
+    run(repo.root, "reflog", "expire", "--expire=all", "refs/heads/cut-here");
+    expect(await git.branchStart(repo.root, "cut-here")).toBe(head);
+    expect(await git.branchStart(repo.root, "no-such-branch")).toBeNull();
+  });
+
+  it("asks again for a merge base git couldn't read, and gives none for commits that share no history", async () => {
+    // A commit made in another repo is one git can't read here until it is fetched.
+    const elsewhere = makeRepo();
+    run(elsewhere.root, "fetch", "-q", repo.root, "main");
+    run(elsewhere.root, "reset", "-q", "--hard", "FETCH_HEAD");
+    elsewhere.write("docs/notes.md", "# Notes\n\nFrom elsewhere.\n");
+    const far = elsewhere.commit("made elsewhere");
+    const main = repo.sha("main");
+    await expect(git.mergeBase(repo.root, main, far)).rejects.toThrow();
+    run(repo.root, "fetch", "-q", elsewhere.root, "main");
+    expect(await git.mergeBase(repo.root, main, far)).toBe(main);
+
+    const orphan = run(repo.root, "commit-tree", `${main}^{tree}`, "-m", "no parent");
+    expect(await git.mergeBase(repo.root, main, orphan)).toBeNull();
   });
 
   it("describes a folder for the New review dialog", async () => {

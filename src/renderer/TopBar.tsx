@@ -3,15 +3,12 @@ import type { ReactNode } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Count } from "@/components/ui/count";
-import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { BlockedHint, Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
-import { isBusy, needsRob } from "../core/machines";
-import type { Tally, ThreadView } from "../core/types";
+import type { Tally } from "../core/types";
 import { Mark } from "./Mark";
 import { Meter, tallyText } from "./Meter";
-import { LiveDot, PhaseMark, TONE_TEXT } from "./status";
 
 /**
  * The window header: the native title bar is gone, so this row moves the window, and the native buttons overlay its
@@ -32,19 +29,9 @@ export function TopBar({ children }: { children?: ReactNode }) {
   );
 }
 
-/** What the review's open threads are doing, as counts: working, waiting on Rob, and replied. */
-export function threadCounts(threads: readonly ThreadView[]): { readonly working: number; readonly needsRob: number; readonly replied: number } {
-  const open = threads.filter((t) => t.open);
-  return {
-    working: open.filter((t) => isBusy(t.phase.kind)).length,
-    needsRob: open.filter((t) => needsRob(t.phase.kind)).length,
-    replied: open.filter((t) => t.phase.kind === "replied").length,
-  };
-}
-
 /**
- * One open review's header: where it is, its two branches, what its threads are doing, how far the review has got, and
- * the way to the next item. The breadcrumb gives way first when the window is narrow, and the branches go under 1280 px.
+ * One open review's header: where it is, its two branches, how far the review has got, and the way to the next item.
+ * The breadcrumb gives way first when the window is narrow, and the branches go under 1280 px.
  */
 export function ReviewBar({
   project,
@@ -52,10 +39,8 @@ export function ReviewBar({
   base,
   tip,
   tally,
-  threads,
   page,
   onOverview,
-  onThreads,
   onNext,
 }: {
   /** Null until the review has loaded. */
@@ -64,16 +49,12 @@ export function ReviewBar({
   base: string | null;
   tip: string | null;
   tally: Tally | null;
-  threads: readonly ThreadView[];
   /** The item on the page, for the breadcrumb's last step. */
   page: string | null;
   onOverview: () => void;
-  onThreads: () => void;
   /** Null when nothing is left to review. */
   onNext: (() => void) | null;
 }) {
-  const counts = threadCounts(threads);
-  const busy = counts.working + counts.needsRob + counts.replied > 0;
   return (
     <>
       <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center gap-1.5 text-sm" data-breadcrumb>
@@ -112,45 +93,13 @@ export function ReviewBar({
             </span>
           </Hint>
         )}
-        {busy && (
-          <Hint label="What this review's threads are doing" side="left">
-            <button
-              type="button"
-              onClick={onThreads}
-              className="flex h-7 shrink-0 items-center gap-2 rounded-md px-2 text-xs outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring"
-              data-thread-activity
-            >
-              {counts.needsRob > 0 && (
-                <span className={cn("flex items-center gap-1 font-medium", TONE_TEXT.info)} data-activity="needs-rob">
-                  <PhaseMark phase="asking" />
-                  {counts.needsRob} need{counts.needsRob === 1 ? "s" : ""} you
-                </span>
-              )}
-              {counts.working > 0 && (
-                <span className={cn("flex items-center gap-1 font-medium", TONE_TEXT.accent)} data-activity="working">
-                  <LiveDot tone="accent" />
-                  {counts.working} working
-                </span>
-              )}
-              {counts.replied > 0 && (
-                <span className="flex items-center gap-1 text-fg-muted" data-activity="replied">
-                  <PhaseMark phase="replied" />
-                  {counts.replied} replied
-                </span>
-              )}
-            </button>
-          </Hint>
-        )}
         {tally !== null && tally.total > 0 && (
-          <>
-            {busy && <Separator orientation="vertical" />}
-            <Hint label={tallyText(tally)} side="left">
-              <span className="flex shrink-0 items-center gap-2 text-xs" tabIndex={0} data-progress>
-                <Meter tally={tally} className="w-meter" />
-                <Count>{`${tally.approved}/${tally.total}`}</Count>
-              </span>
-            </Hint>
-          </>
+          <Hint label={tallyText(tally)} side="left">
+            <span className="flex shrink-0 items-center gap-2 text-xs" tabIndex={0} data-progress>
+              <Meter tally={tally} className="w-meter" />
+              <Count>{`${tally.approved}/${tally.total}`}</Count>
+            </span>
+          </Hint>
         )}
         {onNext === null ? (
           <BlockedHint label="Every item is approved or in a thread" side="left">

@@ -16,15 +16,18 @@ import {
   type BlobHash,
   type Chapter,
   type DiagramSide,
+  type DiveContent,
   type Issue,
   type ItemContent,
   type ItemId,
+  type PathGroup,
   type ReviewId,
   type ReviewSummary,
   type StoredImage,
   type WireFile,
   type WireFiles,
 } from "./types";
+import { chapterVoiceIssues, LIMITS, styleFindings, voiceIssues, WHY_WORDS, wordCount } from "./voice";
 
 export const MANIFEST_FILE = "review.json";
 export const GUIDE_FILE = "GUIDE.md";
@@ -136,19 +139,28 @@ const itemShape = z.strictObject({
 });
 
 const chapterShape = z.strictObject({ n: zBranded(z.number(), parseChapterN, "chapter number"), title: text, blurb: z.string().default("") });
+const itemId = zBranded(z.string(), parseItemId, "item id");
+/** A group's own rules are checked by `pathIssues`, so each break of one is an `invalid_path` with its pointer. */
+const pathGroupShape = z.strictObject({ why: z.string().trim(), items: z.array(itemId) });
 const manifestShape = z.object({
   format: z.literal(1),
   review: z.string(),
   chapters: z.array(chapterShape).default([]),
-  items: z.array(zBranded(z.string(), parseItemId, "item id")).default([]),
+  items: z.array(itemId).default([]),
+  path: z.array(pathGroupShape).optional(),
 });
 
 export type ParsedItem = { readonly id: ItemId; readonly content: ItemContent<StoredImage>; readonly hash: string };
 
 export type ParsedCopy = {
   readonly chapters: readonly Chapter[];
-  /** The reading order `review.json` gives, which may name items the working copy doesn't hold. */
+  /** The order of the review's items that `review.json` gives, which may name items the working copy doesn't hold. */
   readonly order: readonly ItemId[];
+  /**
+   * The reading order `review.json` gives, or null when it leaves `path` out. An empty list says the review has none.
+   * It may name items the working copy doesn't hold, and whether the review has each is for the caller to check.
+   */
+  readonly path: readonly PathGroup[] | null;
   readonly items: readonly ParsedItem[];
   /** Every image the items name, for the server to check it holds. */
   readonly blobs: readonly BlobHash[];
@@ -160,10 +172,35 @@ export type Parsed = { readonly ok: true; readonly value: ParsedCopy } | { reado
 function parseJson(file: string, body: WireFile): { ok: true; json: unknown } | { ok: false; issue: Issue } {
   if (!("text" in body)) return { ok: false, issue: issue("invalid_json", "this file must be sent as text", { file }) };
   try {
-    return { ok: true, json: JSON.parse(body.text) };
+    // Windows PowerShell 5.1 starts a UTF-8 file with a byte order mark, which JSON.parse refuses.
+    return { ok: true, json: JSON.parse(body.text.replace(/^﻿/, "")) };
   } catch (e) {
     return { ok: false, issue: issue("invalid_json", `not valid JSON: ${(e as Error).message}`, { file }) };
   }
+}
+
+/**
+ * What a reading order gets wrong by itself, whichever items the review has: a `why` that is empty or too long, a
+ * group with no items and an item named twice are errors, and a `why` that breaks a voice rule is a warning.
+ */
+function pathIssues(path: readonly PathGroup[]): Issue[] {
+  const issues: Issue[] = [];
+  const at = (pointer: string) => ({ file: MANIFEST_FILE, pointer });
+  /** The group each item was first named in. */
+  const seen = new Map<ItemId, number>();
+  path.forEach((group, g) => {
+    const words = wordCount(group.why);
+    if (words === 0) issues.push(issue("invalid_path", `this group has no why; say in at most ${WHY_WORDS} words why its items belong together`, at(`/path/${g}/why`)));
+    else if (words > WHY_WORDS) issues.push(issue("invalid_path", `the why is ${words} words, over the limit of ${WHY_WORDS}; cut it`, at(`/path/${g}/why`)));
+    for (const finding of styleFindings(group.why)) issues.push(issue("style", finding.message, { ...at(`/path/${g}/why`), severity: "warning" }));
+    if (group.items.length === 0) issues.push(issue("invalid_path", "this group has no items; name at least one, or delete the group", at(`/path/${g}/items`)));
+    group.items.forEach((item, i) => {
+      const first = seen.get(item);
+      if (first === undefined) seen.set(item, g);
+      else issues.push(issue("invalid_path", first === g ? `${item} is named twice in this group; name it once` : `${item} is already in the group at /path/${first}; an item belongs in one group`, at(`/path/${g}/items/${i}`)));
+    });
+  });
+  return issues;
 }
 
 /**
@@ -194,6 +231,10 @@ export function parseWorkingCopy(files: WireFiles, expect: ReviewId | null): Par
   // review.json
   let chapters: Chapter[] = [];
   let order: ItemId[] = [];
+  let path: readonly PathGroup[] | null = null;
+  // An item's chapter is only checked against a review.json that was read. One that could not be has its own issue, and
+  // every item would otherwise draw a second one for a chapter list nobody could see.
+  let manifestRead = false;
   const manifestBody = files[MANIFEST_FILE];
   if (manifestBody === undefined) {
     issues.push(issue("invalid_manifest", "review.json is missing; run review pull to get it back", { file: MANIFEST_FILE }));
@@ -204,6 +245,7 @@ export function parseWorkingCopy(files: WireFiles, expect: ReviewId | null): Par
       const parsed = parseWith(manifestShape, json.json, "invalid_manifest", { file: MANIFEST_FILE });
       if (!parsed.ok) issues.push(...parsed.issues);
       else {
+        manifestRead = true;
         if (expect !== null && parsed.data.review !== expect) {
           issues.push(issue("review_mismatch", `this working copy is of ${parsed.data.review}, not ${expect}; pull ${expect} into another directory`, { file: MANIFEST_FILE, pointer: "/review" }));
         }
@@ -214,6 +256,9 @@ export function parseWorkingCopy(files: WireFiles, expect: ReviewId | null): Par
           if (seen.has(c.n)) issues.push(issue("invalid_manifest", `chapter ${c.n} is listed twice`, { file: MANIFEST_FILE, pointer: `/chapters/${i}/n` }));
           seen.add(c.n);
         });
+        warnings.push(...chapterVoiceIssues(chapters, MANIFEST_FILE));
+        path = parsed.data.path ?? null;
+        for (const found of pathIssues(path ?? [])) (found.severity === "error" ? issues : warnings).push(found);
       }
     }
   }
@@ -245,9 +290,9 @@ export function parseWorkingCopy(files: WireFiles, expect: ReviewId | null): Par
       continue;
     }
     const named: ItemContent<string> = parsed.data;
-    if (manifestBody !== undefined && chapterNs.size > 0 && !chapterNs.has(named.chapter)) {
+    if (manifestRead && chapterNs.size > 0 && !chapterNs.has(named.chapter)) {
       issues.push(issue("unknown_chapter", `chapter ${named.chapter} is not in review.json's chapters (${[...chapterNs].join(", ")})`, { file, pointer: "/chapter" }));
-    } else if (manifestBody !== undefined && chapterNs.size === 0) {
+    } else if (manifestRead && chapterNs.size === 0) {
       issues.push(issue("unknown_chapter", `review.json lists no chapters; add chapter ${named.chapter} to it`, { file, pointer: "/chapter" }));
     }
     const folderImages = images.get(folder) ?? new Map<string, WireFile>();
@@ -270,17 +315,60 @@ export function parseWorkingCopy(files: WireFiles, expect: ReviewId | null): Par
       if (!used.has(name)) warnings.push(issue("unused_image", "item.json doesn't name this image, so it is not kept", { file: `items/${folder}/${name}`, severity: "warning" }));
     }
     if (named.files.length === 0) warnings.push(issue("no_files", "this item lists no files, so the review can't tell when its code changes", { file, pointer: "/files", severity: "warning" }));
+    warnings.push(...voiceIssues(named, file));
     if (!broken) items.push({ id, content: stored, hash: contentHash(stored) });
   }
 
-  return issues.length > 0 ? { ok: false, issues } : { ok: true, value: { chapters, order, items, blobs: [...blobs], warnings } };
+  return issues.length > 0 ? { ok: false, issues } : { ok: true, value: { chapters, order, path, items, blobs: [...blobs], warnings } };
 }
 
-/** The working copy `pull` writes: the manifest, each item's JSON with its images by name, and the generated guide. */
+// ---- dive.json ----
+
+/** The file a dive's agent lands, as issues name it. */
+export const DIVE_FILE = "dive.json";
+
+/** The most a dive may hold. Past these it is refused, which is far past where `over_limit` starts to warn. */
+export const DIVE_MAX = { topic: 120, answer: 1000, detail: 8000, code: 8000, snippets: 8 } as const;
+
+const atMost = (limit: number) => `must be at most ${limit.toLocaleString("en-GB")} characters`;
+const diveSnippet = z.strictObject({
+  file: repoPath,
+  caption: text,
+  // Code keeps its own whitespace, since its indentation is compared with the file's.
+  code: z.string().refine((code) => code.trim() !== "", "must not be empty").max(DIVE_MAX.code, atMost(DIVE_MAX.code)),
+});
+const diveShape = z.strictObject({
+  topic: text.max(DIVE_MAX.topic, atMost(DIVE_MAX.topic)),
+  answer: text.max(DIVE_MAX.answer, atMost(DIVE_MAX.answer)),
+  detail: z.string().max(DIVE_MAX.detail, atMost(DIVE_MAX.detail)).nullable().optional().pipe(optionalText),
+  snippets: z.array(diveSnippet).max(DIVE_MAX.snippets, `a dive holds at most ${DIVE_MAX.snippets} snippets`).default([]),
+});
+
+/**
+ * Reads the text of a `dive.json`. Every problem of its shape comes back at once, each with a pointer into the file.
+ * Windows PowerShell 5.1 starts a file it writes with a byte order mark, which is no JSON, so one is taken off first.
+ */
+export function parseDive(body: string): { readonly ok: true; readonly content: DiveContent } | { readonly ok: false; readonly issues: readonly Issue[] } {
+  const json = parseJson(DIVE_FILE, { text: body });
+  if (!json.ok) return { ok: false, issues: [json.issue] };
+  const parsed = parseWith(diveShape, json.json, "invalid_dive", { file: DIVE_FILE });
+  return parsed.ok ? { ok: true, content: parsed.data } : parsed;
+}
+
+/** The hash of everything a dive says, so landing the same words twice writes once. */
+export function diveHash(content: DiveContent): string {
+  return createHash("sha256").update(JSON.stringify(stable(content))).digest("hex");
+}
+
+/**
+ * The working copy `pull` writes: the manifest, each item's JSON with its images by name, and the generated guide.
+ * `path` is the review's reading order, or null when it has none, and then the manifest has no `path`.
+ */
 export function emitWorkingCopy(input: {
   readonly review: ReviewSummary;
   readonly chapters: readonly Chapter[];
   readonly order: readonly ItemId[];
+  readonly path: readonly PathGroup[] | null;
   readonly items: readonly { readonly id: ItemId; readonly content: ItemContent<StoredImage> }[];
 }): WireFiles {
   const files: Record<string, WireFile> = {
@@ -297,6 +385,7 @@ export function emitWorkingCopy(input: {
             tip: input.review.tip,
             chapters: input.chapters,
             items: input.order,
+            ...(input.path === null ? {} : { path: input.path }),
           },
           null,
           2,
@@ -336,7 +425,7 @@ This folder is a working copy of one review. Edit the files, then run \`review c
 ## Layout
 
 \`\`\`
-review.json                   the review's chapters, and its items in reading order
+review.json                   the review's chapters, its items in order, and the order to read them in
 items/<item-id>/item.json     one item; the folder name is its id
 items/<item-id>/<image>       screenshots and diagrams that item.json names
 \`\`\`
@@ -355,13 +444,19 @@ are not in this folder are left alone, so a pull of one item (\`review pull <rev
   "base": "main",
   "tip": "search/back",
   "chapters": [ { "n": 1, "title": "Search", "blurb": "Results, filters and going back." } ],
-  "items": [ "search-back-position", "search-empty-results" ]
+  "items": [ "search-back-position", "search-empty-results" ],
+  "path": [ { "why": "Back keeps your place", "items": [ "search-back-position", "search-empty-results" ] } ]
 }
 \`\`\`
 
 - \`chapters\` is the whole list: a chapter you leave out is removed, and it can't be removed while an item is in it.
-- \`items\` is the reading order of every item in the review. Add a new item's id where it belongs. An item you leave
-  out keeps its place after the listed ones.
+- \`items\` is the order of every item in the review, chapter by chapter. Add a new item's id where it belongs. An item
+  you leave out keeps its place after the listed ones.
+- \`path\` is the order to read the items in, as groups. A group has a \`why\` of at most ${WHY_WORDS} words, which says why its
+  items belong together, and the \`items\` it holds, from any chapter. Put every item of the review in exactly one group.
+  A \`why\` that is empty or too long, a group with no items, an item named twice and an id the review doesn't have are
+  each an \`invalid_path\` error. An item no group names draws an \`unplaced_item\` warning.
+- Leave \`path\` out and the review keeps the reading order it has. \`"path": []\` says it has none.
 - \`title\`, \`base\` and \`tip\` are for you to read. A commit never changes them.
 
 ## item.json
@@ -415,4 +510,8 @@ are required.
 - \`same: true\` on a shot says no pixel differs, which is worth showing when a reader would expect a change.
 - Write for Rob: plain words, what a user sees first, no praise. Quote him only from a record you can name in
   \`source\`. If nobody recorded his decision, the item is "not-ruled" and the choices go in \`notRuled\`.
+- Keep it short: a title of at most ${LIMITS.title} characters, a summary of at most ${LIMITS.summarySentences} sentences, at most ${LIMITS.open} \`open\`
+  questions and at most ${LIMITS.excerpts} excerpts. Past those, validate and commit warn \`over_limit\`. They warn \`style\` for an em
+  dash, an en dash used as a dash, a curly quote, a banned word such as "leverage", and a bold label that opens a
+  line. Neither warning blocks a commit. Text between backticks is code, and the checks skip it.
 `;

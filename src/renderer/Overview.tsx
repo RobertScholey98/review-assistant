@@ -1,4 +1,4 @@
-import { ArrowRight, FileSearch } from "lucide-react";
+import { ArrowRight, CircleCheck, FileSearch } from "lucide-react";
 import { Fragment, useState } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -7,24 +7,36 @@ import { Count } from "@/components/ui/count";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Code, Kbd } from "@/components/ui/kbd";
 import { PageHeader } from "@/components/ui/page-header";
-import { tally as tallyOf } from "../core/machines";
-import type { ItemId, ReviewView, ThreadMode, ThreadView } from "../core/types";
+import { isOpen, tally as tallyOf, tighteningNeeded } from "../core/machines";
+import type { ItemId, ReviewView, ThreadMode, ThreadPurpose, ThreadView } from "../core/types";
+import { plainProse } from "../core/voice";
 import { Composer } from "./Composer";
 import { EditReview } from "./EditReview";
 import { Meter } from "./Meter";
-import { Section } from "./page";
-import { ThreadCard, ThreadRow, threadItem, type Act, type OpenBranchDiff } from "./Threads";
+import { Prose, Section } from "./page";
+import { ClosedThreads, ThreadLine, type Act, type OpenBranchDiff } from "./Threads";
 import type { ViewerState } from "./Viewer";
 
 const COVER = "Write items for the changed files that no item covers yet, in the chapters they belong to.";
 const GENERATE = "Write this review: read the diff, plan its chapters, and write an item for each behaviour or decision.";
+/** What Rob asks a thread that tightens the review for. It keeps a reading order the review already has. */
+const tightenAsk = (hasPath: boolean): string =>
+  `Tighten this review: rewrite each item that review validate warns about, leaving its files as they are. ${hasPath ? "Keep the reading order, and place any item it leaves out." : "Then write the reading order."} Change no code.`;
+/** What the offer to tighten a review says under its heading, by what is wrong with it. */
+const TIGHTEN_WHY = {
+  both: "Some items run past the length limits or use words the review bans, and nothing says what order to read them in. A thread rewrites those items and writes the order.",
+  words: "Some items run past the length limits or use words the review bans. A thread rewrites them.",
+  order: "Nothing says what order to read its items in. A thread writes the order, and you read by it with In order in the sidebar.",
+} as const;
+const TIGHTEN_KEEPS = "It changes no code, and an item whose files stay the same keeps your approval.";
+const TIGHTEN_WAIT = "The thread that writes this review is still open, and it writes the reading order last. If it is still at work, let it finish first.";
 
 const KEYS: readonly (readonly [string, string])[] = [
   ["A", "Approve the item and go to the next you haven't reviewed"],
   ["J  K", "Next and previous item"],
   ["N", "Next item you haven't reviewed"],
   ["T", "Put the caret in the thread composer"],
-  ["Ctrl+Enter", "Start the thread, or send a follow-up"],
+  ["Ctrl+Enter", "Start the thread"],
   ["B", "Flip a screenshot between before and after"],
   ["[  ]", "Step through the item's screenshots or files in the panel"],
   ["Esc", "Close the panel"],
@@ -42,16 +54,16 @@ function Stat({ value, of, label, tone }: { value: number; of?: number; label: s
   );
 }
 
-const reviewThreadTitle = (t: ThreadView): string =>
-  t.scope.kind === "item" ? t.title : t.scope.purpose === "generate" ? "Writing the review" : t.scope.purpose === "cover" ? "Covering new files" : "About the whole review";
+/** What a thread about the review as a whole is for. */
+const PURPOSE: Record<ThreadPurpose, string> = { generate: "To write the review", cover: "To cover new files", tighten: "To tighten the review", general: "About the whole review" };
 
 /**
- * One review at a glance: how far it has got, what its threads are doing, what nothing covers yet, and its chapters.
- * It is also where a thread about the review as a whole starts.
+ * One review at a glance: how far it has got, which threads are open, what nothing covers yet, and its chapters.
+ * It is also where a thread about the review as a whole starts, and where Rob settles it. A settled review says so in
+ * place of everything git would tell, and offers the two ways on: Bring back and Delete.
  */
 export function Overview({
   review,
-  now,
   act,
   viewer,
   onViewer,
@@ -60,9 +72,10 @@ export function Overview({
   onUncovered,
   mode,
   onMode,
+  onSettle,
+  onDelete,
 }: {
   review: ReviewView;
-  now: number;
   act: Act;
   viewer: ViewerState | null;
   onViewer: (state: ViewerState | null) => void;
@@ -73,28 +86,68 @@ export function Overview({
   onUncovered: () => void;
   mode: ThreadMode;
   onMode: (mode: ThreadMode) => void;
+  /** Asks first. */
+  onSettle: () => void;
+  /** Asks first. */
+  onDelete: () => void;
 }) {
   const { base, tip } = review.review;
+  const settled = review.review.settledAt !== null;
   const t = review.tally;
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false);
-  const open = review.threads.filter((th) => th.open);
-  const whole = open.filter((th) => th.scope.kind === "review");
-  const onItems = open.filter((th) => th.scope.kind === "item");
+  const open = review.threads.filter((th) => isOpen(th.phase.kind));
+  /** The review's own threads that are no longer open. An item's are on the item's page. */
+  const past = review.threads.filter((th) => th.scope.kind === "review" && !isOpen(th.phase.kind));
   const uncovered = review.files.filter((f) => f.items.length === 0);
   const covered = review.files.filter((f) => f.items.length > 0);
   const filesDone = covered.filter((f) => f.items.every((id) => review.items.find((i) => i.id === id)?.approval.state === "approved")).length;
-  const writing = whole.some((th) => th.scope.kind === "review" && th.scope.purpose === "generate");
-  const covering = whole.some((th) => th.scope.kind === "review" && th.scope.purpose === "cover");
-  const titles = new Map(review.items.map((i) => [i.id, i.title]));
+  /** Whether a thread with this purpose was started and is still open. Whether its agent is still at work, only T3 knows. */
+  const startedFor = (purpose: ThreadPurpose) => open.some((th) => th.phase.kind !== "start_failed" && th.scope.kind === "review" && th.scope.purpose === purpose);
+  const writerStarted = review.items.length === 0 && startedFor("generate");
+  const coverStarted = startedFor("cover");
+  /** What a thread to tighten the review would have to do, or null when it has nothing to do or the review can't take one. */
+  const toTighten = settled || review.items.length === 0 ? null : tighteningNeeded(review.needsTightening, review.path !== null);
+  const titles = new Map(review.items.map((i) => [i.id, plainProse(i.title)]));
   const openBranch: OpenBranchDiff = (path, thread) =>
     onViewer(viewer?.kind === "diff" && viewer.thread === thread && viewer.path === path ? null : { kind: "diff", path, thread, item: null });
-  const start = async (purpose: "generate" | "cover" | "general", message: string) => {
+  const start = async (purpose: ThreadPurpose, message: string) => {
     setBusy(true);
     const started = await act({ kind: "start_thread", scope: { kind: "review", purpose }, message, mode });
     setBusy(false);
     return started;
+  };
+  const line = (th: ThreadView) => {
+    const { scope } = th;
+    return (
+      <ThreadLine
+        key={th.n}
+        thread={th}
+        tip={tip}
+        act={act}
+        onDiff={openBranch}
+        viewing={viewer?.kind === "diff" && viewer.thread === th.n ? viewer.path : null}
+        titled={scope.kind === "review"}
+        settled={settled}
+        lead={
+          scope.kind === "review" ? (
+            <p className="text-sm font-medium" data-thread-purpose={scope.purpose}>
+              {PURPOSE[scope.purpose]}
+            </p>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onItem(scope.item)}
+              className="justify-self-start rounded-sm text-left text-sm font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+              data-thread-item={scope.item}
+            >
+              {titles.get(scope.item) ?? th.title}
+            </button>
+          )
+        }
+      />
+    );
   };
 
   return (
@@ -110,10 +163,39 @@ export function Overview({
             }
           />
         </div>
-        <EditReview review={review} act={act} open={editing} onOpenChange={setEditing} />
+        <span className="flex shrink-0 items-center gap-1">
+          {!settled && (
+            <Button variant="ghost" size="xs" onClick={onSettle} data-settle-review>
+              <CircleCheck aria-hidden />
+              Settle
+            </Button>
+          )}
+          <EditReview review={review} act={act} open={editing} onOpenChange={setEditing} />
+        </span>
       </header>
 
-      {review.git.kind === "unavailable" && (
+      {settled && (
+        <Callout
+          tone="info"
+          heading="This review is settled"
+          actions={
+            <>
+              <Button onClick={() => void act({ kind: "settle", settled: false })} data-bring-back-review>
+                Bring back
+              </Button>
+              <Button variant="ghost" onClick={onDelete} data-delete-settled>
+                Delete
+              </Button>
+            </>
+          }
+          data-banner="settled"
+        >
+          <p>Its diffs are not read while it is settled, so line counts, the file map and each branch's state are missing. Your approvals and the items' words are as you left them.</p>
+          <p>Bring it back to review it again. Its threads stay closed.</p>
+        </Callout>
+      )}
+
+      {!settled && review.git.kind === "unavailable" && (
         <Callout
           tone="danger"
           heading="Git can't read this review's branches"
@@ -135,30 +217,28 @@ export function Overview({
       )}
 
       {review.items.length === 0 ? (
-        writing ? (
-          <Section heading="The agent is writing this review" note="Chapters and items appear here, and in the sidebar, as it commits them." data-section="writing">
-            {whole.map((th) => (
-              <ThreadCard key={th.n} thread={th} tip={tip} now={now} act={act} onDiff={openBranch} viewing={viewer?.kind === "diff" && viewer.thread === th.n ? viewer.path : null} />
-            ))}
-          </Section>
-        ) : (
-          <Empty className="rounded-lg bg-card ring-1 ring-border" data-review-empty>
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <FileSearch aria-hidden />
-              </EmptyMedia>
-              <EmptyTitle>This review has no items yet</EmptyTitle>
+        <Empty className="rounded-lg bg-card ring-1 ring-border" data-review-empty>
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <FileSearch aria-hidden />
+            </EmptyMedia>
+            <EmptyTitle>This review has no items yet</EmptyTitle>
+            {settled ? (
+              <EmptyDescription>It was settled before an agent wrote any. Bring it back to start a thread that writes them.</EmptyDescription>
+            ) : (
               <EmptyDescription>
                 An agent writes them from the diff. Start a thread here, or run <Code>/use-review</Code> in a T3 thread on {review.project.name}.
               </EmptyDescription>
-            </EmptyHeader>
+            )}
+          </EmptyHeader>
+          {!settled && (
             <EmptyContent>
               <Button variant="accent" disabled={busy} onClick={() => void start("generate", GENERATE)} data-start-generate>
                 Start a thread to write it
               </Button>
             </EmptyContent>
-          </Empty>
-        )
+          )}
+        </Empty>
       ) : (
         <section className="grid min-w-0 gap-4 rounded-lg bg-card p-4 shadow-xs ring-1 ring-border" data-section="progress">
           <div className="flex flex-wrap gap-x-10 gap-y-3">
@@ -169,44 +249,30 @@ export function Overview({
             {review.git.kind === "ok" && <Stat value={filesDone} of={covered.length} label="files with every item approved" />}
           </div>
           <Meter tally={t} className="h-2" />
-          <div className="flex flex-wrap items-center gap-2">
-            {onNext === null ? (
-              <span className="text-sm text-fg-muted">Every item is approved or in a thread.</span>
-            ) : (
-              <Button variant="accent" onClick={onNext} data-continue>
-                {t.approved + t.stale + t.inThread > 0 ? "Continue reviewing" : "Start reviewing"}
-                <ArrowRight data-icon="inline-end" aria-hidden />
-              </Button>
-            )}
-          </div>
+          {!settled && (
+            <div className="flex flex-wrap items-center gap-2">
+              {onNext === null ? (
+                <span className="text-sm text-fg-muted">Every item is approved or in a thread.</span>
+              ) : (
+                <Button variant="accent" onClick={onNext} data-continue>
+                  {t.approved + t.stale + t.inThread > 0 ? "Continue reviewing" : "Start reviewing"}
+                  <ArrowRight data-icon="inline-end" aria-hidden />
+                </Button>
+              )}
+            </div>
+          )}
         </section>
       )}
 
-      {review.items.length > 0 && whole.length > 0 && (
-        <Section heading="About the whole review" aside={<Count>{`${whole.length} open`}</Count>} data-section="review-threads">
-          {whole.map((th) => (
-            <ThreadCard
-              key={th.n}
-              thread={th}
-              tip={tip}
-              now={now}
-              act={act}
-              onDiff={openBranch}
-              viewing={viewer?.kind === "diff" && viewer.thread === th.n ? viewer.path : null}
-              lead={<p className="text-sm font-medium">{reviewThreadTitle(th)}</p>}
-            />
-          ))}
-        </Section>
-      )}
-
-      {onItems.length > 0 && (
-        <Section heading="Threads on items" aside={<Count>{`${onItems.length} open`}</Count>} note="Each one is live. Select an item to see its thread in full." id="threads" data-section="item-threads">
-          <ul className="grid min-w-0">
-            {onItems.map((th) => {
-              const item = threadItem(th);
-              return <ThreadRow key={th.n} thread={th} now={now} title={item === null ? th.title : (titles.get(item) ?? th.title)} onOpen={item === null ? null : () => onItem(item)} />;
-            })}
-          </ul>
+      {(open.length > 0 || past.length > 0) && (
+        <Section
+          heading={writerStarted ? "A thread was started to write this review" : "Threads"}
+          aside={<Count>{open.length === 0 ? "none open" : `${open.length} open`}</Count>}
+          note={writerStarted ? "Chapters and items appear here, and in the sidebar, as it commits them." : undefined}
+          data-section="threads"
+        >
+          {open.length > 0 && <ul className="grid min-w-0">{open.map(line)}</ul>}
+          {past.length > 0 && <ClosedThreads count={past.length}>{past.map(line)}</ClosedThreads>}
         </Section>
       )}
 
@@ -216,8 +282,8 @@ export function Overview({
           heading={`${uncovered.length} changed file${uncovered.length === 1 ? " isn't" : "s aren't"} covered by any item`}
           actions={
             <>
-              <Button disabled={busy || covering} onClick={() => void start("cover", COVER)} data-start-cover>
-                {covering ? "A thread is covering them" : "Start a thread to cover them"}
+              <Button disabled={busy} onClick={() => void start("cover", COVER)} data-start-cover>
+                Start a thread to cover them
               </Button>
               <Button variant="ghost" onClick={onUncovered} data-show-uncovered>
                 Show them
@@ -227,6 +293,25 @@ export function Overview({
           data-banner="uncovered"
         >
           <p>They changed on {tip} after the review was written, or were left out of it. Nothing here describes them yet.</p>
+          {coverStarted && <p data-cover-started>A thread was started to cover them.</p>}
+        </Callout>
+      )}
+
+      {toTighten !== null && (
+        <Callout
+          tone="info"
+          heading={toTighten}
+          actions={
+            <Button disabled={busy} onClick={() => void start("tighten", tightenAsk(review.path !== null))} data-start-tighten>
+              Start a thread to tighten it
+            </Button>
+          }
+          data-banner="tighten"
+        >
+          <p>{TIGHTEN_WHY[review.needsTightening > 0 ? (review.path === null ? "both" : "words") : "order"]}</p>
+          <p>{TIGHTEN_KEEPS}</p>
+          {startedFor("generate") && <p data-tighten-wait>{TIGHTEN_WAIT}</p>}
+          {startedFor("tighten") && <p data-tighten-started>A thread was started to tighten it.</p>}
         </Callout>
       )}
 
@@ -244,15 +329,19 @@ export function Overview({
                     Chapter {c.n}
                     {c.ready ? "" : " · to come"}
                   </span>
-                  <span className="text-base font-semibold">{c.title}</span>
-                  <span className="text-sm text-fg-muted">{c.blurb}</span>
+                  <span className="text-base font-semibold">{plainProse(c.title)}</span>
+                  <span className="text-sm text-fg-muted">
+                    <Prose text={c.blurb} />
+                  </span>
                   {c.ready && (
                     <span className="mt-auto grid gap-1.5 pt-2">
                       <Meter tally={ct} />
-                      <span className="text-xs text-fg-muted tabular-nums">
+                      <span className="text-xs text-fg-muted tabular-nums" data-chapter-count>
                         {ct.approved} of {ct.total} approved
                         {ct.inThread > 0 ? ` · ${ct.inThread} in a thread` : ""}
-                        {ct.stale > 0 ? ` · ${ct.stale} changed` : ""} · {c.files} file{c.files === 1 ? "" : "s"}
+                        {ct.stale > 0 ? ` · ${ct.stale} changed` : ""}
+                        {/* The count comes from the diff, so a review git wasn't read for, a settled one included, has none to give. */}
+                        {review.git.kind === "ok" ? ` · ${c.files} file${c.files === 1 ? "" : "s"}` : ""}
                       </span>
                     </span>
                   )}
@@ -290,6 +379,7 @@ export function Overview({
             tipCheckout={review.tipCheckout}
             busy={busy}
             onSend={() => void start("general", text.trim()).then((started) => started && setText(""))}
+            settled={settled}
           />
         </Section>
       )}

@@ -1,80 +1,106 @@
 import { describe, expect, it } from "vitest";
 import {
   approvalOf,
-  canSend,
+  diveActions,
+  diveBucket,
+  divePhase,
+  diveTail,
+  diveThread,
+  diveTitle,
+  followedPath,
+  formatDiveMessage,
+  formatDiveReply,
+  formatDroppedMessage,
+  formatSettledMessage,
   formatThreadMessage,
   freshnessOf,
+  isDiveOpen,
+  isOpen,
   itemStatus,
+  mergedIntoBase,
   nextUnreviewed,
-  observe,
-  parseMarker,
+  openQuestion,
+  readingPath,
+  runState,
+  sectionText,
+  snippetInFile,
   tally,
   threadBranch,
   threadPhase,
+  threadsToSettle,
   threadTitle,
-  type Observation,
+  tighteningNeeded,
+  waitsOnRob,
+  walkOrder,
 } from "../src/core/machines";
-import type { Approval, ItemId, ReviewId, RunId, ThreadId, ThreadMessage, ThreadN, ThreadSnapshot, ThreadStatus } from "../src/core/types";
-
-const run = (n: number) => `run:${n}` as RunId;
-
-function snapshot(fields: { status?: ThreadStatus; active?: RunId | null; latest?: RunId | null; pending?: number; messages?: ThreadMessage[] }): ThreadSnapshot {
-  return {
-    thread: {
-      threadId: "5a000000-0000-4000-8000-000000000001" as ThreadId,
-      projectId: "p",
-      title: "T",
-      link: "https://example.invalid",
-      status: fields.status ?? "completed",
-      activeRunId: fields.active ?? null,
-      latestRunId: fields.latest ?? null,
-      pendingRequestCount: fields.pending ?? 0,
-      worktreePath: null,
-      branch: null,
-    },
-    messages: fields.messages ?? [],
-  };
-}
-
-const seen = (fields: Parameters<typeof snapshot>[0]): Observation => observe(snapshot(fields));
-const user = (runId: RunId | null): ThreadMessage => ({ role: "user", runId, text: "do it" });
-const assistant = (runId: RunId | null): ThreadMessage => ({ role: "assistant", runId, text: "done" });
+import type {
+  Approval,
+  BranchWork,
+  ChapterN,
+  Delivery,
+  DiveFacts,
+  DiveN,
+  DivePhase,
+  DiveQuestion,
+  DiveTurn,
+  GitState,
+  ItemContent,
+  ItemId,
+  PathGroup,
+  ReadingPath,
+  ReviewId,
+  T3Reading,
+  Tally,
+  ThreadId,
+  ThreadN,
+  ThreadPhase,
+  ThreadStatus,
+  ThreadView,
+} from "../src/core/types";
 
 describe("threadPhase", () => {
-  it("reads the stored state before anything T3 says", () => {
-    expect(threadPhase("closed", null, { kind: "missing" })).toEqual({ kind: "closed" });
-    expect(threadPhase("starting", null, { kind: "none" })).toEqual({ kind: "starting" });
-    expect(threadPhase("start_failed", "t3 is down", { kind: "none" })).toEqual({ kind: "start_failed", error: "t3 is down" });
-    expect(threadPhase("start_failed", null, { kind: "none" })).toEqual({ kind: "start_failed", error: "T3 didn't start the thread." });
+  const work = (state: BranchWork["state"]): BranchWork => ({ branch: "review/r_1/x-1", state, ahead: state === "ahead" ? 2 : 0, files: [] });
+
+  it("reads a started thread as merged while the tip holds its branch, and as started whatever else git says or can't say", () => {
+    expect(threadPhase("started", null, null)).toEqual({ kind: "started" });
+    expect(threadPhase("started", null, work("empty"))).toEqual({ kind: "started" });
+    expect(threadPhase("started", null, work("ahead"))).toEqual({ kind: "started" });
+    expect(threadPhase("started", null, work("merged"))).toEqual({ kind: "merged" });
+    expect(threadPhase("started", null, work("missing"))).toEqual({ kind: "started" });
   });
 
-  it("is queued until a run takes the first message", () => {
-    expect(threadPhase("started", null, { kind: "none" }).kind).toBe("queued");
-    expect(threadPhase("started", null, seen({ messages: [user(null)] })).kind).toBe("queued");
-    expect(threadPhase("started", null, seen({ status: "unknown" })).kind).toBe("queued");
+  it("reads a closed thread as closed whatever git says of its branch", () => {
+    expect(threadPhase("closed", null, null)).toEqual({ kind: "closed" });
+    expect(threadPhase("closed", null, work("empty"))).toEqual({ kind: "closed" });
+    expect(threadPhase("closed", null, work("ahead"))).toEqual({ kind: "closed" });
+    expect(threadPhase("closed", null, work("merged"))).toEqual({ kind: "closed" });
+    expect(threadPhase("closed", null, work("missing"))).toEqual({ kind: "closed" });
   });
 
-  it("is working in an active run, and asking when that run waits on an answer", () => {
-    expect(threadPhase("started", null, seen({ status: "running", active: run(1), latest: run(1), messages: [user(run(1))] })).kind).toBe("working");
-    expect(threadPhase("started", null, seen({ status: "running", active: run(1), latest: run(1), pending: 1 })).kind).toBe("asking");
+  it("reads a thread that is starting, or couldn't start, as that whatever git says of its branch", () => {
+    expect(threadPhase("starting", null, null)).toEqual({ kind: "starting" });
+    expect(threadPhase("starting", null, work("empty"))).toEqual({ kind: "starting" });
+    expect(threadPhase("starting", null, work("ahead"))).toEqual({ kind: "starting" });
+    expect(threadPhase("starting", null, work("merged"))).toEqual({ kind: "starting" });
+    expect(threadPhase("starting", null, work("missing"))).toEqual({ kind: "starting" });
+    expect(threadPhase("start_failed", "t3 is down", null)).toEqual({ kind: "start_failed", error: "t3 is down" });
+    expect(threadPhase("start_failed", "t3 is down", work("empty"))).toEqual({ kind: "start_failed", error: "t3 is down" });
+    expect(threadPhase("start_failed", "t3 is down", work("ahead"))).toEqual({ kind: "start_failed", error: "t3 is down" });
+    expect(threadPhase("start_failed", "t3 is down", work("merged"))).toEqual({ kind: "start_failed", error: "t3 is down" });
+    expect(threadPhase("start_failed", "t3 is down", work("missing"))).toEqual({ kind: "start_failed", error: "t3 is down" });
   });
 
-  it("is replied once the run ends, and failed when the thread failed", () => {
-    expect(threadPhase("started", null, seen({ latest: run(1), messages: [user(run(1)), assistant(run(1))] })).kind).toBe("replied");
-    expect(threadPhase("started", null, seen({ status: "failed", latest: run(1), messages: [user(run(1))] })).kind).toBe("failed");
+  it("gives a failed start a reason when T3 gave none, and no error to a thread that isn't failed", () => {
+    expect(threadPhase("start_failed", null, null)).toEqual({ kind: "start_failed", error: "T3 didn't start the thread." });
+    expect(threadPhase("closed", "t3 is down", null)).toEqual({ kind: "closed" });
   });
 
-  it("is queued again when a follow-up waits behind a finished run", () => {
-    expect(threadPhase("started", null, seen({ latest: run(1), messages: [user(run(1)), assistant(run(1)), user(null)] })).kind).toBe("queued");
-  });
-
-  it("is lost when T3 no longer has the thread", () => {
-    expect(threadPhase("started", null, { kind: "missing" }).kind).toBe("lost");
-  });
-
-  it("lets a follow-up go only to a thread T3 has", () => {
-    expect((["queued", "working", "asking", "replied", "failed"] as const).every(canSend)).toBe(true);
-    expect((["starting", "start_failed", "lost", "closed"] as const).some(canSend)).toBe(false);
+  it("counts a thread as open while it is starting, started or couldn't start, and not once it is merged or closed", () => {
+    expect(isOpen("starting")).toBe(true);
+    expect(isOpen("start_failed")).toBe(true);
+    expect(isOpen("started")).toBe(true);
+    expect(isOpen("merged")).toBe(false);
+    expect(isOpen("closed")).toBe(false);
   });
 });
 
@@ -91,21 +117,26 @@ describe("an item's standing", () => {
 
   it("says whether the words describe the tip, a pending branch, or neither", () => {
     expect(freshnessOf("a", "a", [])).toBe("current");
+    expect(freshnessOf("a", "a", ["b"])).toBe("current");
     expect(freshnessOf("b", "a", ["b"])).toBe("pending");
-    expect(freshnessOf("b", "a", ["c", null])).toBe("behind");
+    expect(freshnessOf("b", "a", ["c", "b"])).toBe("pending");
+    expect(freshnessOf("b", "a", ["c"])).toBe("behind");
+    expect(freshnessOf("b", "a", [])).toBe("behind");
     expect(freshnessOf(null, "a", [])).toBe("unknown");
-    expect(freshnessOf("a", null, [])).toBe("unknown");
+    expect(freshnessOf("a", null, ["a"])).toBe("unknown");
   });
 
-  it("puts a thread that needs Rob above one that is working, above his verdict", () => {
-    expect(itemStatus(approved, ["working", "failed"])).toBe("failed");
-    expect(itemStatus(approved, ["lost"])).toBe("failed");
-    expect(itemStatus(approved, ["working", "asking"])).toBe("asking");
-    expect(itemStatus(approved, ["replied", "queued"])).toBe("working");
-    expect(itemStatus(approved, ["replied"])).toBe("replied");
-    expect(itemStatus(approved, [])).toBe("approved");
-    expect(itemStatus({ state: "stale", at: "t" }, [])).toBe("stale");
-    expect(itemStatus({ state: "none" }, [])).toBe("none");
+  it("ranks a failed start, then an open thread, then the verdict, then words behind the code", () => {
+    const stale: Approval = { state: "stale", at: "t" };
+    const none: Approval = { state: "none" };
+    expect(itemStatus(approved, ["started", "start_failed"], "behind")).toBe("failed");
+    expect(itemStatus(stale, ["starting"], "behind")).toBe("thread");
+    expect(itemStatus(approved, ["started"], "current")).toBe("thread");
+    expect(itemStatus(stale, [], "behind")).toBe("stale");
+    expect(itemStatus(approved, [], "behind")).toBe("approved");
+    expect(itemStatus(none, [], "behind")).toBe("behind");
+    expect(itemStatus(none, [], "pending")).toBe("none");
+    expect(itemStatus(none, [], "current")).toBe("none");
   });
 
   it("tallies each item once", () => {
@@ -133,14 +164,153 @@ describe("an item's standing", () => {
   });
 });
 
+describe("a review's reading order", () => {
+  const ids = (...names: string[]) => names as ItemId[];
+  const stored: PathGroup[] = [
+    { why: "Back keeps your place", items: ids("back", "gone", "scroll") },
+    { why: "Removed with its item", items: ids("gone") },
+    { why: "Failed saves", items: ids("banner") },
+  ];
+
+  it("keeps the groups whose items the review still has, and lists the rest in the review's own order", () => {
+    expect(readingPath(stored, ids("tokens", "back", "scroll", "banner", "late"))).toEqual({
+      groups: [
+        { why: "Back keeps your place", items: ["back", "scroll"] },
+        { why: "Failed saves", items: ["banner"] },
+      ],
+      unplaced: ["tokens", "late"],
+    });
+  });
+
+  it("is null for a review with none stored, and for one whose every group has emptied", () => {
+    expect(readingPath(null, ids("back"))).toBeNull();
+    expect(readingPath(stored, ids("tokens"))).toBeNull();
+    expect(readingPath(stored, [])).toBeNull();
+    expect(readingPath([], ids("tokens"))).toBeNull();
+  });
+
+  const items = ids("tokens", "back", "scroll", "banner").map((id) => ({ id }));
+  const path: ReadingPath = {
+    groups: [
+      { why: "Failed saves", items: ids("banner") },
+      { why: "Back keeps your place", items: ids("scroll", "back") },
+    ],
+    unplaced: ids("tokens"),
+  };
+
+  it("walks the groups' items in turn, then the unplaced ones, when In order is on", () => {
+    expect(walkOrder(items, path, true).map((i) => i.id)).toEqual(["banner", "scroll", "back", "tokens"]);
+  });
+
+  it("walks the review's own order when In order is off or there is no reading order", () => {
+    expect(walkOrder(items, path, false).map((i) => i.id)).toEqual(["tokens", "back", "scroll", "banner"]);
+    expect(walkOrder(items, null, true).map((i) => i.id)).toEqual(["tokens", "back", "scroll", "banner"]);
+    expect(followedPath(path, false)).toBeNull();
+    expect(followedPath(null, true)).toBeNull();
+    expect(followedPath(path, true)).toBe(path);
+  });
+
+  it("finds the next unreviewed item along the walk", () => {
+    const none: Approval = { state: "none" };
+    const listed = ids("tokens", "back", "scroll", "banner").map((id) => ({ id, approval: none, threads: [] }));
+    expect(nextUnreviewed(walkOrder(listed, path, true), "banner" as ItemId)?.id).toBe("scroll");
+    expect(nextUnreviewed(walkOrder(listed, path, false), "banner" as ItemId)?.id).toBe("tokens");
+  });
+
+  it("says what a thread to tighten the review would fix, or null when nothing is wrong", () => {
+    expect(tighteningNeeded(38, false)).toBe("38 items need tightening, and there is no reading order");
+    expect(tighteningNeeded(38, true)).toBe("38 items need tightening");
+    expect(tighteningNeeded(1, true)).toBe("1 item needs tightening");
+    expect(tighteningNeeded(1, false)).toBe("1 item needs tightening, and there is no reading order");
+    expect(tighteningNeeded(0, false)).toBe("This review has no reading order");
+    expect(tighteningNeeded(0, true)).toBeNull();
+  });
+});
+
+describe("a settled review", () => {
+  it("tells a thread so in one message that opens with the marker and names no review command", () => {
+    expect(formatSettledMessage({ review: "r_8f2k3a" as ReviewId, thread: 4 as ThreadN })).toBe(
+      "[review] review r_8f2k3a · thread 4 · settled\nRob settled this review. Nothing more is needed in this thread.\n\nHandle with the use-review skill: settle this T3 thread, then stop.",
+    );
+  });
+
+  describe("is suggested", () => {
+    const A = "a".repeat(40);
+    const B = "b".repeat(40);
+    const held: GitState = { kind: "ok", baseSha: B, tipSha: A, mergeBase: A };
+    const items = (fields: Partial<Tally>): Tally => ({ total: 2, approved: 0, stale: 0, inThread: 0, none: 0, ...fields });
+
+    it("when the base holds the tip's commits and every item is approved", () => {
+      expect(mergedIntoBase(false, held, items({ approved: 2 }))).toBe(true);
+      expect(mergedIntoBase(false, { kind: "ok", baseSha: A, tipSha: A, mergeBase: A }, items({ total: 1, approved: 1 }))).toBe(true);
+    });
+
+    it("not for a review that is settled already", () => {
+      expect(mergedIntoBase(true, held, items({ approved: 2 }))).toBe(false);
+    });
+
+    it("not while git can't read the branches", () => {
+      expect(mergedIntoBase(false, { kind: "unavailable", reason: "fatal: bad revision 'feature'" }, items({ approved: 2 }))).toBe(false);
+    });
+
+    it("not while the tip has a commit the base lacks", () => {
+      expect(mergedIntoBase(false, { kind: "ok", baseSha: B, tipSha: A, mergeBase: "c".repeat(40) }, items({ approved: 2 }))).toBe(false);
+    });
+
+    it("not for a review with no items", () => {
+      expect(mergedIntoBase(false, held, items({ total: 0 }))).toBe(false);
+    });
+
+    it("not while an item is unreviewed, in a thread, or approved before its code changed", () => {
+      expect(mergedIntoBase(false, held, items({ approved: 1, none: 1 }))).toBe(false);
+      expect(mergedIntoBase(false, held, items({ approved: 1, inThread: 1 }))).toBe(false);
+      expect(mergedIntoBase(false, held, items({ approved: 1, stale: 1 }))).toBe(false);
+    });
+  });
+
+  it("counts, for the question before it, the threads it closes, their unmerged branches, the branches git gave no reading for, and the threads T3 is told", () => {
+    const work = (state: BranchWork["state"]): BranchWork => ({ branch: "review/r_8f2k3a/x-1", state, ahead: state === "ahead" ? 2 : 0, files: [] });
+    const thread = (n: number, phase: ThreadPhase, fields: Partial<ThreadView> = {}): ThreadView => ({
+      n: n as ThreadN,
+      scope: { kind: "review", purpose: "general" },
+      thread: `5a000000-0000-4000-8000-00000000000${n}` as ThreadId,
+      title: `Thread ${n}`,
+      link: null,
+      mode: "worktree",
+      branch: "review/r_8f2k3a/x-1",
+      phase,
+      work: null,
+      ...fields,
+    });
+    expect(threadsToSettle([])).toEqual({ open: 0, unmerged: 0, unchecked: 0, told: 0 });
+    expect(
+      threadsToSettle([
+        thread(1, { kind: "started" }, { work: work("ahead") }),
+        thread(2, { kind: "started" }, { work: work("empty") }),
+        thread(3, { kind: "started" }, { mode: "tip", branch: "feature" }),
+        thread(4, { kind: "starting" }, { thread: null }),
+        thread(5, { kind: "start_failed", error: "t3 is down" }, { thread: null }),
+        thread(6, { kind: "merged" }, { work: work("merged") }),
+        thread(7, { kind: "closed" }, { work: work("ahead") }),
+      ]),
+    ).toEqual({ open: 5, unmerged: 1, unchecked: 0, told: 4 });
+
+    // One thread at a time, with a branch ahead of the tip, a branch the tip holds, and a branch git gave no reading for.
+    expect(threadsToSettle([thread(1, { kind: "started" }, { work: work("ahead") })])).toEqual({ open: 1, unmerged: 1, unchecked: 0, told: 1 });
+    expect(threadsToSettle([thread(1, { kind: "merged" }, { work: work("merged") })])).toEqual({ open: 0, unmerged: 0, unchecked: 0, told: 1 });
+    expect(threadsToSettle([thread(1, { kind: "started" })])).toEqual({ open: 1, unmerged: 0, unchecked: 1, told: 1 });
+    // A closed thread's branch is nothing a settle closes, whether or not git read it.
+    expect(threadsToSettle([thread(1, { kind: "closed" })])).toEqual({ open: 0, unmerged: 0, unchecked: 0, told: 0 });
+  });
+});
+
 describe("a thread's first message", () => {
   const review = "r_8f2k3a" as ReviewId;
   const n = 4 as ThreadN;
 
-  it("opens with a marker that parses back", () => {
+  it("opens with a marker that names the review, the thread and the item", () => {
     const text = formatThreadMessage({ review, thread: n, scope: { kind: "item", item: "search-back-position" as ItemId }, message: "  Keep the filter.  ", cli: null, home: null });
     expect(text).toBe("[review] review r_8f2k3a · thread 4 · item search-back-position\nKeep the filter.\n\nHandle with the use-review skill: run `review context r_8f2k3a`.");
-    expect(parseMarker(text)).toEqual({ review, thread: n });
   });
 
   it("names the CLI's path and the home only when told them", () => {
@@ -153,11 +323,7 @@ describe("a thread's first message", () => {
       "Set REVIEW_HOME=C:\\tmp\\home on every review command.",
     ]);
     expect(formatThreadMessage({ review, thread: n, scope: { kind: "review", purpose: "general" }, message: "x", cli: null, home: null })).toContain("· review\n");
-  });
-
-  it("reads no marker out of other text", () => {
-    expect(parseMarker("Please look at [review] review r_8f2k3a · thread 4 · generate")).toBeNull();
-    expect(parseMarker("[review] review nope · thread 4 · generate")).toBeNull();
+    expect(formatThreadMessage({ review, thread: n, scope: { kind: "review", purpose: "tighten" }, message: "x", cli: null, home: null }).split("\n")[0]).toBe("[review] review r_8f2k3a · thread 4 · tighten");
   });
 
   it("names a worktree's branch by review, scope and thread, and titles the thread", () => {
@@ -165,6 +331,443 @@ describe("a thread's first message", () => {
     expect(threadBranch(review, { kind: "review", purpose: "cover" }, n)).toBe("review/r_8f2k3a/cover-4");
     expect(threadTitle({ kind: "item", item: "basket-card" as ItemId }, "Cards own their heading", "Storefront")).toBe("Cards own their heading");
     expect(threadTitle({ kind: "review", purpose: "generate" }, null, "Storefront")).toBe("Write the review: Storefront");
+    expect(threadTitle({ kind: "review", purpose: "cover" }, null, "Storefront")).toBe("Cover new changes: Storefront");
+    expect(threadTitle({ kind: "review", purpose: "tighten" }, null, "Storefront")).toBe("Tighten the review: Storefront");
+    expect(threadTitle({ kind: "review", purpose: "general" }, null, "Storefront")).toBe("Review: Storefront");
+    expect(threadBranch(review, { kind: "review", purpose: "tighten" }, n)).toBe("review/r_8f2k3a/tighten-4");
     expect(threadTitle({ kind: "item", item: "x" as ItemId }, "y".repeat(200), "Storefront")).toHaveLength(80);
+  });
+
+  it("takes the backticks off an item's title before it cuts it", () => {
+    const scope = { kind: "item", item: "basket-card" as ItemId } as const;
+    expect(threadTitle(scope, "`Card` owns its `header`", "Storefront")).toBe("Card owns its header");
+    // With the backticks left on, the cut at 80 would land inside the pair and leave one behind.
+    expect(threadTitle(scope, "Going back from a product page returns the shopper to the row that `restorePlace()` remembered", "Storefront")).toBe(
+      "Going back from a product page returns the shopper to the row that restorePlace…",
+    );
+  });
+});
+
+describe("a dive's phase", () => {
+  const thread = "5a000000-0000-4000-8000-000000000001" as ThreadId;
+  const AT = "2026-01-01T00:00:00.000Z";
+  const T3_ERROR = "t3 did not answer within 15 s";
+  /** A reading of a thread whose run is active, with `fields` in place of its own. */
+  const read = (fields: Partial<ThreadStatus> = {}, idlePolls = 0): T3Reading => ({ kind: "ok", status: { status: "running", activeRunId: "run:1", latestRunId: "run:1", pending: 0, link: null, ...fields }, idlePolls });
+  /** A reading of a thread with no run, which the poller's interval has now seen `idlePolls` times in a row. */
+  const idle = (idlePolls: number, word = "completed"): T3Reading => read({ status: word, activeRunId: null }, idlePolls);
+  const GONE: T3Reading = { kind: "gone" };
+  const UNREACHABLE: T3Reading = { kind: "unreachable" };
+  const SENT: Delivery = { state: "sent", at: AT };
+  const WAITING: Delivery = { state: "waiting" };
+  const FAILED: Delivery = { state: "failed", error: T3_ERROR };
+  const question = (seq: number, number = 1): DiveTurn => ({ kind: "question", seq, number, text: "Which part?", options: ["Where it is lost", "What is sent"] });
+  const words = (seq: number, delivery: Delivery, replyTo: number | null = null): DiveTurn => ({ kind: "words", seq, text: "Only the first.", replyTo, delivery });
+  const retry = (seq: number, delivery: Delivery): DiveTurn => ({ kind: "retry", seq, delivery });
+  const talking = (...turns: DiveTurn[]): DiveFacts => ({ kind: "talking", thread, turns });
+  const asking = (seq: number, number = 1): DiveQuestion => ({ seq, number, text: "Which part?", options: ["Where it is lost", "What is sent"] });
+  const LANDED: DiveFacts = { kind: "landed", thread, content: { topic: "No-reason failures", answer: "It falls back.", detail: null, snippets: [] }, files: ["src/app.ts"], rev: "0123456789abcdef0123", at: AT, removedAt: null, goneAt: null };
+  const DROPPED: DiveFacts = { kind: "dropped", at: AT, thread: null };
+  /** A log whose tail T3 has taken, with no question open: the agent owes the next move. */
+  const QUIET = talking(question(1), words(2, SENT, 1));
+
+  it("reads each row of the truth table, the first row that matches winning", () => {
+    const rows: [number, DiveFacts, T3Reading | null, DivePhase][] = [
+      [1, LANDED, GONE, { kind: "landed" }],
+      [2, DROPPED, GONE, { kind: "dropped" }],
+      [3, { kind: "unstarted", error: null, turns: [words(1, WAITING)] }, GONE, { kind: "starting" }],
+      [4, { kind: "unstarted", error: "T3 has no project for shop.", turns: [] }, GONE, { kind: "start_failed", error: "T3 has no project for shop." }],
+      [5, talking(words(1, FAILED)), GONE, { kind: "lost" }],
+      [6, talking(words(1, FAILED), words(2, WAITING)), UNREACHABLE, { kind: "unsent", error: T3_ERROR }],
+      [7, talking(words(1, WAITING)), UNREACHABLE, { kind: "working", step: "unreachable" }],
+      [8, talking(words(1, WAITING)), idle(5), { kind: "working", step: "sending" }],
+      [9, talking(question(1)), null, { kind: "asked", question: asking(1), busy: false }],
+      [10, QUIET, null, { kind: "working", step: "unread" }],
+      [11, QUIET, UNREACHABLE, { kind: "working", step: "unreachable" }],
+      [12, QUIET, read({ status: "preparing", pending: 1 }), { kind: "blocked" }],
+      [13, QUIET, read({ status: "preparing" }), { kind: "working", step: "preparing" }],
+      [14, QUIET, read(), { kind: "working", step: "running" }],
+      [15, QUIET, idle(1, "failed"), { kind: "working", step: "between" }],
+      [16, QUIET, idle(2, "failed"), { kind: "run_failed" }],
+      [17, QUIET, idle(2), { kind: "stopped" }],
+    ];
+    for (const [row, facts, t3, phase] of rows) expect(divePhase(facts, t3), `row ${row}`).toEqual(phase);
+  });
+
+  it("reads a thread with no turn at all as it reads one whose turns are all sent", () => {
+    expect(divePhase(talking(), null)).toEqual({ kind: "working", step: "unread" });
+    expect(divePhase(talking(), read({ status: "preparing" }))).toEqual({ kind: "working", step: "preparing" });
+    expect(divePhase(talking(), idle(1))).toEqual({ kind: "working", step: "between" });
+    expect(divePhase(talking(), idle(2))).toEqual({ kind: "stopped" });
+    expect(divePhase(talking(words(1, SENT), retry(2, SENT)), idle(3, "failed"))).toEqual({ kind: "run_failed" });
+  });
+
+  it("says a question is busy only while a reading answered and was not idle", () => {
+    const facts = talking(words(1, SENT), question(2));
+    expect(divePhase(facts, read())).toEqual({ kind: "asked", question: asking(2), busy: true });
+    expect(divePhase(facts, read({ status: "preparing" }))).toEqual({ kind: "asked", question: asking(2), busy: true });
+    // A request of the agent's own doesn't hide its question.
+    expect(divePhase(facts, read({ pending: 2 }))).toEqual({ kind: "asked", question: asking(2), busy: true });
+    expect(divePhase(facts, idle(0))).toEqual({ kind: "asked", question: asking(2), busy: false });
+    expect(divePhase(facts, idle(9, "failed"))).toEqual({ kind: "asked", question: asking(2), busy: false });
+    expect(divePhase(facts, UNREACHABLE)).toEqual({ kind: "asked", question: asking(2), busy: false });
+    expect(divePhase(facts, GONE)).toEqual({ kind: "lost" });
+  });
+
+  it("keeps words T3 has not taken in front of a question the agent asked after them", () => {
+    // Row 6: the words failed, then the agent asked.
+    expect(divePhase(talking(words(1, FAILED), question(2)), read())).toEqual({ kind: "unsent", error: T3_ERROR });
+    // Row 8: the words are on their way, then the agent asked.
+    expect(divePhase(talking(words(1, WAITING), question(2)), read())).toEqual({ kind: "working", step: "sending" });
+    expect(divePhase(talking(words(1, WAITING), question(2)), UNREACHABLE)).toEqual({ kind: "working", step: "unreachable" });
+    // Row 9: once T3 has the words, the question that came after them is the open one.
+    expect(divePhase(talking(words(1, SENT), question(2)), read())).toEqual({ kind: "asked", question: asking(2), busy: true });
+  });
+
+  it("names the first turn that failed, whatever waits or failed behind it", () => {
+    const first: Delivery = { state: "failed", error: "Thread 5a000000-0000-4000-8000-000000000001 was not found." };
+    expect(divePhase(talking(words(1, SENT), words(2, first), words(3, FAILED), words(4, WAITING)), null)).toEqual({ kind: "unsent", error: "Thread 5a000000-0000-4000-8000-000000000001 was not found." });
+    expect(divePhase(talking(question(1), retry(2, FAILED)), idle(4))).toEqual({ kind: "unsent", error: T3_ERROR });
+  });
+
+  it("gives a log's tail: what follows the last question, and what T3 has not taken before it", () => {
+    // No question: every turn.
+    expect(diveTail([words(1, SENT), words(2, WAITING)])).toEqual([words(1, SENT), words(2, WAITING)]);
+    expect(diveTail([])).toEqual([]);
+    // Sent words before a question that is the last turn: nothing.
+    expect(diveTail([words(1, SENT), question(2)])).toEqual([]);
+    // Failed words before a question: those words.
+    expect(diveTail([words(1, FAILED), words(2, SENT), question(3)])).toEqual([words(1, FAILED)]);
+    expect(diveTail([retry(1, WAITING), question(2)])).toEqual([retry(1, WAITING)]);
+    // An earlier question is never in it, and the turns after the last one always are.
+    expect(diveTail([question(1), words(2, SENT, 1), question(3, 2), words(4, SENT, 3)])).toEqual([words(4, SENT, 3)]);
+  });
+
+  it("opens the last question only while the tail is empty", () => {
+    expect(openQuestion([question(1), words(2, SENT, 1), question(3, 2)])).toEqual(asking(3, 2));
+    expect(openQuestion([question(1), words(2, SENT, 1)])).toBeNull();
+    expect(openQuestion([words(1, FAILED), question(2)])).toBeNull();
+    expect(openQuestion([])).toBeNull();
+  });
+
+  it("reads T3's word for a run first, and the active run for a word it doesn't know", () => {
+    const of = (status: string, activeRunId: string | null) => runState({ status, activeRunId, latestRunId: "run:1", pending: 0, link: null });
+    expect(of("preparing", "run:1")).toBe("preparing");
+    expect(of("starting", null)).toBe("preparing");
+    expect(of("running", "run:1")).toBe("running");
+    expect(of("running", null)).toBe("running");
+    expect(of("waiting", "run:1")).toBe("running");
+    expect(of("completed", null)).toBe("idle");
+    expect(of("failed", null)).toBe("idle");
+    expect(of("compacting", "run:1")).toBe("running");
+    expect(of("compacting", null)).toBe("idle");
+  });
+
+  it("says what each phase offers, whose move it waits on, and whether the poller may leave it alone", () => {
+    const TALKS = { answer: true, retry: false, discard: true };
+    const TALKS_AND_RETRIES = { answer: true, retry: true, discard: true };
+    const NO_THREAD = { answer: false, retry: true, discard: true };
+    const OVER = { answer: false, retry: false, discard: false };
+    const rows: [DivePhase, { answer: boolean; retry: boolean; discard: boolean }, "wait" | "you" | "trouble" | "done", boolean][] = [
+      [{ kind: "starting" }, TALKS, "wait", false],
+      [{ kind: "start_failed", error: T3_ERROR }, NO_THREAD, "trouble", false],
+      [{ kind: "working", step: "sending" }, TALKS, "wait", false],
+      [{ kind: "working", step: "unread" }, TALKS, "wait", false],
+      [{ kind: "working", step: "unreachable" }, TALKS, "wait", false],
+      [{ kind: "working", step: "preparing" }, TALKS, "wait", false],
+      [{ kind: "working", step: "running" }, TALKS, "wait", false],
+      [{ kind: "working", step: "between" }, TALKS, "wait", false],
+      [{ kind: "asked", question: asking(1), busy: false }, TALKS, "you", true],
+      [{ kind: "asked", question: asking(1), busy: true }, TALKS, "you", false],
+      [{ kind: "blocked" }, TALKS, "trouble", false],
+      [{ kind: "unsent", error: T3_ERROR }, TALKS_AND_RETRIES, "trouble", true],
+      [{ kind: "run_failed" }, TALKS_AND_RETRIES, "trouble", true],
+      [{ kind: "stopped" }, TALKS_AND_RETRIES, "trouble", true],
+      [{ kind: "lost" }, NO_THREAD, "trouble", true],
+      [{ kind: "landed" }, OVER, "done", false],
+      [{ kind: "dropped" }, OVER, "done", false],
+    ];
+    for (const [phase, actions, bucket, waits] of rows) {
+      const name = JSON.stringify(phase);
+      expect(diveActions(phase), name).toEqual(actions);
+      expect(diveBucket(phase), name).toBe(bucket);
+      expect(waitsOnRob(phase), name).toBe(waits);
+      expect(isDiveOpen(phase), name).toBe(bucket !== "done");
+    }
+  });
+
+  it("never reads stalled in the moments after Rob answers an idle thread", () => {
+    const answering = talking(question(1), words(2, WAITING, 1));
+    const answered = talking(question(1), words(2, SENT, 1));
+    // The reading from before his answer says the thread has long been idle. It is dropped when the send succeeds.
+    expect(divePhase(answering, idle(7))).toEqual({ kind: "working", step: "sending" });
+    expect(divePhase(answered, null)).toEqual({ kind: "working", step: "unread" });
+    expect(divePhase(answered, read())).toEqual({ kind: "working", step: "running" });
+    // The run's last moments: T3 says waiting, with the run still active.
+    expect(divePhase(answered, read({ status: "waiting" }))).toEqual({ kind: "working", step: "running" });
+    // The agent neither asked nor landed. One idle reading is not enough to say so.
+    expect(divePhase(answered, idle(0))).toEqual({ kind: "working", step: "between" });
+    expect(divePhase(answered, idle(1))).toEqual({ kind: "working", step: "between" });
+    expect(divePhase(answered, idle(2))).toEqual({ kind: "stopped" });
+  });
+
+  it("reads asked through the same readings once the agent's question is the last turn", () => {
+    const asked = talking(question(1), words(2, SENT, 1), question(3, 2));
+    expect(divePhase(asked, null)).toEqual({ kind: "asked", question: asking(3, 2), busy: false });
+    expect(divePhase(asked, read())).toEqual({ kind: "asked", question: asking(3, 2), busy: true });
+    expect(divePhase(asked, idle(1))).toEqual({ kind: "asked", question: asking(3, 2), busy: false });
+    expect(divePhase(asked, idle(2))).toEqual({ kind: "asked", question: asking(3, 2), busy: false });
+  });
+
+  it("never reads between or stopped while T3 names an active run", () => {
+    // A queued run keeps `activeRunId` set through the hand-over, whatever the word and whatever was counted before.
+    for (const word of ["running", "waiting", "completed", "failed", "compacting"]) {
+      expect(divePhase(QUIET, read({ status: word, activeRunId: "run:2", latestRunId: "run:3" }, 9)), word).toEqual({ kind: "working", step: "running" });
+    }
+    expect(divePhase(QUIET, read({ status: "preparing", activeRunId: "run:1" }, 9))).toEqual({ kind: "working", step: "preparing" });
+  });
+
+  it("names the thread a dive's rows have", () => {
+    expect(diveThread(QUIET)).toBe(thread);
+    expect(diveThread(LANDED)).toBe(thread);
+    expect(diveThread(DROPPED)).toBeNull();
+    expect(diveThread({ kind: "unstarted", error: null, turns: [] })).toBeNull();
+  });
+});
+
+describe("a dive's thread in T3", () => {
+  const review = "r_8f2k3a" as ReviewId;
+  const dive = 3 as DiveN;
+  const item = "order-save-banner" as ItemId;
+  const QUOTE = "The banner falls back to a generic message when the error has no body.";
+  const first = { review, dive, item, sectionHeading: "Risk", quote: QUOTE, parentTopic: null, previous: null, cli: null, home: null };
+
+  it("titles the thread by chapter and item, and numbers an item's dives from the second", () => {
+    expect(diveTitle("Search", "search-back-position" as ItemId, 1)).toBe("DEEP_DIVE_Search - search-back-position");
+    expect(diveTitle("Search", "search-back-position" as ItemId, 2)).toBe("DEEP_DIVE_Search - search-back-position 2");
+    expect(diveTitle("`Search` results", "search-back-position" as ItemId, 1)).toBe("DEEP_DIVE_Search results - search-back-position");
+    expect(diveTitle("", "search-back-position" as ItemId, 1)).toBe("DEEP_DIVE_ - search-back-position");
+  });
+
+  it("cuts a long chapter title so the whole fits 80 characters with the item's id whole", () => {
+    expect(diveTitle("c".repeat(120), "search-back-position" as ItemId, 1)).toBe(`DEEP_DIVE_${"c".repeat(47)} - search-back-position`);
+    expect(diveTitle("c".repeat(120), "search-back-position" as ItemId, 1)).toHaveLength(80);
+    expect(diveTitle("c".repeat(120), "search-back-position" as ItemId, 12)).toBe(`DEEP_DIVE_${"c".repeat(44)} - search-back-position 12`);
+    // A cut that lands after a space leaves none before the dash.
+    expect(diveTitle(`${"c".repeat(46)} and more`, "search-back-position" as ItemId, 1)).toBe(`DEEP_DIVE_${"c".repeat(46)} - search-back-position`);
+  });
+
+  it("writes the first message for a selection under a section, with its first line ending in the item", () => {
+    expect(formatDiveMessage(first).split("\n")).toEqual([
+      "[review] review r_8f2k3a · dive 3 · dive item order-save-banner",
+      'Rob selected this under "Risk" and wants to dive deeper:',
+      "",
+      "> The banner falls back to a generic message when the error has no body.",
+      "",
+      "Handle with the use-review skill: run `review context r_8f2k3a`.",
+    ]);
+  });
+
+  it("names the command's path and the app's home when the app has them", () => {
+    expect(formatDiveMessage({ ...first, cli: "C:\\app\\bin\\review.mjs", home: "C:\\tmp\\home" }).split("\n")).toEqual([
+      "[review] review r_8f2k3a · dive 3 · dive item order-save-banner",
+      'Rob selected this under "Risk" and wants to dive deeper:',
+      "",
+      "> The banner falls back to a generic message when the error has no body.",
+      "",
+      "Handle with the use-review skill: run `review context r_8f2k3a`.",
+      'If `review` is not on your PATH, run it as `node "C:\\app\\bin\\review.mjs"`.',
+      "Set REVIEW_HOME=C:\\tmp\\home on every review command.",
+    ]);
+  });
+
+  it("says which dive a nested selection is inside, and quotes each line of a selection", () => {
+    expect(formatDiveMessage({ ...first, parentTopic: "No-reason failures", quote: "reasonOf returns null.\r\n\r\nThe banner then says so." }).split("\n")).toEqual([
+      "[review] review r_8f2k3a · dive 3 · dive item order-save-banner",
+      'Rob selected this inside the dive "No-reason failures", under "Risk", and wants to dive deeper:',
+      "",
+      "> reasonOf returns null.",
+      ">",
+      "> The banner then says so.",
+      "",
+      "Handle with the use-review skill: run `review context r_8f2k3a`.",
+    ]);
+  });
+
+  it("says which dive Ask again asks again, whether or not it was nested", () => {
+    const again = { ...first, dive: 5 as DiveN, previous: { n: 3 as DiveN, topic: "No-reason failures" } };
+    const lines = [
+      "[review] review r_8f2k3a · dive 5 · dive item order-save-banner",
+      'Rob asked this before as dive 3, "No-reason failures". The code has changed since. Answer it again for the code as it is now:',
+      "",
+      "> The banner falls back to a generic message when the error has no body.",
+      "",
+      "Handle with the use-review skill: run `review context r_8f2k3a`.",
+    ];
+    expect(formatDiveMessage(again).split("\n")).toEqual(lines);
+    expect(formatDiveMessage({ ...again, parentTopic: "The fallback" }).split("\n")).toEqual(lines);
+  });
+
+  it("sends Rob's reply to a question as an answer, and his other words as words", () => {
+    expect(formatDiveReply({ review, dive, turn: { kind: "words", text: "Only the case with no reason at all.", question: 1 } }).split("\n")).toEqual([
+      "[review] review r_8f2k3a · dive 3 · answer 1",
+      "Only the case with no reason at all.",
+      "",
+      "Handle with the use-review skill: ask again with `review ask`, or land the dive with `review dive`.",
+    ]);
+    expect(formatDiveReply({ review, dive, turn: { kind: "words", text: "Look at the retry too.\nIt has no delay.", question: null } }).split("\n")).toEqual([
+      "[review] review r_8f2k3a · dive 3 · words",
+      "Look at the retry too.",
+      "It has no delay.",
+      "",
+      "Handle with the use-review skill: ask again with `review ask`, or land the dive with `review dive`.",
+    ]);
+  });
+
+  it("asks the agent to carry on after a run that left nothing, and tells it when its dive is dropped", () => {
+    expect(formatDiveReply({ review, dive, turn: { kind: "retry" } }).split("\n")).toEqual([
+      "[review] review r_8f2k3a · dive 3 · retry",
+      "Your last turn left no question for Rob and no dive.",
+      "",
+      "Handle with the use-review skill: run `review context r_8f2k3a`, then ask with `review ask` or land the dive with `review dive`.",
+    ]);
+    expect(formatDroppedMessage(review, dive).split("\n")).toEqual([
+      "[review] review r_8f2k3a · dive 3 · dropped",
+      "Rob dropped this dive. Nothing more is needed in this thread.",
+      "",
+      "Handle with the use-review skill: settle this T3 thread, then stop.",
+    ]);
+  });
+});
+
+describe("sectionText", () => {
+  const full: ItemContent<string> = {
+    chapter: 2 as ChapterN,
+    title: "The save banner says why",
+    visible: true,
+    ruling: "ruled",
+    partly: false,
+    summary: "The banner names the reason a save failed.\n\nIt keeps what you typed.",
+    history: "The first version used a toast.",
+    quotes: [
+      { question: "Should a failed save keep the form?", answer: "Yes, always.", date: "2026-01-02", source: "thread 4" },
+      { question: null, answer: null, date: null, source: null },
+    ],
+    notRuled: ["The banner's colour."],
+    pros: ["Nothing typed is lost."],
+    cons: ["The banner falls back to a generic message.", "A retry repeats the request without a delay.", "The banner hides the toolbar."],
+    open: ["Should the banner close by itself?"],
+    excerpts: [
+      { file: "src/orders/saveFailure.ts", caption: "The reason is read here", before: null, after: "return reasonOf(error);" },
+      { file: "src/orders/OrderForm.tsx", caption: " ", before: null, after: "<Banner />" },
+    ],
+    tests: [
+      { file: "test/orders.test.ts", name: "names the reason", kind: "unit", proves: "The banner shows the server's words.", mutation: "Returned null from reasonOf." },
+      { file: "test/form.test.ts", name: "keeps the form", kind: null, proves: "Nothing typed is lost.", mutation: null },
+    ],
+    arch: { caption: "The error's path", before: { kind: "text", src: "form -> toast" }, after: { kind: "svg", light: "after.svg", dark: null } },
+    shots: [
+      { label: "The banner", before: "a.png", after: "b.png", same: false, note: "It sits above the form." },
+      { label: "The banner on a phone", before: null, after: "c.png", same: false, note: null },
+    ],
+    noShots: null,
+    files: ["src/orders/saveFailure.ts", "src/orders/OrderForm.tsx"],
+  };
+  const empty: ItemContent<string> = { ...full, history: null, quotes: [], notRuled: [], pros: [], cons: [], open: [], excerpts: [], tests: [], arch: null, shots: [], noShots: "Nothing a user sees changed.", files: [] };
+
+  it("gives each of the twelve sections as plain lines", () => {
+    expect(sectionText(full, "summary")).toEqual(["The banner names the reason a save failed.", "It keeps what you typed."]);
+    expect(sectionText(full, "shot")).toEqual(["The banner", "It sits above the form."]);
+    expect(sectionText(full, "needs")).toEqual(["Should the banner close by itself?"]);
+    // Risk shows the first two things against, and no more.
+    expect(sectionText(full, "risk")).toEqual(["The banner falls back to a generic message.", "A retry repeats the request without a delay."]);
+    expect(sectionText(full, "ruling")).toEqual(["Should a failed save keep the form?", "Yes, always.", "The banner's colour."]);
+    expect(sectionText(full, "shots")).toEqual(["The banner on a phone"]);
+    expect(sectionText(full, "arch")).toEqual(["The error's path", "form -> toast"]);
+    expect(sectionText(full, "excerpts")).toEqual(["The reason is read here (src/orders/saveFailure.ts)", "src/orders/OrderForm.tsx"]);
+    expect(sectionText(full, "weigh")).toEqual([
+      "for: Nothing typed is lost.",
+      "against: The banner falls back to a generic message.",
+      "against: A retry repeats the request without a delay.",
+      "against: The banner hides the toolbar.",
+    ]);
+    expect(sectionText(full, "tests")).toEqual([
+      "names the reason (test/orders.test.ts)",
+      "The banner shows the server's words.",
+      "Returned null from reasonOf.",
+      "keeps the form (test/form.test.ts)",
+      "Nothing typed is lost.",
+    ]);
+    expect(sectionText(full, "files")).toEqual(["src/orders/saveFailure.ts", "src/orders/OrderForm.tsx"]);
+    expect(sectionText(full, "history")).toEqual(["The first version used a toast."]);
+  });
+
+  it("gives no line for a section the item has nothing in, and the reason an item has no screenshot", () => {
+    expect(sectionText(empty, "shot")).toEqual(["Nothing a user sees changed."]);
+    for (const section of ["needs", "risk", "ruling", "shots", "arch", "excerpts", "weigh", "tests", "files", "history"] as const) expect(sectionText(empty, section), section).toEqual([]);
+  });
+});
+
+describe("snippetInFile", () => {
+  const FILE = ["export function reasonOf(error: SaveError): string | null {", "  if (error.body === null) {", "    return null;", "  }", "", "  return error.body.reason;", "}", ""].join("\n");
+
+  it("takes whole lines that are next to each other in the file", () => {
+    // An exact copy.
+    expect(snippetInFile("  if (error.body === null) {\n    return null;\n  }", FILE)).toBe(true);
+    // The indentation every line shares, taken off.
+    expect(snippetInFile("if (error.body === null) {\n  return null;\n}", FILE)).toBe(true);
+    // More shared indentation than the file has, as a snippet pasted into a list would carry.
+    expect(snippetInFile("      if (error.body === null) {\n        return null;\n      }", FILE)).toBe(true);
+    // CRLF line endings and spaces after a line's end, in the snippet or in the file.
+    expect(snippetInFile("  if (error.body === null) {  \r\n    return null;\t\r\n  }\r\n", FILE)).toBe(true);
+    expect(snippetInFile("    return null;\n  }", FILE.replaceAll("\n", " \r\n"))).toBe(true);
+    // A lone CR ends a line too, as old Mac files have it.
+    expect(snippetInFile("    return null;\n  }", FILE.replaceAll("\n", "\r"))).toBe(true);
+    expect(snippetInFile("  if (error.body === null) {\r    return null;\r  }", FILE)).toBe(true);
+    // A blank line inside, and blank lines around.
+    expect(snippetInFile("\n\n  }\n\n  return error.body.reason;\n}\n\n", FILE)).toBe(true);
+    expect(snippetInFile("return null;", FILE)).toBe(true);
+    expect(snippetInFile(FILE, FILE)).toBe(true);
+  });
+
+  it("refuses lines the file doesn't have as written", () => {
+    // A fragment of a line.
+    expect(snippetInFile("error.body === null", FILE)).toBe(false);
+    expect(snippetInFile("  if (error.body === null) {\n    return null", FILE)).toBe(false);
+    // Two lines of the file that are not next to each other.
+    expect(snippetInFile("  if (error.body === null) {\n  return error.body.reason;", FILE)).toBe(false);
+    // One line indented differently from the file, against the others.
+    expect(snippetInFile("  if (error.body === null) {\n  return null;\n  }", FILE)).toBe(false);
+    // An ellipsis is a line the file doesn't have.
+    expect(snippetInFile("  if (error.body === null) {\n    …\n  }", FILE)).toBe(false);
+    expect(snippetInFile("  if (error.body === null) {\n    // ...\n  }", FILE)).toBe(false);
+    // A line that is not there, and a blank line the file lacks.
+    expect(snippetInFile("    return undefined;", FILE)).toBe(false);
+    expect(snippetInFile("    return null;\n\n  }", FILE)).toBe(false);
+    // Nothing but blank lines is no code.
+    expect(snippetInFile(" \n\n", FILE)).toBe(false);
+    expect(snippetInFile("return null;", "")).toBe(false);
+  });
+
+  it("takes line 1 of a file that starts with a byte order mark, and a snippet that starts with one", () => {
+    const LINE_1 = "export function reasonOf(error: SaveError): string | null {";
+    expect(snippetInFile(LINE_1, `\uFEFF${FILE}`)).toBe(true);
+    expect(snippetInFile(`${LINE_1}\n  if (error.body === null) {`, `\uFEFF${FILE}`)).toBe(true);
+    expect(snippetInFile(`\uFEFF${LINE_1}`, FILE)).toBe(true);
+    expect(snippetInFile(`\uFEFF${LINE_1}`, `\uFEFF${FILE}`)).toBe(true);
+    // One mark is taken off. A second one is a character line 1 doesn't have.
+    expect(snippetInFile(LINE_1, `\uFEFF\uFEFF${FILE}`)).toBe(false);
+    expect(snippetInFile(`\uFEFF\uFEFF${LINE_1}`, FILE)).toBe(false);
+  });
+
+  it("finds lines that start at the last of the many places the file has the snippet's first line", () => {
+    // Fifty loops open with the same line, each indented one space more than the one before. Only the last holds `keep`.
+    const loop = (n: number, body: string) => [`${" ".repeat(n)}for (const row of rows) {`, `${" ".repeat(n)}  ${body}`, `${" ".repeat(n)}}`];
+    const file = [...Array.from({ length: 49 }, (_, n) => loop(n, `skip(${n});`)), loop(49, "keep(row);")].flat().join("\n");
+    expect(snippetInFile("for (const row of rows) {\n  keep(row);\n}", file)).toBe(true);
+    expect(snippetInFile("for (const row of rows) {\n  skip(48);\n}", file)).toBe(true);
+    // No loop of the file goes on this way, and none closes straight after it opens.
+    expect(snippetInFile("for (const row of rows) {\n  drop(row);\n}", file)).toBe(false);
+    expect(snippetInFile("for (const row of rows) {\n}", file)).toBe(false);
   });
 });

@@ -1,5 +1,5 @@
 /**
- * The markdown an agent's reply uses, read into plain data: paragraphs, headings, `-` and numbered lists, fenced code,
+ * The Markdown a dive's detail uses, read into plain data: paragraphs, headings, `-` and numbered lists, fenced code,
  * bold, italic, inline code and links. `Markdown.tsx` draws it as elements, so nothing an agent wrote is ever parsed as
  * HTML. A link keeps only its words: the window opens no address an agent chose.
  */
@@ -65,7 +65,7 @@ export function parseMarkdown(source: string): MarkdownBlock[] {
       paragraph.push(line);
     }
   }
-  // An agent's reply cut mid-fence still shows what it had.
+  // A fence left open still shows what it had.
   if (fence !== null) blocks.push({ kind: "code", text: fence.lines.join("\n") });
   flush();
   return blocks;
@@ -126,14 +126,4 @@ function parseInline(text: string): Inline[] {
   }
   if (plain !== "") out.push({ kind: "text", text: plain });
   return out;
-}
-
-const inlineText = (nodes: readonly Inline[]): string =>
-  nodes.map((n) => (n.kind === "text" || n.kind === "code" ? n.text : inlineText(n.children))).join("");
-
-/** The same text with the markup removed, for places that take only a string, such as one cut line of a reply. */
-export function markdownText(source: string): string {
-  return parseMarkdown(source)
-    .map((b) => (b.kind === "code" ? b.text : b.kind === "list" ? b.items.map((item) => `- ${inlineText(item)}`).join("\n") : inlineText(b.inline)))
-    .join("\n\n");
 }

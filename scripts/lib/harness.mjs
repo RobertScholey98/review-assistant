@@ -102,7 +102,9 @@ export function uiClient(server) {
     view: (id) => call("GET", `/v1/ui/reviews/${id}`),
     item: (id, item) => call("GET", `/v1/ui/reviews/${id}/items/${item}`),
     act: (id, action) => call("POST", `/v1/ui/reviews/${id}/actions`, action),
-    /** Asks T3 and git now, then polls until `check(view)` holds. */
+    /** Rob's start of a dive from a selection, which answers `{ dive }`, the new dive's number. */
+    startDive: (id, from) => call("POST", `/v1/ui/reviews/${id}/dives`, from),
+    /** Asks git now, then polls until `check(view)` holds. */
     async until(id, check, what, timeoutMs = 20_000) {
       const deadline = Date.now() + timeoutMs;
       for (;;) {

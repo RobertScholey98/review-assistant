@@ -4,8 +4,9 @@ import { Toast } from "@/components/ui/toast";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { AppAbout } from "../core/about";
 import { applyPrefs, NO_PREFS, type UiPrefs, type UiPrefsPatch } from "../core/prefs";
-import type { ReviewId, ReviewListing } from "../core/types";
+import type { ReviewId, ReviewListing, ReviewSummary } from "../core/types";
 import type { Api } from "./api";
+import { ENDED_TITLE, takeDrafts } from "./diveDrafts";
 import { HomeOverview } from "./Home";
 import { useWiderThan } from "./hooks/use-mobile";
 import { usePaneWidth, type PaneLimits } from "./hooks/use-pane-width";
@@ -14,6 +15,7 @@ import { failedTitle, type Notice } from "./notice";
 import { alertsBetween, raise } from "./notify";
 import { ReviewWorkspace, type Page } from "./ReviewWorkspace";
 import { SettingsDialog } from "./Settings";
+import { DeleteDialog, SettleDialog } from "./SettleReview";
 import { AppSidebar, HomePanel } from "./Sidebar";
 import { TopBar } from "./TopBar";
 
@@ -31,11 +33,13 @@ type Nav = { readonly kind: "home" } | { readonly kind: "review"; readonly id: R
 export function App({ api }: { api: Api }) {
   const [prefs, setPrefs] = useState<UiPrefs | null>(null);
   useEffect(() => void api.prefs().then((r) => setPrefs(r.ok ? r.data : NO_PREFS)), [api]);
+  // One save goes at a time, in the order Rob made them. Two that crossed on the way could leave the older list of folds stored.
+  const saving = useRef<Promise<unknown>>(Promise.resolve());
   const savePrefs = useCallback(
     (patch: UiPrefsPatch) => {
       setPrefs((p) => applyPrefs(p ?? NO_PREFS, patch));
       // Not keeping a layout is no reason to interrupt Rob, so a failed save says nothing.
-      void api.setPrefs(patch);
+      saving.current = saving.current.then(() => api.setPrefs(patch));
     },
     [api],
   );
@@ -50,16 +54,21 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   const [notice, setNotice] = useState<Notice | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
+  /** The review each confirm dialog is asking about, from a card or from the open review. */
+  const [settling, setSettling] = useState<ReviewSummary | null>(null);
+  const [deleting, setDeleting] = useState<ReviewSummary | null>(null);
   const [about, setAbout] = useState<AppAbout | null>(null);
   const sidebarLimits = useWiderThan(1280) ? SIDEBAR_WIDE : SIDEBAR_NARROW;
   const [sidebarWidth, setSidebarWidth] = usePaneWidth(prefs.panes.sidebar, sidebarLimits, (sidebar) => savePrefs({ panes: { sidebar } }));
 
-  // A failure stays until Rob closes it or the next call he makes succeeds; a success says what it did and goes.
+  // A failure stays until Rob closes it or the next call he makes succeeds; a success says what it did and goes, and so
+  // does any notice that says how long it shows.
   const clearNotice = useCallback(() => setNotice(null), []);
   const showNotice = useCallback((next: Notice) => setNotice(next), []);
   useEffect(() => {
-    if (notice?.tone !== "success") return;
-    const timer = setTimeout(() => setNotice((at) => (at === notice ? null : at)), 5000);
+    const ms = notice?.ms ?? (notice?.tone === "success" ? 5000 : null);
+    if (ms === null) return;
+    const timer = setTimeout(() => setNotice((at) => (at === notice ? null : at)), ms);
     return () => clearTimeout(timer);
   }, [notice]);
 
@@ -108,7 +117,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
     void api.events(
       {
         onReview: (id) => {
-          // A review that changed may have changed its row in the list too: its tally, or what its threads are doing.
+          // A review that changed may have changed its row in the list too: its tally, or how many threads it has open.
           void refreshList();
           if (id === current.current) setRevision((r) => r + 1);
         },
@@ -153,15 +162,34 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
     return done.backup === null ? "Installed the skill this version ships with." : "Installed the skill this version ships with, and backed up the copy you had changed.";
   }, [api]);
 
-  const archive = useCallback(
+  const bringBack = useCallback(
     async (r: ReviewListing) => {
-      const action = { kind: "archive", archived: r.archivedAt === null } as const;
+      const action = { kind: "settle", settled: false } as const;
       const result = await api.act(r.id, action);
       if (!result.ok) return setNotice({ title: failedTitle(action), detail: result.error.message });
       setNotice(null);
       void refreshList();
     },
     [api, refreshList],
+  );
+  // The open review reads again at once, without waiting for the server's word that it changed.
+  const settled = useCallback(
+    (id: ReviewId) => {
+      // The settle dropped every dive that took words, so the words Rob left in their chats are quoted now.
+      const words = takeDrafts(id);
+      if (words.length > 0) setNotice({ title: ENDED_TITLE, detail: words.join("\n") });
+      void refreshList();
+      if (id === current.current) setRevision((r) => r + 1);
+    },
+    [refreshList],
+  );
+  // A deleted review has no page left to show.
+  const deleted = useCallback(
+    (id: ReviewId) => {
+      setNav((at) => (at.kind === "review" && at.id === id ? { kind: "home" } : at));
+      void refreshList();
+    },
+    [refreshList],
   );
 
   const homePanel = (
@@ -172,7 +200,19 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
       {panel}
     </AppSidebar>
   );
-  const toast = notice !== null && <Toast heading={notice.title} message={notice.detail} tone={notice.tone} onClose={clearNotice} />;
+  // A notice's action is taken once, and the notice goes with it.
+  const action = notice?.action;
+  const noticeAction =
+    action === undefined
+      ? undefined
+      : {
+          label: action.label,
+          run: () => {
+            clearNotice();
+            action.run();
+          },
+        };
+  const toast = notice !== null && <Toast heading={notice.title} message={notice.detail} tone={notice.tone} action={noticeAction} onClose={clearNotice} />;
   const listing = reviews?.find((r) => r.id === reviewId);
 
   return (
@@ -184,7 +224,16 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
             {/* Home carries its own page heading, so the header holds only the window's controls. */}
             <SidebarInset header={<TopBar />}>
               <section className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-canvas" aria-label="All reviews">
-                <HomeOverview reviews={reviews} error={listError} onRetry={() => void refreshList()} onReview={openReview} onNew={() => setNewOpen(true)} onArchive={(r) => void archive(r)} />
+                <HomeOverview
+                  reviews={reviews}
+                  error={listError}
+                  onRetry={() => void refreshList()}
+                  onReview={openReview}
+                  onNew={() => setNewOpen(true)}
+                  onSettle={setSettling}
+                  onBringBack={(r) => void bringBack(r)}
+                  onDelete={setDeleting}
+                />
                 {toast}
               </section>
             </SidebarInset>
@@ -201,6 +250,8 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
             sidebar={sidebar}
             homePanel={nav.panel === "home" ? homePanel : null}
             onHome={() => setNav({ ...nav, panel: "home" })}
+            onSettle={setSettling}
+            onDelete={setDeleting}
             prefs={prefs}
             savePrefs={savePrefs}
             showNotice={showNotice}
@@ -209,6 +260,8 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
           />
         )}
         <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} prefs={prefs} save={savePrefs} about={about} onSkill={reinstallSkill} />
+        <SettleDialog api={api} review={settling} onClose={() => setSettling(null)} onSettled={settled} />
+        <DeleteDialog api={api} review={deleting} onClose={() => setDeleting(null)} onDeleted={deleted} />
         <NewReviewDialog
           api={api}
           open={newOpen}

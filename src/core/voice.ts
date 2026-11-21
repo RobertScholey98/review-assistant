@@ -1,0 +1,235 @@
+/**
+ * The length and voice rules an item's words are held to, and the voice rules a chapter's title and blurb are held to,
+ * as pure checks on text. `review validate` and `review commit` report what they find as warnings.
+ * `skills/use-review/references/voice.md` teaches the same rules.
+ */
+import { issue, type Chapter, type DiveContent, type Issue, type ItemContent } from "./types";
+
+/** The words `style` warns about. `skills/use-review/references/voice.md` must list the same words. */
+export const BANNED_WORDS: readonly string[] = [
+  "additionally",
+  "crucial",
+  "delve",
+  "enduring",
+  "enhance",
+  "facilitate",
+  "foster",
+  "garner",
+  "interplay",
+  "intricate",
+  "leverage",
+  "numerous",
+  "pivotal",
+  "showcase",
+  "tapestry",
+  "testament",
+  "utilize",
+  "vibrant",
+];
+
+/** The limits `over_limit` warns about. */
+export const LIMITS = { title: 90, summarySentences: 3, open: 3, excerpts: 3 } as const;
+
+/** The most words the `why` of a reading-order group may hold. A longer one is an error, so the commit is refused. */
+export const WHY_WORDS = 5;
+
+/** The limits `over_limit` warns about in a dive. */
+export const DIVE_LIMITS = { topicWords: 6, answerSentences: 2, detailWords: 150, snippets: 2 } as const;
+
+/** A stretch of an item's prose: plain words, or what sat between a pair of backticks. */
+export type ProseSpan = { readonly code: boolean; readonly text: string };
+
+/**
+ * `text` cut at each pair of backticks. What sits inside a pair is code or an exact UI string: the window draws it in
+ * the code face, and no rule below reads it. A backtick with no partner, and a pair with nothing inside, are plain text.
+ * Pairs are taken in turn from the left, so an empty pair never lends its second backtick to the words after it. Both
+ * backticks of a pair sit on one line, so a stray one in each of two paragraphs never makes code of the words between.
+ */
+export function proseSpans(text: string): ProseSpan[] {
+  const spans: ProseSpan[] = [];
+  let end = 0;
+  for (const match of text.matchAll(/`([^`\n]*)`/g)) {
+    const code = match[1] ?? "";
+    if (code === "") continue;
+    if (match.index > end) spans.push({ code: false, text: text.slice(end, match.index) });
+    spans.push({ code: true, text: code });
+    end = match.index + match[0].length;
+  }
+  if (end < text.length) spans.push({ code: false, text: text.slice(end) });
+  return spans;
+}
+
+/** `text` with the backticks taken off each piece of code, for a place that shows one plain line. */
+export function plainProse(text: string): string {
+  return proseSpans(text)
+    .map((span) => span.text)
+    .join("");
+}
+
+/** `text` with each piece of code taken out. Its backticks stay, so a sentence can still start or end at one. */
+function withoutCode(text: string): string {
+  return proseSpans(text)
+    .map((span) => (span.code ? "``" : span.text))
+    .join("");
+}
+
+/**
+ * Where a sentence ends: at `.`, `!` or `?`, then any closing quote or bracket, then the end of the text or whitespace
+ * and a capital letter, a digit, a quote or a backtick. So "e.g. the form" and "saveFailure.ts" end none. A run of
+ * marks is matched from its first mark only, so a long run is read once.
+ */
+const SENTENCE_END = /(?<![.!?])[.!?]+["')\]\u201D\u2019]*(?=\s+[\p{Lu}\d"'`\u201C\u2018]|\s*$)/gu;
+
+/** How many sentences `text` holds, inline code aside. Text that ends without a full stop still counts as one. */
+export function sentenceCount(text: string): number {
+  const prose = withoutCode(text).trim();
+  let count = 0;
+  let end = 0;
+  for (const match of prose.matchAll(SENTENCE_END)) {
+    count += 1;
+    end = match.index + match[0].length;
+  }
+  return prose.slice(end).trim() === "" ? count : count + 1;
+}
+
+/** How many words `text` holds, split on whitespace. */
+export function wordCount(text: string): number {
+  return text.split(/\s+/).filter((word) => word !== "").length;
+}
+
+export type StyleRule = "em_dash" | "en_dash" | "curly_quote" | "banned_word" | "bold_label";
+
+/** One thing `style` found in a piece of prose: the rule, the text that broke it, and the message that names it. */
+export type StyleFinding = { readonly rule: StyleRule; readonly found: string; readonly message: string };
+
+/**
+ * A banned word with its plain endings: `s`, `es`, `d`, `ed` and `ing`. A word that ends in `e` drops it before `ing`, and one
+ * that ends in `y` swaps it for `ies`.
+ */
+const forms = (word: string): string =>
+  `${word}(?:s|es|d|ed|ing)?${word.endsWith("e") ? `|${word.slice(0, -1)}ing` : ""}${word.endsWith("y") ? `|${word.slice(0, -1)}ies` : ""}`;
+
+/** Each rule finds the first text that breaks it and says so. `find` reads prose with its inline code already out. */
+const STYLE_RULES: readonly { readonly rule: StyleRule; readonly find: RegExp; readonly say: (found: string) => string }[] = [
+  { rule: "em_dash", find: /\u2014/u, say: (found) => `an em dash (${found}); use a full stop or a comma` },
+  // A range such as 3 to 5 written with an en dash has no space beside the dash, and is left alone.
+  { rule: "en_dash", find: /(?<=\s)\u2013|\u2013(?=\s)/u, say: (found) => `an en dash used as a dash (${found}); use a full stop or a comma` },
+  { rule: "curly_quote", find: /[\u201C\u201D\u2018\u2019]/u, say: (found) => `a curly quote (${found}); use a straight one` },
+  { rule: "banned_word", find: new RegExp(`\\b(?:${BANNED_WORDS.map(forms).join("|")})\\b`, "iu"), say: (found) => `"${found}" is a banned word; use a plain one` },
+  // A line that opens, after any list marker, with a bold run that ends in a colon or has one straight after it.
+  { rule: "bold_label", find: /(?<=^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?)\*\*[^*\n]*(?::\*\*|\*\*:)/mu, say: (found) => `a bold label opens a line (${found}); write a sentence` },
+];
+
+/** What `style` finds in one piece of prose: at most one finding for each rule, with inline code skipped. */
+export function styleFindings(text: string): StyleFinding[] {
+  const prose = withoutCode(text);
+  return STYLE_RULES.flatMap(({ rule, find, say }) => {
+    const found = find.exec(prose)?.[0];
+    return found === undefined ? [] : [{ rule, found, message: say(found) }];
+  });
+}
+
+/**
+ * The fields of an item that hold prose an agent wrote, each with its JSON pointer. Rob's own words in a quote's
+ * `answer` are left out, and so are code, file paths, test names and a diagram's source.
+ */
+function proseFields(c: ItemContent<unknown>): { readonly pointer: string; readonly text: string }[] {
+  const fields: (readonly [pointer: string, text: string | null])[] = [
+    ["/title", c.title],
+    ["/summary", c.summary],
+    ["/history", c.history],
+    ...c.quotes.map((q, i) => [`/quotes/${i}/question`, q.question] as const),
+    ...c.notRuled.map((text, i) => [`/notRuled/${i}`, text] as const),
+    ...c.pros.map((text, i) => [`/pros/${i}`, text] as const),
+    ...c.cons.map((text, i) => [`/cons/${i}`, text] as const),
+    ...c.open.map((text, i) => [`/open/${i}`, text] as const),
+    ...c.excerpts.map((x, i) => [`/excerpts/${i}/caption`, x.caption] as const),
+    ...c.tests.flatMap((t, i) => [[`/tests/${i}/proves`, t.proves] as const, [`/tests/${i}/mutation`, t.mutation] as const]),
+    ["/arch/caption", c.arch?.caption ?? null],
+    ...c.shots.flatMap((s, i) => [[`/shots/${i}/label`, s.label] as const, [`/shots/${i}/note`, s.note] as const]),
+    ["/noShots", c.noShots],
+  ];
+  return fields.flatMap(([pointer, text]) => (text === null ? [] : [{ pointer, text }]));
+}
+
+/** The length and voice warnings for one item's words. `file` is the working copy path the issues name. */
+export function voiceIssues(content: ItemContent<unknown>, file: string): Issue[] {
+  const warn = (code: "over_limit" | "style", message: string, pointer: string): Issue => issue(code, message, { file, pointer, severity: "warning" });
+  const issues: Issue[] = [];
+
+  // A title is counted as Rob reads it, so the backticks around its code cost nothing.
+  const characters = Array.from(plainProse(content.title)).length;
+  if (characters > LIMITS.title) issues.push(warn("over_limit", `the title is ${characters} characters, over the limit of ${LIMITS.title}; cut it`, "/title"));
+  const sentences = sentenceCount(content.summary);
+  if (sentences > LIMITS.summarySentences) {
+    issues.push(warn("over_limit", `the summary is ${sentences} sentences, over the limit of ${LIMITS.summarySentences}; cut it, or split the item`, "/summary"));
+  }
+  if (content.open.length > LIMITS.open) {
+    issues.push(warn("over_limit", `the item asks ${content.open.length} open questions, over the limit of ${LIMITS.open}; keep the ones Rob must answer, or split the item`, "/open"));
+  }
+  if (content.excerpts.length > LIMITS.excerpts) {
+    issues.push(warn("over_limit", `the item has ${content.excerpts.length} excerpts, over the limit of ${LIMITS.excerpts}; keep the ones that carry the change, or split the item`, "/excerpts"));
+  }
+
+  for (const { pointer, text } of proseFields(content)) {
+    for (const finding of styleFindings(text)) issues.push(warn("style", finding.message, pointer));
+  }
+  return issues;
+}
+
+/**
+ * The voice warnings for a review's chapters, in the order `review.json` lists them. A chapter's title and blurb are
+ * prose an agent wrote, so `style` reads them. No limit applies to a chapter. `file` is the manifest's path.
+ */
+export function chapterVoiceIssues(chapters: readonly Chapter[], file: string): Issue[] {
+  return chapters.flatMap((chapter, i) =>
+    (["title", "blurb"] as const).flatMap((field) =>
+      styleFindings(chapter[field]).map((finding) => issue("style", finding.message, { file, pointer: `/chapters/${i}/${field}`, severity: "warning" })),
+    ),
+  );
+}
+
+/**
+ * `text` without its fenced code blocks, which hold code and not prose. A fence opens on a line of three backticks or
+ * three tildes, and one that is never closed runs to the end.
+ */
+function withoutFences(text: string): string {
+  const kept: string[] = [];
+  let fence: string | null = null;
+  for (const line of text.split(/\r?\n/)) {
+    const mark = /^[ \t]*(```|~~~)/.exec(line)?.[1] ?? null;
+    if (fence === null && mark !== null) fence = mark;
+    else if (fence !== null && mark === fence) fence = null;
+    else if (fence === null) kept.push(line);
+  }
+  return kept.join("\n");
+}
+
+/**
+ * The length and voice warnings for a dive. Fenced code in `detail` is neither counted nor checked, inline code is not
+ * checked, and no snippet's `code` is read. `file` is the path the issues name.
+ */
+export function diveIssues(content: DiveContent, file: string): Issue[] {
+  const warn = (code: "over_limit" | "style", message: string, pointer: string): Issue => issue(code, message, { file, pointer, severity: "warning" });
+  const issues: Issue[] = [];
+  const detail = content.detail === null ? null : withoutFences(content.detail);
+
+  const topicWords = wordCount(content.topic);
+  if (topicWords > DIVE_LIMITS.topicWords) issues.push(warn("over_limit", `the topic is ${topicWords} words; a dive's topic is at most ${DIVE_LIMITS.topicWords}`, "/topic"));
+  const sentences = sentenceCount(content.answer);
+  if (sentences > DIVE_LIMITS.answerSentences) issues.push(warn("over_limit", `the answer is ${sentences} sentences; a dive's answer is at most ${DIVE_LIMITS.answerSentences}`, "/answer"));
+  const detailWords = detail === null ? 0 : wordCount(detail);
+  if (detailWords > DIVE_LIMITS.detailWords) issues.push(warn("over_limit", `the detail is ${detailWords} words; a dive's detail is at most ${DIVE_LIMITS.detailWords}`, "/detail"));
+  if (content.snippets.length > DIVE_LIMITS.snippets) issues.push(warn("over_limit", `the dive has ${content.snippets.length} snippets; a dive has at most ${DIVE_LIMITS.snippets}`, "/snippets"));
+
+  const prose: (readonly [pointer: string, text: string | null])[] = [
+    ["/topic", content.topic],
+    ["/answer", content.answer],
+    ["/detail", detail],
+    ...content.snippets.map((snippet, i) => [`/snippets/${i}/caption`, snippet.caption] as const),
+  ];
+  for (const [pointer, text] of prose) {
+    for (const finding of text === null ? [] : styleFindings(text)) issues.push(warn("style", finding.message, pointer));
+  }
+  return issues;
+}

@@ -1,8 +1,10 @@
 import { ImageOff } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "cn";
+import { Code } from "@/components/ui/kbd";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { FileChange, StoredImage } from "../core/types";
+import { proseSpans } from "../core/voice";
 import type { Api } from "./api";
 import { useBlob } from "./useBlob";
 
@@ -73,9 +75,30 @@ export function Lines({ change, className }: { change: Pick<FileChange, "added" 
   );
 }
 
+/** A box of code under a label, a line to a row. `kept` are the lines a change left alone, and every other line takes `tint`. */
+export function CodeBox({ label, text, kept = null, tint }: { label: string; text: string; kept?: ReadonlySet<number> | null; tint?: string }) {
+  return (
+    <div className="min-w-0 overflow-hidden rounded-md ring-1 ring-border" data-code={label}>
+      <div className="border-b border-border px-3 py-1 text-xs font-medium text-fg-muted">{label}</div>
+      <pre className="tab-2 overflow-x-auto py-2 font-mono text-xs/relaxed">
+        {text.split("\n").map((line, i) => (
+          <span key={i} className={cn("block min-w-max px-3", kept !== null && !kept.has(i) && tint)}>
+            {line === "" ? " " : line}
+          </span>
+        ))}
+      </pre>
+    </div>
+  );
+}
+
 /** A repo path in the code face. It breaks anywhere rather than run out of its box. */
 export function PathText({ path, className }: { path: string; className?: string }) {
   return <span className={cn("min-w-0 font-mono text-xs wrap-anywhere", className)}>{path}</span>;
+}
+
+/** Words an agent wrote, with what it put between backticks drawn as code. */
+export function Prose({ text }: { text: string }): ReactNode {
+  return proseSpans(text).map((span, i) => (span.code ? <Code key={i}>{span.text}</Code> : span.text));
 }
 
 /** A plain list of sentences, as For, Against and the questions are. */
@@ -84,7 +107,7 @@ export function Points({ items, className }: { items: readonly string[]; classNa
     <ul className={cn("grid min-w-0 list-disc gap-1.5 pl-5 text-sm/relaxed", className)}>
       {items.map((text, i) => (
         <li key={i} className="min-w-0 wrap-anywhere">
-          {text}
+          <Prose text={text} />
         </li>
       ))}
     </ul>

@@ -11,6 +11,8 @@ import { REF_PATTERN, type FileChange, type FileStatus, type GitState, type Repo
 const TIMEOUT_MS = 30_000;
 const MAX_BUFFER = 256 * 1024 * 1024;
 const CACHE_MAX = 96;
+/** The largest file a snippet is checked against. */
+const TEXT_MAX_BYTES = 1024 * 1024;
 
 type Run = { readonly code: number | null; readonly stdout: string; readonly stderr: string };
 
@@ -120,6 +122,7 @@ export class Git {
   readonly #blobs = new Cache<Promise<ReadonlyMap<string, string>>>();
   readonly #ahead = new Cache<Promise<number>>();
   readonly #diffs = new Cache<Promise<string | null>>();
+  readonly #texts = new Cache<Promise<string | null>>();
 
   /** The repo a folder is in, or null when it isn't in one. A worktree's folder answers with its repo's main checkout. */
   async repoOf(path: string): Promise<Repo | null> {
@@ -141,11 +144,18 @@ export class Git {
     return out.code === 0 && /^[0-9a-f]{40,64}$/.test(sha) ? sha : null;
   }
 
-  async mergeBase(repo: string, a: string, b: string): Promise<string | null> {
+  /**
+   * Where two commits part, or null when they share no history, which is `git merge-base` exiting 1. Any other failure
+   * throws, and is asked again next time rather than remembered as no history.
+   */
+  mergeBase(repo: string, a: string, b: string): Promise<string | null> {
     const key = `${repo}\0${a}\0${b}`;
-    return memo(this.#mergeBases, key, () =>
-      run(repo, ["merge-base", a, b]).then((out) => (out.code === 0 && firstLine(out.stdout) !== "" ? firstLine(out.stdout) : null)),
-    );
+    return memo(this.#mergeBases, key, async () => {
+      const out = await run(repo, ["merge-base", a, b]);
+      if (out.code === 0 && firstLine(out.stdout) !== "") return firstLine(out.stdout);
+      if (out.code === 1) return null;
+      throw new Error(firstLine(out.stderr) || "git merge-base failed");
+    });
   }
 
   /** What a review's two refs resolve to now, and where they part. */
@@ -171,7 +181,12 @@ export class Git {
         reason: inRepo ? `The repository has no ${missing.map((r) => `"${r}"`).join(" or ")}.` : `Git can't read the repository at ${repo}.`,
       };
     }
-    const mergeBase = await this.mergeBase(repo, baseSha, tipSha);
+    let mergeBase: string | null;
+    try {
+      mergeBase = await this.mergeBase(repo, baseSha, tipSha);
+    } catch {
+      return { kind: "unavailable", reason: `Git couldn't compare "${base}" and "${tip}".` };
+    }
     if (mergeBase === null) return { kind: "unavailable", reason: `"${base}" and "${tip}" share no history.` };
     return { kind: "ok", baseSha, tipSha, mergeBase };
   }
@@ -219,6 +234,22 @@ export class Git {
     });
   }
 
+  /**
+   * A blob's content as text, which is how a dive's snippet is checked against its file. Null for a blob over 1 MB, for
+   * one that holds a NUL character and so is not text, and for one git can't print. An answer is cached by the blob's
+   * id, and a failure is asked again.
+   */
+  async text(repo: string, blob: string): Promise<string | null> {
+    // The id goes on a command line, so anything that isn't an object id is refused here.
+    if (!/^[0-9a-f]{40,64}$/.test(blob)) return null;
+    const read = memo(this.#texts, `${repo}\0${blob}`, async () => {
+      const out = await run(repo, ["cat-file", "blob", blob]);
+      if (out.code !== 0) throw new Error(firstLine(out.stderr) || "git cat-file failed");
+      return Buffer.byteLength(out.stdout) > TEXT_MAX_BYTES || out.stdout.includes("\0") ? null : out.stdout;
+    });
+    return read.catch(() => null);
+  }
+
   /** Every local branch and the commit it is at. Never cached: a branch moves with each commit. */
   async heads(repo: string): Promise<ReadonlyMap<string, string>> {
     const out = await run(repo, ["for-each-ref", "--format=%(objectname) %(refname:short)", "refs/heads"]);
@@ -229,6 +260,16 @@ export class Git {
       if (space > 0) map.set(line.slice(space + 1), line.slice(0, space));
     }
     return map;
+  }
+
+  /**
+   * The commit a local branch was made at: the oldest entry of its reflog. Where git keeps no reflog for the branch, as a
+   * bare repo may not, it is the commit the branch is at now. Null when git has no such branch.
+   */
+  async branchStart(repo: string, branch: string): Promise<string | null> {
+    const log = await run(repo, ["reflog", "show", "--format=%H", `refs/heads/${branch}`]);
+    const oldest = log.code === 0 ? log.stdout.trim().split(/\r?\n/).at(-1) : undefined;
+    return oldest || ((await this.heads(repo)).get(branch) ?? null);
   }
 
   /** How many commits `branch` has that `tip` lacks. */

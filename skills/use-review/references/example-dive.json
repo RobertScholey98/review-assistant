@@ -1,0 +1,12 @@
+{
+  "topic": "No-reason failures",
+  "answer": "The banner reads `Couldn't save the order` and gives no why. `describeSaveFailure` returns that text when `reasonOf` finds no reason in the error.",
+  "detail": "`reasonOf` finds no reason in two cases.\n\n- The request never reached the API, so the error has no body.\n- The API answered with a body that has no `reason` field.\n\nThe banner draws what `describeSaveFailure` returns and adds nothing, so both cases read the same.",
+  "snippets": [
+    {
+      "file": "src/orders/saveFailure.ts",
+      "caption": "The reason decides which of the two texts the banner gets.",
+      "code": "  const reason = reasonOf(error);\n  return reason === null ? \"Couldn't save the order\" : `Couldn't save the order: ${reason}`;"
+    }
+  ]
+}

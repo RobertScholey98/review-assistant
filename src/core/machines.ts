@@ -2,93 +2,60 @@
  * The review's rules as pure functions, shared by the server, the CLI and the window, so each derives the same phase,
  * status and tally from the same facts. Nothing here reads a clock, a disk or the network.
  */
-import type {
-  Approval,
-  Freshness,
-  ItemId,
-  ItemStatus,
-  ReviewId,
-  RunId,
-  Tally,
-  ThreadMode,
-  ThreadN,
-  ThreadPhase,
-  ThreadPhaseKind,
-  ThreadScope,
-  ThreadSnapshot,
-  ThreadStatus,
+import {
+  RISK_SHOWN,
+  type Approval,
+  type BranchWork,
+  type DiveFacts,
+  type DiveN,
+  type DivePhase,
+  type DiveQuestion,
+  type DiveTurn,
+  type Freshness,
+  type GitState,
+  type ItemContent,
+  type ItemId,
+  type ItemStatus,
+  type OpenDivePhase,
+  type OpenThreadPhase,
+  type PathGroup,
+  type ReadingPath,
+  type ReviewId,
+  type RobAction,
+  type SectionId,
+  type T3Reading,
+  type Tally,
+  type ThreadId,
+  type ThreadMode,
+  type ThreadN,
+  type ThreadPhase,
+  type ThreadPhaseKind,
+  type ThreadPurpose,
+  type ThreadScope,
+  type ThreadState,
+  type ThreadStatus,
+  type ThreadView,
 } from "./types";
-import { parseReviewId, parseThreadN } from "./types";
+import { plainProse } from "./voice";
 
 // ---- a thread's phase ----
 
-/** What a thread's stored row says, before any look at T3. */
-export type StoredThreadState = "starting" | "started" | "start_failed" | "closed";
-
-/** What the last look at T3 found. */
-export type Observation =
-  | { readonly kind: "none" }
-  | { readonly kind: "missing" }
-  | {
-      readonly kind: "seen";
-      readonly status: ThreadStatus;
-      readonly activeRunId: RunId | null;
-      readonly latestRunId: RunId | null;
-      readonly pendingRequestCount: number;
-      /** A message from Rob that no run has taken yet: the thread's next turn. */
-      readonly queued: boolean;
-    };
-
 /**
- * Reads a snapshot down to what the phase needs. A user message is queued while it has no run, or while its run is
- * neither the active one nor the latest, which is how T3 shows a message waiting behind a turn.
+ * A thread's phase: what its row stores, read against what git says of its branch. A started thread whose branch the
+ * tip now holds reads `merged`, and reads `started` again by itself once the branch is ahead. `work` is null for a
+ * thread with no branch of its own and when git can't say, and then the thread reads as stored. `error` is why its
+ * start failed, when T3 said.
  */
-export function observe(snapshot: ThreadSnapshot): Observation {
-  const { thread, messages } = snapshot;
-  const last = messages.at(-1);
-  const queued =
-    last !== undefined && last.role === "user" && (last.runId === null || (last.runId !== thread.latestRunId && last.runId !== thread.activeRunId));
-  return {
-    kind: "seen",
-    status: thread.status,
-    activeRunId: thread.activeRunId,
-    latestRunId: thread.latestRunId,
-    pendingRequestCount: thread.pendingRequestCount,
-    queued,
-  };
-}
-
-export function threadPhase(state: StoredThreadState, error: string | null, seen: Observation): ThreadPhase {
-  if (state === "closed") return { kind: "closed" };
-  if (state === "starting") return { kind: "starting" };
+export function threadPhase(state: ThreadState, error: string | null, work: BranchWork | null): ThreadPhase {
   if (state === "start_failed") return { kind: "start_failed", error: error ?? "T3 didn't start the thread." };
-  if (seen.kind === "none") return { kind: "queued" };
-  if (seen.kind === "missing") return { kind: "lost" };
-  if (seen.activeRunId !== null) return seen.pendingRequestCount > 0 ? { kind: "asking" } : { kind: "working" };
-  if (seen.status === "running") return { kind: "working" };
-  if (seen.queued || seen.latestRunId === null) return { kind: "queued" };
-  return seen.status === "failed" ? { kind: "failed" } : { kind: "replied" };
+  if (state === "started" && work?.state === "merged") return { kind: "merged" };
+  return { kind: state };
 }
 
-/** One line per phase, the same in the window and the CLI. */
-export const PHASE_LABEL: Readonly<Record<ThreadPhaseKind, string>> = {
-  starting: "Starting in T3",
-  start_failed: "Couldn't start the thread",
-  queued: "Queued in T3",
-  working: "The agent is working",
-  asking: "The agent is asking something in T3",
-  replied: "The agent replied",
-  failed: "The agent's run failed in T3",
-  lost: "Thread lost",
-  closed: "Closed",
-};
-
-/** The phases where the thread is moving without Rob. */
-export const isBusy = (kind: ThreadPhaseKind): boolean => kind === "starting" || kind === "queued" || kind === "working";
-/** The phases that wait on Rob: an answer, a retry, or a look at what went wrong. */
-export const needsRob = (kind: ThreadPhaseKind): boolean => kind === "asking" || kind === "failed" || kind === "start_failed" || kind === "lost";
-/** A follow-up can go to a thread T3 has. */
-export const canSend = (kind: ThreadPhaseKind): boolean => kind === "queued" || kind === "working" || kind === "asking" || kind === "replied" || kind === "failed";
+/** Whether a thread in this phase is open: starting, started, or a start that failed. A merged or closed one is not. */
+export function isOpen(phase: ThreadPhaseKind): phase is OpenThreadPhase {
+  return phase === "starting" || phase === "start_failed" || phase === "started";
+}
 
 // ---- an item's standing ----
 
@@ -101,29 +68,28 @@ export function approvalOf(verdict: { readonly rev: string | null; readonly at: 
 
 /**
  * Whether an item's words describe the tip's code. `describedRev` is the fingerprint of its files when the words were
- * written; `pendingRevs` are the fingerprints of the same files on each open worktree thread's branch.
+ * written. `branchRevs` are the fingerprints of the same files on the branches the words may describe: that of the
+ * thread that wrote them and those of the item's own threads, each a started worktree thread whose branch changed them.
  */
-export function freshnessOf(describedRev: string | null, tipRev: string | null, pendingRevs: readonly (string | null)[]): Freshness {
+export function freshnessOf(describedRev: string | null, tipRev: string | null, branchRevs: readonly string[]): Freshness {
   if (describedRev === null || tipRev === null) return "unknown";
   if (describedRev === tipRev) return "current";
-  return pendingRevs.includes(describedRev) ? "pending" : "behind";
+  return branchRevs.includes(describedRev) ? "pending" : "behind";
 }
 
-export function itemStatus(approval: Approval, openThreads: readonly ThreadPhaseKind[]): ItemStatus {
-  if (openThreads.some((k) => k === "failed" || k === "start_failed" || k === "lost")) return "failed";
-  if (openThreads.includes("asking")) return "asking";
-  if (openThreads.some(isBusy)) return "working";
-  if (openThreads.includes("replied")) return "replied";
-  return approval.state;
+export function itemStatus(approval: Approval, openThreads: readonly OpenThreadPhase[], freshness: Freshness): ItemStatus {
+  if (openThreads.includes("start_failed")) return "failed";
+  if (openThreads.length > 0) return "thread";
+  if (approval.state !== "none") return approval.state;
+  return freshness === "behind" ? "behind" : "none";
 }
 
 export const STATUS_LABEL: Readonly<Record<ItemStatus, string>> = {
-  failed: "Thread needs a look",
-  asking: "Agent is asking",
-  working: "Agent is working",
-  replied: "Agent replied",
+  failed: "Thread couldn't start",
+  thread: "In a thread",
   stale: "Changed since you approved",
   approved: "Approved",
+  behind: "Words behind the code",
   none: "Not reviewed",
 };
 
@@ -151,7 +117,110 @@ export function nextUnreviewed<T extends { readonly id: ItemId; readonly approva
   return null;
 }
 
-// ---- the message a thread starts with ----
+// ---- a review's reading order ----
+
+/**
+ * A review's reading order as it reads now. `stored` is what an agent last committed, whole, or null when the review
+ * has none. `items` are the review's items in its own order. Each group keeps the items the review still has, a group
+ * left with none goes, and every item no group names is unplaced. An order none of whose groups keeps an item reads
+ * as none, so the window, an agent and a pull all say the same of it.
+ */
+export function readingPath(stored: readonly PathGroup[] | null, items: readonly ItemId[]): ReadingPath | null {
+  if (stored === null) return null;
+  const has = new Set(items);
+  const groups = stored.map((group) => ({ why: group.why, items: group.items.filter((item) => has.has(item)) })).filter((group) => group.items.length > 0);
+  if (groups.length === 0) return null;
+  const placed = new Set(groups.flatMap((group) => group.items));
+  return { groups, unplaced: items.filter((item) => !placed.has(item)) };
+}
+
+/** The reading order the window follows: the review's, while In order is on and the review has one. */
+export function followedPath(path: ReadingPath | null, inOrder: boolean): ReadingPath | null {
+  return inOrder ? path : null;
+}
+
+/**
+ * The order to walk a review's items in, for J, K and Next unreviewed. It is the review's own order while In order is
+ * off or the review has no reading order. Otherwise it is each group's items in turn, then the unplaced ones.
+ */
+export function walkOrder<T extends { readonly id: ItemId }>(items: readonly T[], path: ReadingPath | null, inOrder: boolean): readonly T[] {
+  const followed = followedPath(path, inOrder);
+  if (followed === null) return items;
+  const byId = new Map(items.map((item) => [item.id, item]));
+  return [...followed.groups.flatMap((group) => group.items), ...followed.unplaced].flatMap((id) => byId.get(id) ?? []);
+}
+
+/**
+ * What is wrong with a review's words and order, as the heading of the overview's offer to tighten it. `items` is how
+ * many items draw a length or voice warning. Null when no item does and the review has a reading order.
+ */
+export function tighteningNeeded(items: number, hasPath: boolean): string | null {
+  if (items === 0) return hasPath ? null : "This review has no reading order";
+  const words = `${items} item${items === 1 ? " needs" : "s need"} tightening`;
+  return hasPath ? words : `${words}, and there is no reading order`;
+}
+
+// ---- a settled review ----
+
+/**
+ * What Rob can still do to a settled review. It is frozen, so everything that would change an item, a thread or the
+ * branches waits until he brings it back. `check` stays, and reads no git for it.
+ */
+export const ALLOWED_WHEN_SETTLED: Readonly<Record<RobAction["kind"], boolean>> = {
+  approve: false,
+  unapprove: false,
+  start_thread: false,
+  retry_start: false,
+  close_thread: false,
+  reopen_thread: false,
+  check: true,
+  set_draft: false,
+  set_refs: false,
+  rename: true,
+  settle: true,
+  // Settling drops every dive in progress, and a landed dive stays as it landed.
+  answer_dive: false,
+  retry_dive: false,
+  drop_dive: false,
+  remove_dive: false,
+  restore_dive: false,
+};
+
+/**
+ * Whether a review's card suggests settling it: it isn't settled, git answers, the tip is an ancestor of the base, and
+ * it has items that are all approved. A stale approval isn't one, and neither is a review with no items.
+ */
+export function mergedIntoBase(settled: boolean, git: GitState, items: Tally): boolean {
+  return !settled && git.kind === "ok" && git.mergeBase === git.tipSha && items.total > 0 && items.approved === items.total;
+}
+
+/** What settling a review would do to its threads, for the question the window asks first. */
+export type SettleCounts = {
+  /** Open threads, which settling closes. */
+  readonly open: number;
+  /** Open worktree threads whose branch has commits the tip lacks. Settling closes them and leaves the branches. */
+  readonly unmerged: number;
+  /**
+   * Open worktree threads T3 has, and so with a branch to read, that git gave no reading for. Any of them may have
+   * commits the tip lacks, and `unmerged` can't count them.
+   */
+  readonly unchecked: number;
+  /** Threads T3 has that aren't closed, a merged one included. Each is told the review is settled. */
+  readonly told: number;
+};
+
+export function threadsToSettle(threads: readonly ThreadView[]): SettleCounts {
+  const open = threads.filter((t) => isOpen(t.phase.kind));
+  const branches = open.filter((t) => t.mode === "worktree");
+  return {
+    open: open.length,
+    unmerged: branches.filter((t) => t.work?.state === "ahead").length,
+    unchecked: branches.filter((t) => t.thread !== null && t.work === null).length,
+    told: threads.filter((t) => t.phase.kind !== "closed" && t.thread !== null).length,
+  };
+}
+
+// ---- the messages a thread gets ----
 
 const scopeText = (scope: ThreadScope): string => (scope.kind === "item" ? `item ${scope.item}` : scope.purpose === "general" ? "review" : scope.purpose);
 
@@ -180,13 +249,17 @@ export function formatThreadMessage(input: {
   ].join("\n");
 }
 
-/** The review and thread a `[review]` message names, or null for any other text. */
-export function parseMarker(text: string): { readonly review: ReviewId; readonly thread: ThreadN } | null {
-  const m = /^\[review\] review (\S+) · thread (\d+) · /.exec(text);
-  if (m === null) return null;
-  const review = parseReviewId(m[1] ?? "");
-  const thread = parseThreadN(Number(m[2]));
-  return review === null || thread === null ? null : { review, thread };
+/**
+ * The one message a thread gets after its first: its review is settled. The marker's scope tells the agent's skill to
+ * settle its own T3 thread, which the app can't do, and to run no `review` command.
+ */
+export function formatSettledMessage(input: { readonly review: ReviewId; readonly thread: ThreadN }): string {
+  return [
+    `[review] review ${input.review} · thread ${input.thread} · settled`,
+    "Rob settled this review. Nothing more is needed in this thread.",
+    "",
+    "Handle with the use-review skill: settle this T3 thread, then stop.",
+  ].join("\n");
 }
 
 /** A worktree thread's branch. The review's id keeps two reviews of one repo apart. */
@@ -196,18 +269,317 @@ export function threadBranch(review: ReviewId, scope: ThreadScope, n: ThreadN): 
 
 const TITLE_MAX = 80;
 
-/** A thread's title in T3: the item's own title, or what the thread does to the review. */
+/** What a thread about the review as a whole does to it, which opens its title in T3. */
+const PURPOSE_TITLE: Readonly<Record<ThreadPurpose, string>> = {
+  generate: "Write the review",
+  cover: "Cover new changes",
+  tighten: "Tighten the review",
+  general: "Review",
+};
+
+/**
+ * A thread's title in T3: the item's own title, or what the thread does to the review. It is one plain line wherever it
+ * shows, so the item's backticks come off before the cut, which could otherwise split a pair.
+ */
 export function threadTitle(scope: ThreadScope, itemTitle: string | null, reviewTitle: string): string {
-  const title =
-    scope.kind === "item"
-      ? (itemTitle ?? scope.item)
-      : scope.purpose === "generate"
-        ? `Write the review: ${reviewTitle}`
-        : scope.purpose === "cover"
-          ? `Cover new changes: ${reviewTitle}`
-          : `Review: ${reviewTitle}`;
+  const title = scope.kind === "item" ? (itemTitle === null ? scope.item : plainProse(itemTitle)) : `${PURPOSE_TITLE[scope.purpose]}: ${reviewTitle}`;
   return title.length > TITLE_MAX ? `${title.slice(0, TITLE_MAX - 1).trimEnd()}…` : title;
 }
 
 /** What a mode means, said the same way in the composer and to the agent. */
 export const MODE_LABEL: Readonly<Record<ThreadMode, string>> = { worktree: "Own worktree", tip: "On the tip branch" };
+
+// ---- a dive's phase ----
+
+/** How many idle interval readings in a row say a run has ended, with no question and no dive left behind. */
+export const SETTLED_POLLS = 2;
+/** How many interval readings in a row in one phase that waits on Rob, before the dive is left alone. About a minute. */
+export const REST_POLLS = 20;
+/** How long after a landed dive is binned a dive in progress nested in it is kept, so Undo brings it back whole. */
+export const UNDO_MS = 10_000;
+
+/**
+ * What T3 says a thread's run is doing. T3's own word decides first, since both run ids are set while a run prepares.
+ * A word the app doesn't know reads by `activeRunId` alone, which is null only when no run is running and none is queued.
+ */
+export function runState(status: ThreadStatus): "preparing" | "running" | "idle" {
+  if (status.status === "starting" || status.status === "preparing") return "preparing";
+  return status.activeRunId !== null || status.status === "running" ? "running" : "idle";
+}
+
+const delivered = (turn: DiveTurn): boolean => turn.kind === "question" || turn.delivery.state === "sent";
+
+/**
+ * The tail of a dive's log: every turn after its last question, and every turn before that question that T3 has not
+ * taken. With no question it is every turn. So words that never reached T3 stay in the tail whatever the agent asks next.
+ */
+export function diveTail(turns: readonly DiveTurn[]): readonly DiveTurn[] {
+  const last = turns.findLastIndex((turn) => turn.kind === "question");
+  return turns.filter((turn, index) => index > last || !delivered(turn));
+}
+
+/** The dive's open question: its last question, while the tail is empty. Only an open question takes an answer in the window. */
+export function openQuestion(turns: readonly DiveTurn[]): DiveQuestion | null {
+  const last = turns.findLast((turn) => turn.kind === "question");
+  return last === undefined || diveTail(turns).length > 0 ? null : { seq: last.seq, number: last.number, text: last.text, options: last.options };
+}
+
+/**
+ * A dive's phase: what its rows store, read against the poller's last reading of T3. `t3` is null when nothing has been
+ * read since the dive was last written to. It takes no clock, and nothing it answers is ever stored.
+ */
+export function divePhase(facts: DiveFacts, t3: T3Reading | null): DivePhase {
+  if (facts.kind === "landed" || facts.kind === "dropped") return { kind: facts.kind };
+  if (facts.kind === "unstarted") return facts.error === null ? { kind: "starting" } : { kind: "start_failed", error: facts.error };
+  if (t3?.kind === "gone") return { kind: "lost" };
+  const tail = diveTail(facts.turns);
+  // A turn T3 refused holds every turn behind it, so it is said before a turn that is still on its way.
+  for (const turn of tail) if (turn.kind !== "question" && turn.delivery.state === "failed") return { kind: "unsent", error: turn.delivery.error };
+  if (tail.some((turn) => turn.kind !== "question" && turn.delivery.state === "waiting")) return { kind: "working", step: t3?.kind === "unreachable" ? "unreachable" : "sending" };
+  const question = openQuestion(facts.turns);
+  if (question !== null) return { kind: "asked", question, busy: t3?.kind === "ok" && runState(t3.status) !== "idle" };
+  if (t3 === null) return { kind: "working", step: "unread" };
+  if (t3.kind === "unreachable") return { kind: "working", step: "unreachable" };
+  if (t3.status.pending > 0) return { kind: "blocked" };
+  const run = runState(t3.status);
+  if (run !== "idle") return { kind: "working", step: run };
+  if (t3.idlePolls < SETTLED_POLLS) return { kind: "working", step: "between" };
+  return { kind: t3.status.status === "failed" ? "run_failed" : "stopped" };
+}
+
+export function isDiveOpen(phase: DivePhase): phase is OpenDivePhase {
+  return phase.kind !== "landed" && phase.kind !== "dropped";
+}
+
+/** The T3 thread a dive's rows name, or null for one that has none yet. */
+export function diveThread(facts: DiveFacts): ThreadId | null {
+  return facts.kind === "unstarted" ? null : facts.thread;
+}
+
+const DIVE_BUCKET: Readonly<Record<DivePhase["kind"], "wait" | "you" | "trouble" | "done">> = {
+  starting: "wait",
+  working: "wait",
+  asked: "you",
+  start_failed: "trouble",
+  blocked: "trouble",
+  unsent: "trouble",
+  run_failed: "trouble",
+  stopped: "trouble",
+  lost: "trouble",
+  landed: "done",
+  dropped: "done",
+};
+
+/** Whose move a dive waits on: its agent's, Rob's answer, Rob's look at what went wrong, or nobody's. */
+export function diveBucket(phase: DivePhase): "wait" | "you" | "trouble" | "done" {
+  return DIVE_BUCKET[phase.kind];
+}
+
+type DiveActions = { readonly answer: boolean; readonly retry: boolean; readonly discard: boolean };
+const NO_THREAD: DiveActions = { answer: false, retry: true, discard: true };
+const TALKS: DiveActions = { answer: true, retry: false, discard: true };
+const TALKS_AND_RETRIES: DiveActions = { answer: true, retry: true, discard: true };
+const OVER: DiveActions = { answer: false, retry: false, discard: false };
+const DIVE_ACTIONS: Readonly<Record<DivePhase["kind"], DiveActions>> = {
+  starting: TALKS,
+  working: TALKS,
+  asked: TALKS,
+  blocked: TALKS,
+  unsent: TALKS_AND_RETRIES,
+  run_failed: TALKS_AND_RETRIES,
+  stopped: TALKS_AND_RETRIES,
+  // There is no thread to take words.
+  start_failed: NO_THREAD,
+  lost: NO_THREAD,
+  landed: OVER,
+  dropped: OVER,
+};
+
+/** What a phase offers Rob. The row, the chat and the server all ask here. */
+export function diveActions(phase: DivePhase): DiveActions {
+  return DIVE_ACTIONS[phase.kind];
+}
+
+/**
+ * Whether nothing more happens to the dive until Rob acts in the app. The poller counts toward rest only while this is
+ * true. A blocked dive waits on Rob in T3, which writes nothing to the dive, so it never rests.
+ */
+export function waitsOnRob(phase: DivePhase): boolean {
+  if (phase.kind === "asked") return !phase.busy;
+  return phase.kind === "unsent" || phase.kind === "run_failed" || phase.kind === "stopped" || phase.kind === "lost";
+}
+
+// ---- a dive's title, and the messages its thread gets ----
+
+/**
+ * A dive thread's title in T3: `DEEP_DIVE_<chapter title> - <item id>`, with the dive's place among its item's dives
+ * after it from the second on. The chapter's title loses its backticks and is cut so the whole fits, and the item's id
+ * stays whole.
+ */
+export function diveTitle(chapterTitle: string, item: ItemId, ordinal: number): string {
+  const head = "DEEP_DIVE_";
+  const tail = ` - ${item}${ordinal > 1 ? ` ${ordinal}` : ""}`;
+  const room = Math.max(0, TITLE_MAX - head.length - tail.length);
+  return `${head}${plainProse(chapterTitle).slice(0, room).trimEnd()}${tail}`;
+}
+
+const quoted = (text: string): string[] => text.split(/\r?\n/).map((line) => `> ${line}`.trimEnd());
+const reviewCommand = (cli: string | null, home: string | null): string[] => [
+  ...(cli === null ? [] : [`If \`review\` is not on your PATH, run it as \`node "${cli}"\`.`]),
+  ...(home === null ? [] : [`Set REVIEW_HOME=${home} on every review command.`]),
+];
+
+/**
+ * The first message of a dive's thread. Its first line ends `· dive item <item>`, which the skill triggers on. The
+ * second says where Rob selected, or that he asks an earlier dive again, and his selection follows as a quote.
+ */
+export function formatDiveMessage(input: {
+  readonly review: ReviewId;
+  readonly dive: DiveN;
+  readonly item: ItemId;
+  readonly sectionHeading: string;
+  readonly quote: string;
+  /** The topic of the dive this one is nested in. */
+  readonly parentTopic: string | null;
+  /** The dive this one asks again. */
+  readonly previous: { readonly n: DiveN; readonly topic: string } | null;
+  readonly cli: string | null;
+  readonly home: string | null;
+}): string {
+  const asks =
+    input.previous !== null
+      ? `Rob asked this before as dive ${input.previous.n}, "${input.previous.topic}". The code has changed since. Answer it again for the code as it is now:`
+      : input.parentTopic !== null
+        ? `Rob selected this inside the dive "${input.parentTopic}", under "${input.sectionHeading}", and wants to dive deeper:`
+        : `Rob selected this under "${input.sectionHeading}" and wants to dive deeper:`;
+  return [
+    `[review] review ${input.review} · dive ${input.dive} · dive item ${input.item}`,
+    asks,
+    "",
+    ...quoted(input.quote),
+    "",
+    `Handle with the use-review skill: run \`review context ${input.review}\`.`,
+    ...reviewCommand(input.cli, input.home),
+  ].join("\n");
+}
+
+/**
+ * A message the app sends a dive's thread after its first: Rob's words, or a retry. `question` is the number of the
+ * question the words answer, and null for words he sent with no open question in front of him.
+ */
+export function formatDiveReply(input: {
+  readonly review: ReviewId;
+  readonly dive: DiveN;
+  readonly turn: { readonly kind: "words"; readonly text: string; readonly question: number | null } | { readonly kind: "retry" };
+}): string {
+  const head = `[review] review ${input.review} · dive ${input.dive}`;
+  if (input.turn.kind === "retry") {
+    return [
+      `${head} · retry`,
+      "Your last turn left no question for Rob and no dive.",
+      "",
+      `Handle with the use-review skill: run \`review context ${input.review}\`, then ask with \`review ask\` or land the dive with \`review dive\`.`,
+    ].join("\n");
+  }
+  return [
+    `${head} · ${input.turn.question === null ? "words" : `answer ${input.turn.question}`}`,
+    input.turn.text,
+    "",
+    "Handle with the use-review skill: ask again with `review ask`, or land the dive with `review dive`.",
+  ].join("\n");
+}
+
+/** What a dive's thread is told when the dive is dropped: by Rob's Discard, a settle, the removal of its item, or a bin. */
+export function formatDroppedMessage(review: ReviewId, dive: DiveN): string {
+  return [
+    `[review] review ${review} · dive ${dive} · dropped`,
+    "Rob dropped this dive. Nothing more is needed in this thread.",
+    "",
+    "Handle with the use-review skill: settle this T3 thread, then stop.",
+  ].join("\n");
+}
+
+// ---- what a dive's agent reads and writes ----
+
+const linesOf = (...texts: readonly (string | null)[]): string[] =>
+  texts.flatMap((text) =>
+    text === null
+      ? []
+      : text
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => line !== ""),
+  );
+
+/** A section's words as plain lines, for `review context`. A section the item has nothing in gives none. */
+export function sectionText(content: ItemContent<unknown>, section: SectionId): readonly string[] {
+  switch (section) {
+    case "summary":
+      return linesOf(content.summary);
+    case "shot":
+      return linesOf(content.shots[0]?.label ?? null, content.shots[0]?.note ?? null, content.noShots);
+    case "needs":
+      return linesOf(...content.open);
+    case "risk":
+      return linesOf(...content.cons.slice(0, RISK_SHOWN));
+    case "ruling":
+      return linesOf(...content.quotes.flatMap((quote) => [quote.question, quote.answer]), ...content.notRuled);
+    case "shots":
+      return linesOf(...content.shots.slice(1).flatMap((shot) => [shot.label, shot.note]));
+    case "arch":
+      return linesOf(content.arch?.caption ?? null, ...[content.arch?.before, content.arch?.after].map((side) => (side?.kind === "text" ? side.src : null)));
+    case "excerpts":
+      return linesOf(...content.excerpts.map((excerpt) => (excerpt.caption.trim() === "" ? excerpt.file : `${excerpt.caption} (${excerpt.file})`)));
+    case "weigh":
+      return linesOf(...content.pros.map((pro) => `for: ${pro}`), ...content.cons.map((con) => `against: ${con}`));
+    case "tests":
+      return linesOf(...content.tests.flatMap((test) => [`${test.name} (${test.file})`, test.proves, test.mutation]));
+    case "files":
+      return linesOf(...content.files);
+    case "history":
+      return linesOf(content.history);
+  }
+}
+
+/**
+ * A text as lines with nothing after their last character, as a snippet is compared. A byte order mark at the text's
+ * start is no part of its first line, so one is taken off.
+ */
+const bareLines = (text: string): string[] =>
+  text
+    .replace(/^\uFEFF/, "")
+    .split(/\r\n|\r|\n/)
+    .map((line) => line.trimEnd());
+
+/** A line with its indentation taken off. */
+const unindented = (line: string): string => line.replace(/^[ \t]+/, "");
+
+/** `lines` with the indentation every non-blank one shares taken off. */
+function dedent(lines: readonly string[]): string[] {
+  const indents = lines.filter((line) => line !== "").map((line) => /^[ \t]*/.exec(line)?.[0] ?? "");
+  let shared = indents[0] ?? "";
+  for (const indent of indents) while (!indent.startsWith(shared)) shared = shared.slice(0, -1);
+  return lines.map((line) => (line === "" ? "" : line.slice(shared.length)));
+}
+
+/**
+ * Whether a file's text holds a snippet's code as whole lines next to each other. Line endings and trailing whitespace
+ * are not compared, and neither is indentation that every line of the snippet shares. A fragment of a line is not a
+ * whole line, and an ellipsis is a line the file doesn't have.
+ */
+export function snippetInFile(code: string, fileText: string): boolean {
+  const all = bareLines(code);
+  const first = all.findIndex((line) => line !== "");
+  if (first < 0) return false;
+  const want = dedent(all.slice(first, all.findLastIndex((line) => line !== "") + 1));
+  const file = bareLines(fileText);
+  const head = unindented(want[0] ?? "");
+  for (let at = 0; at + want.length <= file.length; at += 1) {
+    // A run can match only where the file has the snippet's first line, whatever its indentation. Dedenting a run at
+    // every line of the file would cost the file's lines times the snippet's.
+    if (unindented(file[at] ?? "") !== head) continue;
+    const run = dedent(file.slice(at, at + want.length));
+    if (run.every((line, index) => line === want[index])) return true;
+  }
+  return false;
+}

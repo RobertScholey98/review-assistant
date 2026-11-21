@@ -105,7 +105,7 @@ async function run(): Promise<void> {
   }
   if (skill !== null && (settings as AppSettings | null)?.skillUpdate !== false) installBundledSkill(skill);
   const origin = new URL(server.url).origin;
-  // The copy buttons write the clipboard and a thread that needs Rob raises a notification; everything else is denied.
+  // The copy buttons write the clipboard and a thread that couldn't start raises a notification; everything else is denied.
   const ALLOWED = new Set(["clipboard-sanitized-write", "notifications"]);
   session.defaultSession.setPermissionRequestHandler((_contents, permission, callback, details) =>
     callback(ALLOWED.has(permission) && details.isMainFrame && new URL(details.requestingUrl).origin === origin),

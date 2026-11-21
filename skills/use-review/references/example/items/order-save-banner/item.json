@@ -4,7 +4,7 @@
   "visible": true,
   "ruling": "ruled",
   "partly": true,
-  "summary": "On main, a save that failed raised a red toast reading \"Something went wrong\" and cleared the form four seconds later. On this branch the form stays as it was. A banner above the Save button names the fault, for example \"Couldn't save the order: the delivery date is in the past\", and Save is ready to press again straight away. This case no longer raises a toast.",
+  "summary": "On main, a failed save raised a red toast reading `Something went wrong` and cleared the form four seconds later. On this branch the form stays as it was, and no toast shows. A banner above the Save button names the fault, for example `Couldn't save the order: the delivery date is in the past`, and Save is ready to press again at once.",
   "history": "The first version on this branch kept the toast and added the banner beside it. Commit 4c1e9aa removed the toast after one failure showed both.",
   "quotes": [
     {
@@ -26,12 +26,12 @@
   ],
   "pros": [
     "What you typed survives a failed save, so a wrong delivery date costs one correction and no re-entry.",
-    "Every order failure gets its words from one function, describeSaveFailure, so they all read the same way."
+    "Every order failure gets its words from one function, `describeSaveFailure`, so they all read the same way."
   ],
   "cons": [
     "No end-to-end test fails a save, so nothing checks the banner against the real API's error bodies.",
-    "A failure the API gives no reason for reads \"Couldn't save the order\" with no why.",
-    "toastStore.error() has no caller left in src/orders and is still exported."
+    "A failure the API gives no reason for reads `Couldn't save the order` with no why.",
+    "`toastStore.error()` has no caller left in `src/orders` and is still exported."
   ],
   "open": [
     "When the API gives no reason, should the banner say to try again, or to contact support?"
@@ -56,7 +56,7 @@
       "name": "keeps the form and shows why the save failed",
       "kind": "unit",
       "proves": "A rejected save leaves every field as typed and shows the reason above Save.",
-      "mutation": "Calling reset() in the catch block again fails it."
+      "mutation": "Calling `reset()` in the catch block again fails it."
     },
     {
       "file": "src/orders/OrderForm.test.tsx",

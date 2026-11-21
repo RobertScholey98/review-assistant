@@ -1,14 +1,15 @@
 import { randomBytes } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { appendFileSync, mkdirSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 import type { SkillHost } from "../core/about";
 import { createT3Bridge } from "../core/bridge/t3";
+import type { Git } from "../core/git";
 import { DEFAULT_SETTINGS, type AppSettings } from "../core/prefs";
 import { Reviews } from "../core/reviews";
 import type { AgentBridge } from "../core/types";
-import { blobsDir, cliPath, dbFile, packageVersion, reviewHome, writeApi } from "./appData";
+import { blobsDir, cliPath, dbFile, logFile, packageVersion, reviewHome, writeApi } from "./appData";
 import { createHttpHandler } from "./http";
 
 const TRACKER_MS = 3000;
@@ -17,7 +18,9 @@ export type ServerOptions = {
   /** Defaults to REVIEW_HOME, then %APPDATA%\review-assistant. */
   readonly home?: string;
   readonly bridge?: AgentBridge;
-  /** How often the tracker asks T3 and git what moved; 0 turns it off, for tests that tick by hand. */
+  /** How the service reads git, for tests that hold a reading back or fail one. */
+  readonly git?: Git;
+  /** How often the tracker asks git what moved; 0 turns it off, for tests that tick by hand. */
   readonly trackerMs?: number;
   /** The app's native folder dialog, resolving to the chosen folder or null when cancelled; the headless server has none. */
   readonly pickFolder?: () => Promise<string | null>;
@@ -25,6 +28,8 @@ export type ServerOptions = {
   readonly skill?: SkillHost;
   /** Called with the stored settings once the database opens, before the server listens, and again on each change. */
   readonly onSettings?: (settings: AppSettings) => void;
+  /** Takes each line the service logs, for tests that read one. Without it each line is kept in the home's `server.log`. */
+  readonly log?: (line: string) => void;
 };
 
 export type RunningServer = {
@@ -45,6 +50,25 @@ function agentHomeOf(home: string): string | null {
   return resolve(home).toLowerCase() === resolve(fallback).toLowerCase() ? null : resolve(home);
 }
 
+/**
+ * The service's log when none is passed. Each line is appended to the home's `server.log`, so it is kept however the
+ * app was started. A terminal on stderr gets the line too, for a developer who is watching one. The `review` CLI points
+ * stderr at the same file, which is no terminal, so a launch by it writes a line once. A line the file won't take goes
+ * to stderr, since a log must not fail what it reports.
+ */
+function logTo(home: string): (line: string) => void {
+  const file = logFile(home);
+  return (line) => {
+    let kept = true;
+    try {
+      appendFileSync(file, `${line}\n`);
+    } catch {
+      kept = false;
+    }
+    if (!kept || process.stderr.isTTY) console.error(line);
+  };
+}
+
 export async function startServer(options: ServerOptions = {}): Promise<RunningServer> {
   const home = options.home ?? reviewHome();
   mkdirSync(blobsDir(home), { recursive: true });
@@ -53,8 +77,10 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     dbPath: dbFile(home),
     blobsDir: blobsDir(home),
     bridge: options.bridge ?? createT3Bridge(),
+    git: options.git,
     cli,
     agentHome: agentHomeOf(home),
+    log: options.log ?? logTo(home),
   });
   const agentToken = token();
   const uiToken = token();
@@ -76,7 +102,12 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
   writeApi(home, { port, agentToken, pid: process.pid, version, startedAt: new Date().toISOString() });
 
   const trackerMs = options.trackerMs ?? TRACKER_MS;
-  const tracker = trackerMs > 0 ? setInterval(() => void service.tick().catch(() => {}), trackerMs) : null;
+  // The tracker reads git and the dives' poller reads T3. Each has its own in-flight flag, so neither waits for the other.
+  const beat = (): void => {
+    void service.tick().catch(() => {});
+    void service.pollDives().catch(() => {});
+  };
+  const tracker = trackerMs > 0 ? setInterval(beat, trackerMs) : null;
   return {
     url: `http://127.0.0.1:${port}/#ui=${uiToken}`,
     port,
