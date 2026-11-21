@@ -148,7 +148,11 @@ const ITEMS = {
     ],
     notRuled: ["The dark values themselves: the panel grey, and the lighter indigo used for text on dark (#c7d2fe).", "Removing the old variable names in the same commit, with no aliases left behind."],
     pros: ["A component names a token and gets both themes without doing anything.", "Two greys that were one step apart are now a single ink colour."],
-    cons: ["Anything that still reads --indigo or --grey-700 gets nothing; no alias catches it.", "No test checks contrast. The dark values were chosen by looking at them."],
+    cons: [
+      "Anything that still reads --indigo or --grey-700 gets nothing; no alias catches it.",
+      "No test checks contrast. The dark values were chosen by looking at them.",
+      "In dark the chart bars borrow the lighter indigo that was meant for text.",
+    ],
     open: ["In dark, the chart bars use the lighter indigo that was meant for text. Should charts have a token of their own?"],
     excerpts: [
       { file: "src/theme/colors.css", caption: "Light: five tokens where there was a variable for each colour.", before: "--indigo: #4f46e5;\n--grey-700: #334155;\n--grey-900: #0f172a;", after: "/* Text. */\n--ink: #1e293b;\n--ink-soft: #64748b;\n/* The accent: indigo. */\n--accent: #4f46e5;\n--accent-hover: #4338ca;" },
@@ -248,13 +252,13 @@ const ITEMS = {
   },
   "toast-becomes-notice": {
     chapter: 2,
-    title: "Toast is renamed Notice, and nothing about it changes",
+    title: "`Toast` is renamed `Notice`, and nothing about it changes",
     visible: false,
     summary: "The component file moved from Toast.tsx to Notice.tsx and its export was renamed to match. Its markup and classes are the same, so nothing a user sees differs.",
     notRuled: ["The name Notice."],
     pros: ["The name matches what the design calls it."],
     cons: ["Its CSS classes still say toast."],
-    shots: [{ label: "A saved notice, before and after the rename.", before: "notice-before.png", after: "notice-after.png", same: true, note: "No pixel differs, as a rename should leave it." }],
+    shots: [{ label: "A saved `Notice`, before and after the rename.", before: "notice-before.png", after: "notice-after.png", same: true, note: "No pixel differs, as a rename of `Toast.tsx` should leave it." }],
     files: ["src/components/Notice.tsx"],
     images: { "notice-before.png": mockPng(320, 80, "#f1f5f9", [{ x: 16, y: 16, w: 288, h: 48, fill: "#ffffff" }, { x: 28, y: 32, w: 16, h: 16, fill: "#16a34a" }, { x: 56, y: 36, w: 160, h: 8, fill: "#64748b" }]), "notice-after.png": mockPng(320, 80, "#f1f5f9", [{ x: 16, y: 16, w: 288, h: 48, fill: "#ffffff" }, { x: 28, y: 32, w: 16, h: 16, fill: "#16a34a" }, { x: 56, y: 36, w: 160, h: 8, fill: "#64748b" }]) },
   },
@@ -296,7 +300,7 @@ const copy = join(work, "copy");
 must(cliJson(env, ["pull", id, "--out", copy]), "review pull");
 const chapters = [
   { n: 1, title: "Look and feel", blurb: "Colour tokens, buttons, cards and the one spinner every screen now draws from." },
-  { n: 2, title: "When a request fails", blurb: "What a screen shows while it loads, when a request fails, and how often it tries again." },
+  { n: 2, title: "When `get()` fails", blurb: "What a screen shows while it loads, when `get()` fails, and how often it tries again." },
   { n: 3, title: "Sign-in", blurb: "The signed-out pages: wording, the failure banner and dark mode." },
 ];
 const order = Object.keys(ITEMS);

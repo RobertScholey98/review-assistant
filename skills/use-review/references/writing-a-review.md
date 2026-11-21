@@ -34,7 +34,9 @@ Each commit only adds or changes the items in the copy, so the copy can stay in 
 
 `GUIDE.md` in the working copy gives each field's type. This is what to put in it. [The worked example](example/items/order-save-banner/item.json) shows one item written this way.
 
-**`summary`.** Say what the reviewed app did on the base and what it does on the tip, in the terms of someone using it: the words on screen, the sizes, the order things happen in. Name files only in an under-the-hood item. Two to six sentences.
+Write every field to [the length and voice rules](voice.md). They give the limits, the plain voice an item is written in, and the warnings `review validate` prints for a break. Rob decides from the top of the item page, which shows the summary, the first screenshot pair, the `open` questions and the first two `cons`.
+
+**`summary`.** Say what the reviewed app did on the base and what it does on the tip, in the terms of someone using it: the words on screen, the sizes, the order things happen in. Name files only in an under-the-hood item. Stay within [the limit](voice.md#limits).
 
 **`visible`.** True when a user of the reviewed app would see the change.
 
@@ -48,9 +50,9 @@ Each commit only adds or changes the items in the copy, so the copy can stay in 
 - Set `partly` when his ruling covers part of the item, and list each choice it leaves open in `notRuled`.
 - `answer` holds his exact words or null. A paraphrase there is a false record.
 
-**`pros` and `cons`.** Say what the change buys and what it costs. A cost is specific: the debt it leaves, the case no test pins, what a user loses, a document it makes wrong. When you find no cost, look again at what is untested and what is half-moved, and then leave `cons` empty.
+**`pros` and `cons`.** Say what the change buys and what it costs. A cost is specific: the debt it leaves, the case no test pins, what a user loses, a document it makes wrong. When you find no cost, look again at what is untested and what is half-moved, and then leave `cons` empty. Put the costliest con first and the next costliest second, because the page shows Rob those two before he opens anything.
 
-**`open`.** Ask only questions that are Rob's to decide, each one answerable with a yes, a no or a choice between named options. "Is this acceptable?" is the approval itself, so leave it out.
+**`open`.** Ask only questions that are Rob's to decide, each one answerable with a yes, a no or a choice between named options. "Is this acceptable?" is the approval itself, so leave it out. The page lists every one under Needs you, so a question Rob need not answer costs him a read.
 
 **`excerpts`.** Show the few lines that carry the change, before and after, about fifteen lines a side at most. The caption says what to notice. `before` is null for new code, and `after` is null for code that went.
 
@@ -66,6 +68,7 @@ A visible item shows its screen before and after.
 
 - Take both from the project's own harness with made-up data, at the same viewport and in the same state. Take the after shots on the tip. Take the before shots on the merge base, in a temporary `git worktree` that you remove afterwards.
 - Save each as webp or png in the item's folder under a name that says what it is: `results-before.webp`, `results-after.webp`.
+- Put the most telling pair first. The page shows the first pair with the summary and folds the rest away.
 - `label` says what to look at: "The results after going back: the fourth product at the top, the filter still set."
 - A screen that is new has `before: null`. A screen that should not have moved, and didn't, is worth a shot with `same: true`.
 - `note` holds a caveat about the pair, such as data that differs between the two.

@@ -21,6 +21,7 @@ import type {
   ThreadState,
   ThreadView,
 } from "./types";
+import { plainProse } from "./voice";
 
 // ---- a thread's phase ----
 
@@ -204,11 +205,16 @@ export function threadBranch(review: ReviewId, scope: ThreadScope, n: ThreadN): 
 
 const TITLE_MAX = 80;
 
-/** A thread's title in T3: the item's own title, or what the thread does to the review. */
+/**
+ * A thread's title in T3: the item's own title, or what the thread does to the review. It is one plain line wherever it
+ * shows, so the item's backticks come off before the cut, which could otherwise split a pair.
+ */
 export function threadTitle(scope: ThreadScope, itemTitle: string | null, reviewTitle: string): string {
   const title =
     scope.kind === "item"
-      ? (itemTitle ?? scope.item)
+      ? itemTitle === null
+        ? scope.item
+        : plainProse(itemTitle)
       : scope.purpose === "generate"
         ? `Write the review: ${reviewTitle}`
         : scope.purpose === "cover"

@@ -9,10 +9,11 @@ import { Code, Kbd } from "@/components/ui/kbd";
 import { PageHeader } from "@/components/ui/page-header";
 import { isOpen, tally as tallyOf } from "../core/machines";
 import type { ItemId, ReviewView, ThreadMode, ThreadPurpose, ThreadView } from "../core/types";
+import { plainProse } from "../core/voice";
 import { Composer } from "./Composer";
 import { EditReview } from "./EditReview";
 import { Meter } from "./Meter";
-import { Section } from "./page";
+import { Prose, Section } from "./page";
 import { ClosedThreads, ThreadLine, type Act, type OpenBranchDiff } from "./Threads";
 import type { ViewerState } from "./Viewer";
 
@@ -95,7 +96,7 @@ export function Overview({
   const startedFor = (purpose: ThreadPurpose) => open.some((th) => th.phase.kind !== "start_failed" && th.scope.kind === "review" && th.scope.purpose === purpose);
   const writerStarted = review.items.length === 0 && startedFor("generate");
   const coverStarted = startedFor("cover");
-  const titles = new Map(review.items.map((i) => [i.id, i.title]));
+  const titles = new Map(review.items.map((i) => [i.id, plainProse(i.title)]));
   const openBranch: OpenBranchDiff = (path, thread) =>
     onViewer(viewer?.kind === "diff" && viewer.thread === thread && viewer.path === path ? null : { kind: "diff", path, thread, item: null });
   const start = async (purpose: "generate" | "cover" | "general", message: string) => {
@@ -297,8 +298,10 @@ export function Overview({
                     Chapter {c.n}
                     {c.ready ? "" : " · to come"}
                   </span>
-                  <span className="text-base font-semibold">{c.title}</span>
-                  <span className="text-sm text-fg-muted">{c.blurb}</span>
+                  <span className="text-base font-semibold">{plainProse(c.title)}</span>
+                  <span className="text-sm text-fg-muted">
+                    <Prose text={c.blurb} />
+                  </span>
                   {c.ready && (
                     <span className="mt-auto grid gap-1.5 pt-2">
                       <Meter tally={ct} />

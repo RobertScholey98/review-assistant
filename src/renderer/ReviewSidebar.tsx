@@ -20,6 +20,7 @@ import {
 import { Truncate } from "@/components/ui/truncate";
 import { STATUS_LABEL } from "../core/machines";
 import type { ChapterN, ItemId, ItemListing, ItemStatus, ReviewView } from "../core/types";
+import { plainProse } from "../core/voice";
 import { FileTree } from "./FileTree";
 import { StatusMark } from "./status";
 import type { TreeFilter } from "./tree";
@@ -198,7 +199,7 @@ export function ReviewPanel({
                     <SidebarMenuItem key={chapter.n} data-chapter={chapter.n} data-ready="false">
                       <SidebarMenuButton tone="quiet" aria-disabled>
                         <span className="w-4 shrink-0 text-right tabular-nums">{chapter.n}</span>
-                        <Truncate>{chapter.title}</Truncate>
+                        <Truncate>{plainProse(chapter.title)}</Truncate>
                         <Count className="ml-auto text-xs">to come</Count>
                       </SidebarMenuButton>
                     </SidebarMenuItem>
@@ -213,7 +214,7 @@ export function ReviewPanel({
                     <div className={cn(expanded && "sticky top-0 z-sticky bg-app")} data-chapter-head>
                       <SidebarMenuButton render={<CollapsibleTrigger />} data-chapter-label>
                         <span className="w-4 shrink-0 text-right text-fg-muted tabular-nums">{chapter.n}</span>
-                        <Truncate className="font-medium">{chapter.title}</Truncate>
+                        <Truncate className="font-medium">{plainProse(chapter.title)}</Truncate>
                         <span className="ml-auto flex shrink-0 items-center gap-1.5">
                           {threads !== null && (
                             <>
@@ -243,7 +244,7 @@ export function ReviewPanel({
                               <span className="mt-0.5 grid size-4 shrink-0 place-items-center">
                                 <StatusMark status={item.status} />
                               </span>
-                              <span className="line-clamp-2 min-w-0 flex-1 text-pretty">{item.title}</span>
+                              <span className="line-clamp-2 min-w-0 flex-1 text-pretty">{plainProse(item.title)}</span>
                               <span className="sr-only">{STATUS_LABEL[item.status]}</span>
                             </SidebarMenuSubButton>
                           </SidebarMenuSubItem>

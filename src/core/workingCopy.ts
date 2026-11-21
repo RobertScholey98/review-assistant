@@ -25,6 +25,7 @@ import {
   type WireFile,
   type WireFiles,
 } from "./types";
+import { chapterVoiceIssues, LIMITS, voiceIssues } from "./voice";
 
 export const MANIFEST_FILE = "review.json";
 export const GUIDE_FILE = "GUIDE.md";
@@ -214,6 +215,7 @@ export function parseWorkingCopy(files: WireFiles, expect: ReviewId | null): Par
           if (seen.has(c.n)) issues.push(issue("invalid_manifest", `chapter ${c.n} is listed twice`, { file: MANIFEST_FILE, pointer: `/chapters/${i}/n` }));
           seen.add(c.n);
         });
+        warnings.push(...chapterVoiceIssues(chapters, MANIFEST_FILE));
       }
     }
   }
@@ -270,6 +272,7 @@ export function parseWorkingCopy(files: WireFiles, expect: ReviewId | null): Par
       if (!used.has(name)) warnings.push(issue("unused_image", "item.json doesn't name this image, so it is not kept", { file: `items/${folder}/${name}`, severity: "warning" }));
     }
     if (named.files.length === 0) warnings.push(issue("no_files", "this item lists no files, so the review can't tell when its code changes", { file, pointer: "/files", severity: "warning" }));
+    warnings.push(...voiceIssues(named, file));
     if (!broken) items.push({ id, content: stored, hash: contentHash(stored) });
   }
 
@@ -415,4 +418,8 @@ are required.
 - \`same: true\` on a shot says no pixel differs, which is worth showing when a reader would expect a change.
 - Write for Rob: plain words, what a user sees first, no praise. Quote him only from a record you can name in
   \`source\`. If nobody recorded his decision, the item is "not-ruled" and the choices go in \`notRuled\`.
+- Keep it short: a title of at most ${LIMITS.title} characters, a summary of at most ${LIMITS.summarySentences} sentences, at most ${LIMITS.open} \`open\`
+  questions and at most ${LIMITS.excerpts} excerpts. Past those, validate and commit warn \`over_limit\`. They warn \`style\` for an em
+  dash, an en dash used as a dash, a curly quote, a banned word such as "leverage", and a bold label that opens a
+  line. Neither warning blocks a commit. Text between backticks is code, and the checks skip it.
 `;

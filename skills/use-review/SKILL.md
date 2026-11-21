@@ -24,6 +24,7 @@ Every other branch runs `review` commands. Read [the review loop](references/rev
 - `review context` is the source of truth for a thread, not the message. It gives the scope, Rob's words, the mode, the branch and the exact `next` commands.
 - The words follow the code. Commit the code with git first and the item second, because the app records an item's words against the commit your branch is on.
 - An item says what the code does now. Rewrite it whole. A changelog of this thread belongs in the commit's `--note`.
+- An item is short and plain. Write every item to [the length and voice rules](references/voice.md), which give the limits, what Rob reads first, and what `review validate` warns about.
 - Approval is Rob's. Report what you did, and leave the verdict to him.
 - A ruling is Rob's recorded words. Quote him only from a record you can name. Every other choice is `not-ruled`.
 - Every branch ends with a short reply in the thread. The detail lives in the item.
@@ -33,8 +34,8 @@ Every other branch runs `review` commands. Read [the review loop](references/rev
 1. If the message gives a `node "<path>"` form of the command or names `REVIEW_HOME`, use them on every `review` command. T3 started this thread with its own environment.
 2. Run `review context <id>`. Read Rob's message, the mode, the branch, and the item with its files as the diff has them now. When the message is a question, answer it in the reply, rewrite the item only if its words caused the question, and go to step 7.
 3. When Rob asks for a change to the code, make it where the mode allows, run the project's checks for what you touched, and commit with git.
-4. Run `review pull <id> --item <item>` into a fresh copy. Rewrite `item.json` to describe the code as it now is, following [Write each field](references/writing-a-review.md#write-each-field). Rewrite every other item whose files you changed, as the loop reference's **Freshness** says.
-5. Run `review validate <id>` and fix every issue you caused. Then run `review commit <id> --note "<what changed>"`.
+4. Run `review pull <id> --item <item>` into a fresh copy. Rewrite `item.json` to describe the code as it now is, following [Write each field](references/writing-a-review.md#write-each-field) and [the length and voice rules](references/voice.md). Rewrite every other item whose files you changed, as the loop reference's **Freshness** says.
+5. Run `review validate <id>` and fix every issue and every warning you caused. Then run `review commit <id> --note "<what changed>"`.
 6. Run `review context <id>` again and read the item's freshness. `current` is done. `pending` is done on a worktree thread whose branch waits for a merge. `behind` means code landed after the words, so commit the code and then the item again. On a thread in its own worktree that `context` marks `closed`, `behind` is expected, so do not commit again. Finish what Rob asked, and say in the reply that the thread was closed, as the loop reference's **A closed thread** says.
 7. Reply in a few lines: what changed, the branch and commit, and what Rob should look at. A question for Rob is the reply itself, asked plainly.
 
@@ -43,7 +44,7 @@ Every other branch runs `review` commands. Read [the review loop](references/rev
 The app made the review and started this thread to fill it.
 
 1. Run `review context <id>`. It gives the two refs as they resolve now, and the changed files no item covers yet, which at the start is all of them.
-2. Read [writing a review](references/writing-a-review.md), then the diff and the project's decision records, as it says.
+2. Read [writing a review](references/writing-a-review.md) and [the length and voice rules](references/voice.md), then the diff and the project's decision records.
 3. Plan the chapters, then work one chapter at a time: write its items, commit, move on. Rob watches the review fill in.
 4. Run `review context <id>` until it lists no uncovered file.
 5. Reply in a few lines: how many chapters and items, and the open questions that most need Rob.

@@ -7,7 +7,8 @@ import { SidebarInset } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { nextUnreviewed } from "../core/machines";
 import type { UiPrefs, UiPrefsPatch } from "../core/prefs";
-import type { ItemId, ItemView, ReviewId, ReviewSummary, ReviewView, RobAction, ThreadMode } from "../core/types";
+import { FOLD_SECTIONS, type FoldId, type ItemId, type ItemView, type ReviewId, type ReviewSummary, type ReviewView, type RobAction, type ThreadMode } from "../core/types";
+import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import { clampWidth, usePaneWidth, type PaneLimits } from "./hooks/use-pane-width";
 import { ItemPage } from "./ItemPage";
@@ -235,6 +236,7 @@ export function ReviewWorkspace({
 
   const mode: ThreadMode = view?.tipCheckout === null ? "worktree" : prefs.threadMode;
   const setMode = useCallback((threadMode: ThreadMode) => savePrefs({ threadMode }), [savePrefs]);
+  const setFold = useCallback((fold: FoldId, open: boolean) => savePrefs({ folds: FOLD_SECTIONS.filter((id) => (id === fold ? open : prefs.folds.includes(id))) }), [savePrefs, prefs.folds]);
 
   // The page's own keys. A text box, a dialog and a menu keep theirs.
   useEffect(() => {
@@ -386,7 +388,9 @@ export function ReviewWorkspace({
     const after = items[position + 1];
     content = (
       <>
-        {scroll(<ItemPage api={api} review={view} item={shown} now={now} act={act} viewer={viewer} onViewer={setViewer} onAsk={(text) => verdict.current?.ask(text)} mode={mode} />)}
+        {scroll(
+          <ItemPage api={api} review={view} item={shown} now={now} act={act} viewer={viewer} onViewer={setViewer} onAsk={(text) => verdict.current?.ask(text)} mode={mode} openFolds={prefs.folds} onFold={setFold} />,
+        )}
         <VerdictBar
           key={shown.id}
           ref={verdict}
@@ -405,6 +409,7 @@ export function ReviewWorkspace({
     );
   }
 
+  const pageTitle = shown?.content.title ?? (itemId !== null ? (items[position]?.title ?? null) : null);
   return (
     <>
       {sidebar(panel)}
@@ -417,7 +422,7 @@ export function ReviewWorkspace({
               base={view?.review.base ?? null}
               tip={view?.review.tip ?? null}
               tally={view?.tally ?? null}
-              page={shown?.content.title ?? (itemId !== null ? (items[position]?.title ?? null) : null)}
+              page={pageTitle === null ? null : plainProse(pageTitle)}
               onOverview={() => onPage({ kind: "overview" })}
               onNext={goNext}
             />

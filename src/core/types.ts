@@ -77,7 +77,11 @@ export type IssueCode =
   | "file_not_in_diff"
   | "no_files"
   | "out_of_scope"
-  | "empty_review";
+  | "empty_review"
+  /** An item's words run past a length limit. Always a warning. */
+  | "over_limit"
+  /** An item's words carry a mark of machine voice. Always a warning. */
+  | "style";
 
 export type Issue = {
   readonly code: IssueCode;
@@ -193,6 +197,10 @@ export type ItemContent<I> = {
   /** The repo-relative POSIX paths the item covers. Their line counts and diffs are read from git, never stored. */
   readonly files: readonly string[];
 };
+
+/** The folds of an item page, in their fixed order. They sit under the skim layer and start shut. */
+export const FOLD_SECTIONS = ["ruling", "shots", "arch", "excerpts", "weigh", "tests", "files", "history"] as const;
+export type FoldId = (typeof FOLD_SECTIONS)[number];
 
 /** A working copy's `review.json`. */
 export type ReviewManifest = {

@@ -1,8 +1,10 @@
 import { ImageOff } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "cn";
+import { Code } from "@/components/ui/kbd";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { FileChange, StoredImage } from "../core/types";
+import { proseSpans } from "../core/voice";
 import type { Api } from "./api";
 import { useBlob } from "./useBlob";
 
@@ -78,13 +80,18 @@ export function PathText({ path, className }: { path: string; className?: string
   return <span className={cn("min-w-0 font-mono text-xs wrap-anywhere", className)}>{path}</span>;
 }
 
+/** Words an agent wrote, with what it put between backticks drawn as code. */
+export function Prose({ text }: { text: string }): ReactNode {
+  return proseSpans(text).map((span, i) => (span.code ? <Code key={i}>{span.text}</Code> : span.text));
+}
+
 /** A plain list of sentences, as For, Against and the questions are. */
 export function Points({ items, className }: { items: readonly string[]; className?: string }) {
   return (
     <ul className={cn("grid min-w-0 list-disc gap-1.5 pl-5 text-sm/relaxed", className)}>
       {items.map((text, i) => (
         <li key={i} className="min-w-0 wrap-anywhere">
-          {text}
+          <Prose text={text} />
         </li>
       ))}
     </ul>

@@ -151,3 +151,5 @@ Warnings arrive with a saved commit, or from `validate` before one. Fix the ones
 | `unused_image` | An image no `item.json` names, which is not kept. Name it, or delete it. |
 | `out_of_scope` | An item thread rewrote an item other than its own. Keep the rewrite when your code change touched that item's files or Rob asked for it. Otherwise delete that item's folder from the copy before you commit, which leaves the item as it was. |
 | `empty_review` | The review has no items and this commit adds none. Write the first chapter's items before you commit. |
+| `over_limit` | A title, a summary, `open` or `excerpts` runs past its limit. Cut it, or split the item, as [the limits](voice.md#limits) say. |
+| `style` | A field holds an em dash, an en dash used as a dash, a curly quote, a banned word or a bold label that opens a line. The message names what it found. Rewrite the sentence as [the voice rules](voice.md#voice) say. |

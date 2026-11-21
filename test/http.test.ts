@@ -390,6 +390,53 @@ describe("an agent writes a review and the window reads it", () => {
     expect(listed.map((r) => [r.id, r.tally.total, r.generating])).toEqual([[id, 1, false]]);
   });
 
+  it("warns about an item that runs long or reads like a machine, and commits it all the same", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const pulled = await good(agent<PullResult>(ctx, "GET", `/v1/agent/reviews/${id}/pull?item=rename-helper`));
+    const questions = ["Keep the old name as an alias?", "Rename the tests too?", "Move the docs?", "Tell the other teams?"];
+    const files = { ...pulled.files, "items/rename-helper/item.json": itemJson({ ...RENAME, title: `The helper's file is renamed${", and renamed again".repeat(4)}`, summary: "We delve into the helper.", open: questions }) };
+    const warnings = [
+      ["over_limit", "warning", "items/rename-helper/item.json", "/title", "the title is 104 characters, over the limit of 90; cut it"],
+      ["over_limit", "warning", "items/rename-helper/item.json", "/open", "the item asks 4 open questions, over the limit of 3; keep the ones Rob must answer, or split the item"],
+      ["style", "warning", "items/rename-helper/item.json", "/summary", '"delve" is a banned word; use a plain one'],
+    ];
+    const lines = (result: CommitResult) => result.warnings.map((w) => [w.code, w.severity, w.file, w.pointer, w.message]);
+
+    const dry = await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/validate`, { thread: null, files }));
+    expect(dry.changed).toEqual(["rename-helper"]);
+    expect(lines(dry)).toEqual(warnings);
+    expect((await itemView(ctx, id, "rename-helper")).content.open).toEqual([]);
+
+    const committed = await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread: null, files }));
+    expect(committed.changed).toEqual(["rename-helper"]);
+    expect(lines(committed)).toEqual(warnings);
+    const stored = await itemView(ctx, id, "rename-helper");
+    expect(stored.content.open).toEqual(questions);
+    expect(stored.revision.n).toBe(2);
+  });
+
+  it("warns about a chapter whose title or blurb reads like a machine, and commits the chapters all the same", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const files = { "review.json": manifest(id, [{ n: 1, title: "The pivotal core", blurb: "The app's own code \u2014 and its constants." }, { n: 2, title: "Docs", blurb: "What is written down." }], ["app-constants", "rename-helper"]) };
+    const warnings = [
+      ["style", "warning", "review.json", "/chapters/0/title", '"pivotal" is a banned word; use a plain one'],
+      ["style", "warning", "review.json", "/chapters/0/blurb", "an em dash (\u2014); use a full stop or a comma"],
+    ];
+    const lines = (result: CommitResult) => result.warnings.map((w) => [w.code, w.severity, w.file, w.pointer, w.message]);
+    const chapters = async () => (await view(ctx, id)).chapters.map((c) => [c.n, c.title, c.blurb]);
+
+    const dry = await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/validate`, { thread: null, files }));
+    expect(lines(dry)).toEqual(warnings);
+    expect(await chapters()).toEqual([[1, "Core", "The app's own code."], [2, "Docs", "What is written down."]]);
+
+    const committed = await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread: null, files }));
+    expect(committed).toMatchObject({ created: [], changed: [], chapters: true });
+    expect(lines(committed)).toEqual(warnings);
+    expect(await chapters()).toEqual([[1, "The pivotal core", "The app's own code \u2014 and its constants."], [2, "Docs", "What is written down."]]);
+  });
+
   it("refuses a review of something that isn't there", async () => {
     const ctx = await setup();
     const body = { title: "T", base: "main", tip: "feature", thread: null, path: ctx.repo.root };
@@ -1940,6 +1987,7 @@ describe("the window's own routes", () => {
 
   it("imports a published guide as a new review, with its verdicts", async () => {
     const ctx = await setup();
+    const questions = ["Keep the notes?", "Move them?", "Date them?", "Sign them?"];
     const result = await good(
       agent<ImportResult>(ctx, "POST", "/v1/agent/import", {
         path: ctx.repo.root,
@@ -1951,7 +1999,7 @@ describe("the window's own routes", () => {
         files: {
           "review.json": manifest("guide", [{ n: 1, title: "Core", blurb: "" }], ["notes", "app-constants"]),
           "items/app-constants/item.json": itemJson(CONSTANTS),
-          "items/notes/item.json": itemJson({ title: "The notes stay", files: ["docs/notes.md"] }),
+          "items/notes/item.json": itemJson({ title: "The notes stay", summary: "The notes showcase the old layout.", open: questions, files: ["docs/notes.md"] }),
         },
         verdicts: [
           { item: "app-constants", state: "approved", note: "" },
@@ -1961,6 +2009,12 @@ describe("the window's own routes", () => {
       }),
     );
     expect(result).toMatchObject({ items: 2, approved: 1, drafts: 1 });
+    // An imported item is held to the same length and voice as a committed one, and comes over all the same.
+    expect(result.warnings.map((w) => [w.code, w.severity, w.file, w.pointer, w.message])).toEqual([
+      ["over_limit", "warning", "items/notes/item.json", "/open", "the item asks 4 open questions, over the limit of 3; keep the ones Rob must answer, or split the item"],
+      ["style", "warning", "items/notes/item.json", "/summary", '"showcase" is a banned word; use a plain one'],
+    ]);
+    expect((await itemView(ctx, result.review.id, "notes")).content.open).toEqual(questions);
     const v = await view(ctx, result.review.id);
     expect(v.items.map((i) => [i.id, i.approval.state, i.freshness])).toEqual([
       ["notes", "none", "current"],
@@ -1983,6 +2037,37 @@ describe("the window's own routes", () => {
     expect((await good(ui<UiPrefs>(ctx, "GET", "/v1/ui/prefs"))).threadMode).toBe("tip");
     expect((await view(ctx, id)).defaultMode).toBe("tip");
     expect((await good(ui<{ version: string; cli: string; skill: unknown }>(ctx, "GET", "/v1/ui/about"))).skill).toBeNull();
+  });
+
+  it("remembers which folds of an item page are open, and drops a stored id it doesn't know", async () => {
+    let ctx = await setup();
+    const folds = async () => (await good(ui<UiPrefs>(ctx, "GET", "/v1/ui/prefs"))).folds;
+    expect(await folds()).toEqual([]);
+    // The list comes back in page order, each fold once.
+    expect((await good(ui<UiPrefs>(ctx, "POST", "/v1/ui/prefs", { folds: ["tests", "ruling", "tests"] }))).folds).toEqual(["ruling", "tests"]);
+    expect(await folds()).toEqual(["ruling", "tests"]);
+    expect(await bad(ui(ctx, "POST", "/v1/ui/prefs", { folds: ["tests", "dives"] }))).toMatchObject({ status: 400, code: "usage" });
+    expect(await bad(ui(ctx, "POST", "/v1/ui/prefs", { folds: "tests" }))).toMatchObject({ status: 400, code: "usage" });
+    // A patch of another preference leaves the list as it was, and a patch of the list replaces it.
+    await good(ui<UiPrefs>(ctx, "POST", "/v1/ui/prefs", { panes: { viewer: 640 } }));
+    expect(await folds()).toEqual(["ruling", "tests"]);
+    expect((await good(ui<UiPrefs>(ctx, "POST", "/v1/ui/prefs", { folds: ["files"] }))).folds).toEqual(["files"]);
+
+    // Another build stored a list with an id this one doesn't know, and then a row that is no list at all.
+    const stored = async (value: unknown): Promise<UiPrefs> => {
+      open.splice(open.indexOf(ctx.server), 1);
+      await ctx.server.close();
+      const db = new DatabaseSync(dbFile(ctx.home));
+      try {
+        db.prepare("UPDATE ui_pref SET value_json = ? WHERE key = 'folds'").run(JSON.stringify(value));
+      } finally {
+        db.close();
+      }
+      ctx = { ...ctx, ...(await serve(ctx.home, ctx.bridge, ctx.logged)) };
+      return good(ui<UiPrefs>(ctx, "GET", "/v1/ui/prefs"));
+    };
+    expect(await stored(["tests", "dives", 7, "files"])).toMatchObject({ folds: ["tests", "files"], panes: { viewer: 640 } });
+    expect(await stored({ open: ["tests"] })).toMatchObject({ folds: [], panes: { viewer: 640 } });
   });
 
   it("notices a commit on the tip of a review the window has open, without being asked", async () => {

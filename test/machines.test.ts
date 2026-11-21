@@ -227,4 +227,13 @@ describe("a thread's first message", () => {
     expect(threadTitle({ kind: "review", purpose: "generate" }, null, "Storefront")).toBe("Write the review: Storefront");
     expect(threadTitle({ kind: "item", item: "x" as ItemId }, "y".repeat(200), "Storefront")).toHaveLength(80);
   });
+
+  it("takes the backticks off an item's title before it cuts it", () => {
+    const scope = { kind: "item", item: "basket-card" as ItemId } as const;
+    expect(threadTitle(scope, "`Card` owns its `header`", "Storefront")).toBe("Card owns its header");
+    // With the backticks left on, the cut at 80 would land inside the pair and leave one behind.
+    expect(threadTitle(scope, "Going back from a product page returns the shopper to the row that `restorePlace()` remembered", "Storefront")).toBe(
+      "Going back from a product page returns the shopper to the row that restorePlace…",
+    );
+  });
 });

@@ -11,9 +11,10 @@ A local Electron app that keeps a code review current. A review is a guide to ev
 
 The first review was a published page, a review guide for one long-running branch: 115 items in 11 chapters, each with a "Note for Claude" box, an Approve button and a Needs change button. That page was a snapshot. Its diffs and screenshots were fixed when it was published, and a note sat unread until a Claude session opened it.
 
-Review Assistant keeps the guide's layout and replaces what was frozen:
+Review Assistant keeps the guide's chapters and items and replaces what was frozen:
 
 - It reads diffs, line counts and the file map from git every time it shows them.
+- An item reads top down. The summary, the first screenshot pair, the questions for Rob and the two costliest risks come first. The rest sits in folds that start shut, and a fold Rob opens stays open on every item.
 - The note box and Needs change are now a thread composer. Sending starts a T3 thread whose first message names the item.
 - "Changed since you approved" and "these words are behind the code" are worked out from the files each item lists.
 
@@ -57,8 +58,8 @@ npm run typecheck
 npm start            # builds, then opens the app
 npm run seed         # opens the app on a temp home with a demo review
 npm run verify:1     # the built CLI and the headless server against a temp repo and a fake T3
-npm run verify:2     # the Electron app: a thread from start to merge, an approval, then settle and delete
-npm run lint:skill   # the skill against the CLI, the validator and the issue codes
+npm run verify:2     # the Electron app: an item's skim layer and folds, a thread from start to merge, an approval, then settle and delete
+npm run lint:skill   # the skill against the CLI, the validator, the issue codes and the voice rules
 npm run lint:design  # renderer classes stay on the closed scales and colour tokens
 ```
 
@@ -72,7 +73,7 @@ A thread the app starts also carries the command's own path in its first message
 
 ## The skill
 
-`skills/use-review` teaches an agent the CLI, the two kinds of thread, and how to write an item. The app copies it to `~/.claude/skills/use-review` each time it starts, so the skill always matches the app. Settings can turn that off, and an app running on a `REVIEW_HOME` leaves your skills alone. A copy you changed is moved to `~/.claude/skill-backups` first.
+`skills/use-review` teaches an agent the CLI, the two kinds of thread, and how to write an item. Its `references/voice.md` gives the length and the voice an item's words are held to, and `review validate` and `review commit` warn about an item that breaks them without refusing it. The app copies it to `~/.claude/skills/use-review` each time it starts, so the skill always matches the app. Settings can turn that off, and an app running on a `REVIEW_HOME` leaves your skills alone. A copy you changed is moved to `~/.claude/skill-backups` first.
 
 From a checkout, `npm run install-skill` does the same copy. `npm run install-skill -- --dry-run` says what it would do and writes nothing.
 
@@ -87,7 +88,7 @@ review import <guide.html> --project <repo folder> [--base <ref>] [--tip <ref>] 
 - `--verdicts` takes the guide's saved verdicts as one JSON object keyed by item id, each value `{ "state": "approved" | "changes", "note": "…" }`. An approved item comes over approved, and a Needs change note becomes a draft in that item's thread composer, ready to send.
 - An import always makes a new review.
 
-The guide's baked diffs, its file map and each item's `rev` fingerprint are left behind, because the app reads all three from git. The importer prints a warning for anything else it could not carry over.
+The guide's baked diffs, its file map and each item's `rev` fingerprint are left behind, because the app reads all three from git. The importer prints a warning for anything else it could not carry over, and the length and voice warnings an imported item draws.
 
 ## What v0.1 leaves out
 

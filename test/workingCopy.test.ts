@@ -79,6 +79,38 @@ describe("parseWorkingCopy", () => {
     expect(empty.warnings.map((w) => w.code)).toEqual(["no_files"]);
   });
 
+  it("warns about an item's length and voice, and still takes the item", () => {
+    const copy = parsed({
+      "review.json": manifest(),
+      "items/colours/item.json": item({
+        summary: "Each colour has a job. The job names it. Dark has its own values. Light kept its greys. Nothing else moved.",
+        cons: ["No test checks contrast.", "The old names are gone \u2014 no alias catches them."],
+        excerpts: [{ file: "src/colors.css", caption: "The tokens.", before: "--indigo: #4f46e5; /* \u2014 */", after: "--accent: #4f46e5;" }],
+      }),
+    });
+    expect(copy.items.map((i) => i.id)).toEqual(["colours"]);
+    expect(copy.warnings).toEqual([
+      { code: "over_limit", severity: "warning", message: "the summary is 5 sentences, over the limit of 3; cut it, or split the item", file: "items/colours/item.json", pointer: "/summary" },
+      { code: "style", severity: "warning", message: "an em dash (\u2014); use a full stop or a comma", file: "items/colours/item.json", pointer: "/cons/1" },
+    ]);
+  });
+
+  it("warns about a chapter's voice in its title and its blurb, and still takes the chapters", () => {
+    const chapters = [
+      { n: 1, title: "Foundations", blurb: "Tokens." },
+      { n: 2, title: "A vibrant new look", blurb: "Buttons and cards \u2014 and the spinner." },
+      // A chapter is held to no length, and what sits between backticks is code.
+      { n: 3, title: "T".repeat(120), blurb: "One. Two. Three. Four. It calls `leverage()`." },
+    ];
+    const copy = parsed({ "review.json": manifest({ chapters }), "items/colours/item.json": item() });
+    expect(copy.warnings).toEqual([
+      { code: "style", severity: "warning", message: '"vibrant" is a banned word; use a plain one', file: "review.json", pointer: "/chapters/1/title" },
+      { code: "style", severity: "warning", message: "an em dash (\u2014); use a full stop or a comma", file: "review.json", pointer: "/chapters/1/blurb" },
+    ]);
+    expect(copy.chapters).toEqual(chapters);
+    expect(copy.items.map((i) => i.id)).toEqual(["colours"]);
+  });
+
   it("reports every problem at once, each keyed by its file", () => {
     expect(
       issuesOf({

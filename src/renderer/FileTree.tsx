@@ -5,6 +5,7 @@ import { Count } from "@/components/ui/count";
 import { Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import type { ItemId, ItemListing, ReviewView } from "../core/types";
+import { plainProse } from "../core/voice";
 import { Lines } from "./page";
 import { FILE_STATE, FileMark, StatusMark } from "./status";
 import { ancestors, buildTree, type TreeDir, type TreeFile, type TreeFilter } from "./tree";
@@ -54,7 +55,7 @@ function FileRow({
                     data-file-item={id}
                   >
                     <StatusMark status={item?.status ?? "none"} className="mt-px" />
-                    <span className="line-clamp-2 min-w-0">{item?.title ?? id}</span>
+                    <span className="line-clamp-2 min-w-0">{item === undefined ? id : plainProse(item.title)}</span>
                   </button>
                 </li>
               );

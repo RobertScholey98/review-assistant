@@ -81,6 +81,22 @@ try {
   const replay = cli(env, ["commit", id, "--from", copy, "--thread", AGENT]);
   check("committing again changes nothing", replay.code === 0 && replay.stdout.includes("nothing changed; 2 items unchanged"), said(replay));
 
+  // ---- words that run long, or read like a machine, are warned about and taken all the same ----
+  const wordy = "A new file exports a flag. It is true. Nothing reads it yet. Tests will leverage it soon.";
+  write(copy, "items/added-flag/item.json", JSON.stringify({ chapter: 1, title: "A flag is added", summary: wordy, files: ["src/added.ts"] }));
+  const warned = cli(env, ["validate", id, "--from", copy]);
+  check(
+    "review validate warns about a summary over its limit and a banned word, and exits 0",
+    warned.code === 0 &&
+      warned.stdout.includes("items/added-flag/item.json#/summary: warning over_limit: the summary is 4 sentences, over the limit of 3; cut it, or split the item") &&
+      warned.stdout.includes('items/added-flag/item.json#/summary: warning style: "leverage" is a banned word; use a plain one') &&
+      warned.stdout.includes("ok: would rewrite added-flag"),
+    said(warned),
+  );
+  const taken = cli(env, ["commit", id, "--from", copy, "--thread", AGENT]);
+  check("review commit prints the same warnings and commits the item", taken.code === 0 && taken.stdout.includes("warning over_limit:") && taken.stdout.includes("warning style:") && taken.stdout.includes("rewrote added-flag"), said(taken));
+  check("the committed words are the ones warned about", (await ui.item(id, "added-flag")).content.summary === wordy);
+
   let view = await ui.view(id);
   check("the window reads the items in review.json's order", view.items.map((i) => i.id).join() === "app-constants,added-flag", JSON.stringify(view.items.map((i) => i.id)));
   check("the file map is read from git, with the file no item covers", view.files.map((f) => `${f.path}:${f.items.length}`).join() === "legacy.txt:0,src/added.ts:1,src/app.ts:1", JSON.stringify(view.files));

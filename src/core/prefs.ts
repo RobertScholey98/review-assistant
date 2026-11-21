@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ThreadMode } from "./types";
+import { FOLD_SECTIONS, type FoldId, type ThreadMode } from "./types";
 
 /**
  * How Rob left the window, and what he chose in Settings. The window's origin changes with each launch's port, so its
@@ -12,6 +12,8 @@ export type UiPrefs = {
   readonly diff: DiffPrefs;
   /** The mode the thread composer starts on: Rob's last choice. */
   readonly threadMode: ThreadMode;
+  /** The folds of an item page Rob has open, in page order. A fold he opens on one item is open on every item. */
+  readonly folds: readonly FoldId[];
   readonly settings: AppSettings;
 };
 
@@ -37,6 +39,8 @@ export type UiPrefsPatch = {
   readonly panes?: { readonly sidebar?: number; readonly viewer?: number };
   readonly diff?: DiffPrefs;
   readonly threadMode?: ThreadMode;
+  /** Replaces the list of open folds. */
+  readonly folds?: readonly FoldId[];
   readonly settings?: Partial<AppSettings>;
 };
 
@@ -44,12 +48,15 @@ export const NO_PREFS: UiPrefs = {
   panes: { sidebar: null, viewer: null },
   diff: DEFAULT_DIFF,
   threadMode: "worktree",
+  folds: [],
   settings: DEFAULT_SETTINGS,
 };
 
 const width = z.number().int().min(120).max(2400);
 const diff: z.ZodType<DiffPrefs> = z.strictObject({ layout: z.enum(["split", "unified"]), wrap: z.boolean() });
 const threadMode = z.enum(["worktree", "tip"]);
+/** The folds among `ids` that the app knows, each once and in page order. */
+const knownFolds = (ids: readonly unknown[]): FoldId[] => FOLD_SECTIONS.filter((id) => ids.includes(id));
 
 /** One schema per setting, so each stored row reads back on its own and a bad one costs only itself. */
 const SETTING = {
@@ -63,6 +70,7 @@ export const uiPrefsPatch: z.ZodType<UiPrefsPatch> = z.strictObject({
   panes: z.strictObject({ sidebar: width.optional(), viewer: width.optional() }).optional(),
   diff: diff.optional(),
   threadMode: threadMode.optional(),
+  folds: z.array(z.enum(FOLD_SECTIONS)).optional(),
   settings: z.strictObject(SETTING).partial().optional(),
 });
 
@@ -77,6 +85,7 @@ export function prefRows(patch: UiPrefsPatch): [key: string, value: unknown][] {
   if (patch.panes?.viewer !== undefined) rows.push(["pane.viewer", patch.panes.viewer]);
   if (patch.diff !== undefined) rows.push(["diff", patch.diff]);
   if (patch.threadMode !== undefined) rows.push(["thread.mode", patch.threadMode]);
+  if (patch.folds !== undefined) rows.push(["folds", knownFolds(patch.folds)]);
   for (const [name, value] of namedSettings(patch.settings)) rows.push([`setting.${name}`, value]);
   return rows;
 }
@@ -100,6 +109,9 @@ export function readPrefs(rows: readonly { readonly key: string; readonly json: 
     } else if (key === "thread.mode") {
       const m = threadMode.safeParse(value);
       if (m.success) prefs = { ...prefs, threadMode: m.data };
+    } else if (key === "folds") {
+      // An id another build stored and this one doesn't know is dropped, and the rest of the list stands.
+      if (Array.isArray(value)) prefs = { ...prefs, folds: knownFolds(value) };
     } else if (key.startsWith("setting.")) {
       const name = key.slice(8);
       const s = isSetting(name) ? SETTING[name].safeParse(value) : null;
@@ -115,6 +127,7 @@ export function applyPrefs(prefs: UiPrefs, patch: UiPrefsPatch): UiPrefs {
     panes: { ...prefs.panes, ...patch.panes },
     diff: patch.diff ?? prefs.diff,
     threadMode: patch.threadMode ?? prefs.threadMode,
+    folds: patch.folds === undefined ? prefs.folds : knownFolds(patch.folds),
     settings: { ...prefs.settings, ...Object.fromEntries(namedSettings(patch.settings)) },
   };
 }

@@ -2,7 +2,8 @@
 //   - its frontmatter and its links
 //   - every `review` command and flag it names is in `review --help`
 //   - every issue and failure code the server can send has a row in the loop reference, and no row names a code that is gone
-//   - its worked example is a working copy the server's own validator accepts
+//   - its voice reference lists the validator's banned words and limits exactly, and keeps to its own rules
+//   - its worked example is a working copy the server's own validator accepts, and draws no warning
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -120,13 +121,71 @@ for (const code of rows) {
   expect(issueCodes.includes(code) || failureCodes.includes(code) || freshness.includes(code), `review-loop.md's row \`${code}\` is a code src/core/types.ts still has`);
 }
 
+// ---- the validator, bundled as the server runs it ----
+
+const bundles = join(repo, "dist", "lint-skill");
+mkdirSync(bundles, { recursive: true });
+await build({
+  entryPoints: ["workingCopy", "voice"].map((name) => join(repo, "src", "core", `${name}.ts`)),
+  outdir: bundles,
+  outExtension: { ".js": ".mjs" },
+  bundle: true,
+  format: "esm",
+  platform: "node",
+  target: "node22",
+  logLevel: "error",
+});
+const bundled = (name) => import(`${pathToFileURL(join(bundles, `${name}.mjs`)).href}?${Date.now()}`);
+const { parseWorkingCopy } = await bundled("workingCopy");
+const { BANNED_WORDS, LIMITS, styleFindings } = await bundled("voice");
+
+// ---- the voice reference ----
+
+/** Each key of the validator's LIMITS: the field its row in voice.md names, and the unit the row counts in. */
+const LIMIT_ROWS = {
+  title: { field: "title", unit: "characters" },
+  summarySentences: { field: "summary", unit: "sentences" },
+  open: { field: "open", unit: "questions" },
+  excerpts: { field: "excerpts", unit: "excerpts" },
+};
+
+const voiceFile = join(skill, "references", "voice.md");
+expect(existsSync(voiceFile), "references/voice.md is there");
+expect(Array.isArray(BANNED_WORDS) && typeof styleFindings === "function" && LIMITS !== undefined, "src/core/voice.ts exports BANNED_WORDS, LIMITS and styleFindings");
+if (existsSync(voiceFile) && Array.isArray(BANNED_WORDS) && typeof styleFindings === "function" && LIMITS !== undefined) {
+  const voice = read(voiceFile);
+  const block = /^```banned-words\n([\s\S]*?)\n```$/m.exec(voice);
+  expect(block !== null, "voice.md lists the banned words in one fenced block marked banned-words");
+  const listed = (block?.[1] ?? "").split(/[\s,]+/).filter(Boolean);
+  const missing = BANNED_WORDS.filter((word) => !listed.includes(word));
+  const extra = listed.filter((word) => !BANNED_WORDS.includes(word));
+  expect(missing.length === 0, `voice.md lists every banned word of src/core/voice.ts; it lacks ${missing.join(", ")}`);
+  expect(extra.length === 0, `voice.md lists only the banned words of src/core/voice.ts; it adds ${extra.join(", ")}`);
+  expect(new Set(listed).size === listed.length, "voice.md lists each banned word once");
+
+  // The table has one row for each key of LIMITS, in its order, and a row's whole text is checked: the field, the
+  // number and the unit. A key with no entry in LIMIT_ROWS fails, so a new limit can't go untaught.
+  const table = /^\| Field \| Limit \|\n\|[-|]+\|\n((?:\|.*\n)*)/m.exec(voice);
+  expect(table !== null, "voice.md has a table of limits headed | Field | Limit |");
+  const rows = (table?.[1] ?? "").split("\n").filter(Boolean);
+  const expected = Object.entries(LIMITS).map(([key, limit]) => {
+    const row = LIMIT_ROWS[key];
+    expect(row !== undefined, `scripts/lint-skill.mjs names the field and the unit of LIMITS.${key} in LIMIT_ROWS`);
+    return row === undefined ? `| \`${key}\` | ${limit} |` : `| \`${row.field}\` | ${limit} ${row.unit} |`;
+  });
+  expect(JSON.stringify(rows) === JSON.stringify(expected), `voice.md's table of limits has the rows\n  ${expected.join("\n  ")}\ngot\n  ${rows.join("\n  ")}`);
+
+  // Its own prose keeps to the rules it gives. The fenced list of banned words is the one place they may stand.
+  const prose = voice.replace(/^```[\s\S]*?^```$/gm, "");
+  for (const text of prose.split("\n")) {
+    for (const finding of styleFindings(text)) expect(false, `${shown(voiceFile)}: its own prose breaks a rule: ${finding.message} in "${text.slice(0, 60)}"`);
+  }
+  console.log(`voice.md: ${listed.length} banned words, limits ${rows.map((row) => row.replace(/^\| `(.+)` \| (.+) \|$/, "$1 $2")).join(", ")}`);
+}
+
 // ---- the worked example ----
 
 const example = join(skill, "references", "example");
-const bundle = join(repo, "dist", "lint-skill", "workingCopy.mjs");
-mkdirSync(dirname(bundle), { recursive: true });
-await build({ entryPoints: [join(repo, "src", "core", "workingCopy.ts")], outfile: bundle, bundle: true, format: "esm", platform: "node", target: "node22", logLevel: "error" });
-const { parseWorkingCopy } = await import(`${pathToFileURL(bundle).href}?${Date.now()}`);
 expect(typeof parseWorkingCopy === "function", "src/core/workingCopy.ts exports parseWorkingCopy");
 if (typeof parseWorkingCopy === "function") {
   const copy = {};
