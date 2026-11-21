@@ -1,4 +1,4 @@
-import { ArrowRight, FileSearch } from "lucide-react";
+import { ArrowRight, CircleCheck, FileSearch } from "lucide-react";
 import { Fragment, useState } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -47,7 +47,8 @@ const PURPOSE: Record<ThreadPurpose, string> = { generate: "To write the review"
 
 /**
  * One review at a glance: how far it has got, which threads are open, what nothing covers yet, and its chapters.
- * It is also where a thread about the review as a whole starts.
+ * It is also where a thread about the review as a whole starts, and where Rob settles it. A settled review says so in
+ * place of everything git would tell, and offers the two ways on: Bring back and Delete.
  */
 export function Overview({
   review,
@@ -59,6 +60,8 @@ export function Overview({
   onUncovered,
   mode,
   onMode,
+  onSettle,
+  onDelete,
 }: {
   review: ReviewView;
   act: Act;
@@ -71,8 +74,13 @@ export function Overview({
   onUncovered: () => void;
   mode: ThreadMode;
   onMode: (mode: ThreadMode) => void;
+  /** Asks first. */
+  onSettle: () => void;
+  /** Asks first. */
+  onDelete: () => void;
 }) {
   const { base, tip } = review.review;
+  const settled = review.review.settledAt !== null;
   const t = review.tally;
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -107,6 +115,7 @@ export function Overview({
         onDiff={openBranch}
         viewing={viewer?.kind === "diff" && viewer.thread === th.n ? viewer.path : null}
         titled={scope.kind === "review"}
+        settled={settled}
         lead={
           scope.kind === "review" ? (
             <p className="text-sm font-medium" data-thread-purpose={scope.purpose}>
@@ -140,10 +149,39 @@ export function Overview({
             }
           />
         </div>
-        <EditReview review={review} act={act} open={editing} onOpenChange={setEditing} />
+        <span className="flex shrink-0 items-center gap-1">
+          {!settled && (
+            <Button variant="ghost" size="xs" onClick={onSettle} data-settle-review>
+              <CircleCheck aria-hidden />
+              Settle
+            </Button>
+          )}
+          <EditReview review={review} act={act} open={editing} onOpenChange={setEditing} />
+        </span>
       </header>
 
-      {review.git.kind === "unavailable" && (
+      {settled && (
+        <Callout
+          tone="info"
+          heading="This review is settled"
+          actions={
+            <>
+              <Button onClick={() => void act({ kind: "settle", settled: false })} data-bring-back-review>
+                Bring back
+              </Button>
+              <Button variant="ghost" onClick={onDelete} data-delete-settled>
+                Delete
+              </Button>
+            </>
+          }
+          data-banner="settled"
+        >
+          <p>Its diffs are not read while it is settled, so line counts, the file map and each branch's state are missing. Your approvals and the items' words are as you left them.</p>
+          <p>Bring it back to review it again. Its threads stay closed.</p>
+        </Callout>
+      )}
+
+      {!settled && review.git.kind === "unavailable" && (
         <Callout
           tone="danger"
           heading="Git can't read this review's branches"
@@ -171,15 +209,21 @@ export function Overview({
               <FileSearch aria-hidden />
             </EmptyMedia>
             <EmptyTitle>This review has no items yet</EmptyTitle>
-            <EmptyDescription>
-              An agent writes them from the diff. Start a thread here, or run <Code>/use-review</Code> in a T3 thread on {review.project.name}.
-            </EmptyDescription>
+            {settled ? (
+              <EmptyDescription>It was settled before an agent wrote any. Bring it back to start a thread that writes them.</EmptyDescription>
+            ) : (
+              <EmptyDescription>
+                An agent writes them from the diff. Start a thread here, or run <Code>/use-review</Code> in a T3 thread on {review.project.name}.
+              </EmptyDescription>
+            )}
           </EmptyHeader>
-          <EmptyContent>
-            <Button variant="accent" disabled={busy} onClick={() => void start("generate", GENERATE)} data-start-generate>
-              Start a thread to write it
-            </Button>
-          </EmptyContent>
+          {!settled && (
+            <EmptyContent>
+              <Button variant="accent" disabled={busy} onClick={() => void start("generate", GENERATE)} data-start-generate>
+                Start a thread to write it
+              </Button>
+            </EmptyContent>
+          )}
         </Empty>
       ) : (
         <section className="grid min-w-0 gap-4 rounded-lg bg-card p-4 shadow-xs ring-1 ring-border" data-section="progress">
@@ -191,16 +235,18 @@ export function Overview({
             {review.git.kind === "ok" && <Stat value={filesDone} of={covered.length} label="files with every item approved" />}
           </div>
           <Meter tally={t} className="h-2" />
-          <div className="flex flex-wrap items-center gap-2">
-            {onNext === null ? (
-              <span className="text-sm text-fg-muted">Every item is approved or in a thread.</span>
-            ) : (
-              <Button variant="accent" onClick={onNext} data-continue>
-                {t.approved + t.stale + t.inThread > 0 ? "Continue reviewing" : "Start reviewing"}
-                <ArrowRight data-icon="inline-end" aria-hidden />
-              </Button>
-            )}
-          </div>
+          {!settled && (
+            <div className="flex flex-wrap items-center gap-2">
+              {onNext === null ? (
+                <span className="text-sm text-fg-muted">Every item is approved or in a thread.</span>
+              ) : (
+                <Button variant="accent" onClick={onNext} data-continue>
+                  {t.approved + t.stale + t.inThread > 0 ? "Continue reviewing" : "Start reviewing"}
+                  <ArrowRight data-icon="inline-end" aria-hidden />
+                </Button>
+              )}
+            </div>
+          )}
         </section>
       )}
 
@@ -297,6 +343,7 @@ export function Overview({
             tipCheckout={review.tipCheckout}
             busy={busy}
             onSend={() => void start("general", text.trim()).then((started) => started && setText(""))}
+            settled={settled}
           />
         </Section>
       )}

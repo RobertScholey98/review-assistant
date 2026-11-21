@@ -31,7 +31,9 @@ Handle with the use-review skill: run `review context r_8f2k3a`.
 If `review` is not on your PATH, run it as `node "C:\…\bin\review.mjs"`.
 ```
 
-The first line names the review, the thread's number in it, and the scope: `item <id>`, `review`, `generate` or `cover`. Rob's words follow. `context` repeats all of it and adds what the message can't hold: the mode, the branch, whether the thread is closed, the refs as they resolve now, the item's files as the diff has them, each item's freshness, the uncovered files, and `next`.
+The first line names the review, the thread's number in it, and the scope: `item <id>`, `review`, `generate`, `cover` or `settled`. Rob's words follow. `context` repeats all of it and adds what the message can't hold: the mode, the branch, whether the thread is closed, the refs as they resolve now, the item's files as the diff has them, each item's freshness, the uncovered files, and `next`.
+
+`settled` is the one scope with nothing to read or commit. It arrives in a thread that already did its work, when Rob settles the review: settle this T3 thread and stop, as the skill's **Settle the thread** says.
 
 ## Modes
 
@@ -91,11 +93,29 @@ Three rules follow from the fingerprint:
 
 ## A closed thread
 
-Rob can close a thread while you still work in it, and a thread is closed too when its item is approved or removed. `context` then prints `closed` on the thread's line, and `--json` gives `"closed": true` in `thread`.
+Rob can close a thread while you still work in it. A thread is closed too when its item is approved or removed, and when Rob settles the review. It stays closed when he brings the review back. `context` then prints `closed` on the thread's line, and `--json` gives `"closed": true` in `thread`.
 
 - On a thread in its own worktree, the item you commit reads `behind`, because a closed thread's branch never makes an item `pending`. That is expected. Another commit of the code or of the item changes nothing, so make none for it.
 - Finish what Rob asked. Commit the code once and the item once, as on an open thread.
 - Say in the reply that the thread was closed, so Rob knows why the item reads behind.
+- When the item the thread was started for was removed, `context` says so, and prints no item and no `next`. With `--json`, `item` is null and `next` is empty. There is nothing to rewrite, so commit no item, and say in the reply that the item is no longer in the review.
+
+## A settled review
+
+Rob settles a review when its work is done. A settled review is frozen. The app reads no git for it and takes no change to it until Rob brings it back. Settling closes every thread of the review, and sends each one T3 has the `settled` message.
+
+That message arrives as your next turn, so a turn already under way can find the review settled first. Two answers say so:
+
+- `review context` says the review is settled, and that there is nothing to do but settle this T3 thread and stop. It prints no diff and no `next`. With `--json`, `review.settledAt` is a time, `git` is `{ "kind": "unavailable", "reason": "settled" }`, every item's freshness is `unknown` and `next` is empty.
+- `review validate`, `review commit` and `review remove` exit 1 with `invalid_action` and the message "This review is settled. Rob brings it back before anything more is committed to it." Nothing was saved.
+
+On either answer:
+
+- Stop committing. Don't run `review validate`, `review commit` or `review remove` again, and change no more code.
+- Settle this T3 thread and reply in one line, as the skill's **Settle the thread** says in its steps 2 and 3.
+- When `context` says this thread is not one the review knows, the thread is not the review's to settle. `context` then says not to settle it. Leave it as it is, and tell Rob in one line that the review is settled.
+
+`review pull` and `review list` still answer on a settled review, and `list` marks it `(settled)`.
 
 ## Responses
 
@@ -106,6 +126,7 @@ Errors mean nothing was saved:
 | `validation_failed` | Fix every listed issue, then commit again. |
 | `not_found` | The review or item id is wrong. Run `review list` for reviews, or `review context <review>` for its items. |
 | `git_unavailable` | Git couldn't read the repo or one of the review's refs. Tell Rob which in one line and stop. |
+| `invalid_action` | Rob settled the review, and it takes nothing more until he brings it back. Stop committing and follow **A settled review** above. |
 | `usage` | Fix the command. |
 
 Each issue names its file, and a JSON pointer when it is about one field:

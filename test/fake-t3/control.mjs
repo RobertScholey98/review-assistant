@@ -17,6 +17,8 @@ export function fakeT3(statePath) {
   return {
     /** Every thread the fake has started, newest last. */
     started: () => load().started ?? [],
+    /** Every message a thread got after its first, newest last. */
+    sent: () => load().sent ?? [],
     /** `true` fails every command, a list fails the commands it names, `false` fails none. */
     setFail: (fail) => save({ ...load(), fail }),
     /** The commands that wait until they are let go, by a call with an empty list. */

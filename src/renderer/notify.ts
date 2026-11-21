@@ -13,7 +13,7 @@ export function alertsBetween(before: readonly ReviewListing[], after: readonly 
   const was = new Map(before.map((r) => [r.id, r]));
   return after.flatMap((r): Alert[] => {
     const prev = was.get(r.id);
-    if (prev === undefined || r.archivedAt !== null || r.threads.failed <= prev.threads.failed) return [];
+    if (prev === undefined || r.settledAt !== null || r.threads.failed <= prev.threads.failed) return [];
     return [{ review: r.id, title: "A thread couldn't start", body: `${r.title} · Open it to retry` }];
   });
 }

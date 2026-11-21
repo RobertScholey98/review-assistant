@@ -65,11 +65,11 @@ export function AppSidebar({
 
 export type ProjectGroup = { readonly projectId: ProjectId; readonly label: string; readonly reviews: readonly ReviewListing[] };
 
-/** Reviews by project, each group and its rows from the most recently active. Archived reviews are left out. */
+/** Reviews by project, each group and its rows from the most recently active. Settled reviews are left out. */
 export function groupByProject(reviews: readonly ReviewListing[]): ProjectGroup[] {
   const groups = new Map<ProjectId, ReviewListing[]>();
   for (const r of reviews) {
-    if (r.archivedAt !== null) continue;
+    if (r.settledAt !== null) continue;
     groups.set(r.projectId, [...(groups.get(r.projectId) ?? []), r]);
   }
   const latest = (list: readonly ReviewListing[]) => list.reduce((at, r) => (r.activeAt > at ? r.activeAt : at), "");
@@ -103,7 +103,7 @@ export function HomePanel({
   onNew: () => void;
 }) {
   const groups = useMemo(() => groupByProject(reviews ?? []), [reviews]);
-  const archived = useMemo(() => (reviews ?? []).filter((r) => r.archivedAt !== null), [reviews]);
+  const settled = useMemo(() => (reviews ?? []).filter((r) => r.settledAt !== null), [reviews]);
   const now = useNow();
   return (
     <SidebarContent className="animate-in pb-8 duration-200 fade-in-0 slide-in-from-left-3" data-sidebar-panel="home" onKeyDown={(e) => arrowFocus(e, "[data-home-row], [data-review-row]")}>
@@ -149,7 +149,7 @@ export function HomePanel({
             </SidebarGroup>
           ))}
         </div>
-      ) : groups.length === 0 && archived.length === 0 ? (
+      ) : groups.length === 0 && settled.length === 0 ? (
         <p className="px-4 py-3 text-sm/relaxed text-fg-muted">Reviews you start appear here.</p>
       ) : (
         groups.map((group) => (
@@ -173,19 +173,19 @@ export function HomePanel({
           </Collapsible>
         ))
       )}
-      {archived.length > 0 && (
-        <Collapsible render={<SidebarGroup className="py-1" data-archived-group />}>
+      {settled.length > 0 && (
+        <Collapsible render={<SidebarGroup className="py-1" data-settled-group />}>
           <SidebarGroupLabel render={<CollapsibleTrigger />} className="group/label w-full cursor-pointer gap-1 hover:bg-hover hover:text-fg">
-            <Truncate>Archived</Truncate>
+            <Truncate>Settled</Truncate>
             <span className="ml-auto flex shrink-0 items-center gap-1.5">
-              <Count>{archived.length}</Count>
+              <Count>{settled.length}</Count>
               <ChevronRight aria-hidden className={GROUP_CHEVRON} />
             </span>
           </SidebarGroupLabel>
           <CollapsibleContent>
             <SidebarGroupContent>
               <SidebarMenu>
-                {archived.map((r) => (
+                {settled.map((r) => (
                   <ReviewRow key={r.id} review={r} now={now} active={r.id === current} onOpen={() => onReview(r.id)} />
                 ))}
               </SidebarMenu>
@@ -199,13 +199,13 @@ export function HomePanel({
 
 /** One line: the title, a mark when a thread of it couldn't start, and how long ago it last moved. */
 function ReviewRow({ review: r, now, active, onOpen }: { review: ReviewListing; now: number; active: boolean; onOpen: () => void }) {
-  const archived = r.archivedAt !== null;
+  const settled = r.settledAt !== null;
   return (
     <SidebarMenuItem>
-      <SidebarMenuButton isActive={active} tone={archived ? "quiet" : "default"} onClick={onOpen} data-review-row={r.id}>
+      <SidebarMenuButton isActive={active} tone={settled ? "quiet" : "default"} onClick={onOpen} data-review-row={r.id}>
         <Truncate className="flex-1">{r.title}</Truncate>
         <span className="flex shrink-0 items-center gap-1.5 text-xs font-normal text-fg-muted tabular-nums">
-          {!archived && r.threads.failed > 0 && (
+          {!settled && r.threads.failed > 0 && (
             <>
               <StatusMark status="failed" />
               <span className="sr-only">
@@ -213,7 +213,7 @@ function ReviewRow({ review: r, now, active, onOpen }: { review: ReviewListing; 
               </span>
             </>
           )}
-          <span>{age(r.archivedAt ?? r.activeAt, now)}</span>
+          <span>{age(r.settledAt ?? r.activeAt, now)}</span>
         </span>
       </SidebarMenuButton>
     </SidebarMenuItem>

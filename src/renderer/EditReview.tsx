@@ -9,7 +9,8 @@ import type { Act } from "./Threads";
 
 /**
  * The review's title and its two branches. Pointing it at other branches is the way back when git can no longer read
- * one of them, such as after a branch is renamed. Approvals, threads and the items' words are kept either way.
+ * one of them, such as after a branch is renamed. Approvals, threads and the items' words are kept either way. A
+ * settled review keeps its branches, so only its title can change.
  */
 export function EditReview({ review, act, open, onOpenChange }: { review: ReviewView; act: Act; open: boolean; onOpenChange: (open: boolean) => void }) {
   const r = review.review;
@@ -17,6 +18,7 @@ export function EditReview({ review, act, open, onOpenChange }: { review: Review
   const [base, setBase] = useState(r.base);
   const [tip, setTip] = useState(r.tip);
   const [saving, setSaving] = useState(false);
+  const settled = r.settledAt !== null;
   // Each opening starts from the review as it is now.
   useEffect(() => {
     if (!open) return;
@@ -48,7 +50,10 @@ export function EditReview({ review, act, open, onOpenChange }: { review: Review
         }
       />
       <PopoverContent size="md" align="end">
-        <PopoverHeader heading="Edit the review" description="Changing a branch changes what the review compares. Approvals, threads and the items' words are kept." />
+        <PopoverHeader
+          heading="Edit the review"
+          description={settled ? "This review is settled, so only its title can change. Bring it back to change a branch." : "Changing a branch changes what the review compares. Approvals, threads and the items' words are kept."}
+        />
         <label className="grid gap-1.5">
           <FieldLabel>Title</FieldLabel>
           <Input value={title} onChange={(e) => setTitle(e.target.value)} data-edit-title />
@@ -56,11 +61,11 @@ export function EditReview({ review, act, open, onOpenChange }: { review: Review
         <div className="flex gap-3">
           <label className="grid min-w-0 flex-1 gap-1.5">
             <FieldLabel>Tip</FieldLabel>
-            <Input value={tip} onChange={(e) => setTip(e.target.value)} spellCheck={false} className="font-mono" data-edit-tip />
+            <Input value={tip} onChange={(e) => setTip(e.target.value)} spellCheck={false} disabled={settled} className="font-mono" data-edit-tip />
           </label>
           <label className="grid min-w-0 flex-1 gap-1.5">
             <FieldLabel>Base</FieldLabel>
-            <Input value={base} onChange={(e) => setBase(e.target.value)} spellCheck={false} className="font-mono" data-edit-base />
+            <Input value={base} onChange={(e) => setBase(e.target.value)} spellCheck={false} disabled={settled} className="font-mono" data-edit-base />
           </label>
         </div>
         <PopoverFooter hint={why ?? undefined}>

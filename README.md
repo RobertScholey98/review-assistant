@@ -41,6 +41,8 @@ The app starts the thread and asks T3 for its link. If T3 gives none, the app as
 - A worktree thread whose branch is merged into the tip reads merged and is no longer open. It is open again by itself once its branch has a new commit.
 - Approving an item closes every thread of it that isn't closed, a merged one too. Rob can reopen a thread he or an approval closed.
 
+When the work is done, Rob settles the review. The window asks first, and warns when an open thread's branch isn't merged into the tip. Settling closes the review's threads, sends each of their T3 threads one message that asks its agent to settle that thread, and stops reading git for the review. An agent can no longer commit to it. A settled review can be brought back, or deleted for good. Once the base holds the tip and every item is approved, the review's card says "Merged into `<base>`" and offers Settle. The app never settles a review by itself.
+
 When the agent changes the code, it rewrites the item through the CLI and the window updates at once. The app talks to T3 only through the `t3` CLI, in `src/core/bridge/t3.ts`.
 
 ## Develop
@@ -55,7 +57,7 @@ npm run typecheck
 npm start            # builds, then opens the app
 npm run seed         # opens the app on a temp home with a demo review
 npm run verify:1     # the built CLI and the headless server against a temp repo and a fake T3
-npm run verify:2     # the Electron app: a thread from start to merge, then an approval
+npm run verify:2     # the Electron app: a thread from start to merge, an approval, then settle and delete
 npm run lint:skill   # the skill against the CLI, the validator and the issue codes
 npm run lint:design  # renderer classes stay on the closed scales and colour tokens
 ```

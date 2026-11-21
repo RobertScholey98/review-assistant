@@ -1,14 +1,15 @@
 // npm run verify:2 — the Electron app, on a temp home, against its real server, a real git repo and the fake T3.
 // It seeds the demo review, opens the window, reads an item, opens a screenshot and a diff, starts a thread from an
-// item, commits on that thread's branch and merges it the way an agent would, and approves. Screenshots go to
-// test-results/verify-2/.
+// item, commits on that thread's branch and merges it the way an agent would, and approves. Then it settles the review
+// from its card, reads it settled, brings it back, settles it again from its overview and deletes it, and last has a
+// card suggest settling a review whose tip the base holds. Screenshots go to test-results/verify-2/.
 // It prints VERIFIED, or exits non-zero with what failed. Any error or warning the window logs fails it.
 import { spawnSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { _electron as electron } from "playwright";
 import { fakeT3 } from "../../test/fake-t3/control.mjs";
-import { cliJson, commitOnBranch, git, removeQuietly, requireBuilt, root, runEnv, write } from "../lib/harness.mjs";
+import { cliJson, commitOnBranch, git, readJson, removeQuietly, requireBuilt, root, runEnv, tempDir, write } from "../lib/harness.mjs";
 
 requireBuilt("dist/cli/main.js", "dist/server/headless.js", "dist/electron/main.cjs", "dist/renderer/index.html");
 const out = join(root, "test-results", "verify-2");
@@ -297,6 +298,224 @@ try {
   if (heading !== "A thread was started to write this review") throw new Error(`the threads of a review with no items are headed "${heading}"`);
   await shot("17-no-items");
   say("a review with no items says a thread was started to write it, and still offers to start one");
+
+  // ---- settling ----
+  const goHome = async () => {
+    await page.locator("[data-review-panel-head] [data-back]").click();
+    await page.locator("[data-home-row]").click();
+    await page.locator("[data-home]").waitFor();
+  };
+  const startedOn = (item) => t3.started().find((s) => new RegExp(`/${item}-\\d+$`).test(s.worktree?.branch ?? ""));
+  /** Resolves once a dialog has finished opening, so its screenshot shows it whole. */
+  const opened = (dialog) => dialog.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished.catch(() => undefined))));
+  /** The words of each element a dialog's `aria-describedby` names, which a screen reader reads out as the dialog opens. */
+  const describedAs = (dialog) =>
+    dialog.evaluate((el) =>
+      (el.getAttribute("aria-describedby") ?? "")
+        .split(/\s+/)
+        .filter((id) => id !== "")
+        .map((id) => document.getElementById(id)?.textContent ?? "")
+        .join(" "),
+    );
+  /** The part of the Settle dialog that is read out when it changes, where the counts arrive. */
+  const live = '[aria-live="polite"]';
+  const storefront = page.locator(`[data-review-card="${seed.review}"]`);
+
+  step = "a second open thread whose branch isn't merged";
+  const second = startedOn("errors-say-what-failed");
+  if (second === undefined) throw new Error("the fake T3 started no worktree thread for errors-say-what-failed");
+  commitOnBranch(seed.repo, second.worktree.branch, "Give 403 its own sentence", (tree) => write(tree, "src/http/errors.ts", "export const describe = (e: unknown) => 'You are not allowed to do that';\n"));
+  await goHome();
+  await storefront.locator("[data-card-open]").click();
+  // The chapters are in the sidebar once the review has loaded, and openItem looks through them.
+  await page.locator("[data-chapter-label]").first().waitFor();
+  await openItem("errors-say-what-failed");
+  await foot.locator('[data-thread][data-thread-work="ahead"]').waitFor({ timeout: 30_000 });
+  await goHome();
+
+  const settleDialog = page.locator("[data-settle-dialog]");
+  const askToSettle = async () => {
+    await storefront.hover();
+    await storefront.locator("[data-settle]").click();
+    await settleDialog.locator('[data-settle-threads="read"]').waitFor({ timeout: 10_000 });
+  };
+
+  step = "the question a card's Settle asks while git can't read the review";
+  // The tip goes by another name for a moment, so git can say nothing of the review's branches. An agent's context reads
+  // git afresh, so the window's next reading is no older than the rename.
+  const readAfresh = () => {
+    const context = cliJson(env, ["context", seed.review]);
+    if (!context.result.ok) throw new Error(`review context: ${JSON.stringify(context.result)}`);
+    return context.result.data.git.kind;
+  };
+  git(seed.repo, "branch", "-m", "ui/refresh", "ui/refresh-away");
+  try {
+    if (readAfresh() !== "unavailable") throw new Error("git still reads the review with its tip renamed");
+    await askToSettle();
+    const unchecked = await settleDialog.locator(`${live} [data-settle-unchecked]`).innerText();
+    if (unchecked !== "Git can't be read just now, so 4 open threads have branches that couldn't be checked for work that isn't merged.") throw new Error(`with git unreadable the dialog says "${unchecked}"`);
+    if ((await settleDialog.locator("[data-settle-unmerged]").count()) !== 0) throw new Error("the dialog counts unmerged branches that git couldn't read");
+    await opened(settleDialog);
+    await shot("18-settle-dialog-no-git");
+    await settleDialog.getByRole("button", { name: "Cancel" }).click();
+    await settleDialog.waitFor({ state: "hidden" });
+  } finally {
+    git(seed.repo, "branch", "-m", "ui/refresh-away", "ui/refresh");
+  }
+  if (readAfresh() !== "ok") throw new Error("git can't read the review with its tip back");
+  say("while git can't read the review, Settle says how many open threads have branches it couldn't check, and counts none as unmerged");
+
+  step = "the question a card's Settle asks";
+  if ((await storefront.locator("[data-delete-review], [data-bring-back]").count()) !== 0) throw new Error("a review that isn't settled offers Delete or Bring back on its card");
+  await askToSettle();
+  const unmerged = await settleDialog.locator(`${live} [data-settle-unmerged]`).innerText();
+  if (unmerged !== "2 threads have branches that aren't merged into ui/refresh") throw new Error(`the warning reads "${unmerged}"`);
+  const closes = await settleDialog.locator(`${live} [data-settle-threads]`).innerText();
+  if (closes !== "It closes 6 open threads here. 6 T3 threads are asked to settle themselves.") throw new Error(`the dialog says "${closes}"`);
+  await opened(settleDialog);
+  await shot("18-settle-dialog");
+  say("Settle on a card asks first: it counts the open threads, and warns of the two whose branches aren't merged");
+
+  const settleSays = await describedAs(settleDialog);
+  if (settleSays !== "Storefront UI refresh moves to Settled. Your approvals stay as you gave them, and git is no longer read for it.") throw new Error(`the Settle dialog is described as "${settleSays}"`);
+  say("the Settle dialog's description names the review, and its warning and its counts sit where a screen reader reads them out as they arrive");
+
+  step = "the review among the settled ones, and what T3 was sent";
+  await settleDialog.locator("[data-settle-confirm]").click();
+  await settleDialog.waitFor({ state: "hidden" });
+  await page.locator("[data-home-settled]").click();
+  const settledCard = page.locator(`[data-review-card="${seed.review}"][data-settled]`);
+  await settledCard.waitFor({ timeout: 10_000 });
+  if ((await settledCard.locator("[data-settle]").count()) !== 0) throw new Error("the settled card still offers Settle");
+  await settledCard.locator("[data-bring-back]").waitFor({ state: "attached" });
+  await settledCard.locator("[data-delete-review]").waitFor({ state: "attached" });
+  await page.locator("[data-settled-group]").waitFor();
+  const settledMessage = (n) => `[review] review ${seed.review} · thread ${n} · settled\nRob settled this review. Nothing more is needed in this thread.\n\nHandle with the use-review skill: settle this T3 thread, then stop.`;
+  const sendsBy = Date.now() + 30_000;
+  while (t3.sent().length < 6 && Date.now() < sendsBy) await new Promise((r) => setTimeout(r, 250));
+  const sent = t3.sent();
+  if (sent.length !== 6 || new Set(sent.map((m) => m.thread)).size !== 6) throw new Error(`T3 was sent ${sent.length} messages: ${JSON.stringify(sent.map((m) => m.thread))}`);
+  const mineN = /· thread (\d+) ·/.exec(mine.message)?.[1];
+  const toMine = sent.filter((m) => m.thread === mine.thread);
+  if (toMine.length !== 1 || toMine[0].message !== settledMessage(mineN)) throw new Error(`the thread Rob started was sent ${JSON.stringify(toMine)}`);
+  if (!sent.every((m) => /^\[review\] review r_\w+ · thread \d+ · settled\n/.test(m.message))) throw new Error(`a message isn't the settled one: ${JSON.stringify(sent.map((m) => m.message.split("\n")[0]))}`);
+  const approvedBefore = startedOn("card-own-header");
+  if (approvedBefore === undefined || sent.some((m) => m.thread === approvedBefore.thread)) throw new Error("the thread Rob's approval had closed was sent the message too");
+  await shot("19-home-settled");
+  say("settling moves the review under Settled, and each T3 thread that was open is sent the settled message once");
+
+  step = "the settled review's pages";
+  await settledCard.locator("[data-card-open]").click();
+  const callout = page.locator('[data-overview] [data-banner="settled"]');
+  await callout.waitFor();
+  const calloutText = await callout.innerText();
+  if (!calloutText.includes("This review is settled") || !calloutText.includes("Its diffs are not read while it is settled")) throw new Error(`the callout reads "${calloutText}"`);
+  if ((await page.locator("[data-overview] [data-settle-review]").count()) !== 0) throw new Error("a settled review still offers Settle");
+  if ((await page.locator('[data-overview] [data-banner="git"]').count()) !== 0) throw new Error("a settled review says git can't read its branches");
+  await shot("20-overview-settled");
+  await openItem("retry-with-backoff");
+  const words = await page.locator("[data-item-summary]").innerText();
+  if (!words.includes("A 4xx is the exception")) throw new Error(`the settled item's summary reads "${words}"`);
+  await page.locator("[data-verdict-settled]").waitFor();
+  const bar = page.locator("[data-verdict-bar]");
+  if (!(await bar.locator("[data-composer-field]").isDisabled())) throw new Error("the composer still takes words on a settled review");
+  if (!(await bar.locator("[data-start-thread]").isDisabled())) throw new Error("Start thread is still on for a settled review");
+  if (!(await bar.locator("[data-approve]").isDisabled())) throw new Error("Approve is still on for a settled review");
+  if ((await foot.locator("[data-thread-reopen], [data-thread-close], [data-thread-retry]").count()) !== 0) throw new Error("a settled review's thread offers Reopen, Close or Retry");
+  await shot("21-item-settled");
+  say("a settled review's overview says so and offers Bring back and Delete, and its items show their words with the verdict bar and the composer off");
+
+  step = "bringing the review back";
+  await page.locator("[data-review-panel-head] [data-overview]").click();
+  await callout.locator("[data-bring-back-review]").click();
+  await callout.waitFor({ state: "detached" });
+  await page.locator("[data-overview] [data-settle-review]").waitFor();
+  await page.locator('[data-overview] [data-banner="uncovered"]').waitFor({ timeout: 10_000 });
+  const fold = reviewThreads.locator("[data-closed-threads]");
+  const foldText = (await fold.innerText()).trim();
+  if (foldText !== "2 closed threads") throw new Error(`the overview's fold reads "${foldText}"`);
+  await fold.click();
+  for (const purpose of ["generate", "cover"]) {
+    await reviewThreads.locator('[data-thread][data-phase="closed"]').filter({ has: page.locator(`[data-thread-purpose="${purpose}"]`) }).locator("[data-thread-reopen]").waitFor();
+  }
+  if ((await reviewThreads.locator('[data-thread]:not([data-phase="closed"])').count()) !== 0) throw new Error("bringing the review back reopened a thread");
+  if (t3.sent().length !== 6) throw new Error(`bringing the review back sent T3 ${t3.sent().length - 6} more messages`);
+  await shot("22-brought-back");
+  say("Bring back reads git for the review again, leaves the review's own two threads behind the closed fold, and sends nothing");
+
+  step = "settling the open review, and deleting it";
+  await page.locator("[data-overview] [data-settle-review]").click();
+  await settleDialog.locator('[data-settle-threads="read"]').waitFor({ timeout: 10_000 });
+  const nothingOpen = await settleDialog.locator("[data-settle-threads]").innerText();
+  if (nothingOpen !== "It has no open threads to close.") throw new Error(`with no thread open the dialog says "${nothingOpen}"`);
+  if ((await settleDialog.locator("[data-settle-unmerged]").count()) !== 0) throw new Error("the dialog warns of unmerged branches when no thread is open");
+  // The box the warnings arrive in is always there for a screen reader. Empty, it takes no room above the first line.
+  // The dialog grows as it opens, so it is measured once it has stopped.
+  await opened(settleDialog);
+  const lead = await settleDialog.evaluate((el) => {
+    const top = (slot) => el.querySelector(`[data-slot="${slot}"]`)?.getBoundingClientRect().top ?? Number.NaN;
+    return Math.round(top("dialog-description") - top("dialog-body"));
+  });
+  if (lead !== 16) throw new Error(`with no warning, the dialog's first line starts ${lead} px down its body, not 16`);
+  await settleDialog.locator("[data-settle-confirm]").click();
+  await callout.waitFor({ timeout: 10_000 });
+  if (t3.sent().length !== 6) throw new Error(`settling a review with no open thread sent T3 ${t3.sent().length - 6} more messages`);
+  await callout.locator("[data-delete-settled]").click();
+  const deleteDialog = page.locator("[data-delete-dialog]");
+  const goes = await deleteDialog.locator("[data-delete-what]").innerText();
+  if (goes !== "Storefront UI refresh goes for good: its items, your approvals, its thread records, and each image no other review uses.") throw new Error(`the delete dialog says "${goes}"`);
+  const deleteSays = await describedAs(deleteDialog);
+  if (deleteSays !== goes) throw new Error(`the Delete dialog is described as "${deleteSays}"`);
+  await opened(deleteDialog);
+  await shot("23-delete-dialog");
+  await deleteDialog.locator("[data-delete-confirm]").click();
+  await page.locator("[data-home]").waitFor({ timeout: 10_000 });
+  const signIn = empty.result.data.review.id;
+  const signInCard = page.locator(`[data-review-card="${signIn}"]`);
+  await signInCard.waitFor();
+  await storefront.waitFor({ state: "detached", timeout: 10_000 });
+  await page.locator(`[data-review-row="${seed.review}"]`).waitFor({ state: "detached" });
+  await page.locator("[data-home-settled]").waitFor({ state: "detached" });
+  const left = cliJson(env, ["list", "--project", seed.repo]);
+  if (!left.result.ok || left.result.data.map((r) => r.id).join() !== signIn) throw new Error(`after the delete the CLI lists ${JSON.stringify(left.result)}`);
+  await shot("24-deleted");
+  say("Delete names the review and what goes, removes it for good, and the window goes Home");
+
+  step = "a card that suggests settling";
+  const copy = tempDir("review-verify-copy-");
+  try {
+    const pulled = cliJson(env, ["pull", signIn, "--out", copy]);
+    if (!pulled.result.ok) throw new Error(`review pull: ${JSON.stringify(pulled.result)}`);
+    writeFileSync(join(copy, "review.json"), JSON.stringify({ ...readJson(join(copy, "review.json")), chapters: [{ n: 1, title: "Sign-in", blurb: "The signed-out pages." }], items: ["sign-in-wording"] }, null, 2));
+    write(copy, "items/sign-in-wording/item.json", JSON.stringify({ chapter: 1, title: "The button says Sign in", summary: "The sign-in button's label changed from Log in to Sign in.", files: ["src/pages/SignIn.tsx"] }));
+    const wrote = cliJson(env, ["commit", signIn, "--from", copy]);
+    if (!wrote.result.ok) throw new Error(`review commit: ${JSON.stringify(wrote.result)}`);
+  } finally {
+    removeQuietly(copy);
+  }
+  await signInCard.locator("[data-card-open]").click();
+  await page.locator("[data-chapter-label]").first().waitFor();
+  await openItem("sign-in-wording");
+  await page.locator("[data-approve]").click();
+  await page.locator('[data-item-tags] [data-status="approved"]').waitFor({ timeout: 10_000 });
+  await goHome();
+  if ((await signInCard.locator("[data-card-merged]").count()) !== 0) throw new Error("the card reads merged while main lacks the tip's commits");
+  // main takes in the tip, as a fast-forward merge does.
+  git(seed.repo, "fetch", "-q", ".", "ui/refresh:main");
+  await signInCard.locator("[data-card-merged]").waitFor({ timeout: 30_000 });
+  const suggestion = (await signInCard.locator("[data-card-merged]").innerText()).split(/\s*\n\s*/).join(" | ");
+  if (suggestion !== "Merged into main | Settle") throw new Error(`the card's row reads "${suggestion}"`);
+  if ((await signInCard.locator("[data-settle]").count()) !== 1) throw new Error("the merged card has more than one Settle");
+  await shot("25-card-merged");
+  await signInCard.locator("[data-card-merged] [data-settle]").click();
+  await settleDialog.locator('[data-settle-threads="read"]').waitFor({ timeout: 10_000 });
+  const one = await settleDialog.locator("[data-settle-threads]").innerText();
+  if (one !== "It closes 1 open thread here. One T3 thread is asked to settle itself.") throw new Error(`the merged review's dialog says "${one}"`);
+  if ((await settleDialog.locator("[data-settle-unmerged]").count()) !== 0) throw new Error("the merged review's dialog warns of an unmerged branch");
+  await settleDialog.getByRole("button", { name: "Cancel" }).click();
+  await settleDialog.waitFor({ state: "hidden" });
+  if ((await signInCard.getAttribute("data-settled")) !== null) throw new Error("Cancel settled the review");
+  say("a card whose tip main holds, with every item approved, reads Merged into main and offers Settle, which asks first");
 } catch (e) {
   failed = e instanceof Error ? e.message.split("\n")[0] : String(e);
   const page = app.windows()[0];

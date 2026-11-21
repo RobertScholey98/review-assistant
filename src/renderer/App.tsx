@@ -4,7 +4,7 @@ import { Toast } from "@/components/ui/toast";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { AppAbout } from "../core/about";
 import { applyPrefs, NO_PREFS, type UiPrefs, type UiPrefsPatch } from "../core/prefs";
-import type { ReviewId, ReviewListing } from "../core/types";
+import type { ReviewId, ReviewListing, ReviewSummary } from "../core/types";
 import type { Api } from "./api";
 import { HomeOverview } from "./Home";
 import { useWiderThan } from "./hooks/use-mobile";
@@ -14,6 +14,7 @@ import { failedTitle, type Notice } from "./notice";
 import { alertsBetween, raise } from "./notify";
 import { ReviewWorkspace, type Page } from "./ReviewWorkspace";
 import { SettingsDialog } from "./Settings";
+import { DeleteDialog, SettleDialog } from "./SettleReview";
 import { AppSidebar, HomePanel } from "./Sidebar";
 import { TopBar } from "./TopBar";
 
@@ -50,6 +51,9 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   const [notice, setNotice] = useState<Notice | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
+  /** The review each confirm dialog is asking about, from a card or from the open review. */
+  const [settling, setSettling] = useState<ReviewSummary | null>(null);
+  const [deleting, setDeleting] = useState<ReviewSummary | null>(null);
   const [about, setAbout] = useState<AppAbout | null>(null);
   const sidebarLimits = useWiderThan(1280) ? SIDEBAR_WIDE : SIDEBAR_NARROW;
   const [sidebarWidth, setSidebarWidth] = usePaneWidth(prefs.panes.sidebar, sidebarLimits, (sidebar) => savePrefs({ panes: { sidebar } }));
@@ -153,15 +157,31 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
     return done.backup === null ? "Installed the skill this version ships with." : "Installed the skill this version ships with, and backed up the copy you had changed.";
   }, [api]);
 
-  const archive = useCallback(
+  const bringBack = useCallback(
     async (r: ReviewListing) => {
-      const action = { kind: "archive", archived: r.archivedAt === null } as const;
+      const action = { kind: "settle", settled: false } as const;
       const result = await api.act(r.id, action);
       if (!result.ok) return setNotice({ title: failedTitle(action), detail: result.error.message });
       setNotice(null);
       void refreshList();
     },
     [api, refreshList],
+  );
+  // The open review reads again at once, without waiting for the server's word that it changed.
+  const settled = useCallback(
+    (id: ReviewId) => {
+      void refreshList();
+      if (id === current.current) setRevision((r) => r + 1);
+    },
+    [refreshList],
+  );
+  // A deleted review has no page left to show.
+  const deleted = useCallback(
+    (id: ReviewId) => {
+      setNav((at) => (at.kind === "review" && at.id === id ? { kind: "home" } : at));
+      void refreshList();
+    },
+    [refreshList],
   );
 
   const homePanel = (
@@ -184,7 +204,16 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
             {/* Home carries its own page heading, so the header holds only the window's controls. */}
             <SidebarInset header={<TopBar />}>
               <section className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-canvas" aria-label="All reviews">
-                <HomeOverview reviews={reviews} error={listError} onRetry={() => void refreshList()} onReview={openReview} onNew={() => setNewOpen(true)} onArchive={(r) => void archive(r)} />
+                <HomeOverview
+                  reviews={reviews}
+                  error={listError}
+                  onRetry={() => void refreshList()}
+                  onReview={openReview}
+                  onNew={() => setNewOpen(true)}
+                  onSettle={setSettling}
+                  onBringBack={(r) => void bringBack(r)}
+                  onDelete={setDeleting}
+                />
                 {toast}
               </section>
             </SidebarInset>
@@ -201,6 +230,8 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
             sidebar={sidebar}
             homePanel={nav.panel === "home" ? homePanel : null}
             onHome={() => setNav({ ...nav, panel: "home" })}
+            onSettle={setSettling}
+            onDelete={setDeleting}
             prefs={prefs}
             savePrefs={savePrefs}
             showNotice={showNotice}
@@ -209,6 +240,8 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
           />
         )}
         <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} prefs={prefs} save={savePrefs} about={about} onSkill={reinstallSkill} />
+        <SettleDialog api={api} review={settling} onClose={() => setSettling(null)} onSettled={settled} />
+        <DeleteDialog api={api} review={deleting} onClose={() => setDeleting(null)} onDeleted={deleted} />
         <NewReviewDialog
           api={api}
           open={newOpen}

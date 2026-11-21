@@ -1,9 +1,10 @@
-import type { AgentBridge, StartInput, StartResult, ThreadId } from "../src/core/types";
+import type { AgentBridge, SendResult, StartInput, StartResult, ThreadId } from "../src/core/types";
 
 /**
  * An in-memory T3 for service tests. `startMode` picks what the next starts do: deliver, fail without delivering,
  * deliver and still report failure (the CLI lost the reply), or hang until `release()`. `onStart` runs for each start
- * that delivers, which a test uses to make the worktree's branch as T3 would.
+ * that delivers, which a test uses to make the worktree's branch as T3 would. `sendMode` picks whether a message to a
+ * thread that exists is delivered, fails, or hangs until `release()` and then does what the mode says by then.
  */
 export class FakeBridge implements AgentBridge {
   startMode: "deliver" | "fail" | "deliver_then_fail" | "hang" = "deliver";
@@ -19,7 +20,15 @@ export class FakeBridge implements AgentBridge {
   readonly started: (StartInput & { readonly thread: ThreadId })[] = [];
   /** Every thread whose page was asked for, in order. */
   readonly linked: ThreadId[] = [];
+  sendMode: "deliver" | "fail" | "hang" = "deliver";
+  /** Every message a thread got after its first, in order. One that failed is not here. */
+  readonly sent: { readonly thread: ThreadId; readonly message: string }[] = [];
   #held: (() => void)[] = [];
+
+  /** How many calls are waiting for `release()`. */
+  get held(): number {
+    return this.#held.length;
+  }
 
   release(): void {
     for (const resolve of this.#held.splice(0)) resolve();
@@ -42,5 +51,12 @@ export class FakeBridge implements AgentBridge {
     this.linked.push(thread);
     if (this.linkHangs) await new Promise<void>((resolve) => this.#held.push(resolve));
     return this.linkAnswers ? `https://app.t3.codes/threads/fake/${thread}` : null;
+  }
+
+  async send(thread: ThreadId, message: string): Promise<SendResult> {
+    if (this.sendMode === "hang") await new Promise<void>((resolve) => this.#held.push(resolve));
+    if (this.sendMode === "fail") return { kind: "failed", error: "t3 did not answer within 15 s" };
+    this.sent.push({ thread, message });
+    return { kind: "sent" };
   }
 }

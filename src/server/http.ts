@@ -97,7 +97,7 @@ const ACTIONS: { readonly [K in RobAction["kind"]]: z.ZodType<Extract<RobAction,
   set_draft: z.strictObject({ kind: z.literal("set_draft"), item: itemId, text: z.string() }),
   set_refs: z.strictObject({ kind: z.literal("set_refs"), base: z.string(), tip: z.string() }),
   rename: z.strictObject({ kind: z.literal("rename"), title: z.string() }),
-  archive: z.strictObject({ kind: z.literal("archive"), archived: z.boolean() }),
+  settle: z.strictObject({ kind: z.literal("settle"), settled: z.boolean() }),
 };
 
 const isActionKind = (k: unknown): k is RobAction["kind"] => typeof k === "string" && Object.hasOwn(ACTIONS, k);
@@ -132,7 +132,7 @@ const isBytes = (v: Result<unknown> | Bytes): v is Bytes => "bytes" in v;
 type Auth = "agent" | "ui" | "none";
 type Input = { readonly params: string[]; readonly query: URLSearchParams; readonly body: unknown; readonly contentType: string };
 type Route = {
-  readonly method: "GET" | "POST";
+  readonly method: "GET" | "POST" | "DELETE";
   readonly path: RegExp;
   readonly auth: Auth;
   /** The body is one image's bytes, handed over as a Buffer; otherwise it is parsed as JSON. */
@@ -300,6 +300,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       },
     },
     { method: "GET", path: /^\/v1\/ui\/reviews\/([^/]+)$/, auth: "ui", handle: withReview((id) => service.view(id)) },
+    { method: "DELETE", path: /^\/v1\/ui\/reviews\/([^/]+)$/, auth: "ui", handle: withReview((id) => service.deleteReview(id)) },
     {
       method: "GET",
       path: /^\/v1\/ui\/reviews\/([^/]+)\/items\/([^/]+)$/,

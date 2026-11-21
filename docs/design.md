@@ -2,7 +2,7 @@
 
 This is the contract the code builds against. `src/core/types.ts` holds the same contract as types. When code and this file disagree, fix the code or change this file in the same commit, and say why.
 
-The sections below describe the code as it is. [Decided for v0.2, not yet built](#decided-for-v02-not-yet-built) lists the changes that are settled and still to land.
+The sections below describe the code as it is. [Decided for v0.2, not yet built](#decided-for-v02-not-yet-built) lists the changes that are decided and still to land.
 
 ## What it is
 
@@ -12,6 +12,7 @@ A review is a guide to everything on one branch (the **tip**) that is not yet on
 - Rob approves an item, or starts a **thread** from it. A thread is a T3 Code thread whose first message names the item. It replaces the "Note for Claude" box and the Needs change button of the published guide this app grew from.
 - The app starts the thread and learns nothing more about it from T3. Rob follows the thread in T3. The item shows one line for it: the branch it owns and what git knows of that branch.
 - When the agent changes the code, it rewrites the item's words through the `review` CLI, and the window gets the change at once.
+- When the work is done, Rob **settles** the review. Settling closes its threads, tells each T3 thread to settle itself, and freezes the review: the app no longer reads git for it, and an agent can no longer change it. Rob can bring a settled review back, or delete it for good.
 
 Review Assistant is built on the shape of Brainstorm, a sibling app: Electron main, a local HTTP server with SQLite, a React window, a CLI for agents, a skill that teaches agents the CLI, and one bridge file over the `t3` CLI.
 
@@ -46,7 +47,7 @@ For a review with refs `base` and `tip`:
   - **Freshness.** A revision of an item's words stores the fingerprint of the commit they were written against. `current` when that equals the tip's. `pending` when it equals the fingerprint on the branch of a worktree thread stored as started that either wrote the words or is the item's own, and that branch changed one of the item's files since its merge base with the tip: the words describe work the tip doesn't have yet. A merged branch has changed nothing since then, so a thread that reads merged never makes an item `pending`. The item's own thread counts because it can commit the item unchanged, which says the words hold for its branch and leaves the revision's writer as it was. `behind` otherwise, meaning the code moved and nobody rewrote the item. A branch that only still has the code the words were written for never makes an item `pending`, and neither does the branch of a thread that is neither the writer nor the item's own.
 - A changed file that no item lists is **uncovered**. The overview counts them and offers a thread to cover them.
 
-Git results are cached by the resolved commits, so a view that changes nothing runs no `git diff`. Only an answer is cached: a `git merge-base` that fails is asked again, and is told apart from two commits that share no history, which is its exit code 1. When git can't answer (the repo moved, a ref was deleted), `GitState` is `unavailable` with the reason, the file map is empty, and approvals and freshness read as they last were (`unknown` freshness, approvals never stale).
+Git results are cached by the resolved commits, so a view that changes nothing runs no `git diff`. Only an answer is cached: a `git merge-base` that fails is asked again, and is told apart from two commits that share no history, which is its exit code 1. When git can't answer (the repo moved, a ref was deleted), `GitState` is `unavailable` with the reason, the file map is empty, and approvals and freshness read as they last were (`unknown` freshness, approvals never stale). A settled review reads the same way, with the reason `settled`, and git is never asked about it.
 
 ## Threads
 
@@ -55,9 +56,9 @@ Rob starts a thread from an item, or from the review as a whole. Each has a **mo
 - **Own worktree** (default): `t3 thread start --worktree <tip> --branch review/<review>/<item>-<n>`. Threads on different items can run at once. The thread owns that branch, and its line says what git knows of the branch against the tip (`BranchWork`): `empty` with no commits yet, `ahead` with how many commits and the files they change, `merged` once the tip holds its commits, or `missing` when git no longer has the branch.
 - **On the tip branch**: no `--worktree`. The thread runs in the project folder, and `review context` tells the agent which checkout has the tip branch out. Offered only when some checkout has it (`ReviewView.tipCheckout`).
 
-The bridge (`AgentBridge`) has two methods. `start` starts a thread with a folder of the repo as the CLI's working directory and `.` as the project, so no path reaches a command line. Ref names are checked against `REF_PATTERN` first. `link` runs `t3 thread show <id> --json --messages 1` and reads `thread.link`, which counts only when it is an `http://` or `https://` address, since the window passes nothing else to the browser and any other string would be a dead button. The service asks for a thread's link after its start succeeds, or when an agent attaches it with `review new --thread`. It asks in the background, so `review new` answers before T3 does. It stores the link on the thread's row, for Open in T3, and that is all the app asks T3 about a thread. A show that fails or can't be read leaves the link empty, and the start still counts.
+The bridge (`AgentBridge`) has three methods. `start` starts a thread with a folder of the repo as the CLI's working directory and `.` as the project, so no path reaches a command line. Ref names are checked against `REF_PATTERN` first. `link` runs `t3 thread show <id> --json --messages 1` and reads `thread.link`, which counts only when it is an `http://` or `https://` address, since the window passes nothing else to the browser and any other string would be a dead button. The service asks for a thread's link after its start succeeds, or when an agent attaches it with `review new --thread`. It asks in the background, so `review new` answers before T3 does. It stores the link on the thread's row, for Open in T3, and that is all the app asks T3 about a thread. A show that fails or can't be read leaves the link empty, and the start still counts. `send` runs `t3 thread send <id> -` with the message on stdin. The app uses it for one message only, the one that tells a thread its review is settled.
 
-The app asks again each time it starts. When the service opens (`Reviews.open`), one pass in the background takes each thread that has a T3 id and no link, leaving out archived reviews and threads stored as `closed`, and asks T3 about them one at a time. A link T3 gives is stored and the window is told, and a show that still gives none changes nothing. So a show that failed or timed out, an app that quit before it stored the answer, and a thread that came from v0.1 without a link each get theirs at a later start. Nothing asks in between, and the open doesn't wait for the pass.
+The app asks again each time it starts. When the service opens (`Reviews.open`), one pass in the background takes each thread that has a T3 id and no link, leaving out settled reviews and threads stored as `closed`, and asks T3 about them one at a time. A link T3 gives is stored and the window is told, and a show that still gives none changes nothing. So a show that failed or timed out, an app that quit before it stored the answer, and a thread that came from v0.1 without a link each get theirs at a later start. Nothing asks in between, and the open doesn't wait for the pass.
 
 T3 knows a project by a folder, and nothing the app can read says which of a repo's folders that is; a bare repo has no folder of its own to be one. So a start is tried from each likely folder in turn: the one that worked last time, the repo's own folder, the checkouts that have the base and the tip out, then the checkouts beside a bare repo. T3 refuses a folder it doesn't know at once and starts nothing, and the next is tried. When none is known the start fails, and its line says to add one of the repo's folders as a project in T3 Code.
 
@@ -72,6 +73,17 @@ If `review` is not on your PATH, run it as `node "C:\…\bin\review.mjs"`.
 ```
 
 The scope after the last `·` is `item <id>`, `generate`, `cover` or `review`. A third line names `REVIEW_HOME` when the app runs on a home other than the default.
+
+**The settled message** (`formatSettledMessage` in `machines.ts`) is the one message a thread gets after its first:
+
+```
+[review] review r_8f2k3a · thread 4 · settled
+Rob settled this review. Nothing more is needed in this thread.
+
+Handle with the use-review skill: settle this T3 thread, then stop.
+```
+
+The skill has the agent settle its own T3 thread with T3's thread-organize tool, run no `review` command and reply in one line. The app can't settle a T3 thread itself, because the `t3` CLI has no command for it.
 
 **Stored and derived.** A thread's row stores one of four states: `starting`, `start_failed`, `started` or `closed`. A start, Rob and the removal of the thread's item change it. The app never writes a thread's state because of what git says.
 
@@ -100,15 +112,16 @@ The service derives every thread's branch reading and phase in one place (`#thre
 - Rob's Close stores `closed`. Rob's Reopen stores `started`, or `start_failed` when T3 never gave the thread an id, and reads no git. Reopen shows only on a thread stored as `closed`. A reopened thread whose branch is merged reads `merged`.
 - Approving an item, and removing an item, store `closed` on every thread of the item that isn't already stored as closed, including one that reads `merged`. Such a thread never comes back by itself.
 - An agent may still be at work in a thread that is stored as `closed`. `review context` tells it so (`AgentThread.closed`). An item it then commits from a worktree thread's branch reads `behind`, because only a thread stored as started makes an item `pending`. The skill tells it that this is expected, to finish what it was asked without committing again, and to say in its reply that the thread was closed.
-- A thread whose item was removed stays closed. Its line shows nowhere once the item is gone, so only a page that is out of date can ask to reopen it, and the app refuses with `invalid_action`.
+- A thread whose item was removed stays closed. Its line shows nowhere once the item is gone, so only a page that is out of date can ask to reopen it, and the app refuses with `invalid_action`. Its agent can still read `review context`, which answers with the thread's record, no item and no `next`.
 - Rob's actions on one review run one at a time, in the order they arrive (a queue per review in `act`). An approval waits on git before it writes, and a reopen sent just after it must not be written first and then closed by it. `check` is the one action outside the queue. It only reads git, so it runs at once, and a Close, a Reopen, a rename or a draft never waits behind a slow one.
-- A worktree thread's branch is measured from the commit T3 cut it from (`thread.start_sha`). When a start succeeds the app stores the thread as started with the id T3 gave, and only then reads that commit, from the oldest entry of the branch's reflog, because by then the tip may have moved and the agent may have committed. Where git keeps no reflog for the branch, as a bare repo may not, it takes the commit the branch is at. Until git answers, the branch is measured from the tip's commit from when Rob asked for the thread. That commit stands if git doesn't have the branch yet, or if the app closes before git answers.
+- A worktree thread's branch is measured from the commit T3 cut it from (`thread.start_sha`). When a start succeeds the app stores the thread as started with the id T3 gave, and only then reads that commit, from the oldest entry of the branch's reflog, because by then the tip may have moved and the agent may have committed. Where git keeps no reflog for the branch, as a bare repo may not, it takes the commit the branch is at. Until git answers, the branch is measured from the tip's commit from when Rob asked for the thread. That commit stands if git doesn't have the branch yet, or if the app closes before git answers. It stands too when Rob settled or deleted the review while T3 was answering. The app looks at the review again before it reads the commit, and asks git nothing about a review that is settled or gone.
 - A thread whose branch was merged and then deleted reads "branch gone" and stays open, since git can no longer say the branch was merged. Rob closes it.
-- The app can't say more to a thread. Rob does that in T3.
+- The app says one more thing to a thread, that its review is settled, and nothing else. The rest Rob says in T3.
+- Settling a review stores `closed` on every thread of it that isn't already stored as closed, including one that reads `merged`, and Bring back reopens none of them. [A settled review](#a-settled-review) has the rest.
 - Closing a thread never touches T3 or git. Its branch and worktree stay.
 - Any number of threads can be open on one item.
-- A start still in flight when the app closes reads as failed on the next open, with a note to look in T3 before retrying, since T3 may have started it. A start that T3 answered with a thread is no longer in flight. The id T3 gave is stored before the app asks git or T3 anything more, so the thread is still stored as started on the next open and has no Retry.
-- A thread that has a T3 id and no link has no Open in T3. The app asks T3 for the link again each time it starts, unless the thread is stored as `closed` or its review is archived.
+- A start still in flight when the app closes reads as failed on the next open, with a note to look in T3 before retrying, since T3 may have started it. A thread that Rob, an approval, a removal or a settle closed while its start was in flight is stored as `closed` with no T3 id and no error. No answer leaves a thread that way. A start that succeeds stores the id. One that fails, whether T3 said so or the call broke, stores its reason and leaves the thread closed. The next open gives a thread with neither the same note and leaves it closed. Reopen then shows it as a failed start with the note on its line, beside Retry. A start that T3 answered with a thread is no longer in flight. The id T3 gave is stored before the app asks git or T3 anything more, so the thread is still stored as started on the next open and has no Retry.
+- A thread that has a T3 id and no link has no Open in T3. The app asks T3 for the link again each time it starts, unless the thread is stored as `closed` or its review is settled.
 - The New review dialog's thread writes no code, so it runs in the project folder when that has the tip out, and in a worktree of the tip otherwise. A thread an agent attaches with `review new --thread` is recorded as working on the tip, and the app asks T3 for its link as it does for a thread it started.
 
 **An item's status** (`itemStatus` in `machines.ts`) comes from its open threads, Rob's verdict and its freshness. Its types take only the phases of open threads, so a merged or closed thread can't put an item in a thread. In order of precedence:
@@ -123,6 +136,41 @@ The service derives every thread's branch reading and phase in one place (`#thre
 | `none` | Not reviewed | none of the above |
 
 A review's row in a list carries two counts of its threads by phase, `{ open, failed }`: how many are starting or started, and how many have a start that failed. A thread that reads merged is in neither. `generating` says a thread was started to write the review: it has no items, and such a thread is starting or started. Whether the agent is still at work the app can't tell, and its words don't claim it.
+
+## A settled review
+
+Rob settles a review when its work is done, and the window asks him first. One word names it everywhere: `settle` the action, `settled_at` the column, Settled the group.
+
+**Settling** (`{ kind: "settle", settled: true }`) does three things, in this order:
+
+1. It stamps `review.settled_at`.
+2. It stores `closed` on every thread not already stored as closed, including one that reads `merged`.
+3. It sends the settled message, once, to each thread step 2 closed that has a T3 id.
+
+The sends run after the action has answered, one at a time, oldest thread first. A send that fails is written to the server log and dropped. Nothing retries it, and it never fails the settle. A thread Rob had already closed gets no message. Neither does a thread that is still starting when Rob settles. It is closed, and T3 has given it no id yet. When T3 answers the start, the thread keeps the id, stays closed and is told nothing. The app still asks T3 for its link, and asks git nothing about its branch. Settling a review that is already settled changes nothing and sends nothing. Settling never touches git.
+
+T3 can take up to 15 s over each send, so the app looks at the review and the thread again before each one. Once Rob has brought the review back the sends stop, and the threads not yet reached are told nothing. A thread no longer stored as `closed` is skipped. A review deleted since the settle has no rows left to look at, and its threads are still told. The app doesn't wait for the sends when it quits. It sends nothing after that, and writes one line to the server log for each thread it had not yet started telling, naming the thread and the review.
+
+**Bring back** (`settled: false`) clears `settled_at`. It reopens no thread and sends nothing, and git is read for the review again at once. It stops the sends of a settle that is still telling threads.
+
+**A settled review is frozen.**
+
+- The app never asks git about it. The review, an item, the list and the tracker all read a `GitState` of `unavailable` with the reason `settled`. So no thread reads `merged`, or open again, because a branch moved, no approval goes stale, and freshness is `unknown`.
+- A file's diff answers `invalid_action`.
+- The pass that asks T3 for missing links leaves it out.
+- These actions answer `invalid_action`, with a message that says to bring it back first: `approve`, `unapprove`, `start_thread`, `retry_start`, `close_thread`, `reopen_thread`, `set_draft` and `set_refs` (`ALLOWED_WHEN_SETTLED` in `machines.ts`). `settle`, `rename` and `check` stay, and `check` reads no git.
+- An agent can't change it. `review validate`, `review commit` and `review remove` answer `invalid_action`, with a message that says the review is settled and that Rob brings it back before anything more is committed to it. They write nothing and read no git. A commit that was waiting on git when Rob settled is refused the same way.
+- `review context` reads no git for it. It answers with the same `GitState`, so every item's freshness is `unknown`, no file reads as uncovered, and `next` is empty. Its text says the review is settled, and that there is nothing to do but settle this T3 thread and stop. To a caller the review has no thread for, it says to tell Rob instead and not to settle that thread, since it is not the review's to settle. A thread whose item was removed is one the review has, so it gets the first answer.
+- `review pull` still answers, because it only reads what the app stores. `review list` marks the review `(settled)`.
+- The skill has an agent that meets either answer stop committing, settle its own T3 thread as it does for the settled message, and reply in one line.
+
+**The app suggests settling.** A review's listing carries `merged` (`mergedIntoBase` in `machines.ts`). It is true when the review isn't settled, git answers, the tip is an ancestor of the base (the merge base is the tip's commit), and the review has at least one item and every item is approved. Its card then reads "Merged into `<base>`" beside a Settle button. The app never settles a review by itself. A squash merge leaves the tip off the base's history, so the card can't see one.
+
+**Delete** (`DELETE /v1/ui/reviews/:id`) is for a settled review only, and one that isn't settled answers `invalid_action`. In one transaction it removes the review's rows from `review`, `chapter`, `item`, `item_revision`, `verdict`, `draft` and `thread`. Then it removes each image the review's words named that no remaining `item_revision.content_json` names, as a `blob` row and as a file. Every revision counts, an older one included. A file that can't be removed is written to the server log, and the delete still answers. It never touches git or T3, and it leaves the `project` row. A delete waits its turn behind Rob's actions on the review, and the window hears of it through the `reviews` event. A second delete answers `not_found`, and so does a commit to the review that was waiting on git through the settle and the delete.
+
+A commit to another review may name an image the delete removes, when it found the image stored and was then waiting on git as the delete ran. The commit looks for its images again after that wait. A missing one is the `missing_image` issue, and nothing is written, so the agent's next `review commit` uploads the image again.
+
+**No settled review has an open thread.** Every thread of one is stored as `closed`. Settling closes each of them, and nothing opens a thread on a settled review. A review put away in v0.1 comes over settled, and the migration makes the same true of it. It stores `closed` on each of that review's threads that isn't already stored as closed, with `closed_at` set to the review's `settled_at` when the thread has none. A migration can't reach T3, so it sends nothing, and those T3 threads were never asked to settle themselves.
 
 ## The agent-facing contract
 
@@ -194,9 +242,10 @@ review import   <guide.html> --project <path> [--base <ref>] [--tip <ref>] [--ti
 - **`--thread`** defaults to `$T3CODE_THREAD_ID`. A commit without a thread is accepted and credited to no thread.
 - **`--project`** defaults to the current folder. The server resolves it to the repo's main checkout.
 - **`new`** makes an empty review and, with a thread, records that thread as its `generate` thread. The New review dialog does the same from the window and starts the thread itself.
-- **`context`** prints the review, its refs as they resolve now, the calling thread's record (scope, mode, branch, Rob's message, and whether it is stored as closed), the item in scope with its files as the diff has them, the uncovered files, and `next`, the exact commands to run. For a worktree thread it says to commit on the thread's branch and not to merge unless Rob asks; for a tip thread it names the checkout that has the tip. For a closed thread it says so, and that an item committed from a worktree thread's branch then reads behind the code.
+- **`context`** prints the review, its refs as they resolve now, the calling thread's record (scope, mode, branch, Rob's message, and whether it is stored as closed), the item in scope with its files as the diff has them, the uncovered files, and `next`, the exact commands to run. For a worktree thread it says to commit on the thread's branch and not to merge unless Rob asks; for a tip thread it names the checkout that has the tip. For a closed thread it says so, and that an item committed from a worktree thread's branch then reads behind the code. For a thread whose own item was removed it still answers, with no item. It says the item is no longer in the review, that there is nothing to rewrite and to say so in the reply, and it prints no `next`. An item named with `--item` that the review doesn't have is `not_found`. For a settled review it reads no git and prints none of that. It says the review is settled, and that there is nothing to do but settle this T3 thread and stop.
 - **`pull`** with no `--item` writes every item; with some, only those. It refuses a non-empty directory that isn't a working copy of the same review, then replaces `items/` wholesale.
 - **`commit`** hashes each image, asks the server which hashes it lacks, uploads those, then sends the text files and the hashes. The words are stamped with the fingerprint of the committing thread's branch (a worktree thread) or of the tip, so the agent commits its code with git before it commits the item. An item thread that commits its own item unchanged marks the words current again without writing a revision: the agent's way of saying they still hold.
+- **A settled review** takes nothing from an agent. `validate`, `commit` and `remove` exit 1 with `invalid_action` and write nothing. `context`, `pull` and `list` still answer. [A settled review](#a-settled-review) has the rest.
 - **`import`** reads a guide published before the app existed (`src/core/importArtifact.ts`), uploads its images and makes a new review. It never touches an existing one. The images are read from beside the HTML file; one that is missing is a usage error unless `--allow-missing-images` drops it from its item. `--base` and `--tip` name the branches the guide's two commits were on (the commits themselves otherwise), and need not resolve. `--verdicts` is `{ "<item-id>": { "state": "approved" | "changes" | "none", "note": "…" } }`: an approval is kept, stamped with the item's fingerprint at the guide's tip commit, and a note becomes the item's draft in the composer. An item's files are its own list joined with the files the guide's file map gave it.
 
 ### HTTP
@@ -207,11 +256,11 @@ Agent routes, `Authorization: Bearer <agentToken>`:
 |---|---|---|
 | `POST /v1/agent/reviews` | `{ title, base, tip, thread, path }` | `NewReviewResult` |
 | `GET /v1/agent/reviews` | `?path=` | `ReviewListing[]` in that folder's project |
-| `GET /v1/agent/reviews/:id/context` | `?thread=&item=` | `AgentContext` |
+| `GET /v1/agent/reviews/:id/context` | `?thread=&item=` | `AgentContext`, with no git read for a settled review |
 | `GET /v1/agent/reviews/:id/pull` | `?item=a&item=b` | `PullResult` |
-| `POST /v1/agent/reviews/:id/validate` | `CommitInput` | `CommitResult`, nothing written |
-| `POST /v1/agent/reviews/:id/commit` | `CommitInput` | `CommitResult` |
-| `POST /v1/agent/reviews/:id/remove` | `{ thread, items }` | `{ removed: ItemId[] }` |
+| `POST /v1/agent/reviews/:id/validate` | `CommitInput` | `CommitResult`, nothing written; `invalid_action` on a settled review |
+| `POST /v1/agent/reviews/:id/commit` | `CommitInput` | `CommitResult`; `invalid_action` on a settled review |
+| `POST /v1/agent/reviews/:id/remove` | `{ thread, items }` | `{ removed: ItemId[] }`; `invalid_action` on a settled review |
 | `POST /v1/agent/blobs/missing` | `{ hashes }` | `{ missing: BlobHash[] }` |
 | `POST /v1/agent/blobs/:hash` | raw bytes, `content-type` the image's | `{ hash }`; refused when the bytes don't hash to it |
 | `GET /v1/agent/blobs/:hash` | | the bytes |
@@ -221,11 +270,12 @@ Window routes, `Authorization: Bearer <uiToken>`:
 
 | Route | Body or query | Answers |
 |---|---|---|
-| `GET /v1/ui/reviews` | | `ReviewListing[]`, archived included |
+| `GET /v1/ui/reviews` | | `ReviewListing[]`, settled included |
 | `POST /v1/ui/reviews` | `NewReviewInput` | `{ review }` |
 | `GET /v1/ui/reviews/:id` | | `ReviewView` |
+| `DELETE /v1/ui/reviews/:id` | | `{ deleted }`, the review's id; `invalid_action` unless it is settled |
 | `GET /v1/ui/reviews/:id/items/:item` | | `ItemView` |
-| `GET /v1/ui/reviews/:id/diff` | `?path=&thread=` | `FileDiff` |
+| `GET /v1/ui/reviews/:id/diff` | `?path=&thread=` | `FileDiff`; `invalid_action` on a settled review |
 | `POST /v1/ui/reviews/:id/actions` | `RobAction` | `ReviewView` |
 | `GET /v1/ui/blobs/:hash` | | the bytes, cacheable forever |
 | `GET /v1/ui/repo` | `?path=` | `RepoInfo` |
@@ -235,6 +285,8 @@ Window routes, `Authorization: Bearer <uiToken>`:
 | `POST /v1/ui/skill/install` | | `SkillInstall` |
 | `GET /v1/ui/events` | | SSE: `event: review` with `{ review }`, `event: reviews` with `{}` |
 
+A `RobAction` is one of `approve`, `unapprove`, `start_thread`, `retry_start`, `close_thread`, `reopen_thread`, `check`, `set_draft`, `set_refs`, `rename` and `settle`. `settle` carries `settled`: true settles the review, and false brings it back.
+
 `GET /health` needs no token and answers `{ pid, version }`. Images are fetched with the bearer header and shown as object URLs, since an `<img>` can't send one. An SVG is only ever shown through `<img>`, never inlined, so a diagram can't run script in the window.
 
 ## Storage (`node:sqlite`, `PRAGMA user_version` migrations)
@@ -242,7 +294,7 @@ Window routes, `Authorization: Bearer <uiToken>`:
 ```sql
 project(id TEXT PRIMARY KEY, repo_git TEXT NOT NULL UNIQUE, repo_path TEXT NOT NULL, name TEXT NOT NULL, created_at TEXT NOT NULL)
 review(id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES project, title TEXT NOT NULL, base TEXT NOT NULL, tip TEXT NOT NULL,
-       created_at TEXT NOT NULL, archived_at TEXT)
+       created_at TEXT NOT NULL, settled_at TEXT)
 chapter(review_id TEXT NOT NULL REFERENCES review, n INTEGER NOT NULL, title TEXT NOT NULL, blurb TEXT NOT NULL, PRIMARY KEY(review_id, n))
 item(review_id TEXT NOT NULL REFERENCES review, id TEXT NOT NULL, position INTEGER NOT NULL, revision INTEGER NOT NULL,
      PRIMARY KEY(review_id, id))                                      -- revision is the latest item_revision.n
@@ -258,75 +310,69 @@ blob(hash TEXT PRIMARY KEY, mime TEXT NOT NULL, bytes INTEGER NOT NULL, created_
 ui_pref(key TEXT PRIMARY KEY, value_json TEXT NOT NULL)
 ```
 
-`item_revision.content_json` is an `ItemContent<StoredImage>`. A removed item keeps its revisions and loses its `item` row. `thread.start_sha` is the commit a worktree thread's branch was cut from, which tells a branch with no commits yet (`empty`) from one whose commits the tip now holds (`merged`). `thread.state` is one of the four stored states, and holds nothing git said: whether a started thread's branch is merged is read from git each time. `thread.link` is the thread's page in T3, an `http://` or `https://` address as T3 gave it when the app asked, and null while T3 has given none. A null link on a thread that has a T3 id is asked for again at each start of the app, unless the thread is stored as `closed` or its review is archived. The migration to version 2 keeps a link the old snapshot held only when it is such an address.
+`item_revision.content_json` is an `ItemContent<StoredImage>`. A removed item keeps its revisions and loses its `item` row. `thread.start_sha` is the commit a worktree thread's branch was cut from, which tells a branch with no commits yet (`empty`) from one whose commits the tip now holds (`merged`). `thread.state` is one of the four stored states, and holds nothing git said: whether a started thread's branch is merged is read from git each time. `thread.link` is the thread's page in T3, an `http://` or `https://` address as T3 gave it when the app asked, and null while T3 has given none. A null link on a thread that has a T3 id is asked for again at each start of the app, unless the thread is stored as `closed` or its review is settled. The migration to version 2 keeps a link the old snapshot held only when it is such an address. `review.settled_at` is when Rob settled the review, and null while it isn't settled. The migration to version 3 gives that column its name, so a review put away before it reads settled. It also stores `closed` on each thread of such a review that isn't already stored as closed, with `closed_at` set to the review's `settled_at` when the thread has none. It changes no other row.
 
-The schema is at version 2. Before a migration changes a database that already holds data, the app saves a copy of it as it was beside it, as `review.v<old version>.db` or the first `review.v<old version>-<n>.db` that no file has. If the copy can't be written the app doesn't migrate, and the open fails saying so. Each migration runs in one transaction, so one that fails part-way leaves the database at the version it had. It also refuses at startup to open a database whose version is newer than the build knows.
+The schema is at version 3. Before a migration changes a database that already holds data, the app saves a copy of it as it was beside it, as `review.v<old version>.db` or the first `review.v<old version>-<n>.db` that no file has. If the copy can't be written the app doesn't migrate, and the open fails saying so. Each migration runs in one transaction, so one that fails part-way leaves the database at the version it had. It also refuses at startup to open a database whose version is newer than the build knows.
 
-Each actor writes its own rows. An agent's commit writes `chapter`, `item`, `item_revision` and `blob`, and its removal of an item stores `closed` on the item's threads. Rob writes `verdict`, `draft`, `thread` (start, close, reopen), `review` (refs, title, archive) and `ui_pref`, and his approval stores `closed` on the item's threads. A start writes what T3 answered to the thread's row, and the pass that asks for missing links as the app starts writes `thread.link` alone. Git writes nothing: the tracker and every read only read it.
+Each actor writes its own rows. An agent's commit writes `chapter`, `item`, `item_revision` and `blob`, and its removal of an item stores `closed` on the item's threads. An agent writes nothing to a settled review. Rob writes `verdict`, `draft`, `thread` (start, close, reopen), `review` (refs, title, settle) and `ui_pref`. His approval stores `closed` on the item's threads, his settle stores it on the review's, and his delete removes the review's rows and the images only it named. A start writes what T3 answered to the thread's row, and the pass that asks for missing links as the app starts writes `thread.link` alone. Git writes nothing: the tracker and every read only read it.
 
 ## Server modules
 
 - `src/core/` is plain Node with no Electron and no HTTP.
   - `types.ts`: the contract.
-  - `machines.ts`: the rules as pure functions (`threadPhase`, `isOpen`, `approvalOf`, `freshnessOf`, `itemStatus`, `tally`, `nextUnreviewed`, `formatThreadMessage`, `threadBranch`, `threadTitle`). The window imports them too, so both derive the same words from the same facts.
+  - `machines.ts`: the rules as pure functions (`threadPhase`, `isOpen`, `approvalOf`, `freshnessOf`, `itemStatus`, `tally`, `nextUnreviewed`, `mergedIntoBase`, `threadsToSettle`, `formatThreadMessage`, `formatSettledMessage`, `threadBranch`, `threadTitle`) and one table, `ALLOWED_WHEN_SETTLED`. The window imports them too, so both derive the same words from the same facts.
   - `git.ts`: every `git` call, and the fingerprint.
   - `workingCopy.ts`: `item.json` and `review.json` in both directions, the content hash, and `GUIDE.md`.
   - `store.ts`: SQL only, private to the service.
-  - `reviews.ts`: the `Reviews` service. One method per agent command, `list`, `view`, `item`, `diff`, `act`, `newReview`, `importReview`, `prefs`, `setPrefs`, `tick` and `subscribe`.
-  - `bridge/t3.ts`: the only file that knows the `t3` CLI. It starts a thread and reads its link. `docs/t3-cli.md` records what it relies on.
+  - `reviews.ts`: the `Reviews` service. One method per agent command, `list`, `view`, `item`, `diff`, `act`, `deleteReview`, `newReview`, `importReview`, `prefs`, `setPrefs`, `tick` and `subscribe`.
+  - `bridge/t3.ts`: the only file that knows the `t3` CLI. It starts a thread, reads its link, and sends the settled message. `docs/t3-cli.md` records what it relies on.
   - `importArtifact.ts`: reads a published guide's HTML into a working copy.
   - `prefs.ts`: the `ui_pref` rows and Settings.
 - `src/server/http.ts`: auth, Host and Origin checks, body parsing into domain types, `Failure` to HTTP status, SSE, blobs, static files.
-- `src/server/index.ts`: `startServer({ home, bridge, git, trackerMs, pickFolder, skill, onSettings })`.
+- `src/server/index.ts`: `startServer({ home, bridge, git, trackerMs, pickFolder, skill, onSettings, log })`.
 
 ## Renderer
 
 Brainstorm's shell and kit: Vite, React 19, Tailwind v4, shadcn components in their Base UI flavour under `src/renderer/components/ui`, the tokens of `src/core/design.ts`, light and dark by `prefers-color-scheme`. A frameless window whose header is the drag region, a quiet sidebar on the app background, and the main panel as an inset rounded card.
 
-- **Home.** With no review open: every review as a card grouped by project, with its progress, how many of its threads couldn't start ("1 couldn't start"), how many are open ("2 threads open"), and how long ago it moved. A review with no items yet says "A thread was started to write it" when one was. The app sidebar's row for a review shows its title and how long ago it moved, with a mark when a thread of it couldn't start. A New review button opens a dialog: a repo folder, a title, base and tip refs from the repo's branches, and what to attend to. It starts the T3 thread that writes the review.
+- **Home.** With no review open: every review as a card grouped by project, with its progress, how many of its threads couldn't start ("1 couldn't start"), how many are open ("2 threads open"), and how long ago it moved. A review with no items yet says "A thread was started to write it" when one was. The app sidebar's row for a review shows its title and how long ago it moved, with a mark when a thread of it couldn't start. A New review button opens a dialog: a repo folder, a title, base and tip refs from the repo's branches, and what to attend to. It starts the T3 thread that writes the review. A card has Settle, which shows on hover or focus. A card whose listing says `merged` reads "Merged into `<base>`" on a row of its own, with Settle beside it and always in sight. Settled reviews sit under the others in a Settled group that starts shut, and in a Settled group in the app sidebar. A settled card says when it was settled, and has Bring back and Delete in Settle's place.
+- **Settle and Delete** (`SettleReview.tsx`) each ask first, in a dialog.
+  - Settle's opens from a card or from the open review. It reads the review as it opens, and says how many open threads it closes and how many T3 threads are asked to settle themselves. When an open worktree thread's branch has commits the tip lacks, it warns first: "2 threads have branches that aren't merged into `<tip>`". When git gave no reading of the branch of an open worktree thread that T3 has, the dialog can't count it either way, and says so: "Git can't be read just now, so 2 open threads have branches that couldn't be checked for work that isn't merged." `threadsToSettle` counts both. Its buttons are Cancel and Settle.
+  - Delete's names the review and says what goes: its items, Rob's approvals, its thread records and each image no other review uses, for good, with git and T3 untouched. Its buttons are Cancel and Delete. When the open review is deleted the window goes Home.
+  - Bring back asks nothing, since it undoes nothing but the settle.
+  - In each dialog the paragraph that names the review is the dialog's accessible description. Settle's warnings and counts arrive after it opens, in polite live regions, so a screen reader reads them out.
 - **Review sidebar.** "All reviews" to go back, Overview, then two tabs.
   - **Review items** is an accordion of the chapters (`SidebarMenu` rows over the kit's `Collapsible`). A chapter's row has its number, its title, how many of its items are approved, and the mark of a thread inside it (one that couldn't start, else one that is open), so a shut chapter still says there is a thread in it. One chapter is open at a time: the chapter of the item on the page, which opens as Rob arrives in it by a click, J and K or Next unreviewed. On the overview every chapter is shut, so the list is the whole review at a glance. The open chapter's items sit indented under a rule (`SidebarMenuSub`, its `tall` rows running to two lines), each with its status mark, the one on the page filled with the selection tint and kept in view. The open chapter's row sticks to the top of the list while its items scroll. The list has no filters.
   - **Files** is the tree of changed files, each folder rolled up, turning green as the items covering a file are approved; uncovered files are marked. It sits under a row of filter chips that show their counts without opening anything: All files, Not yet approved and No item covers.
 - **Header.** The project and review as a breadcrumb, the refs, a progress meter (approved, in a thread, changed, not reviewed), and Next unreviewed.
-- **Overview.** The review's numbers, the review's open threads with the review's own closed and merged threads folded under them, uncovered files with "Start a thread to cover them", a card per chapter, and a composer for a thread about the review as a whole. A review with no items shows "Start a thread to write it", and keeps showing it once a thread was started, above a threads block headed "A thread was started to write this review". The uncovered files likewise keep their action and add "A thread was started to cover them." The app says what it did, since it can't tell whether the agent is still at work. Each open thread is the line the item page shows, under the name of its item or of what it is for. An item's title above the line opens the item and stands in for the thread's own, so the line starts at "owns changes on branch" or "works on". A thread about the whole review keeps its quoted title. Under the open lines, "N closed threads" folds away the threads about the whole review that are closed or merged, each the same line, with Reopen on the closed ones. An item's closed threads are on the item's page.
-- **Item page.** The guide's sections in the guide's order: the summary with its tags, What you ruled, Before and after, How it fits together, The code that carries it, For and Against, Questions for you, Tests behind it, Files this item touches, then Threads, with one line for each of the item's open threads. A stale approval or a description behind the code shows as a banner with one action.
+- **Overview.** The review's numbers, the review's open threads with the review's own closed and merged threads folded under them, uncovered files with "Start a thread to cover them", a card per chapter, and a composer for a thread about the review as a whole. A review with no items shows "Start a thread to write it", and keeps showing it once a thread was started, above a threads block headed "A thread was started to write this review". The uncovered files likewise keep their action and add "A thread was started to cover them." The app says what it did, since it can't tell whether the agent is still at work. Each open thread is the line the item page shows, under the name of its item or of what it is for. An item's title above the line opens the item and stands in for the thread's own, so the line starts at "owns changes on branch" or "works on". A thread about the whole review keeps its quoted title. Under the open lines, "N closed threads" folds away the threads about the whole review that are closed or merged, each the same line, with Reopen on the closed ones. An item's closed threads are on the item's page. Settle sits beside Edit. A settled review shows a callout where git's news would be: it says the review is settled and its diffs are not read, and has Bring back and Delete. Its composer is off and Edit changes its title only. The review's own threads that settling closed sit behind the fold, and Reopen returns to them once the review is back.
+- **Item page.** The guide's sections in the guide's order: the summary with its tags, What you ruled, Before and after, How it fits together, The code that carries it, For and Against, Questions for you, Tests behind it, Files this item touches, then Threads, with one line for each of the item's open threads. A stale approval or a description behind the code shows as a banner with one action. On a settled review the page shows the item's words, with no line counts, no diffs and no way to answer a question.
 - **A thread's line** (`ThreadLine` in `Threads.tsx`) is the one component that shows a thread, at the foot of an item page under Threads and on the overview.
   - A worktree thread reads `Thread "<title>" owns changes on branch <branch>`, then what git knows of the branch: "no commits yet", "N commits ahead of `<tip>`", "merged" or "branch gone". A thread on the tip branch reads `Thread "<title>" works on <tip>`.
   - Then Open in T3, only when the row has a link, and Close while the thread is open. Each button's accessible name says which thread it acts on, as in `Close thread "<title>"`.
   - A branch that is ahead has a small disclosure that lists its files, each with Full diff, which opens that file's diff against the tip in the viewer.
   - A start on its way reads `Thread "<title>" is starting in T3`. A start that failed shows its error, with Retry and Close.
   - Threads that are no longer open sit behind "N closed threads", at the foot of the item page and of the overview's Threads block. A closed thread is the same line with Reopen. A merged thread is the same line ending "merged", with Open in T3 and neither Close nor Reopen, since it is open again by itself once its branch is ahead of the tip.
-- **Verdict bar**, sticky at the foot of an item: the thread composer (a message box, the worktree or tip switch, Start thread), then Previous, Approve, and Approve and next.
+  - On a settled review a line has Open in T3 and nothing else.
+- **Verdict bar**, sticky at the foot of an item: the thread composer (a message box, the worktree or tip switch, Start thread), then Previous, Approve, and Approve and next. On a settled review the composer and the verdict are off and say why, and Previous and Next still move.
 - **Viewer.** A panel on the right, resizable, holding one screenshot pair (before, after, both; fit or actual size) or one file's diff (side by side or unified, wrap, changed parts of a line marked). `[` and `]` step through the item's screenshots or files.
-- **Keys.** `A` approve and go on, `J` / `K` next and previous, `N` next unreviewed, `T` focus the composer, `B` flip before and after, `Esc` close the viewer, Ctrl+Enter send.
+- **Keys.** `A` approve and go on, `J` / `K` next and previous, `N` next unreviewed, `T` focus the composer, `B` flip before and after, `Esc` close the viewer, Ctrl+Enter send. `A` and `T` do nothing on a settled review.
 - **Live.** The window refetches the review list on each `reviews` event, and the open review and item on each `review` event that names it, and both when the stream reconnects.
 
 ## Verification
 
-- **Fake T3.** `test/fake-t3/` is a stand-in for the `t3` CLI, driven by a JSON state file named in `REVIEW_FAKE_T3_STATE`. `control.mjs` reads what it started, makes its commands fail, and holds them back.
-- **Unit tests** (`vitest`) cover `machines.ts`, `git.ts` against a temp repo, `workingCopy.ts`, `importArtifact.ts`, the bridge against the fake T3, the migration of a version 1 database with the copy it keeps and every row it had no business with left as it was, a migration that fails part-way, the refusal of a newer one, the window's alerts (`notify.ts`), and the service through its HTTP routes with a fake bridge.
-- **`npm run verify:1`** drives the built CLI and the headless server against a temp repo and the fake T3: new, pull, commit, context, and a thread from its start, through a commit on its branch and the merge after which it reads merged, to a new commit that opens it again by itself. T3 stops answering once the thread has started, and the rest still holds.
-- **`npm run verify:2`** opens the Electron app on a temp home with a seeded review, starts a thread from an item, commits on its branch and merges it as an agent would, checks that the thread then sits behind the closed fold reading merged with neither Reopen nor Close, and that the item reads as behind the code, commits on the branch again and sees the thread back among the open lines without a click, deletes its branch, and approves. It then starts a thread to cover the uncovered files, closes it and reopens it from the overview's fold, and makes a review with no items, reading what the window says of each. It saves screenshots to `test-results/`.
+- **Fake T3.** `test/fake-t3/` is a stand-in for the `t3` CLI, driven by a JSON state file named in `REVIEW_FAKE_T3_STATE`. `control.mjs` reads what it started and what it was sent, makes its commands fail, and holds them back.
+- **Unit tests** (`vitest`) cover `machines.ts`, `git.ts` against a temp repo, `workingCopy.ts`, `importArtifact.ts`, the bridge against the fake T3, the migration of a version 1 database with the copy it keeps and every row it had no business with left as it was, the migration of a version 2 database with a review put away then still settled and its threads closed, a migration that fails part-way, the refusal of a newer one, the window's alerts (`notify.ts`), and the service through its HTTP routes with a fake bridge. Those routes cover a settle with the exact message each thread is sent, a send that fails, Bring back, the frozen review that git is never asked about by any call, each refused action, an agent's validate, commit and remove refused on a settled review, its context read without git, a commit that a settle overtook, `merged` with one case for each condition that fails it, and a delete with the rows and the images it removes and keeps. They also cover a start that T3 answers after the settle, a bring back and a delete that overtake a settle's sends, the log line a quit leaves for a thread not yet told, the context of a thread whose item was removed, the note on a thread closed while it was starting, an image only an older revision names, an image file that can't be removed, a delete sent straight after a settle, and a commit that a delete overtook, of its own review or of the one whose image it names.
+- **`npm run verify:1`** drives the built CLI and the headless server against a temp repo and the fake T3: new, pull, commit, context, and a thread from its start, through a commit on its branch and the merge after which it reads merged, to a new commit that opens it again by itself. T3 stops answering once the thread has started, and the rest still holds. It removes an item under a thread that was started for it, and reads what `review context` then tells that thread. It then settles the review, reads the message the fake T3 was sent, what `review list` and `review context` say of a settled review, to its own thread and to a caller it doesn't know, and the refusal `review commit` gets. It brings the review back, and reads the settle among the reasons `review context` gives for a closed thread.
+- **`npm run verify:2`** opens the Electron app on a temp home with a seeded review, starts a thread from an item, commits on its branch and merges it as an agent would, checks that the thread then sits behind the closed fold reading merged with neither Reopen nor Close, and that the item reads as behind the code, commits on the branch again and sees the thread back among the open lines without a click, deletes its branch, and approves. It then starts a thread to cover the uncovered files, closes it and reopens it from the overview's fold, and makes a review with no items, reading what the window says of each. Then it renames the tip for a moment, so git can't read the review, and reads the Settle dialog's count of the branches it couldn't check. It settles the seeded review from its card, reading the dialog's warning of two unmerged branches, its accessible description and the messages the fake T3 was sent, reads the settled overview and a settled item, brings the review back, settles it again from its overview and deletes it. Last it approves the one item of another review, merges that review's tip into its base, and reads the card that suggests settling. It saves screenshots to `test-results/`.
 - **`npm run seed`** opens the app on a temp home with a demo review, for looking at the window.
 - **A screenshot fixture** is kept on Rob's machine and out of git, because its content is made from a real published guide: `src/renderer/fixture.ts` (an in-memory server the window loads for `#fixture`), its content `src/renderer/fixture-data.ts`, and the scripts `scripts/verify/shots.mjs` and `scripts/verify/make-fixture.mjs`. It reaches states the seed doesn't, such as git unavailable. A copy without those files says so when asked for `#fixture`.
 
 ## Decided for v0.2, not yet built
 
-Rob settled these changes on 2026-11-20. Each numbered part lands as one commit. That commit moves its part into the sections above and deletes it here. The commit that lands the last part removes this section and changes the title to v0.2.
+Rob decided these changes on 2026-11-20. Each numbered part lands as one commit. That commit moves its part into the sections above and deletes it here. The commit that lands the last part removes this section and changes the title to v0.2.
 
 Why they exist: an item was hard to read. Every section was open, the questions and costs sat halfway down the page, and nothing held an agent to a length. A question about an item needed a new conversation.
-
-### 2. A review is settled, and a settled review can be deleted
-
-Settle replaces Archive.
-
-- Settled reviews sit in a Settled group on Home and in the sidebar. Bring back restores one.
-- Settling closes the review's open threads in the app.
-- Settling sends each started thread that Rob had not closed one message through `t3 thread send`. Its first line ends `· settled`, and the skill tells the agent to settle its own T3 thread and stop. The app can't settle a T3 thread itself, because the `t3` CLI has no command for it.
-- The confirm dialog warns when an open thread's branch has commits the tip lacks: "2 threads have branches that aren't merged into `<tip>`". Settling never touches git.
-- A settled review is frozen. The app stops asking git about it, and its approvals read as they were given.
-- A review's card suggests settling when every item is approved and the tip is an ancestor of the base: "Merged into `<base>` · Settle". The app never settles a review by itself. A squash merge leaves the tip off the base's history, so the card can't see one.
-- Delete is offered only on a settled review, behind a confirm dialog that names the review. It removes the review's rows and each image no other review uses. It never touches git or T3.
 
 ### 3. An item reads top down
 

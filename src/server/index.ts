@@ -28,6 +28,8 @@ export type ServerOptions = {
   readonly skill?: SkillHost;
   /** Called with the stored settings once the database opens, before the server listens, and again on each change. */
   readonly onSettings?: (settings: AppSettings) => void;
+  /** Takes each line the service logs, for tests that read one. Without it the lines go to stderr, which `server.log` keeps. */
+  readonly log?: (line: string) => void;
 };
 
 export type RunningServer = {
@@ -59,6 +61,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     git: options.git,
     cli,
     agentHome: agentHomeOf(home),
+    log: options.log,
   });
   const agentToken = token();
   const uiToken = token();

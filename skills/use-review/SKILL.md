@@ -13,10 +13,11 @@ Pick the branch that matches the turn:
 - For one that ends `· thread <n> · review`, follow **Work a thread**. Rob's message is about the review as a whole.
 - For one that ends `· thread <n> · generate`, follow **Write the review**.
 - For one that ends `· thread <n> · cover`, follow **Cover new changes**.
+- For one that ends `· thread <n> · settled`, follow **Settle the thread**. It runs no `review` command.
 - For "write a review of <branch>" or "make a review guide", with no `[review]` line, follow **Start a review**.
 - For "pick up the review thread on <item>", with no `[review]` line, follow **Take over a thread**.
 
-Every branch runs `review` commands. Read [the review loop](references/review-loop.md) before the first one. It holds the command reference, the working copy, what each thread mode allows, and what to do with each error and warning.
+Every other branch runs `review` commands. Read [the review loop](references/review-loop.md) before the first one. It holds the command reference, the working copy, what each thread mode allows, and what to do with each error and warning.
 
 ## Working contract
 
@@ -56,11 +57,21 @@ The tip moved after the review was written, and some changed files have no item.
 3. Commit, and run `review context <id>` until it lists no uncovered file.
 4. Reply in a few lines: the items you added and the items you changed.
 
+## Settle the thread
+
+Rob settled the review, so nothing more is needed in this thread.
+
+1. Run no `review` command. Change no code and no item.
+2. Settle this T3 thread with T3's thread-organize tool: call `t3_thread_organize` with the action `settle`. Leave the thread open when Rob has used it for work beyond this review, and say so in the reply.
+3. Reply in one line that the thread is settled. If the tool is not available, reply in one line that the thread could not be settled.
+
+A turn that follows any other part of this skill can find the review settled before this message arrives. `review context` then says the review is settled, and `review validate`, `review commit` and `review remove` fail with `invalid_action` and a message that says so. Stop committing, and follow steps 2 and 3. The one exception is a thread that `review context` says the review doesn't know. It is not the review's to settle, so leave it as it is and tell Rob in one line that the review is settled. The loop reference's **A settled review** has the rest.
+
 ## Start a review
 
 Rob asked for a review in this thread, with no `[review]` line.
 
-1. Settle the two refs. The tip is the branch Rob named, else the one checked out here. The base is the branch Rob named, else the repo's main branch. Ask only when neither reading fits.
+1. Decide the two refs. The tip is the branch Rob named, else the one checked out here. The base is the branch Rob named, else the repo's main branch. Ask only when neither reading fits.
 2. Run `review list`. If a review of the same two refs exists, tell Rob in one line and carry on with that one from **Cover new changes**.
 3. Run `review new --title "<title>" --base <ref> --tip <ref>`. It prints the review's id (`r_…`).
 4. Follow **Write the review** from step 1.

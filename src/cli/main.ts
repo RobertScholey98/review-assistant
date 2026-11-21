@@ -314,6 +314,23 @@ function contextLines(c: AgentContext): string[] {
   const { review, thread, item } = c;
   const git = c.git.kind === "ok" ? `base ${review.base} (${c.git.baseSha.slice(0, 8)}) · tip ${review.tip} (${c.git.tipSha.slice(0, 8)})` : `base ${review.base} · tip ${review.tip}`;
   const scope = thread === null ? null : thread.scope.kind === "item" ? `item ${thread.scope.item}` : thread.scope.purpose === "general" ? "the whole review" : thread.scope.purpose;
+  const threadLine = thread === null ? "thread: this thread is not one the review knows" : `thread ${thread.n} · ${scope}${thread.closed ? " · closed" : ""}`;
+  // A settled review is frozen. Git is not read for it and it takes no commit, so there is no diff to show and nothing to run next.
+  if (review.settledAt !== null) {
+    return [
+      `review ${review.id} "${review.title}" · base ${review.base} · tip ${review.tip} · settled`,
+      `repo: ${c.repoPath}`,
+      threadLine,
+      "",
+      "Rob settled this review. The app reads no git for it, and it takes no commit until Rob brings it back.",
+      // A caller the review has no thread for may be Rob's own long-running thread, which a settle must not put away.
+      thread === null
+        ? "There is nothing to do in it. Tell Rob it is settled, and stop. Don't settle this T3 thread, which is not the review's to settle."
+        : "There is nothing to do but settle this T3 thread and stop.",
+    ];
+  }
+  // The thread's own item was removed after it started, so it has no item to show and nothing to commit.
+  const itemGone = thread !== null && thread.scope.kind === "item" && item === null;
   const where =
     thread === null
       ? []
@@ -324,11 +341,12 @@ function contextLines(c: AgentContext): string[] {
           : c.tipCheckout === null
             ? [`  ${MODE_LABEL.tip}: commit on ${review.tip}. No checkout has it out; add a worktree for it with git worktree add and work there, so the project folder keeps its branch.`]
             : [`  ${MODE_LABEL.tip}: work in ${c.tipCheckout}, which has ${review.tip} out. Commit there.`];
-  const closed =
-    thread === null || !thread.closed
+  const closed = itemGone
+    ? ["  The item this thread was started for is no longer in the review, so there is nothing to rewrite.", "  Say so in your reply."]
+    : thread === null || !thread.closed
       ? []
       : [
-          `  This thread is closed. Rob closed it, or its item was approved or removed.${thread.mode === "worktree" ? " An item you commit from its branch reads as behind the code. That is expected, and committing again changes nothing." : ""}`,
+          `  This thread is closed. Rob closed it, or its item was approved or removed, or its review was settled.${thread.mode === "worktree" ? " An item you commit from its branch reads as behind the code. That is expected, and committing again changes nothing." : ""}`,
           "  Finish what you were asked, and say in your reply that the thread was closed.",
         ];
   const whatToDo =
@@ -345,9 +363,8 @@ function contextLines(c: AgentContext): string[] {
     `review ${review.id} "${review.title}" · ${git}`,
     `repo: ${c.repoPath}`,
     ...(c.git.kind === "ok" ? [] : [`git: unavailable: ${c.git.reason}`]),
-    ...(thread === null
-      ? ["thread: this thread is not one the review knows"]
-      : [`thread ${thread.n} · ${scope}${thread.closed ? " · closed" : ""}`, ...(thread.message === null || thread.message === "" ? [] : [`  rob: ${JSON.stringify(thread.message)}`]), ...closed, ...where]),
+    threadLine,
+    ...(thread === null ? [] : [...(thread.message === null || thread.message === "" ? [] : [`  rob: ${JSON.stringify(thread.message)}`]), ...closed, ...where]),
     ...(item === null ? [] : [`item ${item.id} "${item.title}" · chapter ${item.chapter} · ${FRESHNESS_TEXT[item.freshness]}`, ...item.files.map((f) => `  ${f.path}  ${changeText(f.change)}`)]),
     `chapters:${c.chapters.length === 0 ? " none yet" : ""}`,
     ...byChapter,
@@ -355,10 +372,7 @@ function contextLines(c: AgentContext): string[] {
     `uncovered files: ${c.uncovered.length === 0 ? "none" : c.uncovered.length}`,
     ...c.uncovered.slice(0, 60).map((p) => `  ${p}`),
     ...(c.uncovered.length > 60 ? [`  and ${c.uncovered.length - 60} more`] : []),
-    "",
-    ...whatToDo,
-    "next:",
-    ...c.next.map((n) => `  ${n}`),
+    ...(itemGone ? [] : ["", ...whatToDo, "next:", ...c.next.map((n) => `  ${n}`)]),
   ];
 }
 
@@ -478,7 +492,7 @@ const COMMANDS: Record<string, Command> = {
             ? ["no reviews in this project; make one with review new"]
             : result.data.map(
                 (r) =>
-                  `${r.id}  "${r.title}"  ${r.tip} against ${r.base}  ${r.tally.approved} of ${plural(r.tally.total, "item")} approved${r.threads.open > 0 ? `  ${plural(r.threads.open, "open thread")}` : ""}${r.archivedAt === null ? "" : "  (archived)"}`,
+                  `${r.id}  "${r.title}"  ${r.tip} against ${r.base}  ${r.tally.approved} of ${plural(r.tally.total, "item")} approved${r.threads.open > 0 ? `  ${plural(r.threads.open, "open thread")}` : ""}${r.settledAt === null ? "" : "  (settled)"}`,
               ),
       };
     },

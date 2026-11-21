@@ -102,7 +102,7 @@ export type FailureCode =
   | "unauthorized"
   | "not_found"
   | "validation_failed"
-  /** Rob asked for something the review's state doesn't allow, such as a thread on a tip branch no checkout has out. */
+  /** Rob or an agent asked for something the review's state doesn't allow, such as a thread on a tip branch no checkout has out, or an approval of or a commit to a settled review. */
   | "invalid_action"
   /** Git couldn't answer: the repo is gone, or a ref no longer exists. */
   | "git_unavailable"
@@ -218,6 +218,8 @@ export type WireFiles = Readonly<Record<string, WireFile>>;
 
 export type StartResult = { readonly kind: "started"; readonly thread: ThreadId } | { readonly kind: "failed"; readonly error: string };
 
+export type SendResult = { readonly kind: "sent" } | { readonly kind: "failed"; readonly error: string };
+
 export type StartInput = {
   /** A folder inside the T3 project. The CLI runs there and names the project as `.`, so no path reaches a command line. */
   readonly cwd: string;
@@ -227,11 +229,16 @@ export type StartInput = {
   readonly worktree: { readonly base: string; readonly branch: string } | null;
 };
 
-/** The only way the app talks to T3: it starts a thread and asks where its page is. `src/core/bridge/t3.ts` implements it over the `t3` CLI. */
+/**
+ * The only way the app talks to T3: it starts a thread, asks where its page is, and tells it once that its review is
+ * settled. `src/core/bridge/t3.ts` implements it over the `t3` CLI.
+ */
 export interface AgentBridge {
   start(input: StartInput): Promise<StartResult>;
   /** The page that opens the thread in T3, or null when T3 doesn't say. */
   link(thread: ThreadId): Promise<string | null>;
+  /** One more message to a thread, which a busy thread takes as its next turn. */
+  send(thread: ThreadId, message: string): Promise<SendResult>;
 }
 
 // ---- git, read live ----
@@ -304,7 +311,7 @@ export type ThreadPhase =
   | { readonly kind: "started" }
   /** Stored as started, and the tip now holds its branch's commits. It reads `started` again once the branch is ahead. */
   | { readonly kind: "merged" }
-  /** Rob closed it, or approving or removing its item did. */
+  /** Rob closed it, or approving or removing its item did, or settling its review. */
   | { readonly kind: "closed" };
 
 export type ThreadPhaseKind = ThreadPhase["kind"];
@@ -397,7 +404,8 @@ export type ReviewSummary = {
   readonly base: string;
   readonly tip: string;
   readonly createdAt: string;
-  readonly archivedAt: string | null;
+  /** When Rob settled it, or null while it isn't settled. A settled review is frozen: git is not read for it. */
+  readonly settledAt: string | null;
 };
 
 export type Tally = {
@@ -417,6 +425,11 @@ export type ReviewListing = ReviewSummary & {
   readonly threads: { readonly open: number; readonly failed: number };
   /** True while a generate thread is starting or started and the review has no items yet. */
   readonly generating: boolean;
+  /**
+   * True when the review could be settled: it isn't yet, the base holds the tip's commits, and every one of its items is
+   * approved. A squash merge leaves the tip off the base's history, so it never reads true after one.
+   */
+  readonly merged: boolean;
   readonly activeAt: string;
 };
 
@@ -482,7 +495,8 @@ export type RobAction =
   | { readonly kind: "set_draft"; readonly item: ItemId; readonly text: string }
   | { readonly kind: "set_refs"; readonly base: string; readonly tip: string }
   | { readonly kind: "rename"; readonly title: string }
-  | { readonly kind: "archive"; readonly archived: boolean };
+  /** `true` settles the review and closes its threads. `false` brings it back, and reopens none of them. */
+  | { readonly kind: "settle"; readonly settled: boolean };
 
 /** The New review dialog: a review the app creates empty and hands to a new T3 thread to write. */
 export type NewReviewInput = {
@@ -504,7 +518,7 @@ export type AgentThread = {
   readonly mode: ThreadMode;
   readonly branch: string | null;
   readonly message: string | null;
-  /** Whether the thread is stored as closed, as it is once Rob closes it or its item is approved or removed. A closed thread's branch never makes an item `pending`. */
+  /** Whether the thread is stored as closed, as it is once Rob closes it, its item is approved or removed, or its review is settled. A closed thread's branch never makes an item `pending`. */
   readonly closed: boolean;
 };
 
@@ -524,13 +538,13 @@ export type AgentContext = {
   readonly chapters: readonly Chapter[];
   readonly items: readonly { readonly id: ItemId; readonly chapter: ChapterN; readonly title: string; readonly freshness: Freshness }[];
   readonly thread: AgentThread | null;
-  /** The item `--item` named, or the calling thread's own. */
+  /** The item `--item` named, or the calling thread's own. Null too for a thread whose own item was removed since it started. */
   readonly item: AgentItem | null;
   /** Changed files no item covers. */
   readonly uncovered: readonly string[];
   /** The checkout that has the tip branch out, where a thread on the tip branch commits; null when none has. */
   readonly tipCheckout: string | null;
-  /** The exact commands to run next. */
+  /** The exact commands to run next. A settled review has none, and neither has a thread whose item was removed. */
   readonly next: readonly string[];
 };
 

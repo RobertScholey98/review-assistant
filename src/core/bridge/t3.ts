@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
 import { z } from "zod";
 import { zBranded } from "../parse";
-import { parseThreadId, REF_PATTERN, type AgentBridge, type StartResult, type ThreadId } from "../types";
+import { parseThreadId, REF_PATTERN, type AgentBridge, type SendResult, type StartResult } from "../types";
 
 const TIMEOUT_MS = 15_000;
 /** A start that makes a worktree checks the repo out first, which a large repo takes a while over. */
@@ -130,6 +130,14 @@ export function createT3Bridge(options: { cli?: string; timeoutMs?: number; star
       if (run.code !== 0 || run.timedOut) return null;
       const parsed = parseJson(run.stdout, showShape, "show");
       return parsed.ok && WEB_LINK.test(parsed.value.thread.link) ? parsed.value.thread.link : null;
+    },
+
+    /** `thread send <id> -`, with the message on stdin and no `--wait`. The id goes on a command line, so its pattern is checked again here. */
+    async send(thread, message): Promise<SendResult> {
+      if (!usable) return { kind: "failed", error: unusable };
+      if (parseThreadId(thread) === null) return { kind: "failed", error: `"${thread}" is not a T3 thread id` };
+      const run = await runThread(cli, ["send", thread, "-"], message, timeoutMs);
+      return run.code === 0 && !run.timedOut ? { kind: "sent" } : { kind: "failed", error: describeFailure(run, timeoutMs) };
     },
   };
 }

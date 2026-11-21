@@ -7,7 +7,7 @@ import { SidebarInset } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { nextUnreviewed } from "../core/machines";
 import type { UiPrefs, UiPrefsPatch } from "../core/prefs";
-import type { ItemId, ItemView, ReviewId, ReviewView, RobAction, ThreadMode } from "../core/types";
+import type { ItemId, ItemView, ReviewId, ReviewSummary, ReviewView, RobAction, ThreadMode } from "../core/types";
 import type { Api } from "./api";
 import { clampWidth, usePaneWidth, type PaneLimits } from "./hooks/use-pane-width";
 import { ItemPage } from "./ItemPage";
@@ -67,6 +67,8 @@ export function ReviewWorkspace({
   sidebar,
   homePanel,
   onHome,
+  onSettle,
+  onDelete,
   prefs,
   savePrefs,
   showNotice,
@@ -85,6 +87,10 @@ export function ReviewWorkspace({
   /** The home list in the sidebar's place, while Rob picks another review with this one still open. */
   homePanel: ReactNode | null;
   onHome: () => void;
+  /** Asks whether to settle this review. */
+  onSettle: (review: ReviewSummary) => void;
+  /** Asks whether to delete it, once it is settled. */
+  onDelete: (review: ReviewSummary) => void;
   prefs: UiPrefs;
   savePrefs: (patch: UiPrefsPatch) => void;
   showNotice: (notice: Notice) => void;
@@ -102,6 +108,7 @@ export function ReviewWorkspace({
   const [itemTurn, setItemTurn] = useState(0);
   const itemId = page.kind === "item" ? page.item : null;
   const shown = item !== null && item.id === itemId ? item : null;
+  const settled = view !== null && view.review.settledAt !== null;
   const loaded = useRef(false);
   const scroller = useRef<HTMLDivElement>(null);
   const verdict = useRef<VerdictHandle>(null);
@@ -172,6 +179,11 @@ export function ReviewWorkspace({
       removeEventListener("focus", check);
     };
   }, [api, reviewId]);
+
+  // A settled review's diffs are not read, so a diff left open closes with it.
+  useEffect(() => {
+    if (settled) setViewer((v) => (v?.kind === "diff" ? null : v));
+  }, [settled]);
 
   // A new item starts at its top.
   useLayoutEffect(() => {
@@ -247,6 +259,7 @@ export function ReviewWorkspace({
       if (key === "j" && at !== undefined) go(at.id);
       else if (key === "k" && position > 0 && before !== undefined) go(before.id);
       else if (key === "n" && nextOpen !== null) go(nextOpen.id);
+      else if (settled) return;
       else if (key === "a" && shown !== null) void approveNext();
       else if (key === "t" && shown !== null) {
         e.preventDefault();
@@ -255,7 +268,7 @@ export function ReviewWorkspace({
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [viewer, view, shown, items, position, nextOpen, go, approveNext]);
+  }, [viewer, view, shown, items, position, nextOpen, go, approveNext, settled]);
 
   // The panel never takes more than leaves the page readable, however wide Rob left it in a wider window.
   const row = useRef<HTMLDivElement>(null);
@@ -337,6 +350,8 @@ export function ReviewWorkspace({
         }}
         mode={mode}
         onMode={setMode}
+        onSettle={() => onSettle(view.review)}
+        onDelete={() => onDelete(view.review)}
       />,
     );
   } else if (shown === null && itemError !== null) {

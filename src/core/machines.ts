@@ -6,10 +6,12 @@ import type {
   Approval,
   BranchWork,
   Freshness,
+  GitState,
   ItemId,
   ItemStatus,
   OpenThreadPhase,
   ReviewId,
+  RobAction,
   Tally,
   ThreadMode,
   ThreadN,
@@ -17,6 +19,7 @@ import type {
   ThreadPhaseKind,
   ThreadScope,
   ThreadState,
+  ThreadView,
 } from "./types";
 
 // ---- a thread's phase ----
@@ -98,7 +101,61 @@ export function nextUnreviewed<T extends { readonly id: ItemId; readonly approva
   return null;
 }
 
-// ---- the message a thread starts with ----
+// ---- a settled review ----
+
+/**
+ * What Rob can still do to a settled review. It is frozen, so everything that would change an item, a thread or the
+ * branches waits until he brings it back. `check` stays, and reads no git for it.
+ */
+export const ALLOWED_WHEN_SETTLED: Readonly<Record<RobAction["kind"], boolean>> = {
+  approve: false,
+  unapprove: false,
+  start_thread: false,
+  retry_start: false,
+  close_thread: false,
+  reopen_thread: false,
+  check: true,
+  set_draft: false,
+  set_refs: false,
+  rename: true,
+  settle: true,
+};
+
+/**
+ * Whether a review's card suggests settling it: it isn't settled, git answers, the tip is an ancestor of the base, and
+ * it has items that are all approved. A stale approval isn't one, and neither is a review with no items.
+ */
+export function mergedIntoBase(settled: boolean, git: GitState, items: Tally): boolean {
+  return !settled && git.kind === "ok" && git.mergeBase === git.tipSha && items.total > 0 && items.approved === items.total;
+}
+
+/** What settling a review would do to its threads, for the question the window asks first. */
+export type SettleCounts = {
+  /** Open threads, which settling closes. */
+  readonly open: number;
+  /** Open worktree threads whose branch has commits the tip lacks. Settling closes them and leaves the branches. */
+  readonly unmerged: number;
+  /**
+   * Open worktree threads T3 has, and so with a branch to read, that git gave no reading for. Any of them may have
+   * commits the tip lacks, and `unmerged` can't count them.
+   */
+  readonly unchecked: number;
+  /** Threads T3 has that aren't closed, a merged one included. Each is told the review is settled. */
+  readonly told: number;
+};
+
+export function threadsToSettle(threads: readonly ThreadView[]): SettleCounts {
+  const open = threads.filter((t) => isOpen(t.phase.kind));
+  const branches = open.filter((t) => t.mode === "worktree");
+  return {
+    open: open.length,
+    unmerged: branches.filter((t) => t.work?.state === "ahead").length,
+    unchecked: branches.filter((t) => t.thread !== null && t.work === null).length,
+    told: threads.filter((t) => t.phase.kind !== "closed" && t.thread !== null).length,
+  };
+}
+
+// ---- the messages a thread gets ----
 
 const scopeText = (scope: ThreadScope): string => (scope.kind === "item" ? `item ${scope.item}` : scope.purpose === "general" ? "review" : scope.purpose);
 
@@ -124,6 +181,19 @@ export function formatThreadMessage(input: {
     `Handle with the use-review skill: run \`review context ${input.review}\`.`,
     ...(input.cli === null ? [] : [`If \`review\` is not on your PATH, run it as \`node "${input.cli}"\`.`]),
     ...(input.home === null ? [] : [`Set REVIEW_HOME=${input.home} on every review command.`]),
+  ].join("\n");
+}
+
+/**
+ * The one message a thread gets after its first: its review is settled. The marker's scope tells the agent's skill to
+ * settle its own T3 thread, which the app can't do, and to run no `review` command.
+ */
+export function formatSettledMessage(input: { readonly review: ReviewId; readonly thread: ThreadN }): string {
+  return [
+    `[review] review ${input.review} · thread ${input.thread} · settled`,
+    "Rob settled this review. Nothing more is needed in this thread.",
+    "",
+    "Handle with the use-review skill: settle this T3 thread, then stop.",
   ].join("\n");
 }
 

@@ -200,6 +200,7 @@ export function ItemPage({
 }) {
   const c = item.content;
   const { base, tip } = review.review;
+  const settled = review.review.settledAt !== null;
   const chapter = review.chapters.find((ch) => ch.n === c.chapter);
   const position = review.items.findIndex((i) => i.id === item.id);
   const open = item.threads.filter((t) => isOpen(t.phase.kind));
@@ -341,15 +342,17 @@ export function ItemPage({
       )}
 
       {c.open.length > 0 && (
-        <Section heading="Questions for you" note="Answer one by starting a thread from it." data-section="questions">
+        <Section heading="Questions for you" note={settled ? undefined : "Answer one by starting a thread from it."} data-section="questions">
           <ul className="grid min-w-0 gap-2">
             {c.open.map((question, i) => (
               <li key={i} className="flex min-w-0 items-start gap-3 border-b border-border pb-2 last:border-b-0 last:pb-0" data-question={i}>
                 <p className="max-w-sheet min-w-0 flex-1 text-sm/relaxed wrap-anywhere">{question}</p>
-                <Button variant="ghost" size="xs" onClick={() => onAsk(`> ${question}\n\n`)} data-answer>
-                  <MessageSquarePlus aria-hidden />
-                  Answer
-                </Button>
+                {!settled && (
+                  <Button variant="ghost" size="xs" onClick={() => onAsk(`> ${question}\n\n`)} data-answer>
+                    <MessageSquarePlus aria-hidden />
+                    Answer
+                  </Button>
+                )}
               </li>
             ))}
           </ul>
@@ -381,7 +384,13 @@ export function ItemPage({
       <Section
         heading="Files this item touches"
         aside={<Count>{item.files.length}</Count>}
-        note={review.git.kind === "ok" ? "Read from git now. Full diff opens the whole of a file's change in the panel on the right." : "Git can't be read just now, so line counts and diffs are missing."}
+        note={
+          review.git.kind === "ok"
+            ? "Read from git now. Full diff opens the whole of a file's change in the panel on the right."
+            : settled
+              ? "This review is settled, so git isn't read for it, and line counts and diffs are missing."
+              : "Git can't be read just now, so line counts and diffs are missing."
+        }
         data-section="files"
       >
         {item.files.length === 0 ? (
@@ -412,14 +421,14 @@ export function ItemPage({
           {open.length > 0 && (
             <ul className="grid min-w-0">
               {open.map((t) => (
-                <ThreadLine key={t.n} thread={t} tip={tip} act={act} onDiff={openBranch} viewing={viewer?.kind === "diff" && viewer.thread === t.n ? viewer.path : null} />
+                <ThreadLine key={t.n} thread={t} tip={tip} act={act} onDiff={openBranch} viewing={viewer?.kind === "diff" && viewer.thread === t.n ? viewer.path : null} settled={settled} />
               ))}
             </ul>
           )}
           {closed.length > 0 && (
             <ClosedThreads count={closed.length}>
               {closed.map((t) => (
-                <ThreadLine key={t.n} thread={t} tip={tip} act={act} onDiff={openBranch} viewing={viewer?.kind === "diff" && viewer.thread === t.n ? viewer.path : null} />
+                <ThreadLine key={t.n} thread={t} tip={tip} act={act} onDiff={openBranch} viewing={viewer?.kind === "diff" && viewer.thread === t.n ? viewer.path : null} settled={settled} />
               ))}
             </ClosedThreads>
           )}

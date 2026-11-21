@@ -40,7 +40,7 @@ export function ModeSwitch({ mode, onMode, tip, tipCheckout }: { mode: ThreadMod
 /**
  * The thread composer: what Rob wants, where the thread works, and Start thread. It replaces the published guide's
  * "Note for Claude" box and its Needs change button: a note sat in the guide until an agent read it, and a thread
- * starts an agent on it at once.
+ * starts an agent on it at once. On a settled review it is off, and its button says why.
  */
 export function Composer({
   field,
@@ -55,6 +55,7 @@ export function Composer({
   onSend,
   label = "Start thread",
   optional = false,
+  settled = false,
 }: {
   field?: RefObject<HTMLTextAreaElement | null>;
   value: string;
@@ -70,8 +71,10 @@ export function Composer({
   label?: string;
   /** A thread that needs no words from Rob, such as one that covers new files. */
   optional?: boolean;
+  /** True on a settled review, where no thread starts until Rob brings it back. */
+  settled?: boolean;
 }) {
-  const blocked = busy || (!optional && value.trim() === "");
+  const blocked = busy || settled || (!optional && value.trim() === "");
   const send = () => {
     if (!blocked) onSend();
   };
@@ -85,19 +88,28 @@ export function Composer({
         placeholder={placeholder}
         aria-label={placeholder}
         rows={1}
+        disabled={settled}
         className="max-h-shot min-h-7 min-w-popover-sm flex-1 basis-0 resize-none overflow-y-auto py-1"
         data-composer-field
       />
-      <div className="ml-auto flex shrink-0 items-center gap-2">
-        <GitBranch aria-hidden className="size-3.5 text-fg-muted" />
-        <ModeSwitch mode={mode} onMode={onMode} tip={tip} tipCheckout={tipCheckout} />
-        <SubmitKey disabled={blocked}>
-          <Button variant="outline" disabled={blocked} onClick={send} data-start-thread>
-            {busy && <Spinner data-icon="inline-start" aria-hidden />}
+      {settled ? (
+        <BlockedHint label="This review is settled. Bring it back to start a thread." side="top" className="ml-auto flex shrink-0 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring" data-composer-settled>
+          <Button variant="outline" disabled data-start-thread>
             {label}
           </Button>
-        </SubmitKey>
-      </div>
+        </BlockedHint>
+      ) : (
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          <GitBranch aria-hidden className="size-3.5 text-fg-muted" />
+          <ModeSwitch mode={mode} onMode={onMode} tip={tip} tipCheckout={tipCheckout} />
+          <SubmitKey disabled={blocked}>
+            <Button variant="outline" disabled={blocked} onClick={send} data-start-thread>
+              {busy && <Spinner data-icon="inline-start" aria-hidden />}
+              {label}
+            </Button>
+          </SubmitKey>
+        </div>
+      )}
     </div>
   );
 }

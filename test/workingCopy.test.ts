@@ -121,7 +121,7 @@ describe("parseWorkingCopy", () => {
 });
 
 describe("emitWorkingCopy", () => {
-  const review: ReviewSummary = { id: REVIEW, projectId: "p_000000000000" as never, title: "Storefront", base: "main", tip: "ui/refresh", createdAt: "t", archivedAt: null };
+  const review: ReviewSummary = { id: REVIEW, projectId: "p_000000000000" as never, title: "Storefront", base: "main", tip: "ui/refresh", createdAt: "t", settledAt: null };
 
   it("round-trips through a commit with the same hash", () => {
     const source = parsed({

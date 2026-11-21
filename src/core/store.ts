@@ -57,6 +57,11 @@ const MIGRATIONS: readonly Migration[] = [
   ALTER TABLE thread DROP COLUMN checked_at;
   DROP TABLE note;
   `,
+  `
+  ALTER TABLE review RENAME COLUMN archived_at TO settled_at;
+  UPDATE thread SET state = 'closed', closed_at = COALESCE(closed_at, (SELECT settled_at FROM review WHERE review.id = thread.review_id))
+    WHERE state <> 'closed' AND review_id IN (SELECT id FROM review WHERE settled_at IS NOT NULL);
+  `,
 ];
 
 type Row = Record<string, unknown>;
@@ -112,7 +117,7 @@ const reviewOf = (r: Row): ReviewSummary => ({
   base: str(r.base),
   tip: str(r.tip),
   createdAt: str(r.created_at),
-  archivedAt: strOrNull(r.archived_at),
+  settledAt: strOrNull(r.settled_at),
 });
 
 const projectOf = (r: Row): ProjectRow => ({ id: str(r.id) as ProjectId, repoGit: str(r.repo_git), repoPath: str(r.repo_path), name: str(r.name) });
@@ -255,7 +260,7 @@ export class Store {
   // ---- reviews ----
 
   insertReview(r: ReviewSummary): void {
-    this.#run("INSERT INTO review(id, project_id, title, base, tip, created_at, archived_at) VALUES (?, ?, ?, ?, ?, ?, ?)", r.id, r.projectId, r.title, r.base, r.tip, r.createdAt, r.archivedAt);
+    this.#run("INSERT INTO review(id, project_id, title, base, tip, created_at, settled_at) VALUES (?, ?, ?, ?, ?, ?, ?)", r.id, r.projectId, r.title, r.base, r.tip, r.createdAt, r.settledAt);
   }
   review(id: ReviewId): ReviewSummary | null {
     const r = this.#get("SELECT * FROM review WHERE id = ?", id);
@@ -264,11 +269,16 @@ export class Store {
   reviews(): ReviewSummary[] {
     return this.#all("SELECT * FROM review ORDER BY created_at DESC").map(reviewOf);
   }
-  updateReview(id: ReviewId, patch: { title?: string; base?: string; tip?: string; archivedAt?: string | null }): void {
+  updateReview(id: ReviewId, patch: { title?: string; base?: string; tip?: string; settledAt?: string | null }): void {
     if (patch.title !== undefined) this.#run("UPDATE review SET title = ? WHERE id = ?", patch.title, id);
     if (patch.base !== undefined) this.#run("UPDATE review SET base = ? WHERE id = ?", patch.base, id);
     if (patch.tip !== undefined) this.#run("UPDATE review SET tip = ? WHERE id = ?", patch.tip, id);
-    if (patch.archivedAt !== undefined) this.#run("UPDATE review SET archived_at = ? WHERE id = ?", patch.archivedAt, id);
+    if (patch.settledAt !== undefined) this.#run("UPDATE review SET settled_at = ? WHERE id = ?", patch.settledAt, id);
+  }
+  /** Every row the review has, in each table that holds any. Its project stays, and so do the images. */
+  deleteReview(id: ReviewId): void {
+    for (const table of ["thread", "draft", "verdict", "item_revision", "item", "chapter"]) this.#run(`DELETE FROM ${table} WHERE review_id = ?`, id);
+    this.#run("DELETE FROM review WHERE id = ?", id);
   }
 
   // ---- chapters ----
@@ -351,6 +361,11 @@ export class Store {
     this.#run("DELETE FROM verdict WHERE review_id = ? AND item_id = ?", review, item);
     this.#run("DELETE FROM draft WHERE review_id = ? AND item_id = ?", review, item);
   }
+  /** What every revision says, a removed item's included: one review's, or with null every review's. */
+  revisionContents(review: ReviewId | null): ItemContent<StoredImage>[] {
+    const rows = review === null ? this.#all("SELECT content_json FROM item_revision") : this.#all("SELECT content_json FROM item_revision WHERE review_id = ?", review);
+    return rows.map((r) => JSON.parse(str(r.content_json)) as ItemContent<StoredImage>);
+  }
   latestRevisionAt(review: ReviewId): string | null {
     return strOrNull(this.#get("SELECT MAX(created_at) AS at FROM item_revision WHERE review_id = ?", review)?.at);
   }
@@ -412,9 +427,9 @@ export class Store {
     const r = this.#get("SELECT * FROM thread WHERE review_id = ? AND thread_id = ? ORDER BY (state = 'closed'), n DESC LIMIT 1", review, thread);
     return r === undefined ? null : threadOf(r);
   }
-  /** Archived reviews are left out. */
+  /** Settled reviews are left out. */
   reviewsWithStartedThreads(): ReviewId[] {
-    return this.#all("SELECT DISTINCT t.review_id FROM thread t JOIN review r ON r.id = t.review_id WHERE t.state = 'started' AND r.archived_at IS NULL").map((r) => str(r.review_id) as ReviewId);
+    return this.#all("SELECT DISTINCT t.review_id FROM thread t JOIN review r ON r.id = t.review_id WHERE t.state = 'started' AND r.settled_at IS NULL").map((r) => str(r.review_id) as ReviewId);
   }
   threadsInState(state: ThreadState): ThreadRow[] {
     return this.#all("SELECT * FROM thread WHERE state = ?", state).map(threadOf);
@@ -458,6 +473,9 @@ export class Store {
   }
   insertBlob(hash: BlobHash, mime: string, bytes: number, at: string): void {
     this.#run("INSERT OR IGNORE INTO blob(hash, mime, bytes, created_at) VALUES (?, ?, ?, ?)", hash, mime, bytes, at);
+  }
+  deleteBlob(hash: BlobHash): void {
+    this.#run("DELETE FROM blob WHERE hash = ?", hash);
   }
 
   // ---- preferences ----

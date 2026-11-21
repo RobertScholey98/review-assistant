@@ -38,7 +38,36 @@ const V1 = `
   PRAGMA user_version = 1;
 `;
 
+/**
+ * The tables as the build before settling left them, at version 2: v0.1's without what T3 said of each thread, and with
+ * the thread's link.
+ */
+const V2 = `
+  CREATE TABLE project(id TEXT PRIMARY KEY, repo_git TEXT NOT NULL UNIQUE, repo_path TEXT NOT NULL, name TEXT NOT NULL, created_at TEXT NOT NULL);
+  CREATE TABLE review(id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES project, title TEXT NOT NULL, base TEXT NOT NULL,
+    tip TEXT NOT NULL, created_at TEXT NOT NULL, archived_at TEXT);
+  CREATE TABLE chapter(review_id TEXT NOT NULL REFERENCES review, n INTEGER NOT NULL, title TEXT NOT NULL, blurb TEXT NOT NULL,
+    PRIMARY KEY(review_id, n));
+  CREATE TABLE item(review_id TEXT NOT NULL REFERENCES review, id TEXT NOT NULL, position INTEGER NOT NULL, revision INTEGER NOT NULL,
+    PRIMARY KEY(review_id, id));
+  CREATE TABLE item_revision(review_id TEXT NOT NULL, item_id TEXT NOT NULL, n INTEGER NOT NULL, hash TEXT NOT NULL,
+    content_json TEXT NOT NULL, described_rev TEXT, thread_n INTEGER, note TEXT, created_at TEXT NOT NULL,
+    PRIMARY KEY(review_id, item_id, n));
+  CREATE TABLE verdict(review_id TEXT NOT NULL, item_id TEXT NOT NULL, rev TEXT, at TEXT NOT NULL, PRIMARY KEY(review_id, item_id));
+  CREATE TABLE draft(review_id TEXT NOT NULL, item_id TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY(review_id, item_id));
+  CREATE TABLE thread(review_id TEXT NOT NULL REFERENCES review, n INTEGER NOT NULL, item_id TEXT, purpose TEXT, thread_id TEXT,
+    title TEXT NOT NULL, message TEXT, mode TEXT NOT NULL, branch TEXT, start_sha TEXT,
+    state TEXT NOT NULL CHECK(state IN ('starting','started','start_failed','closed')), error TEXT,
+    created_at TEXT NOT NULL, closed_at TEXT, active_at TEXT NOT NULL, link TEXT, PRIMARY KEY(review_id, n));
+  CREATE INDEX thread_by_t3 ON thread(thread_id);
+  CREATE TABLE blob(hash TEXT PRIMARY KEY, mime TEXT NOT NULL, bytes INTEGER NOT NULL, created_at TEXT NOT NULL);
+  CREATE TABLE ui_pref(key TEXT PRIMARY KEY, value_json TEXT NOT NULL);
+  PRAGMA user_version = 2;
+`;
+
 const REVIEW = "r_8f2k3a" as ReviewId;
+/** A second review, which Rob put away on `LATER` in the build before this one. */
+const SHELVED = "r_3m9x1c" as ReviewId;
 const AT = "2026-01-01T00:00:00.000Z";
 const T3 = (n: number) => `5a000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const LINK = `https://app.t3.codes/threads/p/${T3(1)}`;
@@ -47,6 +76,9 @@ const SNAPSHOT = JSON.stringify({ thread: { threadId: T3(1), projectId: "p", tit
 /** What v0.1 held besides threads: an item with its words, Rob's verdict on it and what he had typed, and a worktree thread of the item that he closed. */
 const ITEM = "app-constants";
 const LATER = "2026-01-02T00:00:00.000Z";
+/** Between `AT` and `LATER`, when Rob closed a thread of the review he then put away. */
+const NOON = "2026-01-01T12:00:00.000Z";
+const START_ERROR = "t3 did not answer within 15 s";
 const CONTENT = JSON.stringify({
   chapter: 1,
   title: "Constants grow a fourth",
@@ -144,6 +176,61 @@ function v1Home(): { home: string; dbPath: string } {
   return { home, dbPath };
 }
 
+/**
+ * A version 2 database in a new home: the review, the item and the closed thread `v1Home` makes, two started threads
+ * of that review, one with its link and one without, and a review put away then. That review has three threads: one
+ * started with no link, one Rob closed at `NOON`, and one whose start failed.
+ */
+function v2Home(): { home: string; dbPath: string } {
+  const repo = makeReviewedRepo();
+  const home = tempDir("review-migrate-");
+  const dbPath = dbFile(home);
+  const old = new DatabaseSync(dbPath);
+  old.exec(V2);
+  old.prepare("INSERT INTO project(id, repo_git, repo_path, name, created_at) VALUES (?, ?, ?, ?, ?)").run("p_0123456789ab", join(repo.root, ".git"), repo.root, "shop", AT);
+  const review = old.prepare("INSERT INTO review(id, project_id, title, base, tip, created_at, archived_at) VALUES (?, 'p_0123456789ab', ?, 'main', 'feature', ?, ?)");
+  review.run(REVIEW, "Feature work", AT, null);
+  review.run(SHELVED, "Put away in January", AT, LATER);
+  const thread = old.prepare(
+    `INSERT INTO thread(review_id, n, item_id, purpose, thread_id, title, message, mode, branch, start_sha, state, error, created_at, closed_at, active_at, link)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  thread.run(REVIEW, 1, null, "general", T3(1), "With its link", "One.", "tip", null, null, "started", null, AT, null, AT, LINK);
+  thread.run(REVIEW, 2, null, "general", T3(2), "Without one", "Two.", "tip", null, null, "started", null, AT, null, AT, null);
+  thread.run(
+    ITEM_THREAD.review_id,
+    ITEM_THREAD.n,
+    ITEM_THREAD.item_id,
+    ITEM_THREAD.purpose,
+    ITEM_THREAD.thread_id,
+    ITEM_THREAD.title,
+    ITEM_THREAD.message,
+    ITEM_THREAD.mode,
+    ITEM_THREAD.branch,
+    ITEM_THREAD.start_sha,
+    ITEM_THREAD.state,
+    ITEM_THREAD.error,
+    ITEM_THREAD.created_at,
+    ITEM_THREAD.closed_at,
+    ITEM_THREAD.active_at,
+    null,
+  );
+  thread.run(SHELVED, 1, null, "general", T3(9), "Left open when it was put away", "Nine.", "tip", null, null, "started", null, AT, null, AT, null);
+  thread.run(SHELVED, 2, null, "general", T3(10), "Closed before it was put away", "Ten.", "tip", null, null, "closed", null, AT, NOON, NOON, null);
+  thread.run(SHELVED, 3, null, "general", null, "Never started", "Eleven.", "tip", null, null, "start_failed", START_ERROR, AT, null, AT, null);
+  old.prepare("INSERT INTO chapter(review_id, n, title, blurb) VALUES (?, 1, 'Core', 'The app''s own code.')").run(REVIEW);
+  old.prepare("INSERT INTO item(review_id, id, position, revision) VALUES (?, ?, 0, 1)").run(REVIEW, ITEM);
+  old
+    .prepare("INSERT INTO item_revision(review_id, item_id, n, hash, content_json, described_rev, thread_n, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    .run(REVISION.review_id, REVISION.item_id, REVISION.n, REVISION.hash, REVISION.content_json, REVISION.described_rev, REVISION.thread_n, REVISION.note, REVISION.created_at);
+  old.prepare("INSERT INTO verdict(review_id, item_id, rev, at) VALUES (?, ?, ?, ?)").run(VERDICT.review_id, VERDICT.item_id, VERDICT.rev, VERDICT.at);
+  old.prepare("INSERT INTO draft(review_id, item_id, text) VALUES (?, ?, ?)").run(DRAFT.review_id, DRAFT.item_id, DRAFT.text);
+  old.close();
+  return { home, dbPath };
+}
+
+const REVIEW_COLUMNS = "SELECT name FROM pragma_table_info('review') ORDER BY cid";
+
 /** A T3 that gives no thread's page until a test lets it, so a link read here is one the migration kept. */
 function quietT3(): FakeBridge {
   const bridge = new FakeBridge();
@@ -194,7 +281,7 @@ describe("a database from v0.1", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 2 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 3 });
     expect(db.prepare("SELECT name FROM pragma_table_info('thread') ORDER BY cid").all().map((c) => c.name)).toEqual([
       "review_id",
       "n",
@@ -284,7 +371,7 @@ describe("a database from v0.1", () => {
     copy.close();
     expect(readdirSync(home).filter((name) => name.endsWith(".tmp"))).toEqual([]);
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 2 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 3 });
     db.close();
   });
 
@@ -344,6 +431,128 @@ describe("a database from v0.1", () => {
   });
 });
 
+describe("a database from before reviews were settled", () => {
+  it("keeps what it held, reads a review put away then as settled with every thread closed, and tells T3 nothing about them", async () => {
+    const { home, dbPath } = v2Home();
+    const bridge = quietT3();
+    let service = open(home, bridge);
+    await service.idle();
+    const list = await service.list();
+    expect(list.ok && list.data.map((r) => [r.id, r.title, r.settledAt]).sort()).toEqual([
+      [SHELVED, "Put away in January", LATER],
+      [REVIEW, "Feature work", null],
+    ]);
+    // The settled review is frozen, and no thread of it is open. The one left started and the one whose start failed
+    // came over closed.
+    const shelved = await service.view(SHELVED);
+    expect(shelved.ok && [shelved.data.git, shelved.data.threads.map((t) => [t.n, t.thread, t.link, t.phase.kind])]).toEqual([
+      { kind: "unavailable", reason: "settled" },
+      [
+        [3, null, null, "closed"],
+        [2, T3(10), null, "closed"],
+        [1, T3(9), null, "closed"],
+      ],
+    ]);
+    // The other review reads as it did: its threads, the item's words, the verdict on code that has since moved, and the draft.
+    const before = await service.view(REVIEW);
+    expect(before.ok && before.data.threads.map((t) => [t.n, t.thread, t.link, t.phase.kind])).toEqual([
+      [8, T3(8), null, "closed"],
+      [2, T3(2), null, "started"],
+      [1, T3(1), LINK, "started"],
+    ]);
+    const item = await service.item(REVIEW, ITEM as ItemId);
+    expect(item.ok && [item.data.content, item.data.revision, item.data.approval, item.data.draft]).toEqual([
+      JSON.parse(CONTENT),
+      { n: 1, at: LATER, thread: 8, note: "b is 42" },
+      { state: "stale", at: LATER },
+      "Why is b 20?",
+    ]);
+    // Of the threads with a T3 id and no link, only the one whose review isn't settled was asked about. No thread the
+    // migration closed was sent a message.
+    expect(bridge.linked).toEqual([T3(2)]);
+    expect(bridge.sent).toEqual([]);
+    service.close();
+
+    const db = new DatabaseSync(dbPath);
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 3 });
+    expect(db.prepare(REVIEW_COLUMNS).all().map((c) => c.name)).toEqual(["id", "project_id", "title", "base", "tip", "created_at", "settled_at"]);
+    expect(db.prepare("SELECT id, title, settled_at FROM review ORDER BY id").all()).toEqual([
+      { id: SHELVED, title: "Put away in January", settled_at: LATER },
+      { id: REVIEW, title: "Feature work", settled_at: null },
+    ]);
+    // The settled review's open threads are closed as of when it was put away, and the one Rob closed keeps its own
+    // time. The other review's threads are as they were.
+    expect(db.prepare("SELECT review_id, n, state, error, closed_at, link FROM thread ORDER BY review_id, n").all()).toEqual([
+      { review_id: SHELVED, n: 1, state: "closed", error: null, closed_at: LATER, link: null },
+      { review_id: SHELVED, n: 2, state: "closed", error: null, closed_at: NOON, link: null },
+      { review_id: SHELVED, n: 3, state: "closed", error: START_ERROR, closed_at: LATER, link: null },
+      { review_id: REVIEW, n: 1, state: "started", error: null, closed_at: null, link: LINK },
+      { review_id: REVIEW, n: 2, state: "started", error: null, closed_at: null, link: null },
+      { review_id: REVIEW, n: 8, state: "closed", error: null, closed_at: LATER, link: null },
+    ]);
+    expect(db.prepare("SELECT * FROM thread WHERE n = 8").get()).toEqual({ ...ITEM_THREAD, link: null });
+    expect(db.prepare("SELECT * FROM item").all()).toEqual([{ review_id: REVIEW, id: ITEM, position: 0, revision: 1 }]);
+    expect(db.prepare("SELECT * FROM item_revision").all()).toEqual([REVISION]);
+    expect(db.prepare("SELECT * FROM verdict").all()).toEqual([VERDICT]);
+    expect(db.prepare("SELECT * FROM draft").all()).toEqual([DRAFT]);
+    db.close();
+
+    // The store takes Rob's settle and bring back on the rows it migrated.
+    service = open(home);
+    const back = await service.act(SHELVED, { kind: "settle", settled: false });
+    expect(back.ok && [back.data.review.settledAt, back.data.git.kind, back.data.threads.map((t) => [t.n, t.phase.kind])]).toEqual([
+      null,
+      "ok",
+      [
+        [3, "closed"],
+        [2, "closed"],
+        [1, "closed"],
+      ],
+    ]);
+    const settled = await service.act(REVIEW, { kind: "settle", settled: true });
+    expect(settled.ok && [settled.data.review.settledAt !== null, settled.data.threads.map((t) => [t.n, t.phase.kind])]).toEqual([
+      true,
+      [
+        [8, "closed"],
+        [2, "closed"],
+        [1, "closed"],
+      ],
+    ]);
+    await service.idle();
+    service.close();
+  });
+
+  it("keeps a copy of the database as it was at version 2, with the column's old name", () => {
+    const { home } = v2Home();
+    open(home).close();
+    const copy = new DatabaseSync(join(home, "review.v2.db"));
+    expect(copy.prepare("PRAGMA user_version").get()).toEqual({ user_version: 2 });
+    expect(copy.prepare(REVIEW_COLUMNS).all().map((c) => c.name)).toEqual(["id", "project_id", "title", "base", "tip", "created_at", "archived_at"]);
+    expect(copy.prepare("SELECT id, archived_at FROM review ORDER BY id").all()).toEqual([
+      { id: SHELVED, archived_at: LATER },
+      { id: REVIEW, archived_at: null },
+    ]);
+    copy.close();
+    expect(existsSync(join(home, "review.v1.db"))).toBe(false);
+  });
+
+  it("is left at version 2 when the copy can't be written first", () => {
+    const { home, dbPath } = v2Home();
+    // A folder where the copy is first written is in its way.
+    mkdirSync(join(home, "review.v2.db.tmp"));
+    expect(() => open(home)).toThrow(/^Review Assistant couldn't save a copy of .+review\.db before bringing it up to date, so it left it as it was: /);
+    const db = new DatabaseSync(dbPath);
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 2 });
+    expect(db.prepare(REVIEW_COLUMNS).all().map((c) => c.name)).toEqual(["id", "project_id", "title", "base", "tip", "created_at", "archived_at"]);
+    expect(db.prepare("SELECT id, archived_at FROM review ORDER BY id").all()).toEqual([
+      { id: SHELVED, archived_at: LATER },
+      { id: REVIEW, archived_at: null },
+    ]);
+    db.close();
+    expect(existsSync(join(home, "review.v2.db"))).toBe(false);
+  });
+});
+
 describe("a database a newer build wrote", () => {
   it("is refused at startup in plain words, and left as it was", async () => {
     const home = tempDir("review-newer-");
@@ -372,5 +581,6 @@ describe("a new database", () => {
     open(home).close();
     expect(existsSync(join(home, "review.v0.db"))).toBe(false);
     expect(existsSync(join(home, "review.v1.db"))).toBe(false);
+    expect(existsSync(join(home, "review.v2.db"))).toBe(false);
   });
 });

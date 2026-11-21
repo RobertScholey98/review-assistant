@@ -1,6 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { approvalOf, formatThreadMessage, freshnessOf, isOpen, itemStatus, nextUnreviewed, tally, threadBranch, threadPhase, threadTitle } from "../src/core/machines";
-import type { Approval, BranchWork, ItemId, ReviewId, ThreadN } from "../src/core/types";
+import {
+  approvalOf,
+  formatSettledMessage,
+  formatThreadMessage,
+  freshnessOf,
+  isOpen,
+  itemStatus,
+  mergedIntoBase,
+  nextUnreviewed,
+  tally,
+  threadBranch,
+  threadPhase,
+  threadsToSettle,
+  threadTitle,
+} from "../src/core/machines";
+import type { Approval, BranchWork, GitState, ItemId, ReviewId, Tally, ThreadId, ThreadN, ThreadPhase, ThreadView } from "../src/core/types";
 
 describe("threadPhase", () => {
   const work = (state: BranchWork["state"]): BranchWork => ({ branch: "review/r_1/x-1", state, ahead: state === "ahead" ? 2 : 0, files: [] });
@@ -105,6 +119,83 @@ describe("an item's standing", () => {
     expect(nextUnreviewed(items, "a" as ItemId)?.id).toBe("d");
     expect(nextUnreviewed(items, "d" as ItemId)?.id).toBe("a");
     expect(nextUnreviewed([items[1]!], null)).toBeNull();
+  });
+});
+
+describe("a settled review", () => {
+  it("tells a thread so in one message that opens with the marker and names no review command", () => {
+    expect(formatSettledMessage({ review: "r_8f2k3a" as ReviewId, thread: 4 as ThreadN })).toBe(
+      "[review] review r_8f2k3a · thread 4 · settled\nRob settled this review. Nothing more is needed in this thread.\n\nHandle with the use-review skill: settle this T3 thread, then stop.",
+    );
+  });
+
+  describe("is suggested", () => {
+    const A = "a".repeat(40);
+    const B = "b".repeat(40);
+    const held: GitState = { kind: "ok", baseSha: B, tipSha: A, mergeBase: A };
+    const items = (fields: Partial<Tally>): Tally => ({ total: 2, approved: 0, stale: 0, inThread: 0, none: 0, ...fields });
+
+    it("when the base holds the tip's commits and every item is approved", () => {
+      expect(mergedIntoBase(false, held, items({ approved: 2 }))).toBe(true);
+      expect(mergedIntoBase(false, { kind: "ok", baseSha: A, tipSha: A, mergeBase: A }, items({ total: 1, approved: 1 }))).toBe(true);
+    });
+
+    it("not for a review that is settled already", () => {
+      expect(mergedIntoBase(true, held, items({ approved: 2 }))).toBe(false);
+    });
+
+    it("not while git can't read the branches", () => {
+      expect(mergedIntoBase(false, { kind: "unavailable", reason: "fatal: bad revision 'feature'" }, items({ approved: 2 }))).toBe(false);
+    });
+
+    it("not while the tip has a commit the base lacks", () => {
+      expect(mergedIntoBase(false, { kind: "ok", baseSha: B, tipSha: A, mergeBase: "c".repeat(40) }, items({ approved: 2 }))).toBe(false);
+    });
+
+    it("not for a review with no items", () => {
+      expect(mergedIntoBase(false, held, items({ total: 0 }))).toBe(false);
+    });
+
+    it("not while an item is unreviewed, in a thread, or approved before its code changed", () => {
+      expect(mergedIntoBase(false, held, items({ approved: 1, none: 1 }))).toBe(false);
+      expect(mergedIntoBase(false, held, items({ approved: 1, inThread: 1 }))).toBe(false);
+      expect(mergedIntoBase(false, held, items({ approved: 1, stale: 1 }))).toBe(false);
+    });
+  });
+
+  it("counts, for the question before it, the threads it closes, their unmerged branches, the branches git gave no reading for, and the threads T3 is told", () => {
+    const work = (state: BranchWork["state"]): BranchWork => ({ branch: "review/r_8f2k3a/x-1", state, ahead: state === "ahead" ? 2 : 0, files: [] });
+    const thread = (n: number, phase: ThreadPhase, fields: Partial<ThreadView> = {}): ThreadView => ({
+      n: n as ThreadN,
+      scope: { kind: "review", purpose: "general" },
+      thread: `5a000000-0000-4000-8000-00000000000${n}` as ThreadId,
+      title: `Thread ${n}`,
+      link: null,
+      mode: "worktree",
+      branch: "review/r_8f2k3a/x-1",
+      phase,
+      work: null,
+      ...fields,
+    });
+    expect(threadsToSettle([])).toEqual({ open: 0, unmerged: 0, unchecked: 0, told: 0 });
+    expect(
+      threadsToSettle([
+        thread(1, { kind: "started" }, { work: work("ahead") }),
+        thread(2, { kind: "started" }, { work: work("empty") }),
+        thread(3, { kind: "started" }, { mode: "tip", branch: "feature" }),
+        thread(4, { kind: "starting" }, { thread: null }),
+        thread(5, { kind: "start_failed", error: "t3 is down" }, { thread: null }),
+        thread(6, { kind: "merged" }, { work: work("merged") }),
+        thread(7, { kind: "closed" }, { work: work("ahead") }),
+      ]),
+    ).toEqual({ open: 5, unmerged: 1, unchecked: 0, told: 4 });
+
+    // One thread at a time, with a branch ahead of the tip, a branch the tip holds, and a branch git gave no reading for.
+    expect(threadsToSettle([thread(1, { kind: "started" }, { work: work("ahead") })])).toEqual({ open: 1, unmerged: 1, unchecked: 0, told: 1 });
+    expect(threadsToSettle([thread(1, { kind: "merged" }, { work: work("merged") })])).toEqual({ open: 0, unmerged: 0, unchecked: 0, told: 1 });
+    expect(threadsToSettle([thread(1, { kind: "started" })])).toEqual({ open: 1, unmerged: 0, unchecked: 1, told: 1 });
+    // A closed thread's branch is nothing a settle closes, whether or not git read it.
+    expect(threadsToSettle([thread(1, { kind: "closed" })])).toEqual({ open: 0, unmerged: 0, unchecked: 0, told: 0 });
   });
 });
 

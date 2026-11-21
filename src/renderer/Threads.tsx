@@ -67,7 +67,8 @@ export function ClosedThreads({ count, children }: { count: number; children: Re
 /**
  * One thread on one line: what it holds, then the ways on from here. What the agent says and does is in T3, which Open
  * in T3 goes to. A branch that is ahead of the tip lists its files under the line, each a way into its diff. `lead`
- * names the item or the purpose, where a list holds threads of several.
+ * names the item or the purpose, where a list holds threads of several. On a settled review Open in T3 is the only way
+ * on.
  */
 export function ThreadLine({
   thread: t,
@@ -77,6 +78,7 @@ export function ThreadLine({
   viewing,
   lead,
   titled = true,
+  settled = false,
 }: {
   thread: ThreadView;
   tip: string;
@@ -87,6 +89,8 @@ export function ThreadLine({
   lead?: ReactNode;
   /** False where `lead` is the thread's title already, so the line starts at what the thread holds. */
   titled?: boolean;
+  /** True on a settled review, where no thread retries, closes or reopens. */
+  settled?: boolean;
 }) {
   const files = t.work?.state === "ahead" ? t.work.files : [];
   return (
@@ -104,13 +108,13 @@ export function ThreadLine({
               Open in T3
             </Button>
           )}
-          {t.phase.kind === "start_failed" && (
+          {!settled && t.phase.kind === "start_failed" && (
             <Button size="xs" onClick={() => void act({ kind: "retry_start", thread: t.n })} aria-label={`Retry thread "${t.title}"`} data-thread-retry>
               <RotateCcw aria-hidden />
               Retry
             </Button>
           )}
-          {isOpen(t.phase.kind) && (
+          {!settled && isOpen(t.phase.kind) && (
             <Hint label="Closes it here. The thread in T3 and its branch are left as they are." side="top" align="end">
               <Button variant="ghost" size="xs" onClick={() => void act({ kind: "close_thread", thread: t.n })} aria-label={`Close thread "${t.title}"`} data-thread-close>
                 <X aria-hidden />
@@ -119,7 +123,7 @@ export function ThreadLine({
             </Hint>
           )}
           {/* A merged thread has neither: it is open again by itself once its branch is ahead of the tip. */}
-          {t.phase.kind === "closed" && (
+          {!settled && t.phase.kind === "closed" && (
             <Button variant="ghost" size="xs" onClick={() => void act({ kind: "reopen_thread", thread: t.n })} aria-label={`Reopen thread "${t.title}"`} data-thread-reopen>
               <RotateCcw aria-hidden />
               Reopen

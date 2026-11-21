@@ -39,7 +39,7 @@ export function failedTitle(action: RobAction | Step): string {
       return "Couldn't change the branches";
     case "rename":
       return "Couldn't rename the review";
-    case "archive":
-      return action.archived ? "Couldn't archive the review" : "Couldn't bring the review back";
+    case "settle":
+      return action.settled ? "Couldn't settle the review" : "Couldn't bring the review back";
   }
 }

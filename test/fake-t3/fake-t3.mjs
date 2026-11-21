@@ -7,7 +7,8 @@
 //   "threads": { "<threadId>": { "projectId", "title", "status", "activeRunId", "latestRunId", "pendingRequestCount",
 //                               "messages": [{ "role", "runId", "text" }], "worktreePath", "branch",
 //                               "link" } },  a thread's "link" stands in for the one the fake makes up
-//   "started": [{ "thread", "cwd", "title", "message", "worktree": { "base", "branch" } | null }] }  newest last
+//   "started": [{ "thread", "cwd", "title", "message", "worktree": { "base", "branch" } | null }],  newest last
+//   "sent": [{ "thread", "message" }] }  each message a thread got after its first, newest last
 // Output mirrors the real shapes recorded in docs/t3-cli.md. control.mjs reads and sets this file for the verify scripts.
 import { execFileSync } from "node:child_process";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -116,6 +117,17 @@ switch (command) {
     state.started = [...(state.started ?? []), { thread: id, cwd: folder, title, message: text, worktree }];
     save(state);
     process.stdout.write(flags.get("json") ? JSON.stringify({ threadId: id, projectId: state.projectId ?? "fake-project", runId: null }) : `Started ${id}.\n`);
+    break;
+  }
+  case "send": {
+    // `thread send <thread> -`: one more message for a thread that exists, from stdin.
+    const [id, message] = positionals;
+    const t = findThread(id);
+    const text = message === "-" ? readFileSync(0, "utf8") : message;
+    t.messages = [...(t.messages ?? []), { role: "user", runId: null, text }];
+    state.sent = [...(state.sent ?? []), { thread: id, message: text }];
+    save(state);
+    process.stdout.write(`Sent to ${id}.\n`);
     break;
   }
   default:

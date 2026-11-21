@@ -178,7 +178,7 @@ export function ReviewPanel({
           <SidebarGroup className="py-1">
             {review.git.kind === "unavailable" ? (
               <p className="px-2 py-3 text-sm/relaxed text-fg-muted" data-tree-unavailable>
-                Git can't be read just now, so there is no file map. The overview says why.
+                {review.review.settledAt !== null ? "This review is settled, so git isn't read for it and there is no file map." : "Git can't be read just now, so there is no file map. The overview says why."}
               </p>
             ) : (
               <FileTree review={review} filter={treeFilter} selected={file} onFile={onFile} onItem={onItem} />

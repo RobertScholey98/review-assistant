@@ -1,6 +1,6 @@
 // npm run verify:1 — the built CLI and the headless server against a temp repo and the fake T3, end to end: an agent
-// writes a review, Rob starts a thread from an item, the agent commits on its branch, and the review follows git alone.
-// Prints VERIFIED or exits non-zero with what failed.
+// writes a review, Rob starts a thread from an item, the agent commits on its branch, the review follows git alone, and
+// Rob settles it and brings it back. Prints VERIFIED or exits non-zero with what failed.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { initFakeT3 } from "../../test/fake-t3/control.mjs";
@@ -178,8 +178,111 @@ try {
     JSON.stringify([view.items[0], view.tally]),
   );
 
+  // ---- an item is removed while a thread started for it is still at work ----
+  await ui.act(id, { kind: "start_thread", scope: { kind: "item", item: "added-flag" }, message: "Is the flag still used?", mode: "tip" });
+  view = await ui.until(id, (v) => v.threads[0].phase.kind === "started", "the thread on added-flag to start");
+  const orphan = view.threads[0];
   const removed = cli(agentEnv, ["remove", id, "added-flag"]);
   check("review remove deletes an item", removed.code === 0 && (await ui.view(id)).items.length === 1, said(removed));
+  const orphaned = cli({ ...env, T3CODE_THREAD_ID: orphan.thread }, ["context", id]);
+  check(
+    "review context tells a thread whose item was removed that there is nothing to rewrite, and gives it no next command",
+    orphaned.code === 0 &&
+      orphaned.stdout.includes(
+        '\nthread 5 · item added-flag · closed\n  rob: "Is the flag still used?"\n  The item this thread was started for is no longer in the review, so there is nothing to rewrite.\n  Say so in your reply.\n',
+      ) &&
+      !orphaned.stdout.includes("next:") &&
+      !orphaned.stdout.includes("review commit"),
+    said(orphaned),
+  );
+
+  // ---- Rob settles the review: its threads close, the T3 thread that was open is told, and git is left alone ----
+  await ui.act(id, { kind: "start_thread", scope: { kind: "review", purpose: "general" }, message: "Anything left?", mode: "tip" });
+  view = await ui.until(id, (v) => v.threads[0].phase.kind === "started", "the last thread to start");
+  const last = view.threads[0];
+  const unsettled = cli(env, ["list", "--project", repo]);
+  check("review list says nothing of settling while the review is open", unsettled.code === 0 && unsettled.stdout.includes(`${id}  "Feature work"`) && !unsettled.stdout.includes("(settled)"), said(unsettled));
+
+  view = await ui.act(id, { kind: "settle", settled: true });
+  check(
+    "settling closes every thread and stops reading git for the window",
+    view.review.settledAt !== null && view.threads.length === 6 && view.threads.every((t) => t.phase.kind === "closed") && view.git.kind === "unavailable" && view.git.reason === "settled",
+    JSON.stringify([view.review, view.threads.map((t) => t.phase.kind), view.git]),
+  );
+  // Two threads were open. The fake T3 never started the agent's own, so that message fails and is dropped, and the
+  // settle stands all the same.
+  const told = async () => {
+    const deadline = Date.now() + 30_000;
+    while (t3.sent().length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 250));
+    return t3.sent();
+  };
+  const settledMessage = `[review] review ${id} · thread 6 · settled\nRob settled this review. Nothing more is needed in this thread.\n\nHandle with the use-review skill: settle this T3 thread, then stop.`;
+  const sent = await told();
+  check("the T3 thread that was open is sent the settled message, once", sent.length === 1 && sent[0].thread === last.thread && sent[0].message === settledMessage, JSON.stringify(sent));
+
+  const settledList = cli(env, ["list", "--project", repo]);
+  check(
+    "review list marks the review as settled, with no open threads",
+    settledList.code === 0 && settledList.stdout.includes(`${id}  "Feature work"  feature against main  1 of 1 item approved  (settled)`),
+    said(settledList),
+  );
+  // The agent of thread 2 is still at work. It finds the review settled when it asks, and when it commits.
+  const settledContext = cli(agentEnv, ["context", id]);
+  check(
+    "review context says the review is settled, and to settle the T3 thread and stop",
+    settledContext.code === 0 &&
+      settledContext.stdout.startsWith(`review ${id} "Feature work" · base main · tip feature · settled\n`) &&
+      settledContext.stdout.includes("\nthread 2 · item app-constants · closed\n") &&
+      settledContext.stdout.endsWith("\nRob settled this review. The app reads no git for it, and it takes no commit until Rob brings it back.\nThere is nothing to do but settle this T3 thread and stop.\n") &&
+      !settledContext.stdout.includes("next:"),
+    said(settledContext),
+  );
+  // A caller the review has no thread for, such as Rob's own thread, is told to leave its thread as it is.
+  const stranger = cli(env, ["context", id]);
+  check(
+    "review context tells a thread the review doesn't know to tell Rob, and not to settle its T3 thread",
+    stranger.code === 0 &&
+      stranger.stdout.includes("\nthread: this thread is not one the review knows\n") &&
+      stranger.stdout.endsWith(
+        "\nRob settled this review. The app reads no git for it, and it takes no commit until Rob brings it back.\nThere is nothing to do in it. Tell Rob it is settled, and stop. Don't settle this T3 thread, which is not the review's to settle.\n",
+      ),
+    said(stranger),
+  );
+  writeFileSync(itemFile, JSON.stringify({ ...readJson(itemFile), summary: "Written after the settle." }, null, 2));
+  const settledCommit = cli(agentEnv, ["commit", id, "--from", mine, "--note", "After the settle"]);
+  check(
+    "review commit is refused on a settled review, exit 1, and says Rob brings it back first",
+    settledCommit.code === 1 && settledCommit.stdout === "" && settledCommit.stderr.includes("error invalid_action: This review is settled. Rob brings it back before anything more is committed to it."),
+    said(settledCommit),
+  );
+  const unwritten = await ui.item(id, "app-constants");
+  check("the refused commit wrote nothing", unwritten.content.summary === "b is the answer now." && unwritten.revision.n === 2, JSON.stringify([unwritten.content.summary, unwritten.revision]));
+  const frozen = await fetch(`${server.origin}/v1/ui/reviews/${id}/actions`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${server.uiToken}`, "content-type": "application/json" },
+    body: JSON.stringify({ kind: "unapprove", item: "app-constants" }),
+  });
+  const refusal = await frozen.json();
+  check("a settled review refuses a change to a verdict until it is brought back", frozen.status === 409 && refusal.error?.code === "invalid_action" && refusal.error.message === "This review is settled. Bring it back first.", JSON.stringify(refusal));
+
+  view = await ui.act(id, { kind: "settle", settled: false });
+  check(
+    "bringing it back reads git again and reopens no thread",
+    view.review.settledAt === null && view.git.kind === "ok" && view.threads.every((t) => t.phase.kind === "closed") && view.items[0].approval.state === "approved",
+    JSON.stringify([view.review, view.git, view.threads.map((t) => t.phase.kind), view.items[0].approval]),
+  );
+  const broughtBack = cli(env, ["list", "--project", repo]);
+  check("review list no longer marks it, and nothing more was sent to T3", broughtBack.code === 0 && !broughtBack.stdout.includes("(settled)") && t3.sent().length === 1, `${said(broughtBack)}\n${JSON.stringify(t3.sent())}`);
+  const closedContext = cli(agentEnv, ["context", id]);
+  check(
+    "review context names the settle among the reasons a thread is closed, once the review is back",
+    closedContext.code === 0 &&
+      closedContext.stdout.includes(
+        "\nthread 2 · item app-constants · closed\n  rob: \"Why is b 20? Make it 42.\"\n  This thread is closed. Rob closed it, or its item was approved or removed, or its review was settled. An item you commit from its branch reads as behind the code. That is expected, and committing again changes nothing.\n  Finish what you were asked, and say in your reply that the thread was closed.\n",
+      ) &&
+      closedContext.stdout.includes("\nnext:\n"),
+    said(closedContext),
+  );
 
   // ---- a published guide comes in as a new review ----
   const guide = join(root, "test", "fixtures", "guide.html");

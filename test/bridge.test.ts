@@ -12,7 +12,7 @@ const FIRST = "5a000000-0000-4000-8000-000000000001" as ThreadId;
 
 let statePath: string;
 let folder: string;
-const state = () => JSON.parse(readFileSync(statePath, "utf8")) as { started: Record<string, unknown>[] };
+const state = () => JSON.parse(readFileSync(statePath, "utf8")) as { started: Record<string, unknown>[]; threads: Record<string, unknown>; sent?: { thread: string; message: string }[] };
 const setState = (patch: Record<string, unknown>) => writeFileSync(statePath, JSON.stringify({ ...state(), ...patch }));
 
 beforeEach(() => {
@@ -86,6 +86,24 @@ describe("the T3 bridge", () => {
     // The fake would answer for this id, so a null shows the bridge never ran the command.
     setState({ threads: { "not-a-thread": {} } });
     expect(await createT3Bridge({ cli: CLI }).link("not-a-thread" as ThreadId)).toBeNull();
+  });
+
+  it("sends a thread one more message on stdin, and says why a send failed", async () => {
+    const bridge = createT3Bridge({ cli: CLI });
+    await bridge.start({ cwd: folder, title: "T", message: "m", worktree: null });
+    const message = '[review] review r_8f2k3a · thread 1 · settled\nRob settled this "review" & it is 100% done.\n\nHandle with the use-review skill.';
+    expect(await bridge.send(FIRST, message)).toEqual({ kind: "sent" });
+    expect(state().sent).toEqual([{ thread: FIRST, message }]);
+
+    setState({ fail: ["send"] });
+    expect(await bridge.send(FIRST, "Again.")).toEqual({ kind: "failed", error: "fake t3 failure: the server is not responding" });
+    setState({ fail: false });
+    const gone = "5a000000-0000-4000-8000-000000000009" as ThreadId;
+    expect(await bridge.send(gone, "Anyone?")).toEqual({ kind: "failed", error: "Thread 5a000000-0000-4000-8000-000000000009 is no longer available." });
+    // The fake would take a message for this id, so the failure shows the bridge never ran the command.
+    setState({ threads: { ...state().threads, "not-a-thread": {} } });
+    expect(await bridge.send("not-a-thread" as ThreadId, "Anyone?")).toEqual({ kind: "failed", error: '"not-a-thread" is not a T3 thread id' });
+    expect(state().sent).toEqual([{ thread: FIRST, message }]);
   });
 
   it("keeps only plain characters in a title, and finds the CLI from the environment", () => {

@@ -19,6 +19,7 @@ export type VerdictHandle = {
  * The bar at the foot of an item: the thread composer, then the verdict. Starting a thread is how Rob says something
  * should change or asks a question; Approve says it shouldn't. A draft is kept on the server after a pause, since the
  * window's own storage is lost at each launch. The parent keys this by item, so each item starts from its own draft.
+ * On a settled review the composer and the verdict are off, and Previous and Next still move.
  */
 export function VerdictBar({
   ref,
@@ -111,6 +112,7 @@ export function VerdictBar({
   };
 
   const approved = item.approval.state === "approved";
+  const settled = review.review.settledAt !== null;
   return (
     <div className="shrink-0 border-t border-border bg-card px-6 py-3" data-verdict-bar>
       {/* A container, so Previous and Next give up their words when the bar is narrow, as beside an open panel. */}
@@ -126,6 +128,7 @@ export function VerdictBar({
           tipCheckout={review.tipCheckout}
           busy={busy}
           onSend={() => void start()}
+          settled={settled}
         />
         <div className="flex min-w-0 flex-wrap items-center gap-2" data-verdict-row>
           {onPrevious === null ? (
@@ -155,7 +158,20 @@ export function VerdictBar({
             </Hint>
           )}
           <span className="ml-auto flex shrink-0 items-center gap-2">
-            {approved ? (
+            {settled ? (
+              <BlockedHint label="This review is settled. Bring it back to change your verdict." side="top" data-verdict-settled>
+                {approved ? (
+                  <Button disabled aria-pressed data-approved>
+                    <Check data-icon="inline-start" aria-hidden />
+                    Approved
+                  </Button>
+                ) : (
+                  <Button disabled data-approve>
+                    Approve
+                  </Button>
+                )}
+              </BlockedHint>
+            ) : approved ? (
               <>
                 <Hint label="Take the approval back" side="top">
                   <Button aria-pressed onClick={() => void act({ kind: "unapprove", item: item.id })} data-approved>
