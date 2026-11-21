@@ -147,8 +147,77 @@ describe("parseWorkingCopy", () => {
     ]);
   });
 
+  it("says once that review.json could not be read, and nothing about each item's chapter", () => {
+    const items = { "items/colours/item.json": item(), "items/banner/item.json": item({ title: "A banner on a failed save" }) };
+    expect(issuesOf({ "review.json": { text: "{ not json" }, ...items })).toEqual([{ code: "invalid_json", file: "review.json", pointer: null }]);
+    expect(issuesOf({ "review.json": manifest({ path: [{ why: "Colours", items: ["Not An Id"] }] }), ...items })).toEqual([{ code: "invalid_manifest", file: "review.json", pointer: "/path/0/items/0" }]);
+    expect(issuesOf({ "review.json": manifest({ chapters: [] }), ...items })).toEqual([
+      { code: "unknown_chapter", file: "items/banner/item.json", pointer: "/chapter" },
+      { code: "unknown_chapter", file: "items/colours/item.json", pointer: "/chapter" },
+    ]);
+  });
+
   it("takes any review's manifest for an import", () => {
     expect(parsed({ "review.json": manifest({ review: "whatever" }), "items/colours/item.json": item() }, null).items).toHaveLength(1);
+  });
+});
+
+describe("a reading order in review.json", () => {
+  const copyWith = (path: unknown): Record<string, WireFile> => ({
+    "review.json": manifest({ items: ["colours", "banner"], ...(path === undefined ? {} : { path }) }),
+    "items/colours/item.json": item(),
+    "items/banner/item.json": item({ title: "A banner on a failed save" }),
+  });
+
+  it("is kept as written, trimmed, and is null when review.json gives none", () => {
+    expect(
+      parsed(
+        copyWith([
+          { why: "  Colour tokens by job ", items: ["colours"] },
+          { why: "Failed saves", items: ["banner"] },
+        ]),
+      ).path,
+    ).toEqual([
+      { why: "Colour tokens by job", items: ["colours"] },
+      { why: "Failed saves", items: ["banner"] },
+    ]);
+    expect(parsed(copyWith(undefined)).path).toBeNull();
+    expect(parsed(copyWith([])).path).toEqual([]);
+  });
+
+  it("refuses each rule a group breaks, with a pointer to the place", () => {
+    const result = parseWorkingCopy(
+      copyWith([
+        { why: "   ", items: ["colours"] },
+        { why: "Six words is one too many", items: [] },
+        { why: "Failed saves", items: ["banner", "banner"] },
+        { why: "Five words are just enough", items: ["colours"] },
+      ]),
+      REVIEW,
+    );
+    expect(result.ok ? [] : result.issues.map((i) => [i.code, i.file, i.pointer, i.message])).toEqual([
+      ["invalid_path", "review.json", "/path/0/why", "this group has no why; say in at most 5 words why its items belong together"],
+      ["invalid_path", "review.json", "/path/1/why", "the why is 6 words, over the limit of 5; cut it"],
+      ["invalid_path", "review.json", "/path/1/items", "this group has no items; name at least one, or delete the group"],
+      ["invalid_path", "review.json", "/path/2/items/1", "banner is named twice in this group; name it once"],
+      ["invalid_path", "review.json", "/path/3/items/0", "colours is already in the group at /path/0; an item belongs in one group"],
+    ]);
+  });
+
+  it("refuses an id that could not name an item, as it does in items", () => {
+    const about = issuesOf(copyWith([{ why: "Failed saves", items: ["Bad_Id"] }])).filter((i) => i.file === "review.json");
+    expect(about).toEqual([{ code: "invalid_manifest", file: "review.json", pointer: "/path/0/items/0" }]);
+  });
+
+  it("checks a why against the voice rules, and still takes the path", () => {
+    const copy = parsed(
+      copyWith([
+        { why: "Vibrant `colour` tokens", items: ["colours"] },
+        { why: "Failed saves", items: ["banner"] },
+      ]),
+    );
+    expect(copy.path).toHaveLength(2);
+    expect(copy.warnings.map((w) => [w.code, w.severity, w.file, w.pointer])).toEqual([["style", "warning", "review.json", "/path/0/why"]]);
   });
 });
 
@@ -162,7 +231,7 @@ describe("emitWorkingCopy", () => {
       "items/colours/after.png": { blob: blob(5) },
     });
     const original = source.items[0]!;
-    const files = emitWorkingCopy({ review, chapters: source.chapters, order: ["colours" as ItemId, "other" as ItemId], items: [{ id: original.id, content: original.content }] });
+    const files = emitWorkingCopy({ review, chapters: source.chapters, order: ["colours" as ItemId, "other" as ItemId], path: null, items: [{ id: original.id, content: original.content }] });
     expect(Object.keys(files).sort()).toEqual([".gitignore", "GUIDE.md", "items/colours/after.png", "items/colours/item.json", "review.json"]);
     expect(files["items/colours/after.png"]).toEqual({ blob: blob(5) });
     expect(files["GUIDE.md"]).toEqual({ text: GUIDE });
@@ -172,6 +241,17 @@ describe("emitWorkingCopy", () => {
     const again = parsed(files);
     expect(again.items[0]?.hash).toBe(original.hash);
     expect(again.order).toEqual(["colours", "other"]);
+    expect(again.path).toBeNull();
+  });
+
+  it("writes a reading order into review.json, and leaves the key out when there is none", () => {
+    const source = parsed({ "review.json": manifest(), "items/colours/item.json": item() });
+    const path = [{ why: "Colour tokens by job", items: ["colours" as ItemId] }];
+    const files = emitWorkingCopy({ review, chapters: source.chapters, order: ["colours" as ItemId], path, items: source.items });
+    expect(JSON.parse((files["review.json"] as { text: string }).text).path).toEqual([{ why: "Colour tokens by job", items: ["colours"] }]);
+    expect(parsed(files).path).toEqual(path);
+    const none = emitWorkingCopy({ review, chapters: source.chapters, order: ["colours" as ItemId], path: null, items: source.items });
+    expect("path" in JSON.parse((none["review.json"] as { text: string }).text)).toBe(false);
   });
 
   it("hashes content whatever order its keys are written in, and differently when an image changes", () => {

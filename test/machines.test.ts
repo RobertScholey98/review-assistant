@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   approvalOf,
+  followedPath,
   formatSettledMessage,
   formatThreadMessage,
   freshnessOf,
@@ -8,13 +9,16 @@ import {
   itemStatus,
   mergedIntoBase,
   nextUnreviewed,
+  readingPath,
   tally,
   threadBranch,
   threadPhase,
   threadsToSettle,
   threadTitle,
+  tighteningNeeded,
+  walkOrder,
 } from "../src/core/machines";
-import type { Approval, BranchWork, GitState, ItemId, ReviewId, Tally, ThreadId, ThreadN, ThreadPhase, ThreadView } from "../src/core/types";
+import type { Approval, BranchWork, GitState, ItemId, PathGroup, ReadingPath, ReviewId, Tally, ThreadId, ThreadN, ThreadPhase, ThreadView } from "../src/core/types";
 
 describe("threadPhase", () => {
   const work = (state: BranchWork["state"]): BranchWork => ({ branch: "review/r_1/x-1", state, ahead: state === "ahead" ? 2 : 0, files: [] });
@@ -122,6 +126,69 @@ describe("an item's standing", () => {
   });
 });
 
+describe("a review's reading order", () => {
+  const ids = (...names: string[]) => names as ItemId[];
+  const stored: PathGroup[] = [
+    { why: "Back keeps your place", items: ids("back", "gone", "scroll") },
+    { why: "Removed with its item", items: ids("gone") },
+    { why: "Failed saves", items: ids("banner") },
+  ];
+
+  it("keeps the groups whose items the review still has, and lists the rest in the review's own order", () => {
+    expect(readingPath(stored, ids("tokens", "back", "scroll", "banner", "late"))).toEqual({
+      groups: [
+        { why: "Back keeps your place", items: ["back", "scroll"] },
+        { why: "Failed saves", items: ["banner"] },
+      ],
+      unplaced: ["tokens", "late"],
+    });
+  });
+
+  it("is null for a review with none stored, and for one whose every group has emptied", () => {
+    expect(readingPath(null, ids("back"))).toBeNull();
+    expect(readingPath(stored, ids("tokens"))).toBeNull();
+    expect(readingPath(stored, [])).toBeNull();
+    expect(readingPath([], ids("tokens"))).toBeNull();
+  });
+
+  const items = ids("tokens", "back", "scroll", "banner").map((id) => ({ id }));
+  const path: ReadingPath = {
+    groups: [
+      { why: "Failed saves", items: ids("banner") },
+      { why: "Back keeps your place", items: ids("scroll", "back") },
+    ],
+    unplaced: ids("tokens"),
+  };
+
+  it("walks the groups' items in turn, then the unplaced ones, when In order is on", () => {
+    expect(walkOrder(items, path, true).map((i) => i.id)).toEqual(["banner", "scroll", "back", "tokens"]);
+  });
+
+  it("walks the review's own order when In order is off or there is no reading order", () => {
+    expect(walkOrder(items, path, false).map((i) => i.id)).toEqual(["tokens", "back", "scroll", "banner"]);
+    expect(walkOrder(items, null, true).map((i) => i.id)).toEqual(["tokens", "back", "scroll", "banner"]);
+    expect(followedPath(path, false)).toBeNull();
+    expect(followedPath(null, true)).toBeNull();
+    expect(followedPath(path, true)).toBe(path);
+  });
+
+  it("finds the next unreviewed item along the walk", () => {
+    const none: Approval = { state: "none" };
+    const listed = ids("tokens", "back", "scroll", "banner").map((id) => ({ id, approval: none, threads: [] }));
+    expect(nextUnreviewed(walkOrder(listed, path, true), "banner" as ItemId)?.id).toBe("scroll");
+    expect(nextUnreviewed(walkOrder(listed, path, false), "banner" as ItemId)?.id).toBe("tokens");
+  });
+
+  it("says what a thread to tighten the review would fix, or null when nothing is wrong", () => {
+    expect(tighteningNeeded(38, false)).toBe("38 items need tightening, and there is no reading order");
+    expect(tighteningNeeded(38, true)).toBe("38 items need tightening");
+    expect(tighteningNeeded(1, true)).toBe("1 item needs tightening");
+    expect(tighteningNeeded(1, false)).toBe("1 item needs tightening, and there is no reading order");
+    expect(tighteningNeeded(0, false)).toBe("This review has no reading order");
+    expect(tighteningNeeded(0, true)).toBeNull();
+  });
+});
+
 describe("a settled review", () => {
   it("tells a thread so in one message that opens with the marker and names no review command", () => {
     expect(formatSettledMessage({ review: "r_8f2k3a" as ReviewId, thread: 4 as ThreadN })).toBe(
@@ -218,6 +285,7 @@ describe("a thread's first message", () => {
       "Set REVIEW_HOME=C:\\tmp\\home on every review command.",
     ]);
     expect(formatThreadMessage({ review, thread: n, scope: { kind: "review", purpose: "general" }, message: "x", cli: null, home: null })).toContain("· review\n");
+    expect(formatThreadMessage({ review, thread: n, scope: { kind: "review", purpose: "tighten" }, message: "x", cli: null, home: null }).split("\n")[0]).toBe("[review] review r_8f2k3a · thread 4 · tighten");
   });
 
   it("names a worktree's branch by review, scope and thread, and titles the thread", () => {
@@ -225,6 +293,10 @@ describe("a thread's first message", () => {
     expect(threadBranch(review, { kind: "review", purpose: "cover" }, n)).toBe("review/r_8f2k3a/cover-4");
     expect(threadTitle({ kind: "item", item: "basket-card" as ItemId }, "Cards own their heading", "Storefront")).toBe("Cards own their heading");
     expect(threadTitle({ kind: "review", purpose: "generate" }, null, "Storefront")).toBe("Write the review: Storefront");
+    expect(threadTitle({ kind: "review", purpose: "cover" }, null, "Storefront")).toBe("Cover new changes: Storefront");
+    expect(threadTitle({ kind: "review", purpose: "tighten" }, null, "Storefront")).toBe("Tighten the review: Storefront");
+    expect(threadTitle({ kind: "review", purpose: "general" }, null, "Storefront")).toBe("Review: Storefront");
+    expect(threadBranch(review, { kind: "review", purpose: "tighten" }, n)).toBe("review/r_8f2k3a/tighten-4");
     expect(threadTitle({ kind: "item", item: "x" as ItemId }, "y".repeat(200), "Storefront")).toHaveLength(80);
   });
 

@@ -10,6 +10,8 @@ import type {
   ItemId,
   ItemStatus,
   OpenThreadPhase,
+  PathGroup,
+  ReadingPath,
   ReviewId,
   RobAction,
   Tally,
@@ -17,6 +19,7 @@ import type {
   ThreadN,
   ThreadPhase,
   ThreadPhaseKind,
+  ThreadPurpose,
   ThreadScope,
   ThreadState,
   ThreadView,
@@ -100,6 +103,49 @@ export function nextUnreviewed<T extends { readonly id: ItemId; readonly approva
     if (item !== undefined && item.id !== from && item.approval.state !== "approved" && item.threads.length === 0) return item;
   }
   return null;
+}
+
+// ---- a review's reading order ----
+
+/**
+ * A review's reading order as it reads now. `stored` is what an agent last committed, whole, or null when the review
+ * has none. `items` are the review's items in its own order. Each group keeps the items the review still has, a group
+ * left with none goes, and every item no group names is unplaced. An order none of whose groups keeps an item reads
+ * as none, so the window, an agent and a pull all say the same of it.
+ */
+export function readingPath(stored: readonly PathGroup[] | null, items: readonly ItemId[]): ReadingPath | null {
+  if (stored === null) return null;
+  const has = new Set(items);
+  const groups = stored.map((group) => ({ why: group.why, items: group.items.filter((item) => has.has(item)) })).filter((group) => group.items.length > 0);
+  if (groups.length === 0) return null;
+  const placed = new Set(groups.flatMap((group) => group.items));
+  return { groups, unplaced: items.filter((item) => !placed.has(item)) };
+}
+
+/** The reading order the window follows: the review's, while In order is on and the review has one. */
+export function followedPath(path: ReadingPath | null, inOrder: boolean): ReadingPath | null {
+  return inOrder ? path : null;
+}
+
+/**
+ * The order to walk a review's items in, for J, K and Next unreviewed. It is the review's own order while In order is
+ * off or the review has no reading order. Otherwise it is each group's items in turn, then the unplaced ones.
+ */
+export function walkOrder<T extends { readonly id: ItemId }>(items: readonly T[], path: ReadingPath | null, inOrder: boolean): readonly T[] {
+  const followed = followedPath(path, inOrder);
+  if (followed === null) return items;
+  const byId = new Map(items.map((item) => [item.id, item]));
+  return [...followed.groups.flatMap((group) => group.items), ...followed.unplaced].flatMap((id) => byId.get(id) ?? []);
+}
+
+/**
+ * What is wrong with a review's words and order, as the heading of the overview's offer to tighten it. `items` is how
+ * many items draw a length or voice warning. Null when no item does and the review has a reading order.
+ */
+export function tighteningNeeded(items: number, hasPath: boolean): string | null {
+  if (items === 0) return hasPath ? null : "This review has no reading order";
+  const words = `${items} item${items === 1 ? " needs" : "s need"} tightening`;
+  return hasPath ? words : `${words}, and there is no reading order`;
 }
 
 // ---- a settled review ----
@@ -205,21 +251,20 @@ export function threadBranch(review: ReviewId, scope: ThreadScope, n: ThreadN): 
 
 const TITLE_MAX = 80;
 
+/** What a thread about the review as a whole does to it, which opens its title in T3. */
+const PURPOSE_TITLE: Readonly<Record<ThreadPurpose, string>> = {
+  generate: "Write the review",
+  cover: "Cover new changes",
+  tighten: "Tighten the review",
+  general: "Review",
+};
+
 /**
  * A thread's title in T3: the item's own title, or what the thread does to the review. It is one plain line wherever it
  * shows, so the item's backticks come off before the cut, which could otherwise split a pair.
  */
 export function threadTitle(scope: ThreadScope, itemTitle: string | null, reviewTitle: string): string {
-  const title =
-    scope.kind === "item"
-      ? itemTitle === null
-        ? scope.item
-        : plainProse(itemTitle)
-      : scope.purpose === "generate"
-        ? `Write the review: ${reviewTitle}`
-        : scope.purpose === "cover"
-          ? `Cover new changes: ${reviewTitle}`
-          : `Review: ${reviewTitle}`;
+  const title = scope.kind === "item" ? (itemTitle === null ? scope.item : plainProse(itemTitle)) : `${PURPOSE_TITLE[scope.purpose]}: ${reviewTitle}`;
   return title.length > TITLE_MAX ? `${title.slice(0, TITLE_MAX - 1).trimEnd()}…` : title;
 }
 

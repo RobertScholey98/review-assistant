@@ -8,6 +8,7 @@ import type {
   ChapterN,
   ItemContent,
   ItemId,
+  PathGroup,
   ProjectId,
   ReviewId,
   ReviewSummary,
@@ -61,6 +62,9 @@ const MIGRATIONS: readonly Migration[] = [
   ALTER TABLE review RENAME COLUMN archived_at TO settled_at;
   UPDATE thread SET state = 'closed', closed_at = COALESCE(closed_at, (SELECT settled_at FROM review WHERE review.id = thread.review_id))
     WHERE state <> 'closed' AND review_id IN (SELECT id FROM review WHERE settled_at IS NOT NULL);
+  `,
+  `
+  ALTER TABLE review ADD COLUMN path_json TEXT;
   `,
 ];
 
@@ -274,6 +278,14 @@ export class Store {
     if (patch.base !== undefined) this.#run("UPDATE review SET base = ? WHERE id = ?", patch.base, id);
     if (patch.tip !== undefined) this.#run("UPDATE review SET tip = ? WHERE id = ?", patch.tip, id);
     if (patch.settledAt !== undefined) this.#run("UPDATE review SET settled_at = ? WHERE id = ?", patch.settledAt, id);
+  }
+  /** The reading order an agent last committed, whole, or null when the review has none. */
+  path(id: ReviewId): PathGroup[] | null {
+    const json = strOrNull(this.#get("SELECT path_json FROM review WHERE id = ?", id)?.path_json);
+    return json === null ? null : (JSON.parse(json) as PathGroup[]);
+  }
+  setPath(id: ReviewId, path: readonly PathGroup[] | null): void {
+    this.#run("UPDATE review SET path_json = ? WHERE id = ?", path === null ? null : JSON.stringify(path), id);
   }
   /** Every row the review has, in each table that holds any. Its project stays, and so do the images. */
   deleteReview(id: ReviewId): void {

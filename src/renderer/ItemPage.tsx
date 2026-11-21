@@ -246,6 +246,7 @@ export function ItemPage({
   mode,
   openFolds,
   onFold,
+  position,
 }: {
   api: Api;
   review: ReviewView;
@@ -261,12 +262,13 @@ export function ItemPage({
   /** The folds Rob has open, on this item and every other. */
   openFolds: readonly FoldId[];
   onFold: (fold: FoldId, open: boolean) => void;
+  /** The item's place in the order Rob walks the items in, from 0. With In order on that is the reading order. */
+  position: number;
 }) {
   const c = item.content;
   const { base, tip } = review.review;
   const settled = review.review.settledAt !== null;
   const chapter = review.chapters.find((ch) => ch.n === c.chapter);
-  const position = review.items.findIndex((i) => i.id === item.id);
   const open = item.threads.filter((t) => isOpen(t.phase.kind));
   const closed = item.threads.filter((t) => !isOpen(t.phase.kind));
   const changes = new Map(item.files.map((f) => [f.path, f.change]));

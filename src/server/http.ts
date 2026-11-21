@@ -82,7 +82,7 @@ const uiNewReviewBody = z.strictObject({
 
 const scope: z.ZodType<ThreadScope> = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("item"), item: itemId }),
-  z.strictObject({ kind: z.literal("review"), purpose: z.enum(["generate", "cover", "general"]) }),
+  z.strictObject({ kind: z.literal("review"), purpose: z.enum(["generate", "cover", "tighten", "general"]) }),
 ]);
 const mode = z.enum(["worktree", "tip"]);
 

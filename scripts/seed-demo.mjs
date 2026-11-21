@@ -309,6 +309,14 @@ writeItems(copy, order.filter((item) => ITEMS[item].chapter === 1));
 must(cliJson(env, ["commit", id, "--from", copy, "--thread", WRITER, "--note", "Chapter 1"]), "the first commit");
 writeItems(copy, order.filter((item) => ITEMS[item].chapter === 2));
 must(cliJson(env, ["commit", id, "--from", copy, "--thread", WRITER, "--note", "Chapter 2"]), "the second commit");
+// The reading order comes last, once every chapter is written. It crosses the chapters: what the rest builds on first.
+const path = [
+  { why: "Tokens the rest uses", items: ["colour-tokens", "spinner-busy-state"] },
+  { why: "Components built on them", items: ["button-two-sizes", "card-own-header", "toast-becomes-notice"] },
+  { why: "Same failed-request path", items: ["retry-with-backoff", "errors-say-what-failed", "dashboard-loading-and-failure"] },
+];
+writeFileSync(join(copy, "review.json"), JSON.stringify({ ...readJson(join(copy, "review.json")), path }, null, 2));
+must(cliJson(env, ["commit", id, "--from", copy, "--thread", WRITER, "--note", "The reading order"]), "the reading order");
 
 // ---- Rob reviews: approvals, and a thread in each state the window shows ----
 

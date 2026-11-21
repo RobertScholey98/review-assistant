@@ -15,6 +15,7 @@ import {
   isOpen,
   itemStatus,
   mergedIntoBase,
+  readingPath,
   tally,
   threadBranch,
   threadPhase,
@@ -53,6 +54,7 @@ import {
   type ItemView,
   type NewReviewInput,
   type NewReviewResult,
+  type PathGroup,
   type ProjectId,
   type PullResult,
   type RepoInfo,
@@ -72,7 +74,8 @@ import {
   type ThreadScope,
   type ThreadView,
 } from "./types";
-import { emitWorkingCopy, imagesOf, parseWorkingCopy, type ParsedCopy } from "./workingCopy";
+import { voiceIssues } from "./voice";
+import { emitWorkingCopy, imagesOf, MANIFEST_FILE, parseWorkingCopy, type ParsedCopy, type ParsedItem } from "./workingCopy";
 
 /** How long one reading of a review's refs, diff and branches serves, so a burst of requests asks git once. */
 const LIVE_TTL_MS = 1500;
@@ -150,6 +153,18 @@ const newReviewId = (): ReviewId => {
 /** Whether a thread is starting or started: open, and not a start that failed. */
 const underWay = (thread: ThreadNow): boolean => thread.phase.kind === "starting" || thread.phase.kind === "started";
 const scopeOf = (row: ThreadRow): ThreadScope => (row.item !== null ? { kind: "item", item: row.item } : { kind: "review", purpose: row.purpose ?? "general" });
+
+/** Whether two items list the same files, in any order. */
+const sameFiles = (a: readonly string[], b: readonly string[]): boolean => {
+  const paths = new Set(a);
+  return paths.size === new Set(b).size && b.every((path) => paths.has(path));
+};
+
+/** A warning for each of `items` that no group of the reading order names. A review with no reading order draws none. */
+const unplacedWarnings = (path: readonly PathGroup[] | null, items: readonly ItemId[]): Issue[] =>
+  (readingPath(path, items)?.unplaced ?? []).map((item) =>
+    issue("unplaced_item", `no group of the reading order names ${item}; add it to a group of review.json's path`, { file: MANIFEST_FILE, pointer: "/path", severity: "warning" }),
+  );
 
 export class Reviews {
   readonly #store: Store;
@@ -339,12 +354,31 @@ export class Reviews {
     return content;
   }
 
-  /** Every item in reading order: by chapter, then as the agent ordered them. */
+  /** Every item in the review's own order: by chapter, then as the agent ordered them. */
   #items(review: ReviewId): Loaded[] {
     return this.#store
       .items(review)
       .map((row) => ({ row, content: this.#content(review, row) }))
       .sort((a, b) => a.content.chapter - b.content.chapter || a.row.position - b.row.position);
+  }
+
+  /**
+   * The threads whose code an item's words may describe, by number. That is the thread that wrote them. A tighten thread
+   * reads no code, so words it rewrote still describe what the writer before it read, back to the first writer that was
+   * no tighten thread.
+   */
+  #describers(row: ItemRow, threads: readonly ThreadRow[]): ReadonlySet<ThreadN> {
+    const writers = new Set<ThreadN>();
+    const tightens = (n: ThreadN | null): boolean => n !== null && threads.some((t) => t.n === n && t.purpose === "tighten");
+    if (row.threadN !== null) writers.add(row.threadN);
+    const review = threads[0]?.review;
+    if (review === undefined || !tightens(row.threadN)) return writers;
+    for (const earlier of this.#store.revisions(review, row.id)) {
+      if (earlier.n >= row.revision) continue;
+      if (earlier.threadN !== null) writers.add(earlier.threadN);
+      if (!tightens(earlier.threadN)) break;
+    }
+    return writers;
   }
 
   /**
@@ -358,8 +392,9 @@ export class Reviews {
     if (live.git.kind !== "ok") return [];
     const tip = live.git.tipSha;
     const revs: string[] = [];
+    const describers = this.#describers(row, threads);
     for (const t of threads) {
-      if (t.state !== "started" || t.mode !== "worktree" || t.branch === null || (t.n !== row.threadN && t.item !== row.id)) continue;
+      if (t.state !== "started" || t.mode !== "worktree" || t.branch === null || (!describers.has(t.n) && t.item !== row.id)) continue;
       const sha = live.heads.get(t.branch);
       if (sha === undefined) continue;
       try {
@@ -491,6 +526,11 @@ export class Reviews {
       git: live.git,
       chapters,
       items: listings,
+      path: readingPath(
+        this.#store.path(id),
+        listings.map((i) => i.id),
+      ),
+      needsTightening: items.filter(({ row, content }) => voiceIssues(content, `items/${row.id}/item.json`).length > 0).length,
       files,
       threads: this.#threadViews(review, threads),
       tally: tally(listings),
@@ -1111,6 +1151,10 @@ export class Reviews {
       git: live.git,
       chapters: this.#store.chapters(id),
       items: listed,
+      path: readingPath(
+        this.#store.path(id),
+        listed.map((i) => i.id),
+      ),
       thread,
       item:
         loaded === null
@@ -1135,11 +1179,15 @@ export class Reviews {
     const unknown = only.filter((item) => !items.some((i) => i.row.id === item));
     if (unknown.length > 0) return fail("not_found", `review ${id} has no item ${unknown.join(", ")}`);
     const picked = only.length === 0 ? items : items.filter((i) => only.includes(i.row.id));
+    const order = items.map((i) => i.row.id);
     return ok({
       files: emitWorkingCopy({
         review: found.review,
         chapters: this.#store.chapters(id),
-        order: items.map((i) => i.row.id),
+        order,
+        // The groups as they read now, so a copy pulled after an item was removed commits as it is. A commit of them
+        // unchanged leaves the stored order alone.
+        path: readingPath(this.#store.path(id), order)?.groups ?? null,
         items: picked.map((i) => ({ id: i.row.id, content: i.content })),
       }),
       items: picked.map((i) => i.row.id),
@@ -1158,8 +1206,12 @@ export class Reviews {
     return parsed.blobs.filter((hash) => !this.#hasBlob(hash)).map((hash) => issue("missing_image", `image ${hash} was named but never uploaded; run the commit again`));
   }
 
-  /** The issues a parsed working copy still has once the store is consulted: images not uploaded, and chapters that go while an item stays in them. */
-  #storeIssues(parsed: ParsedCopy, staying: readonly Loaded[]): Issue[] {
+  /**
+   * The issues a parsed working copy still has once the store is consulted: images not uploaded, chapters that go while
+   * an item stays in them, and a reading order that names an item the review won't have. `items` are the ones it will
+   * have: the stored ones and the ones the copy adds.
+   */
+  #storeIssues(parsed: ParsedCopy, staying: readonly Loaded[], items: ReadonlySet<ItemId>): Issue[] {
     const issues = this.#missingImages(parsed);
     const chapters = new Set<number>(parsed.chapters.map((c) => c.n));
     for (const { row, content } of staying) {
@@ -1167,6 +1219,11 @@ export class Reviews {
         issues.push(issue("unknown_chapter", `chapter ${content.chapter} still holds item ${row.id}; keep the chapter, or move or remove the item first`, { file: "review.json", pointer: "/chapters" }));
       }
     }
+    (parsed.path ?? []).forEach((group, g) =>
+      group.items.forEach((item, i) => {
+        if (!items.has(item)) issues.push(issue("invalid_path", `the review has no item ${item}, and this working copy adds none; name an item the review has, or take it out`, { file: MANIFEST_FILE, pointer: `/path/${g}/items/${i}` }));
+      }),
+    );
     return issues;
   }
 
@@ -1181,7 +1238,7 @@ export class Reviews {
     const existing = this.#items(id);
     const byId = new Map(existing.map((i) => [i.row.id, i]));
     const inCopy = new Set(copy.items.map((i) => i.id));
-    const issues = this.#storeIssues(copy, existing.filter((i) => !inCopy.has(i.row.id)));
+    const issues = this.#storeIssues(copy, existing.filter((i) => !inCopy.has(i.row.id)), new Set([...byId.keys(), ...inCopy]));
     if (issues.length > 0) return { ok: false, error: { code: "validation_failed", message: `${issues.length} problem${issues.length === 1 ? "" : "s"} in the working copy`, issues } };
 
     const live = await this.#liveOf(review, project, true);
@@ -1244,10 +1301,22 @@ export class Reviews {
     const storedChapters = this.#store.chapters(id);
     const chapters = JSON.stringify(storedChapters) !== JSON.stringify(copy.chapters);
     if (existing.length === 0 && copy.items.length === 0) warnings.push(issue("empty_review", "the review has no items yet, and this working copy adds none", { severity: "warning" }));
-    const result: CommitResult = { created, changed, unchanged, chapters, warnings };
+    // The reading order after this commit. A copy that gives none leaves the stored one as it is. So does a copy that
+    // gives back what a pull writes now, which leaves out a removed item the stored one still names, so that the item
+    // is back in its group when it is written again. An empty one clears it.
+    const storedPath = this.#store.path(id);
+    const given = copy.path;
+    const pulled = readingPath(
+      storedPath,
+      existing.map((i) => i.row.id),
+    );
+    const nextPath = given === null || JSON.stringify(given) === JSON.stringify(pulled?.groups ?? null) ? storedPath : given.length === 0 ? null : given;
+    const path = JSON.stringify(nextPath) !== JSON.stringify(storedPath);
+    warnings.push(...unplacedWarnings(nextPath, [...existing.map((i) => i.row.id), ...created]));
+    const result: CommitResult = { created, changed, unchanged, chapters, path, warnings };
     if (!write) return ok(result);
 
-    // Reading order: what review.json lists, then every other item as it was, then new ones it didn't place.
+    // The items' own order: what review.json lists, then every other item as it was, then new ones it didn't place.
     const all = new Set<ItemId>([...existing.map((i) => i.row.id), ...created]);
     const listed = copy.order.filter((item) => all.has(item));
     const placed = new Set(listed);
@@ -1259,8 +1328,16 @@ export class Reviews {
     const position = new Map(order.map((item, index) => [item, index]));
     const reorder = listed.length > 0 || created.length > 0;
     const at = this.#at();
+    // A tighten thread rewrites an item's words and reads no code. So an item whose files it leaves alone keeps the
+    // fingerprint its words were written against, and one that was behind the code still reads behind.
+    const describedRev = (item: ParsedItem): string | null => {
+      const before = byId.get(item.id);
+      if (thread?.purpose === "tighten" && before !== undefined && sameFiles(before.content.files, item.content.files)) return before.row.describedRev;
+      return blobsAt === null ? null : fingerprint(item.content.files, blobsAt);
+    };
     this.#store.transaction(() => {
       if (chapters) this.#store.replaceChapters(id, copy.chapters);
+      if (path) this.#store.setPath(id, nextPath);
       for (const item of copy.items) {
         if (!created.includes(item.id) && !changed.includes(item.id)) continue;
         this.#store.writeRevision({
@@ -1269,7 +1346,7 @@ export class Reviews {
           position: position.get(item.id) ?? order.length,
           hash: item.hash,
           content: item.content,
-          describedRev: blobsAt === null ? null : fingerprint(item.content.files, blobsAt),
+          describedRev: describedRev(item),
           threadN: thread?.n ?? null,
           note: input.note === null || input.note.trim() === "" ? null : input.note.trim().slice(0, NOTE_MAX),
           at,
@@ -1279,7 +1356,7 @@ export class Reviews {
       if (reorder) for (const i of existing) if (position.get(i.row.id) !== i.row.position) this.#store.setPosition(id, i.row.id, position.get(i.row.id) ?? i.row.position);
       if (thread !== null && (created.length > 0 || changed.length > 0 || restamped.length > 0)) this.#store.updateThread(id, thread.n, { activeAt: at });
     });
-    if (created.length > 0 || changed.length > 0 || chapters || restamped.length > 0 || reorder) this.#changed(id);
+    if (created.length > 0 || changed.length > 0 || chapters || path || restamped.length > 0 || reorder) this.#changed(id);
     return ok(result);
   }
 
@@ -1357,7 +1434,8 @@ export class Reviews {
     const parsed = parseWorkingCopy(input.files, null);
     if (!parsed.ok) return { ok: false, error: { code: "validation_failed", message: `${parsed.issues.length} problem${parsed.issues.length === 1 ? "" : "s"} in the guide`, issues: parsed.issues } };
     const copy = parsed.value;
-    const issues = this.#storeIssues(copy, []);
+    const ids = new Set(copy.items.map((i) => i.id));
+    const issues = this.#storeIssues(copy, [], ids);
     if (issues.length > 0) return { ok: false, error: { code: "validation_failed", message: `${issues.length} problem${issues.length === 1 ? "" : "s"} in the guide`, issues } };
 
     const review: ReviewSummary = { id: newReviewId(), projectId: project.id, title, base: input.base, tip: input.tip, createdAt: this.#at(), settledAt: null };
@@ -1369,9 +1447,9 @@ export class Reviews {
     } catch {
       blobsAt = null;
     }
-    const ids = new Set(copy.items.map((i) => i.id));
     const listed = copy.order.filter((item) => ids.has(item));
     const order = [...listed, ...copy.items.map((i) => i.id).filter((item) => !listed.includes(item))];
+    const path = copy.path === null || copy.path.length === 0 ? null : copy.path;
     const position = new Map(order.map((item, index) => [item, index]));
     const files = new Map(copy.items.map((i) => [i.id, i.content.files]));
     let approved = 0;
@@ -1380,6 +1458,7 @@ export class Reviews {
     this.#store.transaction(() => {
       this.#store.insertReview(review);
       this.#store.replaceChapters(review.id, copy.chapters);
+      this.#store.setPath(review.id, path);
       for (const item of copy.items) {
         this.#store.writeRevision({
           review: review.id,
@@ -1408,6 +1487,6 @@ export class Reviews {
       }
     });
     this.#changed(review.id);
-    return ok({ review, items: copy.items.length, approved, drafts, warnings: copy.warnings });
+    return ok({ review, items: copy.items.length, approved, drafts, warnings: [...copy.warnings, ...unplacedWarnings(path, order)] });
   }
 }

@@ -14,6 +14,8 @@ export type UiPrefs = {
   readonly threadMode: ThreadMode;
   /** The folds of an item page Rob has open, in page order. A fold he opens on one item is open on every item. */
   readonly folds: readonly FoldId[];
+  /** Whether the sidebar lists a review's items by its reading order, and J, K and Next unreviewed follow it. A review with no reading order ignores it. */
+  readonly inOrder: boolean;
   readonly settings: AppSettings;
 };
 
@@ -41,6 +43,7 @@ export type UiPrefsPatch = {
   readonly threadMode?: ThreadMode;
   /** Replaces the list of open folds. */
   readonly folds?: readonly FoldId[];
+  readonly inOrder?: boolean;
   readonly settings?: Partial<AppSettings>;
 };
 
@@ -49,6 +52,7 @@ export const NO_PREFS: UiPrefs = {
   diff: DEFAULT_DIFF,
   threadMode: "worktree",
   folds: [],
+  inOrder: false,
   settings: DEFAULT_SETTINGS,
 };
 
@@ -71,6 +75,7 @@ export const uiPrefsPatch: z.ZodType<UiPrefsPatch> = z.strictObject({
   diff: diff.optional(),
   threadMode: threadMode.optional(),
   folds: z.array(z.enum(FOLD_SECTIONS)).optional(),
+  inOrder: z.boolean().optional(),
   settings: z.strictObject(SETTING).partial().optional(),
 });
 
@@ -86,6 +91,7 @@ export function prefRows(patch: UiPrefsPatch): [key: string, value: unknown][] {
   if (patch.diff !== undefined) rows.push(["diff", patch.diff]);
   if (patch.threadMode !== undefined) rows.push(["thread.mode", patch.threadMode]);
   if (patch.folds !== undefined) rows.push(["folds", knownFolds(patch.folds)]);
+  if (patch.inOrder !== undefined) rows.push(["inOrder", patch.inOrder]);
   for (const [name, value] of namedSettings(patch.settings)) rows.push([`setting.${name}`, value]);
   return rows;
 }
@@ -112,6 +118,8 @@ export function readPrefs(rows: readonly { readonly key: string; readonly json: 
     } else if (key === "folds") {
       // An id another build stored and this one doesn't know is dropped, and the rest of the list stands.
       if (Array.isArray(value)) prefs = { ...prefs, folds: knownFolds(value) };
+    } else if (key === "inOrder") {
+      if (typeof value === "boolean") prefs = { ...prefs, inOrder: value };
     } else if (key.startsWith("setting.")) {
       const name = key.slice(8);
       const s = isSetting(name) ? SETTING[name].safeParse(value) : null;
@@ -128,6 +136,7 @@ export function applyPrefs(prefs: UiPrefs, patch: UiPrefsPatch): UiPrefs {
     diff: patch.diff ?? prefs.diff,
     threadMode: patch.threadMode ?? prefs.threadMode,
     folds: patch.folds === undefined ? prefs.folds : knownFolds(patch.folds),
+    inOrder: patch.inOrder ?? prefs.inOrder,
     settings: { ...prefs.settings, ...Object.fromEntries(namedSettings(patch.settings)) },
   };
 }

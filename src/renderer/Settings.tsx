@@ -23,7 +23,7 @@ const SHORTCUTS: readonly { readonly keys: string; readonly title: string; reado
   { keys: "Ctrl+,", title: "Settings", description: "Open these settings." },
   { keys: "Ctrl+B", title: "Toggle the sidebar", description: "Hide or show the sidebar." },
   { keys: "A", title: "Approve and next", description: "Approve the item on the page and go to the next you haven't reviewed." },
-  { keys: "J  K", title: "Next and previous", description: "Move through the review's items in reading order." },
+  { keys: "J  K", title: "Next and previous", description: "Move through the review's items, by its reading order when In order is on." },
   { keys: "N", title: "Next unreviewed", description: "Go to the next item that is neither approved nor in a thread." },
   { keys: "T", title: "Thread composer", description: "Put the caret in the composer at the foot of the item." },
   { keys: "Ctrl+Enter", title: "Send", description: "Start the thread, or start a new review." },

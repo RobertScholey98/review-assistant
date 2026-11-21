@@ -1,8 +1,9 @@
 // npm run verify:2 — the Electron app, on a temp home, against its real server, a real git repo and the fake T3.
-// It seeds the demo review, opens the window, reads an item's skim layer and its folds, opens one fold and finds it open
-// on the next item and after a reload, opens a screenshot and a diff, reads a chapter, a title and a screenshot whose
-// words name code, and a shut fold's button as a screen reader hears it, starts a thread from an item, commits on that
-// thread's branch and merges it the way an agent would, and approves. Then it settles the review from its card, reads
+// It seeds the demo review, opens the window, takes the review's reading order away and gives it one, reads the sidebar
+// in that order, and starts the thread that tightens a review. It reads an item's skim layer and its folds, opens one
+// fold and finds it open on the next item and after a reload, opens a screenshot and a diff, reads a chapter, a title
+// and a screenshot whose words name code, and a shut fold's button as a screen reader hears it, starts a thread from an
+// item, commits on that thread's branch and merges it the way an agent would, and approves. Then it settles the review from its card, reads
 // it settled, brings it back, settles it again from its overview and deletes it, and last has a card suggest settling
 // a review whose tip the base holds. Screenshots go to test-results/verify-2/.
 // It prints VERIFIED, or exits non-zero with what failed. Any error or warning the window logs fails it.
@@ -46,8 +47,8 @@ try {
   const openItem = async (id) => {
     const row = page.locator(`[data-item-row="${id}"]`);
     if (!(await row.isVisible().catch(() => false))) {
-      for (const label of await page.locator("[data-chapter-label]").all()) {
-      // One chapter is open at a time, so each is opened in turn until the row shows.
+      for (const label of await page.locator("[data-chapter-label], [data-path-group-label]").all()) {
+      // One group is open at a time, so each is opened in turn until the row shows.
       if ((await label.getAttribute("aria-expanded")) !== "true") await label.click();
       if (await row.isVisible().catch(() => false)) break;
     }
@@ -123,6 +124,155 @@ try {
   await page.locator('[data-overview] [data-section="threads"]').scrollIntoViewIfNeeded();
   await shot("3-overview-threads");
   say("the overview lists each open thread under its item or purpose, and the thread an agent attached opens in T3");
+
+  // ---- a reading order, and the thread that tightens a review ----
+  const inOrder = page.getByRole("switch", { name: "In order" });
+  const NO_ORDER = "This review has no reading order yet";
+  /** Commits `path` as the review's reading order the way an agent does: a pull, an edit of review.json and a commit. */
+  const commitPath = (path, as = env) => {
+    const copy = tempDir("review-verify-order-");
+    try {
+      const pulled = cliJson(as, ["pull", seed.review, "--out", copy]);
+      if (!pulled.result.ok) throw new Error(`review pull: ${JSON.stringify(pulled.result)}`);
+      writeFileSync(join(copy, "review.json"), JSON.stringify({ ...readJson(join(copy, "review.json")), path }, null, 2));
+      const wrote = cliJson(as, ["commit", seed.review, "--from", copy]);
+      if (!wrote.result.ok) throw new Error(`review commit: ${JSON.stringify(wrote.result)}`);
+      return wrote.result.data;
+    } finally {
+      removeQuietly(copy);
+    }
+  };
+  /** Waits until `read` gives `want`, since the window hears of an agent's commit a moment after it lands. */
+  const reads = async (read, want, what) => {
+    const deadline = Date.now() + 10_000;
+    let got = await read();
+    while (got !== want && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 100));
+      got = await read();
+    }
+    if (got !== want) throw new Error(`${what} reads ${JSON.stringify(got)}`);
+  };
+  /** Each group of the reading order as its row says it: its place, its why, and how many of its items are approved. */
+  const pathGroups = () =>
+    page.locator("[data-path-group]").evaluateAll((rows) => rows.map((row) => [row.getAttribute("data-path-group"), row.querySelector("[data-group-title]")?.textContent, row.querySelector('[data-slot="count"]')?.textContent]));
+  /** The items under one group, which this opens. */
+  const groupItems = async (n) => {
+    const label = page.locator(`[data-path-group="${n}"] [data-path-group-label]`);
+    if ((await label.getAttribute("aria-expanded")) !== "true") await label.click();
+    const rows = page.locator(`[data-path-group-items="${n}"] [data-item-row]`);
+    await rows.first().waitFor();
+    return rows.evaluateAll((all) => all.map((row) => row.getAttribute("data-item-row")));
+  };
+  const offer = page.locator('[data-overview] [data-banner="tighten"]');
+  const offered = () => offer.locator("p[data-callout-tone]").innerText();
+  const tightening = (phase) => page.locator(`[data-overview] [data-section="threads"] [data-thread][data-phase="${phase}"]`).filter({ has: page.locator('[data-thread-purpose="tighten"]') });
+
+  step = "In order on a review with no reading order";
+  same([await inOrder.getAttribute("aria-checked"), await inOrder.getAttribute("aria-disabled")], ["false", null], "the switch on the seeded review, which has a reading order");
+  // An agent takes the reading order away, which an empty path does.
+  if (commitPath([]).path !== true) throw new Error("a commit with an empty path left the reading order as it was");
+  const blocked = page.locator("[data-in-order-blocked]");
+  await blocked.waitFor({ timeout: 10_000 });
+  same([await inOrder.getAttribute("aria-checked"), await inOrder.getAttribute("aria-disabled"), await page.locator("[data-chapters]").count()], ["false", "true", 1], "the switch with no reading order");
+  const describedBy = await inOrder.getAttribute("aria-describedby");
+  const description = describedBy === null ? null : await page.locator(`[id="${describedBy}"]`).textContent();
+  if (description !== NO_ORDER) throw new Error(`the switch is described as ${JSON.stringify(description)}`);
+  await blocked.hover();
+  const hint = page.locator('[data-slot="tooltip-content"]');
+  await hint.waitFor();
+  if ((await hint.innerText()) !== NO_ORDER) throw new Error(`the switch's hint reads "${await hint.innerText()}"`);
+  await shot("3d-no-reading-order");
+  await page.mouse.move(0, 0);
+  await hint.waitFor({ state: "detached" });
+  say("with no reading order the In order switch is off and disabled, and says why in a hint and in its description");
+
+  step = "the offer to tighten the review";
+  await reads(offered, "2 items need tightening, and there is no reading order", "the offer to tighten");
+  same(
+    await offer.locator("[data-tighten-wait]").innerText(),
+    "The thread that writes this review is still open, and it writes the reading order last. If it is still at work, let it finish first.",
+    "what the offer says of the thread that writes the review",
+  );
+  const startTighten = offer.locator("[data-start-tighten]");
+  if ((await startTighten.innerText()) !== "Start a thread to tighten it") throw new Error(`the offer's button reads "${await startTighten.innerText()}"`);
+  const startsBefore = t3.started().length;
+  await startTighten.click();
+  await offer.locator("[data-tighten-started]").waitFor({ timeout: 10_000 });
+  const tightenNote = await offer.locator("[data-tighten-started]").innerText();
+  if (tightenNote !== "A thread was started to tighten it.") throw new Error(`the offer's note reads "${tightenNote}"`);
+  if (!(await startTighten.isEnabled())) throw new Error("the action to tighten the review went away once a thread was started");
+  await tightening("started").waitFor({ timeout: 15_000 });
+  const purpose = await tightening("started").locator("[data-thread-purpose]").innerText();
+  if (purpose !== "To tighten the review") throw new Error(`the thread's purpose reads "${purpose}"`);
+  const closeTighten = await tightening("started").locator("[data-thread-close]").getAttribute("aria-label");
+  if (closeTighten !== 'Close thread "Tighten the review: Storefront UI refresh"') throw new Error(`the thread's Close button is named "${closeTighten}"`);
+  const tighten = t3.started().at(-1);
+  // T3 is given the title without its colon, which a command line can't carry.
+  if (t3.started().length !== startsBefore + 1 || tighten.title !== "Tighten the review Storefront UI refresh") throw new Error(`T3 started ${t3.started().length - startsBefore} threads, the last titled "${tighten.title}"`);
+  if (!/^\[review\] review r_\w+ · thread \d+ · tighten$/.test(tighten.message.split("\n")[0])) throw new Error(`the thread's first line is ${JSON.stringify(tighten.message.split("\n")[0])}`);
+  await offer.scrollIntoViewIfNeeded();
+  await shot("3e-tighten-started");
+  say("the overview offers a thread to tighten a review with long items and no reading order, and starting one sends T3 a first line that ends · tighten");
+
+  step = "In order once the review has a reading order";
+  // The thread writes the reading order, and leaves one item out of it.
+  const order = [
+    { why: "Same failed-request path", items: ["dashboard-loading-and-failure", "retry-with-backoff", "errors-say-what-failed"] },
+    { why: "Tokens the rest uses", items: ["colour-tokens", "spinner-busy-state"] },
+    { why: "Components built on them", items: ["card-own-header", "button-two-sizes"] },
+  ];
+  const ordered = commitPath(order, { ...env, T3CODE_THREAD_ID: tighten.thread });
+  same(
+    ordered.warnings.filter((w) => w.code === "unplaced_item").map((w) => w.message),
+    ["no group of the reading order names toast-becomes-notice; add it to a group of review.json's path"],
+    "the commit's warning about the item its path leaves out",
+  );
+  await blocked.waitFor({ state: "detached", timeout: 10_000 });
+  same([await inOrder.getAttribute("aria-checked"), await inOrder.getAttribute("aria-disabled"), await page.locator("[data-chapters]").count()], ["false", null, 1], "the switch once the review has a reading order");
+  await reads(offered, "2 items need tightening", "the offer to tighten once there is a reading order");
+  await inOrder.click();
+  await page.locator("[data-path-groups]").waitFor();
+  same(
+    [await inOrder.getAttribute("aria-checked"), await page.locator("[data-chapters]").count(), ...(await pathGroups())],
+    ["true", 0, ["1", "Same failed-request path", "0/3"], ["2", "Tokens the rest uses", "1/2"], ["3", "Components built on them", "0/2"], ["unplaced", "Not placed yet", "0/1"]],
+    "the sidebar with In order on",
+  );
+  same(
+    [await groupItems(1), await groupItems(2), await groupItems(3), await groupItems("unplaced")],
+    [["dashboard-loading-and-failure", "retry-with-backoff", "errors-say-what-failed"], ["colour-tokens", "spinner-busy-state"], ["card-own-header", "button-two-sizes"], ["toast-becomes-notice"]],
+    "the items under each group",
+  );
+  await shot("3f-in-order");
+  say("once an agent commits a reading order the switch turns on, and the sidebar lists its groups by their why, with the item no group names under Not placed yet");
+
+  step = "J, K and Next unreviewed with In order on";
+  await openItem("errors-say-what-failed");
+  // The next item in the reading order opens the next group. In the review's own order it would be toast-becomes-notice.
+  await page.keyboard.press("j");
+  await page.locator('[data-item-page="colour-tokens"]').waitFor();
+  await page.locator('[data-path-group-items="2"] [data-item-row="colour-tokens"][aria-current="true"]').waitFor();
+  await page.keyboard.press("k");
+  await page.locator('[data-item-page="errors-say-what-failed"]').waitFor();
+  // From here the next item Rob hasn't reviewed is button-two-sizes by the reading order, and toast-becomes-notice without it.
+  await openItem("retry-with-backoff");
+  await page.locator("[data-next-unreviewed]").click();
+  await page.locator('[data-item-page="button-two-sizes"]').waitFor();
+  await page.locator('[data-path-group-items="3"] [data-item-row="button-two-sizes"][aria-current="true"]').waitFor();
+  await shot("3g-in-order-item");
+  say("with In order on, J, K and Next unreviewed follow the reading order, and the sidebar opens the group they land in");
+
+  step = "In order after a reload";
+  await page.reload();
+  await page.locator(`[data-review-card="${seed.review}"] [data-card-open]`).click();
+  await page.locator("[data-path-groups]").waitFor({ timeout: 10_000 });
+  same([await inOrder.getAttribute("aria-checked"), ...(await pathGroups()).map(([, why]) => why)], ["true", "Same failed-request path", "Tokens the rest uses", "Components built on them", "Not placed yet"], "the sidebar after a reload");
+  await inOrder.click();
+  await page.locator("[data-chapters]").waitFor();
+  same([await inOrder.getAttribute("aria-checked"), await page.locator("[data-path-group]").count()], ["false", 0], "the sidebar with In order off again");
+  // The thread has done what it was started for. Rob closes it, so the steps below count the threads the seed made.
+  await tightening("started").locator("[data-thread-close]").click();
+  await tightening("started").waitFor({ state: "detached" });
+  say("the choice to read in order outlasts a reload, and turning it off brings the chapters back");
 
   /** The threads block at the foot of the item on the page. */
   const foot = page.locator('[data-item-page] [data-section="threads"]');
@@ -604,15 +754,15 @@ try {
   await page.locator('[data-overview] [data-banner="uncovered"]').waitFor({ timeout: 10_000 });
   const fold = reviewThreads.locator("[data-closed-threads]");
   const foldText = (await fold.innerText()).trim();
-  if (foldText !== "2 closed threads") throw new Error(`the overview's fold reads "${foldText}"`);
+  if (foldText !== "3 closed threads") throw new Error(`the overview's fold reads "${foldText}"`);
   await fold.click();
-  for (const purpose of ["generate", "cover"]) {
+  for (const purpose of ["generate", "tighten", "cover"]) {
     await reviewThreads.locator('[data-thread][data-phase="closed"]').filter({ has: page.locator(`[data-thread-purpose="${purpose}"]`) }).locator("[data-thread-reopen]").waitFor();
   }
   if ((await reviewThreads.locator('[data-thread]:not([data-phase="closed"])').count()) !== 0) throw new Error("bringing the review back reopened a thread");
   if (t3.sent().length !== 6) throw new Error(`bringing the review back sent T3 ${t3.sent().length - 6} more messages`);
   await shot("22-brought-back");
-  say("Bring back reads git for the review again, leaves the review's own two threads behind the closed fold, and sends nothing");
+  say("Bring back reads git for the review again, leaves the review's own three threads behind the closed fold, and sends nothing");
 
   step = "settling the open review, and deleting it";
   await page.locator("[data-overview] [data-settle-review]").click();

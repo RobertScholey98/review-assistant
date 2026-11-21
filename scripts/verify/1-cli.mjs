@@ -107,6 +107,57 @@ try {
   const context = cli(env, ["context", id, "--thread", AGENT]);
   check("review context names the thread's job and what is uncovered", context.code === 0 && context.stdout.includes("thread 1 · generate") && context.stdout.includes("uncovered files: 1") && context.stdout.includes("  legacy.txt"), said(context));
 
+  // ---- a reading order: the groups to read the items in, and why each group belongs together ----
+  const manifestFile = join(copy, "review.json");
+  const withPath = (path) => writeFileSync(manifestFile, JSON.stringify({ ...readJson(manifestFile), path }, null, 2));
+  const noOrder = cli(env, ["context", id, "--thread", AGENT]);
+  check("review context says a review has no reading order yet", noOrder.code === 0 && noOrder.stdout.includes("\nreading order: none yet\n"), said(noOrder));
+
+  withPath([{ why: "Why the constants changed at all", items: ["app-constants", "added-flag"] }]);
+  const longWhy = cli(env, ["validate", id, "--from", copy]);
+  check(
+    "review validate refuses a why over five words, with a pointer into review.json, exit 1",
+    longWhy.code === 1 && longWhy.stderr.includes("review.json#/path/0/why: error invalid_path: the why is 6 words, over the limit of 5; cut it"),
+    said(longWhy),
+  );
+  withPath([{ why: "The constants", items: ["app-constants", "no-such-item"] }]);
+  const noSuchItem = cli(env, ["commit", id, "--from", copy, "--thread", AGENT]);
+  check(
+    "review commit refuses a group that names an item the review doesn't have, and writes nothing",
+    noSuchItem.code === 1 &&
+      noSuchItem.stderr.includes("review.json#/path/0/items/1: error invalid_path: the review has no item no-such-item, and this working copy adds none; name an item the review has, or take it out") &&
+      (await ui.view(id)).path === null,
+    said(noSuchItem),
+  );
+
+  withPath([{ why: "The constants", items: ["app-constants"] }]);
+  const partial = cli(env, ["commit", id, "--from", copy, "--thread", AGENT, "--note", "The reading order"]);
+  check(
+    "review commit takes a reading order, and warns about the item no group names",
+    partial.code === 0 &&
+      partial.stdout.includes("review.json#/path: warning unplaced_item: no group of the reading order names added-flag; add it to a group of review.json's path") &&
+      partial.stdout.includes("reading order updated"),
+    said(partial),
+  );
+  const placedView = await ui.view(id);
+  check(
+    "the window reads the groups, and the item left out of them",
+    JSON.stringify(placedView.path) === JSON.stringify({ groups: [{ why: "The constants", items: ["app-constants"] }], unplaced: ["added-flag"] }),
+    JSON.stringify(placedView.path),
+  );
+  const someOrder = cli(env, ["context", id, "--thread", AGENT]);
+  check("review context counts the groups and names the item not placed", someOrder.code === 0 && someOrder.stdout.includes("\nreading order: 1 group\n  not placed: added-flag\n"), said(someOrder));
+
+  const repulled = join(work, "repulled");
+  const pulledAgain = cli(env, ["pull", id, "--out", repulled]);
+  check(
+    "review pull writes the reading order back into review.json",
+    pulledAgain.code === 0 && JSON.stringify(readJson(join(repulled, "review.json")).path) === JSON.stringify([{ why: "The constants", items: ["app-constants"] }]),
+    said(pulledAgain),
+  );
+  const kept = cli(env, ["commit", id, "--from", repulled, "--thread", AGENT]);
+  check("committing what pull wrote changes nothing, and still names the item not placed", kept.code === 0 && kept.stdout.includes("warning unplaced_item:") && kept.stdout.includes("nothing changed; 2 items unchanged"), said(kept));
+
   const foreign = join(work, "foreign");
   write(foreign, "notes.md", "mine\n");
   const refused = cli(env, ["pull", id, "--out", foreign]);
@@ -213,9 +264,17 @@ try {
   );
 
   // ---- Rob settles the review: its threads close, the T3 thread that was open is told, and git is left alone ----
-  await ui.act(id, { kind: "start_thread", scope: { kind: "review", purpose: "general" }, message: "Anything left?", mode: "tip" });
+  await ui.act(id, { kind: "start_thread", scope: { kind: "review", purpose: "tighten" }, message: "Anything left to tighten?", mode: "tip" });
   view = await ui.until(id, (v) => v.threads[0].phase.kind === "started", "the last thread to start");
   const last = view.threads[0];
+  const toTighten = cli({ ...env, T3CODE_THREAD_ID: last.thread }, ["context", id]);
+  check(
+    "review context tells a thread started to tighten the review what to rewrite, and to change no code",
+    toTighten.code === 0 &&
+      // The review has a reading order by now, so the thread is told to keep it.
+      toTighten.stdout.includes("Tighten the review: rewrite each item review validate warns about, leaving its files as they are. Keep the reading order, and add each item it leaves out to a group. Change no code."),
+    said(toTighten),
+  );
   const unsettled = cli(env, ["list", "--project", repo]);
   check("review list says nothing of settling while the review is open", unsettled.code === 0 && unsettled.stdout.includes(`${id}  "Feature work"`) && !unsettled.stdout.includes("(settled)"), said(unsettled));
 

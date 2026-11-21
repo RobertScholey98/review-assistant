@@ -25,10 +25,29 @@ An **item** is one behaviour or decision Rob can say yes or no to.
 ## Commit chapter by chapter
 
 1. Pull the working copy with `review pull <review>`, and write the full chapter list into `review.json`.
-2. Write one chapter's items, add their ids to `review.json` `items` in reading order, and run `review validate <review>`, then `review commit <review> --note "Chapter 3: Checkout"`. A chapter with no item yet shows in the app as still to come.
+2. Write one chapter's items, add their ids to `review.json` `items` in the order they sit in the chapter, and run `review validate <review>`, then `review commit <review> --note "Chapter 3: Checkout"`. A chapter with no item yet shows in the app as still to come.
 3. Write the next chapter the same way.
 
 Each commit only adds or changes the items in the copy, so the copy can stay in place across chapters within one turn.
+
+## A reading order
+
+Chapters sort the items by area. The reading order sorts them for reading: Rob turns on In order in the app and reads the items group by group. `path` in `review.json` holds it.
+
+```json
+"path": [
+  { "why": "Data model comes first", "items": ["orders-schema", "orders-migration"] },
+  { "why": "Same failed-save path", "items": ["order-save-banner", "order-save-retry"] }
+]
+```
+
+- A group is a run of items Rob should read together, in the order to read them. Its items can come from any chapter.
+- `why` says in at most 5 words why the group's items belong together. It heads the group in the app, so write one plain line.
+- Put every item of the review in exactly one group. An item no group names draws an `unplaced_item` warning, and the app lists it under "Not placed yet".
+- Order the groups so each prepares the next, with what the rest depends on first.
+- The agent that writes a review writes `path` last, when every chapter exists.
+- A `cover` thread adds each item it writes to the group it belongs with, or to a new group.
+- A commit that leaves `path` out keeps the order the review has.
 
 ## Write each field
 
@@ -79,7 +98,7 @@ A visible item shows its screen before and after.
 A `cover` thread starts when the tip has changed files that no item lists. Place each file `context` names:
 
 - If an existing item's behaviour includes the file, add the path to that item's `files`. Bring the item's words up to date when the file changes what they say.
-- If the file carries a behaviour no item describes, write a new item in the chapter it belongs to. Add a chapter only when no existing one fits.
+- If the file carries a behaviour no item describes, write a new item in the chapter it belongs to. Add a chapter only when no existing one fits. When the review has a reading order, place the new item in it as [A reading order](#a-reading-order) says.
 - If the tip no longer changes a file an item lists, take the path out of that item. An item left with nothing to describe goes in the reply for Rob to remove.
 
 The job is complete when `review context <review>` lists no uncovered file.

@@ -31,7 +31,7 @@ Handle with the use-review skill: run `review context r_8f2k3a`.
 If `review` is not on your PATH, run it as `node "C:\…\bin\review.mjs"`.
 ```
 
-The first line names the review, the thread's number in it, and the scope: `item <id>`, `review`, `generate`, `cover` or `settled`. Rob's words follow. `context` repeats all of it and adds what the message can't hold: the mode, the branch, whether the thread is closed, the refs as they resolve now, the item's files as the diff has them, each item's freshness, the uncovered files, and `next`.
+The first line names the review, the thread's number in it, and the scope: `item <id>`, `review`, `generate`, `cover`, `tighten` or `settled`. Rob's words follow. `context` repeats all of it and adds what the message can't hold: the mode, the branch, whether the thread is closed, the refs as they resolve now, the item's files as the diff has them, each item's freshness, the uncovered files, and `next`.
 
 `settled` is the one scope with nothing to read or commit. It arrives in a thread that already did its work, when Rob settles the review: settle this T3 thread and stop, as the skill's **Settle the thread** says.
 
@@ -57,7 +57,7 @@ Rob picks a mode when he starts a thread. `context` says which this thread has.
 .review/<review>/
   .gitignore                    written by pull
   GUIDE.md                      generated format reference
-  review.json                   edit "chapters" and "items"
+  review.json                   edit "chapters", "items" and "path"
   items/<item-id>/item.json     one item; the folder name is its id
   items/<item-id>/<image>       the screenshots and diagrams item.json names
 ```
@@ -67,7 +67,8 @@ Rob picks a mode when he starts a thread. `context` says which this thread has.
 - A commit upserts. It writes the chapters, and each item in the copy whose content differs from what the review has. An item that is not in the copy is left alone, so pull one item to change one item.
 - `pull` replaces `items/` wholesale. Pull into a fresh copy at the start of each turn, since Rob or another thread may have changed the review.
 - `chapters` is the whole list. A chapter you leave out is removed, and a chapter with an item in it can't be removed.
-- `items` is the reading order of every item in the review, whichever items the copy holds. Add a new item's id where it belongs.
+- `items` is the order of every item in the review, chapter by chapter, whichever items the copy holds. Add a new item's id where it belongs.
+- `path` is the reading order: groups of items, each with a `why`. Leave it out, or leave it as `pull` wrote it, and the review keeps the order it has. `"path": []` removes it. [A reading order](writing-a-review.md#a-reading-order) says how to write one.
 - An item's id is its folder name, and it never changes: Rob's approval, his threads and the item's history hang off it. To call an item something else, change its `title`.
 - An image is a file in the item's folder, named in `item.json` by its bare file name. `commit` uploads it.
 - A commit that changes nothing saves nothing.
@@ -141,6 +142,7 @@ Each issue names its file, and a JSON pointer when it is about one field:
 | `bad_image` | The file is not an image the review can hold. Save it as png, webp, jpg, gif or svg. |
 | `unexpected_file` | Delete it. A working copy holds `review.json`, and in each item's folder `item.json` and its images. |
 | `review_mismatch` | The copy belongs to another review. Pull this review into its own folder. |
+| `invalid_path` | A group of `review.json`'s `path` breaks a rule, and the pointer names the place. Give the group a `why` of at most 5 words and at least one item. Name each item once in the whole `path`, and only items the review has or this copy adds. |
 
 Warnings arrive with a saved commit, or from `validate` before one. Fix the ones you caused and commit again:
 
@@ -152,4 +154,5 @@ Warnings arrive with a saved commit, or from `validate` before one. Fix the ones
 | `out_of_scope` | An item thread rewrote an item other than its own. Keep the rewrite when your code change touched that item's files or Rob asked for it. Otherwise delete that item's folder from the copy before you commit, which leaves the item as it was. |
 | `empty_review` | The review has no items and this commit adds none. Write the first chapter's items before you commit. |
 | `over_limit` | A title, a summary, `open` or `excerpts` runs past its limit. Cut it, or split the item, as [the limits](voice.md#limits) say. |
-| `style` | A field holds an em dash, an en dash used as a dash, a curly quote, a banned word or a bold label that opens a line. The message names what it found. Rewrite the sentence as [the voice rules](voice.md#voice) say. |
+| `unplaced_item` | The review has a reading order, and no group of it names this item. Add the item to the group it belongs with in `path`, or to a new group. |
+| `style` | A field holds an em dash, an en dash used as a dash, a curly quote, a banned word or a bold label that opens a line. The message names what it found. Rewrite the sentence as [the voice rules](voice.md#voice) say. A group's `why` is checked the same way. |

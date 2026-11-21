@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChapterN, ItemContent } from "../src/core/types";
-import { plainProse, proseSpans, sentenceCount, styleFindings, voiceIssues } from "../src/core/voice";
+import { plainProse, proseSpans, sentenceCount, styleFindings, voiceIssues, WHY_WORDS, wordCount } from "../src/core/voice";
 
 const FILE = "items/order-save-banner/item.json";
 
@@ -101,6 +101,15 @@ describe("a long run of marks", () => {
     expect(sentenceCount(`${".".repeat(200_000)} then save`)).toBe(1);
     expect(sentenceCount(`It saves${"!".repeat(200_000)} Then it closes.`)).toBe(2);
     expect(performance.now() - started).toBeLessThan(2_000);
+  });
+});
+
+describe("wordCount", () => {
+  it("counts words split on whitespace, however much of it there is", () => {
+    expect(wordCount("Back keeps your place")).toBe(4);
+    expect(wordCount("  Same   failed-save\tpath ")).toBe(3);
+    expect(wordCount("   ")).toBe(0);
+    expect(WHY_WORDS).toBe(5);
   });
 });
 

@@ -13,6 +13,7 @@ Pick the branch that matches the turn:
 - For one that ends `· thread <n> · review`, follow **Work a thread**. Rob's message is about the review as a whole.
 - For one that ends `· thread <n> · generate`, follow **Write the review**.
 - For one that ends `· thread <n> · cover`, follow **Cover new changes**.
+- For one that ends `· thread <n> · tighten`, follow **Tighten the review**.
 - For one that ends `· thread <n> · settled`, follow **Settle the thread**. It runs no `review` command.
 - For "write a review of <branch>" or "make a review guide", with no `[review]` line, follow **Start a review**.
 - For "pick up the review thread on <item>", with no `[review]` line, follow **Take over a thread**.
@@ -47,7 +48,8 @@ The app made the review and started this thread to fill it.
 2. Read [writing a review](references/writing-a-review.md) and [the length and voice rules](references/voice.md), then the diff and the project's decision records.
 3. Plan the chapters, then work one chapter at a time: write its items, commit, move on. Rob watches the review fill in.
 4. Run `review context <id>` until it lists no uncovered file.
-5. Reply in a few lines: how many chapters and items, and the open questions that most need Rob.
+5. Write the reading order last, when every chapter exists: `path` in `review.json`, as [A reading order](references/writing-a-review.md#a-reading-order) says. Validate and commit it.
+6. Reply in a few lines: how many chapters and items, and the open questions that most need Rob.
 
 ## Cover new changes
 
@@ -55,8 +57,21 @@ The tip moved after the review was written, and some changed files have no item.
 
 1. Run `review context <id>` for the uncovered files, then `review pull <id>` for every item.
 2. Place each file as **Cover new changes** in [writing a review](references/writing-a-review.md#cover-new-changes) says: in the item whose behaviour it belongs to, or in a new item.
-3. Commit, and run `review context <id>` until it lists no uncovered file.
-4. Reply in a few lines: the items you added and the items you changed.
+3. When `context` says the review has a reading order, add each item you wrote to a group of `path`, as [A reading order](references/writing-a-review.md#a-reading-order) says.
+4. Commit, and run `review context <id>` until it lists no uncovered file.
+5. Reply in a few lines: the items you added and the items you changed.
+
+## Tighten the review
+
+Rob asked for the review's words to meet the length and voice rules, and for a reading order. This branch changes no code.
+
+1. Run `review context <id>`. It says whether the review has a reading order, and names each item no group places.
+2. Run `review pull <id>` for every item, then `review validate <id>`. It prints an `over_limit` or `style` warning for each field that breaks a rule.
+3. Rewrite each item that drew a warning to [the length and voice rules](references/voice.md). Keep its facts, and leave its `files` exactly as they are. Rob's approval follows an item's files, so an item rewritten this way keeps it. You read no code in this branch, so an item `context` marks as behind the code is still behind it after your rewrite, and the app keeps the mark.
+4. Where the rules would have you split an item, leave it whole and name it in the reply. A split changes an item's files, and that is Rob's to ask for.
+5. When `context` says the review has no reading order, write `path` in `review.json`, as [A reading order](references/writing-a-review.md#a-reading-order) says, with every item of the review in exactly one group. When it has one, keep it as it is. Add each item `context` names as not placed to the group it belongs with, and change nothing else in `path`.
+6. Run `review validate <id>` until it prints no `over_limit`, `style` or `unplaced_item` warning but the ones step 4 left. Then run `review commit <id> --note "<what you tightened>"`.
+7. Reply in a few lines: how many items you rewrote, the groups you wrote or the items you placed, each item you left whole, and each item that is still behind the code.
 
 ## Settle the thread
 
@@ -87,6 +102,6 @@ Rob asked this thread to carry on work a review thread began.
 ## Boundaries
 
 - Reach Review Assistant only through the `review` CLI. Its data folder (`REVIEW_HOME` if set, else `%APPDATA%\review-assistant` on Windows, `~/Library/Application Support/review-assistant` on macOS or `~/.config/review-assistant` on Linux) belongs to the app, so leave it unread and unwritten.
-- In `review.json`, edit only `chapters` and `items`. The other fields belong to the app.
+- In `review.json`, edit only `chapters`, `items` and `path`. The other fields belong to the app.
 - Merge, rebase or push a thread's branch only when Rob asks.
 - Run `review remove` only when Rob asks, or on an item you wrote earlier in the same thread.

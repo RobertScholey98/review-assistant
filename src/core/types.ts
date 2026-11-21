@@ -81,7 +81,11 @@ export type IssueCode =
   /** An item's words run past a length limit. Always a warning. */
   | "over_limit"
   /** An item's words carry a mark of machine voice. Always a warning. */
-  | "style";
+  | "style"
+  /** `review.json`'s reading order breaks a rule. Always an error. */
+  | "invalid_path"
+  /** The review has a reading order, and no group of it names this item. Always a warning. */
+  | "unplaced_item";
 
 export type Issue = {
   readonly code: IssueCode;
@@ -202,6 +206,15 @@ export type ItemContent<I> = {
 export const FOLD_SECTIONS = ["ruling", "shots", "arch", "excerpts", "weigh", "tests", "files", "history"] as const;
 export type FoldId = (typeof FOLD_SECTIONS)[number];
 
+/** One run of items in the order to read them, and why they belong together, in at most 5 words. */
+export type PathGroup = { readonly why: string; readonly items: readonly ItemId[] };
+
+/**
+ * A review's reading order as the window draws it. `groups` hold only items the review has now, and a group left with
+ * none is not in the list. `unplaced` are the review's items in no group, in the review's own order.
+ */
+export type ReadingPath = { readonly groups: readonly PathGroup[]; readonly unplaced: readonly ItemId[] };
+
 /** A working copy's `review.json`. */
 export type ReviewManifest = {
   readonly format: 1;
@@ -211,10 +224,12 @@ export type ReviewManifest = {
   readonly tip: string;
   readonly chapters: readonly Chapter[];
   /**
-   * Every item of the review in reading order, whichever items the working copy holds. A commit that lists them sets
-   * the order; an item it leaves out keeps its place after the listed ones.
+   * Every item of the review in the review's own order, whichever items the working copy holds. A commit that lists them
+   * sets the order; an item it leaves out keeps its place after the listed ones.
    */
   readonly items: readonly ItemId[];
+  /** The order to read the items in, as groups. A commit that leaves it out keeps the stored one, and an empty list clears it. */
+  readonly path?: readonly PathGroup[];
 };
 
 /** A file moving between the CLI and the server: text inline, an image by the hash it was uploaded under. */
@@ -301,6 +316,8 @@ export type ThreadPurpose =
   | "generate"
   /** Write items for the changed files no item covers. */
   | "cover"
+  /** Rewrite the items that run long or break the voice rules, and write the reading order when the review has none. It changes no code. */
+  | "tighten"
   | "general";
 
 export type ThreadScope = { readonly kind: "item"; readonly item: ItemId } | { readonly kind: "review"; readonly purpose: ThreadPurpose };
@@ -446,8 +463,12 @@ export type ReviewView = {
   readonly project: { readonly id: ProjectId; readonly name: string; readonly repoPath: string };
   readonly git: GitState;
   readonly chapters: readonly ChapterView[];
-  /** In reading order: by chapter, then as the agent ordered them. */
+  /** In the review's own order: by chapter, then as the agent ordered them. */
   readonly items: readonly ItemListing[];
+  /** The reading order an agent wrote, as it reads against the items the review has now. Null when the review has none. */
+  readonly path: ReadingPath | null;
+  /** How many items' words draw an `over_limit` or `style` warning. Read from the stored words each time, never stored. */
+  readonly needsTightening: number;
   /** Every file the diff changes, by path. Empty when git is unavailable. */
   readonly files: readonly FileView[];
   /** Every thread of the review, newest first. */
@@ -545,6 +566,8 @@ export type AgentContext = {
   readonly git: GitState;
   readonly chapters: readonly Chapter[];
   readonly items: readonly { readonly id: ItemId; readonly chapter: ChapterN; readonly title: string; readonly freshness: Freshness }[];
+  /** The review's reading order as it reads now, with the items no group names. Null when it has none. */
+  readonly path: ReadingPath | null;
   readonly thread: AgentThread | null;
   /** The item `--item` named, or the calling thread's own. Null too for a thread whose own item was removed since it started. */
   readonly item: AgentItem | null;
@@ -574,6 +597,8 @@ export type CommitResult = {
   readonly unchanged: number;
   /** Whether the chapter list changed. */
   readonly chapters: boolean;
+  /** Whether the reading order changed. */
+  readonly path: boolean;
   readonly warnings: readonly Issue[];
 };
 

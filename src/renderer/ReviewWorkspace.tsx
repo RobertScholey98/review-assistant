@@ -5,7 +5,7 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { ScrollPane } from "@/components/ui/scroll-pane";
 import { SidebarInset } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
-import { nextUnreviewed } from "../core/machines";
+import { nextUnreviewed, walkOrder } from "../core/machines";
 import type { UiPrefs, UiPrefsPatch } from "../core/prefs";
 import { FOLD_SECTIONS, type FoldId, type ItemId, type ItemView, type ReviewId, type ReviewSummary, type ReviewView, type RobAction, type ThreadMode } from "../core/types";
 import { plainProse } from "../core/voice";
@@ -221,7 +221,8 @@ export function ReviewWorkspace({
     });
   }, [shown, page.kind]);
 
-  const items = view?.items ?? [];
+  // The items in the order Rob walks them: the review's own, or its reading order with In order on.
+  const items = useMemo(() => (view === null ? [] : walkOrder(view.items, view.path, prefs.inOrder)), [view, prefs.inOrder]);
   const position = itemId === null ? -1 : items.findIndex((i) => i.id === itemId);
   const go = useCallback((target: ItemId) => onPage({ kind: "item", item: target }), [onPage]);
   const nextOpen = useMemo(() => nextUnreviewed(items, itemId), [items, itemId]);
@@ -230,9 +231,10 @@ export function ReviewWorkspace({
     if (shown === null) return;
     const after = shown.approval.state === "approved" ? view : await send({ kind: "approve", item: shown.id });
     if (after === null) return;
-    const next = nextUnreviewed(after.items, shown.id);
+    const next = nextUnreviewed(walkOrder(after.items, after.path, prefs.inOrder), shown.id);
     onPage(next === null ? { kind: "overview" } : { kind: "item", item: next.id });
-  }, [shown, view, send, onPage]);
+  }, [shown, view, send, onPage, prefs.inOrder]);
+  const setInOrder = useCallback((inOrder: boolean) => savePrefs({ inOrder }), [savePrefs]);
 
   const mode: ThreadMode = view?.tipCheckout === null ? "worktree" : prefs.threadMode;
   const setMode = useCallback((threadMode: ThreadMode) => savePrefs({ threadMode }), [savePrefs]);
@@ -297,6 +299,8 @@ export function ReviewWorkspace({
       overview={page.kind === "overview"}
       tab={tab}
       onTab={setTab}
+      inOrder={prefs.inOrder}
+      onInOrder={setInOrder}
       treeFilter={treeFilter}
       onTreeFilter={setTreeFilter}
       file={file}
@@ -389,7 +393,7 @@ export function ReviewWorkspace({
     content = (
       <>
         {scroll(
-          <ItemPage api={api} review={view} item={shown} now={now} act={act} viewer={viewer} onViewer={setViewer} onAsk={(text) => verdict.current?.ask(text)} mode={mode} openFolds={prefs.folds} onFold={setFold} />,
+          <ItemPage api={api} review={view} item={shown} now={now} act={act} viewer={viewer} onViewer={setViewer} onAsk={(text) => verdict.current?.ask(text)} mode={mode} openFolds={prefs.folds} onFold={setFold} position={position} />,
         )}
         <VerdictBar
           key={shown.id}

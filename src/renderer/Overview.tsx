@@ -7,7 +7,7 @@ import { Count } from "@/components/ui/count";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Code, Kbd } from "@/components/ui/kbd";
 import { PageHeader } from "@/components/ui/page-header";
-import { isOpen, tally as tallyOf } from "../core/machines";
+import { isOpen, tally as tallyOf, tighteningNeeded } from "../core/machines";
 import type { ItemId, ReviewView, ThreadMode, ThreadPurpose, ThreadView } from "../core/types";
 import { plainProse } from "../core/voice";
 import { Composer } from "./Composer";
@@ -19,6 +19,17 @@ import type { ViewerState } from "./Viewer";
 
 const COVER = "Write items for the changed files that no item covers yet, in the chapters they belong to.";
 const GENERATE = "Write this review: read the diff, plan its chapters, and write an item for each behaviour or decision.";
+/** What Rob asks a thread that tightens the review for. It keeps a reading order the review already has. */
+const tightenAsk = (hasPath: boolean): string =>
+  `Tighten this review: rewrite each item that review validate warns about, leaving its files as they are. ${hasPath ? "Keep the reading order, and place any item it leaves out." : "Then write the reading order."} Change no code.`;
+/** What the offer to tighten a review says under its heading, by what is wrong with it. */
+const TIGHTEN_WHY = {
+  both: "Some items run past the length limits or use words the review bans, and nothing says what order to read them in. A thread rewrites those items and writes the order.",
+  words: "Some items run past the length limits or use words the review bans. A thread rewrites them.",
+  order: "Nothing says what order to read its items in. A thread writes the order, and you read by it with In order in the sidebar.",
+} as const;
+const TIGHTEN_KEEPS = "It changes no code, and an item whose files stay the same keeps your approval.";
+const TIGHTEN_WAIT = "The thread that writes this review is still open, and it writes the reading order last. If it is still at work, let it finish first.";
 
 const KEYS: readonly (readonly [string, string])[] = [
   ["A", "Approve the item and go to the next you haven't reviewed"],
@@ -44,7 +55,7 @@ function Stat({ value, of, label, tone }: { value: number; of?: number; label: s
 }
 
 /** What a thread about the review as a whole is for. */
-const PURPOSE: Record<ThreadPurpose, string> = { generate: "To write the review", cover: "To cover new files", general: "About the whole review" };
+const PURPOSE: Record<ThreadPurpose, string> = { generate: "To write the review", cover: "To cover new files", tighten: "To tighten the review", general: "About the whole review" };
 
 /**
  * One review at a glance: how far it has got, which threads are open, what nothing covers yet, and its chapters.
@@ -96,10 +107,12 @@ export function Overview({
   const startedFor = (purpose: ThreadPurpose) => open.some((th) => th.phase.kind !== "start_failed" && th.scope.kind === "review" && th.scope.purpose === purpose);
   const writerStarted = review.items.length === 0 && startedFor("generate");
   const coverStarted = startedFor("cover");
+  /** What a thread to tighten the review would have to do, or null when it has nothing to do or the review can't take one. */
+  const toTighten = settled || review.items.length === 0 ? null : tighteningNeeded(review.needsTightening, review.path !== null);
   const titles = new Map(review.items.map((i) => [i.id, plainProse(i.title)]));
   const openBranch: OpenBranchDiff = (path, thread) =>
     onViewer(viewer?.kind === "diff" && viewer.thread === thread && viewer.path === path ? null : { kind: "diff", path, thread, item: null });
-  const start = async (purpose: "generate" | "cover" | "general", message: string) => {
+  const start = async (purpose: ThreadPurpose, message: string) => {
     setBusy(true);
     const started = await act({ kind: "start_thread", scope: { kind: "review", purpose }, message, mode });
     setBusy(false);
@@ -281,6 +294,24 @@ export function Overview({
         >
           <p>They changed on {tip} after the review was written, or were left out of it. Nothing here describes them yet.</p>
           {coverStarted && <p data-cover-started>A thread was started to cover them.</p>}
+        </Callout>
+      )}
+
+      {toTighten !== null && (
+        <Callout
+          tone="info"
+          heading={toTighten}
+          actions={
+            <Button disabled={busy} onClick={() => void start("tighten", tightenAsk(review.path !== null))} data-start-tighten>
+              Start a thread to tighten it
+            </Button>
+          }
+          data-banner="tighten"
+        >
+          <p>{TIGHTEN_WHY[review.needsTightening > 0 ? (review.path === null ? "both" : "words") : "order"]}</p>
+          <p>{TIGHTEN_KEEPS}</p>
+          {startedFor("generate") && <p data-tighten-wait>{TIGHTEN_WAIT}</p>}
+          {startedFor("tighten") && <p data-tighten-started>A thread was started to tighten it.</p>}
         </Callout>
       )}
 

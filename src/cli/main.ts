@@ -304,10 +304,17 @@ function commitLines(r: CommitResult, wrote: boolean): string[] {
     ...(r.created.length > 0 ? [`${wrote ? "created" : "would create"} ${r.created.join(", ")}`] : []),
     ...(r.changed.length > 0 ? [`${wrote ? "rewrote" : "would rewrite"} ${r.changed.join(", ")}`] : []),
     ...(r.chapters ? [wrote ? "chapters updated" : "chapters would change"] : []),
+    ...(r.path ? [wrote ? "reading order updated" : "reading order would change"] : []),
     ...(r.unchanged > 0 ? [`${plural(r.unchanged, "item")} unchanged`] : []),
   ];
-  const nothing = r.created.length === 0 && r.changed.length === 0 && !r.chapters;
+  const nothing = r.created.length === 0 && r.changed.length === 0 && !r.chapters && !r.path;
   return [...r.warnings.map(issueLine), nothing ? `${wrote ? "nothing changed" : "ok: nothing would change"}${r.unchanged > 0 ? `; ${plural(r.unchanged, "item")} unchanged` : ""}` : `${wrote ? "" : "ok: "}${parts.join(" · ")}`];
+}
+
+/** Whether the review has a reading order, and the items no group of it names. */
+function readingOrderLines(path: AgentContext["path"]): string[] {
+  if (path === null) return ["reading order: none yet"];
+  return [`reading order: ${plural(path.groups.length, "group")}`, ...(path.unplaced.length === 0 ? [] : [`  not placed: ${path.unplaced.join(", ")}`])];
 }
 
 function contextLines(c: AgentContext): string[] {
@@ -354,9 +361,13 @@ function contextLines(c: AgentContext): string[] {
       ? ["Write the review: its chapters in review.json and one folder per item. Commit a chapter at a time, so Rob sees it fill in."]
       : thread?.scope.kind === "review" && thread.scope.purpose === "cover"
         ? ["Cover the uncovered files below: add each to the item it belongs to, or write a new item for it."]
-        : item !== null
-          ? ["When your change is committed in git, pull the item, bring its words up to date with the code and commit it.", "Committing it unchanged says its words still hold for the code as it is now."]
-          : [];
+        : thread?.scope.kind === "review" && thread.scope.purpose === "tighten"
+          ? [
+              `Tighten the review: rewrite each item review validate warns about, leaving its files as they are. ${c.path === null ? "Then write the reading order in review.json's path." : "Keep the reading order, and add each item it leaves out to a group."} Change no code.`,
+            ]
+          : item !== null
+            ? ["When your change is committed in git, pull the item, bring its words up to date with the code and commit it.", "Committing it unchanged says its words still hold for the code as it is now."]
+            : [];
   const byChapter = c.chapters.map((ch) => `  ${ch.n} ${ch.title} (${plural(c.items.filter((i) => i.chapter === ch.n).length, "item")})`);
   const stale = c.items.filter((i) => i.freshness === "behind");
   return [
@@ -369,6 +380,7 @@ function contextLines(c: AgentContext): string[] {
     `chapters:${c.chapters.length === 0 ? " none yet" : ""}`,
     ...byChapter,
     ...(item === null ? [`items:${c.items.length === 0 ? " none yet" : ""}`, ...c.items.map((i) => `  ${i.id}  ${JSON.stringify(i.title)}${i.freshness === "behind" ? "  (behind the code)" : ""}`)] : stale.length === 0 ? [] : [`items behind the code: ${stale.map((i) => i.id).join(", ")}`]),
+    ...readingOrderLines(c.path),
     `uncovered files: ${c.uncovered.length === 0 ? "none" : c.uncovered.length}`,
     ...c.uncovered.slice(0, 60).map((p) => `  ${p}`),
     ...(c.uncovered.length > 60 ? [`  and ${c.uncovered.length - 60} more`] : []),

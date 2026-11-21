@@ -3,7 +3,8 @@
 //   - every `review` command and flag it names is in `review --help`
 //   - every issue and failure code the server can send has a row in the loop reference, and no row names a code that is gone
 //   - its voice reference lists the validator's banned words and limits exactly, and keeps to its own rules
-//   - its worked example is a working copy the server's own validator accepts, and draws no warning
+//   - its worked example is a working copy the server's own validator accepts, draws no warning, and places every item in its reading order
+//   - it gives a reading-order group's why the validator's word limit
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -137,7 +138,7 @@ await build({
 });
 const bundled = (name) => import(`${pathToFileURL(join(bundles, `${name}.mjs`)).href}?${Date.now()}`);
 const { parseWorkingCopy } = await bundled("workingCopy");
-const { BANNED_WORDS, LIMITS, styleFindings } = await bundled("voice");
+const { BANNED_WORDS, LIMITS, WHY_WORDS, styleFindings } = await bundled("voice");
 
 // ---- the voice reference ----
 
@@ -183,6 +184,17 @@ if (existsSync(voiceFile) && Array.isArray(BANNED_WORDS) && typeof styleFindings
   console.log(`voice.md: ${listed.length} banned words, limits ${rows.map((row) => row.replace(/^\| `(.+)` \| (.+) \|$/, "$1 $2")).join(", ")}`);
 }
 
+// ---- the reading order ----
+
+expect(Number.isInteger(WHY_WORDS), "src/core/voice.ts exports WHY_WORDS");
+for (const file of mdFiles) {
+  for (const [, words] of read(file).matchAll(/at most (\d+) words/g)) {
+    expect(Number(words) === WHY_WORDS, `${shown(file)} gives a why at most ${WHY_WORDS} words, got ${words}`);
+  }
+}
+const whyLimit = (name) => read(join(skill, "references", name)).includes(`at most ${WHY_WORDS} words`);
+expect(whyLimit("writing-a-review.md") && whyLimit("review-loop.md"), `writing-a-review.md and review-loop.md each say a why is at most ${WHY_WORDS} words`);
+
 // ---- the worked example ----
 
 const example = join(skill, "references", "example");
@@ -198,6 +210,12 @@ if (typeof parseWorkingCopy === "function") {
   expect(parsed.ok, `the worked example is a valid working copy${parsed.ok ? "" : `:\n  ${parsed.issues.map(line).join("\n  ")}`}`);
   if (parsed.ok) {
     expect(parsed.value.warnings.length === 0, `the worked example draws no warning:\n  ${parsed.value.warnings.map(line).join("\n  ")}`);
+    // The server checks a reading order against the review's items, which a parse alone doesn't know.
+    const ids = parsed.value.items.map((i) => i.id);
+    const placed = (parsed.value.path ?? []).flatMap((group) => group.items);
+    expect(parsed.value.path !== null && parsed.value.path.length > 0, "the worked example has a reading order");
+    expect(ids.every((id) => placed.includes(id)), `the worked example's reading order places every item; it leaves out ${ids.filter((id) => !placed.includes(id)).join(", ")}`);
+    expect(placed.every((id) => ids.includes(id)), `the worked example's reading order names only its own items; it adds ${placed.filter((id) => !ids.includes(id)).join(", ")}`);
     console.log(`example: ${parsed.value.items.length} item, ${parsed.value.chapters.length} chapter, ${parsed.value.blobs.length} images`);
   }
 }

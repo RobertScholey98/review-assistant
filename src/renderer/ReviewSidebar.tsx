@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight, LayoutDashboard } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { cn } from "cn";
 import { arrowFocus } from "./arrowFocus";
 import { Button } from "@/components/ui/button";
@@ -17,20 +17,30 @@ import {
   SidebarMenuSubButton,
   SidebarMenuSubItem,
 } from "@/components/ui/sidebar";
+import { Switch } from "@/components/ui/switch";
+import { BlockedHint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
-import { STATUS_LABEL } from "../core/machines";
-import type { ChapterN, ItemId, ItemListing, ItemStatus, ReviewView } from "../core/types";
+import { followedPath, STATUS_LABEL } from "../core/machines";
+import type { ItemId, ItemListing, ItemStatus, ReviewView } from "../core/types";
 import { plainProse } from "../core/voice";
+import { contentsGroups, type ContentsGroup } from "./contents";
 import { FileTree } from "./FileTree";
 import { StatusMark } from "./status";
 import type { TreeFilter } from "./tree";
 
 export type SidebarTab = "items" | "files";
 const TREE_FILTERS: Record<TreeFilter, string> = { all: "All files", open: "Not yet approved", uncovered: "No item covers" };
+const NO_READING_ORDER = "This review has no reading order yet";
 
-/** What a shut chapter says of the threads inside it: one that couldn't start, else that one is open. */
+/** What a shut group says of the threads inside it: one that couldn't start, else that one is open. */
 const THREAD_STATUSES: readonly ItemStatus[] = ["failed", "thread"];
-const chapterThreads = (items: readonly ItemListing[]): ItemStatus | null => THREAD_STATUSES.find((s) => items.some((i) => i.status === s)) ?? null;
+const groupThreads = (items: readonly ItemListing[]): ItemStatus | null => THREAD_STATUSES.find((s) => items.some((i) => i.status === s)) ?? null;
+
+/**
+ * The data attribute a group's row, or `part` of it, is found by. A chapter's keep the names they had, and a group of
+ * the reading order has its own.
+ */
+const hook = (group: ContentsGroup, part = ""): Record<string, string | number> => ({ [`data-${group.kind === "chapter" ? "chapter" : "path-group"}${part}`]: group.n ?? "unplaced" });
 
 /**
  * A row of chips, one pressed: the filters, shown whole so each count is in sight without opening anything. A chip
@@ -66,11 +76,38 @@ function FilterChips<T extends string>({
 }
 
 /**
- * The sidebar for one open review: the way back, the overview, then its items by chapter or its changed files as a
- * tree. The tabs and the file filters stay put above the list, which scrolls.
+ * The In order switch: on, the items list follows the review's reading order. A review with no reading order shows it
+ * off and disabled whatever Rob last chose, and says why in a hint that a keyboard and a screen reader reach too.
+ */
+function InOrderSwitch({ path, inOrder, onInOrder }: { path: ReviewView["path"]; inOrder: boolean; onInOrder: (inOrder: boolean) => void }) {
+  const why = useId();
+  const on = followedPath(path, inOrder) !== null;
+  const control = (
+    <label className={cn("flex shrink-0 items-center gap-1.5 text-sm select-none", on ? "text-fg" : "text-fg-muted")}>
+      In order
+      <Switch size="sm" checked={on} disabled={path === null} onCheckedChange={onInOrder} aria-describedby={path === null ? why : undefined} data-in-order />
+    </label>
+  );
+  if (path !== null) return <span className="ml-auto flex shrink-0">{control}</span>;
+  return (
+    <>
+      <BlockedHint label={NO_READING_ORDER} side="right" className="ml-auto flex shrink-0 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring" data-in-order-blocked>
+        {control}
+      </BlockedHint>
+      <span id={why} className="sr-only">
+        {NO_READING_ORDER}
+      </span>
+    </>
+  );
+}
+
+/**
+ * The sidebar for one open review: the way back, the overview, then its items in groups or its changed files as a
+ * tree. The tabs, the In order switch and the file filters stay put above the list, which scrolls.
  *
- * The chapters are an accordion. One is open at a time, the chapter of the item on the page, so the whole review's
- * chapters and their counts stay in sight and the open one's items sit indented under it.
+ * The groups are an accordion. They are the review's chapters, or with In order on the groups of its reading order.
+ * One is open at a time, the group of the item on the page, so every group and its count stay in sight and the open
+ * one's items sit indented under it.
  */
 export function ReviewPanel({
   review,
@@ -79,6 +116,8 @@ export function ReviewPanel({
   overview,
   tab,
   onTab,
+  inOrder,
+  onInOrder,
   treeFilter,
   onTreeFilter,
   file,
@@ -95,6 +134,9 @@ export function ReviewPanel({
   overview: boolean;
   tab: SidebarTab;
   onTab: (tab: SidebarTab) => void;
+  /** Rob's choice to read by the reading order, which a review with none ignores. */
+  inOrder: boolean;
+  onInOrder: (inOrder: boolean) => void;
   treeFilter: TreeFilter;
   onTreeFilter: (filter: TreeFilter) => void;
   /** The file whose diff the panel shows from the tree. */
@@ -105,14 +147,16 @@ export function ReviewPanel({
   onItem: (item: ItemId) => void;
 }) {
   const uncovered = useMemo(() => (review?.files ?? []).filter((f) => f.items.length === 0).length, [review]);
-  const currentChapter = review?.items.find((i) => i.id === current)?.chapter ?? null;
+  const groups = useMemo(() => (review === null ? [] : contentsGroups(review, inOrder)), [review, inOrder]);
+  const followed = followedPath(review?.path ?? null, inOrder) !== null;
+  const currentGroup = current === null ? null : (groups.find((group) => group.items.some((i) => i.id === current))?.key ?? null);
 
-  // The one open chapter, or null with every chapter shut, as on the overview: there the list is the review's
-  // chapters and their counts and nothing else. Arriving at an item opens its chapter.
-  const [open, setOpen] = useState<ChapterN | null>(null);
+  // The one open group, or null with every group shut, as on the overview: there the list is the review's groups and
+  // their counts and nothing else. Arriving at an item opens its group.
+  const [open, setOpen] = useState<string | null>(null);
   useEffect(() => {
-    if (currentChapter !== null) setOpen(currentChapter);
-  }, [currentChapter]);
+    if (currentGroup !== null) setOpen(currentGroup);
+  }, [currentGroup]);
   // The row of the item on the page stays in sight as J, K and Next unreviewed move it.
   useEffect(() => {
     if (current === null || tab !== "items") return;
@@ -137,16 +181,21 @@ export function ReviewPanel({
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>
-        <Segmented
-          aria-label="Contents"
-          itemData="sidebar-tab"
-          value={tab}
-          onValueChange={onTab}
-          options={[
-            { value: "items", label: "Review items" },
-            { value: "files", label: "Files" },
-          ]}
-        />
+        {/* The tabs hug their labels on both tabs, so they stay where they are when the switch beside them comes and goes. */}
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <Segmented
+            aria-label="Contents"
+            itemData="sidebar-tab"
+            fit="content"
+            value={tab}
+            onValueChange={onTab}
+            options={[
+              { value: "items", label: "Review items" },
+              { value: "files", label: "Files" },
+            ]}
+          />
+          {tab === "items" && review !== null && <InOrderSwitch path={review.path} inOrder={inOrder} onInOrder={onInOrder} />}
+        </div>
         {tab === "files" && (
           <FilterChips
             label="Which files to show"
@@ -161,7 +210,7 @@ export function ReviewPanel({
       <SidebarContent
         className="animate-in pb-8 duration-200 fade-in-0 slide-in-from-right-3"
         data-sidebar-panel="review"
-        onKeyDown={(e) => arrowFocus(e, "[data-item-row], [data-tree-file], [data-tree-dir], [data-chapter-label]")}
+        onKeyDown={(e) => arrowFocus(e, "[data-item-row], [data-tree-file], [data-tree-dir], [data-chapter-label], [data-path-group-label]")}
       >
         {review === null && failed ? (
           <p className="px-4 py-3 text-sm/relaxed text-fg-muted">The review didn't load. Use Try again on the right.</p>
@@ -191,30 +240,32 @@ export function ReviewPanel({
           </p>
         ) : (
           <SidebarGroup className="py-1">
-            <SidebarMenu data-chapters>
-              {review.chapters.map((chapter) => {
-                const all = review.items.filter((i) => i.chapter === chapter.n);
-                if (!chapter.ready) {
+            <SidebarMenu {...(followed ? { "data-path-groups": "" } : { "data-chapters": "" })}>
+              {groups.map((group) => {
+                const all = group.items;
+                if (all.length === 0) {
                   return (
-                    <SidebarMenuItem key={chapter.n} data-chapter={chapter.n} data-ready="false">
+                    <SidebarMenuItem key={group.key} {...hook(group)} data-ready="false">
                       <SidebarMenuButton tone="quiet" aria-disabled>
-                        <span className="w-4 shrink-0 text-right tabular-nums">{chapter.n}</span>
-                        <Truncate>{plainProse(chapter.title)}</Truncate>
+                        <span className="w-4 shrink-0 text-right tabular-nums">{group.n}</span>
+                        <Truncate>{plainProse(group.title)}</Truncate>
                         <Count className="ml-auto text-xs">to come</Count>
                       </SidebarMenuButton>
                     </SidebarMenuItem>
                   );
                 }
                 const approved = all.filter((i) => i.approval.state === "approved").length;
-                const threads = chapterThreads(all);
-                const expanded = open === chapter.n;
+                const threads = groupThreads(all);
+                const expanded = open === group.key;
                 return (
-                  <Collapsible key={chapter.n} open={expanded} onOpenChange={(next) => setOpen(next ? chapter.n : null)} render={<SidebarMenuItem data-chapter={chapter.n} />}>
-                    {/* The open chapter's row stays at the top while its items scroll under it, so the chapter Rob is in is always named. */}
-                    <div className={cn(expanded && "sticky top-0 z-sticky bg-app")} data-chapter-head>
-                      <SidebarMenuButton render={<CollapsibleTrigger />} data-chapter-label>
-                        <span className="w-4 shrink-0 text-right text-fg-muted tabular-nums">{chapter.n}</span>
-                        <Truncate className="font-medium">{plainProse(chapter.title)}</Truncate>
+                  <Collapsible key={group.key} open={expanded} onOpenChange={(next) => setOpen(next ? group.key : null)} render={<SidebarMenuItem {...hook(group)} />}>
+                    {/* The open group's row stays at the top while its items scroll under it, so the group Rob is in is always named. */}
+                    <div className={cn(expanded && "sticky top-0 z-sticky bg-app")} {...hook(group, "-head")}>
+                      <SidebarMenuButton render={<CollapsibleTrigger />} {...hook(group, "-label")}>
+                        <span className="w-4 shrink-0 text-right text-fg-muted tabular-nums">{group.n}</span>
+                        <Truncate className="font-medium" data-group-title>
+                          {plainProse(group.title)}
+                        </Truncate>
                         <span className="ml-auto flex shrink-0 items-center gap-1.5">
                           {threads !== null && (
                             <>
@@ -228,7 +279,7 @@ export function ReviewPanel({
                       </SidebarMenuButton>
                     </div>
                     <CollapsibleContent>
-                      <SidebarMenuSub className="mr-0 pr-0" data-chapter-items={chapter.n}>
+                      <SidebarMenuSub className="mr-0 pr-0" {...hook(group, "-items")}>
                         {all.map((item) => (
                           <SidebarMenuSubItem key={item.id}>
                             <SidebarMenuSubButton

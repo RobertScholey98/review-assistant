@@ -15,6 +15,7 @@ Review Assistant keeps the guide's chapters and items and replaces what was froz
 
 - It reads diffs, line counts and the file map from git every time it shows them.
 - An item reads top down. The summary, the first screenshot pair, the questions for Rob and the two costliest risks come first. The rest sits in folds that start shut, and a fold Rob opens stays open on every item.
+- A review can have a reading order: groups of items, each with a few words on why they belong together. Rob turns on In order in the sidebar to read by it. A review with long items or no reading order offers a thread that tightens it.
 - The note box and Needs change are now a thread composer. Sending starts a T3 thread whose first message names the item.
 - "Changed since you approved" and "these words are behind the code" are worked out from the files each item lists.
 
@@ -58,7 +59,7 @@ npm run typecheck
 npm start            # builds, then opens the app
 npm run seed         # opens the app on a temp home with a demo review
 npm run verify:1     # the built CLI and the headless server against a temp repo and a fake T3
-npm run verify:2     # the Electron app: an item's skim layer and folds, a thread from start to merge, an approval, then settle and delete
+npm run verify:2     # the Electron app: a reading order, an item's skim layer and folds, a thread from start to merge, an approval, then settle and delete
 npm run lint:skill   # the skill against the CLI, the validator, the issue codes and the voice rules
 npm run lint:design  # renderer classes stay on the closed scales and colour tokens
 ```
@@ -73,7 +74,7 @@ A thread the app starts also carries the command's own path in its first message
 
 ## The skill
 
-`skills/use-review` teaches an agent the CLI, the two kinds of thread, and how to write an item. Its `references/voice.md` gives the length and the voice an item's words are held to, and `review validate` and `review commit` warn about an item that breaks them without refusing it. The app copies it to `~/.claude/skills/use-review` each time it starts, so the skill always matches the app. Settings can turn that off, and an app running on a `REVIEW_HOME` leaves your skills alone. A copy you changed is moved to `~/.claude/skill-backups` first.
+`skills/use-review` teaches an agent the CLI, the two kinds of thread, and how to write an item. Its `references/voice.md` gives the length and the voice an item's words are held to, and `review validate` and `review commit` warn about an item that breaks them without refusing it. A reading order that breaks one of its own rules is refused. The app copies it to `~/.claude/skills/use-review` each time it starts, so the skill always matches the app. Settings can turn that off, and an app running on a `REVIEW_HOME` leaves your skills alone. A copy you changed is moved to `~/.claude/skill-backups` first.
 
 From a checkout, `npm run install-skill` does the same copy. `npm run install-skill -- --dry-run` says what it would do and writes nothing.
 

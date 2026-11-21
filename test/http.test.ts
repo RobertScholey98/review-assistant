@@ -221,8 +221,13 @@ async function uploadImage(ctx: Ctx, bytes: Buffer, mime = "image/png"): Promise
   return hash;
 }
 
-const manifest = (id: string, chapters = [{ n: 1, title: "Core", blurb: "The app's own code." }, { n: 2, title: "Docs", blurb: "What is written down." }], items: string[] = []): WireFile => ({
-  text: JSON.stringify({ format: 1, review: id, chapters, items }),
+const manifest = (
+  id: string,
+  chapters = [{ n: 1, title: "Core", blurb: "The app's own code." }, { n: 2, title: "Docs", blurb: "What is written down." }],
+  items: string[] = [],
+  extra: Record<string, unknown> = {},
+): WireFile => ({
+  text: JSON.stringify({ format: 1, review: id, chapters, items, ...extra }),
 });
 const itemJson = (fields: Record<string, unknown>): WireFile => ({ text: JSON.stringify({ chapter: 1, summary: "What changed.", ...fields }) });
 
@@ -447,6 +452,285 @@ describe("an agent writes a review and the window reads it", () => {
   });
 });
 
+describe("a review's reading order", () => {
+  const TWO = [
+    { why: "The helper moves", items: ["rename-helper"] },
+    { why: "Constants grow", items: ["app-constants"] },
+  ];
+  type Files = Record<string, WireFile>;
+  const pathed = (id: string, path: unknown): WireFile => manifest(id, undefined, [], { path });
+  const commit = (ctx: Ctx, id: ReviewId, files: Files) => agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread: null, files });
+  const validate = (ctx: Ctx, id: ReviewId, files: Files) => agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/validate`, { thread: null, files });
+  const pull = (ctx: Ctx, id: ReviewId) => good(agent<PullResult>(ctx, "GET", `/v1/agent/reviews/${id}/pull`));
+  const context = (ctx: Ctx, id: ReviewId) => good(agent<AgentContext>(ctx, "GET", `/v1/agent/reviews/${id}/context`));
+  /** What a pulled `review.json` holds. */
+  const manifestOf = (pulled: PullResult): Record<string, unknown> => {
+    const file = pulled.files["review.json"];
+    return file !== undefined && "text" in file ? (JSON.parse(file.text) as Record<string, unknown>) : {};
+  };
+  const refusal = async (pending: Promise<{ status: number; result: Result<unknown> }>) => {
+    const { status, result } = await pending;
+    return { status, issues: !result.ok && result.error.code === "validation_failed" ? result.error.issues.map((i) => [i.code, i.file, i.pointer, i.message]) : [] };
+  };
+  const warned = (result: { readonly warnings: CommitResult["warnings"] }) => result.warnings.map((w) => [w.code, w.severity, w.file, w.pointer, w.message]);
+  const unplaced = (item: string) => ["unplaced_item", "warning", "review.json", "/path", `no group of the reading order names ${item}; add it to a group of review.json's path`];
+  const NOTES = { "items/notes/item.json": itemJson({ title: "The notes stay", chapter: 2, files: ["src/added.ts"] }) };
+
+  it("is stored as the agent wrote it, read by the window and an agent, and written back by a pull", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    expect((await view(ctx, id)).path).toBeNull();
+    expect((await context(ctx, id)).path).toBeNull();
+    expect("path" in manifestOf(await pull(ctx, id))).toBe(false);
+
+    // Validating says the order would change, and changes nothing.
+    expect(await good(validate(ctx, id, { "review.json": pathed(id, TWO) }))).toMatchObject({ created: [], changed: [], path: true, warnings: [] });
+    expect((await view(ctx, id)).path).toBeNull();
+
+    expect(await good(commit(ctx, id, { "review.json": pathed(id, TWO) }))).toMatchObject({ created: [], changed: [], unchanged: 0, chapters: false, path: true, warnings: [] });
+    const after = await view(ctx, id);
+    expect(after.path).toEqual({ groups: TWO, unplaced: [] });
+    // The review's own order is as it was.
+    expect(after.items.map((i) => i.id)).toEqual(["app-constants", "rename-helper"]);
+    expect((await context(ctx, id)).path).toEqual({ groups: TWO, unplaced: [] });
+
+    const pulled = await pull(ctx, id);
+    expect(manifestOf(pulled).path).toEqual(TWO);
+    // What a pull wrote commits as nothing changed.
+    expect(await good(commit(ctx, id, pulled.files))).toMatchObject({ created: [], changed: [], unchanged: 2, chapters: false, path: false, warnings: [] });
+  });
+
+  it("keeps its reading order through a commit that leaves path out, and has none after one that gives an empty path", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    await good(commit(ctx, id, { "review.json": pathed(id, TWO) }));
+    const rewritten = await good(commit(ctx, id, { "review.json": manifest(id), "items/rename-helper/item.json": itemJson({ ...RENAME, summary: "The helper moved to a clearer name." }) }));
+    expect(rewritten).toMatchObject({ changed: ["rename-helper"], path: false, warnings: [] });
+    expect((await view(ctx, id)).path).toEqual({ groups: TWO, unplaced: [] });
+
+    expect(await good(commit(ctx, id, { "review.json": pathed(id, []) }))).toMatchObject({ created: [], changed: [], path: true, warnings: [] });
+    expect((await view(ctx, id)).path).toBeNull();
+    expect("path" in manifestOf(await pull(ctx, id))).toBe(false);
+    // With none stored, an empty path changes nothing.
+    expect((await good(commit(ctx, id, { "review.json": pathed(id, []) }))).path).toBe(false);
+  });
+
+  it("refuses a group that names an item the review won't have, and takes one the same commit adds", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const groups = [
+      { why: "The helper moves", items: ["rename-helper", "notes"] },
+      { why: "Constants grow", items: ["app-constants"] },
+    ];
+    const wrong = { "review.json": pathed(id, groups) };
+    const issues = [["invalid_path", "review.json", "/path/0/items/1", "the review has no item notes, and this working copy adds none; name an item the review has, or take it out"]];
+    expect(await refusal(validate(ctx, id, wrong))).toEqual({ status: 422, issues });
+    expect(await refusal(commit(ctx, id, wrong))).toEqual({ status: 422, issues });
+    expect((await view(ctx, id)).path).toBeNull();
+
+    expect(await good(commit(ctx, id, { ...wrong, ...NOTES }))).toMatchObject({ created: ["notes"], path: true, warnings: [] });
+    expect((await view(ctx, id)).path).toEqual({ groups, unplaced: [] });
+  });
+
+  it("refuses a group that breaks a rule of its own, each with a pointer to the place", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const broken = {
+      "review.json": pathed(id, [
+        { why: "Why the helper has a new name", items: ["rename-helper", "rename-helper"] },
+        { why: "", items: [] },
+        { why: "Constants grow", items: ["rename-helper"] },
+      ]),
+    };
+    const issues = [
+      ["invalid_path", "review.json", "/path/0/why", "the why is 7 words, over the limit of 5; cut it"],
+      ["invalid_path", "review.json", "/path/0/items/1", "rename-helper is named twice in this group; name it once"],
+      ["invalid_path", "review.json", "/path/1/why", "this group has no why; say in at most 5 words why its items belong together"],
+      ["invalid_path", "review.json", "/path/1/items", "this group has no items; name at least one, or delete the group"],
+      ["invalid_path", "review.json", "/path/2/items/0", "rename-helper is already in the group at /path/0; an item belongs in one group"],
+    ];
+    expect(await refusal(validate(ctx, id, broken))).toEqual({ status: 422, issues });
+    expect(await refusal(commit(ctx, id, broken))).toEqual({ status: 422, issues });
+    expect((await view(ctx, id)).path).toBeNull();
+  });
+
+  it("warns about each item no group names, once the review has a reading order or the commit gives one", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    // The review has no reading order yet, so an item added without one draws nothing.
+    expect(warned(await good(commit(ctx, id, { "review.json": manifest(id), ...NOTES })))).toEqual([]);
+
+    const partial = { "review.json": pathed(id, [{ why: "The helper moves", items: ["rename-helper"] }]) };
+    expect(warned(await good(validate(ctx, id, partial)))).toEqual([unplaced("app-constants"), unplaced("notes")]);
+    expect(warned(await good(commit(ctx, id, partial)))).toEqual([unplaced("app-constants"), unplaced("notes")]);
+    expect((await view(ctx, id)).path).toEqual({ groups: [{ why: "The helper moves", items: ["rename-helper"] }], unplaced: ["app-constants", "notes"] });
+
+    // It has one now, so a commit that leaves path out is warned about every item still unplaced, the new one too.
+    const later = await good(commit(ctx, id, { "review.json": manifest(id), "items/late/item.json": itemJson({ title: "A late addition", files: ["src/app.ts"] }) }));
+    expect(warned(later)).toEqual([unplaced("app-constants"), unplaced("notes"), unplaced("late")]);
+    // An agent reads them in the review's own order.
+    expect((await context(ctx, id)).path?.unplaced).toEqual(["app-constants", "late", "notes"]);
+  });
+
+  it("checks a why against the voice rules", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const done = await good(commit(ctx, id, { "review.json": pathed(id, [{ why: "We leverage the rename", items: ["rename-helper", "app-constants"] }]) }));
+    expect(warned(done)).toEqual([["style", "warning", "review.json", "/path/0/why", '"leverage" is a banned word; use a plain one']]);
+    expect(done.path).toBe(true);
+  });
+
+  it("keeps the stored order when an item is removed, which is left out of what is read until it is written again", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    await good(commit(ctx, id, { "review.json": pathed(id, TWO) }));
+    await good(agent(ctx, "POST", `/v1/agent/reviews/${id}/remove`, { thread: null, items: ["rename-helper"] }));
+    // Its group emptied, so the group is not read either.
+    const left = [{ why: "Constants grow", items: ["app-constants"] }];
+    expect((await view(ctx, id)).path).toEqual({ groups: left, unplaced: [] });
+    expect((await context(ctx, id)).path).toEqual({ groups: left, unplaced: [] });
+    // A pull writes the groups as they read, so the copy it wrote still commits.
+    expect(manifestOf(await pull(ctx, id)).path).toEqual(left);
+
+    // A commit of what that pull wrote is no change to the order, whatever else it carries, and the stored one stays whole.
+    const reworded = await good(commit(ctx, id, { "review.json": pathed(id, left), "items/app-constants/item.json": itemJson({ ...CONSTANTS, summary: "The constants grew by one." }) }));
+    expect(reworded).toMatchObject({ changed: ["app-constants"], path: false, warnings: [] });
+
+    // The stored order still names the removed item: written again, it is back in its group. The copy was pulled
+    // before, so its path is the one that left the item out.
+    const back = await good(commit(ctx, id, { "review.json": pathed(id, left), "items/rename-helper/item.json": itemJson(RENAME) }));
+    expect(back).toMatchObject({ created: ["rename-helper"], path: false, warnings: [] });
+    expect((await view(ctx, id)).path).toEqual({ groups: TWO, unplaced: [] });
+  });
+
+  it("reads as having no reading order once every item its groups name is removed, to the window, an agent and a pull", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    await good(commit(ctx, id, { "review.json": pathed(id, [{ why: "The helper moves", items: ["rename-helper"] }]) }));
+    await good(agent(ctx, "POST", `/v1/agent/reviews/${id}/remove`, { thread: null, items: ["rename-helper"] }));
+    expect((await view(ctx, id)).path).toBeNull();
+    expect((await context(ctx, id)).path).toBeNull();
+    const pulled = await pull(ctx, id);
+    expect("path" in manifestOf(pulled)).toBe(false);
+    // The copy that pull wrote commits as no change, with no warning that an item is unplaced.
+    expect(await good(commit(ctx, id, { "review.json": manifest(id) }))).toMatchObject({ path: false, warnings: [] });
+    // Written again, the item brings its group back.
+    await good(commit(ctx, id, { "review.json": manifest(id), "items/rename-helper/item.json": itemJson(RENAME) }));
+    expect((await view(ctx, id)).path).toEqual({ groups: [{ why: "The helper moves", items: ["rename-helper"] }], unplaced: ["app-constants"] });
+  });
+
+  it("comes in with an imported guide, which is warned about an item it doesn't place and refused an item it doesn't have", async () => {
+    const ctx = await setup();
+    const guide = (path: unknown) => ({
+      path: ctx.repo.root,
+      title: "Feature Review Guide",
+      base: "main",
+      tip: "feature",
+      describedAt: ctx.repo.sha("feature"),
+      files: {
+        "review.json": manifest("guide", [{ n: 1, title: "Core", blurb: "" }], ["notes", "app-constants"], { path }),
+        "items/app-constants/item.json": itemJson(CONSTANTS),
+        "items/notes/item.json": itemJson({ title: "The notes stay", files: ["docs/notes.md"] }),
+      },
+      verdicts: [],
+    });
+    expect(await refusal(agent(ctx, "POST", "/v1/agent/import", guide([{ why: "Constants grow", items: ["app-constants", "gone"] }])))).toEqual({
+      status: 422,
+      issues: [["invalid_path", "review.json", "/path/0/items/1", "the review has no item gone, and this working copy adds none; name an item the review has, or take it out"]],
+    });
+    const result = await good(agent<ImportResult>(ctx, "POST", "/v1/agent/import", guide([{ why: "Constants grow", items: ["app-constants"] }])));
+    expect(warned(result)).toEqual([unplaced("notes")]);
+    expect((await view(ctx, result.review.id)).path).toEqual({ groups: [{ why: "Constants grow", items: ["app-constants"] }], unplaced: ["notes"] });
+  });
+});
+
+describe("a review whose words need tightening", () => {
+  const commit = (ctx: Ctx, id: ReviewId, files: Record<string, WireFile>) => good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread: null, files }));
+
+  it("counts the items whose words draw a length or voice warning, and no others", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    expect((await view(ctx, id)).needsTightening).toBe(0);
+    const done = await commit(ctx, id, {
+      "review.json": manifest(id),
+      "items/rename-helper/item.json": itemJson({ ...RENAME, summary: "We delve into the helper." }),
+      "items/notes/item.json": itemJson({ title: "The notes stay", files: ["src/added.ts"], open: ["Keep them?", "Move them?", "Date them?", "Sign them?"] }),
+      // A warning that isn't about the item's words doesn't count.
+      "items/loose/item.json": itemJson({ title: "Nothing to point at", files: [] }),
+    });
+    expect(done.warnings.map((w) => [w.code, w.file])).toEqual([
+      ["no_files", "items/loose/item.json"],
+      ["over_limit", "items/notes/item.json"],
+      ["style", "items/rename-helper/item.json"],
+    ]);
+    expect((await view(ctx, id)).needsTightening).toBe(2);
+
+    await commit(ctx, id, { "review.json": manifest(id), "items/rename-helper/item.json": itemJson({ ...RENAME, summary: "The helper has a new file." }) });
+    expect((await view(ctx, id)).needsTightening).toBe(1);
+  });
+
+  it("keeps Rob's approval of an item rewritten in new words with the same files", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    await act(ctx, id, { kind: "approve", item: "rename-helper" as never });
+    const done = await commit(ctx, id, { "review.json": manifest(id), "items/rename-helper/item.json": itemJson({ ...RENAME, title: "The helper has a clearer name", summary: "Its file is src/new-name.ts now." }) });
+    expect(done).toMatchObject({ created: [], changed: ["rename-helper"] });
+    const after = await itemView(ctx, id, "rename-helper");
+    expect([after.content.title, after.revision.n, after.approval.state, after.freshness]).toEqual(["The helper has a clearer name", 2, "approved", "current"]);
+    expect((await view(ctx, id)).tally).toMatchObject({ total: 2, approved: 1, stale: 0 });
+  });
+
+  it("leaves an item behind the code when a tighten thread rewrites its words, where any other thread's rewrite brings it up to date", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    ctx.repo.write("src/app.ts", "export const a = 1;\nexport const b = 21;\nexport const c = 3;\nexport const d = 4;\n");
+    ctx.repo.commit("b is 21 now");
+    expect((await refresh(ctx, id)).items.map((i) => [i.id, i.freshness])).toEqual([
+      ["app-constants", "behind"],
+      ["rename-helper", "current"],
+    ]);
+    await act(ctx, id, { kind: "start_thread", scope: { kind: "review", purpose: "tighten" }, message: "Tighten this review.", mode: "tip" });
+    await act(ctx, id, { kind: "start_thread", scope: { kind: "review", purpose: "general" }, message: "Bring it up to date.", mode: "tip" });
+    await ctx.server.service.idle();
+    const [tighten, general] = ctx.bridge.started;
+    const by = (thread: string | undefined, summary: string, files = CONSTANTS.files) =>
+      good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread, files: { "review.json": manifest(id), "items/app-constants/item.json": itemJson({ ...CONSTANTS, summary, files }) } }));
+
+    // New words, the same files: the tighten thread read no code, so the words are no nearer to it.
+    expect(await by(tighten?.thread, "The constants grew.")).toMatchObject({ changed: ["app-constants"] });
+    expect([(await itemView(ctx, id, "app-constants")).content.summary, (await itemView(ctx, id, "app-constants")).freshness]).toEqual(["The constants grew.", "behind"]);
+    // A current item it rewrites stays current.
+    await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread: tighten?.thread, files: { "review.json": manifest(id), "items/rename-helper/item.json": itemJson({ ...RENAME, summary: "The helper has a new file." }) } }));
+    expect((await itemView(ctx, id, "rename-helper")).freshness).toBe("current");
+    // Once it changes the item's files it is saying what the item covers, and the words are stamped as any commit's are.
+    expect(await by(tighten?.thread, "The constants grew.", ["src/app.ts"])).toMatchObject({ changed: ["app-constants"] });
+    expect((await itemView(ctx, id, "app-constants")).freshness).toBe("current");
+
+    // Any other thread that rewrites the words is taken to have read the code.
+    ctx.repo.write("src/app.ts", "export const a = 1;\nexport const b = 22;\nexport const c = 3;\nexport const d = 4;\n");
+    ctx.repo.commit("b is 22 now");
+    expect((await refresh(ctx, id)).items.find((i) => i.id === "app-constants")?.freshness).toBe("behind");
+    expect(await by(general?.thread, "b is 22, and the rest are as they were.", ["src/app.ts"])).toMatchObject({ changed: ["app-constants"] });
+    expect((await itemView(ctx, id, "app-constants")).freshness).toBe("current");
+  });
+
+  it("starts a thread to tighten it, with its own title and scope, which an agent then reads", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const started = await act(ctx, id, { kind: "start_thread", scope: { kind: "review", purpose: "tighten" }, message: "Tighten this review.", mode: "tip" });
+    await ctx.server.service.idle();
+    const [start] = ctx.bridge.started;
+    // It changes no code, so it runs where the tip is out, as the thread that writes a review does.
+    expect(start?.worktree).toBeNull();
+    expect(start?.title).toBe("Tighten the review: Feature work");
+    expect(start?.message.split("\n").slice(0, 2)).toEqual([`[review] review ${id} · thread 1 · tighten`, "Tighten this review."]);
+    expect(started.threads.map((t) => [t.n, t.scope, t.title])).toEqual([[1, { kind: "review", purpose: "tighten" }, "Tighten the review: Feature work"]]);
+    const context = await good(agent<AgentContext>(ctx, "GET", `/v1/agent/reviews/${id}/context?thread=${start?.thread}`));
+    expect(context.thread).toEqual({ n: 1, scope: { kind: "review", purpose: "tighten" }, mode: "tip", branch: "feature", message: "Tighten this review.", closed: false });
+    expect(context.next).toEqual([`review pull ${id}`, `review commit ${id} --note "<what you wrote>"`]);
+  });
+});
+
 describe("Rob's verdicts follow the code", () => {
   it("turns an approval stale and an item's words behind when its files change", async () => {
     const ctx = await setup();
@@ -636,6 +920,33 @@ describe("a thread from an item", () => {
     await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread: ctx.bridge.started[0]!.thread, note: "changed", files }));
     expect((await refresh(ctx, id)).items[0]).toMatchObject({ id: "app-constants", freshness: "pending", threads: [] });
 
+    await act(ctx, id, { kind: "close_thread", thread: 1 as never });
+    expect((await refresh(ctx, id)).items[0]).toMatchObject({ id: "app-constants", freshness: "behind" });
+  });
+
+  it("keeps words pending on the branch of the thread that wrote them after a tighten thread rewrites them", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: "rename-helper" as never }, message: "Change what the other item adds too.", mode: "worktree" });
+    await ctx.server.service.idle();
+    const tree = ctx.repo.worktree(`review/${id}/rename-helper-1`);
+    ctx.repo.write("src/added.ts", "export const added = 'changed';\n", tree);
+    ctx.repo.commit("added changes", tree);
+    const reworded = (thread: string, summary: string) =>
+      good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread, files: { "review.json": manifest(id), "items/app-constants/item.json": itemJson({ ...CONSTANTS, summary }) } }));
+    await reworded(ctx.bridge.started[0]!.thread, "What it adds has changed.");
+    expect((await refresh(ctx, id)).items[0]).toMatchObject({ id: "app-constants", freshness: "pending" });
+
+    // Two tighten threads in turn reword the item. Neither read code, so the words still describe the first thread's branch.
+    for (const summary of ["It adds a changed value.", "The value it adds changed."]) {
+      await act(ctx, id, { kind: "start_thread", scope: { kind: "review", purpose: "tighten" }, message: "Tighten this review.", mode: "tip" });
+      await ctx.server.service.idle();
+      expect(await reworded(ctx.bridge.started.at(-1)!.thread, summary)).toMatchObject({ changed: ["app-constants"] });
+    }
+    const tightened = await itemView(ctx, id, "app-constants");
+    expect([tightened.content.summary, tightened.revision.thread, tightened.freshness]).toEqual(["The value it adds changed.", 3, "pending"]);
+
+    // The branch they describe is the first thread's, so closing that thread leaves them behind the code.
     await act(ctx, id, { kind: "close_thread", thread: 1 as never });
     expect((await refresh(ctx, id)).items[0]).toMatchObject({ id: "app-constants", freshness: "behind" });
   });
@@ -1675,7 +1986,7 @@ describe("settling a review", () => {
     ]);
     expect([live.uncovered, live.next]).toEqual([["legacy.txt"], [`review pull ${id} --item rename-helper`, `review commit ${id} --note "<what changed>"`]]);
     expect((await good(agent<PullResult>(ctx, "GET", `/v1/agent/reviews/${id}/pull?item=rename-helper`))).items).toEqual(["rename-helper"]);
-    const wouldChange = { created: [], changed: ["rename-helper"], unchanged: 0, chapters: false, warnings: [] };
+    const wouldChange = { created: [], changed: ["rename-helper"], unchanged: 0, chapters: false, path: false, warnings: [] };
     expect(await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/validate`, rewrite))).toEqual(wouldChange);
     expect((await itemView(ctx, id, "rename-helper")).revision.n).toBe(1);
     expect(await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, rewrite))).toEqual(wouldChange);
@@ -2037,6 +2348,20 @@ describe("the window's own routes", () => {
     expect((await good(ui<UiPrefs>(ctx, "GET", "/v1/ui/prefs"))).threadMode).toBe("tip");
     expect((await view(ctx, id)).defaultMode).toBe("tip");
     expect((await good(ui<{ version: string; cli: string; skill: unknown }>(ctx, "GET", "/v1/ui/about"))).skill).toBeNull();
+  });
+
+  it("remembers whether Rob reads in order, through a patch of another preference and a restart", async () => {
+    let ctx = await setup();
+    const inOrder = async () => (await good(ui<UiPrefs>(ctx, "GET", "/v1/ui/prefs"))).inOrder;
+    expect(await inOrder()).toBe(false);
+    expect((await good(ui<UiPrefs>(ctx, "POST", "/v1/ui/prefs", { inOrder: true }))).inOrder).toBe(true);
+    expect(await bad(ui(ctx, "POST", "/v1/ui/prefs", { inOrder: "yes" }))).toMatchObject({ status: 400, code: "usage" });
+    expect((await good(ui<UiPrefs>(ctx, "POST", "/v1/ui/prefs", { panes: { viewer: 640 } }))).inOrder).toBe(true);
+    ctx = await restarted(ctx);
+    expect(await inOrder()).toBe(true);
+    expect((await good(ui<UiPrefs>(ctx, "POST", "/v1/ui/prefs", { inOrder: false }))).inOrder).toBe(false);
+    ctx = await restarted(ctx);
+    expect(await inOrder()).toBe(false);
   });
 
   it("remembers which folds of an item page are open, and drops a stored id it doesn't know", async () => {

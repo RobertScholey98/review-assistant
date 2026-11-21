@@ -30,6 +30,9 @@ export const BANNED_WORDS: readonly string[] = [
 /** The limits `over_limit` warns about. */
 export const LIMITS = { title: 90, summarySentences: 3, open: 3, excerpts: 3 } as const;
 
+/** The most words the `why` of a reading-order group may hold. A longer one is an error, so the commit is refused. */
+export const WHY_WORDS = 5;
+
 /** A stretch of an item's prose: plain words, or what sat between a pair of backticks. */
 export type ProseSpan = { readonly code: boolean; readonly text: string };
 
@@ -84,6 +87,11 @@ export function sentenceCount(text: string): number {
     end = match.index + match[0].length;
   }
   return prose.slice(end).trim() === "" ? count : count + 1;
+}
+
+/** How many words `text` holds, split on whitespace. */
+export function wordCount(text: string): number {
+  return text.split(/\s+/).filter((word) => word !== "").length;
 }
 
 export type StyleRule = "em_dash" | "en_dash" | "curly_quote" | "banned_word" | "bold_label";
