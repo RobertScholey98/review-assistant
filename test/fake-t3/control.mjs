@@ -1,6 +1,23 @@
 // Reads and sets the fake T3's state file, for the verify scripts and the demo seed.
 import { mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
 
+/**
+ * Puts `from` in place of `to`. Windows refuses a rename over a file another process has open, as a reader of the state
+ * file may have it for a moment, so a refused rename is tried again for up to a second.
+ */
+export function replaceFile(from, to) {
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  for (let tries = 1; ; tries++) {
+    try {
+      renameSync(from, to);
+      return;
+    } catch (e) {
+      if (tries === 50 || !["EPERM", "EACCES", "EBUSY"].includes(e?.code)) throw e;
+      Atomics.wait(pause, 0, 0, 20);
+    }
+  }
+}
+
 /** A new state file for the fake: no threads, every folder a project. */
 export function initFakeT3(statePath, fields = {}) {
   writeFileSync(statePath, JSON.stringify({ threads: {}, started: [], ...fields }, null, 2));
@@ -15,7 +32,7 @@ export function fakeT3(statePath) {
   const load = () => JSON.parse(readFileSync(statePath, "utf8"));
   const save = (state) => {
     writeFileSync(`${statePath}.control.tmp`, JSON.stringify(state, null, 2));
-    renameSync(`${statePath}.control.tmp`, statePath);
+    replaceFile(`${statePath}.control.tmp`, statePath);
   };
   /**
    * Runs a read and its save under the lock the fake's own commands take, so a helper never saves over a start or a

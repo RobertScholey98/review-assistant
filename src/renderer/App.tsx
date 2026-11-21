@@ -6,6 +6,7 @@ import type { AppAbout } from "../core/about";
 import { applyPrefs, NO_PREFS, type UiPrefs, type UiPrefsPatch } from "../core/prefs";
 import type { ReviewId, ReviewListing, ReviewSummary } from "../core/types";
 import type { Api } from "./api";
+import { ENDED_TITLE, takeDrafts } from "./diveDrafts";
 import { HomeOverview } from "./Home";
 import { useWiderThan } from "./hooks/use-mobile";
 import { usePaneWidth, type PaneLimits } from "./hooks/use-pane-width";
@@ -174,6 +175,9 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   // The open review reads again at once, without waiting for the server's word that it changed.
   const settled = useCallback(
     (id: ReviewId) => {
+      // The settle dropped every dive that took words, so the words Rob left in their chats are quoted now.
+      const words = takeDrafts(id);
+      if (words.length > 0) setNotice({ title: ENDED_TITLE, detail: words.join("\n") });
       void refreshList();
       if (id === current.current) setRevision((r) => r + 1);
     },

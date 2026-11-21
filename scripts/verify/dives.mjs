@@ -274,7 +274,7 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   const options = ["The names that are gone", "What still reads them", "Why no alias was kept"];
   ask(thread, "Which part do you want, the old names or what reads them?", options);
   await reads(() => chat.locator("[data-chat-option]").allInnerTexts(), options, "the question's choices as buttons");
-  same(await chat.locator("[data-chat-question] p").innerText(), "Which part do you want, the old names or what reads them?", "the question in the chat");
+  same(await chat.locator("[data-chat-question] p").first().innerText(), "Which part do you want, the old names or what reads them?", "the question in the chat");
   same(await chat.getByRole("group", { name: "Answers" }).locator("button").count(), 3, "the choices as a group named Answers");
   await focusIs("[data-chat-box]", "the chat's text box, after the question came");
   await sidebarRow.locator('[data-dive-mark="asking"]').waitFor({ timeout: 5000 });
@@ -327,7 +327,7 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   await row(n).locator("[data-dive-chat-open]").click();
   await chat.waitFor({ timeout: 5000 });
   same(
-    [await chat.locator("[data-chat-question] p").innerText(), await chat.locator("[data-chat-option]").allInnerTexts()],
+    [await chat.locator("[data-chat-question] p").first().innerText(), await chat.locator("[data-chat-option]").allInnerTexts()],
     ["Do you want the files named, or only how many?", ["Name the files", "Only how many"]],
     "the chat that Answer opens",
   );
@@ -520,7 +520,8 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   await shot("d13-question-notice");
   await toast.locator("[data-toast-action]").click();
   await chat.waitFor({ timeout: 5000 });
-  same([await tests.getAttribute("data-fold"), await chat.locator("[data-chat-question] p").innerText(), await chat.locator("[data-chat-option]").count()], ["open", "Should the test check the dark values too?", 0], "what Show opens");
+  // The agent's run may still be going as it asks, and then a hint follows the question.
+  same([await tests.getAttribute("data-fold"), await chat.locator("[data-chat-question] p").first().innerText(), await chat.locator("[data-chat-option]").count()], ["open", "Should the test check the dark values too?", 0], "what Show opens");
   await chat.locator("[data-chat-box]").fill("Yes, both themes.");
   await chat.locator("[data-chat-send]").click();
   await chat.waitFor({ state: "detached", timeout: 5000 });
@@ -595,10 +596,39 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   await leftRow.locator("[data-dive-chat-open]").click();
   await chat.waitFor({ timeout: 5000 });
   same(await chat.locator("[data-chat-box]").inputValue(), "Mostly the second paragraph.", "the words in a dive's chat after a move to another item and back");
-  await chat.locator("[data-chat-box]").fill("");
+  await say("a dive from the summary waits in a row under it, and the words left in its chat wait through a move to another item and back");
+
+  // The window's next message to a dive never reaches the server: it fails once Rob has left the item.
+  await page.evaluate(() => {
+    const real = window.fetch;
+    window.fetch = (input, init) => {
+      if (typeof init?.body !== "string" || JSON.parse(init.body).kind !== "answer_dive") return real(input, init);
+      window.fetch = real;
+      return new Promise((_, reject) => {
+        window.dropDiveSend = () => reject(new TypeError("Failed to fetch"));
+      });
+    };
+  });
+  await chat.locator("[data-chat-send]").click();
+  await page.waitForFunction(() => typeof window.dropDiveSend === "function", null, { timeout: 5000 });
+  // Rob leaves by the keyboard, so nothing tucks the chat away first: the focus leaves the chat, and J opens the next item.
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press("j");
+  await itemPage.waitFor({ state: "detached", timeout: 5000 });
+  await page.evaluate(() => window.dropDiveSend());
+  const unsentAway = toast.filter({ hasText: "Couldn't send your words to the dive" });
+  await unsentAway.waitFor({ timeout: 5000 });
+  same(await unsentAway.locator("p").nth(1).innerText(), "Review Assistant's server didn't answer. If it happens again, restart the app.\nMostly the second paragraph.", "the notice of a send that failed after Rob left the item");
+  await unsentAway.locator("[data-toast-close]").click();
+  await openItem(DIVE_ITEM);
+  await leftRow.waitFor({ timeout: 10_000 });
+  await leftRow.locator("[data-dive-chat-open]").click();
+  await chat.waitFor({ timeout: 5000 });
+  same(await chat.locator("[data-chat-box]").inputValue(), "Mostly the second paragraph.", "the words of that send in the dive's chat once Rob is back");
+  // They stay in the chat as Rob tucks it away, for the settle that follows.
   await page.keyboard.press("Escape");
   await chat.waitFor({ state: "detached", timeout: 5000 });
-  await say("a dive from the summary waits in a row under it, and the words left in its chat wait through a move to another item and back");
+  await say("a send that fails after Rob left the item by the keyboard raises a notice that quotes its words, and puts them back in the dive's chat");
 
   // The commit and the rewrite left the approval behind the code. Rob approves the item as it is now, as the steps
   // after these expect it.
@@ -611,7 +641,7 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   if (statuses.has("thread") || statuses.has("failed")) throw new Error(`during the dives the item's status read ${JSON.stringify([...statuses])}`);
   tell("through every dive step the item's status never read In a thread");
 
-  return { left: [{ n: left, thread: leftThread }], landed: [again, fourth] };
+  return { left: [{ n: left, thread: leftThread, words: "Mostly the second paragraph." }], landed: [again, fourth] };
 }
 
 /** On a settled review: the item shows its landed dives, and offers none of the dive actions. */

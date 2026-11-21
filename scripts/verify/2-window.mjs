@@ -734,6 +734,11 @@ try {
   const sentBefore = t3.sent().length;
   await settleDialog.locator("[data-settle-confirm]").click();
   await settleDialog.waitFor({ state: "hidden" });
+  const leftWords = page.locator('[data-slot="toast"]').filter({ hasText: "A dive ended before your words were sent" });
+  await leftWords.waitFor({ timeout: 5000 });
+  same(await leftWords.locator("p").nth(1).innerText(), dives.left.map((dive) => dive.words).join("\n"), "the notice of the words left in a dropped dive's chat, as the settle from Home drops it");
+  await leftWords.locator("[data-toast-close]").click();
+  say("settling from Home quotes the words Rob left in the chat of a dive it drops");
   await page.locator("[data-home-settled]").click();
   const settledCard = page.locator(`[data-review-card="${seed.review}"][data-settled]`);
   await settledCard.waitFor({ timeout: 10_000 });

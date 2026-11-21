@@ -14,8 +14,9 @@
 // the next run, and a send to a busy thread queues one behind the run in progress.
 // Output mirrors the real shapes recorded in docs/t3-cli.md. control.mjs reads and sets this file for the verify scripts.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
+import { replaceFile } from "./control.mjs";
 
 const statePath = process.env.REVIEW_FAKE_T3_STATE;
 if (!statePath) {
@@ -26,7 +27,7 @@ if (!statePath) {
 const load = () => JSON.parse(readFileSync(statePath, "utf8"));
 const save = (state) => {
   writeFileSync(`${statePath}.${process.pid}.tmp`, JSON.stringify(state, null, 2));
-  renameSync(`${statePath}.${process.pid}.tmp`, statePath);
+  replaceFile(`${statePath}.${process.pid}.tmp`, statePath);
 };
 const fail = (message) => {
   process.stderr.write(`${message}\n`);

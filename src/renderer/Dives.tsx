@@ -10,11 +10,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { Hint, TooltipAction, TooltipLabel } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import { diveActions } from "../core/machines";
-import { FOLD_SECTIONS, SECTION_HEADING, type DiveFrom, type DiveN, type DiveView, type FoldId, type ItemView, type ReviewId, type ReviewView, type RobAction, type SectionId } from "../core/types";
+import { FOLD_SECTIONS, SECTION_HEADING, type DiveFrom, type DiveN, type DiveView, type FoldId, type ItemView, type ReviewView, type RobAction, type SectionId } from "../core/types";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import { arrowFocus } from "./arrowFocus";
 import { sendOnChord } from "./Composer";
+import { draftsOf, ENDED_TITLE, seenOf, stranded } from "./diveDrafts";
 import { diveNews, diveSteps, diveTarget, diveTree, hasClock, nestedIn, phaseLine, quoteLine, quoteOf, turnNote, type DiveNode, type DiveTarget, type LandedDive, type OpenDive, type PhaseLine } from "./divePage";
 import { Markdown } from "./Markdown";
 import { failedTitle, type Notice } from "./notice";
@@ -767,15 +768,15 @@ const FRESH_MS = 2400;
 const ASKED_MS = 8000;
 const UNDO_NOTICE_MS = 6000;
 
-/** What Rob left in each dive's box, by review. It outlives an item's page, so his words wait for him when he comes back. */
-const DRAFTS = new Map<ReviewId, Map<DiveN, string>>();
-const draftsOf = (review: ReviewId): Map<DiveN, string> => {
-  const known = DRAFTS.get(review);
-  if (known !== undefined) return known;
-  const made = new Map<DiveN, string>();
-  DRAFTS.set(review, made);
-  return made;
-};
+/**
+ * How a landing tells of Rob's words that missed it: refused or never sent, being sent, or sent as it landed. A message no
+ * view showed may have reached T3 before the landing or not, so only its sending is told.
+ */
+const MISSED = {
+  unsent: { line: " Your words were not sent.", title: "A dive landed before your words were sent" },
+  sending: { line: " Your words were still on their way to T3.", title: "A dive landed while your words were on their way to T3" },
+  sent: { line: " Your words were sent as it landed.", title: "A dive landed as your words were sent" },
+} as const;
 
 const foldOf = (section: SectionId): FoldId | null => FOLD_SECTIONS.find((fold) => fold === section) ?? null;
 const selectorOf = (n: DiveN): string => `[data-dive-row="${n}"] button, [data-dive="${n}"] [data-dive-toggle]`;
@@ -823,6 +824,7 @@ export function DiveLayer({
   const settled = review.review.settledAt !== null;
   const tree = useMemo(() => diveTree(dives), [dives]);
   const changed = useMemo(() => new Set(review.files.map((file) => file.path)), [review.files]);
+  const items = useMemo(() => review.items.map((one) => one.id), [review.items]);
   const [picked, setPicked] = useState<(Picked & { readonly at: Place & { readonly above: boolean } }) | null>(null);
   const [chat, setChat] = useState<Chat | null>(null);
   const [folds, setFolds] = useState<ReadonlyMap<DiveN, boolean>>(new Map());
@@ -833,8 +835,8 @@ export function DiveLayer({
 
   const chatDive = chat === null || chat.n === null ? undefined : dives.find((dive) => dive.n === chat.n);
   const now = useSeconds((chat !== null && chat.n === null && chat.failed === null) || dives.some((dive) => dive.state === "open" && hasClock(dive.phase)));
-  /** Every dive this visit has shown, so one that is gone reads as dropped and not as still to come. */
-  const shown = useRef(new Set<DiveN>());
+  /** Every dive a page of the review has shown, so one that is gone reads as dropped and not as still to come. */
+  const seen = useRef(seenOf(reviewId));
   /** Why the open chat's dive takes no more words. The chat keeps what Rob typed and says this above it. */
   const over =
     chat === null || chat.n === null
@@ -843,7 +845,7 @@ export function DiveLayer({
         ? "This review is settled."
         : chatDive?.state === "landed"
           ? "This dive landed before your words were sent."
-          : chatDive === undefined && shown.current.has(chat.n)
+          : chatDive === undefined && seen.current.has(chat.n)
             ? "This dive was dropped."
             : null;
 
@@ -853,6 +855,10 @@ export function DiveLayer({
   const ids = useRef(0);
   /** The dive each start answered with, by chat. */
   const starts = useRef(new Map<number, Promise<DiveN | null>>());
+  /** What each start answered, by chat: the dive's number, or why it failed. */
+  const answered = useRef(new Map<number, { readonly n: DiveN } | { readonly error: string }>());
+  /** The words a chat left before its start answered, by chat. The answer takes them. */
+  const held = useRef(new Map<number, string>());
   /** What Rob left in each dive's box, kept for the review across its items' pages. */
   const drafts = useRef(draftsOf(reviewId));
   /** The words in the open chat's box. */
@@ -892,10 +898,15 @@ export function DiveLayer({
 
   // ---- the chat ----
 
-  /** Keeps the words a chat leaves for its dive. A chat whose start has not answered yet waits for the dive's number. */
+  /**
+   * Keeps the words a chat leaves for its dive. A chat whose start has not answered yet holds them for the answer. No
+   * dive takes the words of a chat whose start failed, so a notice quotes them.
+   */
   const keep = (open: Chat, words: string) => {
-    if (open.n !== null) drafts.current.set(open.n, words);
-    else void starts.current.get(open.id)?.then((n) => n !== null && drafts.current.set(n, words));
+    const start = open.n !== null ? { n: open.n } : answered.current.get(open.id);
+    if (start === undefined) held.current.set(open.id, words);
+    else if ("n" in start) drafts.current.set(start.n, { item: item.id, text: words });
+    else showNotice({ title: failedTitle("dive"), detail: `${start.error}\n${words}` });
   };
   const closeChat = (why: Closed) => {
     const open = state.current.chat;
@@ -906,7 +917,6 @@ export function DiveLayer({
     const inside = page.current?.querySelector("[data-dive-chat]")?.contains(active) === true || ((active === null || active === document.body) && focused.current === open.n);
     const words = why === "tuck" ? box.current : "";
     if (words !== "") keep(open, words);
-    else if (open.n !== null) drafts.current.delete(open.n);
     // The focus goes to the dive's row, or to its fold once it has landed, and nothing scrolls.
     if (open.n !== null && inside && !focusDive(open.n)) focusNext.current = open.n;
     box.current = "";
@@ -919,15 +929,19 @@ export function DiveLayer({
     const open = state.current.chat;
     if (open !== null && box.current !== "") keep(open, box.current);
     const next: Chat = { id: ++ids.current, n, at, quote, failed: null, closing: false };
-    box.current = n === null ? "" : (drafts.current.get(n) ?? "");
+    // While the chat is open its box holds the dive's words, so the draft goes into it.
+    box.current = n === null ? "" : (drafts.current.get(n)?.text ?? "");
+    if (n !== null) drafts.current.delete(n);
     setChat(next);
     return next;
   };
-  // Leaving the item takes this layer away. The words in the open chat's box wait as its dive's draft.
+  // Leaving the item takes this layer away. The words in the open chat's box wait as its dive's draft, and an answer that
+  // comes after finds no chat open, so its words go to a draft and a notice too.
   useEffect(
     () => () => {
       const open = state.current.chat;
       if (open !== null && box.current !== "") keep(open, box.current);
+      state.current = { ...state.current, chat: null };
     },
     [],
   );
@@ -943,14 +957,20 @@ export function DiveLayer({
       open.id,
       api.startDive(reviewId, body).then((result) => {
         const still = state.current.chat?.id === open.id;
+        const words = held.current.get(open.id);
+        held.current.delete(open.id);
         if (result.ok) {
           const n = result.data.dive;
+          answered.current.set(open.id, { n });
+          if (words !== undefined) drafts.current.set(n, { item: item.id, text: words });
           if (still) setChat((at) => (at?.id === open.id ? { ...at, n } : at));
           refresh();
           return n;
         }
-        if (still) setChat((at) => (at?.id === open.id ? { ...at, failed: result.error.message } : at));
-        else showNotice({ title: failedTitle("dive"), detail: result.error.message });
+        const error = result.error.message;
+        answered.current.set(open.id, { error });
+        if (still) setChat((at) => (at?.id === open.id ? { ...at, failed: error } : at));
+        if (!still || words !== undefined) showNotice({ title: failedTitle("dive"), detail: words === undefined ? error : `${error}\n${words}` });
         return null;
       }),
     );
@@ -984,7 +1004,7 @@ export function DiveLayer({
       const live = state.current.dives.some((other) => other.n === n && other.state === "open");
       if (live && state.current.chat?.n !== n) {
         const kept = drafts.current.get(n);
-        drafts.current.set(n, kept === undefined ? text : `${text}\n${kept}`);
+        drafts.current.set(n, { item: item.id, text: kept === undefined ? text : `${text}\n${kept.text}` });
       }
       showNotice({ title: failedTitle(action), detail: `${refused}\n${text}` });
     }
@@ -1084,21 +1104,23 @@ export function DiveLayer({
 
   // ---- what changed under Rob ----
 
+  /** Takes the drafts no dive takes now. Words left in a tucked chat whose dive takes no more would have nowhere to show. */
+  const takeStranded = (): Map<DiveN, string> => {
+    const left = new Map<DiveN, string>();
+    for (const n of stranded(drafts.current, { item: item.id, items, settled, dives, seen: seen.current })) {
+      left.set(n, drafts.current.get(n)?.text ?? "");
+      drafts.current.delete(n);
+    }
+    return left;
+  };
   const before = useRef<readonly DiveView[] | null>(null);
   useEffect(() => {
     const was = before.current;
     before.current = dives;
-    for (const dive of dives) shown.current.add(dive.n);
-    // Words left in a tucked chat whose dive no longer takes any would have nowhere to show, so a notice quotes them.
-    const left = new Map<DiveN, string>();
-    for (const n of shown.current) {
-      const draft = drafts.current.get(n);
-      if (draft === undefined || state.current.chat?.n === n || dives.some((dive) => dive.n === n && dive.state === "open")) continue;
-      left.set(n, draft);
-      drafts.current.delete(n);
-    }
+    for (const dive of dives) seen.current.add(dive.n);
+    const left = takeStranded();
     const tellLeft = () => {
-      if (left.size > 0) showNotice({ title: "A dive ended before your words were sent", detail: [...left.values()].join("\n") });
+      if (left.size > 0) showNotice({ title: ENDED_TITLE, detail: [...left.values()].join("\n") });
     };
     if (was === null) return tellLeft();
     const outBefore = new Map(sent.current);
@@ -1127,12 +1149,12 @@ export function DiveLayer({
         // An open chat keeps its own box, and says why it takes no more. A tucked one's words are quoted with the rest.
         const draft = left.get(dive.n);
         left.delete(dive.n);
-        // Behind a message T3 refused, nothing is on its way. Otherwise the app is still sending the first that waits.
-        const onTheirWay = waiting.length + unseen.length > 0 && waiting.every((turn) => turn.delivery.state === "waiting");
+        // Behind a message T3 refused, nothing is sent. Otherwise the app is still sending the first that waits.
         const words = [...waiting.map((turn) => turn.text), ...unseen.map((one) => one.text), ...(draft === undefined ? [] : [draft])];
-        const missed = words.length === 0 ? "" : onTheirWay ? " Your words were still on their way to T3." : " Your words were not sent.";
-        say(`The dive landed: ${plainProse(news.dive.topic)}.${missed}`);
-        if (words.length > 0) showNotice({ title: onTheirWay ? "A dive landed while your words were on their way to T3" : "A dive landed before your words were sent", detail: words.join("\n") });
+        const how = waiting.some((turn) => turn.delivery.state !== "waiting") ? "unsent" : waiting.length > 0 ? "sending" : unseen.length > 0 ? "sent" : "unsent";
+        const missed = words.length === 0 ? null : MISSED[how];
+        say(`The dive landed: ${plainProse(news.dive.topic)}.${missed?.line ?? ""}`);
+        if (missed !== null) showNotice({ title: missed.title, detail: words.join("\n") });
         setFresh((set) => new Set(set).add(dive.n));
         setTimeout(() => setFresh((set) => new Set([...set].filter((n) => n !== dive.n))), FRESH_MS);
         // The row the focus was on is gone, and its fold takes the focus in its place.
@@ -1154,6 +1176,11 @@ export function DiveLayer({
     }
     tellLeft();
   }, [dives]);
+  // A settle, or an item the review no longer has, ends dives this page doesn't draw.
+  useEffect(() => {
+    const left = takeStranded();
+    if (left.size > 0) showNotice({ title: ENDED_TITLE, detail: [...left.values()].join("\n") });
+  }, [items, settled]);
 
   // The focus that waits for the page: on a dive once it shows, or off one once it is gone.
   useLayoutEffect(() => {
