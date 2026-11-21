@@ -46,7 +46,7 @@ Chapters sort the items by area. The reading order sorts them for reading: Rob t
 - Put every item of the review in exactly one group. An item no group names draws an `unplaced_item` warning, and the app lists it under "Not placed yet".
 - Order the groups so each prepares the next, with what the rest depends on first.
 - The agent that writes a review writes `path` last, when every chapter exists.
-- A `cover` thread adds each item it writes to the group it belongs with, or to a new group.
+- When the review has a reading order, a `cover` thread adds each item it writes to the group it belongs with, or to a new group. When it has none, the thread leaves `path` out.
 - A commit that leaves `path` out keeps the order the review has.
 
 ## Write each field

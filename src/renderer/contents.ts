@@ -7,7 +7,10 @@ import { plainProse } from "../core/voice";
  * reading order leaves out.
  */
 export type ContentsGroup = {
-  /** Tells the groups of one list apart, and a chapter from a group of the reading order. */
+  /**
+   * Tells the groups of one list apart, and a chapter from a group of the reading order. A group of the reading order
+   * is known by its first item, so the group Rob has open stays open when an agent moves the groups around it.
+   */
   readonly key: string;
   readonly kind: "chapter" | "path" | "unplaced";
   /** The chapter's number, or the group's place in the reading order. The unplaced items have none. */
@@ -34,7 +37,7 @@ export function contentsGroups(review: Pick<ReviewView, "chapters" | "items" | "
   const byId = new Map(review.items.map((item) => [item.id, item]));
   const listed = (ids: readonly ItemId[]): ItemListing[] => ids.flatMap((id) => byId.get(id) ?? []);
   return [
-    ...path.groups.map((group, index): ContentsGroup => ({ key: `path-${index + 1}`, kind: "path", n: index + 1, title: plainProse(group.why), items: listed(group.items) })),
+    ...path.groups.map((group, index): ContentsGroup => ({ key: `path-${group.items[0] ?? index + 1}`, kind: "path", n: index + 1, title: plainProse(group.why), items: listed(group.items) })),
     ...(path.unplaced.length === 0 ? [] : [{ key: "unplaced", kind: "unplaced", n: null, title: NOT_PLACED, items: listed(path.unplaced) } satisfies ContentsGroup]),
   ];
 }

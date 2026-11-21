@@ -368,8 +368,9 @@ export class Reviews {
 
   /**
    * The threads whose code an item's words may describe, by number. That is the thread that wrote them. A tighten thread
-   * reads no code, so words it rewrote still describe what the writer before it read, back to the first writer that was
-   * no tighten thread.
+   * reads no code, so words it rewrote with the fingerprint kept still describe what the writer before it read, back to
+   * the first writer that was no tighten thread. A tighten thread that changed the item's files stamped the words
+   * afresh, and the writers before it no longer count.
    */
   #describers(row: ItemRow, threads: readonly ThreadRow[]): ReadonlySet<ThreadN> {
     const writers = new Set<ThreadN>();
@@ -379,6 +380,7 @@ export class Reviews {
     if (review === undefined || !tightens(row.threadN)) return writers;
     for (const earlier of this.#store.revisions(review, row.id)) {
       if (earlier.n >= row.revision) continue;
+      if (earlier.describedRev !== row.describedRev) break;
       if (earlier.threadN !== null) writers.add(earlier.threadN);
       if (!tightens(earlier.threadN)) break;
     }

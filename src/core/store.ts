@@ -88,7 +88,7 @@ export type ItemRow = {
   readonly createdAt: string;
 };
 
-export type RevisionMeta = { readonly n: number; readonly at: string; readonly threadN: ThreadN | null; readonly note: string | null };
+export type RevisionMeta = { readonly n: number; readonly at: string; readonly threadN: ThreadN | null; readonly note: string | null; readonly describedRev: string | null };
 
 export type VerdictRow = { readonly item: ItemId; readonly rev: string | null; readonly at: string };
 
@@ -317,11 +317,12 @@ export class Store {
     return r === undefined ? null : (JSON.parse(str(r.content_json)) as ItemContent<StoredImage>);
   }
   revisions(review: ReviewId, item: ItemId): RevisionMeta[] {
-    return this.#all("SELECT n, created_at, thread_n, note FROM item_revision WHERE review_id = ? AND item_id = ? ORDER BY n DESC", review, item).map((r) => ({
+    return this.#all("SELECT n, created_at, thread_n, note, described_rev FROM item_revision WHERE review_id = ? AND item_id = ? ORDER BY n DESC", review, item).map((r) => ({
       n: num(r.n),
       at: str(r.created_at),
       threadN: numOrNull(r.thread_n) as ThreadN | null,
       note: strOrNull(r.note),
+      describedRev: strOrNull(r.described_rev),
     }));
   }
   /** Writes an item's next revision and points the item at it, making the item's row when it is new. */

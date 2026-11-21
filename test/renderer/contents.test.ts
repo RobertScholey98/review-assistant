@@ -52,17 +52,25 @@ describe("contentsGroups", () => {
 
   it("lists the reading order's groups with In order on, each by its place and its why, with the why's backticks off", () => {
     expect(rows(PATH, true)).toEqual([
-      ["path-1", "path", 1, "Failed saves", ["banner", "retry"]],
-      ["path-2", "path", 2, "Back keeps your place", ["scroll", "back"]],
+      ["path-banner", "path", 1, "Failed saves", ["banner", "retry"]],
+      ["path-scroll", "path", 2, "Back keeps your place", ["scroll", "back"]],
+    ]);
+  });
+
+  it("knows a group by its first item, so a group keeps its key when the groups change places", () => {
+    const swapped: ReadingPath = { groups: [...PATH.groups].reverse(), unplaced: [] };
+    expect(rows(swapped, true).map(([key, , n]) => [key, n])).toEqual([
+      ["path-scroll", 1],
+      ["path-banner", 2],
     ]);
   });
 
   it("ends with the items no group names, and has no such group when every item is placed", () => {
     const partial: ReadingPath = { groups: [{ why: "Failed saves", items: ["retry"] as ItemId[] }], unplaced: ["back", "scroll", "banner"] as ItemId[] };
     expect(rows(partial, true)).toEqual([
-      ["path-1", "path", 1, "Failed saves", ["retry"]],
+      ["path-retry", "path", 1, "Failed saves", ["retry"]],
       ["unplaced", "unplaced", null, "Not placed yet", ["back", "scroll", "banner"]],
     ]);
-    expect(rows(PATH, true).map(([key]) => key)).toEqual(["path-1", "path-2"]);
+    expect(rows(PATH, true).map(([key]) => key)).toEqual(["path-banner", "path-scroll"]);
   });
 });

@@ -732,7 +732,7 @@ describe("a review whose words need tightening", () => {
     const started = await act(ctx, id, { kind: "start_thread", scope: { kind: "review", purpose: "tighten" }, message: "Tighten this review.", mode: "tip" });
     await ctx.server.service.idle();
     const [start] = ctx.bridge.started;
-    // It changes no code, so it runs where the tip is out, as the thread that writes a review does.
+    // Rob chose the tip, so T3 is asked for no worktree.
     expect(start?.worktree).toBeNull();
     expect(start?.title).toBe("Tighten the review: Feature work");
     expect(start?.message.split("\n").slice(0, 2)).toEqual([`[review] review ${id} · thread 1 · tighten`, "Tighten this review."]);
@@ -960,6 +960,51 @@ describe("a thread from an item", () => {
 
     // The branch they describe is the first thread's, so closing that thread leaves them behind the code.
     await act(ctx, id, { kind: "close_thread", thread: 1 as never });
+    expect((await refresh(ctx, id)).items[0]).toMatchObject({ id: "app-constants", freshness: "behind" });
+  });
+
+  it("starts a tighten thread in its own worktree when Rob chose one, and its rewrite still leaves an item behind the code", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    ctx.repo.write("src/app.ts", "export const a = 1;\nexport const b = 21;\nexport const c = 3;\nexport const d = 4;\n");
+    ctx.repo.commit("b is 21 now");
+    await refresh(ctx, id);
+    await act(ctx, id, { kind: "start_thread", scope: { kind: "review", purpose: "tighten" }, message: "Tighten this review.", mode: "worktree" });
+    await ctx.server.service.idle();
+    const [start] = ctx.bridge.started;
+    expect(start?.worktree).toEqual({ base: "feature", branch: `review/${id}/tighten-1` });
+    await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread: start?.thread, files: { "review.json": manifest(id), "items/app-constants/item.json": itemJson({ ...CONSTANTS, summary: "The constants grew." }) } }));
+    const after = await itemView(ctx, id, "app-constants");
+    expect([after.content.summary, after.revision.thread, after.freshness]).toEqual(["The constants grew.", 1, "behind"]);
+  });
+
+  it("stops counting the writer before a tighten thread once that thread changed the item's files", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: "rename-helper" as never }, message: "Change what the other item adds too.", mode: "worktree" });
+    await ctx.server.service.idle();
+    const branch = `review/${id}/rename-helper-1`;
+    const tree = ctx.repo.worktree(branch);
+    ctx.repo.write("src/added.ts", "export const added = 'changed';\n", tree);
+    ctx.repo.commit("added changes", tree);
+    const reworded = (thread: string, summary: string, files: readonly string[]) =>
+      good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread, files: { "review.json": manifest(id), "items/app-constants/item.json": itemJson({ ...CONSTANTS, summary, files }) } }));
+    await reworded(ctx.bridge.started[0]!.thread, "What it adds has changed.", CONSTANTS.files);
+    expect((await refresh(ctx, id)).items[0]).toMatchObject({ id: "app-constants", freshness: "pending" });
+
+    // The tip takes the same change in a commit of its own, which is no merge, so the branch still differs from where it left the tip.
+    ctx.repo.write("src/added.ts", "export const added = 'changed';\n");
+    ctx.repo.commit("the tip takes the same change");
+    expect((await refresh(ctx, id)).items[0]).toMatchObject({ id: "app-constants", freshness: "current" });
+    // A tighten thread narrows the item to the one file, so its words are stamped with the tip's code, which the branch also holds.
+    await act(ctx, id, { kind: "start_thread", scope: { kind: "review", purpose: "tighten" }, message: "Tighten this review.", mode: "tip" });
+    await ctx.server.service.idle();
+    await reworded(ctx.bridge.started.at(-1)!.thread, "It adds a changed value.", ["src/added.ts"]);
+    expect((await refresh(ctx, id)).items[0]).toMatchObject({ id: "app-constants", freshness: "current" });
+
+    // The tip moves on. The words were stamped by the tighten thread, on the tip, so no branch stands behind them.
+    ctx.repo.write("src/added.ts", "export const added = 'changed again';\n");
+    ctx.repo.commit("added changes again");
     expect((await refresh(ctx, id)).items[0]).toMatchObject({ id: "app-constants", freshness: "behind" });
   });
 
