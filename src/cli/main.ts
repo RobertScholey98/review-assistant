@@ -324,6 +324,13 @@ function contextLines(c: AgentContext): string[] {
           : c.tipCheckout === null
             ? [`  ${MODE_LABEL.tip}: commit on ${review.tip}. No checkout has it out; add a worktree for it with git worktree add and work there, so the project folder keeps its branch.`]
             : [`  ${MODE_LABEL.tip}: work in ${c.tipCheckout}, which has ${review.tip} out. Commit there.`];
+  const closed =
+    thread === null || !thread.closed
+      ? []
+      : [
+          `  This thread is closed. Rob closed it, or its item was approved or removed.${thread.mode === "worktree" ? " An item you commit from its branch reads as behind the code. That is expected, and committing again changes nothing." : ""}`,
+          "  Finish what you were asked, and say in your reply that the thread was closed.",
+        ];
   const whatToDo =
     thread?.scope.kind === "review" && thread.scope.purpose === "generate"
       ? ["Write the review: its chapters in review.json and one folder per item. Commit a chapter at a time, so Rob sees it fill in."]
@@ -338,7 +345,9 @@ function contextLines(c: AgentContext): string[] {
     `review ${review.id} "${review.title}" · ${git}`,
     `repo: ${c.repoPath}`,
     ...(c.git.kind === "ok" ? [] : [`git: unavailable: ${c.git.reason}`]),
-    ...(thread === null ? ["thread: this thread is not one the review knows"] : [`thread ${thread.n} · ${scope}`, ...(thread.message === null || thread.message === "" ? [] : [`  rob: ${JSON.stringify(thread.message)}`]), ...where]),
+    ...(thread === null
+      ? ["thread: this thread is not one the review knows"]
+      : [`thread ${thread.n} · ${scope}${thread.closed ? " · closed" : ""}`, ...(thread.message === null || thread.message === "" ? [] : [`  rob: ${JSON.stringify(thread.message)}`]), ...closed, ...where]),
     ...(item === null ? [] : [`item ${item.id} "${item.title}" · chapter ${item.chapter} · ${FRESHNESS_TEXT[item.freshness]}`, ...item.files.map((f) => `  ${f.path}  ${changeText(f.change)}`)]),
     `chapters:${c.chapters.length === 0 ? " none yet" : ""}`,
     ...byChapter,

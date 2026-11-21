@@ -31,7 +31,7 @@ Handle with the use-review skill: run `review context r_8f2k3a`.
 If `review` is not on your PATH, run it as `node "C:\…\bin\review.mjs"`.
 ```
 
-The first line names the review, the thread's number in it, and the scope: `item <id>`, `review`, `generate` or `cover`. Rob's words follow. `context` repeats all of it and adds what the message can't hold: the mode, the branch, the refs as they resolve now, the item's files as the diff has them, each item's freshness, the uncovered files, and `next`.
+The first line names the review, the thread's number in it, and the scope: `item <id>`, `review`, `generate` or `cover`. Rob's words follow. `context` repeats all of it and adds what the message can't hold: the mode, the branch, whether the thread is closed, the refs as they resolve now, the item's files as the diff has them, each item's freshness, the uncovered files, and `next`.
 
 ## Modes
 
@@ -41,7 +41,7 @@ Rob picks a mode when he starts a thread. `context` says which this thread has.
 
 - Commit on that branch. A new worktree has no installed dependencies, so install them the project's way before you run its checks.
 - Rob sees the branch on the item's thread line: how many commits it is ahead of the tip, its files, and each file's diff against the tip.
-- Merge, rebase or push it only when Rob asks. When he asks for a merge, merge the branch into the tip and say so in the reply. The thread then reads merged in the app and is no longer open. It is open again by itself if you commit to the branch after that.
+- Merge, rebase or push it only when Rob asks. When he asks for a merge, merge the branch into the tip with a merge commit or a fast-forward, and not with a squash or a rebase, because the app reads the thread as merged only while the tip's history holds the branch's own commits. Say so in the reply. The thread then reads merged in the app and is no longer open. It is open again by itself if you commit to the branch after that.
 
 **On the tip branch.** The thread runs in the project folder, and `context` names the checkout that has the tip branch out. Work in that checkout.
 
@@ -78,7 +78,7 @@ The app fingerprints the files an item lists, as they are at a commit. `context`
 |---|---|---|
 | `current` | its words match the code | Nothing. |
 | `pending` | its words describe a thread's branch that isn't in the tip yet | Nothing. It turns `current` when the branch is merged. |
-| `behind` | the code has moved since its words were written | Rewrite the item, or commit it unchanged from its own thread if its words still hold. |
+| `behind` | the code has moved since its words were written | Rewrite the item, or commit it unchanged from its own thread if its words still hold. On a closed thread, follow **A closed thread** below. |
 | `unknown` | git can't say whether its words match the code | Read `context`'s git line. If a ref or the repo is gone, tell Rob in one line. |
 
 An item reads `pending` only from the branch of a started worktree thread that wrote its words or is the item's own, and only when that branch changes a file the item lists. Any other branch leaves it `behind`, even one that still has the code the words describe.
@@ -88,6 +88,14 @@ Three rules follow from the fingerprint:
 - Commit the code with git before you run `review commit`. The app records the words against the commit your branch is on, so words committed first read `behind` as soon as the code lands.
 - List every file the item covers in `files`, tests and docs included. A change to a file the item doesn't list never marks it `behind`, and never makes Rob's approval stale.
 - When your change touched a file that other items list, those items are now `behind` too. Run `review pull <review>` for every item, search `items/*/item.json` for each path you changed, and rewrite each item that lists one. The commit warns `out_of_scope` for each, which is expected here.
+
+## A closed thread
+
+Rob can close a thread while you still work in it, and a thread is closed too when its item is approved or removed. `context` then prints `closed` on the thread's line, and `--json` gives `"closed": true` in `thread`.
+
+- On a thread in its own worktree, the item you commit reads `behind`, because a closed thread's branch never makes an item `pending`. That is expected. Another commit of the code or of the item changes nothing, so make none for it.
+- Finish what Rob asked. Commit the code once and the item once, as on an open thread.
+- Say in the reply that the thread was closed, so Rob knows why the item reads behind.
 
 ## Responses
 

@@ -12,6 +12,8 @@ export class FakeBridge implements AgentBridge {
   projects: string[] | null = null;
   /** Whether T3 says where a thread's page is. False is a `thread show` that failed. */
   linkAnswers = true;
+  /** Whether an asking for a thread's page hangs until `release()`, as a slow `thread show` would. */
+  linkHangs = false;
   /** Every folder a start was tried from, refused ones included. */
   readonly tried: string[] = [];
   readonly started: (StartInput & { readonly thread: ThreadId })[] = [];
@@ -38,6 +40,7 @@ export class FakeBridge implements AgentBridge {
 
   async link(thread: ThreadId): Promise<string | null> {
     this.linked.push(thread);
+    if (this.linkHangs) await new Promise<void>((resolve) => this.#held.push(resolve));
     return this.linkAnswers ? `https://app.t3.codes/threads/fake/${thread}` : null;
   }
 }

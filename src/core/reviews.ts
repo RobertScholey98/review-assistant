@@ -179,9 +179,15 @@ export class Reviews {
     this.#store.close();
   }
 
-  /** Resolves once no thread start is in flight and the asking for links at the open is over. Tests wait on it; the server never needs to. */
+  /** Resolves once no thread start and no asking for a link is in flight. Tests wait on it; the server never needs to. */
   async idle(): Promise<void> {
     while (this.#launches.size > 0) await Promise.allSettled([...this.#launches]);
+  }
+
+  /** Keeps background work where `idle` can wait for it. `work` never rejects. */
+  #track(work: Promise<void>): void {
+    this.#launches.add(work);
+    void work.finally(() => this.#launches.delete(work));
   }
 
   // ---- events ----
@@ -308,11 +314,11 @@ export class Reviews {
    * A branch that only still has the code the words were written for means the tip moved on, not that work is waiting.
    * Read only when the words aren't current.
    */
-  async #branchRevs(repo: string, live: Live, threads: readonly ThreadNow[], row: ItemRow, files: readonly string[]): Promise<string[]> {
+  async #branchRevs(repo: string, live: Live, threads: readonly ThreadRow[], row: ItemRow, files: readonly string[]): Promise<string[]> {
     if (live.git.kind !== "ok") return [];
     const tip = live.git.tipSha;
     const revs: string[] = [];
-    for (const { row: t } of threads) {
+    for (const t of threads) {
       if (t.state !== "started" || t.mode !== "worktree" || t.branch === null || (t.n !== row.threadN && t.item !== row.id)) continue;
       const sha = live.heads.get(t.branch);
       if (sha === undefined) continue;
@@ -328,14 +334,24 @@ export class Reviews {
     return revs;
   }
 
+  /**
+   * An item's freshness, given the fingerprint of its files at the tip. It reads the threads' stored rows and no thread's
+   * phase, so a reader that wants freshness alone asks git nothing about how a thread's branch reads.
+   */
+  async #freshness(repo: string, live: Live, threads: readonly ThreadRow[], { row, content }: Loaded, tipRev: string | null): Promise<Freshness> {
+    const freshness = freshnessOf(row.describedRev, tipRev, []);
+    return freshness === "behind" ? freshnessOf(row.describedRev, tipRev, await this.#branchRevs(repo, live, threads, row, content.files)) : freshness;
+  }
+
   async #listings(id: ReviewId, repo: string, live: Live, items: readonly Loaded[], threads: readonly ThreadNow[]): Promise<ItemListing[]> {
     const verdicts = this.#store.verdicts(id);
+    const rows = threads.map((t) => t.row);
     const listings: ItemListing[] = [];
-    for (const { row, content } of items) {
+    for (const item of items) {
+      const { row, content } = item;
       const tipRev = live.tipBlobs === null ? null : fingerprint(content.files, live.tipBlobs);
       const approval = approvalOf(verdicts.get(row.id) ?? null, tipRev);
-      let freshness: Freshness = freshnessOf(row.describedRev, tipRev, []);
-      if (freshness === "behind") freshness = freshnessOf(row.describedRev, tipRev, await this.#branchRevs(repo, live, threads, row, content.files));
+      const freshness = await this.#freshness(repo, live, rows, item, tipRev);
       const open = threads.flatMap((t) => {
         const phase = t.phase.kind;
         return t.row.item === row.id && isOpen(phase) ? [{ n: t.row.n, phase }] : [];
@@ -554,19 +570,18 @@ export class Reviews {
     const prepared = await this.#prepare(input, true);
     if (!prepared.ok) return prepared;
     const review: ReviewSummary = { id: newReviewId(), projectId: prepared.data.project.id, title: prepared.data.title, base: input.base, tip: input.tip, createdAt: this.#at(), archivedAt: null };
-    const link = input.thread === null ? null : await this.#bridge.link(input.thread);
-    let n: ThreadN | null = null;
-    this.#store.transaction(() => {
+    const { thread } = input;
+    const n = this.#store.transaction((): ThreadN | null => {
       this.#store.insertReview(review);
-      if (input.thread === null) return;
-      n = this.#store.nextThreadN(review.id);
+      if (thread === null) return null;
+      const next = this.#store.nextThreadN(review.id);
       // The agent's own thread works wherever T3 put it, which is none of the review's business, so it carries no branch.
       this.#store.insertThread({
         review: review.id,
-        n,
+        n: next,
         item: null,
         purpose: "generate",
-        threadId: input.thread,
+        threadId: thread,
         title: threadTitle({ kind: "review", purpose: "generate" }, null, review.title),
         message: null,
         mode: "tip",
@@ -575,9 +590,11 @@ export class Reviews {
         state: "started",
         createdAt: review.createdAt,
       });
-      if (link !== null) this.#store.updateThread(review.id, n, { link });
+      return next;
     });
     this.#changed(review.id);
+    // T3 can take seconds to say where a thread's page is, and the agent's command doesn't wait for that.
+    if (thread !== null && n !== null) this.#track(this.#storeLink(review.id, n, thread).catch(() => undefined));
     return ok({ review, thread: n });
   }
 
@@ -654,8 +671,7 @@ export class Reviews {
       this.#store.updateThread(id, n, { state: "start_failed", error: e instanceof Error ? e.message : String(e) });
       this.#changed(id);
     });
-    this.#launches.add(run);
-    void run.finally(() => this.#launches.delete(run));
+    this.#track(run);
   }
 
   async #startInT3(id: ReviewId, n: ThreadN): Promise<void> {
@@ -687,16 +703,29 @@ export class Reviews {
       this.#changed(id);
       return;
     }
-    // The commit T3 cut the branch from. The tip may have moved since the start was asked for, and the agent may have
-    // committed since the cut, and a branch measured from either would read wrong: merged with nothing in it, or empty
-    // once its work is in the tip. When git doesn't have the branch yet, the commit recorded at the asking stands.
-    const cut = input.worktree === null ? null : await this.#git.branchStart(project.repoPath, input.worktree.branch);
-    if (this.#closed) return;
-    this.#store.updateThread(id, n, { threadId: result.thread, ...(cut === null ? {} : { startSha: cut }), ...(closed() ? {} : { state: "started" as const }), error: null, activeAt: this.#at() });
+    // The id T3 gave is stored before git or T3 is asked anything more, so an app that quits while one of them answers
+    // still knows the thread started, and offers no second start of it.
+    this.#store.updateThread(id, n, { threadId: result.thread, ...(closed() ? {} : { state: "started" as const }), error: null, activeAt: this.#at() });
     // A worktree start made a branch, which the last reading of the repo doesn't have.
     this.#live.delete(id);
     this.#changed(id);
-    const link = await this.#bridge.link(result.thread);
+    if (input.worktree !== null) {
+      // The commit T3 cut the branch from. The tip may have moved since the start was asked for, and the agent may have
+      // committed since the cut, and a branch measured from either would read wrong: merged with nothing in it, or empty
+      // once its work is in the tip. When git doesn't have the branch yet, the commit recorded at the asking stands.
+      const cut = await this.#git.branchStart(project.repoPath, input.worktree.branch);
+      if (this.#closed) return;
+      if (cut !== null) {
+        this.#store.updateThread(id, n, { startSha: cut });
+        this.#changed(id);
+      }
+    }
+    await this.#storeLink(id, n, result.thread);
+  }
+
+  /** Asks T3 where a thread's page is. A link it gives is stored and the window is told, and none leaves the thread as it was. */
+  async #storeLink(id: ReviewId, n: ThreadN, thread: ThreadId): Promise<void> {
+    const link = await this.#bridge.link(thread);
     if (link === null || this.#closed) return;
     this.#store.updateThread(id, n, { link });
     this.#changed(id);
@@ -708,9 +737,7 @@ export class Reviews {
    * runs once for each open of the service, in the background, and nothing waits for it but `idle`.
    */
   #askForLinks(): void {
-    const run = this.#askMissingLinks().catch(() => undefined);
-    this.#launches.add(run);
-    void run.finally(() => this.#launches.delete(run));
+    this.#track(this.#askMissingLinks().catch(() => undefined));
   }
 
   /**
@@ -921,10 +948,18 @@ export class Reviews {
     const itemId = asked.item ?? row?.item ?? null;
     const loaded = itemId === null ? null : (items.find((i) => i.row.id === itemId) ?? null);
     if (itemId !== null && loaded === null) return fail("not_found", `review ${id} has no item ${itemId}`);
-    const listings = await this.#listings(id, project.repoPath, live, items, await this.#threads(id, project.repoPath, live, true));
+    // Freshness is all an agent is told of an item's standing, so the threads are read as stored and git is asked nothing
+    // about how a branch reads.
+    const threads = this.#store.threads(id);
+    const listed: AgentContext["items"][number][] = [];
+    for (const item of items) {
+      const tipRev = live.tipBlobs === null ? null : fingerprint(item.content.files, live.tipBlobs);
+      listed.push({ id: item.row.id, chapter: item.content.chapter, title: item.content.title, freshness: await this.#freshness(project.repoPath, live, threads, item, tipRev) });
+    }
     const byPath = new Map(live.files.map((f) => [f.path, f]));
     const covered = new Set(items.flatMap((i) => i.content.files));
-    const thread: AgentThread | null = row === null ? null : { n: row.n, scope: scopeOf(row), mode: row.mode, branch: row.mode === "worktree" ? row.branch : review.tip, message: row.message };
+    const thread: AgentThread | null =
+      row === null ? null : { n: row.n, scope: scopeOf(row), mode: row.mode, branch: row.mode === "worktree" ? row.branch : review.tip, message: row.message, closed: row.state === "closed" };
     const scope = thread?.scope ?? null;
     const next =
       loaded !== null
@@ -935,7 +970,7 @@ export class Reviews {
       repoPath: project.repoPath,
       git: live.git,
       chapters: this.#store.chapters(id),
-      items: listings.map((l) => ({ id: l.id, chapter: l.chapter, title: l.title, freshness: l.freshness })),
+      items: listed,
       thread,
       item:
         loaded === null
@@ -944,7 +979,7 @@ export class Reviews {
               id: loaded.row.id,
               title: loaded.content.title,
               chapter: loaded.content.chapter,
-              freshness: listings.find((l) => l.id === loaded.row.id)?.freshness ?? "unknown",
+              freshness: listed.find((l) => l.id === loaded.row.id)?.freshness ?? "unknown",
               files: loaded.content.files.map((path) => ({ path, change: byPath.get(path) ?? null })),
             },
       uncovered: live.files.filter((f) => !covered.has(f.path) && (f.from === null || !covered.has(f.from))).map((f) => f.path),

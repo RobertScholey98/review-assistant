@@ -35,19 +35,40 @@ afterEach(async () => {
 });
 afterAll(disposeTemps);
 
-/** The real `Git`, whose next reading of a review's refs a test holds back or fails, as a slow or a broken git would. */
+/** A reading held back. `asked` resolves once git has been asked for it, and `letGo` lets it through. */
+type Held = { readonly asked: Promise<void>; readonly letGo: () => void };
+
+/** A held reading and what it waits on: `wait` says git was asked, and resolves at `letGo`. */
+function gate(): Held & { readonly wait: () => Promise<void> } {
+  let letGo = (): void => {};
+  let wasAsked = (): void => {};
+  const open = new Promise<void>((resolve) => (letGo = resolve));
+  const asked = new Promise<void>((resolve) => (wasAsked = resolve));
+  return {
+    asked,
+    letGo,
+    wait: () => {
+      wasAsked();
+      return open;
+    },
+  };
+}
+
+/**
+ * The real `Git`, whose next reading of a review's refs a test holds back or fails, as a slow or a broken git would. It
+ * holds back the next reading of where a branch was cut the same way, and records each count of a branch's commits.
+ */
 class TestGit extends Git {
   #next: ((read: () => Promise<GitState>) => Promise<GitState>) | null = null;
+  #nextCut: (() => Promise<void>) | null = null;
+  /** The commit of each branch git was asked to count ahead of a tip, in order. */
+  readonly counted: string[] = [];
 
   /** Holds the next reading back until `letGo`. `asked` resolves once git has been asked for it. */
-  holdNext(): { readonly asked: Promise<void>; readonly letGo: () => void } {
-    let letGo = (): void => {};
-    let wasAsked = (): void => {};
-    const gate = new Promise<void>((resolve) => (letGo = resolve));
-    const asked = new Promise<void>((resolve) => (wasAsked = resolve));
+  holdNext(): Held {
+    const { asked, letGo, wait } = gate();
     this.#next = async (read) => {
-      wasAsked();
-      await gate;
+      await wait();
       return read();
     };
     return { asked, letGo };
@@ -58,11 +79,30 @@ class TestGit extends Git {
     this.#next = () => Promise.reject(new Error(message));
   }
 
+  /** Holds the next reading of where a branch was cut back until `letGo`. */
+  holdNextCut(): Held {
+    const { asked, letGo, wait } = gate();
+    this.#nextCut = wait;
+    return { asked, letGo };
+  }
+
   override state(repo: string, base: string, tip: string): Promise<GitState> {
     const next = this.#next;
     this.#next = null;
     const read = (): Promise<GitState> => super.state(repo, base, tip);
     return next === null ? read() : next(read);
+  }
+
+  override async branchStart(repo: string, branch: string): Promise<string | null> {
+    const wait = this.#nextCut;
+    this.#nextCut = null;
+    if (wait !== null) await wait();
+    return super.branchStart(repo, branch);
+  }
+
+  override ahead(repo: string, tip: string, branch: string): Promise<number> {
+    this.counted.push(branch);
+    return super.ahead(repo, tip, branch);
   }
 }
 
@@ -268,7 +308,7 @@ describe("an agent writes a review and the window reads it", () => {
     expect(await bad(ui(ctx, "GET", `/v1/ui/reviews/${id}/diff?path=README.md`))).toMatchObject({ status: 404 });
 
     const context = await good(agent<AgentContext>(ctx, "GET", `/v1/agent/reviews/${id}/context?thread=${thread}`));
-    expect(context.thread).toEqual({ n: 1, scope: { kind: "review", purpose: "generate" }, mode: "tip", branch: "feature", message: null });
+    expect(context.thread).toEqual({ n: 1, scope: { kind: "review", purpose: "generate" }, mode: "tip", branch: "feature", message: null, closed: false });
     expect(context.uncovered).toEqual(["legacy.txt"]);
     expect(context.items.map((i) => i.id)).toEqual(["rename-helper", "app-constants"]);
     expect(context.item).toBeNull();
@@ -392,7 +432,7 @@ describe("a thread from an item", () => {
     ctx.repo.commit("b is 42", tree);
 
     const context = await good(agent<AgentContext>(ctx, "GET", `/v1/agent/reviews/${id}/context?thread=${t3}`));
-    expect(context.thread).toEqual({ n: 1, scope: { kind: "item", item: "app-constants" }, mode: "worktree", branch, message: "Why is b 20? Make it 42." });
+    expect(context.thread).toEqual({ n: 1, scope: { kind: "item", item: "app-constants" }, mode: "worktree", branch, message: "Why is b 20? Make it 42.", closed: false });
     expect(context.item).toMatchObject({ id: "app-constants", chapter: 1, freshness: "current" });
     expect(context.next).toEqual([`review pull ${id} --item app-constants`, `review commit ${id} --note "<what changed>"`]);
 
@@ -554,6 +594,25 @@ describe("a thread from an item", () => {
     const item = await itemView(ctx, id, "rename-helper");
     expect(item.threads.map((t) => [t.n, t.phase.kind, t.work?.state])).toEqual([[1, "merged", "merged"]]);
     expect(item.status).toBe("behind");
+  });
+
+  it("tells an agent each item's freshness without asking git how far a thread's branch is ahead", async () => {
+    const reader = new TestGit();
+    const ctx = await setup(reader);
+    const { id, branch } = await ahead(ctx);
+    const pulled = await good(agent<PullResult>(ctx, "GET", `/v1/agent/reviews/${id}/pull?item=rename-helper`));
+    const files = { ...pulled.files, "items/rename-helper/item.json": itemJson({ ...RENAME, summary: "It says what it helps with." }) };
+    await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread: ctx.bridge.started[0]!.thread, note: "helps", files }));
+
+    const context = await good(agent<AgentContext>(ctx, "GET", `/v1/agent/reviews/${id}/context`));
+    expect(context.items.map((i) => [i.id, i.freshness])).toEqual([
+      ["app-constants", "current"],
+      ["rename-helper", "pending"],
+    ]);
+    expect(reader.counted).toEqual([]);
+    // The window does ask, since it shows how far ahead the branch is.
+    expect((await view(ctx, id)).threads[0]?.work).toMatchObject({ branch, state: "ahead", ahead: 1 });
+    expect(reader.counted).toEqual([ctx.repo.sha(branch)]);
   });
 
   it("tells the window when a thread's branch merges, and again when the branch moves ahead", async () => {
@@ -783,6 +842,65 @@ describe("a thread from an item", () => {
   /** Each thread of a review with its T3 id, its page and its phase, newest first. */
   const pages = async (ctx: Ctx, id: ReviewId) => (await view(ctx, id)).threads.map((t) => [t.n, t.thread, t.link, t.phase.kind]);
 
+  it("reads a thread as started, with the id T3 gave, while git has yet to say where its branch was cut, and measures the branch from that commit once git has", async () => {
+    const slow = new TestGit();
+    const ctx = await setup(slow);
+    const id = await seeded(ctx);
+    // T3 answers before it has made the branch.
+    ctx.bridge.onStart = null;
+    const held = slow.holdNextCut();
+    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: "rename-helper" as never }, message: "Say what it helps with.", mode: "worktree" });
+    await held.asked;
+    expect(await pages(ctx, id)).toEqual([[1, FIRST, null, "started"]]);
+
+    // The tip moves, and T3 cuts the branch from where the tip is now.
+    const branch = `review/${id}/rename-helper-1`;
+    ctx.repo.write("docs/notes.md", "# Notes\n\nMore.\n");
+    ctx.repo.commit("the tip moves");
+    git(ctx.repo.root, "branch", branch, "feature");
+    held.letGo();
+    await ctx.server.service.idle();
+    // Measured from the tip as it was when Rob asked, a branch with no commits of its own would read merged.
+    expect((await refresh(ctx, id)).threads[0]).toMatchObject({ n: 1, thread: FIRST, link: FIRST_PAGE, phase: { kind: "started" }, work: { branch, state: "empty", ahead: 0, files: [] } });
+  });
+
+  it("keeps a thread as started, with the id T3 gave, when the app quits before git says where its branch was cut", async () => {
+    const slow = new TestGit();
+    let ctx = await setup(slow);
+    const id = await seeded(ctx);
+    const held = slow.holdNextCut();
+    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: "rename-helper" as never }, message: "Say what it helps with.", mode: "worktree" });
+    await held.asked;
+    const quit = ctx.server.service;
+    ctx = await restarted(ctx);
+    held.letGo();
+    await quit.idle();
+    await ctx.server.service.idle();
+
+    expect(await pages(ctx, id)).toEqual([[1, FIRST, FIRST_PAGE, "started"]]);
+    // T3 started one thread, and the app offers no second start of it.
+    expect(ctx.bridge.started.map((start) => start.thread)).toEqual([FIRST]);
+    expect(await bad(ui(ctx, "POST", `/v1/ui/reviews/${id}/actions`, { kind: "retry_start", thread: 1 }))).toEqual({
+      status: 409,
+      code: "invalid_action",
+      message: "Only a thread that failed to start can be started again.",
+    });
+  });
+
+  it("answers `review new --thread` while T3 has yet to say where the thread's page is, and stores the page once it does", async () => {
+    const ctx = await setup();
+    const thread = "5a000000-0000-4000-8000-0000000000aa" as ThreadId;
+    ctx.bridge.linkHangs = true;
+    const made = await good(agent<NewReviewResult>(ctx, "POST", "/v1/agent/reviews", { title: "Feature work", base: "main", tip: "feature", thread, path: ctx.repo.root }));
+    expect(made.thread).toBe(1);
+    expect(ctx.bridge.linked).toEqual([thread]);
+    expect(await pages(ctx, made.review.id)).toEqual([[1, thread, null, "started"]]);
+
+    ctx.bridge.release();
+    await ctx.server.service.idle();
+    expect(await pages(ctx, made.review.id)).toEqual([[1, thread, "https://app.t3.codes/threads/fake/5a000000-0000-4000-8000-0000000000aa", "started"]]);
+  });
+
   it("asks T3 again, when the app next starts, for the page of a started thread it has none for", async () => {
     let ctx = await setup();
     ctx.bridge.linkAnswers = false;
@@ -880,6 +998,25 @@ describe("a thread from an item", () => {
     expect(v.threads[2]).toMatchObject({ n: 2, phase: { kind: "start_failed", error: "t3 did not answer within 15 s" } });
     v = await act(ctx, id, { kind: "close_thread", thread: 1 as never });
     expect(v.threads[3]).toMatchObject({ n: 1, phase: { kind: "closed" } });
+  });
+
+  it("tells an agent its thread is closed once Rob approves the item, where the item it then commits reads behind", async () => {
+    const ctx = await setup();
+    const { id, branch, tree } = await ahead(ctx);
+    const t3 = ctx.bridge.started[0]!.thread;
+    const context = () => good(agent<AgentContext>(ctx, "GET", `/v1/agent/reviews/${id}/context?thread=${t3}`));
+    expect((await context()).thread).toEqual({ n: 1, scope: { kind: "item", item: "rename-helper" }, mode: "worktree", branch, message: "Say what it helps with.", closed: false });
+
+    // Rob approves while the agent is still at work. It commits its code, and then the item.
+    await act(ctx, id, { kind: "approve", item: "rename-helper" as never });
+    helpMore(ctx, tree);
+    const pulled = await good(agent<PullResult>(ctx, "GET", `/v1/agent/reviews/${id}/pull?item=rename-helper`));
+    const files = { ...pulled.files, "items/rename-helper/item.json": itemJson({ ...RENAME, summary: "It helps more now." }) };
+    await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread: t3, note: "helps more", files }));
+
+    const after = await context();
+    expect(after.thread).toEqual({ n: 1, scope: { kind: "item", item: "rename-helper" }, mode: "worktree", branch, message: "Say what it helps with.", closed: true });
+    expect(after.item).toMatchObject({ id: "rename-helper", freshness: "behind" });
   });
 
   it("says its words still hold when the agent commits its own item unchanged", async () => {

@@ -34,7 +34,7 @@ Every branch runs `review` commands. Read [the review loop](references/review-lo
 3. When Rob asks for a change to the code, make it where the mode allows, run the project's checks for what you touched, and commit with git.
 4. Run `review pull <id> --item <item>` into a fresh copy. Rewrite `item.json` to describe the code as it now is, following [Write each field](references/writing-a-review.md#write-each-field). Rewrite every other item whose files you changed, as the loop reference's **Freshness** says.
 5. Run `review validate <id>` and fix every issue you caused. Then run `review commit <id> --note "<what changed>"`.
-6. Run `review context <id>` again and read the item's freshness. `current` is done. `pending` is done on a worktree thread whose branch waits for a merge. `behind` means code landed after the words, so commit the code and then the item again.
+6. Run `review context <id>` again and read the item's freshness. `current` is done. `pending` is done on a worktree thread whose branch waits for a merge. `behind` means code landed after the words, so commit the code and then the item again. On a thread in its own worktree that `context` marks `closed`, `behind` is expected, so do not commit again. Finish what Rob asked, and say in the reply that the thread was closed, as the loop reference's **A closed thread** says.
 7. Reply in a few lines: what changed, the branch and commit, and what Rob should look at. A question for Rob is the reply itself, asked plainly.
 
 ## Write the review

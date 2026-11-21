@@ -300,6 +300,48 @@ describe("a database from v0.1", () => {
     db.close();
     expect(existsSync(join(home, "review.v1.db"))).toBe(false);
   });
+
+  it("has one copy beside it, and no second once it is opened again", () => {
+    const { home } = v1Home();
+    open(home).close();
+    expect(readdirSync(home).sort()).toEqual(["blobs", "review.db", "review.v1.db"]);
+    open(home).close();
+    expect(readdirSync(home).sort()).toEqual(["blobs", "review.db", "review.v1.db"]);
+  });
+
+  it("is left as it was when its migration fails part-way", () => {
+    const { home, dbPath } = v1Home();
+    // With no note table, the migration's last statement fails once the others have run.
+    const old = new DatabaseSync(dbPath);
+    old.exec("DROP TABLE note");
+    old.close();
+    expect(() => open(home)).toThrow("no such table: note");
+    const db = new DatabaseSync(dbPath);
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 1 });
+    expect(db.prepare("SELECT name FROM pragma_table_info('thread') ORDER BY cid").all().map((c) => c.name)).toEqual([
+      "review_id",
+      "n",
+      "item_id",
+      "purpose",
+      "thread_id",
+      "title",
+      "message",
+      "mode",
+      "branch",
+      "start_sha",
+      "state",
+      "error",
+      "snapshot_json",
+      "lost_at",
+      "check_error",
+      "checked_at",
+      "created_at",
+      "closed_at",
+      "active_at",
+    ]);
+    expect(db.prepare("SELECT snapshot_json FROM thread WHERE n = 1").get()).toEqual({ snapshot_json: SNAPSHOT });
+    db.close();
+  });
 });
 
 describe("a database a newer build wrote", () => {

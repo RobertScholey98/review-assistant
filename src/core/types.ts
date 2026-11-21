@@ -504,6 +504,8 @@ export type AgentThread = {
   readonly mode: ThreadMode;
   readonly branch: string | null;
   readonly message: string | null;
+  /** Whether the thread is stored as closed, as it is once Rob closes it or its item is approved or removed. A closed thread's branch never makes an item `pending`. */
+  readonly closed: boolean;
 };
 
 export type AgentItem = {
