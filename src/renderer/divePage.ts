@@ -192,11 +192,12 @@ export function diveSteps(dive: Pick<OpenDive, "phase" | "turns"> | null): reado
 
 /**
  * What follows one of Rob's messages in a chat's log, or null once T3 has it. A message is "sending" only while the
- * app is sending it: behind a failed one it is not sent, and before the thread exists it waits for the thread.
+ * app is sending it. Behind a failed one, or to a thread T3 lost, it is not sent. Before the thread exists it waits for
+ * the thread.
  */
 export function turnNote(turn: Exclude<DiveTurn, { readonly kind: "question" }>, phase: OpenDivePhase): "sending" | "not sent" | "waiting for the thread" | null {
   if (turn.delivery.state === "sent") return null;
-  if (turn.delivery.state === "failed" || phase.kind === "unsent") return "not sent";
+  if (turn.delivery.state === "failed" || phase.kind === "unsent" || phase.kind === "lost") return "not sent";
   return phase.kind === "starting" || phase.kind === "start_failed" ? "waiting for the thread" : "sending";
 }
 

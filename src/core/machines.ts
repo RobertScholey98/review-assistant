@@ -400,10 +400,13 @@ export function diveActions(phase: DivePhase): DiveActions {
   return DIVE_ACTIONS[phase.kind];
 }
 
-/** Whether nothing more happens to the dive until Rob acts. The poller counts toward rest only while this is true. */
+/**
+ * Whether nothing more happens to the dive until Rob acts in the app. The poller counts toward rest only while this is
+ * true. A blocked dive waits on Rob in T3, which writes nothing to the dive, so it never rests.
+ */
 export function waitsOnRob(phase: DivePhase): boolean {
   if (phase.kind === "asked") return !phase.busy;
-  return phase.kind === "blocked" || phase.kind === "unsent" || phase.kind === "run_failed" || phase.kind === "stopped" || phase.kind === "lost";
+  return phase.kind === "unsent" || phase.kind === "run_failed" || phase.kind === "stopped" || phase.kind === "lost";
 }
 
 // ---- a dive's title, and the messages its thread gets ----

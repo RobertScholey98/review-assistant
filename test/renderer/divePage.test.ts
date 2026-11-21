@@ -237,6 +237,8 @@ describe("turnNote", () => {
     // It waits behind a message that failed, so nothing is sending it.
     expect(note(WAITING, { kind: "unsent", error: "T3 is not running" })).toBe("not sent");
     expect(note(FAILED, { kind: "unsent", error: "T3 is not running" })).toBe("not sent");
+    // A lost thread reads lost before unsent, and the message behind the one T3 refused is still not sent.
+    expect(note(WAITING, { kind: "lost" })).toBe("not sent");
   });
 });
 

@@ -479,7 +479,7 @@ describe("a dive's phase", () => {
       [{ kind: "working", step: "between" }, TALKS, "wait", false],
       [{ kind: "asked", question: asking(1), busy: false }, TALKS, "you", true],
       [{ kind: "asked", question: asking(1), busy: true }, TALKS, "you", false],
-      [{ kind: "blocked" }, TALKS, "trouble", true],
+      [{ kind: "blocked" }, TALKS, "trouble", false],
       [{ kind: "unsent", error: T3_ERROR }, TALKS_AND_RETRIES, "trouble", true],
       [{ kind: "run_failed" }, TALKS_AND_RETRIES, "trouble", true],
       [{ kind: "stopped" }, TALKS_AND_RETRIES, "trouble", true],

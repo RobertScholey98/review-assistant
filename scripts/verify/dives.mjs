@@ -525,8 +525,23 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   await chat.locator("[data-chat-send]").click();
   await chat.waitFor({ state: "detached", timeout: 5000 });
   same(firstLine((await sentTo(testsThread, 1))[0]), `[review] review ${seed.review} · dive ${fourth} · answer 1`, "what T3 was sent for the answer typed after Show");
+
+  at("words T3 refused, then a landing that goes before them");
+  t3.setFail(["send"]);
+  await inTests.locator("[data-dive-chat-open]").click();
+  await chat.waitFor({ timeout: 5000 });
+  await chat.locator("[data-chat-box]").fill("Only the light theme, then.");
+  await chat.locator("[data-chat-send]").click();
+  await reads(async () => (await lineOf(inTests)()).startsWith("Your words didn't reach T3"), true, "the row once T3 refused the words");
+  t3.setFail(false);
   land(testsThread, { topic: "What the test checks", answer: "It renders a button and reads its label. No test reads a colour in either theme." });
   await fold(fourth).waitFor({ timeout: 10_000 });
+  const untaken = toast.filter({ hasText: "A dive landed before T3 had all your words" });
+  await untaken.waitFor({ timeout: 5000 });
+  same(await untaken.locator("p").nth(1).innerText(), "Only the light theme, then.", "the notice that quotes the words T3 never took");
+  same(await told(), "The dive landed: What the test checks. T3 didn't have all your words yet.", "what a screen reader hears when a dive lands before T3 took the words");
+  await untaken.locator("[data-toast-close]").click();
+  await say("a dive that lands while T3 has refused Rob's words says so, and quotes them");
   await tests.locator("[data-fold-toggle]").click();
   await reads(() => tests.locator("[data-fold-preview]").textContent(), "1 test · 1 dive", "the shut Tests fold's preview with a landed dive");
   await say("a dive that asks while its fold is shut raises a notice with Show, which opens the fold and the chat, and the shut fold counts its dive");

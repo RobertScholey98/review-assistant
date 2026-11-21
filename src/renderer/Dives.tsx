@@ -877,6 +877,11 @@ export function DiveLayer({
 
   // ---- the chat ----
 
+  /** Keeps the words a chat leaves for its dive. A chat whose start has not answered yet waits for the dive's number. */
+  const keep = (open: Chat, words: string) => {
+    if (open.n !== null) drafts.current.set(open.n, words);
+    else void starts.current.get(open.id)?.then((n) => n !== null && drafts.current.set(n, words));
+  };
   const closeChat = (why: Closed) => {
     const open = state.current.chat;
     if (open === null || open.closing) return;
@@ -885,15 +890,10 @@ export function DiveLayer({
     // A control that went while it held the focus dropped it on the page, which still counts as in the chat.
     const inside = page.current?.querySelector("[data-dive-chat]")?.contains(active) === true || ((active === null || active === document.body) && focused.current === open.n);
     const words = why === "tuck" ? box.current : "";
-    if (open.n !== null) {
-      if (words !== "") drafts.current.set(open.n, words);
-      else drafts.current.delete(open.n);
-      // The focus goes to the dive's row, or to its fold once it has landed, and nothing scrolls.
-      if (inside && !focusDive(open.n)) focusNext.current = open.n;
-    } else if (words !== "") {
-      // Tucked away before the server gave the dive its number: the words wait for it.
-      void starts.current.get(open.id)?.then((n) => n !== null && drafts.current.set(n, words));
-    }
+    if (words !== "") keep(open, words);
+    else if (open.n !== null) drafts.current.delete(open.n);
+    // The focus goes to the dive's row, or to its fold once it has landed, and nothing scrolls.
+    if (open.n !== null && inside && !focusDive(open.n)) focusNext.current = open.n;
     box.current = "";
     if (why === "answered" && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
       setChat({ ...open, closing: true });
@@ -902,7 +902,7 @@ export function DiveLayer({
   };
   const openChat = (n: DiveN | null, quote: string, at: Place) => {
     const open = state.current.chat;
-    if (open !== null && open.n !== null && box.current !== "") drafts.current.set(open.n, box.current);
+    if (open !== null && box.current !== "") keep(open, box.current);
     const next: Chat = { id: ++ids.current, n, at, quote, failed: null, closing: false };
     box.current = n === null ? "" : (drafts.current.get(n) ?? "");
     setChat(next);
@@ -1061,7 +1061,11 @@ export function DiveLayer({
     for (const news of diveNews(was, dives)) {
       const { dive } = news;
       if (news.kind === "landed") {
-        say(`The dive landed: ${plainProse(news.dive.topic)}.`);
+        // A landing takes the dive's log with it, so words T3 never took would go without a word to Rob.
+        const earlier = was.find((other) => other.n === dive.n);
+        const untaken = earlier?.state === "open" ? earlier.turns.flatMap((turn) => (turn.kind === "words" && turn.delivery.state !== "sent" ? [turn.text] : [])) : [];
+        say(`The dive landed: ${plainProse(news.dive.topic)}.${untaken.length > 0 ? " T3 didn't have all your words yet." : ""}`);
+        if (untaken.length > 0) showNotice({ title: "A dive landed before T3 had all your words", detail: untaken.join("\n") });
         setFresh((set) => new Set(set).add(dive.n));
         setTimeout(() => setFresh((set) => new Set([...set].filter((n) => n !== dive.n))), FRESH_MS);
         // The row the focus was on is gone, and its fold takes the focus in its place.

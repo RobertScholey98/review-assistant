@@ -3582,8 +3582,9 @@ describe("dive deeper", () => {
       ctx.bridge.asked.length = 0;
       await polls(ctx, 25);
       const asks = [1, 2, 3, 4, 5, 6, 7].map((n) => ctx.bridge.asked.filter((thread) => thread === T(n)).length);
-      // Dive 2 read between on its first poll, so its twenty readings as stopped end one poll later.
-      expect(asks).toEqual([20, 21, 20, 20, 20, 25, 25]);
+      // Dive 2 read between on its first poll, so its twenty readings as stopped end one poll later. Dive 4 waits on Rob
+      // in T3, where what he does writes nothing to the dive, so it never rests.
+      expect(asks).toEqual([20, 21, 20, 25, 20, 25, 25]);
       expect((await divesOf(ctx, id)).map((d) => (d.state === "open" ? [d.phase.kind, d.phase.kind === "asked" ? d.phase.busy : d.phase.kind === "working" ? d.phase.step : null] : null))).toEqual([
         ["asked", false],
         ["stopped", null],
@@ -3593,6 +3594,12 @@ describe("dive deeper", () => {
         ["working", "running"],
         ["asked", true],
       ]);
+
+      // Rob answers the request in T3 and the run ends with nothing. The row says so.
+      ctx.bridge.request(T(4), 0);
+      ctx.bridge.finish(T(4));
+      await polls(ctx, 2);
+      expect(await phaseOf(ctx, id, 4)).toEqual({ kind: "stopped" });
 
       // An answer wakes a dive at rest. So does a Retry, and so does a question from its agent. Nothing else does.
       await say(ctx, id, "The fourth constant", "k2", 1, 1);
