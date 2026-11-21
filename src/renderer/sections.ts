@@ -19,7 +19,9 @@ const FOLDS: { readonly [Id in FoldId]: { readonly heading: string; readonly pre
   },
   arch: {
     heading: "How it fits together",
-    preview: ({ content: c }) => (c.arch === null ? null : c.arch.caption === null ? "Before and after diagrams" : plainProse(c.arch.caption)),
+    // A diagram with no caption and neither side has nothing to draw, so it gets no fold.
+    preview: ({ content: c }) =>
+      c.arch === null || (c.arch.caption === null && c.arch.before === null && c.arch.after === null) ? null : c.arch.caption === null ? "Before and after diagrams" : plainProse(c.arch.caption),
   },
   excerpts: {
     heading: "The code",

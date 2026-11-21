@@ -336,10 +336,12 @@ export function Overview({
                   {c.ready && (
                     <span className="mt-auto grid gap-1.5 pt-2">
                       <Meter tally={ct} />
-                      <span className="text-xs text-fg-muted tabular-nums">
+                      <span className="text-xs text-fg-muted tabular-nums" data-chapter-count>
                         {ct.approved} of {ct.total} approved
                         {ct.inThread > 0 ? ` · ${ct.inThread} in a thread` : ""}
-                        {ct.stale > 0 ? ` · ${ct.stale} changed` : ""} · {c.files} file{c.files === 1 ? "" : "s"}
+                        {ct.stale > 0 ? ` · ${ct.stale} changed` : ""}
+                        {/* The count comes from the diff, so a review git wasn't read for, a settled one included, has none to give. */}
+                        {review.git.kind === "ok" ? ` · ${c.files} file${c.files === 1 ? "" : "s"}` : ""}
                       </span>
                     </span>
                   )}

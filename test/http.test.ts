@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -59,14 +59,15 @@ function gate(): Held & { readonly wait: () => Promise<void> } {
 
 /**
  * The real `Git`, whose next reading of a review's refs a test holds back or fails, as a slow or a broken git would. It
- * holds back the next reading of where a branch was cut the same way, records each count of a branch's commits, and
- * counts every call that reads git.
+ * holds back the next reading of where a branch was cut and the next resolving of a ref the same way, records each
+ * count of a branch's commits, and counts every call that reads git.
  */
 class TestGit extends Git {
   /** How many times git was asked anything at all. Every method `Git` has adds to it, so a test can say git was left alone. */
   asked = 0;
   #next: ((read: () => Promise<GitState>) => Promise<GitState>) | null = null;
   #nextCut: (() => Promise<void>) | null = null;
+  #nextResolve: (() => Promise<void>) | null = null;
   /** The commit of each branch git was asked to count ahead of a tip, in order. */
   readonly counted: string[] = [];
 
@@ -89,6 +90,13 @@ class TestGit extends Git {
   holdNextCut(): Held {
     const { asked, letGo, wait } = gate();
     this.#nextCut = wait;
+    return { asked, letGo };
+  }
+
+  /** Holds the next resolving of a ref back until `letGo`. */
+  holdNextResolve(): Held {
+    const { asked, letGo, wait } = gate();
+    this.#nextResolve = wait;
     return { asked, letGo };
   }
 
@@ -118,8 +126,11 @@ class TestGit extends Git {
     this.asked += 1;
     return super.repoOf(path);
   }
-  override resolve(repo: string, ref: string): Promise<string | null> {
+  override async resolve(repo: string, ref: string): Promise<string | null> {
     this.asked += 1;
+    const wait = this.#nextResolve;
+    this.#nextResolve = null;
+    if (wait !== null) await wait();
     return super.resolve(repo, ref);
   }
   override mergeBase(repo: string, a: string, b: string): Promise<string | null> {
@@ -168,8 +179,9 @@ async function setup(reader?: Git): Promise<Ctx> {
   return { repo, home, bridge, logged, ...(await serve(home, bridge, logged, reader)) };
 }
 
-async function serve(home: string, bridge: FakeBridge, logged: string[], reader?: Git): Promise<Pick<Ctx, "server" | "agentToken" | "url">> {
-  const server = await startServer({ home, bridge, git: reader, trackerMs: 0, log: (line) => logged.push(line) });
+/** With no `logged`, the server is given no log and keeps its own, as the app does. */
+async function serve(home: string, bridge: FakeBridge, logged: string[] | null, reader?: Git): Promise<Pick<Ctx, "server" | "agentToken" | "url">> {
+  const server = await startServer({ home, bridge, git: reader, trackerMs: 0, log: logged === null ? undefined : (line) => logged.push(line) });
   open.push(server);
   const api = readApi(home);
   if (api === null) throw new Error("the server wrote no api.json");
@@ -1340,6 +1352,59 @@ describe("a thread from an item", () => {
     expect(await pages(ctx, id)).toEqual([[1, null, null, "start_failed"]]);
   });
 
+  it("reads a thread Rob closed and reopened while its start waited on T3 as starting, with no second start, and as started once T3 answers", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    ctx.bridge.startMode = "hang";
+    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: "rename-helper" as never }, message: "Say what it helps with.", mode: "tip" });
+    await vi.waitFor(() => expect(ctx.bridge.held).toBe(1));
+    await act(ctx, id, { kind: "close_thread", thread: 1 as never });
+
+    const reopened = await act(ctx, id, { kind: "reopen_thread", thread: 1 as never });
+    expect(reopened.threads.map((t) => [t.n, t.thread, t.phase])).toEqual([[1, null, { kind: "starting" }]]);
+    expect(reopened.items[1]).toMatchObject({ id: "rename-helper", status: "thread" });
+    // The start is still waiting on T3, so there is nothing to start again.
+    expect(await bad(ui(ctx, "POST", `/v1/ui/reviews/${id}/actions`, { kind: "retry_start", thread: 1 }))).toEqual({
+      status: 409,
+      code: "invalid_action",
+      message: "Only a thread that failed to start can be started again.",
+    });
+    expect(ctx.bridge.held).toBe(1);
+
+    // T3 answers the one start it was asked for.
+    ctx.bridge.startMode = "deliver";
+    ctx.bridge.release();
+    await ctx.server.service.idle();
+    expect(await pages(ctx, id)).toEqual([[1, FIRST, FIRST_PAGE, "started"]]);
+    expect(ctx.bridge.started.map((start) => start.thread)).toEqual([FIRST]);
+  });
+
+  it("reads a start that broke as failed, with its reason, when Rob closed and reopened the thread while it waited on T3", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    ctx.bridge.startMode = "hang";
+    ctx.bridge.onStart = () => {
+      throw new Error("t3 fell over");
+    };
+    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: "rename-helper" as never }, message: "Say what it helps with.", mode: "tip" });
+    await vi.waitFor(() => expect(ctx.bridge.held).toBe(1));
+    await act(ctx, id, { kind: "close_thread", thread: 1 as never });
+    expect((await act(ctx, id, { kind: "reopen_thread", thread: 1 as never })).threads.map((t) => [t.n, t.thread, t.phase])).toEqual([[1, null, { kind: "starting" }]]);
+
+    ctx.bridge.release();
+    await ctx.server.service.idle();
+    const failed = await view(ctx, id);
+    expect(failed.threads.map((t) => [t.n, t.thread, t.phase])).toEqual([[1, null, { kind: "start_failed", error: "t3 fell over" }]]);
+    expect(failed.items[1]).toMatchObject({ id: "rename-helper", status: "failed" });
+
+    // That start is over, so Retry asks T3 again.
+    ctx.bridge.startMode = "deliver";
+    ctx.bridge.onStart = null;
+    await act(ctx, id, { kind: "retry_start", thread: 1 as never });
+    await ctx.server.service.idle();
+    expect(await pages(ctx, id)).toEqual([[1, FIRST, FIRST_PAGE, "started"]]);
+  });
+
   it("answers `review new --thread` while T3 has yet to say where the thread's page is, and stores the page once it does", async () => {
     const ctx = await setup();
     const thread = "5a000000-0000-4000-8000-0000000000aa" as ThreadId;
@@ -1701,7 +1766,10 @@ describe("settling a review", () => {
     expect(back.threads.map((t) => [t.n, t.phase.kind, t.work])).toEqual([[1, "closed", { branch: `review/${id}/rename-helper-1`, state: "empty", ahead: 0, files: [] }]]);
   });
 
-  it("tells no thread still waiting once Rob has brought the review back, when T3 was slow to take the first message", async () => {
+  /** The line the log keeps for a thread that a settle had yet to tell when Rob brought the review back. */
+  const broughtBackFirst = (id: ReviewId, n: number): string => `couldn't tell thread ${n} of review ${id} that the review is settled: Rob brought the review back first`;
+
+  it("tells no thread still waiting once Rob has brought the review back, and logs each of them, when T3 was slow to take the first message", async () => {
     const ctx = await setup();
     const id = await twoThreads(ctx);
     ctx.bridge.sendMode = "hang";
@@ -1711,13 +1779,55 @@ describe("settling a review", () => {
     ]);
     await vi.waitFor(() => expect(ctx.bridge.held).toBe(1));
     await bringBack(ctx, id);
+    // The first thread's message is already with T3. The second thread's never goes, and the log says so.
+    expect(ctx.logged).toEqual([broughtBackFirst(id, 2)]);
 
     // T3 takes the first message at last. The second thread is sent nothing, though it is still stored as closed.
     ctx.bridge.sendMode = "deliver";
     ctx.bridge.release();
     await ctx.server.service.idle();
     expect(ctx.bridge.sent).toEqual([{ thread: FIRST, message: settledMessage(id, 1) }]);
-    expect(ctx.logged).toEqual([]);
+    expect(ctx.logged).toEqual([broughtBackFirst(id, 2)]);
+  });
+
+  it("logs a thread that a bring back left untold once, and not again as lost to a quit when the app then closes", async () => {
+    const ctx = await setup();
+    const id = await twoThreads(ctx);
+    ctx.bridge.sendMode = "hang";
+    await settle(ctx, id);
+    await vi.waitFor(() => expect(ctx.bridge.held).toBe(1));
+    await bringBack(ctx, id);
+    expect(ctx.logged).toEqual([broughtBackFirst(id, 2)]);
+
+    // The app closes while T3 still holds the first message.
+    open.splice(open.indexOf(ctx.server), 1);
+    await ctx.server.close();
+    expect(ctx.logged).toEqual([broughtBackFirst(id, 2)]);
+    ctx.bridge.sendMode = "deliver";
+    ctx.bridge.release();
+    await ctx.server.service.idle();
+    expect(ctx.bridge.sent).toEqual([{ thread: FIRST, message: settledMessage(id, 1) }]);
+  });
+
+  it("tells nothing to a thread that a bring back left untold when Rob settles the review again while T3 still holds the first message", async () => {
+    const ctx = await setup();
+    const id = await twoThreads(ctx);
+    ctx.bridge.sendMode = "hang";
+    await settle(ctx, id);
+    await vi.waitFor(() => expect(ctx.bridge.held).toBe(1));
+    await bringBack(ctx, id);
+    // Both threads are stored as closed, so the second settle has no thread to tell.
+    expect(phases(await settle(ctx, id))).toEqual([
+      [2, SECOND, "closed"],
+      [1, FIRST, "closed"],
+    ]);
+
+    ctx.bridge.sendMode = "deliver";
+    ctx.bridge.release();
+    await ctx.server.service.idle();
+    // The log said the second thread was never told, and that holds. The first settle's sends don't pick it up again.
+    expect(ctx.bridge.sent).toEqual([{ thread: FIRST, message: settledMessage(id, 1) }]);
+    expect(ctx.logged).toEqual([broughtBackFirst(id, 2)]);
   });
 
   it("still tells each thread of a review Rob deleted while T3 was slow to take the first message", async () => {
@@ -1796,6 +1906,19 @@ describe("settling a review", () => {
     await ctx.server.service.idle();
     expect(ctx.bridge.sent).toEqual([]);
     expect(ctx.logged).toHaveLength(1);
+  });
+
+  it("keeps what the service logs in the home's server.log when the app is started with no log of its own", async () => {
+    const home = tempDir("review-home-");
+    const bridge = new FakeBridge();
+    const ctx: Ctx = { repo: makeReviewedRepo(), home, bridge, logged: [], ...(await serve(home, bridge, null)) };
+    const id = await seeded(ctx);
+    await act(ctx, id, general("Look at the whole of it."));
+    await ctx.server.service.idle();
+    ctx.bridge.sendMode = "fail";
+    await settle(ctx, id);
+    await ctx.server.service.idle();
+    expect(readFileSync(join(home, "server.log"), "utf8")).toBe(`couldn't tell thread 1 of review ${id} that the review is settled: t3 did not answer within 15 s\n`);
   });
 
   it("brings a review back as it was, reads git for it again, sends nothing and reopens no thread", async () => {
@@ -2156,6 +2279,21 @@ describe("deleting a review", () => {
     await ctx.server.service.idle();
   }
 
+  it("refuses the agent's token and leaves every row of the review, which the window's token then deletes", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    await settled(ctx, id);
+    const before = { review: 1, chapter: 2, item: 2, item_revision: 2, verdict: 0, draft: 0, thread: 0 };
+    expect(rows(ctx, id)).toEqual(before);
+
+    expect(await bad(call(ctx, ctx.agentToken, "DELETE", `/v1/ui/reviews/${id}`))).toMatchObject({ status: 401, code: "unauthorized" });
+    expect(rows(ctx, id)).toEqual(before);
+    expect((await good(ui<ReviewListing[]>(ctx, "GET", "/v1/ui/reviews"))).map((r) => r.id)).toEqual([id]);
+
+    expect(await good(remove(ctx, id))).toEqual({ deleted: id });
+    expect(rows(ctx, id)).toEqual(GONE);
+  });
+
   it("removes an image only an older revision of the deleted review names, and keeps one that only an older revision of another review names", async () => {
     const ctx = await setup();
     const own = await uploadImage(ctx, png(8, 6, [20, 120, 110]));
@@ -2262,6 +2400,50 @@ describe("deleting a review", () => {
     expect(await good(commit())).toMatchObject({ created: [], changed: ["app-constants"], unchanged: 0 });
     const written = await itemView(ctx, other, "app-constants");
     expect([written.revision.n, written.content.shots]).toEqual([2, [{ label: "The settings page", before: null, after: { blob: hash, name: "shot.png" }, same: false, note: null }]]);
+    expect(stored(ctx, hash)).toEqual([1, true]);
+  });
+
+  it("refuses an import that names an image a delete removed while the import waited on git, makes no review, and takes it once the image is uploaded again", async () => {
+    const slow = new TestGit();
+    const ctx = await setup(slow);
+    const shot = png(8, 6, [20, 120, 110]);
+    const hash = await uploadImage(ctx, shot);
+    // Only the settled review's words name the image.
+    const doomed = await pictured(ctx, { "shot.png": hash });
+    await settled(ctx, doomed);
+    const guide = {
+      path: ctx.repo.root,
+      title: "Feature Review Guide",
+      base: "main",
+      tip: "feature",
+      files: {
+        "review.json": manifest("guide", [{ n: 1, title: "Core", blurb: "" }], ["app-constants"]),
+        "items/app-constants/item.json": itemJson({ ...CONSTANTS, shots: [{ label: "The settings page", after: "shot.png" }] }),
+        "items/app-constants/shot.png": { blob: hash },
+      },
+    };
+    const importing = () => agent<ImportResult>(ctx, "POST", "/v1/agent/import", guide);
+    const reviews = async () => (await good(ui<ReviewListing[]>(ctx, "GET", "/v1/ui/reviews"))).map((r) => r.id);
+
+    const held = slow.holdNextResolve();
+    const waiting = importing();
+    await held.asked;
+    expect(await good(remove(ctx, doomed))).toEqual({ deleted: doomed });
+    held.letGo();
+    const refused = await waiting;
+    expect(refused.status).toBe(422);
+    expect(!refused.result.ok && refused.result.error.code === "validation_failed" && refused.result.error.issues.map((i) => [i.code, i.message])).toEqual([
+      ["missing_image", `image ${hash} was named but never uploaded; run the commit again`],
+    ]);
+    expect(await reviews()).toEqual([]);
+    expect(stored(ctx, hash)).toEqual([0, false]);
+
+    // The image is uploaded again, and the same guide comes in as a review.
+    await uploadImage(ctx, shot);
+    const imported = await good(importing());
+    expect(imported).toMatchObject({ items: 1, approved: 0, drafts: 0 });
+    expect(await reviews()).toEqual([imported.review.id]);
+    expect((await itemView(ctx, imported.review.id, "app-constants")).content.shots).toEqual([{ label: "The settings page", before: null, after: { blob: hash, name: "shot.png" }, same: false, note: null }]);
     expect(stored(ctx, hash)).toEqual([1, true]);
   });
 });

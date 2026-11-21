@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { appendFileSync, mkdirSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
@@ -9,7 +9,7 @@ import type { Git } from "../core/git";
 import { DEFAULT_SETTINGS, type AppSettings } from "../core/prefs";
 import { Reviews } from "../core/reviews";
 import type { AgentBridge } from "../core/types";
-import { blobsDir, cliPath, dbFile, packageVersion, reviewHome, writeApi } from "./appData";
+import { blobsDir, cliPath, dbFile, logFile, packageVersion, reviewHome, writeApi } from "./appData";
 import { createHttpHandler } from "./http";
 
 const TRACKER_MS = 3000;
@@ -28,7 +28,7 @@ export type ServerOptions = {
   readonly skill?: SkillHost;
   /** Called with the stored settings once the database opens, before the server listens, and again on each change. */
   readonly onSettings?: (settings: AppSettings) => void;
-  /** Takes each line the service logs, for tests that read one. Without it the lines go to stderr, which `server.log` keeps. */
+  /** Takes each line the service logs, for tests that read one. Without it each line is kept in the home's `server.log`. */
   readonly log?: (line: string) => void;
 };
 
@@ -50,6 +50,25 @@ function agentHomeOf(home: string): string | null {
   return resolve(home).toLowerCase() === resolve(fallback).toLowerCase() ? null : resolve(home);
 }
 
+/**
+ * The service's log when none is passed. Each line is appended to the home's `server.log`, so it is kept however the
+ * app was started. A terminal on stderr gets the line too, for a developer who is watching one. The `review` CLI points
+ * stderr at the same file, which is no terminal, so a launch by it writes a line once. A line the file won't take goes
+ * to stderr, since a log must not fail what it reports.
+ */
+function logTo(home: string): (line: string) => void {
+  const file = logFile(home);
+  return (line) => {
+    let kept = true;
+    try {
+      appendFileSync(file, `${line}\n`);
+    } catch {
+      kept = false;
+    }
+    if (!kept || process.stderr.isTTY) console.error(line);
+  };
+}
+
 export async function startServer(options: ServerOptions = {}): Promise<RunningServer> {
   const home = options.home ?? reviewHome();
   mkdirSync(blobsDir(home), { recursive: true });
@@ -61,7 +80,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     git: options.git,
     cli,
     agentHome: agentHomeOf(home),
-    log: options.log,
+    log: options.log ?? logTo(home),
   });
   const agentToken = token();
   const uiToken = token();

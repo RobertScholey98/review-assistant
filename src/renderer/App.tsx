@@ -32,11 +32,13 @@ type Nav = { readonly kind: "home" } | { readonly kind: "review"; readonly id: R
 export function App({ api }: { api: Api }) {
   const [prefs, setPrefs] = useState<UiPrefs | null>(null);
   useEffect(() => void api.prefs().then((r) => setPrefs(r.ok ? r.data : NO_PREFS)), [api]);
+  // One save goes at a time, in the order Rob made them. Two that crossed on the way could leave the older list of folds stored.
+  const saving = useRef<Promise<unknown>>(Promise.resolve());
   const savePrefs = useCallback(
     (patch: UiPrefsPatch) => {
       setPrefs((p) => applyPrefs(p ?? NO_PREFS, patch));
       // Not keeping a layout is no reason to interrupt Rob, so a failed save says nothing.
-      void api.setPrefs(patch);
+      saving.current = saving.current.then(() => api.setPrefs(patch));
     },
     [api],
   );

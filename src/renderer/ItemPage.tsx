@@ -460,7 +460,7 @@ export function ItemPage({
         </div>
         <p className="text-xs text-fg-muted" data-item-written>
           {written}
-          {item.revision.note !== null && item.revision.thread !== null ? ` · ${item.revision.note}` : ""}
+          {item.revision.note !== null && item.revision.thread !== null ? ` · ${plainProse(item.revision.note)}` : ""}
           {earlier === null ? "" : ` · ${earlier}`}
         </p>
         <p className="max-w-sheet text-base/relaxed wrap-anywhere" data-section="summary" data-item-summary>
@@ -472,6 +472,7 @@ export function ItemPage({
         <div className="grid min-w-0 gap-4 rounded-lg bg-card p-4 shadow-xs ring-1 ring-border" data-skim>
           {shot !== null && (
             <div className="grid min-w-0 gap-2" data-section="shot">
+              <h2 className="sr-only">Screenshot</h2>
               {shot.pair !== null && pair(shot.pair, 0)}
               {shot.reason !== null && (
                 <p className="text-sm text-fg-muted" data-no-shots>
@@ -495,7 +496,7 @@ export function ItemPage({
                           <Prose text={question} />
                         </p>
                         {!settled && (
-                          <Button variant="ghost" size="xs" onClick={() => onAsk(`> ${question}\n\n`)} data-answer>
+                          <Button variant="ghost" size="xs" aria-label={`Answer: ${plainProse(question)}`} onClick={() => onAsk(`> ${question}\n\n`)} data-answer>
                             <MessageSquarePlus aria-hidden />
                             Answer
                           </Button>

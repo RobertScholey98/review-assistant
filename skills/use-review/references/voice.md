@@ -26,6 +26,8 @@ Order the item for that page:
 | `open` | 3 questions |
 | `excerpts` | 3 excerpts |
 
+A title is counted as Rob reads it, without the backticks around its code.
+
 Cut an item that runs over a limit. If the cut would lose something Rob needs, the item holds two decisions, so split it into two items.
 
 ## Voice
@@ -35,7 +37,7 @@ Cut an item that runs over a limit. If the cut would lose something Rob needs, t
 - Say what the code does, and leave out how it feels. Give the mechanism or a number, as in "a rejected save leaves every field as typed".
 - Give as many points as there are. A list padded to three, or cut to three, reads as a formula.
 - State the point directly. Leave out the frame "not just X, but Y".
-- Use no em dash, and no en dash as a dash. End the sentence, or use a comma. An en dash inside a range of numbers is fine.
+- Use no em dash, and no en dash as a dash. End the sentence, or use a comma. An en dash with no space on either side, as in a range of numbers, is fine.
 - Use straight quotes, never curly ones.
 - Start a line with its sentence. A bold label and a colon, such as `**Why:**`, adds nothing the sentence can't say.
 - Pick the plain word, such as "use", "help", "many" and "show".
@@ -60,6 +62,6 @@ The checks also skip Rob's own words in a quote's `answer`, which you copy exact
 `review validate` and `review commit` print two warnings for these rules:
 
 - `over_limit` says a title, a summary, `open` or `excerpts` is past its limit.
-- `style` says a field holds an em dash, an en dash used as a dash, a curly quote, a banned word or a bold label that opens a line. The message names what it found, and the pointer names the field.
+- `style` says a field holds an em dash, an en dash used as a dash, a curly quote, a banned word or a bold label that opens a line. The message names what it found, and the pointer names the field. A field draws one `style` warning for each rule it breaks, and the warning names the first break. Fix it and validate again to see the next.
 
 A warning never blocks a commit. A clean validate is still the bar, so fix each warning you caused and validate again before you commit. The checks can't see a passive sentence, a padded list or a vague claim. Catch those yourself.

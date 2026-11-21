@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import { readArtifact } from "../core/importArtifact";
 import { MODE_LABEL } from "../core/machines";
-import { reviewHome, readApi, type ApiInfo } from "../server/appData";
+import { logFile, reviewHome, readApi, type ApiInfo } from "../server/appData";
 import {
   imageType,
   parseItemId,
@@ -75,7 +75,7 @@ async function healthy(api: ApiInfo): Promise<boolean> {
 
 function launch(home: string): void {
   const root = repoRoot();
-  const log = openSync(join(home, "server.log"), "a");
+  const log = openSync(logFile(home), "a");
   const headless = process.env.REVIEW_APP === "headless";
   // An installed app would run this CLI on its own Electron binary in node mode, and that binary is then the app.
   const electron = process.versions.electron !== undefined ? process.execPath : (createRequire(join(root, "package.json"))("electron") as string);
@@ -131,7 +131,7 @@ async function connect(): Promise<ApiInfo | Failure> {
   } finally {
     if (owner) rmQuietly(lock);
   }
-  return { code: "unavailable", message: `Review Assistant didn't start within ${START_TIMEOUT_MS / 1000} s; see ${join(home, "server.log")}` };
+  return { code: "unavailable", message: `Review Assistant didn't start within ${START_TIMEOUT_MS / 1000} s; see ${logFile(home)}` };
 }
 
 async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<Result<T>> {

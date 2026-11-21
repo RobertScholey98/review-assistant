@@ -95,7 +95,7 @@ t3 thread send <thread id> -
 - The id goes on the command line, so the bridge checks it against the thread id pattern first. The message travels on stdin.
 - It never passes `--wait`, so it doesn't wait for the agent's reply.
 - The call gets 15 s. It counts as sent when the command exits 0, and the bridge reads nothing it prints.
-- A send that fails or times out is written to `server.log` and dropped. Nothing sends it again.
+- A send that fails or times out is written to `server.log` in the app's home, however the app was started, and dropped. Nothing sends it again.
 - The message's first line ends `· settled`, and the skill has the agent settle its own T3 thread. The CLI has no command that settles one.
 
 Observed on 2026-11-21: all three agents, the Codex one included, found T3's thread-organize tool and called its settle action on their own thread. `thread show` then read `settled: true` with a `settledAt` time, and `archived` stayed `false`.

@@ -103,6 +103,8 @@ const LATER = "2026-01-02T00:00:00.000Z";
 /** Between `AT` and `LATER`, when Rob closed a thread of the review he then put away. */
 const NOON = "2026-01-01T12:00:00.000Z";
 const START_ERROR = "t3 did not answer within 15 s";
+/** What a start reads once the app has closed before T3 answered it. */
+const UNANSWERED = "Review Assistant closed before T3 answered. Look in T3 before retrying, in case the thread did start.";
 const CONTENT = JSON.stringify({
   chapter: 1,
   title: "Constants grow a fourth",
@@ -144,7 +146,11 @@ const ITEM_THREAD = {
   active_at: LATER,
 };
 
-/** A v0.1 database in a new home: one review of a real repo, a thread for each thing a snapshot could hold, one note, and an item with all that hangs on it. */
+/**
+ * A v0.1 database in a new home: one review of a real repo, a thread for each thing a snapshot could hold, one note, and
+ * an item with all that hangs on it. A second review was put away on `LATER`, with one thread started and one still
+ * starting when the app closed.
+ */
 function v1Home(): { home: string; dbPath: string } {
   const repo = makeReviewedRepo();
   const home = tempDir("review-migrate-");
@@ -152,7 +158,9 @@ function v1Home(): { home: string; dbPath: string } {
   const old = new DatabaseSync(dbPath);
   old.exec(V1);
   old.prepare("INSERT INTO project(id, repo_git, repo_path, name, created_at) VALUES (?, ?, ?, ?, ?)").run("p_0123456789ab", join(repo.root, ".git"), repo.root, "shop", AT);
-  old.prepare("INSERT INTO review(id, project_id, title, base, tip, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(REVIEW, "p_0123456789ab", "Feature work", "main", "feature", AT);
+  const review = old.prepare("INSERT INTO review(id, project_id, title, base, tip, created_at, archived_at) VALUES (?, 'p_0123456789ab', ?, 'main', 'feature', ?, ?)");
+  review.run(REVIEW, "Feature work", AT, null);
+  review.run(SHELVED, "Put away in January", AT, LATER);
   const thread = old.prepare(
     `INSERT INTO thread(review_id, n, purpose, thread_id, title, message, mode, state, snapshot_json, lost_at, check_error, checked_at, created_at, active_at)
      VALUES (?, ?, 'general', ?, ?, ?, 'tip', ?, ?, ?, ?, ?, ?, ?)`,
@@ -164,6 +172,8 @@ function v1Home(): { home: string; dbPath: string } {
   thread.run(REVIEW, 5, T3(5), "A snapshot with no link", "Five.", "started", JSON.stringify({ thread: { threadId: T3(5), title: "Seen in T3" }, messages: [] }), null, null, AT, AT, AT);
   thread.run(REVIEW, 6, T3(6), "A snapshot with an empty link", "Six.", "started", JSON.stringify({ thread: { link: "" } }), null, null, AT, AT, AT);
   thread.run(REVIEW, 7, T3(7), "A snapshot whose link isn't words", "Seven.", "started", JSON.stringify({ thread: { link: 7 } }), null, null, AT, AT, AT);
+  thread.run(SHELVED, 1, T3(9), "Left open when it was put away", "Nine.", "started", null, null, null, null, AT, AT);
+  thread.run(SHELVED, 2, null, "Still starting when it was put away", "Ten.", "starting", null, null, null, null, AT, AT);
   // Its snapshot's link is one no browser opens.
   old
     .prepare(
@@ -386,7 +396,7 @@ describe("a database from v0.1", () => {
     ]);
     expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'thread' AND sql IS NOT NULL").all()).toEqual([{ name: "thread_by_t3" }]);
     // A link that wasn't the address of a web page is no link at all, not an empty one.
-    expect(db.prepare("SELECT n, link FROM thread ORDER BY n").all().map((t) => [t.n, t.link])).toEqual([
+    expect(db.prepare("SELECT n, link FROM thread WHERE review_id = ? ORDER BY n").all(REVIEW).map((t) => [t.n, t.link])).toEqual([
       [1, LINK],
       [2, null],
       [3, null],
@@ -425,8 +435,12 @@ describe("a database from v0.1", () => {
     const copy = new DatabaseSync(join(home, "review.v1.db"));
     expect(copy.prepare("PRAGMA user_version").get()).toEqual({ user_version: 1 });
     expect(copy.prepare("SELECT text FROM note").all()).toEqual([{ text: "Running the unit tests" }]);
-    expect(copy.prepare("SELECT snapshot_json FROM thread WHERE n = 1").get()).toEqual({ snapshot_json: SNAPSHOT });
-    expect(copy.prepare("SELECT count(*) AS threads FROM thread").get()).toEqual({ threads: 8 });
+    expect(copy.prepare("SELECT snapshot_json FROM thread WHERE review_id = ? AND n = 1").get(REVIEW)).toEqual({ snapshot_json: SNAPSHOT });
+    expect(copy.prepare("SELECT count(*) AS threads FROM thread").get()).toEqual({ threads: 10 });
+    expect(copy.prepare("SELECT id, archived_at FROM review ORDER BY id").all()).toEqual([
+      { id: SHELVED, archived_at: LATER },
+      { id: REVIEW, archived_at: null },
+    ]);
     copy.close();
   });
 
@@ -498,8 +512,45 @@ describe("a database from v0.1", () => {
       "closed_at",
       "active_at",
     ]);
-    expect(db.prepare("SELECT snapshot_json FROM thread WHERE n = 1").get()).toEqual({ snapshot_json: SNAPSHOT });
+    expect(db.prepare("SELECT snapshot_json FROM thread WHERE review_id = ? AND n = 1").get(REVIEW)).toEqual({ snapshot_json: SNAPSHOT });
     db.close();
+  });
+
+  it("closes each thread of a review put away then, as of when it was put away, and notes the start T3 never answered", async () => {
+    const { home, dbPath } = v1Home();
+    let service = open(home);
+    await service.idle();
+    const shelved = await service.view(SHELVED);
+    expect(shelved.ok && [shelved.data.review.settledAt, shelved.data.git, shelved.data.threads.map((t) => [t.n, t.thread, t.phase])]).toEqual([
+      LATER,
+      { kind: "unavailable", reason: "settled" },
+      [
+        [2, null, { kind: "closed" }],
+        [1, T3(9), { kind: "closed" }],
+      ],
+    ]);
+    service.close();
+
+    // Both came over closed as of when the review was put away. The one T3 never answered has the note, which the open
+    // gave it after the migration closed it.
+    const db = new DatabaseSync(dbPath);
+    expect(db.prepare("SELECT n, thread_id, state, error, closed_at FROM thread WHERE review_id = ? ORDER BY n").all(SHELVED)).toEqual([
+      { n: 1, thread_id: T3(9), state: "closed", error: null, closed_at: LATER },
+      { n: 2, thread_id: null, state: "closed", error: UNANSWERED, closed_at: LATER },
+    ]);
+    db.close();
+
+    // Brought back and reopened, that thread reads as a failed start with the note, and the other as started.
+    service = open(home);
+    await service.act(SHELVED, { kind: "settle", settled: false });
+    await service.act(SHELVED, { kind: "reopen_thread", thread: 1 as ThreadN });
+    const reopened = await service.act(SHELVED, { kind: "reopen_thread", thread: 2 as ThreadN });
+    expect(reopened.ok && reopened.data.threads.map((t) => [t.n, t.thread, t.phase])).toEqual([
+      [2, null, { kind: "start_failed", error: UNANSWERED }],
+      [1, T3(9), { kind: "started" }],
+    ]);
+    await service.idle();
+    service.close();
   });
 });
 

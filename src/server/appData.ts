@@ -40,6 +40,9 @@ export const blobsDir = (home: string): string => join(home, "blobs");
 
 export const dbFile = (home: string): string => join(home, "review.db");
 
+/** Where the service's log lines are kept. A launch by the `review` CLI points the app's stderr at it too. */
+export const logFile = (home: string): string => join(home, "server.log");
+
 /** Null when the file is missing or isn't one the server wrote. */
 export function readApi(home: string): ApiInfo | null {
   try {

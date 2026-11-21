@@ -110,6 +110,12 @@ try {
   same(await codeIn(page.locator('[data-chapter="2"] [data-chapter-label]'), "When get() fails", "the chapter's row in the sidebar"), [], "the code in a chapter row's title");
   say("a chapter's title is one plain line on its card and in the sidebar, and its blurb draws what sits between backticks as code");
 
+  step = "what a chapter's card counts";
+  /** What each chapter's card counts under its meter, in chapter order. A chapter still to come has no such line. */
+  const chapterCounts = () => page.locator("[data-overview] [data-chapter-count]").allInnerTexts();
+  same(await chapterCounts(), ["1 of 4 approved · 2 in a thread · 1 changed · 6 files", "0 of 4 approved · 2 in a thread · 7 files"], "what the chapter cards count while git is read");
+  say("a chapter's card counts its items and its files while git is read");
+
   const listed = page.locator('[data-overview] [data-section="threads"] [data-thread]');
   await listed.first().waitFor();
   if ((await listed.count()) !== 5) throw new Error(`the overview lists ${await listed.count()} threads, not 5`);
@@ -359,8 +365,7 @@ try {
 
   step = "an item with no screenshot, and a banner";
   same(await sections(), ["summary", "shot", "risk", "ruling", "excerpts", "weigh", "tests", "files"], "the sections of an item with no screenshot and no question");
-  const reason = await section("shot").innerText();
-  if (reason !== "The buttons show in every other item's screenshots.") throw new Error(`where the screenshot goes the page reads "${reason}"`);
+  same([await section("shot").getByRole("heading").innerText(), await section("shot").locator("[data-no-shots]").innerText()], ["Screenshot", "The buttons show in every other item's screenshots."], "where the screenshot goes");
   const cost = section("risk").locator("li").first();
   same([await cost.innerText(), await cost.locator("code").allInnerTexts()], ["Callers that passed outline now fail to compile until they drop it.", ["outline"]], "a cost that names code");
   const bannerFirst = await itemPage.evaluate((el) => {
@@ -571,6 +576,18 @@ try {
   await shot("14-files");
   say("the items list has no filter chips, and the file map keeps its own");
 
+  step = "an item's title under its file in the file map";
+  for (const dir of ["src", "src/components"]) {
+    const row = page.locator(`[data-tree-dir="${dir}"]`);
+    if ((await row.count()) === 1 && (await row.getAttribute("aria-expanded")) === "false") await row.click();
+  }
+  const noticeFile = page.locator('[data-tree-file="src/components/Notice.tsx"]');
+  await noticeFile.click();
+  same(await codeIn(page.locator('[data-file-item="toast-becomes-notice"]'), renamed, "the item under its file"), [], "the code in a file map row's title");
+  await noticeFile.click();
+  await page.locator("[data-viewer]").waitFor({ state: "detached" });
+  say("the file map lists an item under its file by a title that is one plain line");
+
   await page.locator("[data-review-panel-head] [data-overview]").click();
   const banner = page.locator('[data-overview] [data-banner="uncovered"]');
   await banner.locator("[data-start-cover]").click();
@@ -723,6 +740,8 @@ try {
   if (!calloutText.includes("This review is settled") || !calloutText.includes("Its diffs are not read while it is settled")) throw new Error(`the callout reads "${calloutText}"`);
   if ((await page.locator("[data-overview] [data-settle-review]").count()) !== 0) throw new Error("a settled review still offers Settle");
   if ((await page.locator('[data-overview] [data-banner="git"]').count()) !== 0) throw new Error("a settled review says git can't read its branches");
+  // Git isn't read for a settled review, so a card has no file count to give, and gives none in place of "0 files".
+  same(await chapterCounts(), ["3 of 4 approved", "0 of 4 approved"], "what a settled review's chapter cards count");
   await shot("20-overview-settled");
   await openItem("retry-with-backoff");
   const words = await page.locator("[data-item-summary]").innerText();
@@ -734,7 +753,7 @@ try {
   if (!(await bar.locator("[data-approve]").isDisabled())) throw new Error("Approve is still on for a settled review");
   if ((await foot.locator("[data-thread-reopen], [data-thread-close], [data-thread-retry]").count()) !== 0) throw new Error("a settled review's thread offers Reopen, Close or Retry");
   await shot("21-item-settled");
-  say("a settled review's overview says so and offers Bring back and Delete, and its items show their words with the verdict bar and the composer off");
+  say("a settled review's overview says so, offers Bring back and Delete and gives no file count on a chapter's card, and its items show their words with the verdict bar and the composer off");
 
   step = "a settled item's layout";
   await openItem("spinner-busy-state");

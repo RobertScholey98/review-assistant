@@ -106,7 +106,7 @@ export type ReviewsOptions = {
   /** The app's home when it isn't the default, which an agent must be told since T3 gives it its own environment. */
   readonly agentHome?: string | null;
   readonly now?: () => Date;
-  /** Takes a line for the server log. It goes to stderr when none is given, which is what the log keeps. */
+  /** Takes a line for the server log. The server passes one that writes `server.log`. With none, the line goes to stderr. */
   readonly log?: (line: string) => void;
 };
 
@@ -153,6 +153,8 @@ const newReviewId = (): ReviewId => {
 /** Whether a thread is starting or started: open, and not a start that failed. */
 const underWay = (thread: ThreadNow): boolean => thread.phase.kind === "starting" || thread.phase.kind === "started";
 const scopeOf = (row: ThreadRow): ThreadScope => (row.item !== null ? { kind: "item", item: row.item } : { kind: "review", purpose: row.purpose ?? "general" });
+/** How the service names one thread's start among those in flight. */
+const startKey = (review: ReviewId, n: ThreadN): string => `${review}\0${n}`;
 
 /** Whether two items list the same files, in any order. */
 const sameFiles = (a: readonly string[], b: readonly string[]): boolean => {
@@ -182,6 +184,8 @@ export class Reviews {
   readonly #watched = new Map<ReviewId, number>();
   readonly #signatures = new Map<ReviewId, { at: number; signature: string }>();
   readonly #launches = new Set<Promise<void>>();
+  /** The thread starts in flight, each as `startKey` names it. `#launch` alone adds one, and takes it out when the start is over. */
+  readonly #starting = new Set<string>();
   /** The last of Rob's actions, or a delete, still running or waiting on each review, which the next one waits for. A `check` is never among them. */
   readonly #acting = new Map<ReviewId, Promise<unknown>>();
   /** The folder T3 last took a start from, by project, so the next start goes there first. */
@@ -748,6 +752,8 @@ export class Reviews {
   }
 
   #launch(id: ReviewId, n: ThreadN): void {
+    const key = startKey(id, n);
+    this.#starting.add(key);
     const run = this.#startInT3(id, n).catch((e: unknown) => {
       // Only a start T3 never answered for has failed. A thread T3 answered for keeps its id. One Rob closed, or a settle
       // did, stays closed, and keeps the reason so that reopening it shows why it has no thread.
@@ -758,7 +764,7 @@ export class Reviews {
       this.#store.updateThread(id, n, thread.state === "starting" ? { state: "start_failed", error } : { error });
       this.#changed(id);
     });
-    this.#track(run);
+    this.#track(run.finally(() => this.#starting.delete(key)));
   }
 
   async #startInT3(id: ReviewId, n: ThreadN): Promise<void> {
@@ -853,9 +859,10 @@ export class Reviews {
    * settle has answered. A thread T3 never gave an id gets nothing. A send that fails is logged and dropped: nothing
    * retries it, and the review stays settled.
    *
-   * T3 can be slow, so each send looks again first. Once Rob has brought the review back, no thread still waiting is
-   * told, and neither is one no longer stored as closed. A review deleted since the settle has no rows to look at, and
-   * its threads are told all the same. Once the app closes nothing more is sent, and `close` logs the threads left.
+   * T3 can be slow, so each send looks again first. Bring back takes the threads still waiting out of `#untold` and
+   * logs them, and a thread no longer there is not told, even when Rob has settled the review again by then. Neither
+   * is one no longer stored as closed. A review deleted since the settle has no rows to look at, and its threads are
+   * told all the same. Once the app closes nothing more is sent, and `close` logs the threads left.
    */
   #tellSettled(id: ReviewId, closed: readonly ThreadRow[]): void {
     const waiting = closed.flatMap((row): Untold[] => (row.threadId === null ? [] : [{ review: id, n: row.n, thread: row.threadId }]));
@@ -864,16 +871,13 @@ export class Reviews {
       await new Promise<void>((answered) => setImmediate(answered));
       for (const one of waiting) {
         if (this.#closed) return;
-        this.#untold.delete(one);
-        const review = this.#store.review(id);
-        if (review !== null && review.settledAt === null) break;
-        if (review !== null && this.#store.thread(id, one.n)?.state !== "closed") continue;
+        if (!this.#untold.delete(one)) continue;
+        if (this.#store.review(id) !== null && this.#store.thread(id, one.n)?.state !== "closed") continue;
         const sent = await this.#bridge
           .send(one.thread, formatSettledMessage({ review: id, thread: one.n }))
           .catch((e: unknown): SendResult => ({ kind: "failed", error: e instanceof Error ? e.message : String(e) }));
         if (sent.kind === "failed") this.#log(`couldn't tell thread ${one.n} of review ${id} that the review is settled: ${sent.error}`);
       }
-      for (const one of waiting) this.#untold.delete(one);
     };
     this.#track(run());
   }
@@ -1007,8 +1011,11 @@ export class Reviews {
         if (row === null) return noThread(action.thread);
         // Removing an item closes its threads for good, and only a page that is out of date still offers one for reopening.
         if (row.item !== null && this.#store.item(id, row.item) === null) return fail("invalid_action", `Thread ${row.n}'s item was removed, so it can't be reopened.`);
-        // What it goes back to is what it was: started when T3 has a thread for it, else a start that failed.
-        if (row.state === "closed") this.#store.updateThread(id, row.n, { state: row.threadId !== null ? "started" : "start_failed", closedAt: null });
+        // It goes back to what it was. That is started when T3 has a thread for it, starting while its start still waits
+        // on T3, and otherwise a start that failed. A start in flight must not read as failed, since Retry would then
+        // ask T3 for a second thread.
+        const was = row.threadId !== null ? "started" : this.#starting.has(startKey(id, row.n)) ? "starting" : "start_failed";
+        if (row.state === "closed") this.#store.updateThread(id, row.n, { state: was, closedAt: null });
         this.#changed(id);
         return ok(null);
       }
@@ -1044,6 +1051,13 @@ export class Reviews {
         if (action.settled === (review.settledAt !== null)) return ok(null);
         if (!action.settled) {
           this.#store.updateReview(id, { settledAt: null });
+          // The threads a settle was still to tell are told nothing now. They stay stored as closed, so a later settle
+          // tells them nothing either, and the log is the one record that they never heard.
+          for (const one of [...this.#untold]) {
+            if (one.review !== id) continue;
+            this.#untold.delete(one);
+            this.#log(`couldn't tell thread ${one.n} of review ${id} that the review is settled: Rob brought the review back first`);
+          }
           // Git is read for it again, and the tracker's first look at it says so. No thread reopens.
           this.#live.delete(id);
           this.#signatures.delete(id);
@@ -1447,6 +1461,10 @@ export class Reviews {
     } catch {
       blobsAt = null;
     }
+    // The delete of a review in that wait may have removed an image this guide names, when only that review's words
+    // named it. Nothing below waits, so an image found here is there through the write.
+    const removed = this.#missingImages(copy);
+    if (removed.length > 0) return { ok: false, error: { code: "validation_failed", message: `${removed.length} problem${removed.length === 1 ? "" : "s"} in the guide`, issues: removed } };
     const listed = copy.order.filter((item) => ids.has(item));
     const order = [...listed, ...copy.items.map((i) => i.id).filter((item) => !listed.includes(item))];
     const path = copy.path === null || copy.path.length === 0 ? null : copy.path;

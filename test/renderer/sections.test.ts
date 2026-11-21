@@ -101,6 +101,7 @@ describe("foldsOf", () => {
     expect(previews({ notRuled: ["The banner's wording."] })).toEqual([["ruling", "1 decided without a ruling"]]);
     expect(previews({ shots: [shot("The banner."), shot("The banner in dark.")] })).toEqual([["shots", "1 more pair"]]);
     expect(previews({ arch: { caption: null, before: null, after: { kind: "text", src: "form -> banner" } } })).toEqual([["arch", "Before and after diagrams"]]);
+    expect(previews({ arch: { caption: null, before: null, after: null } })).toEqual([]);
     expect(previews({ excerpts: [{ file: "src/orders/OrderForm.tsx", caption: "The catch block.", before: null, after: "setFailure(error);" }] })).toEqual([["excerpts", "1 excerpt in 1 file"]]);
     expect(previews({ pros: ["What you typed survives."] })).toEqual([["weigh", "1 for · 0 against"]]);
     expect(previews({ tests: [{ file: "src/orders/OrderForm.test.tsx", name: "keeps the form", kind: null, proves: "The fields stay.", mutation: null }] })).toEqual([["tests", "1 test"]]);

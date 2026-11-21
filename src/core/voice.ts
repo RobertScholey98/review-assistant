@@ -99,8 +99,12 @@ export type StyleRule = "em_dash" | "en_dash" | "curly_quote" | "banned_word" | 
 /** One thing `style` found in a piece of prose: the rule, the text that broke it, and the message that names it. */
 export type StyleFinding = { readonly rule: StyleRule; readonly found: string; readonly message: string };
 
-/** A banned word with its plain endings: `s`, `es`, `d`, `ed` and `ing`. A word that ends in `e` drops it before `ing`. */
-const forms = (word: string): string => `${word}(?:s|es|d|ed|ing)?${word.endsWith("e") ? `|${word.slice(0, -1)}ing` : ""}`;
+/**
+ * A banned word with its plain endings: `s`, `es`, `d`, `ed` and `ing`. A word that ends in `e` drops it before `ing`, and one
+ * that ends in `y` swaps it for `ies`.
+ */
+const forms = (word: string): string =>
+  `${word}(?:s|es|d|ed|ing)?${word.endsWith("e") ? `|${word.slice(0, -1)}ing` : ""}${word.endsWith("y") ? `|${word.slice(0, -1)}ies` : ""}`;
 
 /** Each rule finds the first text that breaks it and says so. `find` reads prose with its inline code already out. */
 const STYLE_RULES: readonly { readonly rule: StyleRule; readonly find: RegExp; readonly say: (found: string) => string }[] = [
@@ -150,7 +154,8 @@ export function voiceIssues(content: ItemContent<unknown>, file: string): Issue[
   const warn = (code: "over_limit" | "style", message: string, pointer: string): Issue => issue(code, message, { file, pointer, severity: "warning" });
   const issues: Issue[] = [];
 
-  const characters = Array.from(content.title).length;
+  // A title is counted as Rob reads it, so the backticks around its code cost nothing.
+  const characters = Array.from(plainProse(content.title)).length;
   if (characters > LIMITS.title) issues.push(warn("over_limit", `the title is ${characters} characters, over the limit of ${LIMITS.title}; cut it`, "/title"));
   const sentences = sentenceCount(content.summary);
   if (sentences > LIMITS.summarySentences) {

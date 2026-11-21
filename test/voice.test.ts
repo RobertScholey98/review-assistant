@@ -37,6 +37,11 @@ describe("over_limit", () => {
     expect(found({ title: "a".repeat(91) })).toEqual([["over_limit", "/title", "the title is 91 characters, over the limit of 90; cut it"]]);
   });
 
+  it("counts a title as it shows, without the backticks around its code", () => {
+    expect(found({ title: `\`Toast\` is renamed \`Notice\` ${"a".repeat(66)}` })).toEqual([]);
+    expect(found({ title: `\`Toast\` is renamed \`Notice\` ${"a".repeat(67)}` })).toEqual([["over_limit", "/title", "the title is 91 characters, over the limit of 90; cut it"]]);
+  });
+
   it("warns about a summary over 3 sentences", () => {
     expect(found({ summary: "A save can fail. The form stays. A banner says why." })).toEqual([]);
     expect(found({ summary: "A save can fail. The form stays. A banner says why. Save works again." })).toEqual([
@@ -179,6 +184,7 @@ describe("style", () => {
     expect(found({ summary: "Two stores are interplaying." })).toEqual([["style", "/summary", '"interplaying" is a banned word; use a plain one']]);
     expect(found({ summary: "Additionally, the form stays." })).toEqual([["style", "/summary", '"Additionally" is a banned word; use a plain one']]);
     expect(found({ summary: "The form is leveraging the store." })).toEqual([["style", "/summary", '"leveraging" is a banned word; use a plain one']]);
+    expect(found({ summary: "Two tapestries hang there." })).toEqual([["style", "/summary", '"tapestries" is a banned word; use a plain one']]);
     expect(found({ summary: "The delvers praised its robustness and its enhancement." })).toEqual([]);
   });
 
