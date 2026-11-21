@@ -849,9 +849,9 @@ export function DiveLayer({
   const box = useRef("");
   /**
    * The dives whose words are on their way to T3, which are said to be sent only once T3 has them, with how many of
-   * Rob's messages each dive showed when the last one was sent.
+   * Rob's messages each dive showed at the first of them, and how many it must show by then.
    */
-  const sent = useRef(new Map<DiveN, number>());
+  const sent = useRef(new Map<DiveN, { readonly base: number; readonly need: number }>());
   /** The dive whose row or chat last held the focus. */
   const focused = useRef<number | null>(null);
   /** The dive to put the focus on once the page shows it. */
@@ -941,20 +941,28 @@ export function DiveLayer({
     const n = open.n ?? (await starts.current.get(open.id)) ?? null;
     if (n === null) return "The dive didn't start, so these words were not sent.";
     const action: RobAction = { kind: "answer_dive", dive: n, key: crypto.randomUUID(), text, replyTo };
+    // Each send raises the count of Rob's messages the dive must show before any is called sent, so a second send
+    // made before the view shows the first is waited for too.
     const dive = state.current.dives.find((other) => other.n === n);
-    sent.current.set(n, dive?.state === "open" ? dive.turns.filter((turn) => turn.kind !== "question").length : 0);
+    const shows = dive?.state === "open" ? dive.turns.filter((turn) => turn.kind !== "question").length : 0;
+    const out = sent.current.get(n);
+    sent.current.set(n, out === undefined ? { base: shows, need: shows + 1 } : { ...out, need: out.need + 1 });
     const refused = await tell(action);
     if (refused === null) return null;
-    sent.current.delete(n);
-    // A chat Rob closed while its send was on the way can't take the words back. A dive that still takes words keeps
-    // them as its draft, and the notice quotes them for one that no longer does.
+    const left = sent.current.get(n);
+    if (left !== undefined) {
+      if (left.need - 1 <= left.base) sent.current.delete(n);
+      else sent.current.set(n, { ...left, need: left.need - 1 });
+    }
+    // A chat Rob closed while its send was on the way can't take the words back, so the notice quotes them. A dive that
+    // still takes words keeps them as its draft too, unless Rob has its chat open again, whose box would write over it.
     if (state.current.chat?.id !== open.id) {
       const live = state.current.dives.some((other) => other.n === n && other.state === "open");
-      if (live) {
+      if (live && state.current.chat?.n !== n) {
         const kept = drafts.current.get(n);
         drafts.current.set(n, kept === undefined ? text : `${text}\n${kept}`);
       }
-      showNotice({ title: failedTitle(action), detail: live ? refused : `${refused}\n${text}` });
+      showNotice({ title: failedTitle(action), detail: `${refused}\n${text}` });
     }
     return refused;
   };
@@ -1069,12 +1077,12 @@ export function DiveLayer({
       if (left.size > 0) showNotice({ title: "A dive ended before your words were sent", detail: [...left.values()].join("\n") });
     };
     if (was === null) return tellLeft();
-    for (const [n, before] of sent.current) {
+    for (const [n, { need }] of sent.current) {
       const dive = dives.find((other) => other.n === n);
       const words = dive?.state === "open" ? dive.turns.filter((turn) => turn.kind !== "question") : [];
       if (dive?.state !== "open" || words.some((turn) => turn.delivery.state === "failed")) sent.current.delete(n);
-      // The words count only once the new message is among them, and an earlier one T3 took says nothing of it.
-      else if (words.length > before && words.every((turn) => turn.delivery.state === "sent")) {
+      // The words count only once every message on its way is among them, and an earlier one T3 took says nothing of them.
+      else if (words.length >= need && words.every((turn) => turn.delivery.state === "sent")) {
         sent.current.delete(n);
         say(`Sent. The dive waits at the foot of ${placeOf(dive)}.`);
       }
@@ -1234,7 +1242,10 @@ export function DiveLayer({
           closing={chat.closing}
           over={over}
           failed={chat.failed}
-          onDraft={(text) => (box.current = text)}
+          onDraft={(text) => {
+            // A send that answers after its chat was replaced writes nothing here. The layer kept its words as that dive's draft.
+            if (state.current.chat?.id === chat.id) box.current = text;
+          }}
           onSend={(text, replyTo) => send(chat, text, replyTo)}
           onRetry={() => chatDive?.state === "open" && ops.retry(chatDive)}
           onDiscard={() => {
