@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { BlobHash, ChapterN, FileChange, ItemContent, ItemId, ItemView, Shot, StoredImage } from "../../src/core/types";
+import type { BlobHash, ChapterN, DiveN, DiveView, FileChange, ItemContent, ItemId, ItemView, SectionId, Shot, StoredImage } from "../../src/core/types";
 import { foldsOf, riskOf, skimShot } from "../../src/renderer/sections";
 
 const image = (name: string): StoredImage => ({ blob: "0".repeat(64) as BlobHash, name });
@@ -38,6 +38,7 @@ const view = (content: Partial<ItemContent<StoredImage>> = {}, fields: Partial<I
   files: [],
   threads: [],
   draft: "",
+  dives: [],
   ...fields,
 });
 
@@ -78,14 +79,14 @@ describe("foldsOf", () => {
       },
     );
     expect(foldsOf(full)).toEqual([
-      { id: "ruling", heading: "What you ruled", preview: "2 quotes · 2 decided without a ruling" },
-      { id: "shots", heading: "Before and after", preview: "2 more pairs" },
-      { id: "arch", heading: "How it fits together", preview: "The form keeps the failure and draws it." },
-      { id: "excerpts", heading: "The code", preview: "3 excerpts in 2 files" },
-      { id: "weigh", heading: "For and against", preview: "2 for · 3 against" },
-      { id: "tests", heading: "Tests", preview: "2 tests · 1 checked by mutation" },
-      { id: "files", heading: "Files", preview: "4 files · +1,120 −30" },
-      { id: "history", heading: "How it got here", preview: "The first version kept the toast." },
+      { id: "ruling", heading: "What you ruled", preview: "2 quotes · 2 decided without a ruling", empty: false, asking: false },
+      { id: "shots", heading: "Before and after", preview: "2 more pairs", empty: false, asking: false },
+      { id: "arch", heading: "How it fits together", preview: "The form keeps the failure and draws it.", empty: false, asking: false },
+      { id: "excerpts", heading: "The code", preview: "3 excerpts in 2 files", empty: false, asking: false },
+      { id: "weigh", heading: "For and against", preview: "2 for · 3 against", empty: false, asking: false },
+      { id: "tests", heading: "Tests", preview: "2 tests · 1 checked by mutation", empty: false, asking: false },
+      { id: "files", heading: "Files", preview: "4 files · +1,120 −30", empty: false, asking: false },
+      { id: "history", heading: "How it got here", preview: "The first version kept the toast.", empty: false, asking: false },
     ]);
   });
 
@@ -115,6 +116,52 @@ describe("foldsOf", () => {
     expect(foldsOf(item).map((fold) => [fold.id, fold.preview])).toEqual([
       ["arch", "OrderForm keeps the failure."],
       ["history", "The first version called toast()."],
+    ]);
+  });
+});
+
+describe("foldsOf with dives", () => {
+  const T0 = "2026-01-01T00:00:00.000Z";
+  const common = (n: number, section: SectionId, parent: number | null) => ({ n: n as DiveN, section, parent: parent as DiveN | null, quote: "keeps the form", againOf: null, link: null, createdAt: T0 });
+  const landed = (n: number, section: SectionId, parent: number | null = null): DiveView => ({
+    ...common(n, section, parent),
+    state: "landed",
+    topic: "What keeps the form",
+    answer: "The catch block no longer calls reset.",
+    detail: null,
+    snippets: [],
+    stale: false,
+    landedAt: T0,
+  });
+  const working = (n: number, section: SectionId, parent: number | null = null): DiveView => ({ ...common(n, section, parent), state: "open", phase: { kind: "working", step: "running" }, turns: [], since: T0 });
+  const asking = (n: number, section: SectionId, parent: number | null = null): DiveView => ({
+    ...common(n, section, parent),
+    state: "open",
+    phase: { kind: "asked", question: { seq: 1, number: 1, text: "Which failure do you mean?", options: [] }, busy: false },
+    turns: [{ kind: "question", seq: 1, number: 1, text: "Which failure do you mean?", options: [] }],
+    since: T0,
+  });
+  const test = { file: "src/orders/OrderForm.test.tsx", name: "keeps the form", kind: "unit", proves: "The fields stay.", mutation: null };
+
+  it("ends a preview with how many dives the section holds", () => {
+    expect(foldsOf(view({ tests: [test, test] }, { dives: [landed(1, "tests")] }))).toEqual([{ id: "tests", heading: "Tests", preview: "2 tests · 1 dive", empty: false, asking: false }]);
+  });
+
+  it("lists a fold whose only content is a dive, and says it has nothing of its own", () => {
+    expect(foldsOf(view({}, { dives: [landed(1, "tests")] }))).toEqual([{ id: "tests", heading: "Tests", preview: "1 dive", empty: true, asking: false }]);
+  });
+
+  it("counts the dives nested in a dive, and says how many wait on Rob", () => {
+    const dives = [landed(1, "tests"), landed(2, "tests", 1), asking(3, "tests", 2), working(4, "tests"), asking(5, "weigh")];
+    expect(foldsOf(view({ tests: [test] }, { dives }))).toEqual([
+      { id: "weigh", heading: "For and against", preview: "1 dive · 1 waiting on you", empty: true, asking: true },
+      { id: "tests", heading: "Tests", preview: "1 test · 4 dives · 1 waiting on you", empty: false, asking: true },
+    ]);
+  });
+
+  it("gives a dive in the skim layer no fold", () => {
+    expect(foldsOf(view({ cons: ["No end-to-end test fails a save."] }, { dives: [landed(1, "risk"), asking(2, "summary")] }))).toEqual([
+      { id: "weigh", heading: "For and against", preview: "0 for · 1 against", empty: false, asking: false },
     ]);
   });
 });

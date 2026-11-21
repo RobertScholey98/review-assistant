@@ -1,14 +1,18 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Git, type Repo, type Worktree } from "../src/core/git";
-import { dbFile, readApi } from "../src/server/appData";
+import { cliPath, dbFile, readApi } from "../src/server/appData";
 import { startServer, type RunningServer } from "../src/server/index";
 import type {
   AgentContext,
+  AskResult,
   CommitResult,
+  DiveFrom,
+  DiveResult,
+  DiveView,
   FileChange,
   FileDiff,
   GitState,
@@ -60,7 +64,7 @@ function gate(): Held & { readonly wait: () => Promise<void> } {
 /**
  * The real `Git`, whose next reading of a review's refs a test holds back or fails, as a slow or a broken git would. It
  * holds back the next reading of where a branch was cut and the next resolving of a ref the same way, records each
- * count of a branch's commits, and counts every call that reads git.
+ * count of a branch's commits and each file it was asked to show as text, and counts every call that reads git.
  */
 class TestGit extends Git {
   /** How many times git was asked anything at all. Every method `Git` has adds to it, so a test can say git was left alone. */
@@ -70,6 +74,8 @@ class TestGit extends Git {
   #nextResolve: (() => Promise<void>) | null = null;
   /** The commit of each branch git was asked to count ahead of a tip, in order. */
   readonly counted: string[] = [];
+  /** The blob of each file git was asked to show as text, in order. */
+  readonly shown: string[] = [];
 
   /** Holds the next reading back until `letGo`. `asked` resolves once git has been asked for it. */
   holdNext(): Held {
@@ -164,6 +170,11 @@ class TestGit extends Git {
   override info(path: string): Promise<RepoInfo | null> {
     this.asked += 1;
     return super.info(path);
+  }
+  override text(repo: string, blob: string): Promise<string | null> {
+    this.asked += 1;
+    this.shown.push(blob);
+    return super.text(repo, blob);
   }
 }
 
@@ -2674,5 +2685,1761 @@ describe("the window's own routes", () => {
     abort.abort();
     await listen;
     expect((await fetch(`${ctx.url}/v1/ui/events`)).status).toBe(401);
+  });
+});
+
+describe("dive deeper", () => {
+  /** The id the fake T3 gives the nth thread it starts. */
+  const T = (n: number) => `f0000000-0000-4000-8000-${String(n).padStart(12, "0")}` as ThreadId;
+  const [FIRST, SECOND, THIRD] = [T(1), T(2), T(3)];
+  const linkOf = (thread: ThreadId) => `https://app.t3.codes/threads/fake/${thread}`;
+  const T3_ERROR = "t3 did not answer within 15 s";
+  /** The first item's costs, the first two of which its Risk shows. */
+  const RISK = "Nothing checks that b fits.";
+  const COSTS = [RISK, "The fourth constant has no reader.", "A third cost the page folds away."];
+  const QUESTION = { question: "Which part?", options: ["The fourth constant", "The new value of b"] };
+  /** That question as the dive's first turn. */
+  const ASKED = { seq: 1, number: 1, text: "Which part?", options: ["The fourth constant", "The new value of b"] };
+  /** A `dive.json` inside every limit, whose snippet is a whole line of the tip's `src/app.ts`. */
+  const DIVE = {
+    topic: "The new value of b",
+    answer: "b is 20 because the form shows twenty rows. Nothing else reads it.",
+    detail: null,
+    snippets: [{ file: "src/app.ts", caption: "Where b is set", code: "export const b = 20;" }],
+  };
+  const SETTLED_TO_DIVE = { status: 409, code: "invalid_action", message: "This review is settled, so its dives take nothing more. Settle this T3 thread and stop." };
+  const DROPPED_TO_DIVE = { status: 409, code: "invalid_action", message: "Rob dropped this dive. Settle this T3 thread and stop." };
+
+  /** `seeded`, with costs on the first item so that it has a Risk to select in. */
+  async function reviewed(ctx: Ctx): Promise<ReviewId> {
+    const id = await seeded(ctx);
+    await good(
+      agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, {
+        thread: null,
+        files: { "review.json": manifest(id, undefined, ["app-constants", "rename-helper"]), "items/app-constants/item.json": itemJson({ ...CONSTANTS, cons: COSTS }) },
+      }),
+    );
+    return id;
+  }
+
+  const underRisk = (quote = RISK): DiveFrom => ({ kind: "section", item: "app-constants" as never, section: "risk", quote });
+  const startDive = (ctx: Ctx, id: ReviewId, from: DiveFrom = underRisk()) => ui<{ dive: number }>(ctx, "POST", `/v1/ui/reviews/${id}/dives`, from);
+  /** Starts a dive, and waits for T3's answer and for the reading made at once. */
+  async function started(ctx: Ctx, id: ReviewId, from: DiveFrom = underRisk()): Promise<number> {
+    const { dive } = await good(startDive(ctx, id, from));
+    await ctx.server.service.idle();
+    return dive;
+  }
+  const divesOf = async (ctx: Ctx, id: ReviewId): Promise<readonly DiveView[]> => (await itemView(ctx, id, "app-constants")).dives;
+  async function diveOf(ctx: Ctx, id: ReviewId, n = 1): Promise<DiveView> {
+    const dive = (await divesOf(ctx, id)).find((d) => d.n === n);
+    if (dive === undefined) throw new Error(`dive ${n} is not on the item's page`);
+    return dive;
+  }
+  /** A dive's phase as the window reads it. A landed dive has none, so it reads as its state. */
+  const phaseOf = async (ctx: Ctx, id: ReviewId, n = 1) => {
+    const dive = await diveOf(ctx, id, n);
+    return dive.state === "open" ? dive.phase : { kind: dive.state };
+  };
+  const turnsOf = async (ctx: Ctx, id: ReviewId, n = 1) => {
+    const dive = await diveOf(ctx, id, n);
+    return dive.state === "open" ? dive.turns : [];
+  };
+  /** The mark the sidebar shows on the first item. */
+  const markOf = async (ctx: Ctx, id: ReviewId) => (await view(ctx, id)).items[0]?.dive;
+  const poll = (ctx: Ctx) => ctx.server.service.pollDives();
+  const polls = async (ctx: Ctx, count: number) => {
+    for (let i = 0; i < count; i += 1) await poll(ctx);
+  };
+  /** Waits until the fake T3 holds `count` calls. A start reaches it only after git has been read, which a busy machine can take seconds over. */
+  const holds = (ctx: Ctx, count: number) => vi.waitFor(() => expect(ctx.bridge.held).toBe(count), 10_000);
+  const ask = (ctx: Ctx, id: ReviewId, thread: ThreadId | null, body: { question: string; options: string[] } = QUESTION) =>
+    agent<AskResult>(ctx, "POST", `/v1/agent/reviews/${id}/ask`, { thread, ...body });
+  const land = (ctx: Ctx, id: ReviewId, thread: ThreadId | null, dive: Record<string, unknown> = DIVE) =>
+    agent<DiveResult>(ctx, "POST", `/v1/agent/reviews/${id}/dive`, { thread, text: JSON.stringify(dive) });
+  const contextOf = (ctx: Ctx, id: ReviewId, thread: ThreadId) => good(agent<AgentContext>(ctx, "GET", `/v1/agent/reviews/${id}/context?thread=${thread}`));
+  const say = (ctx: Ctx, id: ReviewId, text: string, key: string, replyTo: number | null = null, dive = 1) =>
+    act(ctx, id, { kind: "answer_dive", dive: dive as never, key, text, replyTo });
+  const retry = (ctx: Ctx, id: ReviewId, key: string, dive = 1) => act(ctx, id, { kind: "retry_dive", dive: dive as never, key });
+  const drop = (ctx: Ctx, id: ReviewId, dive = 1) => act(ctx, id, { kind: "drop_dive", dive: dive as never });
+  const refused = (ctx: Ctx, id: ReviewId, action: Record<string, unknown>) => bad(ui(ctx, "POST", `/v1/ui/reviews/${id}/actions`, action));
+  /** What a refused landing says: its status and code, and each issue as the agent reads it. */
+  async function landingIssues(pending: ReturnType<typeof land>) {
+    const { status, result } = await pending;
+    if (result.ok) throw new Error("expected the landing to be refused");
+    return [status, result.error.code, "issues" in result.error ? result.error.issues.map((i) => [i.code, i.file, i.pointer, i.message]) : result.error.message];
+  }
+  /** Rows read straight from the database, where what no route answers can be seen. */
+  function rows(ctx: Ctx, sql: string): Record<string, unknown>[] {
+    const db = new DatabaseSync(dbFile(ctx.home), { readOnly: true });
+    try {
+      return db.prepare(sql).all().map((row) => ({ ...row }));
+    } finally {
+      db.close();
+    }
+  }
+
+  /** The two lines every first message of a thread ends with here, since the tests run on a home of their own. */
+  const ending = (ctx: Ctx) => `\nIf \`review\` is not on your PATH, run it as \`node "${cliPath()}"\`.\nSet REVIEW_HOME=${resolve(ctx.home)} on every review command.`;
+  const firstMessage = (ctx: Ctx, id: ReviewId, n: number, quote = RISK, asks = 'Rob selected this under "Risk" and wants to dive deeper:') =>
+    `[review] review ${id} · dive ${n} · dive item app-constants\n${asks}\n\n> ${quote}\n\nHandle with the use-review skill: run \`review context ${id}\`.${ending(ctx)}`;
+  /** One of Rob's messages after the first: `answer 1` for a reply to question 1, and `words` for anything else. */
+  const reply = (id: ReviewId, n: number, kind: string, text: string) =>
+    `[review] review ${id} · dive ${n} · ${kind}\n${text}\n\nHandle with the use-review skill: ask again with \`review ask\`, or land the dive with \`review dive\`.`;
+  const retryMessage = (id: ReviewId, n: number) =>
+    `[review] review ${id} · dive ${n} · retry\nYour last turn left no question for Rob and no dive.\n\nHandle with the use-review skill: run \`review context ${id}\`, then ask with \`review ask\` or land the dive with \`review dive\`.`;
+  const droppedMessage = (id: ReviewId, n: number) =>
+    `[review] review ${id} · dive ${n} · dropped\nRob dropped this dive. Nothing more is needed in this thread.\n\nHandle with the use-review skill: settle this T3 thread, then stop.`;
+
+  describe("starting a dive", () => {
+    it("starts a T3 thread of its own with no worktree, titled by chapter and item, and reads at once what T3 says of it", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      ctx.bridge.startMode = "hang";
+      expect(await good(startDive(ctx, id))).toEqual({ dive: 1 });
+      await holds(ctx, 1);
+      // The row is there before T3 answers.
+      const starting = await diveOf(ctx, id);
+      expect(starting).toEqual({ n: 1, section: "risk", parent: null, quote: RISK, againOf: null, link: null, createdAt: starting.createdAt, state: "open", phase: { kind: "starting" }, turns: [], since: starting.createdAt });
+      ctx.bridge.startMode = "deliver";
+      ctx.bridge.release();
+      await ctx.server.service.idle();
+
+      const [start] = ctx.bridge.started;
+      expect(start?.cwd.toLowerCase()).toBe(ctx.repo.root.toLowerCase());
+      expect([start?.title, start?.message, start?.worktree, start?.thread]).toEqual(["DEEP_DIVE_Core - app-constants", firstMessage(ctx, id, 1), null, FIRST]);
+      // No poll has ticked. The one reading made as the start answered says the run is preparing, and gave the link.
+      expect(await diveOf(ctx, id)).toMatchObject({ link: linkOf(FIRST), phase: { kind: "working", step: "preparing" }, turns: [] });
+      expect([ctx.bridge.asked, ctx.bridge.linked, ctx.bridge.sent]).toEqual([[FIRST], [], []]);
+
+      // The item's second dive is numbered in its title.
+      expect(await started(ctx, id, underRisk("  The fourth constant has no reader.\n"))).toBe(2);
+      expect([ctx.bridge.started[1]?.title, ctx.bridge.started[1]?.message]).toEqual(["DEEP_DIVE_Core - app-constants 2", firstMessage(ctx, id, 2, "The fourth constant has no reader.")]);
+      expect((await divesOf(ctx, id)).map((d) => [d.n, d.quote, d.link])).toEqual([
+        [1, RISK, linkOf(FIRST)],
+        [2, "The fourth constant has no reader.", linkOf(SECOND)],
+      ]);
+      // Another item's first dive is not.
+      await good(startDive(ctx, id, { kind: "section", item: "rename-helper" as never, section: "summary", quote: "What changed." }));
+      await ctx.server.service.idle();
+      expect(ctx.bridge.started[2]?.title).toBe("DEEP_DIVE_Core - rename-helper");
+      expect(ctx.bridge.started[2]?.message.split("\n").slice(0, 4)).toEqual([`[review] review ${id} · dive 3 · dive item rename-helper`, 'Rob selected this under "Summary" and wants to dive deeper:', "", "> What changed."]);
+      expect((await itemView(ctx, id, "rename-helper")).dives.map((d) => [d.n, d.section])).toEqual([[3, "summary"]]);
+    });
+
+    it("is never a thread of the review, so the item's threads, status and counts stay as they were", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      const page = await itemView(ctx, id, "app-constants");
+      expect([page.threads, page.status, page.dives.length]).toEqual([[], "none", 1]);
+      const v = await view(ctx, id);
+      expect([v.threads, v.tally.inThread]).toEqual([[], 0]);
+      expect(v.items.map((i) => [i.id, i.status, i.threads, i.dive])).toEqual([
+        ["app-constants", "none", [], null],
+        ["rename-helper", "none", [], null],
+      ]);
+      expect((await good(ui<ReviewListing[]>(ctx, "GET", "/v1/ui/reviews")))[0]?.threads).toEqual({ open: 0, failed: 0 });
+    });
+
+    it("starts from the folders a thread on the tip branch starts from, in the same order", async () => {
+      const ctx = await setup();
+      // The layout: project/.bare holds the repo, project/.git points at it, and each branch is a folder beside it.
+      const project = join(tempDir("review-bare-"), "shop");
+      mkdirSync(project);
+      git(project, "clone", "-q", "--bare", ctx.repo.root, ".bare");
+      writeFileSync(join(project, ".git"), "gitdir: ./.bare\n");
+      git(project, "worktree", "add", "-q", "main", "main");
+      git(project, "worktree", "add", "-q", "feature", "feature");
+      // T3 has the main checkout as its project, so it refuses the first folder tried.
+      ctx.bridge.projects = [join(project, "main")];
+      const made = await good(agent<NewReviewResult>(ctx, "POST", "/v1/agent/reviews", { title: "Bare", base: "main", tip: "feature", thread: null, path: join(project, "feature") }));
+      const id = made.review.id;
+      await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread: null, files: { "review.json": manifest(id, undefined, ["app-constants"]), "items/app-constants/item.json": itemJson({ ...CONSTANTS, cons: COSTS }) } }));
+
+      await started(ctx, id);
+      expect(ctx.bridge.tried).toEqual([join(project, ".bare"), join(project, "main")]);
+      // The thread runs where T3 has the project, with the base branch out. A dive gets no worktree of the tip all the same.
+      expect([ctx.bridge.started[0]?.cwd, ctx.bridge.started[0]?.worktree]).toEqual([join(project, "main"), null]);
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "working", step: "preparing" });
+
+      // With no folder T3 knows, the start fails and says what to do, as a thread's does.
+      ctx.bridge.projects = [];
+      const fresh = await reviewed(ctx);
+      await started(ctx, fresh);
+      const phase = await phaseOf(ctx, fresh);
+      expect(phase.kind === "start_failed" ? phase.error : "").toMatch(/^T3 has no project for .+\. Add one of its folders, such as .+, as a project in T3 Code\.$/);
+    });
+
+    it("gets no worktree when no checkout has the tip out", async () => {
+      const ctx = await setup();
+      // The repo has feature out, so nothing has main, which is this review's tip.
+      const made = await good(agent<NewReviewResult>(ctx, "POST", "/v1/agent/reviews", { title: "Backwards", base: "feature", tip: "main", thread: null, path: ctx.repo.root }));
+      const id = made.review.id;
+      await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread: null, files: { "review.json": manifest(id, undefined, ["app-constants"]), "items/app-constants/item.json": itemJson({ title: "Constants as they were", files: ["src/app.ts"], cons: COSTS }) } }));
+      expect((await view(ctx, id)).tipCheckout).toBeNull();
+      await started(ctx, id);
+      expect(ctx.bridge.started[0]?.cwd.toLowerCase()).toBe(ctx.repo.root.toLowerCase());
+      expect([ctx.bridge.started[0]?.worktree, ctx.bridge.started[0]?.title]).toEqual([null, "DEEP_DIVE_Core - app-constants"]);
+      // Its agent is told to read the tip through git, by the tip's full sha.
+      expect((await contextOf(ctx, id, FIRST)).dive?.readIn).toEqual({ kind: "git", tipSha: ctx.repo.sha("main") });
+    });
+
+    it("sends the words Rob typed while it was starting as soon as T3 answers, and waits for no reading first", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      ctx.bridge.startMode = "hang";
+      await good(startDive(ctx, id));
+      await holds(ctx, 1);
+      await say(ctx, id, "  Early  ", "k1");
+      expect([await phaseOf(ctx, id), await turnsOf(ctx, id)]).toEqual([{ kind: "starting" }, [{ kind: "words", seq: 1, text: "Early", replyTo: null, delivery: { state: "waiting" } }]]);
+
+      // T3 answers the start, and every reading of the thread's status hangs from here.
+      ctx.bridge.statusHangs = true;
+      ctx.bridge.release();
+      await vi.waitFor(() => expect(ctx.bridge.sent).toHaveLength(1));
+      await holds(ctx, 2);
+      expect(ctx.bridge.sent).toEqual([{ thread: FIRST, message: reply(id, 1, "words", "Early") }]);
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "working", step: "unread" });
+      const [sent] = await turnsOf(ctx, id);
+      expect(sent).toMatchObject({ kind: "words", text: "Early", delivery: { state: "sent" } });
+
+      ctx.bridge.statusHangs = false;
+      ctx.bridge.release();
+      await ctx.server.service.idle();
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "working", step: "preparing" });
+      // The wait Rob is in began when his words were sent.
+      const dive = await diveOf(ctx, id);
+      const sentAt = sent?.kind === "words" && sent.delivery.state === "sent" ? sent.delivery.at : null;
+      expect(sentAt).not.toBeNull();
+      expect(dive.state === "open" ? dive.since : null).toBe(sentAt);
+    });
+
+    it("keeps the link from a reading it throws away", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      ctx.bridge.statusHangs = true;
+      await good(startDive(ctx, id));
+      await holds(ctx, 1);
+      // The agent asks while the reading made at once is still out, so that reading is of a dive since written to.
+      expect(await good(ask(ctx, id, FIRST))).toEqual({ dive: 1, question: 1, repeated: false });
+      expect((await diveOf(ctx, id)).link).toBeNull();
+      ctx.bridge.statusHangs = false;
+      ctx.bridge.release();
+      await ctx.server.service.idle();
+      // The held reading said the run was preparing. Had it counted, the question would read busy.
+      expect(await diveOf(ctx, id)).toMatchObject({ link: linkOf(FIRST), phase: { kind: "asked", question: ASKED, busy: false } });
+    });
+
+    it("says why a start failed, takes no words meanwhile, and starts again when Rob retries", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      ctx.bridge.startMode = "fail";
+      await started(ctx, id);
+      expect(await diveOf(ctx, id)).toMatchObject({ link: null, phase: { kind: "start_failed", error: T3_ERROR } });
+      expect(await markOf(ctx, id)).toBe("trouble");
+      expect(await refused(ctx, id, { kind: "answer_dive", dive: 1, key: "k1", text: "Hello", replyTo: null })).toEqual({ status: 409, code: "invalid_action", message: "This dive's thread never started. Retry it first." });
+
+      ctx.bridge.startMode = "deliver";
+      await retry(ctx, id, "r1");
+      await ctx.server.service.idle();
+      expect(await diveOf(ctx, id)).toMatchObject({ link: linkOf(FIRST), phase: { kind: "working", step: "preparing" } });
+      expect(ctx.bridge.started.map((s) => [s.title, s.message])).toEqual([["DEEP_DIVE_Core - app-constants", firstMessage(ctx, id, 1)]]);
+      expect(await markOf(ctx, id)).toBeNull();
+      // A second Retry finds nothing to retry.
+      await retry(ctx, id, "r2");
+      await ctx.server.service.idle();
+      expect([ctx.bridge.started.length, ctx.bridge.sent]).toEqual([1, []]);
+    });
+
+    it("stores a start that throws as the reason it failed", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      ctx.bridge.onStart = () => {
+        throw new Error("t3 fell over");
+      };
+      await started(ctx, id);
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "start_failed", error: "t3 fell over" });
+    });
+
+    it("refuses a start that names nothing it can hang a dive on, and writes no row", async () => {
+      const reader = new TestGit();
+      const ctx = await setup(reader);
+      const id = await reviewed(ctx);
+      expect(await bad(startDive(ctx, id, { kind: "section", item: "no-such-item" as never, section: "risk", quote: RISK }))).toEqual({ status: 404, code: "not_found", message: `review ${id} has no item no-such-item` });
+      expect(await bad(startDive(ctx, id, underRisk("  \n ")))).toEqual({ status: 400, code: "usage", message: "a dive's selection is 1 to 2,000 characters" });
+      expect(await bad(startDive(ctx, id, underRisk("x".repeat(2001))))).toEqual({ status: 400, code: "usage", message: "a dive's selection is 1 to 2,000 characters" });
+      expect(await bad(ui(ctx, "POST", `/v1/ui/reviews/${id}/dives`, { kind: "section", item: "app-constants", section: "threads", quote: RISK }))).toMatchObject({ status: 400, code: "usage" });
+      expect(await bad(startDive(ctx, id, { kind: "dive", parent: 9 as never, quote: RISK }))).toEqual({ status: 409, code: "invalid_action", message: "Dive 9 is not a landed dive on the page, so no dive can be nested in it." });
+      expect(await bad(startDive(ctx, id, { kind: "again", dive: 9 as never }))).toEqual({ status: 409, code: "invalid_action", message: "Dive 9 is not a landed dive on the page, so it can't be asked again." });
+      expect(await bad(ui(ctx, "POST", "/v1/ui/reviews/r_missing1/dives", underRisk()))).toMatchObject({ status: 404, code: "not_found" });
+      // The agent could not read the tip, and the dive could not land, so git must answer.
+      reader.failNext("git is busy");
+      expect(await bad(startDive(ctx, id))).toMatchObject({ status: 409, code: "git_unavailable" });
+      expect([await divesOf(ctx, id), ctx.bridge.started, rows(ctx, "SELECT n FROM dive")]).toEqual([[], [], []]);
+      // A selection of exactly 2,000 characters is taken.
+      expect(await good(startDive(ctx, id, underRisk("x".repeat(2000))))).toEqual({ dive: 1 });
+      // A dive can't be nested in one that hasn't landed.
+      await ctx.server.service.idle();
+      expect(await bad(startDive(ctx, id, { kind: "dive", parent: 1 as never, quote: RISK }))).toMatchObject({ status: 409, code: "invalid_action" });
+    });
+  });
+
+  describe("a dive's conversation", () => {
+    it("holds the agent's question, sends Rob's answer as a reply to it, and reads the run that answer started with no poll", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      ctx.bridge.run(FIRST);
+      expect(await good(ask(ctx, id, FIRST))).toEqual({ dive: 1, question: 1, repeated: false });
+      expect([await phaseOf(ctx, id), await turnsOf(ctx, id), await markOf(ctx, id)]).toEqual([{ kind: "asked", question: ASKED, busy: false }, [{ kind: "question", ...ASKED }], "asking"]);
+      // The same question again writes nothing.
+      expect(await good(ask(ctx, id, FIRST))).toEqual({ dive: 1, question: 1, repeated: true });
+      expect(await turnsOf(ctx, id)).toHaveLength(1);
+
+      // Nothing reads the thread's status before the send.
+      ctx.bridge.sendMode = "hang";
+      const asked = ctx.bridge.asked.length;
+      await say(ctx, id, "The fourth constant", "k1", 1);
+      await holds(ctx, 1);
+      expect(ctx.bridge.asked).toHaveLength(asked);
+      expect([await phaseOf(ctx, id), await markOf(ctx, id)]).toEqual([{ kind: "working", step: "sending" }, null]);
+      ctx.bridge.sendMode = "deliver";
+      ctx.bridge.release();
+      await ctx.server.service.idle();
+      expect(ctx.bridge.sent).toEqual([{ thread: FIRST, message: reply(id, 1, "answer 1", "The fourth constant") }]);
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "working", step: "running" });
+
+      // T3 queued the answer behind the run that asked. That run ends and the queued one takes over.
+      ctx.bridge.finish(FIRST);
+      await polls(ctx, 2);
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "working", step: "running" });
+      // The second run ends with no question and no dive. One idle reading is not enough to say so.
+      ctx.bridge.finish(FIRST);
+      await poll(ctx);
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "working", step: "between" });
+      await poll(ctx);
+      expect([await phaseOf(ctx, id), await markOf(ctx, id)]).toEqual([{ kind: "stopped" }, "trouble"]);
+    });
+
+    it("appends a different question while one waits, and the last one is the one that waits", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      await good(ask(ctx, id, FIRST));
+      expect(await good(ask(ctx, id, FIRST, { question: "  Or the whole file?  ", options: [] }))).toEqual({ dive: 1, question: 2, repeated: false });
+      expect(await phaseOf(ctx, id)).toMatchObject({ kind: "asked", question: { seq: 2, number: 2, text: "Or the whole file?", options: [] } });
+      // The first question again is a new question now, since it is no longer the last turn.
+      expect(await good(ask(ctx, id, FIRST))).toEqual({ dive: 1, question: 3, repeated: false });
+      expect((await turnsOf(ctx, id)).map((t) => [t.seq, t.kind])).toEqual([
+        [1, "question"],
+        [2, "question"],
+        [3, "question"],
+      ]);
+    });
+
+    it("sends words Rob types before the agent asks as words, and reads the question as busy while T3 runs them", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      ctx.bridge.run(FIRST);
+      await say(ctx, id, "Look at b first.", "k1");
+      await ctx.server.service.idle();
+      expect(ctx.bridge.sent).toEqual([{ thread: FIRST, message: reply(id, 1, "words", "Look at b first.") }]);
+      await good(ask(ctx, id, FIRST));
+      // Words then question: the question shows. A reading from before it is forgotten, so it is not yet busy.
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "asked", question: { ...ASKED, seq: 2 }, busy: false });
+      await poll(ctx);
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "asked", question: { ...ASKED, seq: 2 }, busy: true });
+      expect(await markOf(ctx, id)).toBe("asking");
+      // T3 no longer has the thread: lost, whatever question waits.
+      ctx.bridge.gone(FIRST);
+      await poll(ctx);
+      expect([await phaseOf(ctx, id), await markOf(ctx, id)]).toEqual([{ kind: "lost" }, "trouble"]);
+      expect(await refused(ctx, id, { kind: "answer_dive", dive: 1, key: "k2", text: "Hello", replyTo: null })).toEqual({
+        status: 409,
+        code: "invalid_action",
+        message: "T3 no longer has this dive's thread. Discard it and ask again.",
+      });
+    });
+
+    it("reads Rob's words, not the question, once he has answered while the agent asks again", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      await good(ask(ctx, id, FIRST));
+      // Question then words: the dive waits on its agent, and his words go as the answer to question 1.
+      await say(ctx, id, "The new value of b", "k1", 1);
+      await ctx.server.service.idle();
+      expect([await phaseOf(ctx, id), ctx.bridge.sent.map((s) => s.message)]).toEqual([{ kind: "working", step: "preparing" }, [reply(id, 1, "answer 1", "The new value of b")]]);
+      // The agent asks again after them: asked, with the new question.
+      await good(ask(ctx, id, FIRST, { question: "For the form or the list?", options: ["The form", "The list"] }));
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "asked", question: { seq: 3, number: 2, text: "For the form or the list?", options: ["The form", "The list"] }, busy: false });
+      expect((await turnsOf(ctx, id)).map((t) => [t.seq, t.kind, t.kind === "words" ? t.replyTo : null])).toEqual([
+        [1, "question", null],
+        [2, "words", 1],
+        [3, "question", null],
+      ]);
+    });
+
+    it("sends Rob's answer as the reply to the question he answered, though the agent's next question landed before it", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      await good(ask(ctx, id, FIRST));
+      // The agent asks again before Rob's click arrives. His answer names the first question, which he had in front of him.
+      expect(await good(ask(ctx, id, FIRST, { question: "For the form or the list?", options: ["The form", "The list"] }))).toEqual({ dive: 1, question: 2, repeated: false });
+      await say(ctx, id, "The new value of b", "k1", 1);
+      await ctx.server.service.idle();
+      expect(await turnsOf(ctx, id)).toEqual([
+        { kind: "question", ...ASKED },
+        { kind: "question", seq: 2, number: 2, text: "For the form or the list?", options: ["The form", "The list"] },
+        { kind: "words", seq: 3, text: "The new value of b", replyTo: 1, delivery: { state: "sent", at: expect.any(String) } },
+      ]);
+      expect(ctx.bridge.sent).toEqual([{ thread: FIRST, message: reply(id, 1, "answer 1", "The new value of b") }]);
+      // His words are the last turn, so the dive waits on its agent and the second question does not show.
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "working", step: "preparing" });
+    });
+
+    it("writes one turn for one click posted twice, and sends later words to an answered question as plain words", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      await good(ask(ctx, id, FIRST));
+      await say(ctx, id, "The fourth constant", "k1", 1);
+      await say(ctx, id, "The fourth constant", "k1", 1);
+      expect(await turnsOf(ctx, id)).toHaveLength(2);
+      // Another click on the same question, and words that name a question the dive doesn't have: both are kept and sent.
+      await say(ctx, id, "And the third.", "k2", 1);
+      await say(ctx, id, "And the rest.", "k3", 7);
+      await ctx.server.service.idle();
+      expect((await turnsOf(ctx, id)).map((t) => [t.seq, t.kind, t.kind === "words" ? t.replyTo : null, t.kind === "words" ? t.delivery.state : null])).toEqual([
+        [1, "question", null, null],
+        [2, "words", 1, "sent"],
+        [3, "words", null, "sent"],
+        [4, "words", null, "sent"],
+      ]);
+      expect(ctx.bridge.sent).toEqual([
+        { thread: FIRST, message: reply(id, 1, "answer 1", "The fourth constant") },
+        { thread: FIRST, message: reply(id, 1, "words", "And the third.") },
+        { thread: FIRST, message: reply(id, 1, "words", "And the rest.") },
+      ]);
+    });
+
+    it("refuses words that are empty or too long, and a dive the review lacks", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      const words = { status: 400, code: "usage", message: "a message to a dive is 1 to 4,000 characters" };
+      expect(await refused(ctx, id, { kind: "answer_dive", dive: 1, key: "k1", text: " \n ", replyTo: null })).toEqual(words);
+      expect(await refused(ctx, id, { kind: "answer_dive", dive: 1, key: "k1", text: "x".repeat(4001), replyTo: null })).toEqual(words);
+      expect(await refused(ctx, id, { kind: "answer_dive", dive: 9, key: "k1", text: "Hello", replyTo: null })).toEqual({ status: 404, code: "not_found", message: `review ${id} has no dive 9` });
+      expect(await refused(ctx, id, { kind: "answer_dive", dive: 1, key: "", text: "Hello", replyTo: null })).toMatchObject({ status: 400, code: "usage" });
+      expect(await refused(ctx, id, { kind: "retry_dive", dive: 1 })).toMatchObject({ status: 400, code: "usage" });
+      expect(await turnsOf(ctx, id)).toEqual([]);
+      await say(ctx, id, "x".repeat(4000), "k1");
+      expect(await turnsOf(ctx, id)).toHaveLength(1);
+    });
+  });
+
+  describe("the delivery chain", () => {
+    it("reads unsent when T3 refuses the send, and sends the turn when Rob retries", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      ctx.bridge.sendMode = "fail";
+      await say(ctx, id, "Look at b first.", "k1");
+      await ctx.server.service.idle();
+      expect([await phaseOf(ctx, id), await markOf(ctx, id), ctx.bridge.sent]).toEqual([{ kind: "unsent", error: T3_ERROR }, "trouble", []]);
+      expect(await turnsOf(ctx, id)).toEqual([{ kind: "words", seq: 1, text: "Look at b first.", replyTo: null, delivery: { state: "failed", error: T3_ERROR } }]);
+      // A Retry that fails again reads the same.
+      await retry(ctx, id, "r1");
+      await ctx.server.service.idle();
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "unsent", error: T3_ERROR });
+
+      ctx.bridge.sendMode = "deliver";
+      await retry(ctx, id, "r2");
+      await ctx.server.service.idle();
+      expect(ctx.bridge.sent).toEqual([{ thread: FIRST, message: reply(id, 1, "words", "Look at b first.") }]);
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "working", step: "preparing" });
+    });
+
+    it("sends two answers in the order Rob wrote them, and keeps none of his other actions waiting on T3", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      ctx.bridge.sendMode = "hang";
+      await say(ctx, id, "One", "k1");
+      await say(ctx, id, "Two", "k2");
+      await holds(ctx, 1);
+      // The send hangs. An approval of another item on the same review answers all the same.
+      const approved = await act(ctx, id, { kind: "approve", item: "rename-helper" as never });
+      expect(approved.items[1]?.approval.state).toBe("approved");
+      expect([await phaseOf(ctx, id), (await turnsOf(ctx, id)).map((t) => (t.kind === "words" ? [t.text, t.delivery.state] : null)), ctx.bridge.sent]).toEqual([
+        { kind: "working", step: "sending" },
+        [
+          ["One", "waiting"],
+          ["Two", "waiting"],
+        ],
+        [],
+      ]);
+      ctx.bridge.sendMode = "deliver";
+      ctx.bridge.release();
+      await ctx.server.service.idle();
+      expect(ctx.bridge.sent).toEqual([
+        { thread: FIRST, message: reply(id, 1, "words", "One") },
+        { thread: FIRST, message: reply(id, 1, "words", "Two") },
+      ]);
+    });
+
+    it("sends nothing past a failed turn until Rob retries, then both in the order he wrote them", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      ctx.bridge.sendMode = "fail";
+      await say(ctx, id, "A", "k1");
+      await ctx.server.service.idle();
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "unsent", error: T3_ERROR });
+      ctx.bridge.sendMode = "deliver";
+      await say(ctx, id, "B", "k2");
+      await ctx.server.service.idle();
+      expect([ctx.bridge.sent, await phaseOf(ctx, id)]).toEqual([[], { kind: "unsent", error: T3_ERROR }]);
+      expect((await turnsOf(ctx, id)).map((t) => (t.kind === "words" ? [t.text, t.delivery.state] : null))).toEqual([
+        ["A", "failed"],
+        ["B", "waiting"],
+      ]);
+
+      await retry(ctx, id, "r1");
+      await ctx.server.service.idle();
+      expect(ctx.bridge.sent).toEqual([
+        { thread: FIRST, message: reply(id, 1, "words", "A") },
+        { thread: FIRST, message: reply(id, 1, "words", "B") },
+      ]);
+      expect((await phaseOf(ctx, id)).kind).toBe("working");
+    });
+
+    it("keeps unsent words in front of a question the agent asks after them", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      ctx.bridge.finish(FIRST);
+      ctx.bridge.sendMode = "fail";
+      await say(ctx, id, "Early", "k1");
+      await ctx.server.service.idle();
+      await good(ask(ctx, id, FIRST));
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "unsent", error: T3_ERROR });
+      expect((await turnsOf(ctx, id))[0]).toEqual({ kind: "words", seq: 1, text: "Early", replyTo: null, delivery: { state: "failed", error: T3_ERROR } });
+      ctx.bridge.sendMode = "deliver";
+      ctx.bridge.sendStartsRun = false;
+      await retry(ctx, id, "r1");
+      await ctx.server.service.idle();
+      expect(ctx.bridge.sent).toEqual([{ thread: FIRST, message: reply(id, 1, "words", "Early") }]);
+      // Once T3 has the words, the question that came after them is the one that waits.
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "asked", question: { ...ASKED, seq: 2 }, busy: false });
+    });
+
+    it("reads sending, not asked, while words the agent asked after are still on their way", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      ctx.bridge.sendMode = "hang";
+      await say(ctx, id, "Early", "k1");
+      await holds(ctx, 1);
+      await good(ask(ctx, id, FIRST));
+      expect([await phaseOf(ctx, id), await markOf(ctx, id)]).toEqual([{ kind: "working", step: "sending" }, null]);
+      ctx.bridge.sendMode = "deliver";
+      ctx.bridge.release();
+      await ctx.server.service.idle();
+      // T3 queued the words behind the run that asked, so the question reads busy.
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "asked", question: { ...ASKED, seq: 2 }, busy: true });
+    });
+
+    it("still sends an answer while T3 doesn't answer for the thread's status, and never reads stopped then", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      ctx.bridge.finish(FIRST);
+      ctx.bridge.unreachable(FIRST);
+      await polls(ctx, 3);
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "working", step: "unreachable" });
+      await say(ctx, id, "Look at b first.", "k1");
+      await ctx.server.service.idle();
+      expect(ctx.bridge.sent).toEqual([{ thread: FIRST, message: reply(id, 1, "words", "Look at b first.") }]);
+      await polls(ctx, 3);
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "working", step: "unreachable" });
+      // A question still shows, since the app holds it.
+      await good(ask(ctx, id, FIRST));
+      await poll(ctx);
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "asked", question: { ...ASKED, seq: 2 }, busy: false });
+    });
+
+    it("gives each dive a chain of its own, so one dive's slow send holds no other dive's", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      await started(ctx, id);
+      ctx.bridge.sendMode = "hang";
+      await say(ctx, id, "To the first.", "k1", null, 1);
+      await say(ctx, id, "To the second.", "k1", null, 2);
+      // Both sends are out at once.
+      await holds(ctx, 2);
+      ctx.bridge.sendMode = "deliver";
+      ctx.bridge.release();
+      await ctx.server.service.idle();
+      expect([...ctx.bridge.sent].sort((a, b) => a.thread.localeCompare(b.thread))).toEqual([
+        { thread: FIRST, message: reply(id, 1, "words", "To the first.") },
+        { thread: SECOND, message: reply(id, 2, "words", "To the second.") },
+      ]);
+    });
+
+    it("takes nothing from a send to a lost thread that answers after Retry started another, and sends Rob's words to the new thread", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      ctx.bridge.sendMode = "hang";
+      await say(ctx, id, "Look at b first.", "k1");
+      await holds(ctx, 1);
+      // T3 loses the thread while the send to it is out, and one poll reads that.
+      ctx.bridge.gone(FIRST);
+      await poll(ctx);
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "lost" });
+      await retry(ctx, id, "r1");
+      // The second thread has started and been read once. Rob's words wait behind the send that is still out.
+      await until(() => ctx.bridge.asked.includes(SECOND), "the second thread's first reading");
+      expect([ctx.bridge.started.map((s) => s.thread), ctx.bridge.sent]).toEqual([[FIRST, SECOND], []]);
+
+      // T3 refuses the send that was out, since it no longer has the first thread. That says nothing of the second.
+      ctx.bridge.sendMode = "deliver";
+      ctx.bridge.release();
+      await ctx.server.service.idle();
+      expect(ctx.bridge.sent).toEqual([{ thread: SECOND, message: reply(id, 1, "words", "Look at b first.") }]);
+      expect(await turnsOf(ctx, id)).toEqual([{ kind: "words", seq: 1, text: "Look at b first.", replyTo: null, delivery: { state: "sent", at: expect.any(String) } }]);
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "working", step: "preparing" });
+    });
+
+    it("counts no send that T3 took for a lost thread after Retry started another, and sends Rob's words to the new thread too", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      ctx.bridge.sendMode = "hang";
+      await say(ctx, id, "Look at b first.", "k1");
+      await holds(ctx, 1);
+      ctx.bridge.gone(FIRST);
+      await poll(ctx);
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "lost" });
+      await retry(ctx, id, "r1");
+      await until(() => ctx.bridge.asked.includes(SECOND), "the second thread's first reading");
+
+      // This time T3 takes the send that was out. The first thread's status still reads gone, since it has no entry.
+      ctx.bridge.statuses.delete(FIRST);
+      ctx.bridge.sendMode = "deliver";
+      ctx.bridge.release();
+      await ctx.server.service.idle();
+      // The words reached the first thread, which says nothing of the second, so the second gets them as well.
+      const words = reply(id, 1, "words", "Look at b first.");
+      expect(ctx.bridge.sent).toEqual([
+        { thread: FIRST, message: words },
+        { thread: SECOND, message: words },
+      ]);
+      expect(await turnsOf(ctx, id)).toEqual([{ kind: "words", seq: 1, text: "Look at b first.", replyTo: null, delivery: { state: "sent", at: expect.any(String) } }]);
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "working", step: "preparing" });
+    });
+  });
+
+  describe("retrying and discarding a dive", () => {
+    /** A dive whose run ended with no question and no dive, as two polls then read it. */
+    async function stopped(ctx: Ctx): Promise<ReviewId> {
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      ctx.bridge.finish(FIRST);
+      await polls(ctx, 2);
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "stopped" });
+      return id;
+    }
+
+    it("asks the agent to carry on after a run that left nothing, once", async () => {
+      const ctx = await setup();
+      const id = await stopped(ctx);
+      await retry(ctx, id, "r1");
+      await ctx.server.service.idle();
+      expect(ctx.bridge.sent).toEqual([{ thread: FIRST, message: retryMessage(id, 1) }]);
+      expect([await phaseOf(ctx, id), await turnsOf(ctx, id)]).toEqual([{ kind: "working", step: "running" }, [{ kind: "retry", seq: 1, delivery: { state: "sent", at: expect.any(String) } }]]);
+      // The first Retry moved the dive on, so a second finds nothing to retry.
+      await retry(ctx, id, "r2");
+      await ctx.server.service.idle();
+      expect(ctx.bridge.sent).toHaveLength(1);
+    });
+
+    it("retries a run that failed the same way, after one idle reading that is not enough to say so", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      ctx.bridge.finish(FIRST, true);
+      await poll(ctx);
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "working", step: "between" });
+      await poll(ctx);
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "run_failed" });
+      await retry(ctx, id, "r1");
+      await ctx.server.service.idle();
+      expect(ctx.bridge.sent).toEqual([{ thread: FIRST, message: retryMessage(id, 1) }]);
+    });
+
+    it("does nothing for a Retry that arrives after the agent landed", async () => {
+      const ctx = await setup();
+      const id = await stopped(ctx);
+      await good(land(ctx, id, FIRST));
+      await retry(ctx, id, "r1");
+      await ctx.server.service.idle();
+      expect([ctx.bridge.sent, await phaseOf(ctx, id)]).toEqual([[], { kind: "landed" }]);
+    });
+
+    it("drops a dive at once, tells its thread behind any answer on its way, and refuses its agent from then on", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      ctx.bridge.sendMode = "hang";
+      await say(ctx, id, "Look at b first.", "k1");
+      await holds(ctx, 1);
+      await drop(ctx, id);
+      // The row is gone and the agent is refused, whether or not the message has reached it.
+      expect([await divesOf(ctx, id), await markOf(ctx, id)]).toEqual([[], null]);
+      expect(await bad(ask(ctx, id, FIRST))).toEqual(DROPPED_TO_DIVE);
+      expect(await bad(land(ctx, id, FIRST))).toEqual(DROPPED_TO_DIVE);
+      expect(await refused(ctx, id, { kind: "answer_dive", dive: 1, key: "k2", text: "Hello", replyTo: null })).toEqual({ status: 409, code: "invalid_action", message: "This dive was dropped." });
+
+      ctx.bridge.sendMode = "deliver";
+      ctx.bridge.release();
+      await ctx.server.service.idle();
+      expect(ctx.bridge.sent).toEqual([
+        { thread: FIRST, message: reply(id, 1, "words", "Look at b first.") },
+        { thread: FIRST, message: droppedMessage(id, 1) },
+      ]);
+      expect(rows(ctx, "SELECT count(*) AS n FROM dive_turn")).toEqual([{ n: 0 }]);
+      // A second Discard, and a Retry, change nothing and send nothing.
+      await drop(ctx, id);
+      await retry(ctx, id, "r1");
+      await ctx.server.service.idle();
+      expect(ctx.bridge.sent).toHaveLength(2);
+      expect((await contextOf(ctx, id, FIRST)).dive).toMatchObject({ n: 1, state: "dropped", question: null });
+      expect((await contextOf(ctx, id, FIRST)).next).toEqual([]);
+      // No poll asks about it again.
+      ctx.bridge.asked.length = 0;
+      await poll(ctx);
+      expect(ctx.bridge.asked).toEqual([]);
+    });
+
+    it("tells the thread of a dive discarded while it was starting, once T3 answers the start", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      ctx.bridge.startMode = "hang";
+      await good(startDive(ctx, id));
+      await holds(ctx, 1);
+      await drop(ctx, id);
+      expect([await divesOf(ctx, id), ctx.bridge.sent]).toEqual([[], []]);
+      ctx.bridge.release();
+      await ctx.server.service.idle();
+      expect(ctx.bridge.sent).toEqual([{ thread: FIRST, message: droppedMessage(id, 1) }]);
+      expect(rows(ctx, "SELECT thread_id, dropped_at IS NOT NULL AS dropped FROM dive")).toEqual([{ thread_id: FIRST, dropped: 1 }]);
+      expect(await bad(ask(ctx, id, FIRST))).toEqual(DROPPED_TO_DIVE);
+    });
+
+    it("tells the thread of a dive whose review was settled and deleted while it was starting, once T3 answers the start", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      ctx.bridge.startMode = "hang";
+      await good(startDive(ctx, id));
+      await holds(ctx, 1);
+      await act(ctx, id, { kind: "settle", settled: true });
+      expect(await good(ui(ctx, "DELETE", `/v1/ui/reviews/${id}`))).toEqual({ deleted: id });
+      expect([rows(ctx, "SELECT count(*) AS n FROM dive"), ctx.bridge.sent]).toEqual([[{ n: 0 }], []]);
+      ctx.bridge.release();
+      await ctx.server.service.idle();
+      // The dive's row went with its review, so the thread T3 started is all there is left to tell.
+      expect([ctx.bridge.started.map((s) => s.thread), ctx.bridge.sent, ctx.logged]).toEqual([[FIRST], [{ thread: FIRST, message: droppedMessage(id, 1) }], []]);
+    });
+
+    it("leaves a landed dive alone when Rob discards it, and logs a dropped message T3 would not take", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      await good(land(ctx, id, FIRST));
+      await drop(ctx, id);
+      await ctx.server.service.idle();
+      expect([await phaseOf(ctx, id), ctx.bridge.sent]).toEqual([{ kind: "landed" }, []]);
+
+      await started(ctx, id);
+      ctx.bridge.sendMode = "fail";
+      await drop(ctx, id, 2);
+      await ctx.server.service.idle();
+      expect(ctx.logged).toEqual([`couldn't tell dive 2 of review ${id} that it was dropped: ${T3_ERROR}`]);
+      expect((await divesOf(ctx, id)).map((d) => d.n)).toEqual([1]);
+    });
+
+    it("logs each dropped dive it had yet to tell when the app closes, and sends it nothing afterwards", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      ctx.bridge.sendMode = "hang";
+      await say(ctx, id, "Look at b first.", "k1");
+      await holds(ctx, 1);
+      await drop(ctx, id);
+      open.splice(open.indexOf(ctx.server), 1);
+      await ctx.server.close();
+      expect(ctx.logged).toEqual([`couldn't tell dive 1 of review ${id} that it was dropped: Review Assistant closed first`]);
+      ctx.bridge.sendMode = "deliver";
+      ctx.bridge.release();
+      await ctx.server.service.idle();
+      // T3 takes the words it was already being sent. The dropped message that waited behind them never goes.
+      expect(ctx.bridge.sent).toEqual([{ thread: FIRST, message: reply(id, 1, "words", "Look at b first.") }]);
+      expect(ctx.logged).toHaveLength(1);
+    });
+
+    it("logs each start still out when the app closes whose dive was dropped or went with its review, and none for a dive still starting", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      const deleted = await reviewed(ctx);
+      const kept = await reviewed(ctx);
+      // Three starts are out. Rob discards the first dive, settles and deletes the second's review, and leaves the third.
+      ctx.bridge.startMode = "hang";
+      await good(startDive(ctx, id));
+      await holds(ctx, 1);
+      await good(startDive(ctx, deleted));
+      await holds(ctx, 2);
+      await good(startDive(ctx, kept));
+      await holds(ctx, 3);
+      await drop(ctx, id);
+      await act(ctx, deleted, { kind: "settle", settled: true });
+      expect(await good(ui(ctx, "DELETE", `/v1/ui/reviews/${deleted}`))).toEqual({ deleted });
+      open.splice(open.indexOf(ctx.server), 1);
+      await ctx.server.close();
+      // T3 may have started either thread, and nothing told it that its dive was dropped. The third dive is not dropped, so the log has no line for it.
+      const untold = "Review Assistant closed before T3 answered its start, so its thread may have started in T3 and was told nothing";
+      expect(ctx.logged).toEqual([`couldn't tell dive 1 of review ${id} that it was dropped: ${untold}`, `couldn't tell dive 1 of review ${deleted} that it was dropped: ${untold}`]);
+      // T3 answers all three once the app has gone. Nothing is sent, and nothing more is logged.
+      ctx.bridge.release();
+      await ctx.server.service.idle();
+      expect([ctx.bridge.started.length, ctx.bridge.sent, ctx.logged.length]).toEqual([3, [], 2]);
+    });
+  });
+
+  describe("the dives' poller", () => {
+    it("asks T3 about a dive only while it is in progress, has a thread and its review is not settled", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await poll(ctx);
+      expect(ctx.bridge.asked).toEqual([]);
+      // One dive landed, one dropped, one that never got a thread, and one in a review Rob then settled.
+      await started(ctx, id);
+      await started(ctx, id);
+      await good(land(ctx, id, T(1)));
+      await drop(ctx, id, 2);
+      ctx.bridge.startMode = "fail";
+      await started(ctx, id);
+      ctx.bridge.startMode = "deliver";
+      const settled = await reviewed(ctx);
+      await started(ctx, settled);
+      await act(ctx, settled, { kind: "settle", settled: true });
+      await ctx.server.service.idle();
+      ctx.bridge.asked.length = 0;
+      await polls(ctx, 2);
+      expect(ctx.bridge.asked).toEqual([]);
+
+      // It asks once for a dive that holds a question, once for one that reads stopped, and once for one in a review
+      // no route has read.
+      await started(ctx, id);
+      await good(ask(ctx, id, T(4)));
+      await started(ctx, id);
+      ctx.bridge.finish(T(5));
+      await polls(ctx, 2);
+      const unread = await reviewed(ctx);
+      await good(startDive(ctx, unread));
+      await ctx.server.service.idle();
+      expect([(await phaseOf(ctx, id, 4)).kind, (await phaseOf(ctx, id, 5)).kind]).toEqual(["asked", "stopped"]);
+      ctx.bridge.asked.length = 0;
+      await poll(ctx);
+      expect([...ctx.bridge.asked].sort()).toEqual([T(4), T(5), T(6)]);
+    });
+
+    it("leaves a dive alone once twenty readings in a row say it waits on Rob, and asks again once it is written to", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      for (let n = 1; n <= 7; n += 1) await started(ctx, id);
+      // Dive 1 asks with its thread idle. Dive 2's run ended with nothing. Dive 3's words were refused. Dive 4 waits on a
+      // request in T3. Dive 5's thread is gone. Dive 6 is running. Dive 7 asks while its run goes on.
+      ctx.bridge.finish(T(1));
+      await good(ask(ctx, id, T(1)));
+      ctx.bridge.finish(T(2));
+      ctx.bridge.sendMode = "fail";
+      await say(ctx, id, "Hello", "k1", null, 3);
+      await ctx.server.service.idle();
+      ctx.bridge.sendMode = "deliver";
+      ctx.bridge.request(T(4), 1);
+      ctx.bridge.gone(T(5));
+      ctx.bridge.run(T(6));
+      ctx.bridge.run(T(7));
+      await good(ask(ctx, id, T(7)));
+
+      ctx.bridge.asked.length = 0;
+      await polls(ctx, 25);
+      const asks = [1, 2, 3, 4, 5, 6, 7].map((n) => ctx.bridge.asked.filter((thread) => thread === T(n)).length);
+      // Dive 2 read between on its first poll, so its twenty readings as stopped end one poll later.
+      expect(asks).toEqual([20, 21, 20, 20, 20, 25, 25]);
+      expect((await divesOf(ctx, id)).map((d) => (d.state === "open" ? [d.phase.kind, d.phase.kind === "asked" ? d.phase.busy : d.phase.kind === "working" ? d.phase.step : null] : null))).toEqual([
+        ["asked", false],
+        ["stopped", null],
+        ["unsent", null],
+        ["blocked", null],
+        ["lost", null],
+        ["working", "running"],
+        ["asked", true],
+      ]);
+
+      // An answer wakes a dive at rest. So does a Retry, and so does a question from its agent. Nothing else does.
+      await say(ctx, id, "The fourth constant", "k2", 1, 1);
+      await retry(ctx, id, "r1", 2);
+      await good(ask(ctx, id, T(4)));
+      await ctx.server.service.idle();
+      ctx.bridge.asked.length = 0;
+      await poll(ctx);
+      expect([...ctx.bridge.asked].sort()).toEqual([T(1), T(2), T(4), T(6), T(7)]);
+
+      // The app starting again wakes every dive, since nothing of a reading is stored.
+      const again = await restarted(ctx);
+      ctx.bridge.asked.length = 0;
+      await poll(again);
+      expect([...ctx.bridge.asked].sort()).toEqual([T(1), T(2), T(3), T(4), T(5), T(6), T(7)]);
+    });
+
+    it("shows nothing of a thread deleted while its dive rested until Rob acts, then reads lost and starts again on Retry", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      ctx.bridge.finish(FIRST);
+      await good(ask(ctx, id, FIRST));
+      await polls(ctx, 20);
+      ctx.bridge.gone(FIRST);
+      ctx.bridge.asked.length = 0;
+      await poll(ctx);
+      expect([ctx.bridge.asked, await phaseOf(ctx, id)]).toEqual([[], { kind: "asked", question: ASKED, busy: false }]);
+
+      // His answer wakes the dive. T3 refuses the send, in the words it has for a thread it lacks.
+      await say(ctx, id, "The fourth constant", "k1", 1);
+      await ctx.server.service.idle();
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "unsent", error: `Thread ${FIRST} was not found.` });
+      await poll(ctx);
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "lost" });
+
+      // Retry starts a new thread for the same selection, and his words go to it again as plain words.
+      await retry(ctx, id, "r1");
+      await ctx.server.service.idle();
+      expect(ctx.bridge.started.map((s) => [s.thread, s.title, s.message])).toEqual([
+        [FIRST, "DEEP_DIVE_Core - app-constants", firstMessage(ctx, id, 1)],
+        [SECOND, "DEEP_DIVE_Core - app-constants", firstMessage(ctx, id, 1)],
+      ]);
+      expect(ctx.bridge.sent).toEqual([{ thread: SECOND, message: reply(id, 1, "words", "The fourth constant") }]);
+      expect(await diveOf(ctx, id)).toMatchObject({ link: linkOf(SECOND), phase: { kind: "working", step: "preparing" } });
+      // The question went with the thread that asked it.
+      expect((await turnsOf(ctx, id)).map((t) => [t.kind, t.kind === "words" ? t.replyTo : null])).toEqual([["words", null]]);
+    });
+
+    it("tells the window once when a reading changes a dive's phase, writes nothing but the link, and never holds the tracker up", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      const heard: string[] = [];
+      ctx.server.service.subscribe((event) => heard.push(event.kind === "review" ? event.review : "reviews"));
+      const flushed = () => new Promise((r) => setTimeout(r, 0));
+      await flushed();
+      heard.length = 0;
+      // A reading that says what the last one said tells the window nothing.
+      await poll(ctx);
+      await flushed();
+      expect(heard).toEqual([]);
+      ctx.bridge.run(FIRST);
+      await poll(ctx);
+      await flushed();
+      // No list shows a dive, so the lists are told nothing.
+      expect(heard).toEqual([id]);
+      await poll(ctx);
+      await flushed();
+      expect(heard).toEqual([id]);
+
+      // A poll T3 doesn't answer changes no row.
+      const stored = rows(ctx, "SELECT * FROM dive");
+      expect(stored.map((d) => [d.thread_id, d.link])).toEqual([[FIRST, linkOf(FIRST)]]);
+      ctx.bridge.unreachable(FIRST);
+      await poll(ctx);
+      await flushed();
+      expect([await phaseOf(ctx, id), heard]).toEqual([{ kind: "working", step: "unreachable" }, [id, id]]);
+      expect(rows(ctx, "SELECT * FROM dive")).toEqual(stored);
+      // The link is written once. A later reading that names another page changes nothing.
+      ctx.bridge.statuses.set(FIRST, { kind: "ok", status: { status: "running", activeRunId: "run:9", latestRunId: "run:9", pending: 0, link: "https://app.t3.codes/threads/fake/elsewhere" } });
+      await poll(ctx);
+      expect((await diveOf(ctx, id)).link).toBe(linkOf(FIRST));
+      expect(rows(ctx, "SELECT * FROM dive")).toEqual(stored);
+
+      // A show that hangs keeps the tracker waiting for nothing, and a poll that finds it still out asks nothing more.
+      ctx.bridge.statusHangs = true;
+      const asked = ctx.bridge.asked.length;
+      const polling = poll(ctx);
+      await holds(ctx, 1);
+      await ctx.server.service.tick();
+      await poll(ctx);
+      expect(ctx.bridge.asked).toHaveLength(asked + 1);
+      ctx.bridge.statusHangs = false;
+      ctx.bridge.release();
+      await polling;
+    });
+
+    it("throws away a reading that was asked for before Rob's answer was sent", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      ctx.bridge.finish(FIRST);
+      await good(ask(ctx, id, FIRST));
+      // A poll asks while the thread is idle, and T3 is slow to answer it.
+      ctx.bridge.statusHangs = true;
+      const polling = poll(ctx);
+      await holds(ctx, 1);
+      ctx.bridge.statusHangs = false;
+      await say(ctx, id, "The fourth constant", "k1", 1);
+      await ctx.server.service.idle();
+      expect(ctx.bridge.sent).toHaveLength(1);
+      // The idle answer arrives after the send. It says nothing of the run his answer started.
+      ctx.bridge.release();
+      await polling;
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "working", step: "running" });
+      await polls(ctx, 2);
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "working", step: "running" });
+    });
+
+    it("counts no reading made at once toward a run's end", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      ctx.bridge.finish(FIRST);
+      await good(ask(ctx, id, FIRST));
+      // T3 takes the answer and starts no run, as it would not in life. The reading made at once is idle.
+      ctx.bridge.sendStartsRun = false;
+      await say(ctx, id, "The fourth constant", "k1", 1);
+      await ctx.server.service.idle();
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "working", step: "between" });
+      await poll(ctx);
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "working", step: "between" });
+      await poll(ctx);
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "stopped" });
+    });
+
+    it("counts idle readings from one again when the thread is idle on a newer run", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      ctx.bridge.finish(FIRST);
+      await poll(ctx);
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "working", step: "between" });
+      // T3 ran a second run to its end between two polls, and the app wrote nothing to the dive meanwhile.
+      ctx.bridge.statuses.set(FIRST, { kind: "ok", status: { status: "completed", activeRunId: null, latestRunId: `run:${FIRST}:ordinal:2`, pending: 0, link: linkOf(FIRST) } });
+      await poll(ctx);
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "working", step: "between" });
+      await poll(ctx);
+      expect(await phaseOf(ctx, id)).toEqual({ kind: "stopped" });
+    });
+
+    it("asks T3 about four dives at once, and about the fifth once one of the four has answered", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      for (let n = 1; n <= 5; n += 1) await started(ctx, id);
+      ctx.bridge.asked.length = 0;
+      ctx.bridge.statusHangs = true;
+      const polling = poll(ctx);
+      await until(() => ctx.bridge.held >= 4, "the poll's status calls");
+      // A read of the page gives a fifth call every chance to go out.
+      expect(await divesOf(ctx, id)).toHaveLength(5);
+      expect([ctx.bridge.held, ctx.bridge.asked]).toEqual([4, [T(1), T(2), T(3), T(4)]]);
+      ctx.bridge.statusHangs = false;
+      ctx.bridge.release();
+      await polling;
+      expect(ctx.bridge.asked).toEqual([T(1), T(2), T(3), T(4), T(5)]);
+    });
+
+    it("throws away what T3 says of a thread that Retry replaced while the poll asking about it was held up", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      for (let n = 1; n <= 5; n += 1) await started(ctx, id);
+      // T3 has lost the fifth dive's thread, and one poll has read that.
+      ctx.bridge.gone(T(5));
+      await poll(ctx);
+      expect(await phaseOf(ctx, id, 5)).toEqual({ kind: "lost" });
+
+      // The next poll takes its five rows and asks about four. All four calls hang, so it has yet to reach the fifth row.
+      ctx.bridge.asked.length = 0;
+      ctx.bridge.statusHangs = true;
+      const polling = poll(ctx);
+      await until(() => ctx.bridge.held >= 4, "the poll's status calls");
+      ctx.bridge.statusHangs = false;
+      // Rob retries the fifth dive meanwhile. Its new thread starts, and the reading made at once says it is preparing.
+      await retry(ctx, id, "r1", 5);
+      await ctx.server.service.idle();
+      expect(await diveOf(ctx, id, 5)).toMatchObject({ link: linkOf(T(6)), phase: { kind: "working", step: "preparing" } });
+
+      // The four calls answer. The poll goes on to the row it took of the fifth dive, and asks about the thread T3 lost.
+      ctx.bridge.release();
+      await polling;
+      expect(ctx.bridge.asked).toEqual([T(1), T(2), T(3), T(4), T(6), T(5)]);
+      expect(await diveOf(ctx, id, 5)).toMatchObject({ link: linkOf(T(6)), phase: { kind: "working", step: "preparing" } });
+    });
+
+    it("reads blocked while the agent waits on a request of its own in T3, and still takes Rob's words", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      ctx.bridge.run(FIRST);
+      ctx.bridge.request(FIRST, 1);
+      await poll(ctx);
+      expect([await phaseOf(ctx, id), await markOf(ctx, id)]).toEqual([{ kind: "blocked" }, "trouble"]);
+      await say(ctx, id, "Go on.", "k1");
+      await ctx.server.service.idle();
+      expect(ctx.bridge.sent).toEqual([{ thread: FIRST, message: reply(id, 1, "words", "Go on.") }]);
+      ctx.bridge.request(FIRST, 0);
+      await poll(ctx);
+      expect([await phaseOf(ctx, id), await markOf(ctx, id)]).toEqual([{ kind: "working", step: "running" }, null]);
+    });
+
+    it("marks an item for a dive that asks before one that is in trouble", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      ctx.bridge.startMode = "fail";
+      await started(ctx, id);
+      ctx.bridge.startMode = "deliver";
+      expect(await markOf(ctx, id)).toBe("trouble");
+      await started(ctx, id);
+      await good(ask(ctx, id, FIRST));
+      const v = await view(ctx, id);
+      expect(v.items.map((i) => [i.id, i.dive, i.status])).toEqual([
+        ["app-constants", "asking", "none"],
+        ["rename-helper", null, "none"],
+      ]);
+      expect((await itemView(ctx, id, "app-constants")).dives.map((d) => [d.n, d.state === "open" ? d.phase.kind : d.state])).toEqual([
+        [1, "start_failed"],
+        [2, "asked"],
+      ]);
+      // Home's list shows no dive.
+      expect((await good(ui<ReviewListing[]>(ctx, "GET", "/v1/ui/reviews")))[0]?.tally).toEqual({ total: 2, approved: 0, stale: 0, inThread: 0, none: 2 });
+    });
+
+    it("keeps an item marked for a dive that asks when a later dive of the item is in trouble", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      await good(ask(ctx, id, FIRST));
+      expect(await markOf(ctx, id)).toBe("asking");
+      ctx.bridge.startMode = "fail";
+      await started(ctx, id);
+      expect((await itemView(ctx, id, "app-constants")).dives.map((d) => [d.n, d.state === "open" ? d.phase.kind : d.state])).toEqual([
+        [1, "asked"],
+        [2, "start_failed"],
+      ]);
+      expect(await markOf(ctx, id)).toBe("asking");
+    });
+  });
+
+  describe("a dive's agent", () => {
+    const snippet = (file: string, code: string) => ({ file, caption: "Where it is", code });
+
+    it("lands its answer under the section, once for the same words and again for new ones", async () => {
+      const reader = new TestGit();
+      const ctx = await setup(reader);
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      await good(ask(ctx, id, FIRST));
+      await say(ctx, id, "The new value of b", "k1", 1);
+      await ctx.server.service.idle();
+      const long = { ...DIVE, answer: "b is 20. The form shows twenty rows. Nothing else reads it." };
+      // Only the clock is faked, so a second landing a minute later would show in the time it landed.
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        expect(await good(land(ctx, id, FIRST))).toEqual({ dive: 1, item: "app-constants", section: "risk", topic: "The new value of b", landed: "new", warnings: [] });
+        const landed = await diveOf(ctx, id);
+        const landedAt = landed.state === "landed" ? landed.landedAt : "";
+        expect(landed).toEqual({
+          n: 1,
+          section: "risk",
+          parent: null,
+          quote: RISK,
+          againOf: null,
+          link: linkOf(FIRST),
+          createdAt: landed.createdAt,
+          state: "landed",
+          topic: "The new value of b",
+          answer: "b is 20 because the form shows twenty rows. Nothing else reads it.",
+          detail: null,
+          snippets: [{ file: "src/app.ts", caption: "Where b is set", code: "export const b = 20;" }],
+          stale: false,
+          landedAt,
+        });
+        expect(landedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+        // The questions and answers are not kept, and the snippet's file was read once.
+        expect(rows(ctx, "SELECT count(*) AS n FROM dive_turn")).toEqual([{ n: 0 }]);
+        expect(reader.shown).toHaveLength(1);
+
+        vi.setSystemTime(Date.now() + 60_000);
+        expect(await good(land(ctx, id, FIRST))).toEqual({ dive: 1, item: "app-constants", section: "risk", topic: "The new value of b", landed: "unchanged", warnings: [] });
+        expect(await diveOf(ctx, id)).toEqual(landed);
+
+        // New words replace the old ones. A warning never blocks.
+        expect(await good(land(ctx, id, FIRST, long))).toEqual({
+          dive: 1,
+          item: "app-constants",
+          section: "risk",
+          topic: "The new value of b",
+          landed: "replaced",
+          warnings: [{ code: "over_limit", severity: "warning", message: "the answer is 3 sentences; a dive's answer is at most 2", file: "dive.json", pointer: "/answer" }],
+        });
+        const replaced = await diveOf(ctx, id);
+        expect(replaced.state === "landed" && [replaced.answer, replaced.landedAt > landedAt]).toEqual(["b is 20. The form shows twenty rows. Nothing else reads it.", true]);
+      } finally {
+        vi.useRealTimers();
+      }
+
+      // A landed dive asks nothing more and takes no more of Rob's words, and no poll asks about it.
+      expect(await bad(ask(ctx, id, FIRST))).toEqual({ status: 409, code: "invalid_action", message: "This dive has landed. Settle this T3 thread and stop." });
+      expect(await refused(ctx, id, { kind: "answer_dive", dive: 1, key: "k2", text: "And c?", replyTo: null })).toEqual({ status: 409, code: "invalid_action", message: "This dive landed before your words were sent." });
+      const context = await contextOf(ctx, id, FIRST);
+      expect([context.dive?.state, context.dive?.topic, context.next]).toEqual(["landed", "The new value of b", []]);
+      ctx.bridge.asked.length = 0;
+      await poll(ctx);
+      expect([ctx.bridge.asked, await markOf(ctx, id)]).toEqual([[], null]);
+    });
+
+    it("lands while Rob's words are on their way, and sends none that waited behind them", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      ctx.bridge.sendMode = "hang";
+      await say(ctx, id, "One", "k1");
+      await say(ctx, id, "Two", "k2");
+      await holds(ctx, 1);
+      expect(await good(land(ctx, id, FIRST))).toMatchObject({ landed: "new" });
+      ctx.bridge.sendMode = "deliver";
+      ctx.bridge.release();
+      await ctx.server.service.idle();
+      // The send already out reached the thread. The landing ended the conversation, so nothing followed it.
+      expect(ctx.bridge.sent).toEqual([{ thread: FIRST, message: reply(id, 1, "words", "One") }]);
+      expect([await phaseOf(ctx, id), rows(ctx, "SELECT count(*) AS n FROM dive_turn")]).toEqual([{ kind: "landed" }, [{ n: 0 }]]);
+    });
+
+    it("lands though a turn of Rob's never reached T3, and the turn goes with the rest", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      ctx.bridge.sendMode = "fail";
+      await say(ctx, id, "And c?", "k1");
+      await ctx.server.service.idle();
+      expect((await phaseOf(ctx, id)).kind).toBe("unsent");
+      expect(await good(land(ctx, id, FIRST))).toMatchObject({ landed: "new" });
+      expect([await phaseOf(ctx, id), rows(ctx, "SELECT count(*) AS n FROM dive_turn")]).toEqual([{ kind: "landed" }, [{ n: 0 }]]);
+    });
+
+    it("checks each snippet against the tip as it lands, and refuses one the tip doesn't have as written", async () => {
+      const reader = new TestGit();
+      const ctx = await setup(reader);
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      const tip = () => ctx.repo.sha("feature").slice(0, 8);
+      const notNextToEachOther = `these lines are not next to each other in src/app.ts at the tip (${tip()}). Copy whole lines from the file as it is, with no ellipsis.`;
+
+      expect(
+        await landingIssues(
+          land(ctx, id, FIRST, {
+            ...DIVE,
+            snippets: [snippet("src/missing.ts", "export const b = 20;"), snippet("src/app.ts", "export const b = 2;"), snippet("src/app.ts", "export const a = 1;\nexport const c = 3;"), snippet("src/app.ts", "export const a = 1;\n…\nexport const c = 3;")],
+          }),
+        ),
+      ).toEqual([
+        422,
+        "validation_failed",
+        [
+          ["invalid_dive", "dive.json", "/snippets/0/file", `src/missing.ts is not a file at the tip (${tip()})`],
+          ["invalid_dive", "dive.json", "/snippets/1/code", notNextToEachOther],
+          ["invalid_dive", "dive.json", "/snippets/2/code", notNextToEachOther],
+          ["invalid_dive", "dive.json", "/snippets/3/code", notNextToEachOther],
+        ],
+      ]);
+      // The file's own faults come back before git is read.
+      const asked = reader.asked;
+      expect(await landingIssues(land(ctx, id, FIRST, { topic: "The new value of b" }))).toEqual([422, "validation_failed", [["invalid_dive", "dive.json", "/answer", 'missing "answer"']]]);
+      expect(await landingIssues(agent<DiveResult>(ctx, "POST", `/v1/agent/reviews/${id}/dive`, { thread: FIRST, text: "{ topic" }))).toEqual([422, "validation_failed", [["invalid_json", "dive.json", null, expect.stringMatching(/^not valid JSON/)]]]);
+      expect(reader.asked).toBe(asked);
+      // With git unable to answer, nothing lands.
+      reader.failNext("git is busy");
+      expect(await bad(land(ctx, id, FIRST))).toEqual({ status: 409, code: "git_unavailable", message: "git can't read the tip now, so the dive can't be checked. Run this again." });
+      expect((await phaseOf(ctx, id)).kind).toBe("working");
+
+      // The tip moves mid-dive. The landing checks against the tip as it is then.
+      ctx.repo.write("src/deep.ts", "export function deep(n: number): number {\n  if (n > 2) {\n    const half = n / 2;\n    return deep(half);\n  }\n  return n;\n}\n");
+      writeFileSync(join(ctx.repo.root, "docs", "shot.png"), png(4, 4, [200, 30, 30]));
+      ctx.repo.commit("deeper");
+      expect(await landingIssues(land(ctx, id, FIRST, { ...DIVE, snippets: [snippet("docs/shot.png", "PNG")] }))).toEqual([
+        422,
+        "validation_failed",
+        [["invalid_dive", "dive.json", "/snippets/0/file", `docs/shot.png can't be read as text at the tip (${tip()}), so its code can't be checked. Leave this snippet out.`]],
+      ]);
+      // Lines copied with the indentation they share taken off are the file's lines.
+      const landed = await good(land(ctx, id, FIRST, { ...DIVE, snippets: [snippet("src/deep.ts", "const half = n / 2;\nreturn deep(half);")] }));
+      expect([landed.landed, landed.warnings]).toEqual(["new", []]);
+      expect(rows(ctx, "SELECT landed_files_json FROM dive")).toEqual([{ landed_files_json: '["src/app.ts","src/added.ts","src/deep.ts"]' }]);
+    });
+
+    it("reads a landed dive as written before the code changed once a file it was written against changes at the tip", async () => {
+      const reader = new TestGit();
+      const ctx = await setup(reader);
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      await started(ctx, id);
+      // The first is written against the item's files alone. The second quotes a file outside the item's list.
+      await good(land(ctx, id, FIRST, { ...DIVE, snippets: [] }));
+      await good(land(ctx, id, SECOND, { ...DIVE, topic: "The helper's lines", snippets: [snippet("src/new-name.ts", "// one\n// two")] }));
+      const stale = async () => {
+        await refresh(ctx, id);
+        return (await divesOf(ctx, id)).map((d) => d.state === "landed" && d.stale);
+      };
+      expect(await stale()).toEqual([false, false]);
+      const stored = rows(ctx, "SELECT * FROM dive ORDER BY n");
+      expect(stored.map((d) => d.landed_files_json)).toEqual(['["src/app.ts","src/added.ts"]', '["src/app.ts","src/added.ts","src/new-name.ts"]']);
+
+      // A commit to a file in neither list.
+      ctx.repo.write("docs/notes.md", "# Notes\n\nMore of them.\n");
+      ctx.repo.commit("notes");
+      expect(await stale()).toEqual([false, false]);
+      // A rewrite of the item that changes its list of files touches no dive.
+      await good(
+        agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, {
+          thread: null,
+          files: { "review.json": manifest(id, undefined, ["app-constants", "rename-helper"]), "items/app-constants/item.json": itemJson({ ...CONSTANTS, cons: COSTS, files: ["docs/notes.md"] }) },
+        }),
+      );
+      expect(await stale()).toEqual([false, false]);
+      expect(rows(ctx, "SELECT * FROM dive ORDER BY n")).toEqual(stored);
+      // A commit to the snippet's file, which the item never listed.
+      ctx.repo.write("src/new-name.ts", "export function helper() {\n  return 'helped';\n}\n");
+      ctx.repo.commit("helped");
+      expect(await stale()).toEqual([false, true]);
+      // A commit to a file the item listed when the dives landed.
+      ctx.repo.write("src/added.ts", "export const added = false;\n");
+      ctx.repo.commit("flipped");
+      expect(await stale()).toEqual([true, true]);
+      // No read of the item read a file's text. The one snippet was checked once, as it landed.
+      expect(reader.shown).toHaveLength(1);
+      // A settled review is not read through git, so nothing in it reads stale.
+      await act(ctx, id, { kind: "settle", settled: true });
+      expect((await divesOf(ctx, id)).map((d) => d.state === "landed" && d.stale)).toEqual([false, false]);
+    });
+
+    it("hides a binned dive with the dive nested in it, brings both back on Undo, and drops the nested one once Undo has passed", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      await good(land(ctx, id, FIRST));
+      expect(await good(startDive(ctx, id, { kind: "dive", parent: 1 as never, quote: "twenty rows" }))).toEqual({ dive: 2 });
+      await ctx.server.service.idle();
+      expect(ctx.bridge.started[1]?.message).toBe(firstMessage(ctx, id, 2, "twenty rows", 'Rob selected this inside the dive "The new value of b", under "Risk", and wants to dive deeper:'));
+      ctx.bridge.finish(SECOND);
+      await good(ask(ctx, id, SECOND));
+      const shown = async () => (await divesOf(ctx, id)).map((d) => [d.n, d.parent, d.section, d.state === "open" ? d.phase.kind : d.state]);
+      expect([await shown(), await markOf(ctx, id)]).toEqual([
+        [
+          [1, null, "risk", "landed"],
+          [2, 1, "risk", "asked"],
+        ],
+        "asking",
+      ]);
+      // The nested dive waits on Rob for a minute, so no poll asks about it any more.
+      await polls(ctx, 20);
+
+      // A dive in progress is discarded, not binned.
+      expect(await refused(ctx, id, { kind: "remove_dive", dive: 2 })).toEqual({ status: 409, code: "invalid_action", message: "Discard it instead." });
+      expect(await refused(ctx, id, { kind: "restore_dive", dive: 2 })).toEqual({ status: 409, code: "invalid_action", message: "Discard it instead." });
+
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        await act(ctx, id, { kind: "remove_dive", dive: 1 as never });
+        expect([await shown(), await markOf(ctx, id), ctx.bridge.sent]).toEqual([[], null, []]);
+        // Nothing can be nested in a dive that is off the page, or asked of it again.
+        expect(await bad(startDive(ctx, id, { kind: "dive", parent: 1 as never, quote: "twenty rows" }))).toMatchObject({ status: 409, code: "invalid_action" });
+        expect(await bad(startDive(ctx, id, { kind: "again", dive: 1 as never }))).toMatchObject({ status: 409, code: "invalid_action" });
+        await act(ctx, id, { kind: "restore_dive", dive: 1 as never });
+        expect(await shown()).toEqual([
+          [1, null, "risk", "landed"],
+          [2, 1, "risk", "asked"],
+        ]);
+
+        // Binned again. Within the time Undo is offered, a poll drops nothing.
+        await act(ctx, id, { kind: "remove_dive", dive: 1 as never });
+        vi.setSystemTime(Date.now() + 9_000);
+        ctx.bridge.asked.length = 0;
+        await poll(ctx);
+        await ctx.server.service.idle();
+        expect([ctx.bridge.sent, ctx.bridge.asked]).toEqual([[], []]);
+        // After it, the next poll drops the nested dive and tells its thread, though it asks T3 about no dive.
+        vi.setSystemTime(Date.now() + 2_000);
+        await poll(ctx);
+        await ctx.server.service.idle();
+        expect([ctx.bridge.sent, ctx.bridge.asked]).toEqual([[{ thread: SECOND, message: droppedMessage(id, 2) }], []]);
+        expect(await bad(ask(ctx, id, SECOND))).toEqual(DROPPED_TO_DIVE);
+        // Undo now brings back the landed dive alone.
+        await act(ctx, id, { kind: "restore_dive", dive: 1 as never });
+        expect(await shown()).toEqual([[1, null, "risk", "landed"]]);
+        // Binning twice, and restoring twice, change nothing.
+        await act(ctx, id, { kind: "restore_dive", dive: 1 as never });
+        await poll(ctx);
+        await ctx.server.service.idle();
+        expect(ctx.bridge.sent).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("puts no binned dive back once its item was removed, so a later item of the same id starts with none", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      await good(land(ctx, id, FIRST));
+      await act(ctx, id, { kind: "remove_dive", dive: 1 as never });
+      expect(await good(agent(ctx, "POST", `/v1/agent/reviews/${id}/remove`, { thread: null, items: ["app-constants"] }))).toEqual({ removed: ["app-constants"] });
+      // Undo arrives after the item went. It answers, and the dive stays binned.
+      await act(ctx, id, { kind: "restore_dive", dive: 1 as never });
+      expect(rows(ctx, "SELECT n, removed_at IS NOT NULL AS removed, item_gone_at IS NOT NULL AS gone FROM dive")).toEqual([{ n: 1, removed: 1, gone: 1 }]);
+      await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread: null, files: { "review.json": manifest(id, undefined, ["app-constants", "rename-helper"]), "items/app-constants/item.json": itemJson({ ...CONSTANTS, cons: COSTS }) } }));
+      expect([await divesOf(ctx, id), await markOf(ctx, id)]).toEqual([[], null]);
+      // Undo that arrives after the same id was written again changes nothing either, and the old thread can't land on the new item.
+      await act(ctx, id, { kind: "restore_dive", dive: 1 as never });
+      expect(await divesOf(ctx, id)).toEqual([]);
+      expect(await bad(land(ctx, id, FIRST, { ...DIVE, answer: "b is 20 for the form alone." }))).toEqual({
+        status: 409,
+        code: "invalid_action",
+        message: "This dive's item was removed from the review, so there is nothing to write. Say so in your reply.",
+      });
+      expect(rows(ctx, "SELECT n, removed_at IS NOT NULL AS removed, item_gone_at IS NOT NULL AS gone FROM dive")).toEqual([{ n: 1, removed: 1, gone: 1 }]);
+    });
+
+    it("asks a landed dive again as a new dive beside it, once for two clicks", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      await good(land(ctx, id, FIRST));
+      expect(await good(startDive(ctx, id, { kind: "again", dive: 1 as never }))).toEqual({ dive: 2 });
+      // A second click while the first is in progress starts nothing.
+      expect(await good(startDive(ctx, id, { kind: "again", dive: 1 as never }))).toEqual({ dive: 2 });
+      await ctx.server.service.idle();
+      expect(ctx.bridge.started.map((s) => s.title)).toEqual(["DEEP_DIVE_Core - app-constants", "DEEP_DIVE_Core - app-constants 2"]);
+      expect(ctx.bridge.started[1]?.message).toBe(firstMessage(ctx, id, 2, RISK, 'Rob asked this before as dive 1, "The new value of b". The code has changed since. Answer it again for the code as it is now:'));
+      expect((await divesOf(ctx, id)).map((d) => [d.n, d.state, d.section, d.parent, d.quote, d.againOf])).toEqual([
+        [1, "landed", "risk", null, RISK, null],
+        [2, "open", "risk", null, RISK, 1],
+      ]);
+      expect((await contextOf(ctx, id, SECOND)).dive?.previous).toEqual({ n: 1, topic: "The new value of b", answer: "b is 20 because the form shows twenty rows. Nothing else reads it." });
+
+      // The old dive is still there once the new one lands, and Ask again then starts another.
+      await good(land(ctx, id, SECOND, { ...DIVE, answer: "b is 20 for the form alone." }));
+      expect((await divesOf(ctx, id)).map((d) => [d.n, d.state])).toEqual([
+        [1, "landed"],
+        [2, "landed"],
+      ]);
+      expect(await good(startDive(ctx, id, { kind: "again", dive: 1 as never }))).toEqual({ dive: 3 });
+      await ctx.server.service.idle();
+      // A dive that hasn't landed can't be asked again.
+      expect(await bad(startDive(ctx, id, { kind: "again", dive: 3 as never }))).toEqual({ status: 409, code: "invalid_action", message: "Dive 3 is not a landed dive on the page, so it can't be asked again." });
+    });
+
+    it("reads what an app that closed mid-dive left behind, and sends nothing a second time by itself", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      // Dive 1 has words on their way. Dive 2 is mid-run. Dive 3's start is still out.
+      await started(ctx, id);
+      await started(ctx, id);
+      ctx.bridge.run(SECOND);
+      ctx.bridge.sendMode = "hang";
+      await say(ctx, id, "Hello", "k1", null, 1);
+      await holds(ctx, 1);
+      ctx.bridge.startMode = "hang";
+      await good(startDive(ctx, id));
+      await holds(ctx, 2);
+
+      const again = await restarted(ctx);
+      const sendNote = "Review Assistant closed while sending this. T3 may already have it. Look in T3 before retrying.";
+      expect((await divesOf(again, id)).map((d) => (d.state === "open" ? d.phase : null))).toEqual([
+        { kind: "unsent", error: sendNote },
+        { kind: "working", step: "unread" },
+        { kind: "start_failed", error: "Review Assistant closed before T3 answered. Look in T3 before retrying, in case the thread did start." },
+      ]);
+      expect(await turnsOf(again, id, 1)).toEqual([{ kind: "words", seq: 1, text: "Hello", replyTo: null, delivery: { state: "failed", error: sendNote } }]);
+
+      // T3 did take both. The app that asked is gone, and the one running now sends neither again.
+      ctx.bridge.sendMode = "deliver";
+      ctx.bridge.startMode = "deliver";
+      ctx.bridge.release();
+      await again.server.service.idle();
+      await poll(again);
+      expect([ctx.bridge.sent, ctx.bridge.started.length]).toEqual([[{ thread: FIRST, message: reply(id, 1, "words", "Hello") }], 3]);
+      expect((await divesOf(again, id)).map((d) => (d.state === "open" ? d.phase.kind : null))).toEqual(["unsent", "working", "start_failed"]);
+      expect(await phaseOf(again, id, 2)).toEqual({ kind: "working", step: "running" });
+      // Rob looked in T3 and retries both.
+      await retry(again, id, "r1", 1);
+      await retry(again, id, "r2", 3);
+      await again.server.service.idle();
+      expect([ctx.bridge.sent.length, ctx.bridge.started.length]).toEqual([2, 4]);
+      expect((await divesOf(again, id)).map((d) => (d.state === "open" ? d.phase.kind : null))).toEqual(["working", "working", "working"]);
+    });
+
+    it("asks T3 again, when the app next starts, for the page of a dive it has none for", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      // No reading of the thread answers, so the dive never learns where its page is.
+      ctx.bridge.statusHangs = true;
+      await good(startDive(ctx, id));
+      await holds(ctx, 1);
+      expect((await diveOf(ctx, id)).link).toBeNull();
+      const again = await restarted(ctx);
+      await again.server.service.idle();
+      expect([ctx.bridge.linked, (await diveOf(again, id)).link]).toEqual([[FIRST], linkOf(FIRST)]);
+      ctx.bridge.statusHangs = false;
+      ctx.bridge.release();
+    });
+
+    it("tells a dive's thread the item, the section, the selection and every dive it is nested in", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      const INNER = { topic: "Twenty rows", answer: "The form shows twenty rows at once.", detail: "It reads `b` once.", snippets: [] };
+      await started(ctx, id);
+      await good(land(ctx, id, FIRST));
+      await started(ctx, id, { kind: "dive", parent: 1 as never, quote: "twenty rows" });
+      await good(land(ctx, id, SECOND, INNER));
+      await started(ctx, id, { kind: "dive", parent: 2 as never, quote: "at once" });
+      await good(ask(ctx, id, THIRD));
+
+      const context = await contextOf(ctx, id, THIRD);
+      expect(context.thread).toBeNull();
+      expect(context.item).toMatchObject({ id: "app-constants", title: "Constants grow a fourth", chapter: 1 });
+      expect(context.tipCheckout?.toLowerCase()).toBe(ctx.repo.root.toLowerCase());
+      expect(context.dive).toEqual({
+        n: 3,
+        state: "open",
+        item: "app-constants",
+        section: "risk",
+        sectionHeading: "Risk",
+        // Risk shows the first two costs, so those are the section's words.
+        sectionText: [RISK, "The fourth constant has no reader."],
+        quote: "at once",
+        chain: [
+          { n: 1, quote: RISK, content: DIVE },
+          { n: 2, quote: "twenty rows", content: INNER },
+        ],
+        previous: null,
+        question: ASKED,
+        heard: false,
+        topic: null,
+        readIn: { kind: "checkout", path: context.tipCheckout },
+      });
+      // The file's name holds the review and the dive, so no two dives in progress share one.
+      expect(context.next).toEqual([`review ask ${id} "<question>" --option "<a>" --option "<b>"`, `review dive ${id} --from <temp folder>/dive-${id}-3.json`]);
+      // The third dive's first message names the dive it is nested in.
+      expect(ctx.bridge.started[2]?.message.split("\n")[1]).toBe('Rob selected this inside the dive "Twenty rows", under "Risk", and wants to dive deeper:');
+
+      // Once Rob has sent anything after it, no question waits, and the dive has heard from him.
+      await say(ctx, id, "The fourth constant", "k1", 1, 3);
+      expect((await contextOf(ctx, id, THIRD)).dive).toMatchObject({ question: null, heard: true });
+      // A thread of the review that is no dive sees none, and a thread the review doesn't know sees neither.
+      await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: "app-constants" as never }, message: "Why 20?", mode: "tip" });
+      await ctx.server.service.idle();
+      const item = await contextOf(ctx, id, T(4));
+      expect([item.thread?.n, item.dive, item.next]).toEqual([1, null, [`review pull ${id} --item app-constants`, `review commit ${id} --note "<what changed>"`]]);
+      const stranger = await contextOf(ctx, id, T(9));
+      expect([stranger.thread, stranger.dive, stranger.item]).toEqual([null, null, null]);
+    });
+
+    it("refuses a dive's thread a commit and a remove, and each agent call that names no dive", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      const NO_ITEM = { status: 409, code: "invalid_action", message: "A dive's thread answers a question. It writes no item." };
+      const files = { "review.json": manifest(id, undefined, ["app-constants", "rename-helper"]), "items/rename-helper/item.json": itemJson({ ...RENAME, summary: "The helper moved to a clearer name." }) };
+      expect(await bad(agent(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread: FIRST, files }))).toEqual(NO_ITEM);
+      expect(await bad(agent(ctx, "POST", `/v1/agent/reviews/${id}/remove`, { thread: FIRST, items: ["rename-helper"] }))).toEqual(NO_ITEM);
+      expect((await itemView(ctx, id, "rename-helper")).content.summary).toBe("What changed.");
+      // A validate writes nothing, so it still answers.
+      expect((await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/validate`, { thread: FIRST, files }))).changed).toEqual(["rename-helper"]);
+
+      const outside = (command: string) => ({ status: 400, code: "usage", message: `${command} runs inside a dive's T3 thread. $T3CODE_THREAD_ID is not set, so pass --thread <id>` });
+      expect(await bad(ask(ctx, id, null))).toEqual(outside("review ask"));
+      expect(await bad(land(ctx, id, null))).toEqual(outside("review dive"));
+      const stranger = { status: 404, code: "not_found", message: `this thread is no dive of review ${id}` };
+      expect(await bad(ask(ctx, id, T(9)))).toEqual(stranger);
+      expect(await bad(land(ctx, id, T(9)))).toEqual(stranger);
+      expect(await bad(ask(ctx, "r_missing1" as ReviewId, FIRST))).toEqual({ status: 404, code: "not_found", message: "there is no review r_missing1" });
+      expect(await bad(land(ctx, "r_missing1" as ReviewId, FIRST))).toEqual({ status: 404, code: "not_found", message: "there is no review r_missing1" });
+
+      const question = { status: 400, code: "usage", message: "a question is 1 to 300 characters" };
+      const options = { status: 400, code: "usage", message: "a question takes 0 to 4 options, each 1 to 80 characters, and no two alike" };
+      expect(await bad(ask(ctx, id, FIRST, { question: "  ", options: [] }))).toEqual(question);
+      expect(await bad(ask(ctx, id, FIRST, { question: "x".repeat(301), options: [] }))).toEqual(question);
+      expect(await bad(ask(ctx, id, FIRST, { question: "Which?", options: ["a", "b", "c", "d", "e"] }))).toEqual(options);
+      expect(await bad(ask(ctx, id, FIRST, { question: "Which?", options: ["a", " a "] }))).toEqual(options);
+      expect(await bad(ask(ctx, id, FIRST, { question: "Which?", options: ["a", " "] }))).toEqual(options);
+      expect(await bad(ask(ctx, id, FIRST, { question: "Which?", options: ["x".repeat(81)] }))).toEqual(options);
+      expect(await turnsOf(ctx, id)).toEqual([]);
+      // At each limit it is taken.
+      expect(await good(ask(ctx, id, FIRST, { question: "x".repeat(300), options: ["a", "b", "c", "x".repeat(80)] }))).toEqual({ dive: 1, question: 1, repeated: false });
+    });
+
+    it("answers a dive's thread when its item was removed, with nothing to write, and takes no landing from it", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      await good(land(ctx, id, FIRST));
+      await started(ctx, id);
+      await good(ask(ctx, id, SECOND));
+      expect(await good(agent(ctx, "POST", `/v1/agent/reviews/${id}/remove`, { thread: null, items: ["app-constants"] }))).toEqual({ removed: ["app-constants"] });
+      await ctx.server.service.idle();
+      // The dive in progress is dropped and its thread told. The landed one goes with its item, which is not Rob's bin.
+      expect(ctx.bridge.sent).toEqual([{ thread: SECOND, message: droppedMessage(id, 2) }]);
+      expect(rows(ctx, "SELECT n, dropped_at IS NOT NULL AS dropped, removed_at IS NOT NULL AS removed, item_gone_at IS NOT NULL AS gone FROM dive ORDER BY n")).toEqual([
+        { n: 1, dropped: 0, removed: 0, gone: 1 },
+        { n: 2, dropped: 1, removed: 0, gone: 0 },
+      ]);
+      const gone = { status: 409, code: "invalid_action", message: "This dive's item was removed from the review, so there is nothing to write. Say so in your reply." };
+      expect(await bad(land(ctx, id, FIRST, { ...DIVE, answer: "b is 20 for the form alone." }))).toEqual(gone);
+      expect(await bad(land(ctx, id, SECOND))).toEqual(gone);
+      const context = await contextOf(ctx, id, FIRST);
+      expect([context.item, context.next, context.dive?.state, context.dive?.sectionHeading, context.dive?.sectionText, context.dive?.quote]).toEqual([null, [], "landed", "Risk", [], RISK]);
+      expect((await contextOf(ctx, id, SECOND)).dive).toMatchObject({ n: 2, state: "dropped", sectionText: [] });
+
+      // A new item of the same id starts with no dive.
+      await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread: null, files: { "review.json": manifest(id, undefined, ["app-constants", "rename-helper"]), "items/app-constants/item.json": itemJson({ ...CONSTANTS, cons: COSTS }) } }));
+      expect([await divesOf(ctx, id), await markOf(ctx, id)]).toEqual([[], null]);
+    });
+  });
+
+  describe("a settled review's dives", () => {
+    const REFUSED = { status: 409, code: "invalid_action", message: "This review is settled. Bring it back first." };
+    const settle = (ctx: Ctx, id: ReviewId) => act(ctx, id, { kind: "settle", settled: true });
+    const bringBack = (ctx: Ctx, id: ReviewId) => act(ctx, id, { kind: "settle", settled: false });
+
+    it("drops every dive in progress when Rob settles, tells each one's thread that, and restores none when he brings the review back", async () => {
+      const ctx = await setup();
+      const id = await reviewed(ctx);
+      // A thread of the review, a landed dive, a dive that asks, and a dive whose start is still out.
+      await act(ctx, id, { kind: "start_thread", scope: { kind: "review", purpose: "general" }, message: "Look at the whole of it.", mode: "tip" });
+      await ctx.server.service.idle();
+      await started(ctx, id);
+      await good(land(ctx, id, T(2)));
+      await started(ctx, id);
+      await good(ask(ctx, id, T(3)));
+      ctx.bridge.startMode = "hang";
+      await good(startDive(ctx, id));
+      await holds(ctx, 1);
+
+      await settle(ctx, id);
+      ctx.bridge.release();
+      await ctx.server.service.idle();
+      // The review's thread is told the review is settled. A dive's thread is told its dive was dropped, and no more.
+      expect([...ctx.bridge.sent].sort((a, b) => a.thread.localeCompare(b.thread))).toEqual([
+        { thread: T(1), message: `[review] review ${id} · thread 1 · settled\nRob settled this review. Nothing more is needed in this thread.\n\nHandle with the use-review skill: settle this T3 thread, then stop.` },
+        { thread: T(3), message: droppedMessage(id, 2) },
+        { thread: T(4), message: droppedMessage(id, 3) },
+      ]);
+      expect((await divesOf(ctx, id)).map((d) => [d.n, d.state])).toEqual([[1, "landed"]]);
+      expect(rows(ctx, "SELECT n, dropped_at IS NOT NULL AS dropped FROM dive ORDER BY n")).toEqual([
+        { n: 1, dropped: 0 },
+        { n: 2, dropped: 1 },
+        { n: 3, dropped: 1 },
+      ]);
+
+      // Every dive action is refused, and so is a new dive.
+      for (const action of [
+        { kind: "answer_dive", dive: 1, key: "k1", text: "Hello", replyTo: null },
+        { kind: "retry_dive", dive: 1, key: "r1" },
+        { kind: "drop_dive", dive: 1 },
+        { kind: "remove_dive", dive: 1 },
+        { kind: "restore_dive", dive: 1 },
+      ]) {
+        expect(await refused(ctx, id, action), action.kind).toEqual(REFUSED);
+      }
+      expect(await bad(startDive(ctx, id))).toEqual(REFUSED);
+      expect(await bad(startDive(ctx, id, { kind: "again", dive: 1 as never }))).toEqual(REFUSED);
+
+      await bringBack(ctx, id);
+      ctx.bridge.asked.length = 0;
+      await poll(ctx);
+      expect([(await divesOf(ctx, id)).map((d) => [d.n, d.state]), ctx.bridge.asked]).toEqual([[[1, "landed"]], []]);
+    });
+
+    it("takes nothing from a dive's agent, whatever state its dive is in, and reads no git to say so", async () => {
+      const reader = new TestGit();
+      const ctx = await setup(reader);
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      const long = { ...DIVE, answer: "b is 20. The form shows twenty rows. Nothing else reads it." };
+      expect((await good(land(ctx, id, FIRST, long))).warnings.map((w) => w.code)).toEqual(["over_limit"]);
+      await started(ctx, id);
+      const landed = await diveOf(ctx, id);
+      await settle(ctx, id);
+      await ctx.server.service.idle();
+
+      const asked = reader.asked;
+      // The corrected file, from the landed dive's own thread.
+      expect(await bad(land(ctx, id, FIRST))).toEqual(SETTLED_TO_DIVE);
+      expect(await bad(ask(ctx, id, FIRST))).toEqual(SETTLED_TO_DIVE);
+      // And from the thread of a dive the settle dropped.
+      expect(await bad(land(ctx, id, SECOND))).toEqual(SETTLED_TO_DIVE);
+      expect(await bad(ask(ctx, id, SECOND))).toEqual(SETTLED_TO_DIVE);
+      expect(reader.asked).toBe(asked);
+      expect(await diveOf(ctx, id)).toEqual(landed);
+
+      // Its context is a known thread's: nothing to run, and git is not read for where to read.
+      const context = await contextOf(ctx, id, FIRST);
+      expect([context.git, context.next, context.dive?.state, context.dive?.topic, context.dive?.readIn]).toEqual([{ kind: "unavailable", reason: "settled" }, [], "landed", "The new value of b", { kind: "unknown", reason: "settled" }]);
+      expect((await contextOf(ctx, id, SECOND)).dive).toMatchObject({ n: 2, state: "dropped", readIn: { kind: "unknown", reason: "settled" } });
+      expect(reader.asked).toBe(asked);
+
+      // Brought back, the landed dive's thread may land again. The dropped one stays dropped.
+      await bringBack(ctx, id);
+      expect(await good(land(ctx, id, FIRST))).toMatchObject({ landed: "replaced", warnings: [] });
+      expect(await bad(land(ctx, id, SECOND))).toEqual(DROPPED_TO_DIVE);
+      const replaced = await diveOf(ctx, id);
+      expect(replaced.state === "landed" && replaced.answer).toBe("b is 20 because the form shows twenty rows. Nothing else reads it.");
+    });
+
+    it("refuses a landing that was waiting on git when Rob settled the review, and drops the dive", async () => {
+      const slow = new TestGit();
+      const ctx = await setup(slow);
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      const held = slow.holdNext();
+      const landing = land(ctx, id, FIRST);
+      await held.asked;
+      await settle(ctx, id);
+      held.letGo();
+      expect(await bad(landing)).toEqual(SETTLED_TO_DIVE);
+      await ctx.server.service.idle();
+      expect([await divesOf(ctx, id), rows(ctx, "SELECT landed_at, dropped_at IS NOT NULL AS dropped FROM dive")]).toEqual([[], [{ landed_at: null, dropped: 1 }]]);
+      expect(ctx.bridge.sent).toEqual([{ thread: FIRST, message: droppedMessage(id, 1) }]);
+    });
+
+    it("refuses a landing that was waiting on git when Rob discarded the dive", async () => {
+      const slow = new TestGit();
+      const ctx = await setup(slow);
+      const id = await reviewed(ctx);
+      await started(ctx, id);
+      const held = slow.holdNext();
+      const landing = land(ctx, id, FIRST);
+      await held.asked;
+      // The answer to the Discard reads the review, which waits on the same reading of git. The drop itself does not.
+      const dropping = drop(ctx, id);
+      await vi.waitFor(() => expect(rows(ctx, "SELECT dropped_at IS NOT NULL AS dropped FROM dive")).toEqual([{ dropped: 1 }]));
+      held.letGo();
+      await dropping;
+      expect(await bad(landing)).toEqual(DROPPED_TO_DIVE);
+      expect(rows(ctx, "SELECT landed_at FROM dive")).toEqual([{ landed_at: null }]);
+    });
   });
 });

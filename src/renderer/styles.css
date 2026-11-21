@@ -292,6 +292,24 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
   tab-size: 2;
 }
 
+/* The words a dive was started from stay painted while its chat is open, in the tint a selected row has. */
+::highlight(dive) {
+  background-color: var(--selected);
+}
+
+/* A dive that just landed is ringed in the accent for a moment, so Rob sees where its row went. With motion reduced the ring holds, then goes. */
+@utility landed-flash {
+  outline: 2px solid var(--accent);
+  @media (prefers-reduced-motion: no-preference) {
+    animation: landed-flash 2.4s ease-out both;
+  }
+}
+@keyframes landed-flash {
+  to {
+    outline-color: transparent;
+  }
+}
+
 /* The part of a progress track that is in a thread: the accent, hatched, so it never reads as done. */
 @utility meter-thread {
   background-image: repeating-linear-gradient(135deg, var(--accent) 0 3px, color-mix(in oklab, var(--accent) 45%, transparent) 3px 6px);

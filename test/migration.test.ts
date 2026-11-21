@@ -311,6 +311,19 @@ function v3Home(): { home: string; dbPath: string } {
   return { home, dbPath };
 }
 
+/**
+ * A version 4 database in a new home: what `v3Home` makes, as the build before dives left it, with a reading order on
+ * the review.
+ */
+function v4Home(): { home: string; dbPath: string } {
+  const made = v3Home();
+  const old = new DatabaseSync(made.dbPath);
+  old.exec("ALTER TABLE review ADD COLUMN path_json TEXT; PRAGMA user_version = 4;");
+  old.prepare("UPDATE review SET path_json = ? WHERE id = ?").run(JSON.stringify([{ why: "Constants grow", items: [ITEM] }]), REVIEW);
+  old.close();
+  return made;
+}
+
 const REVIEW_COLUMNS = "SELECT name FROM pragma_table_info('review') ORDER BY cid";
 
 /** A T3 that gives no thread's page until a test lets it, so a link read here is one the migration kept. */
@@ -363,7 +376,7 @@ describe("a database from v0.1", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 4 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 5 });
     expect(db.prepare("SELECT name FROM pragma_table_info('thread') ORDER BY cid").all().map((c) => c.name)).toEqual([
       "review_id",
       "n",
@@ -385,6 +398,8 @@ describe("a database from v0.1", () => {
     expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all().map((t) => t.name)).toEqual([
       "blob",
       "chapter",
+      "dive",
+      "dive_turn",
       "draft",
       "item",
       "item_revision",
@@ -457,7 +472,7 @@ describe("a database from v0.1", () => {
     copy.close();
     expect(readdirSync(home).filter((name) => name.endsWith(".tmp"))).toEqual([]);
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 4 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 5 });
     db.close();
   });
 
@@ -597,7 +612,7 @@ describe("a database from before reviews were settled", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 4 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 5 });
     expect(db.prepare(REVIEW_COLUMNS).all().map((c) => c.name)).toEqual(["id", "project_id", "title", "base", "tip", "created_at", "settled_at", "path_json"]);
     expect(db.prepare("SELECT id, title, settled_at FROM review ORDER BY id").all()).toEqual([
       { id: SHELVED, title: "Put away in January", settled_at: LATER },
@@ -701,7 +716,7 @@ describe("a database from before reviews had a reading order", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 4 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 5 });
     expect(db.prepare(REVIEW_COLUMNS).all().map((c) => c.name)).toEqual([...V3_COLUMNS, "path_json"]);
     expect(db.prepare("SELECT id, title, settled_at, path_json FROM review ORDER BY id").all()).toEqual([
       { id: SHELVED, title: "Settled in January", settled_at: LATER, path_json: null },
@@ -750,6 +765,215 @@ describe("a database from before reviews had a reading order", () => {
   });
 });
 
+describe("a database from before dives", () => {
+  const PATH = [{ why: "Constants grow", items: [ITEM] }];
+  const columns = (db: DatabaseSync, table: string) => db.prepare(`SELECT name FROM pragma_table_info('${table}') ORDER BY cid`).all().map((c) => c.name);
+  type Fields = Record<string, string | number | null>;
+  const insert = (db: DatabaseSync, table: string, row: Fields) =>
+    db
+      .prepare(`INSERT INTO ${table}(${Object.keys(row).join(", ")}) VALUES (${Object.keys(row).map(() => "?").join(", ")})`)
+      .run(...Object.values(row));
+  /** A dive that breaks no rule: asked under the item's Risk, with its start in flight. */
+  const DIVE: Fields = {
+    review_id: REVIEW,
+    n: 1,
+    item_id: ITEM,
+    section: "risk",
+    parent_n: null,
+    quote: "b is 42",
+    again_of: null,
+    thread_id: null,
+    link: null,
+    start_error: null,
+    content_json: null,
+    landed_files_json: null,
+    landed_rev: null,
+    landed_at: null,
+    dropped_at: null,
+    removed_at: null,
+    item_gone_at: null,
+    created_at: AT,
+  };
+  /** What a landing writes on a dive. */
+  const LANDED: Fields = { thread_id: T3(20), content_json: "{}", landed_files_json: "[]", landed_rev: "0123456789abcdef0123", landed_at: LATER };
+  /** Words of Rob's that break no rule, waiting to be sent. */
+  const WORDS: Fields = { review_id: REVIEW, dive_n: 1, seq: 2, kind: "words", text: "Only the first.", options_json: null, reply_to: null, client_key: "k2", sent_at: null, send_error: null, created_at: AT };
+  const QUESTION: Fields = { ...WORDS, seq: 1, kind: "question", text: "Which part?", options_json: "[]", client_key: null };
+
+  /** The migrated database, with the dive and its first question in it. */
+  function migrated(): DatabaseSync {
+    const { home, dbPath } = v4Home();
+    open(home).close();
+    const db = new DatabaseSync(dbPath);
+    db.exec("PRAGMA foreign_keys = ON");
+    insert(db, "dive", DIVE);
+    insert(db, "dive_turn", QUESTION);
+    return db;
+  }
+
+  it("keeps what it held, and gains the two tables a dive is stored in", async () => {
+    const { home, dbPath } = v4Home();
+    const service = open(home);
+    const view = await service.view(REVIEW);
+    expect(view.ok && [view.data.path, view.data.items.map((i) => [i.id, i.dive]), view.data.threads.map((t) => [t.n, t.thread, t.phase.kind])]).toEqual([
+      { groups: PATH, unplaced: [] },
+      [[ITEM, null]],
+      [[8, T3(8), "closed"]],
+    ]);
+    const item = await service.item(REVIEW, ITEM as ItemId);
+    expect(item.ok && [item.data.content, item.data.approval, item.data.draft, item.data.dives]).toEqual([JSON.parse(CONTENT), { state: "stale", at: LATER }, "Why is b 20?", []]);
+    service.close();
+
+    const db = new DatabaseSync(dbPath);
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 5 });
+    expect(columns(db, "dive")).toEqual([
+      "review_id",
+      "n",
+      "item_id",
+      "section",
+      "parent_n",
+      "quote",
+      "again_of",
+      "thread_id",
+      "link",
+      "start_error",
+      "content_json",
+      "landed_files_json",
+      "landed_rev",
+      "landed_at",
+      "dropped_at",
+      "removed_at",
+      "item_gone_at",
+      "created_at",
+    ]);
+    // No column holds a run id: a dive's phase is derived from these facts and a reading of T3.
+    expect(columns(db, "dive_turn")).toEqual(["review_id", "dive_n", "seq", "kind", "text", "options_json", "reply_to", "client_key", "sent_at", "send_error", "created_at"]);
+    expect(
+      db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('dive', 'dive_turn') AND sql IS NOT NULL ORDER BY name")
+        .all()
+        .map((i) => i.name),
+    ).toEqual(["dive_by_item", "dive_by_t3", "dive_turn_one_reply"]);
+    expect(db.prepare("SELECT count(*) AS n FROM dive").get()).toEqual({ n: 0 });
+    // What the migration had no business with is as it was, column for column.
+    expect(db.prepare("SELECT id, title, settled_at, path_json FROM review ORDER BY id").all()).toEqual([
+      { id: SHELVED, title: "Settled in January", settled_at: LATER, path_json: null },
+      { id: REVIEW, title: "Feature work", settled_at: null, path_json: JSON.stringify(PATH) },
+    ]);
+    expect(db.prepare("SELECT * FROM thread").all()).toEqual([{ ...ITEM_THREAD, link: null }]);
+    expect(db.prepare("SELECT * FROM item").all()).toEqual([{ review_id: REVIEW, id: ITEM, position: 0, revision: 1 }]);
+    expect(db.prepare("SELECT * FROM item_revision").all()).toEqual([REVISION]);
+    expect(db.prepare("SELECT * FROM verdict").all()).toEqual([VERDICT]);
+    expect(db.prepare("SELECT * FROM draft").all()).toEqual([DRAFT]);
+    db.close();
+    expect(readdirSync(home).sort()).toEqual(["blobs", "review.db", "review.v4.db"]);
+  });
+
+  it("keeps a copy of the database as it was at version 4, taken before the tables are made", () => {
+    const { home } = v4Home();
+    open(home).close();
+    const copy = new DatabaseSync(join(home, "review.v4.db"));
+    expect(copy.prepare("PRAGMA user_version").get()).toEqual({ user_version: 4 });
+    expect(copy.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'dive%'").all()).toEqual([]);
+    expect(copy.prepare("SELECT id, path_json FROM review ORDER BY id").all()).toEqual([
+      { id: SHELVED, path_json: null },
+      { id: REVIEW, path_json: JSON.stringify(PATH) },
+    ]);
+    expect(copy.prepare("SELECT * FROM item_revision").all()).toEqual([REVISION]);
+    copy.close();
+  });
+
+  it("is left at version 4 when the copy can't be written first", () => {
+    const { home, dbPath } = v4Home();
+    // A folder where the copy is first written is in its way.
+    mkdirSync(join(home, "review.v4.db.tmp"));
+    expect(() => open(home)).toThrow(/^Review Assistant couldn't save a copy of .+review\.db before bringing it up to date, so it left it as it was: /);
+    const db = new DatabaseSync(dbPath);
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 4 });
+    expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'dive%'").all()).toEqual([]);
+    db.close();
+    expect(existsSync(join(home, "review.v4.db"))).toBe(false);
+  });
+
+  it("refuses each dive row its rules forbid, and takes each shape a dive is stored in", () => {
+    const db = migrated();
+    const refused: [string, Fields][] = [
+      ["a dive nested in itself", { n: 2, parent_n: 2 }],
+      ["a dive nested in a later dive", { n: 2, parent_n: 3 }],
+      ["a thread and a start error", { n: 2, thread_id: T3(21), start_error: START_ERROR }],
+      ["a link with no thread", { n: 2, link: LINK }],
+      ["landed with no content", { n: 2, ...LANDED, content_json: null }],
+      ["content with no landing", { n: 2, thread_id: T3(21), content_json: "{}" }],
+      ["landed with no files", { n: 2, ...LANDED, landed_files_json: null }],
+      ["landed with no fingerprint", { n: 2, ...LANDED, landed_rev: null }],
+      ["landed with no thread", { n: 2, ...LANDED, thread_id: null }],
+      ["landed and dropped", { n: 2, ...LANDED, dropped_at: LATER }],
+      ["removed before it landed", { n: 2, thread_id: T3(21), removed_at: LATER }],
+      ["gone with its item before it landed", { n: 2, thread_id: T3(21), item_gone_at: LATER }],
+    ];
+    for (const [name, fields] of refused) expect(() => insert(db, "dive", { ...DIVE, ...fields }), name).toThrow(/^CHECK constraint failed/);
+
+    // Every stored shape goes in: started, failed to start, landed and then binned, and dropped with and without a thread.
+    insert(db, "dive", { ...DIVE, n: 2, thread_id: T3(21), link: LINK });
+    insert(db, "dive", { ...DIVE, n: 3, start_error: START_ERROR });
+    insert(db, "dive", { ...DIVE, n: 4, ...LANDED, removed_at: LATER });
+    insert(db, "dive", { ...DIVE, n: 5, dropped_at: LATER });
+    insert(db, "dive", { ...DIVE, n: 6, thread_id: T3(22), dropped_at: LATER });
+    // A dive nests in one of its own item and section, and asks again one of its review.
+    insert(db, "dive", { ...DIVE, n: 7, parent_n: 4, again_of: 2 });
+    expect(db.prepare("SELECT n FROM dive ORDER BY n").all().map((d) => d.n)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+
+    const strangers: [string, Fields][] = [
+      ["nested in a dive of another item", { n: 8, parent_n: 4, item_id: "another-item" }],
+      ["nested in a dive of another section", { n: 8, parent_n: 4, section: "summary" }],
+      ["nested in a dive the review lacks", { n: 8, parent_n: 6, review_id: SHELVED }],
+      ["asking again a dive the review lacks", { n: 8, again_of: 99 }],
+    ];
+    for (const [name, fields] of strangers) expect(() => insert(db, "dive", { ...DIVE, ...fields }), name).toThrow(/^FOREIGN KEY constraint failed/);
+    expect(() => insert(db, "dive", { ...DIVE, n: 7 }), "a number the review has used").toThrow(/^UNIQUE constraint failed: dive\.review_id, dive\.n/);
+    expect(db.prepare("SELECT count(*) AS n FROM dive").get()).toEqual({ n: 7 });
+    db.close();
+  });
+
+  it("refuses each turn its rules forbid, and gives a question one reply", () => {
+    const db = migrated();
+    const refused: [string, Fields][] = [
+      ["a kind that is none of the three", { kind: "note" }],
+      ["a question with no options", { ...QUESTION, seq: 2, options_json: null }],
+      ["words with options", { options_json: "[]" }],
+      ["a question with a key", { ...QUESTION, seq: 2, client_key: "k9" }],
+      ["words with no key", { client_key: null }],
+      ["a question marked sent", { ...QUESTION, seq: 2, sent_at: LATER }],
+      ["a question marked failed", { ...QUESTION, seq: 2, send_error: START_ERROR }],
+      ["a retry that replies", { kind: "retry", text: "", reply_to: 1 }],
+      ["a reply to itself", { reply_to: 2 }],
+      ["a reply to a later turn", { reply_to: 3 }],
+      ["sent and failed", { sent_at: LATER, send_error: START_ERROR }],
+    ];
+    for (const [name, fields] of refused) expect(() => insert(db, "dive_turn", { ...WORDS, ...fields }), name).toThrow(/^CHECK constraint failed/);
+
+    // Words that answer the question, then words that answer nothing, twice: only a question's reply is one of a kind.
+    insert(db, "dive_turn", { ...WORDS, reply_to: 1 });
+    insert(db, "dive_turn", { ...WORDS, seq: 3, client_key: "k3" });
+    insert(db, "dive_turn", { ...WORDS, seq: 4, client_key: "k4", sent_at: LATER });
+    insert(db, "dive_turn", { ...WORDS, seq: 5, kind: "retry", text: "", client_key: "k5", send_error: START_ERROR });
+    expect(() => insert(db, "dive_turn", { ...WORDS, seq: 6, client_key: "k6", reply_to: 1 }), "a second reply to question 1").toThrow(
+      /^UNIQUE constraint failed: dive_turn\.review_id, dive_turn\.dive_n, dive_turn\.reply_to/,
+    );
+    expect(() => insert(db, "dive_turn", { ...WORDS, seq: 6, client_key: "k3" }), "a key the dive has").toThrow(/^UNIQUE constraint failed: dive_turn\.review_id, dive_turn\.dive_n, dive_turn\.client_key/);
+    expect(() => insert(db, "dive_turn", { ...WORDS, seq: 2, client_key: "k6" }), "a seq the dive has").toThrow(/^UNIQUE constraint failed: dive_turn\.review_id, dive_turn\.dive_n, dive_turn\.seq/);
+    expect(() => insert(db, "dive_turn", { ...WORDS, dive_n: 9, client_key: "k6" }), "a dive the review lacks").toThrow(/^FOREIGN KEY constraint failed/);
+    expect(db.prepare("SELECT seq, kind, reply_to FROM dive_turn ORDER BY seq").all()).toEqual([
+      { seq: 1, kind: "question", reply_to: null },
+      { seq: 2, kind: "words", reply_to: 1 },
+      { seq: 3, kind: "words", reply_to: null },
+      { seq: 4, kind: "words", reply_to: null },
+      { seq: 5, kind: "retry", reply_to: null },
+    ]);
+    db.close();
+  });
+});
+
 describe("a database a newer build wrote", () => {
   it("is refused at startup in plain words, and left as it was", async () => {
     const home = tempDir("review-newer-");
@@ -780,5 +1004,6 @@ describe("a new database", () => {
     expect(existsSync(join(home, "review.v1.db"))).toBe(false);
     expect(existsSync(join(home, "review.v2.db"))).toBe(false);
     expect(existsSync(join(home, "review.v3.db"))).toBe(false);
+    expect(existsSync(join(home, "review.v4.db"))).toBe(false);
   });
 });

@@ -12,8 +12,12 @@ const FIRST = "5a000000-0000-4000-8000-000000000001" as ThreadId;
 
 let statePath: string;
 let folder: string;
-const state = () => JSON.parse(readFileSync(statePath, "utf8")) as { started: Record<string, unknown>[]; threads: Record<string, unknown>; sent?: { thread: string; message: string }[] };
+const state = () => JSON.parse(readFileSync(statePath, "utf8")) as { started: Record<string, unknown>[]; threads: Record<string, Record<string, unknown>>; sent?: { thread: string; message: string }[] };
 const setState = (patch: Record<string, unknown>) => writeFileSync(statePath, JSON.stringify({ ...state(), ...patch }));
+/** Changes fields of the first thread, as T3 does when its run moves. */
+const setFirst = (patch: Record<string, unknown>) => setState({ threads: { ...state().threads, [FIRST]: { ...state().threads[FIRST], ...patch } } });
+const FIRST_LINK = "https://app.t3.codes/threads/fake/5a000000-0000-4000-8000-000000000001";
+const run = (ordinal: number) => `run:${FIRST}:ordinal:${ordinal}`;
 
 beforeEach(() => {
   folder = tempDir("review-bridge-");
@@ -99,11 +103,56 @@ describe("the T3 bridge", () => {
     expect(await bridge.send(FIRST, "Again.")).toEqual({ kind: "failed", error: "fake t3 failure: the server is not responding" });
     setState({ fail: false });
     const gone = "5a000000-0000-4000-8000-000000000009" as ThreadId;
-    expect(await bridge.send(gone, "Anyone?")).toEqual({ kind: "failed", error: "Thread 5a000000-0000-4000-8000-000000000009 is no longer available." });
+    expect(await bridge.send(gone, "Anyone?")).toEqual({ kind: "failed", error: "Thread 5a000000-0000-4000-8000-000000000009 was not found." });
     // The fake would take a message for this id, so the failure shows the bridge never ran the command.
     setState({ threads: { ...state().threads, "not-a-thread": {} } });
     expect(await bridge.send("not-a-thread" as ThreadId, "Anyone?")).toEqual({ kind: "failed", error: '"not-a-thread" is not a T3 thread id' });
     expect(state().sent).toEqual([{ thread: FIRST, message }]);
+  });
+
+  it("reads a thread's status as its run moves: just started, queued behind it, idle, and started again by a send", async () => {
+    const bridge = createT3Bridge({ cli: CLI });
+    await bridge.start({ cwd: folder, title: "T", message: "m", worktree: null });
+    // A start leaves run 1 preparing, with both ids set.
+    expect(await bridge.status(FIRST)).toEqual({ kind: "ok", status: { status: "preparing", activeRunId: run(1), latestRunId: run(1), pending: 0, link: FIRST_LINK } });
+    setFirst({ status: "running" });
+    expect(await bridge.status(FIRST)).toEqual({ kind: "ok", status: { status: "running", activeRunId: run(1), latestRunId: run(1), pending: 0, link: FIRST_LINK } });
+    // A send to a busy thread queues a run: the latest id moves and the active one stays.
+    expect(await bridge.send(FIRST, "More.")).toEqual({ kind: "sent" });
+    expect(await bridge.status(FIRST)).toEqual({ kind: "ok", status: { status: "running", activeRunId: run(1), latestRunId: run(2), pending: 0, link: FIRST_LINK } });
+    // No active run is an idle thread, whatever word T3 has for how the last run ended.
+    setFirst({ status: "interrupted", activeRunId: null, pendingRequestCount: 2 });
+    expect(await bridge.status(FIRST)).toEqual({ kind: "ok", status: { status: "interrupted", activeRunId: null, latestRunId: run(2), pending: 2, link: FIRST_LINK } });
+    // A send to an idle thread starts the next run at once.
+    expect(await bridge.send(FIRST, "Again.")).toEqual({ kind: "sent" });
+    expect(await bridge.status(FIRST)).toEqual({ kind: "ok", status: { status: "running", activeRunId: run(3), latestRunId: run(3), pending: 2, link: FIRST_LINK } });
+    // A link the window couldn't follow is no link, and the rest of the reading stands.
+    setFirst({ link: "t3code://threads/1" });
+    expect(await bridge.status(FIRST)).toEqual({ kind: "ok", status: { status: "running", activeRunId: run(3), latestRunId: run(3), pending: 2, link: null } });
+    // Reading the status leaves a link to be read as before.
+    setFirst({ link: FIRST_LINK });
+    expect(await bridge.link(FIRST)).toBe(FIRST_LINK);
+  });
+
+  it("says a thread T3 no longer has is gone, and that T3 is unreachable when a show fails, hangs or is garbled", async () => {
+    const bridge = createT3Bridge({ cli: CLI });
+    await bridge.start({ cwd: folder, title: "T", message: "m", worktree: null });
+    expect(await bridge.status("5a000000-0000-4000-8000-000000000009" as ThreadId)).toEqual({ kind: "gone" });
+    setState({ fail: ["show"] });
+    expect(await bridge.status(FIRST)).toEqual({ kind: "unreachable", error: "fake t3 failure: the server is not responding" });
+    setState({ fail: false, garble: ["show"] });
+    expect(await bridge.status(FIRST)).toEqual({ kind: "unreachable", error: "t3 thread show printed something other than JSON: A newer t3 is out.\n" });
+    // A show that never answers is given up on after the status limit, which is shorter than a send's. Only this call
+    // gets a limit of 1 s, so a slow machine fails none of the calls that should answer.
+    setState({ garble: [], hold: ["show"] });
+    expect(await createT3Bridge({ cli: CLI, statusTimeoutMs: 1000 }).status(FIRST)).toEqual({ kind: "unreachable", error: "t3 did not answer within 1 s" });
+    setState({ hold: [] });
+    // A show whose active run is neither a run id nor null has changed shape, and says nothing of the run.
+    setFirst({ activeRunId: 7 });
+    expect(await bridge.status(FIRST)).toEqual({ kind: "unreachable", error: expect.stringMatching(/^t3 thread show changed shape: thread\.activeRunId /) });
+    // The fake would answer for this id, so the answer shows the bridge never ran the command.
+    setState({ threads: { ...state().threads, "not-a-thread": {} } });
+    expect(await bridge.status("not-a-thread" as ThreadId)).toEqual({ kind: "unreachable", error: '"not-a-thread" is not a T3 thread id' });
   });
 
   it("keeps only plain characters in a title, and finds the CLI from the environment", () => {

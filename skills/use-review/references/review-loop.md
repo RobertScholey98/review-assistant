@@ -12,9 +12,12 @@ review pull     <review> [--item <id>]... [--out <dir>]    # default .review/<re
 review validate <review> [--from <dir>]                   # commit's checks, with nothing written
 review commit   <review> [--from <dir>] [--note <text>]
 review remove   <review> <item>...
+review ask      <review> <question> [--option <text>]...   # a dive's question for Rob, from the dive's own thread
+review dive     <review> --from <dive.json>               # land a dive's answer, from the dive's own thread
 ```
 
 - `--thread` defaults to `$T3CODE_THREAD_ID` and `--project` to the current folder. Leave both off.
+- The `--from` of `review dive` names one file and has no default.
 - Run `pull`, `validate` and `commit` from the root of your checkout, so their default `.review/<review>` is one folder. `pull` writes a `.gitignore` there, so the copy stays out of git.
 - When the thread's first message gives a `node "<path>"` form, that is the `review` command in this thread. When it names `REVIEW_HOME`, set it on every command.
 - Text output is compiler-style and enough to act on. Add `--json` when you need a field exactly, or the whole list of uncovered files, which the text output cuts at 60. It prints one `{ "ok": true, "data": … }` or `{ "ok": false, "error": { "code", "message", … } }`.
@@ -34,6 +37,18 @@ If `review` is not on your PATH, run it as `node "C:\…\bin\review.mjs"`.
 The first line names the review, the thread's number in it, and the scope: `item <id>`, `review`, `generate`, `cover`, `tighten` or `settled`. Rob's words follow. `context` repeats all of it and adds what the message can't hold: the mode, the branch, whether the thread is closed, the refs as they resolve now, the item's files as the diff has them, each item's freshness, the uncovered files, and `next`.
 
 `settled` is the one scope with nothing to read or commit. It arrives in a thread that already did its work, when Rob settles the review: settle this T3 thread and stop, as the skill's **Settle the thread** says.
+
+A dive's thread has five first lines of its own. Each names the dive's number where a thread's line names the thread's, as in `[review] review r_8f2k3a · dive 3 · answer 1`.
+
+| The first line ends | The turn is |
+|---|---|
+| `· dive <n> · dive item <item>` | The dive's start. Rob's selection follows as a quote. |
+| `· dive <n> · answer <q>` | Rob's answer to your question `<q>`. |
+| `· dive <n> · words` | Words Rob sent with no question in front of him. |
+| `· dive <n> · retry` | A nudge. Your last turn left no question for Rob and no dive. |
+| `· dive <n> · dropped` | The end. Rob dropped the dive, so settle this T3 thread and stop. |
+
+**A dive** below says what each one asks of you.
 
 ## Modes
 
@@ -101,20 +116,62 @@ Rob can close a thread while you still work in it. A thread is closed too when i
 - Say in the reply that the thread was closed, so Rob knows why the item reads behind.
 - When the item the thread was started for was removed, `context` says so, and prints no item and no `next`. With `--json`, `item` is null and `next` is empty. There is nothing to rewrite, so commit no item, and say in the reply that the item is no longer in the review.
 
+## A dive
+
+Rob selects words on an item's page and asks to dive deeper. The app starts one T3 thread for that question, with no worktree. The thread asks Rob with `review ask`, reads the code, and lands its answer with `review dive`. The item's page then shows the answer in a fold, under the section he selected in. The skill's **Answer a dive** has the steps.
+
+`context` from a dive's thread prints the dive where a thread's line stands. The block gives the dive's item and section, where to read the code, Rob's selection, each dive this one is nested in, the section's words, and the question that waits on Rob when there is one. It prints no chapters, items or uncovered files. With `--json`, the block is `dive`.
+
+- T3 runs the thread in the project's folder, which may have another branch out. Read where `context` says, which is the checkout it names, or `git show <sha>:<path>` when no checkout has the tip out.
+- `review ask` takes one question of 300 characters at the most, and up to 4 `--option` values of 80 characters at the most, no two alike. Rob sees them as buttons beside a text box.
+- One question waits at a time, and a new question takes the place of the one before it. The same question asked twice is written once, and the command says it is already waiting.
+- Rob's answer is the thread's next turn, so end the turn after you ask.
+- `review dive` checks each snippet against the tip once, as the dive lands. It compares whole lines, and ignores line endings, trailing spaces and the indentation every line of the snippet shares.
+- Landing the same file twice writes once. A changed file replaces the dive, which is how you clear a warning.
+- A dive's thread writes no item. `review commit` and `review remove` from it exit 1 with `invalid_action` and "A dive's thread answers a question. It writes no item."
+- Once a dive is dropped or landed, `context` prints it as one line that says to settle this T3 thread and stop. When its item was removed from the review, `context` says so, and there is nothing to write.
+
+`dive.json` holds four fields, and a field it doesn't list is an error. [The worked dive](example-dive.json) is a valid one.
+
+- `topic` is the fold's title. It is required, and 120 characters at the most.
+- `answer` is the answer itself. It is required, and 1,000 characters at the most.
+- `detail` is optional Markdown of 8,000 characters at the most. It takes paragraphs, lists, inline code and code blocks.
+- `snippets` is optional and holds 8 at the most. Each has a `file`, which is a repo path the tip has, a `caption`, and `code` of 8,000 characters at the most.
+
+[A dive's limits](voice.md#a-dive) are far shorter than these caps, and `review dive` warns past them.
+
+A dive lands under one section of the item's page. `context` and `review dive` name the section by its heading, and `--json` gives its id:
+
+| Heading on the page | Section id | Holds |
+|---|---|---|
+| Summary | `summary` | `summary` |
+| Screenshot | `shot` | the first pair of `shots`, or `noShots` |
+| Needs you | `needs` | `open` |
+| Risk | `risk` | the first two `cons` |
+| What you ruled | `ruling` | `quotes` and `notRuled` |
+| Before and after | `shots` | the other pairs of `shots` |
+| How it fits together | `arch` | `arch` |
+| The code | `excerpts` | `excerpts` |
+| For and against | `weigh` | `pros` and `cons` |
+| Tests | `tests` | `tests` |
+| Files | `files` | `files` |
+| How it got here | `history` | `history` |
+
 ## A settled review
 
-Rob settles a review when its work is done. A settled review is frozen. The app reads no git for it and takes no change to it until Rob brings it back. Settling closes every thread of the review, and sends each one T3 has the `settled` message.
+Rob settles a review when its work is done. A settled review is frozen. The app reads no git for it and takes no change to it until Rob brings it back. Settling closes every thread of the review, and sends each one T3 has the `settled` message. It drops every dive still in progress too, and sends each one's thread the `dropped` message.
 
-That message arrives as your next turn, so a turn already under way can find the review settled first. Two answers say so:
+That message arrives as your next turn, so a turn already under way can find the review settled first. Three answers say so:
 
 - `review context` says the review is settled, and that there is nothing to do but settle this T3 thread and stop. It prints no diff and no `next`. With `--json`, `review.settledAt` is a time, `git` is `{ "kind": "unavailable", "reason": "settled" }`, every item's freshness is `unknown` and `next` is empty.
 - `review validate`, `review commit` and `review remove` exit 1 with `invalid_action` and the message "This review is settled. Rob brings it back before anything more is committed to it." Nothing was saved.
+- `review ask` and `review dive` exit 1 with `invalid_action` and the message "This review is settled, so its dives take nothing more. Settle this T3 thread and stop." Nothing was saved.
 
-On either answer:
+On any of them:
 
-- Stop committing. Don't run `review validate`, `review commit` or `review remove` again, and change no more code.
+- Stop committing. Don't run `review validate`, `review commit` or `review remove` again, and change no more code. In a dive's thread, don't run `review ask` or `review dive` again.
 - Settle this T3 thread and reply in one line, as the skill's **Settle the thread** says in its steps 2 and 3.
-- When `context` says this thread is not one the review knows, the thread is not the review's to settle. `context` then says not to settle it. Leave it as it is, and tell Rob in one line that the review is settled.
+- When `context` says this thread is not one the review knows, the thread is not the review's to settle. `context` then says not to settle it. Leave it as it is, and tell Rob in one line that the review is settled. A dive's thread is one the review knows, so settle it.
 
 `review pull` and `review list` still answer on a settled review, and `list` marks it `(settled)`.
 
@@ -125,10 +182,10 @@ Errors mean nothing was saved:
 | Code | Do this |
 |---|---|
 | `validation_failed` | Fix every listed issue, then commit again. |
-| `not_found` | The review or item id is wrong. Run `review list` for reviews, or `review context <review>` for its items. |
-| `git_unavailable` | Git couldn't read the repo or one of the review's refs. Tell Rob which in one line and stop. |
-| `invalid_action` | Rob settled the review, and it takes nothing more until he brings it back. Stop committing and follow **A settled review** above. |
-| `usage` | Fix the command. |
+| `not_found` | The review or item id is wrong. Run `review list` for reviews, or `review context <review>` for its items. From `review ask` or `review dive`, the thread you ran it in is no dive of that review. |
+| `git_unavailable` | Git couldn't read the repo or one of the review's refs. Tell Rob which in one line and stop. From `review dive`, run it again, since nothing landed. |
+| `invalid_action` | The message says which. Rob settled the review, so follow **A settled review** above. Or the dive is dropped or landed, or a dive's thread tried to write an item, so follow **A dive** above. |
+| `usage` | Fix the command. `review ask` and `review dive` run only in a dive's own thread. |
 
 Each issue names its file, and a JSON pointer when it is about one field:
 
@@ -143,6 +200,7 @@ Each issue names its file, and a JSON pointer when it is about one field:
 | `unexpected_file` | Delete it. A working copy holds `review.json`, and in each item's folder `item.json` and its images. |
 | `review_mismatch` | The copy belongs to another review. Pull this review into its own folder. |
 | `invalid_path` | A group of `review.json`'s `path` breaks a rule, and the pointer names the place. Give the group a `why` of at most 5 words and at least one item. Name each item once in the whole `path`, and only items the review has or this copy adds. |
+| `invalid_dive` | `dive.json` lacks a `topic` or an `answer`, has a field the shape doesn't list, runs past a cap, or holds a snippet the tip doesn't have. The message says which, and the pointer names the place. For a snippet, copy whole lines that sit next to each other in the file as the tip has it, with no ellipsis. Then run `review dive` again. |
 
 Warnings arrive with a saved commit, or from `validate` before one. Fix the ones you caused and commit again:
 
@@ -153,6 +211,6 @@ Warnings arrive with a saved commit, or from `validate` before one. Fix the ones
 | `unused_image` | An image no `item.json` names, which is not kept. Name it, or delete it. |
 | `out_of_scope` | An item thread rewrote an item other than its own. Keep the rewrite when your code change touched that item's files or Rob asked for it. Otherwise delete that item's folder from the copy before you commit, which leaves the item as it was. |
 | `empty_review` | The review has no items and this commit adds none. Write the first chapter's items before you commit. |
-| `over_limit` | A title, a summary, `open` or `excerpts` runs past its limit. Cut it, or split the item, as [the limits](voice.md#limits) say. |
+| `over_limit` | A title, a summary, `open` or `excerpts` runs past its limit. Cut it, or split the item, as [the limits](voice.md#limits) say. From `review dive`, a dive's `topic`, `answer`, `detail` or `snippets` runs past [a dive's limits](voice.md#a-dive). Cut it and run `review dive` again. |
 | `unplaced_item` | The review has a reading order, and no group of it names this item. Add the item to the group it belongs with in `path`, or to a new group. |
-| `style` | A field holds an em dash, an en dash used as a dash, a curly quote, a banned word or a bold label that opens a line. The message names what it found. Rewrite the sentence as [the voice rules](voice.md#voice) say. A group's `why` is checked the same way. |
+| `style` | A field holds an em dash, an en dash used as a dash, a curly quote, a banned word or a bold label that opens a line. The message names what it found. Rewrite the sentence as [the voice rules](voice.md#voice) say. A group's `why` is checked the same way, and so are a dive's `topic`, `answer`, `detail` and captions. |

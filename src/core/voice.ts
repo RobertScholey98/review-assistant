@@ -3,7 +3,7 @@
  * as pure checks on text. `review validate` and `review commit` report what they find as warnings.
  * `skills/use-review/references/voice.md` teaches the same rules.
  */
-import { issue, type Chapter, type Issue, type ItemContent } from "./types";
+import { issue, type Chapter, type DiveContent, type Issue, type ItemContent } from "./types";
 
 /** The words `style` warns about. `skills/use-review/references/voice.md` must list the same words. */
 export const BANNED_WORDS: readonly string[] = [
@@ -32,6 +32,9 @@ export const LIMITS = { title: 90, summarySentences: 3, open: 3, excerpts: 3 } a
 
 /** The most words the `why` of a reading-order group may hold. A longer one is an error, so the commit is refused. */
 export const WHY_WORDS = 5;
+
+/** The limits `over_limit` warns about in a dive. */
+export const DIVE_LIMITS = { topicWords: 6, answerSentences: 2, detailWords: 150, snippets: 2 } as const;
 
 /** A stretch of an item's prose: plain words, or what sat between a pair of backticks. */
 export type ProseSpan = { readonly code: boolean; readonly text: string };
@@ -184,4 +187,49 @@ export function chapterVoiceIssues(chapters: readonly Chapter[], file: string): 
       styleFindings(chapter[field]).map((finding) => issue("style", finding.message, { file, pointer: `/chapters/${i}/${field}`, severity: "warning" })),
     ),
   );
+}
+
+/**
+ * `text` without its fenced code blocks, which hold code and not prose. A fence opens on a line of three backticks or
+ * three tildes, and one that is never closed runs to the end.
+ */
+function withoutFences(text: string): string {
+  const kept: string[] = [];
+  let fence: string | null = null;
+  for (const line of text.split(/\r?\n/)) {
+    const mark = /^[ \t]*(```|~~~)/.exec(line)?.[1] ?? null;
+    if (fence === null && mark !== null) fence = mark;
+    else if (fence !== null && mark === fence) fence = null;
+    else if (fence === null) kept.push(line);
+  }
+  return kept.join("\n");
+}
+
+/**
+ * The length and voice warnings for a dive. Fenced code in `detail` is neither counted nor checked, inline code is not
+ * checked, and no snippet's `code` is read. `file` is the path the issues name.
+ */
+export function diveIssues(content: DiveContent, file: string): Issue[] {
+  const warn = (code: "over_limit" | "style", message: string, pointer: string): Issue => issue(code, message, { file, pointer, severity: "warning" });
+  const issues: Issue[] = [];
+  const detail = content.detail === null ? null : withoutFences(content.detail);
+
+  const topicWords = wordCount(content.topic);
+  if (topicWords > DIVE_LIMITS.topicWords) issues.push(warn("over_limit", `the topic is ${topicWords} words; a dive's topic is at most ${DIVE_LIMITS.topicWords}`, "/topic"));
+  const sentences = sentenceCount(content.answer);
+  if (sentences > DIVE_LIMITS.answerSentences) issues.push(warn("over_limit", `the answer is ${sentences} sentences; a dive's answer is at most ${DIVE_LIMITS.answerSentences}`, "/answer"));
+  const detailWords = detail === null ? 0 : wordCount(detail);
+  if (detailWords > DIVE_LIMITS.detailWords) issues.push(warn("over_limit", `the detail is ${detailWords} words; a dive's detail is at most ${DIVE_LIMITS.detailWords}`, "/detail"));
+  if (content.snippets.length > DIVE_LIMITS.snippets) issues.push(warn("over_limit", `the dive has ${content.snippets.length} snippets; a dive has at most ${DIVE_LIMITS.snippets}`, "/snippets"));
+
+  const prose: (readonly [pointer: string, text: string | null])[] = [
+    ["/topic", content.topic],
+    ["/answer", content.answer],
+    ["/detail", detail],
+    ...content.snippets.map((snippet, i) => [`/snippets/${i}/caption`, snippet.caption] as const),
+  ];
+  for (const [pointer, text] of prose) {
+    for (const finding of text === null ? [] : styleFindings(text)) issues.push(warn("style", finding.message, pointer));
+  }
+  return issues;
 }

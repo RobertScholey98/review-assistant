@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { ChapterN, ItemContent } from "../src/core/types";
-import { plainProse, proseSpans, sentenceCount, styleFindings, voiceIssues, WHY_WORDS, wordCount } from "../src/core/voice";
+import type { ChapterN, DiveContent, DiveSnippet, ItemContent } from "../src/core/types";
+import { DIVE_LIMITS, diveIssues, plainProse, proseSpans, sentenceCount, styleFindings, voiceIssues, WHY_WORDS, wordCount } from "../src/core/voice";
 
 const FILE = "items/order-save-banner/item.json";
 
@@ -274,5 +274,76 @@ describe("style", () => {
       ["style", "/cons/0", "an em dash (\u2014); use a full stop or a comma"],
       ["style", "/cons/1", "an em dash (\u2014); use a full stop or a comma"],
     ]);
+  });
+});
+
+describe("a dive's warnings", () => {
+  const DASH = "an em dash (—); use a full stop or a comma";
+  const dive = (fields: Partial<DiveContent> = {}): DiveContent => ({
+    topic: "No-reason failures",
+    answer: "The banner falls back to a generic message. That happens when the error has no body.",
+    detail: null,
+    snippets: [],
+    ...fields,
+  });
+  const snippet = (caption = "The fallback branch", code = "return reason === null ? GENERIC : reason;"): DiveSnippet => ({ file: "src/orders/saveFailure.ts", caption, code });
+  /** What the checks say of a dive, as the lines an agent reads: the code, where, and the message. */
+  const warned = (fields: Partial<DiveContent>) => diveIssues(dive(fields), "dive.json").map((i) => [i.code, i.pointer, i.message]);
+  const words = (count: number) => Array.from({ length: count }, () => "word").join(" ");
+
+  it("says nothing of a dive inside every limit", () => {
+    expect(warned({ detail: "It reads the body first.\n\n- Then the status.", snippets: [snippet(), snippet("Where the banner reads it")] })).toEqual([]);
+  });
+
+  it("warns about a topic over 6 words", () => {
+    expect(warned({ topic: "Why saves fail with no reason" })).toEqual([]);
+    expect(warned({ topic: "Why a save fails with no reason" })).toEqual([["over_limit", "/topic", "the topic is 7 words; a dive's topic is at most 6"]]);
+  });
+
+  it("warns about an answer over 2 sentences", () => {
+    expect(warned({ answer: "It falls back. The body is empty." })).toEqual([]);
+    expect(warned({ answer: "It falls back. The body is empty. Nothing else reads it." })).toEqual([["over_limit", "/answer", "the answer is 3 sentences; a dive's answer is at most 2"]]);
+  });
+
+  it("warns about a detail over 150 words, counting no word of a fenced code block", () => {
+    expect(warned({ detail: words(150) })).toEqual([]);
+    expect(warned({ detail: words(151) })).toEqual([["over_limit", "/detail", "the detail is 151 words; a dive's detail is at most 150"]]);
+    expect(warned({ detail: `${words(150)}\n\n\`\`\`ts\n${words(40)}\n\`\`\`\n\n~~~\n${words(40)}\n~~~` })).toEqual([]);
+    // A fence that never closes hides the rest, as the window draws it.
+    expect(warned({ detail: `${words(150)}\n\`\`\`\n${words(40)}` })).toEqual([]);
+  });
+
+  it("warns about more than 2 snippets", () => {
+    expect(warned({ snippets: [snippet(), snippet()] })).toEqual([]);
+    expect(warned({ snippets: [snippet(), snippet(), snippet()] })).toEqual([["over_limit", "/snippets", "the dive has 3 snippets; a dive has at most 2"]]);
+  });
+
+  it("checks the voice of the topic, the answer, the detail and each caption", () => {
+    expect(warned({ topic: "Failures — no reason" })).toEqual([["style", "/topic", DASH]]);
+    expect(warned({ answer: "It falls back — always." })).toEqual([["style", "/answer", DASH]]);
+    expect(warned({ detail: "It reads the body — then the status." })).toEqual([["style", "/detail", DASH]]);
+    expect(warned({ snippets: [snippet(), snippet("The branch — as written")] })).toEqual([["style", "/snippets/1/caption", DASH]]);
+    expect(warned({ answer: "The code leverages the store." })).toEqual([["style", "/answer", '"leverages" is a banned word; use a plain one']]);
+  });
+
+  it("reads no code: a fenced block, inline code, or a snippet's lines", () => {
+    expect(warned({ detail: "It reads the body.\n\n```ts\n// a — b, robustly leveraged\n```\n\nThen the status." })).toEqual([]);
+    expect(warned({ detail: "The key is `a — b`." })).toEqual([]);
+    expect(warned({ snippets: [snippet("The fallback branch", "const label = 'a — b'; // delve")] })).toEqual([]);
+    // The words around a fenced block are still read.
+    expect(warned({ detail: "```\ncode\n```\nIt reads the body — then the status." })).toEqual([["style", "/detail", DASH]]);
+  });
+
+  it("gives every warning at once, each a warning that names the dive's file", () => {
+    const issues = diveIssues(dive({ topic: "Why a save fails with no reason", answer: "One. Two. Three — and more.", detail: words(151), snippets: [snippet(), snippet(), snippet()] }), "dive.json");
+    expect(issues.map((i) => [i.code, i.pointer])).toEqual([
+      ["over_limit", "/topic"],
+      ["over_limit", "/answer"],
+      ["over_limit", "/detail"],
+      ["over_limit", "/snippets"],
+      ["style", "/answer"],
+    ]);
+    expect(issues.every((i) => i.severity === "warning" && i.file === "dive.json")).toBe(true);
+    expect(DIVE_LIMITS).toEqual({ topicWords: 6, answerSentences: 2, detailWords: 150, snippets: 2 });
   });
 });

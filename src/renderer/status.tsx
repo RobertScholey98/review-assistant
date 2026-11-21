@@ -1,6 +1,6 @@
-import { Circle, CircleAlert, CircleCheck, CircleDashed, CircleDot, FileQuestion, History, type LucideIcon } from "lucide-react";
+import { Circle, CircleAlert, CircleCheck, CircleDashed, CircleDot, FileQuestion, History, MessageCircleQuestionMark, MessageCircleWarning, type LucideIcon } from "lucide-react";
 import { cn } from "cn";
-import type { ItemStatus } from "../core/types";
+import type { ItemListing, ItemStatus } from "../core/types";
 import type { FileState } from "./tree";
 
 export type Tone = "accent" | "info" | "warning" | "danger" | "success" | "muted";
@@ -27,6 +27,31 @@ export const STATUS: Record<ItemStatus, { readonly tone: Tone; readonly icon: Lu
 export function StatusMark({ status, className }: { status: ItemStatus; className?: string }) {
   const s = STATUS[status];
   return <s.icon aria-hidden className={cn("size-3.5 shrink-0", TONE_TEXT[s.tone], status === "none" && "opacity-60", className)} data-status-mark={status} />;
+}
+
+/** What an item's most pressing dive wants of Rob: an answer, or a look at what went wrong. */
+export type DiveMarkKind = NonNullable<ItemListing["dive"]>;
+
+const DIVE_MARK: Record<DiveMarkKind, { readonly label: string; readonly tone: Tone; readonly icon: LucideIcon }> = {
+  asking: { label: "A dive has a question", tone: "accent", icon: MessageCircleQuestionMark },
+  trouble: { label: "A dive needs a look", tone: "warning", icon: MessageCircleWarning },
+};
+
+/** The most pressing mark among several items' dives: a question first, then trouble. */
+export const firstDiveMark = (marks: readonly ItemListing["dive"][]): DiveMarkKind | null => (marks.includes("asking") ? "asking" : marks.includes("trouble") ? "trouble" : null);
+
+/**
+ * The mark of a dive that waits on Rob, with its words for a screen reader. It sits beside an item's title and never
+ * in place of its status mark, since a dive changes no item's status.
+ */
+export function DiveMark({ mark, className }: { mark: DiveMarkKind; className?: string }) {
+  const m = DIVE_MARK[mark];
+  return (
+    <span className={cn("flex shrink-0 items-center", className)} data-dive-mark={mark}>
+      <m.icon aria-hidden className={cn("size-3.5 shrink-0", TONE_TEXT[m.tone])} />
+      <span className="sr-only">{m.label}</span>
+    </span>
+  );
 }
 
 /** A changed file's standing, from the items that cover it. */

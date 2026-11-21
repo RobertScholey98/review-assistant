@@ -2,6 +2,8 @@ import type { AppAbout, SkillInstall } from "../core/about";
 import type { UiPrefs, UiPrefsPatch } from "../core/prefs";
 import type {
   BlobHash,
+  DiveFrom,
+  DiveN,
   FileDiff,
   ItemId,
   ItemView,
@@ -28,6 +30,8 @@ export type Api = {
   /** One file's diff: the review's own, or with `thread` what that worktree thread's branch changes against the tip. */
   diff(id: ReviewId, path: string, thread?: ThreadN): Promise<Result<FileDiff>>;
   act(id: ReviewId, action: RobAction): Promise<Result<ReviewView>>;
+  /** Starts a dive from a selection, or asks a stale one again. The window sends one for each click and never retries it. */
+  startDive(id: ReviewId, from: DiveFrom): Promise<Result<{ readonly dive: DiveN }>>;
   /** Deletes a settled review for good. */
   deleteReview(id: ReviewId): Promise<Result<{ readonly deleted: ReviewId }>>;
   /** An image as an object URL, cached by hash for the life of the window. Null when it can't be fetched. */
@@ -121,6 +125,7 @@ export function createApi(token: string): Api {
       return call("GET", `/v1/ui/reviews/${id}/diff?${query.toString()}`);
     },
     act: (id, action) => call("POST", `/v1/ui/reviews/${id}/actions`, action),
+    startDive: (id, from) => call("POST", `/v1/ui/reviews/${id}/dives`, from),
     deleteReview: (id) => call("DELETE", `/v1/ui/reviews/${id}`),
     blobUrl,
     repo: (path) => call("GET", `/v1/ui/repo?${new URLSearchParams({ path }).toString()}`),

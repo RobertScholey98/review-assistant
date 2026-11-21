@@ -5,6 +5,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { Dives } from "./dives";
 import { fingerprint, Git } from "./git";
 import {
   ALLOWED_WHEN_SETTLED,
@@ -33,12 +34,16 @@ import {
   type AgentBridge,
   type AgentContext,
   type AgentThread,
+  type AskResult,
   type BlobHash,
   type BranchWork,
   type Chapter,
   type ChapterView,
   type CommitInput,
   type CommitResult,
+  type DiveFrom,
+  type DiveN,
+  type DiveResult,
   type FileChange,
   type FileDiff,
   type FileView,
@@ -65,6 +70,7 @@ import {
   type ReviewView,
   type RobAction,
   type SendResult,
+  type StartInput,
   type StartResult,
   type StoredImage,
   type ThreadId,
@@ -134,6 +140,8 @@ const SETTLED = "settled";
 const SETTLED_REFUSAL = "This review is settled. Bring it back first.";
 /** What an agent is told when it would change a settled review. */
 const SETTLED_TO_AGENT = "This review is settled. Rob brings it back before anything more is committed to it.";
+/** What a dive's agent is told when it would write an item. */
+const DIVE_WRITES_NO_ITEM = "A dive's thread answers a question. It writes no item.";
 
 const samePath = (a: string, b: string): boolean => {
   const norm = (p: string) => (process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p));
@@ -192,6 +200,8 @@ export class Reviews {
   readonly #t3Folders = new Map<ProjectId, string>();
   /** The threads a settle closed whose settled message it has yet to start sending. */
   readonly #untold = new Set<Untold>();
+  /** Dive deeper: the dives, their threads and the poller that reads them. */
+  readonly #dives: Dives;
   #ticking = false;
   #closed = false;
 
@@ -200,6 +210,24 @@ export class Reviews {
     this.#git = options.git ?? new Git();
     this.#bridge = options.bridge;
     this.#blobsDir = options.blobsDir;
+    this.#dives = new Dives({
+      store: this.#store,
+      git: this.#git,
+      bridge: this.#bridge,
+      cli: options.cli ?? null,
+      agentHome: options.agentHome ?? null,
+      now: () => this.#now(),
+      log: (line) => this.#log(line),
+      closed: () => this.#closed,
+      track: (work) => this.#track(work),
+      changed: (review) => this.#emit({ kind: "review", review }),
+      tip: (review, project) => this.#liveOf(review, project, true),
+      start: async (review, project, input) => this.#startFromFolders(project, await this.#startFolders(review, project), input),
+      item: (review, item) => {
+        const row = this.#store.item(review, item);
+        return row === null ? null : this.#content(review, row);
+      },
+    });
     this.#cli = options.cli ?? null;
     this.#agentHome = options.agentHome ?? null;
     this.#now = options.now ?? (() => new Date());
@@ -217,6 +245,7 @@ export class Reviews {
     for (const row of service.#store.threadsInState("closed")) {
       if (row.threadId === null && row.error === null) service.#store.updateThread(row.review, row.n, { error: unanswered });
     }
+    service.#dives.reopen();
     service.#askForLinks();
     return service;
   }
@@ -226,6 +255,7 @@ export class Reviews {
     // The app doesn't wait at quit for the settled messages still to send, so the log says which threads never got theirs.
     for (const { review, n } of this.#untold) this.#log(`couldn't tell thread ${n} of review ${review} that the review is settled: Review Assistant closed first`);
     this.#untold.clear();
+    this.#dives.close();
     this.#listeners.clear();
     this.#store.close();
   }
@@ -424,7 +454,8 @@ export class Reviews {
     return freshness === "behind" ? freshnessOf(row.describedRev, tipRev, await this.#branchRevs(repo, live, threads, row, content.files)) : freshness;
   }
 
-  async #listings(id: ReviewId, repo: string, live: Live, items: readonly Loaded[], threads: readonly ThreadNow[]): Promise<ItemListing[]> {
+  /** `dives` is each item's dive mark, which a reader that shows none leaves out. A dive never changes an item's status. */
+  async #listings(id: ReviewId, repo: string, live: Live, items: readonly Loaded[], threads: readonly ThreadNow[], dives: ReadonlyMap<ItemId, "asking" | "trouble"> | null = null): Promise<ItemListing[]> {
     const verdicts = this.#store.verdicts(id);
     const rows = threads.map((t) => t.row);
     const listings: ItemListing[] = [];
@@ -454,6 +485,7 @@ export class Reviews {
         ),
         files: content.files.length,
         updatedAt: row.createdAt,
+        dive: dives?.get(row.id) ?? null,
       });
     }
     return listings;
@@ -512,7 +544,7 @@ export class Reviews {
     const live = await this.#liveUnlessSettled(review, project);
     const items = this.#items(id);
     const threads = await this.#threads(id, project.repoPath, live);
-    const listings = await this.#listings(id, project.repoPath, live, items, threads);
+    const listings = await this.#listings(id, project.repoPath, live, items, threads, this.#dives.marks(review));
 
     const covers = new Map<string, ItemId[]>();
     for (const { row, content } of items) for (const path of content.files) (covers.get(path) ?? covers.set(path, []).get(path)!).push(row.id);
@@ -555,7 +587,7 @@ export class Reviews {
     const live = await this.#liveUnlessSettled(review, project);
     const content = this.#content(id, row);
     const all = await this.#threads(id, project.repoPath, live);
-    const [listing] = await this.#listings(id, project.repoPath, live, [{ row, content }], all);
+    const [listing] = await this.#listings(id, project.repoPath, live, [{ row, content }], all, this.#dives.marks(review));
     if (listing === undefined) return fail("internal", "the item could not be read");
     const threads = this.#threadViews(
       review,
@@ -579,6 +611,7 @@ export class Reviews {
       files: content.files.map((path) => ({ path, change: byPath.get(path) ?? null })),
       threads: [...threads.filter((t) => isOpen(t.phase.kind)), ...threads.filter((t) => !isOpen(t.phase.kind))],
       draft: this.#store.draft(id, itemId),
+      dives: this.#dives.views(review, itemId, live),
     });
   }
 
@@ -779,17 +812,7 @@ export class Reviews {
       message: formatThreadMessage({ review: id, thread: n, scope: scopeOf(row), message: row.message ?? "", cli: this.#cli, home: this.#agentHome }),
       worktree: row.mode === "worktree" && row.branch !== null ? { base: review.tip, branch: row.branch } : null,
     };
-    // T3 knows a project by a folder, and which of a repo's folders that is isn't recorded anywhere the app can read.
-    // A bare repo with worktrees beside it has no folder of its own to be one. So the start is tried from each likely
-    // folder until T3 knows one; a folder it doesn't know is refused at once and starts nothing.
-    const folders = await this.#startFolders(review, project);
-    let result: StartResult = { kind: "failed", error: `T3 has no project for ${project.name}. Add one of its folders as a project in T3 Code.` };
-    for (const cwd of folders) {
-      result = await this.#bridge.start({ cwd, ...input });
-      if (result.kind === "started") this.#t3Folders.set(project.id, cwd);
-      if (result.kind === "started" || !NO_T3_PROJECT.test(result.error)) break;
-      result = { kind: "failed", error: `T3 has no project for ${project.name}. Add one of its folders, such as ${folders[0]}, as a project in T3 Code.` };
-    }
+    const result = await this.#startFromFolders(project, await this.#startFolders(review, project), input);
     if (this.#closed) return;
     // Rob may have closed it while T3 was answering; a closed thread stays closed, and keeps what T3 said.
     const closed = (): boolean => this.#store.thread(id, n)?.state === "closed";
@@ -818,6 +841,22 @@ export class Reviews {
       }
     }
     await this.#storeLink(id, n, result.thread);
+  }
+
+  /**
+   * T3 knows a project by a folder, and which of a repo's folders that is isn't recorded anywhere the app can read. A
+   * bare repo with worktrees beside it has no folder of its own to be one. So a start is tried from each likely folder
+   * until T3 knows one; a folder it doesn't know is refused at once and starts nothing.
+   */
+  async #startFromFolders(project: ProjectRow, folders: readonly string[], input: Omit<StartInput, "cwd">): Promise<StartResult> {
+    let result: StartResult = { kind: "failed", error: `T3 has no project for ${project.name}. Add one of its folders as a project in T3 Code.` };
+    for (const cwd of folders) {
+      result = await this.#bridge.start({ cwd, ...input });
+      if (result.kind === "started") this.#t3Folders.set(project.id, cwd);
+      if (result.kind === "started" || !NO_T3_PROJECT.test(result.error)) break;
+      result = { kind: "failed", error: `T3 has no project for ${project.name}. Add one of its folders, such as ${folders[0]}, as a project in T3 Code.` };
+    }
+    return result;
   }
 
   /** Asks T3 where a thread's page is. A link it gives is stored and the window is told, and none leaves the thread as it was. */
@@ -854,6 +893,7 @@ export class Reviews {
       this.#store.updateThread(row.review, row.n, { link });
       this.#changed(row.review);
     }
+    await this.#dives.askMissingLinks();
   }
 
   /**
@@ -903,6 +943,14 @@ export class Reviews {
     } finally {
       this.#ticking = false;
     }
+  }
+
+  /**
+   * The dives' poller. It reads T3, never git, and is no part of `tick`, so a slow git read never delays it. The
+   * server calls both on the same interval.
+   */
+  pollDives(): Promise<void> {
+    return this.#dives.poll();
   }
 
   async #watchGit(id: ReviewId, now: number): Promise<void> {
@@ -1067,18 +1115,34 @@ export class Reviews {
           return ok(null);
         }
         const at = this.#at();
-        const closed = this.#store.transaction(() => {
+        const { closed, dropped } = this.#store.transaction(() => {
           this.#store.updateReview(id, { settledAt: at });
           // A thread that reads merged is stored as started, so it closes too.
           const open = this.#store.threads(id).filter((t) => t.state !== "closed");
           for (const t of open) this.#store.updateThread(id, t.n, { state: "closed", closedAt: at });
-          return open.reverse();
+          // A settled review asks nothing more, so each dive still in progress is dropped. Its thread is told so, and not that the review is settled.
+          return { closed: open.reverse(), dropped: this.#dives.dropAll(id, at) };
         });
         this.#tellSettled(id, closed);
+        this.#dives.dropped(dropped);
         this.#changed(id);
         return ok(null);
       }
+      case "answer_dive":
+      case "retry_dive":
+      case "drop_dive":
+      case "remove_dive":
+      case "restore_dive":
+        return this.#dives.act(review, action);
     }
+  }
+
+  /** Rob's start of a dive, from a selection on an item page. It waits its turn with his actions on the review. */
+  startDive(id: ReviewId, from: DiveFrom): Promise<Result<{ readonly dive: DiveN }>> {
+    return this.#inTurn(id, async () => {
+      const found = this.#found(id);
+      return found === null ? this.#missing(id) : this.#dives.start(found.review, found.project, from);
+    });
   }
 
   /**
@@ -1135,12 +1199,15 @@ export class Reviews {
     const live = await this.#liveUnlessSettled(review, project, true);
     const items = this.#items(id);
     const row = asked.thread === null ? null : this.#store.threadByT3(id, asked.thread);
-    const itemId = asked.item ?? row?.item ?? null;
+    // A thread the review doesn't know as one of its own may be a dive's. It then reads the dive's item.
+    const diveRow = asked.thread === null || row !== null ? null : this.#store.diveByT3(id, asked.thread);
+    const itemId = asked.item ?? row?.item ?? diveRow?.item ?? null;
     const loaded = itemId === null ? null : (items.find((i) => i.row.id === itemId) ?? null);
     if (asked.item !== null && loaded === null) return fail("not_found", `review ${id} has no item ${asked.item}`);
     // The calling thread's own item may have been removed since it started. The thread still gets its context, so its
     // agent learns the thread is closed, or the review settled, and that there is no item left to rewrite.
     const itemGone = itemId !== null && loaded === null;
+    const dive = diveRow === null ? null : this.#dives.agentDive(diveRow, live, items.find((i) => i.row.id === diveRow.item)?.content ?? null);
     // Freshness is all an agent is told of an item's standing, so the threads are read as stored and git is asked nothing
     // about how a branch reads.
     const threads = this.#store.threads(id);
@@ -1154,13 +1221,19 @@ export class Reviews {
     const thread: AgentThread | null =
       row === null ? null : { n: row.n, scope: scopeOf(row), mode: row.mode, branch: row.mode === "worktree" ? row.branch : review.tip, message: row.message, closed: row.state === "closed" };
     const scope = thread?.scope ?? null;
-    // A settled review takes no commit, so it has no command to run next. Neither has a thread whose item is gone.
+    // A settled review takes no commit, so it has no command to run next. Neither has a thread whose item is gone. A
+    // dive writes no item: one in progress asks or lands, and one that is over has nothing left to run. Its file is
+    // named for the review and the dive, so two dives in progress at once never write the same one.
     const next =
       review.settledAt !== null || itemGone
         ? []
-        : loaded !== null
-          ? [`review pull ${id} --item ${loaded.row.id}`, `review commit ${id} --note "<what changed>"`]
-          : [`review pull ${id}`, `review commit ${id} --note "<${scope?.kind === "review" && scope.purpose !== "general" ? "what you wrote" : "what changed"}>"`];
+        : dive !== null
+          ? dive.state === "open"
+            ? [`review ask ${id} "<question>" --option "<a>" --option "<b>"`, `review dive ${id} --from <temp folder>/dive-${id}-${dive.n}.json`]
+            : []
+          : loaded !== null
+            ? [`review pull ${id} --item ${loaded.row.id}`, `review commit ${id} --note "<what changed>"`]
+            : [`review pull ${id}`, `review commit ${id} --note "<${scope?.kind === "review" && scope.purpose !== "general" ? "what you wrote" : "what changed"}>"`];
     return ok({
       review,
       repoPath: project.repoPath,
@@ -1185,7 +1258,18 @@ export class Reviews {
       uncovered: live.files.filter((f) => !covered.has(f.path) && (f.from === null || !covered.has(f.from))).map((f) => f.path),
       tipCheckout: live.tipCheckout,
       next,
+      dive,
     });
+  }
+
+  /** `review ask`: a dive's agent asks Rob a question. It waits in no queue. */
+  ask(id: ReviewId, input: { thread: ThreadId | null; question: string; options: readonly string[] }): Result<AskResult> {
+    return this.#dives.ask(id, input);
+  }
+
+  /** `review dive`: a dive's agent lands its answer. It waits in no queue. */
+  landDive(id: ReviewId, input: { thread: ThreadId | null; text: string }): Promise<Result<DiveResult>> {
+    return this.#dives.land(id, input);
   }
 
   async pull(id: ReviewId, only: readonly ItemId[]): Promise<Result<PullResult>> {
@@ -1248,6 +1332,7 @@ export class Reviews {
     if (found === null) return this.#missing(id);
     const { review, project } = found;
     if (review.settledAt !== null) return fail("invalid_action", SETTLED_TO_AGENT);
+    if (write && input.thread !== null && this.#store.diveByT3(id, input.thread) !== null) return fail("invalid_action", DIVE_WRITES_NO_ITEM);
     const parsed = parseWorkingCopy(input.files, id);
     if (!parsed.ok) return { ok: false, error: { code: "validation_failed", message: `${parsed.issues.length} problem${parsed.issues.length === 1 ? "" : "s"} in the working copy`, issues: parsed.issues } };
     const copy = parsed.value;
@@ -1380,16 +1465,20 @@ export class Reviews {
     const found = this.#found(id);
     if (found === null) return this.#missing(id);
     if (found.review.settledAt !== null) return fail("invalid_action", SETTLED_TO_AGENT);
+    if (input.thread !== null && this.#store.diveByT3(id, input.thread) !== null) return fail("invalid_action", DIVE_WRITES_NO_ITEM);
     const unknown = input.items.filter((item) => this.#store.item(id, item) === null);
     if (unknown.length > 0) return fail("not_found", `review ${id} has no item ${unknown.join(", ")}`);
     const at = this.#at();
-    this.#store.transaction(() => {
+    const dropped = this.#store.transaction(() => {
       for (const item of input.items) this.#store.deleteItem(id, item);
       // A thread about an item that is gone has nothing left to show under.
       for (const t of this.#store.threads(id)) {
         if (t.item !== null && input.items.includes(t.item) && t.state !== "closed") this.#store.updateThread(id, t.n, { state: "closed", closedAt: at });
       }
+      // Neither has a dive. One in progress is dropped, and a landed one goes with its item.
+      return this.#dives.itemsRemoved(id, input.items, at);
     });
+    this.#dives.dropped(dropped);
     this.#changed(id);
     return ok({ removed: input.items });
   }

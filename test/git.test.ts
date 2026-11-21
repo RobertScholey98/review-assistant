@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { fingerprint, Git } from "../src/core/git";
 import { disposeTemps, git as run, makeRepo, makeReviewedRepo, png, tempDir, type TestRepo } from "./helpers";
@@ -79,6 +80,24 @@ describe("Git", () => {
     expect(fingerprint(["docs/notes.md"], tip)).toBe(fingerprint(["docs/notes.md"], base));
     // A file that isn't there fingerprints too, so adding it later reads as a change.
     expect(fingerprint(["src/added.ts"], base)).not.toBe(fingerprint(["src/added.ts"], tip));
+  });
+
+  it("reads a file's text as a commit has it, and gives none for a blob it can't show as text", async () => {
+    const [base, tip] = await Promise.all([git.blobs(repo.root, repo.sha("main")), git.blobs(repo.root, repo.sha("feature"))]);
+    expect(await git.text(repo.root, tip.get("src/app.ts") ?? "")).toBe("export const a = 1;\nexport const b = 20;\nexport const c = 3;\nexport const d = 4;\n");
+    expect(await git.text(repo.root, base.get("src/app.ts") ?? "")).toBe("export const a = 1;\nexport const b = 2;\nexport const c = 3;\n");
+    // An id no object of the repo has, and one that is no object id at all.
+    expect(await git.text(repo.root, "0123456789abcdef0123456789abcdef01234567")).toBeNull();
+    expect(await git.text(repo.root, "--batch")).toBeNull();
+    // A blob with a NUL character in it is binary. One over 1 MB is too long to check a snippet against.
+    const folder = tempDir("review-blobs-");
+    const blobOf = (name: string, bytes: string): string => {
+      writeFileSync(`${folder}/${name}`, bytes);
+      return run(repo.root, "hash-object", "-w", `${folder}/${name}`);
+    };
+    expect(await git.text(repo.root, blobOf("raw.bin", "a\0b"))).toBeNull();
+    expect(await git.text(repo.root, blobOf("long.txt", "x".repeat(1024 * 1024 + 1)))).toBeNull();
+    expect(await git.text(repo.root, blobOf("fits.txt", "x".repeat(1024 * 1024)))).toHaveLength(1024 * 1024);
   });
 
   it("finds the checkout that has a branch out, and counts a branch's commits ahead of the tip", async () => {

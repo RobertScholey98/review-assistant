@@ -75,6 +75,22 @@ export function Lines({ change, className }: { change: Pick<FileChange, "added" 
   );
 }
 
+/** A box of code under a label, a line to a row. `kept` are the lines a change left alone, and every other line takes `tint`. */
+export function CodeBox({ label, text, kept = null, tint }: { label: string; text: string; kept?: ReadonlySet<number> | null; tint?: string }) {
+  return (
+    <div className="min-w-0 overflow-hidden rounded-md ring-1 ring-border" data-code={label}>
+      <div className="border-b border-border px-3 py-1 text-xs font-medium text-fg-muted">{label}</div>
+      <pre className="tab-2 overflow-x-auto py-2 font-mono text-xs/relaxed">
+        {text.split("\n").map((line, i) => (
+          <span key={i} className={cn("block min-w-max px-3", kept !== null && !kept.has(i) && tint)}>
+            {line === "" ? " " : line}
+          </span>
+        ))}
+      </pre>
+    </div>
+  );
+}
+
 /** A repo path in the code face. It breaks anywhere rather than run out of its box. */
 export function PathText({ path, className }: { path: string; className?: string }) {
   return <span className={cn("min-w-0 font-mono text-xs wrap-anywhere", className)}>{path}</span>;

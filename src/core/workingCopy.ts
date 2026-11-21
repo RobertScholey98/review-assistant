@@ -16,6 +16,7 @@ import {
   type BlobHash,
   type Chapter,
   type DiagramSide,
+  type DiveContent,
   type Issue,
   type ItemContent,
   type ItemId,
@@ -171,7 +172,8 @@ export type Parsed = { readonly ok: true; readonly value: ParsedCopy } | { reado
 function parseJson(file: string, body: WireFile): { ok: true; json: unknown } | { ok: false; issue: Issue } {
   if (!("text" in body)) return { ok: false, issue: issue("invalid_json", "this file must be sent as text", { file }) };
   try {
-    return { ok: true, json: JSON.parse(body.text) };
+    // Windows PowerShell 5.1 starts a UTF-8 file with a byte order mark, which JSON.parse refuses.
+    return { ok: true, json: JSON.parse(body.text.replace(/^﻿/, "")) };
   } catch (e) {
     return { ok: false, issue: issue("invalid_json", `not valid JSON: ${(e as Error).message}`, { file }) };
   }
@@ -318,6 +320,44 @@ export function parseWorkingCopy(files: WireFiles, expect: ReviewId | null): Par
   }
 
   return issues.length > 0 ? { ok: false, issues } : { ok: true, value: { chapters, order, path, items, blobs: [...blobs], warnings } };
+}
+
+// ---- dive.json ----
+
+/** The file a dive's agent lands, as issues name it. */
+export const DIVE_FILE = "dive.json";
+
+/** The most a dive may hold. Past these it is refused, which is far past where `over_limit` starts to warn. */
+export const DIVE_MAX = { topic: 120, answer: 1000, detail: 8000, code: 8000, snippets: 8 } as const;
+
+const atMost = (limit: number) => `must be at most ${limit.toLocaleString("en-GB")} characters`;
+const diveSnippet = z.strictObject({
+  file: repoPath,
+  caption: text,
+  // Code keeps its own whitespace, since its indentation is compared with the file's.
+  code: z.string().refine((code) => code.trim() !== "", "must not be empty").max(DIVE_MAX.code, atMost(DIVE_MAX.code)),
+});
+const diveShape = z.strictObject({
+  topic: text.max(DIVE_MAX.topic, atMost(DIVE_MAX.topic)),
+  answer: text.max(DIVE_MAX.answer, atMost(DIVE_MAX.answer)),
+  detail: z.string().max(DIVE_MAX.detail, atMost(DIVE_MAX.detail)).nullable().optional().pipe(optionalText),
+  snippets: z.array(diveSnippet).max(DIVE_MAX.snippets, `a dive holds at most ${DIVE_MAX.snippets} snippets`).default([]),
+});
+
+/**
+ * Reads the text of a `dive.json`. Every problem of its shape comes back at once, each with a pointer into the file.
+ * Windows PowerShell 5.1 starts a file it writes with a byte order mark, which is no JSON, so one is taken off first.
+ */
+export function parseDive(body: string): { readonly ok: true; readonly content: DiveContent } | { readonly ok: false; readonly issues: readonly Issue[] } {
+  const json = parseJson(DIVE_FILE, { text: body });
+  if (!json.ok) return { ok: false, issues: [json.issue] };
+  const parsed = parseWith(diveShape, json.json, "invalid_dive", { file: DIVE_FILE });
+  return parsed.ok ? { ok: true, content: parsed.data } : parsed;
+}
+
+/** The hash of everything a dive says, so landing the same words twice writes once. */
+export function diveHash(content: DiveContent): string {
+  return createHash("sha256").update(JSON.stringify(stable(content))).digest("hex");
 }
 
 /**

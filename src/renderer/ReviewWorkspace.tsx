@@ -10,6 +10,7 @@ import type { UiPrefs, UiPrefsPatch } from "../core/prefs";
 import { FOLD_SECTIONS, type FoldId, type ItemId, type ItemView, type ReviewId, type ReviewSummary, type ReviewView, type RobAction, type ThreadMode } from "../core/types";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
+import type { DiveHandle } from "./Dives";
 import { clampWidth, usePaneWidth, type PaneLimits } from "./hooks/use-pane-width";
 import { ItemPage } from "./ItemPage";
 import { failedTitle, type Notice } from "./notice";
@@ -34,7 +35,7 @@ export type Page = { readonly kind: "overview" } | { readonly kind: "item"; read
 /** Whether a key press belongs to something Rob is typing in or a layer over the page, which keep their own keys. */
 function busyElsewhere(target: EventTarget | null): boolean {
   const el = target instanceof HTMLElement ? target : null;
-  if (el?.closest("input, textarea, select, [contenteditable='true']") != null) return true;
+  if (el?.closest("input, textarea, select, [contenteditable='true'], [data-dive-chat]") != null) return true;
   return document.querySelector("[data-slot='dialog-content'], [data-slot='select-content'], [data-slot='popover-content']") !== null;
 }
 
@@ -113,6 +114,7 @@ export function ReviewWorkspace({
   const loaded = useRef(false);
   const scroller = useRef<HTMLDivElement>(null);
   const verdict = useRef<VerdictHandle>(null);
+  const dives = useRef<DiveHandle>(null);
   const reveal = useRef(false);
   const now = useNow();
 
@@ -164,6 +166,18 @@ export function ReviewWorkspace({
     [api, reviewId, showNotice, clearNotice],
   );
   const act: Act = useCallback(async (action) => (await send(action)) !== null, [send]);
+  // A dive's chat shows a refusal itself, beside the words it could not send, so this raises no notice. The item is read
+  // again either way, since a refusal says the dive is not where the page thought.
+  const tell = useCallback(
+    async (action: RobAction): Promise<string | null> => {
+      const result = await api.act(reviewId, action);
+      if (result.ok) setView(result.data);
+      setItemTurn((n) => n + 1);
+      return result.ok ? null : result.error.message;
+    },
+    [api, reviewId],
+  );
+  const refreshItem = useCallback(() => setItemTurn((n) => n + 1), []);
   // A draft is kept without a notice or a refetch: losing one is no reason to interrupt Rob mid-sentence.
   const saveDraft = useCallback((target: ItemId, text: string) => void api.act(reviewId, { kind: "set_draft", item: target, text }), [api, reviewId]);
 
@@ -268,7 +282,7 @@ export function ReviewWorkspace({
       else if (key === "t" && shown !== null) {
         e.preventDefault();
         verdict.current?.focus();
-      }
+      } else if (key === "d" && dives.current?.start() === true) e.preventDefault();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
@@ -393,7 +407,7 @@ export function ReviewWorkspace({
     content = (
       <>
         {scroll(
-          <ItemPage api={api} review={view} item={shown} now={now} act={act} viewer={viewer} onViewer={setViewer} onAsk={(text) => verdict.current?.ask(text)} mode={mode} openFolds={prefs.folds} onFold={setFold} position={position} />,
+          <ItemPage api={api} review={view} item={shown} now={now} act={act} tell={tell} refresh={refreshItem} showNotice={showNotice} dives={dives} viewer={viewer} onViewer={setViewer} onAsk={(text) => verdict.current?.ask(text)} mode={mode} openFolds={prefs.folds} onFold={setFold} position={position} />,
         )}
         <VerdictBar
           key={shown.id}

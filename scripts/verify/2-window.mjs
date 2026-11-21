@@ -3,7 +3,8 @@
 // in that order, and starts the thread that tightens a review. It reads an item's skim layer and its folds, opens one
 // fold and finds it open on the next item and after a reload, opens a screenshot and a diff, reads a chapter, a title
 // and a screenshot whose words name code, and a shut fold's button as a screen reader hears it, starts a thread from an
-// item, commits on that thread's branch and merges it the way an agent would, and approves. Then it settles the review from its card, reads
+// item, commits on that thread's branch and merges it the way an agent would, and approves. It dives deeper from a
+// selection, with the steps in dives.mjs. Then it settles the review from its card, reads
 // it settled, brings it back, settles it again from its overview and deletes it, and last has a card suggest settling
 // a review whose tip the base holds. Screenshots go to test-results/verify-2/.
 // It prints VERIFIED, or exits non-zero with what failed. Any error or warning the window logs fails it.
@@ -12,6 +13,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { _electron as electron } from "playwright";
 import { fakeT3 } from "../../test/fake-t3/control.mjs";
+import { diveSteps, settledDives } from "./dives.mjs";
 import { cliJson, commitOnBranch, git, readJson, removeQuietly, requireBuilt, root, runEnv, tempDir, write } from "../lib/harness.mjs";
 
 requireBuilt("dist/cli/main.js", "dist/server/headless.js", "dist/electron/main.cjs", "dist/renderer/index.html");
@@ -290,7 +292,7 @@ try {
   /** The sections the page shows, top to bottom. */
   const sections = () => itemPage.locator("[data-section]").evaluateAll((all) => all.map((el) => el.getAttribute("data-section")));
   /** Each fold on the page: its id, whether it is open, and the preview its row shows. */
-  const folds = () => itemPage.locator("[data-fold]").evaluateAll((all) => all.map((el) => [el.getAttribute("data-section"), el.getAttribute("data-fold"), el.querySelector("[data-fold-preview]")?.textContent ?? null]));
+  const folds = () => itemPage.locator("[data-section][data-fold]").evaluateAll((all) => all.map((el) => [el.getAttribute("data-section"), el.getAttribute("data-fold"), el.querySelector("[data-fold-preview]")?.textContent ?? null]));
   const toggle = (id) => section(id).locator("[data-fold-toggle]").click();
   // Chromium's own accessibility tree, which is what a screen reader is told of a control.
   const ax = await page.context().newCDPSession(page);
@@ -649,6 +651,25 @@ try {
   const live = '[aria-live="polite"]';
   const storefront = page.locator(`[data-review-card="${seed.review}"]`);
 
+  // ---- dive deeper ----
+  const dives = await diveSteps({
+    page,
+    t3,
+    seed,
+    env,
+    shot,
+    say,
+    same,
+    openItem,
+    at: (text) => (step = text),
+    // From a page of either review, or from Home after a reload, into the seeded review.
+    openReview: async () => {
+      if ((await page.locator("[data-review-panel-head] [data-back]").count()) === 1) await goHome();
+      await storefront.locator("[data-card-open]").click();
+      await page.locator("[data-chapter-label]").first().waitFor();
+    },
+  });
+
   step = "a second open thread whose branch isn't merged";
   const second = startedOn("errors-say-what-failed");
   if (second === undefined) throw new Error("the fake T3 started no worktree thread for errors-say-what-failed");
@@ -709,6 +730,8 @@ try {
   say("the Settle dialog's description names the review, and its warning and its counts sit where a screen reader reads them out as they arrive");
 
   step = "the review among the settled ones, and what T3 was sent";
+  // The dives sent their threads messages of their own, so the settle's are counted from here.
+  const sentBefore = t3.sent().length;
   await settleDialog.locator("[data-settle-confirm]").click();
   await settleDialog.waitFor({ state: "hidden" });
   await page.locator("[data-home-settled]").click();
@@ -720,8 +743,11 @@ try {
   await page.locator("[data-settled-group]").waitFor();
   const settledMessage = (n) => `[review] review ${seed.review} · thread ${n} · settled\nRob settled this review. Nothing more is needed in this thread.\n\nHandle with the use-review skill: settle this T3 thread, then stop.`;
   const sendsBy = Date.now() + 30_000;
-  while (t3.sent().length < 6 && Date.now() < sendsBy) await new Promise((r) => setTimeout(r, 250));
-  const sent = t3.sent();
+  const sinceSettle = () => t3.sent().slice(sentBefore);
+  const toThread = (m) => /^\[review\] review r_\w+ · thread \d+ · /.test(m.message);
+  while (sinceSettle().length < 6 + dives.left.length && Date.now() < sendsBy) await new Promise((r) => setTimeout(r, 250));
+  const since = sinceSettle();
+  const sent = since.filter(toThread);
   if (sent.length !== 6 || new Set(sent.map((m) => m.thread)).size !== 6) throw new Error(`T3 was sent ${sent.length} messages: ${JSON.stringify(sent.map((m) => m.thread))}`);
   const mineN = /· thread (\d+) ·/.exec(mine.message)?.[1];
   const toMine = sent.filter((m) => m.thread === mine.thread);
@@ -731,6 +757,16 @@ try {
   if (approvedBefore === undefined || sent.some((m) => m.thread === approvedBefore.thread)) throw new Error("the thread Rob's approval had closed was sent the message too");
   await shot("19-home-settled");
   say("settling moves the review under Settled, and each T3 thread that was open is sent the settled message once");
+
+  step = "what settling does to a dive in progress";
+  const toDives = since.filter((m) => !toThread(m));
+  same(
+    toDives.map((m) => [m.thread, m.message.split("\n")[0]]),
+    dives.left.map((d) => [d.thread, `[review] review ${seed.review} · dive ${d.n} · dropped`]),
+    "what the threads of the dives in progress were sent",
+  );
+  const sentAfter = t3.sent().length;
+  say("settling drops a dive in progress and tells its thread");
 
   step = "the settled review's pages";
   await settledCard.locator("[data-card-open]").click();
@@ -765,6 +801,11 @@ try {
   await shot("21a-item-settled-skim");
   say("a settled item reads in the same layout, with its questions and no Answer, and its Files fold counts no lines");
 
+  step = "a settled item's dives";
+  await settledDives({ page, same, openItem }, dives);
+  await shot("21b-item-settled-dives");
+  say("a settled item shows its landed dives with Open in T3, and offers no dive action, no button on a selection and nothing on D");
+
   step = "bringing the review back";
   await page.locator("[data-review-panel-head] [data-overview]").click();
   await callout.locator("[data-bring-back-review]").click();
@@ -779,7 +820,7 @@ try {
     await reviewThreads.locator('[data-thread][data-phase="closed"]').filter({ has: page.locator(`[data-thread-purpose="${purpose}"]`) }).locator("[data-thread-reopen]").waitFor();
   }
   if ((await reviewThreads.locator('[data-thread]:not([data-phase="closed"])').count()) !== 0) throw new Error("bringing the review back reopened a thread");
-  if (t3.sent().length !== 6) throw new Error(`bringing the review back sent T3 ${t3.sent().length - 6} more messages`);
+  if (t3.sent().length !== sentAfter) throw new Error(`bringing the review back sent T3 ${t3.sent().length - sentAfter} more messages`);
   await shot("22-brought-back");
   say("Bring back reads git for the review again, leaves the review's own three threads behind the closed fold, and sends nothing");
 
@@ -799,7 +840,7 @@ try {
   if (lead !== 16) throw new Error(`with no warning, the dialog's first line starts ${lead} px down its body, not 16`);
   await settleDialog.locator("[data-settle-confirm]").click();
   await callout.waitFor({ timeout: 10_000 });
-  if (t3.sent().length !== 6) throw new Error(`settling a review with no open thread sent T3 ${t3.sent().length - 6} more messages`);
+  if (t3.sent().length !== sentAfter) throw new Error(`settling a review with no open thread sent T3 ${t3.sent().length - sentAfter} more messages`);
   await callout.locator("[data-delete-settled]").click();
   const deleteDialog = page.locator("[data-delete-dialog]");
   const goes = await deleteDialog.locator("[data-delete-what]").innerText();

@@ -15,10 +15,14 @@ Pick the branch that matches the turn:
 - For one that ends `· thread <n> · cover`, follow **Cover new changes**.
 - For one that ends `· thread <n> · tighten`, follow **Tighten the review**.
 - For one that ends `· thread <n> · settled`, follow **Settle the thread**. It runs no `review` command.
+- For a turn whose first line ends `· dive item <item>`, follow **Answer a dive**.
+- For one that ends `· dive <n> · answer <q>`, `· words` or `· retry`, follow **Answer a dive** from step 4.
+- For one that ends `· dive <n> · dropped`, settle this T3 thread with T3's thread-organize tool, run no `review` command, and reply in one line.
+- A turn in a dive's thread with no `[review]` line is Rob writing in T3. Treat it as `· words`.
 - For "write a review of <branch>" or "make a review guide", with no `[review]` line, follow **Start a review**.
 - For "pick up the review thread on <item>", with no `[review]` line, follow **Take over a thread**.
 
-Every other branch runs `review` commands. Read [the review loop](references/review-loop.md) before the first one. It holds the command reference, the working copy, what each thread mode allows, and what to do with each error and warning.
+Every other branch runs `review` commands. Read [the review loop](references/review-loop.md) before the first one. It holds the command reference, the working copy, what each thread mode allows, and what to do with each error and warning. **Answer a dive** is the exception. Rob is waiting on its first question, so its steps give each command in full, and the loop reference is for a command that fails.
 
 ## Working contract
 
@@ -82,6 +86,21 @@ Rob settled the review, so nothing more is needed in this thread.
 3. Reply in one line that the thread is settled. If the tool is not available, reply in one line that the thread could not be settled.
 
 A turn that follows any other part of this skill can find the review settled before this message arrives. `review context` then says the review is settled, and `review validate`, `review commit` and `review remove` fail with `invalid_action` and a message that says so. Stop committing, and follow steps 2 and 3. The one exception is a thread that `review context` says the review doesn't know. It is not the review's to settle, so leave it as it is and tell Rob in one line that the review is settled. The loop reference's **A settled review** has the rest.
+
+## Answer a dive
+
+Rob selected words on an item's page and asked to dive deeper. The app started this thread to answer that one question. A dive changes no code and writes no item. It asks Rob what he wants to know, reads the code, and lands an answer that the item's page shows under the words he selected.
+
+1. If the first message gives a `node "<path>"` form of the command or names `REVIEW_HOME`, use them on every `review` command.
+2. Run `review context <id>`. It gives the item, the section and its words, Rob's selection, every dive this one is nested in, any question still waiting on Rob, and where to read the code. If it says the review is settled, or that the dive is dropped or landed, settle this T3 thread as step 9 says and stop. For a settled review the one-line reply is "Rob settled the review, so this thread is settled." For a dropped dive it is "Rob dropped this dive, so this thread is settled." For a landed dive it is step 9's own. When `context` says the dive's item was removed, say so in the line as well. Otherwise the lines above `next` say what this turn does.
+3. Do what those lines say. When a question is waiting on Rob, ask nothing and end the turn with a one-line reply. When Rob has answered, go to step 5. If his words are not in this thread yet, end the turn, and they arrive as your next message. When Rob asked for this dive again, ask nothing and go to step 6. Otherwise ask before you read code, because Rob is waiting on the question. Run `review ask <id> "<question>" --option "<a>" --option "<b>"`. Write one sentence, and two to four options. Make each option a different direction, 6 words or fewer, drawn from the selection and the section. Leave out "Other", since Rob has a text box. Skip the question only when the selection can mean one thing. Then end the turn with a one-line reply. Never ask in the reply, because Rob reads the app and not the thread.
+4. Read the turn. `· answer <q>` is Rob's answer to your question `<q>`. If you have asked a later question since, read it as words. `· words` is something he wrote with no question in front of him. An `· answer` or `· words` turn that repeats the one before it word for word is a resend, so end it in one line. A `· retry` is never a resend, because every one has the same words. Act on each, and go back to step 2. Rob's words can reach you after the dive has landed, because T3 queues a turn behind the run that lands it. Land again only if his words change the answer, as steps 6 to 8 say. Then settle this T3 thread again, since his message opened it, and reply in one line that says whether the answer changed.
+5. If Rob's words still leave two readings, ask once more. After two follow-ups, pick the likelier reading and say so in `detail`.
+6. Read the code where `context` says. This thread runs in the project's folder, which may have another branch out. When `context` names a checkout, cd there and read. When it says no checkout has the tip out, stay where you are and read the tip's files with the `git show <sha>:<path>` and `git grep <pattern> <sha>` commands it prints. Change no file and commit nothing. Run no `review pull`, `review commit` or `review remove`. A dive writes no item, and the app refuses the last two.
+7. Write the dive's file in the system's temp folder, so the checkout stays clean. Name it `dive-<id>-<n>.json`, with the review's id and the dive's number, as the `next` lines of `context` give it. Two dives can be in progress at once, and a name of its own keeps one from landing the other's answer. `topic` is 6 words or fewer. `answer` is 2 sentences or fewer and answers outright. `detail` is optional and 150 words or fewer, and it takes paragraphs, lists, inline code and code blocks. Give 2 `snippets` or fewer, each a repo path, a caption, and code copied from the file as whole lines that sit next to each other, with no ellipsis. Indentation that every line shares may be taken off. The app checks each snippet against the tip when the dive lands. Write it to [the length and voice rules](references/voice.md#a-dive), as [the worked dive](references/example-dive.json) does.
+8. Run `review dive <id> --from <file>`. Fix every error. If it prints a warning, fix the file and run it again, which replaces the dive.
+9. Settle this T3 thread with T3's thread-organize tool. Call `t3_thread_organize` with the action `settle`. Reply in one line, "Landed: `<topic>`." If the tool is not available, say so in that line.
+10. If `review ask` or `review dive` answers `invalid_action` or `not_found`, the dive takes nothing more. Do what its message says, then settle this T3 thread and stop. The loop reference's **A dive** has the rest.
 
 ## Start a review
 

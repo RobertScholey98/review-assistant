@@ -6,12 +6,18 @@ import type {
   BlobHash,
   Chapter,
   ChapterN,
+  Delivery,
+  DiveContent,
+  DiveFacts,
+  DiveN,
+  DiveTurn,
   ItemContent,
   ItemId,
   PathGroup,
   ProjectId,
   ReviewId,
   ReviewSummary,
+  SectionId,
   StoredImage,
   ThreadId,
   ThreadMode,
@@ -65,6 +71,69 @@ const MIGRATIONS: readonly Migration[] = [
   `,
   `
   ALTER TABLE review ADD COLUMN path_json TEXT;
+  `,
+  // A dive's T3 thread lives on the dive's own row, so no dive has a row in thread. No column holds a run id: the app
+  // derives a dive's phase from these facts and its last reading of T3.
+  `
+  CREATE TABLE dive(
+    review_id TEXT NOT NULL REFERENCES review,
+    n INTEGER NOT NULL,
+    item_id TEXT NOT NULL,
+    section TEXT NOT NULL,
+    parent_n INTEGER,
+    quote TEXT NOT NULL,
+    again_of INTEGER,
+    thread_id TEXT,
+    link TEXT,
+    start_error TEXT,
+    content_json TEXT,
+    landed_files_json TEXT,
+    landed_rev TEXT,
+    landed_at TEXT,
+    dropped_at TEXT,
+    removed_at TEXT,
+    item_gone_at TEXT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(review_id, n),
+    UNIQUE(review_id, n, item_id, section),
+    FOREIGN KEY(review_id, parent_n, item_id, section) REFERENCES dive(review_id, n, item_id, section),
+    FOREIGN KEY(review_id, again_of) REFERENCES dive(review_id, n),
+    CHECK(parent_n IS NULL OR parent_n < n),
+    CHECK(thread_id IS NULL OR start_error IS NULL),
+    CHECK(link IS NULL OR thread_id IS NOT NULL),
+    CHECK((landed_at IS NULL) = (content_json IS NULL)),
+    CHECK((landed_at IS NULL) = (landed_files_json IS NULL)),
+    CHECK((landed_at IS NULL) = (landed_rev IS NULL)),
+    CHECK(landed_at IS NULL OR thread_id IS NOT NULL),
+    CHECK(landed_at IS NULL OR dropped_at IS NULL),
+    CHECK(removed_at IS NULL OR landed_at IS NOT NULL),
+    CHECK(item_gone_at IS NULL OR landed_at IS NOT NULL)
+  );
+  CREATE INDEX dive_by_t3 ON dive(thread_id);
+  CREATE INDEX dive_by_item ON dive(review_id, item_id);
+  CREATE TABLE dive_turn(
+    review_id TEXT NOT NULL,
+    dive_n INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('question','words','retry')),
+    text TEXT NOT NULL,
+    options_json TEXT,
+    reply_to INTEGER,
+    client_key TEXT,
+    sent_at TEXT,
+    send_error TEXT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(review_id, dive_n, seq),
+    FOREIGN KEY(review_id, dive_n) REFERENCES dive(review_id, n),
+    UNIQUE(review_id, dive_n, client_key),
+    CHECK((kind = 'question') = (options_json IS NOT NULL)),
+    CHECK((kind = 'question') = (client_key IS NULL)),
+    CHECK(kind <> 'question' OR (sent_at IS NULL AND send_error IS NULL)),
+    CHECK(reply_to IS NULL OR kind = 'words'),
+    CHECK(reply_to IS NULL OR reply_to < seq),
+    CHECK(sent_at IS NULL OR send_error IS NULL)
+  );
+  CREATE UNIQUE INDEX dive_turn_one_reply ON dive_turn(review_id, dive_n, reply_to) WHERE reply_to IS NOT NULL;
   `,
 ];
 
@@ -144,6 +213,69 @@ const threadOf = (r: Row): ThreadRow => ({
   closedAt: strOrNull(r.closed_at),
   activeAt: str(r.active_at),
 });
+
+/** A dive's anchor, its link and what its rows store. `facts` is the one reading of the columns that hold its state. */
+export type DiveRow = {
+  readonly review: ReviewId;
+  readonly n: DiveN;
+  readonly item: ItemId;
+  readonly section: SectionId;
+  /** The landed dive this one is nested in. */
+  readonly parent: DiveN | null;
+  readonly quote: string;
+  /** The stale dive this one asks again. */
+  readonly againOf: DiveN | null;
+  /** The thread's page in T3, as a status reading gave it. */
+  readonly link: string | null;
+  readonly createdAt: string;
+  readonly facts: DiveFacts;
+};
+
+export type NewDive = Pick<DiveRow, "review" | "n" | "item" | "section" | "parent" | "quote" | "againOf" | "createdAt">;
+
+/** A turn to add to a dive's log. A question carries its options, and words or a retry the window's key for the click. */
+export type NewDiveTurn =
+  | { readonly kind: "question"; readonly text: string; readonly options: readonly string[] }
+  | { readonly kind: "words"; readonly text: string; readonly replyTo: number | null; readonly key: string }
+  | { readonly kind: "retry"; readonly key: string };
+
+/** A dive's log from its rows, in `seq` order. A question's number is its place among the dive's questions. */
+const turnsOf = (rows: readonly Row[]): DiveTurn[] => {
+  let questions = 0;
+  return rows.map((r): DiveTurn => {
+    const seq = num(r.seq);
+    const kind = str(r.kind);
+    if (kind === "question") return { kind: "question", seq, number: (questions += 1), text: str(r.text), options: JSON.parse(str(r.options_json)) as string[] };
+    const sentAt = strOrNull(r.sent_at);
+    const error = strOrNull(r.send_error);
+    const delivery: Delivery = sentAt !== null ? { state: "sent", at: sentAt } : error !== null ? { state: "failed", error } : { state: "waiting" };
+    return kind === "retry" ? { kind: "retry", seq, delivery } : { kind: "words", seq, text: str(r.text), replyTo: numOrNull(r.reply_to), delivery };
+  });
+};
+
+/** What a dive's row stores, as one of its four shapes. `turns` reads the dive's log, and is asked only for a dive that can have one. */
+const factsOf = (r: Row, turns: () => DiveTurn[]): DiveFacts => {
+  const thread = strOrNull(r.thread_id) as ThreadId | null;
+  const droppedAt = strOrNull(r.dropped_at);
+  if (droppedAt !== null) return { kind: "dropped", at: droppedAt, thread };
+  const landedAt = strOrNull(r.landed_at);
+  if (landedAt !== null && thread !== null) {
+    return {
+      kind: "landed",
+      thread,
+      content: JSON.parse(str(r.content_json)) as DiveContent,
+      files: JSON.parse(str(r.landed_files_json)) as string[],
+      rev: str(r.landed_rev),
+      at: landedAt,
+      removedAt: strOrNull(r.removed_at),
+      goneAt: strOrNull(r.item_gone_at),
+    };
+  }
+  return thread === null ? { kind: "unstarted", error: strOrNull(r.start_error), turns: turns() } : { kind: "talking", thread, turns: turns() };
+};
+
+/** A guard on a write to a turn: its dive's thread is still the one named. */
+const SAME_THREAD = "EXISTS (SELECT 1 FROM dive d WHERE d.review_id = dive_turn.review_id AND d.n = dive_turn.dive_n AND d.thread_id = ?)";
 
 const ITEM_COLUMNS = `i.id, i.position, i.revision, r.hash, r.described_rev, r.thread_n, r.note, r.created_at`;
 const ITEM_JOIN = `FROM item i JOIN item_revision r ON r.review_id = i.review_id AND r.item_id = i.id AND r.n = i.revision`;
@@ -241,6 +373,10 @@ export class Store {
   #run(sql: string, ...args: (string | number | null)[]): void {
     this.#db.prepare(sql).run(...args);
   }
+  /** Runs a write and says whether it changed a row, for a write that is guarded by what the row holds. */
+  #wrote(sql: string, ...args: (string | number | null)[]): boolean {
+    return Number(this.#db.prepare(sql).run(...args).changes) > 0;
+  }
 
   // ---- projects ----
 
@@ -289,7 +425,8 @@ export class Store {
   }
   /** Every row the review has, in each table that holds any. Its project stays, and so do the images. */
   deleteReview(id: ReviewId): void {
-    for (const table of ["thread", "draft", "verdict", "item_revision", "item", "chapter"]) this.#run(`DELETE FROM ${table} WHERE review_id = ?`, id);
+    // A dive's turns go before the dive, and its dives before the review, as their foreign keys ask.
+    for (const table of ["dive_turn", "dive", "thread", "draft", "verdict", "item_revision", "item", "chapter"]) this.#run(`DELETE FROM ${table} WHERE review_id = ?`, id);
     this.#run("DELETE FROM review WHERE id = ?", id);
   }
 
@@ -476,6 +613,182 @@ export class Store {
     if (patch.activeAt !== undefined) columns.push(["active_at", patch.activeAt]);
     if (columns.length === 0) return;
     this.#run(`UPDATE thread SET ${columns.map(([c]) => `${c} = ?`).join(", ")} WHERE review_id = ? AND n = ?`, ...columns.map(([, v]) => v), review, n);
+  }
+
+  // ---- dives ----
+
+  #diveOf = (r: Row): DiveRow => {
+    const review = str(r.review_id) as ReviewId;
+    const n = num(r.n) as DiveN;
+    return {
+      review,
+      n,
+      item: str(r.item_id) as ItemId,
+      section: str(r.section) as SectionId,
+      parent: numOrNull(r.parent_n) as DiveN | null,
+      quote: str(r.quote),
+      againOf: numOrNull(r.again_of) as DiveN | null,
+      link: strOrNull(r.link),
+      createdAt: str(r.created_at),
+      facts: factsOf(r, () => turnsOf(this.#all("SELECT * FROM dive_turn WHERE review_id = ? AND dive_n = ? ORDER BY seq", review, n))),
+    };
+  };
+
+  nextDiveN(review: ReviewId): DiveN {
+    return ((numOrNull(this.#get("SELECT MAX(n) AS n FROM dive WHERE review_id = ?", review)?.n) ?? 0) + 1) as DiveN;
+  }
+  insertDive(d: NewDive): void {
+    this.#run(
+      "INSERT INTO dive(review_id, n, item_id, section, parent_n, quote, again_of, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      d.review,
+      d.n,
+      d.item,
+      d.section,
+      d.parent,
+      d.quote,
+      d.againOf,
+      d.createdAt,
+    );
+  }
+  dive(review: ReviewId, n: DiveN): DiveRow | null {
+    const r = this.#get("SELECT * FROM dive WHERE review_id = ? AND n = ?", review, n);
+    return r === undefined ? null : this.#diveOf(r);
+  }
+  /** Every dive of a review, by number, dropped and removed ones included. */
+  dives(review: ReviewId): DiveRow[] {
+    return this.#all("SELECT * FROM dive WHERE review_id = ? ORDER BY n", review).map(this.#diveOf);
+  }
+  /** The review's dive whose thread this is. */
+  diveByT3(review: ReviewId, thread: ThreadId): DiveRow | null {
+    const r = this.#get("SELECT * FROM dive WHERE review_id = ? AND thread_id = ? ORDER BY n DESC LIMIT 1", review, thread);
+    return r === undefined ? null : this.#diveOf(r);
+  }
+  /** A dive's place among its item's dives, counted from 1, with dropped and removed ones counted too. */
+  diveOrdinal(review: ReviewId, item: ItemId, n: DiveN): number {
+    return num(this.#get("SELECT COUNT(*) AS c FROM dive WHERE review_id = ? AND item_id = ? AND n <= ?", review, item, n)?.c);
+  }
+  /** Every dive in progress that has a thread, in a review that is not settled. */
+  divesToPoll(): DiveRow[] {
+    return this.#all(
+      `SELECT d.* FROM dive d JOIN review r ON r.id = d.review_id
+       WHERE d.thread_id IS NOT NULL AND d.landed_at IS NULL AND d.dropped_at IS NULL AND r.settled_at IS NULL ORDER BY d.review_id, d.n`,
+    ).map(this.#diveOf);
+  }
+  /** Every dive that has a thread and no link, is not dropped, and is in a review that is not settled. */
+  divesWithoutLink(): DiveRow[] {
+    return this.#all(
+      `SELECT d.* FROM dive d JOIN review r ON r.id = d.review_id
+       WHERE d.thread_id IS NOT NULL AND d.link IS NULL AND d.dropped_at IS NULL AND r.settled_at IS NULL ORDER BY d.review_id, d.n`,
+    ).map(this.#diveOf);
+  }
+  /** Every dive in progress with a dive above it, at any depth, that was removed before `before`. */
+  divesUnderRemoved(before: string): DiveRow[] {
+    return this.#all(
+      `WITH RECURSIVE up(review_id, n, above) AS (
+         SELECT review_id, n, parent_n FROM dive WHERE landed_at IS NULL AND dropped_at IS NULL AND parent_n IS NOT NULL
+         UNION ALL
+         SELECT up.review_id, up.n, d.parent_n FROM up JOIN dive d ON d.review_id = up.review_id AND d.n = up.above WHERE d.parent_n IS NOT NULL
+       )
+       SELECT * FROM dive WHERE (review_id, n) IN (
+         SELECT up.review_id, up.n FROM up JOIN dive a ON a.review_id = up.review_id AND a.n = up.above WHERE a.removed_at IS NOT NULL AND a.removed_at < ?
+       ) ORDER BY review_id, n`,
+      before,
+    ).map(this.#diveOf);
+  }
+  /** T3 answered a dive's start with a thread. A dive that already has one keeps it. */
+  setDiveThread(review: ReviewId, n: DiveN, thread: ThreadId): void {
+    this.#run("UPDATE dive SET thread_id = ?, start_error = NULL WHERE review_id = ? AND n = ? AND thread_id IS NULL", thread, review, n);
+  }
+  /** Why a dive's start failed, or null to clear it for another try. */
+  setDiveStartError(review: ReviewId, n: DiveN, error: string | null): void {
+    this.#run("UPDATE dive SET start_error = ? WHERE review_id = ? AND n = ? AND thread_id IS NULL", error, review, n);
+  }
+  /** Gives every dive in progress whose start was never answered this error. */
+  failUnansweredDiveStarts(error: string): void {
+    this.#run("UPDATE dive SET start_error = ? WHERE thread_id IS NULL AND start_error IS NULL AND dropped_at IS NULL", error);
+  }
+  /**
+   * Takes a dive back to before its thread started, for a thread T3 lost. Rob's words stay, each waiting to be sent
+   * again as plain words, and the agent's questions and the retries go, since the new thread never saw them.
+   */
+  resetDiveThread(review: ReviewId, n: DiveN): void {
+    this.#run("UPDATE dive SET thread_id = NULL, link = NULL WHERE review_id = ? AND n = ?", review, n);
+    this.#run("UPDATE dive_turn SET sent_at = NULL, send_error = NULL, reply_to = NULL WHERE review_id = ? AND dive_n = ? AND kind = 'words'", review, n);
+    this.#run("DELETE FROM dive_turn WHERE review_id = ? AND dive_n = ? AND kind <> 'words'", review, n);
+  }
+  /** Stores a link for a dive that has none, while its thread is still the one the link is for. */
+  setDiveLink(review: ReviewId, n: DiveN, thread: ThreadId, link: string): boolean {
+    return this.#wrote("UPDATE dive SET link = ? WHERE review_id = ? AND n = ? AND thread_id = ? AND link IS NULL", link, review, n, thread);
+  }
+  /** Lands a dive, or lands it again with new words. Its questions and answers are not kept. */
+  landDive(review: ReviewId, n: DiveN, landed: { readonly content: DiveContent; readonly files: readonly string[]; readonly rev: string; readonly at: string }): void {
+    this.#run(
+      "UPDATE dive SET content_json = ?, landed_files_json = ?, landed_rev = ?, landed_at = ? WHERE review_id = ? AND n = ?",
+      JSON.stringify(landed.content),
+      JSON.stringify(landed.files),
+      landed.rev,
+      landed.at,
+      review,
+      n,
+    );
+    this.#run("DELETE FROM dive_turn WHERE review_id = ? AND dive_n = ?", review, n);
+  }
+  /** Drops a dive in progress. Its questions and answers are not kept. */
+  dropDive(review: ReviewId, n: DiveN, at: string): void {
+    this.#run("UPDATE dive SET dropped_at = ? WHERE review_id = ? AND n = ? AND landed_at IS NULL AND dropped_at IS NULL", at, review, n);
+    this.#run("DELETE FROM dive_turn WHERE review_id = ? AND dive_n = ?", review, n);
+  }
+  /** When Rob binned a landed dive, or null to put it back. */
+  setDiveRemoved(review: ReviewId, n: DiveN, at: string | null): void {
+    this.#run("UPDATE dive SET removed_at = ? WHERE review_id = ? AND n = ? AND landed_at IS NOT NULL", at, review, n);
+  }
+  /** A landed dive's item was removed from the review. Nothing takes the stamp off, so the dive never shows again. */
+  setDiveItemGone(review: ReviewId, n: DiveN, at: string): void {
+    this.#run("UPDATE dive SET item_gone_at = ? WHERE review_id = ? AND n = ? AND landed_at IS NOT NULL AND item_gone_at IS NULL", at, review, n);
+  }
+
+  /** Adds a turn to the end of a dive's log and answers its seq. */
+  insertDiveTurn(review: ReviewId, n: DiveN, turn: NewDiveTurn, at: string): number {
+    const seq = (numOrNull(this.#get("SELECT MAX(seq) AS seq FROM dive_turn WHERE review_id = ? AND dive_n = ?", review, n)?.seq) ?? 0) + 1;
+    this.#run(
+      "INSERT INTO dive_turn(review_id, dive_n, seq, kind, text, options_json, reply_to, client_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      review,
+      n,
+      seq,
+      turn.kind,
+      turn.kind === "retry" ? "" : turn.text,
+      turn.kind === "question" ? JSON.stringify(turn.options) : null,
+      turn.kind === "words" ? turn.replyTo : null,
+      turn.kind === "question" ? null : turn.key,
+      at,
+    );
+    return seq;
+  }
+  /** Whether a click with this key already made a turn of the dive. */
+  hasDiveTurnKey(review: ReviewId, n: DiveN, key: string): boolean {
+    return this.#get("SELECT 1 AS found FROM dive_turn WHERE review_id = ? AND dive_n = ? AND client_key = ?", review, n, key) !== undefined;
+  }
+  /**
+   * T3 took a turn, or refused it. Either is written only while the turn is still there and the dive's thread is still
+   * the one it was sent to, since a landing or a drop deletes the log and a retry on a lost thread starts another.
+   */
+  markDiveTurnSent(review: ReviewId, n: DiveN, seq: number, thread: ThreadId, at: string): boolean {
+    return this.#wrote(`UPDATE dive_turn SET sent_at = ?, send_error = NULL WHERE review_id = ? AND dive_n = ? AND seq = ? AND ${SAME_THREAD}`, at, review, n, seq, thread);
+  }
+  markDiveTurnFailed(review: ReviewId, n: DiveN, seq: number, thread: ThreadId, error: string): boolean {
+    return this.#wrote(`UPDATE dive_turn SET send_error = ? WHERE review_id = ? AND dive_n = ? AND seq = ? AND sent_at IS NULL AND ${SAME_THREAD}`, error, review, n, seq, thread);
+  }
+  /** Makes every failed turn of a dive wait to be sent again. */
+  clearDiveTurnErrors(review: ReviewId, n: DiveN): void {
+    this.#run("UPDATE dive_turn SET send_error = NULL WHERE review_id = ? AND dive_n = ?", review, n);
+  }
+  /** Gives every turn that waits to be sent, in a dive that has a thread, this error. */
+  failWaitingDiveTurns(error: string): void {
+    this.#run(
+      `UPDATE dive_turn SET send_error = ? WHERE kind <> 'question' AND sent_at IS NULL AND send_error IS NULL
+       AND EXISTS (SELECT 1 FROM dive d WHERE d.review_id = dive_turn.review_id AND d.n = dive_turn.dive_n AND d.thread_id IS NOT NULL)`,
+      error,
+    );
   }
 
   // ---- blobs ----

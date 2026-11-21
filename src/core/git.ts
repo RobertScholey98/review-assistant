@@ -11,6 +11,8 @@ import { REF_PATTERN, type FileChange, type FileStatus, type GitState, type Repo
 const TIMEOUT_MS = 30_000;
 const MAX_BUFFER = 256 * 1024 * 1024;
 const CACHE_MAX = 96;
+/** The largest file a snippet is checked against. */
+const TEXT_MAX_BYTES = 1024 * 1024;
 
 type Run = { readonly code: number | null; readonly stdout: string; readonly stderr: string };
 
@@ -120,6 +122,7 @@ export class Git {
   readonly #blobs = new Cache<Promise<ReadonlyMap<string, string>>>();
   readonly #ahead = new Cache<Promise<number>>();
   readonly #diffs = new Cache<Promise<string | null>>();
+  readonly #texts = new Cache<Promise<string | null>>();
 
   /** The repo a folder is in, or null when it isn't in one. A worktree's folder answers with its repo's main checkout. */
   async repoOf(path: string): Promise<Repo | null> {
@@ -229,6 +232,22 @@ export class Git {
       }
       return map;
     });
+  }
+
+  /**
+   * A blob's content as text, which is how a dive's snippet is checked against its file. Null for a blob over 1 MB, for
+   * one that holds a NUL character and so is not text, and for one git can't print. An answer is cached by the blob's
+   * id, and a failure is asked again.
+   */
+  async text(repo: string, blob: string): Promise<string | null> {
+    // The id goes on a command line, so anything that isn't an object id is refused here.
+    if (!/^[0-9a-f]{40,64}$/.test(blob)) return null;
+    const read = memo(this.#texts, `${repo}\0${blob}`, async () => {
+      const out = await run(repo, ["cat-file", "blob", blob]);
+      if (out.code !== 0) throw new Error(firstLine(out.stderr) || "git cat-file failed");
+      return Buffer.byteLength(out.stdout) > TEXT_MAX_BYTES || out.stdout.includes("\0") ? null : out.stdout;
+    });
+    return read.catch(() => null);
   }
 
   /** Every local branch and the commit it is at. Never cached: a branch moves with each commit. */

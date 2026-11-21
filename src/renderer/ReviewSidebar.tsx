@@ -25,7 +25,7 @@ import type { ItemId, ItemListing, ItemStatus, ReviewView } from "../core/types"
 import { plainProse } from "../core/voice";
 import { contentsGroups, type ContentsGroup } from "./contents";
 import { FileTree } from "./FileTree";
-import { StatusMark } from "./status";
+import { DiveMark, firstDiveMark, StatusMark } from "./status";
 import type { TreeFilter } from "./tree";
 
 export type SidebarTab = "items" | "files";
@@ -256,6 +256,7 @@ export function ReviewPanel({
                 }
                 const approved = all.filter((i) => i.approval.state === "approved").length;
                 const threads = groupThreads(all);
+                const diving = firstDiveMark(all.map((i) => i.dive));
                 const expanded = open === group.key;
                 return (
                   <Collapsible key={group.key} open={expanded} onOpenChange={(next) => setOpen(next ? group.key : null)} render={<SidebarMenuItem {...hook(group)} />}>
@@ -273,6 +274,7 @@ export function ReviewPanel({
                               <span className="sr-only">{STATUS_LABEL[threads]}</span>
                             </>
                           )}
+                          {diving !== null && <DiveMark mark={diving} />}
                           <Count className={cn("text-xs", approved === all.length && "text-success")}>{`${approved}/${all.length}`}</Count>
                         </span>
                         <ChevronRight aria-hidden className="text-fg-muted transition-transform group-data-[panel-open]/menu-button:rotate-90" />
@@ -296,6 +298,7 @@ export function ReviewPanel({
                                 <StatusMark status={item.status} />
                               </span>
                               <span className="line-clamp-2 min-w-0 flex-1 text-pretty">{plainProse(item.title)}</span>
+                              {item.dive !== null && <DiveMark mark={item.dive} className="mt-0.5" />}
                               <span className="sr-only">{STATUS_LABEL[item.status]}</span>
                             </SidebarMenuSubButton>
                           </SidebarMenuSubItem>

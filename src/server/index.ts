@@ -102,7 +102,12 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
   writeApi(home, { port, agentToken, pid: process.pid, version, startedAt: new Date().toISOString() });
 
   const trackerMs = options.trackerMs ?? TRACKER_MS;
-  const tracker = trackerMs > 0 ? setInterval(() => void service.tick().catch(() => {}), trackerMs) : null;
+  // The tracker reads git and the dives' poller reads T3. Each has its own in-flight flag, so neither waits for the other.
+  const beat = (): void => {
+    void service.tick().catch(() => {});
+    void service.pollDives().catch(() => {});
+  };
+  const tracker = trackerMs > 0 ? setInterval(beat, trackerMs) : null;
   return {
     url: `http://127.0.0.1:${port}/#ui=${uiToken}`,
     port,

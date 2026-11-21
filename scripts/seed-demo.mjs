@@ -1,5 +1,5 @@
 // npm run seed — a demo review to look at the window with, built the way a real one is: an agent's commits through the
-// CLI, Rob's verdicts and threads through the window's routes, and a fake T3 that the threads start in.
+// CLI, Rob's verdicts, threads and one dive through the window's routes, and a fake T3 that the threads start in.
 //
 //   node scripts/seed-demo.mjs [<home>]             seed, then open the Electron app on that home
 //   node scripts/seed-demo.mjs --headless [<home>]  seed, keep the headless server up and print its UI URL
@@ -12,7 +12,7 @@ import { createRequire } from "node:module";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { initFakeT3 } from "../test/fake-t3/control.mjs";
-import { cliJson, commit, commitOnBranch, git, initRepo, mockPng, readJson, requireBuilt, root, runEnv, startHeadless, tempDir, uiClient, write } from "./lib/harness.mjs";
+import { cli, cliJson, commit, commitOnBranch, git, initRepo, mockPng, readJson, requireBuilt, root, runEnv, startHeadless, tempDir, uiClient, write } from "./lib/harness.mjs";
 
 const args = process.argv.slice(2);
 const flags = new Set(args.filter((a) => a.startsWith("--")));
@@ -381,8 +381,37 @@ t3.setFail(false);
 // Words Rob typed and hasn't sent.
 await ui.act(id, { kind: "set_draft", item: "dashboard-loading-and-failure", text: "The message says retry and there's nothing to press. Add the button." });
 
+// A dive that landed. Rob selected the cost under Risk, and the agent answered from the code at the tip, in the dive's
+// own thread.
+const cost = "Worst case, a failure takes 4.2 s longer to show.";
+const { dive } = await ui.startDive(id, { kind: "section", item: "retry-with-backoff", section: "risk", quote: cost });
+for (const deadline = Date.now() + 20_000; ; await new Promise((r) => setTimeout(r, 150))) {
+  const found = (await ui.item(id, "retry-with-backoff")).dives.find((d) => d.n === dive);
+  if (found !== undefined && found.phase.kind !== "starting") break;
+  if (Date.now() > deadline) throw new Error("timed out waiting for the dive's thread to start");
+}
+const diveThread = t3.started().at(-1).thread;
+const diveFile = join(work, "dive.json");
+writeFileSync(
+  diveFile,
+  JSON.stringify(
+    {
+      topic: "Where the 4.2 s comes from",
+      answer: "The three waits add up to 4.2 s. A request that fails all four tries shows its failure that much later than it did on `main`.",
+      detail: ["Each wait is four times the one before it:", "", "- 200 ms before the second try", "- 800 ms before the third", "- 3.2 s before the fourth", "", "The first try has no wait, so a request that works is no slower."].join("\n"),
+      snippets: [{ file: "src/http/retry.ts", caption: "The waits, in the order `withRetry` takes them.", code: "const DELAYS = [200, 800, 3200];" }],
+    },
+    null,
+    2,
+  ),
+);
+const landed = cli(asAgent(diveThread), ["dive", id, "--from", diveFile]);
+if (landed.code !== 0) throw new Error(`review dive failed: ${landed.stdout}${landed.stderr}`);
+// The agent's turn is over once the dive has landed.
+t3.finish(diveThread);
+
 const view = await ui.until(id, (v) => v.threads.find((t) => t.n === retry.n)?.work?.state === "ahead", "the retry branch's commits to show");
-console.log(`seeded ${id} "${view.review.title}": ${view.items.length} items, ${view.threads.length} threads, ${view.files.filter((f) => f.items.length === 0).length} uncovered files`);
+console.log(`seeded ${id} "${view.review.title}": ${view.items.length} items, ${view.threads.length} threads, 1 dive, ${view.files.filter((f) => f.items.length === 0).length} uncovered files`);
 for (const item of view.items) console.log(`  ${item.status.padEnd(9)} ${item.freshness.padEnd(8)} ${item.id}`);
 
 const seed = { home, repo, state: statePath, review: id };

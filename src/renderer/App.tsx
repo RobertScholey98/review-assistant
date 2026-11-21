@@ -60,12 +60,14 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   const sidebarLimits = useWiderThan(1280) ? SIDEBAR_WIDE : SIDEBAR_NARROW;
   const [sidebarWidth, setSidebarWidth] = usePaneWidth(prefs.panes.sidebar, sidebarLimits, (sidebar) => savePrefs({ panes: { sidebar } }));
 
-  // A failure stays until Rob closes it or the next call he makes succeeds; a success says what it did and goes.
+  // A failure stays until Rob closes it or the next call he makes succeeds; a success says what it did and goes, and so
+  // does any notice that says how long it shows.
   const clearNotice = useCallback(() => setNotice(null), []);
   const showNotice = useCallback((next: Notice) => setNotice(next), []);
   useEffect(() => {
-    if (notice?.tone !== "success") return;
-    const timer = setTimeout(() => setNotice((at) => (at === notice ? null : at)), 5000);
+    const ms = notice?.ms ?? (notice?.tone === "success" ? 5000 : null);
+    if (ms === null) return;
+    const timer = setTimeout(() => setNotice((at) => (at === notice ? null : at)), ms);
     return () => clearTimeout(timer);
   }, [notice]);
 
@@ -194,7 +196,19 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
       {panel}
     </AppSidebar>
   );
-  const toast = notice !== null && <Toast heading={notice.title} message={notice.detail} tone={notice.tone} onClose={clearNotice} />;
+  // A notice's action is taken once, and the notice goes with it.
+  const action = notice?.action;
+  const noticeAction =
+    action === undefined
+      ? undefined
+      : {
+          label: action.label,
+          run: () => {
+            clearNotice();
+            action.run();
+          },
+        };
+  const toast = notice !== null && <Toast heading={notice.title} message={notice.detail} tone={notice.tone} action={noticeAction} onClose={clearNotice} />;
   const listing = reviews?.find((r) => r.id === reviewId);
 
   return (

@@ -1,5 +1,5 @@
 import { ChevronRight, MessageCircleQuestion, MessageSquarePlus, TriangleAlert } from "lucide-react";
-import { useId, useMemo, type ReactNode } from "react";
+import { useId, useMemo, type ReactNode, type Ref } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -8,17 +8,25 @@ import { Count } from "@/components/ui/count";
 import { PageHeader } from "@/components/ui/page-header";
 import { Truncate } from "@/components/ui/truncate";
 import { isOpen, STATUS_LABEL } from "../core/machines";
-import type { Diagram, DiagramSide, Excerpt, FoldId, ItemContent, ItemView, Quote, ReviewView, Shot, StoredImage, ThreadMode } from "../core/types";
+import { SECTION_HEADING, type Diagram, type DiagramSide, type Excerpt, type FoldId, type ItemContent, type ItemView, type Quote, type ReviewView, type RobAction, type SectionId, type Shot, type StoredImage, type ThreadMode } from "../core/types";
 import type { Api } from "./api";
 import { lineDiff } from "./diff";
+import { DiveLayer, SectionDives, type DiveHandle } from "./Dives";
 import { plainProse } from "../core/voice";
-import { Absent, BlobImage, Lines, PathText, Points, Prose, Section } from "./page";
-import { foldsOf, riskOf, skimShot, type Fold } from "./sections";
-import { STATUS, Tag, type Tone } from "./status";
+import type { Notice } from "./notice";
+import { Absent, BlobImage, CodeBox, Lines, PathText, Points, Prose, Section } from "./page";
+import { foldsOf, riskOf, sectionAttr, skimShot, type Fold } from "./sections";
+import { DiveMark, STATUS, Tag, type Tone } from "./status";
 import { ClosedThreads, ThreadLine, type Act, type OpenBranchDiff } from "./Threads";
 import { ago } from "./time";
 import { useDark } from "./useBlob";
 import type { Side, ViewerState } from "./Viewer";
+
+/**
+ * A section's heading or first words, which take the focus when the dive Rob removed was the last thing under them. No
+ * key reaches it, so the ring shows only then.
+ */
+const LANDING = "rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 /** A thread started for Rob from a banner, with words he didn't have to type. */
 const REWRITE = "The code under this item has changed since it was written. Read the files as the tip has them now and bring the item's words, excerpts and screenshots up to date.";
@@ -142,22 +150,6 @@ function DiagramBox({ api, side, label, dark, absent }: { api: Api; side: Diagra
   );
 }
 
-function CodeBox({ label, text, kept, tint, absent }: { label: string; text: string | null; kept: ReadonlySet<number> | null; tint: string; absent: string }) {
-  if (text === null) return <Absent>{absent}</Absent>;
-  return (
-    <div className="min-w-0 overflow-hidden rounded-md ring-1 ring-border" data-code={label}>
-      <div className="border-b border-border px-3 py-1 text-xs font-medium text-fg-muted">{label}</div>
-      <pre className="tab-2 overflow-x-auto py-2 font-mono text-xs/relaxed">
-        {text.split("\n").map((line, i) => (
-          <span key={i} className={cn("block min-w-max px-3", kept !== null && !kept.has(i) && tint)}>
-            {line === "" ? " " : line}
-          </span>
-        ))}
-      </pre>
-    </div>
-  );
-}
-
 function ExcerptBlock({ excerpt: x, base, changed, viewing, onDiff }: { excerpt: Excerpt; base: string; changed: boolean; viewing: boolean; onDiff: (path: string) => void }) {
   const [keptBefore, keptAfter] = useMemo(() => (x.before !== null && x.after !== null ? lineDiff(x.before.split("\n"), x.after.split("\n")) : [null, null]), [x.before, x.after]);
   return (
@@ -174,8 +166,8 @@ function ExcerptBlock({ excerpt: x, base, changed, viewing, onDiff }: { excerpt:
         <Prose text={x.caption} />
       </p>
       <div className="grid-pair grid gap-3">
-        <CodeBox label="Before" text={x.before} kept={keptBefore} tint="diff-del" absent={`New: nothing here on ${base}.`} />
-        <CodeBox label="After" text={x.after} kept={keptAfter} tint="diff-add" absent="Removed: nothing here now." />
+        {x.before === null ? <Absent>{`New: nothing here on ${base}.`}</Absent> : <CodeBox label="Before" text={x.before} kept={keptBefore} tint="diff-del" />}
+        {x.after === null ? <Absent>Removed: nothing here now.</Absent> : <CodeBox label="After" text={x.after} kept={keptAfter} tint="diff-add" />}
       </div>
     </div>
   );
@@ -199,13 +191,14 @@ function Architecture({ api, arch, base, tip }: { api: Api; arch: Diagram<Stored
 /**
  * One fold of the page: a row that names the section and, while it is shut, says in a line what is inside. Open, the
  * row keeps its heading and the body shows under it. The preview keeps its whole text in the page, which can be a
- * paragraph, so the button is named by the heading alone and the preview is its description.
+ * paragraph, so the button is named by the heading alone and the preview is its description. A shut fold with a dive
+ * that asks Rob a question carries the mark the sidebar gives its item.
  */
 function FoldRow({ fold, open, onOpen, children }: { fold: Fold; open: boolean; onOpen: (open: boolean) => void; children: ReactNode }) {
   const id = useId();
   const [heading, preview] = [`${id}-heading`, `${id}-preview`];
   return (
-    <Collapsible open={open} onOpenChange={onOpen} render={<section className="min-w-0 border-b border-border last:border-b-0" data-section={fold.id} data-fold={open ? "open" : "shut"} />}>
+    <Collapsible open={open} onOpenChange={onOpen} render={<section className="min-w-0 border-b border-border last:border-b-0" {...sectionAttr(fold.id)} data-fold={open ? "open" : "shut"} />}>
       <h2 className="min-w-0">
         <CollapsibleTrigger
           aria-labelledby={heading}
@@ -222,6 +215,7 @@ function FoldRow({ fold, open, onOpen, children }: { fold: Fold; open: boolean; 
               {fold.preview}
             </Truncate>
           )}
+          {!open && fold.asking && <DiveMark mark="asking" />}
         </CollapsibleTrigger>
       </h2>
       <CollapsibleContent className="grid min-w-0 gap-3 px-4 pt-1 pb-4">{children}</CollapsibleContent>
@@ -232,7 +226,8 @@ function FoldRow({ fold, open, onOpen, children }: { fold: Fold; open: boolean; 
 /**
  * One review item, read top down. The skim layer is what Rob decides from: the summary, the first screenshot pair, the
  * questions that need him and the two costliest risks. Everything else is a fold that starts shut and stays open, on
- * every item, once he opens it. The item's threads close the page, one line each.
+ * every item, once he opens it. The item's threads close the page, one line each. Each section ends with the dives Rob
+ * started from its words, and the dive layer the page sits in gives a selection its button.
  */
 export function ItemPage({
   api,
@@ -240,6 +235,10 @@ export function ItemPage({
   item,
   now,
   act,
+  tell,
+  refresh,
+  showNotice,
+  dives,
   viewer,
   onViewer,
   onAsk,
@@ -253,6 +252,13 @@ export function ItemPage({
   item: ItemView;
   now: number;
   act: Act;
+  /** Sends an action with no notice, and answers why the server refused it, or null. */
+  tell: (action: RobAction) => Promise<string | null>;
+  /** Reads the item again. */
+  refresh: () => void;
+  showNotice: (notice: Notice) => void;
+  /** What the `D` key reaches the dive layer through. */
+  dives: Ref<DiveHandle>;
   viewer: ViewerState | null;
   onViewer: (state: ViewerState | null) => void;
   /** Puts words in the composer and the caret after them. */
@@ -273,7 +279,9 @@ export function ItemPage({
   const closed = item.threads.filter((t) => !isOpen(t.phase.kind));
   const changes = new Map(item.files.map((f) => [f.path, f.change]));
   const diffOn = (path: string) => viewer?.kind === "diff" && viewer.thread === null && viewer.path === path;
-  const openDiff = (path: string) => onViewer(diffOn(path) ? null : { kind: "diff", path, thread: null, item: item.id });
+  // A dive's snippet can name a file the item doesn't cover, and then the diff steps through no item's files.
+  const openDiff = (path: string) => onViewer(diffOn(path) ? null : { kind: "diff", path, thread: null, item: changes.has(path) ? item.id : null });
+  const hasDives = (section: SectionId) => item.dives.some((dive) => dive.section === section);
   const openBranch: OpenBranchDiff = (path, thread) =>
     onViewer(viewer?.kind === "diff" && viewer.thread === thread && viewer.path === path ? null : { kind: "diff", path, thread, item: item.id });
   const openShot = (index: number, side: Side) => {
@@ -396,9 +404,24 @@ export function ItemPage({
     }
   };
   const folds = foldsOf(item);
+  const [showShot, showNeeds, showRisk] = [shot !== null || hasDives("shot"), c.open.length > 0 || hasDives("needs"), c.cons.length > 0 || hasDives("risk")];
 
   return (
-    <div className="grid min-w-0 gap-4" data-item-page={item.id}>
+    <DiveLayer
+      key={item.id}
+      ref={dives}
+      api={api}
+      review={review}
+      item={item}
+      act={act}
+      tell={tell}
+      refresh={refresh}
+      showNotice={showNotice}
+      viewing={viewer?.kind === "diff" && viewer.thread === null ? viewer.path : null}
+      onDiff={openDiff}
+      openFolds={openFolds}
+      onFold={onFold}
+    >
       {item.approval.state === "stale" && (
         <Callout
           tone="warning"
@@ -463,33 +486,40 @@ export function ItemPage({
           {item.revision.note !== null && item.revision.thread !== null ? ` · ${plainProse(item.revision.note)}` : ""}
           {earlier === null ? "" : ` · ${earlier}`}
         </p>
-        <p className="max-w-sheet text-base/relaxed wrap-anywhere" data-section="summary" data-item-summary>
-          <Prose text={c.summary} />
-        </p>
+        <div className="grid min-w-0 gap-3" {...sectionAttr("summary")}>
+          <p className={cn("max-w-sheet text-base/relaxed wrap-anywhere", LANDING)} tabIndex={-1} data-section-heading data-item-summary>
+            <Prose text={c.summary} />
+          </p>
+          <SectionDives section="summary" />
+        </div>
       </header>
 
-      {(shot !== null || c.open.length > 0 || c.cons.length > 0) && (
+      {(showShot || showNeeds || showRisk) && (
         <div className="grid min-w-0 gap-4 rounded-lg bg-card p-4 shadow-xs ring-1 ring-border" data-skim>
-          {shot !== null && (
-            <div className="grid min-w-0 gap-2" data-section="shot">
-              <h2 className="sr-only">Screenshot</h2>
-              {shot.pair !== null && pair(shot.pair, 0)}
-              {shot.reason !== null && (
+          {showShot && (
+            <div className="grid min-w-0 gap-2" {...sectionAttr("shot")}>
+              {/* With a picture or a reason under it, only a screen reader needs the heading. With dives alone, Rob does too. */}
+              <h2 className={cn(LANDING, shot === null ? "text-base font-semibold" : "sr-only")} tabIndex={-1} data-section-heading>
+                {SECTION_HEADING.shot}
+              </h2>
+              {shot !== null && shot.pair !== null && pair(shot.pair, 0)}
+              {shot !== null && shot.reason !== null && (
                 <p className="text-sm text-fg-muted" data-no-shots>
                   <Prose text={shot.reason} />
                 </p>
               )}
+              <SectionDives section="shot" />
             </div>
           )}
-          {(c.open.length > 0 || c.cons.length > 0) && (
-            <div className={cn("grid-pair grid min-w-0 gap-4", shot !== null && "border-t border-border pt-4")}>
-              {c.open.length > 0 && (
-                <section className="grid min-w-0 content-start gap-2" data-section="needs">
-                  <h2 className="flex items-center gap-1.5 text-base font-semibold">
+          {(showNeeds || showRisk) && (
+            <div className={cn("grid-pair grid min-w-0 gap-4", showShot && "border-t border-border pt-4")}>
+              {showNeeds && (
+                <section className="grid min-w-0 content-start gap-2" {...sectionAttr("needs")}>
+                  <h2 className={cn("flex items-center gap-1.5 text-base font-semibold", LANDING)} tabIndex={-1} data-section-heading>
                     <MessageCircleQuestion aria-hidden className="size-4 shrink-0 text-accent" />
-                    Needs you
+                    {SECTION_HEADING.needs}
                   </h2>
-                  <ul className="grid min-w-0 gap-2">
+                  <ul className="grid min-w-0 gap-2 empty:hidden">
                     {c.open.map((question, i) => (
                       <li key={i} className="flex min-w-0 items-start gap-3 border-b border-border pb-2 last:border-b-0 last:pb-0" data-question={i}>
                         <p className="max-w-sheet min-w-0 flex-1 text-sm/relaxed wrap-anywhere">
@@ -504,20 +534,22 @@ export function ItemPage({
                       </li>
                     ))}
                   </ul>
+                  <SectionDives section="needs" />
                 </section>
               )}
-              {c.cons.length > 0 && (
-                <section className="grid min-w-0 content-start gap-2" data-section="risk">
-                  <h2 className="flex items-center gap-1.5 text-base font-semibold">
+              {showRisk && (
+                <section className="grid min-w-0 content-start gap-2" {...sectionAttr("risk")}>
+                  <h2 className={cn("flex items-center gap-1.5 text-base font-semibold", LANDING)} tabIndex={-1} data-section-heading>
                     <TriangleAlert aria-hidden className="size-4 shrink-0 text-warning" />
-                    Risk
+                    {SECTION_HEADING.risk}
                   </h2>
-                  <Points items={risk.shown} />
+                  {risk.shown.length > 0 && <Points items={risk.shown} />}
                   {risk.more !== null && (
                     <p className="text-xs text-fg-muted" data-risk-more>
                       {risk.more}
                     </p>
                   )}
+                  <SectionDives section="risk" />
                 </section>
               )}
             </div>
@@ -529,14 +561,21 @@ export function ItemPage({
         <div className="min-w-0 overflow-hidden rounded-lg bg-card shadow-xs ring-1 ring-border" data-folds>
           {folds.map((fold) => (
             <FoldRow key={fold.id} fold={fold} open={openFolds.includes(fold.id)} onOpen={(next) => onFold(fold.id, next)}>
-              {foldBody(fold.id)}
+              {fold.empty ? (
+                <p className="text-sm text-fg-muted" data-fold-empty>
+                  Nothing here now.
+                </p>
+              ) : (
+                foldBody(fold.id)
+              )}
+              <SectionDives section={fold.id} />
             </FoldRow>
           ))}
         </div>
       )}
 
       {item.threads.length > 0 && (
-        <Section heading="Threads" aside={<Count>{open.length === 0 ? "none open" : `${open.length} open`}</Count>} data-section="threads">
+        <Section heading="Threads" aside={<Count>{open.length === 0 ? "none open" : `${open.length} open`}</Count>} data-section="threads" data-no-dive>
           {open.length > 0 && (
             <ul className="grid min-w-0">
               {open.map((t) => (
@@ -553,6 +592,6 @@ export function ItemPage({
           )}
         </Section>
       )}
-    </div>
+    </DiveLayer>
   );
 }

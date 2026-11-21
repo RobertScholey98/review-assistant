@@ -1,10 +1,14 @@
-import type { AgentBridge, SendResult, StartInput, StartResult, ThreadId } from "../src/core/types";
+import type { AgentBridge, SendResult, StartInput, StartResult, StatusResult, ThreadId, ThreadStatus } from "../src/core/types";
 
 /**
  * An in-memory T3 for service tests. `startMode` picks what the next starts do: deliver, fail without delivering,
  * deliver and still report failure (the CLI lost the reply), or hang until `release()`. `onStart` runs for each start
  * that delivers, which a test uses to make the worktree's branch as T3 would. `sendMode` picks whether a message to a
  * thread that exists is delivered, fails, or hangs until `release()` and then does what the mode says by then.
+ *
+ * A thread's run moves the way the real T3 was measured to move it, and never by itself: a start leaves run 1
+ * preparing, a delivered send starts the next run on an idle thread and queues one on a busy thread, and a test ends a
+ * run with `finish`.
  */
 export class FakeBridge implements AgentBridge {
   startMode: "deliver" | "fail" | "deliver_then_fail" | "hang" = "deliver";
@@ -21,8 +25,21 @@ export class FakeBridge implements AgentBridge {
   /** Every thread whose page was asked for, in order. */
   readonly linked: ThreadId[] = [];
   sendMode: "deliver" | "fail" | "hang" = "deliver";
+  /** False makes a delivered send leave the thread as it was, for the one test that needs an idle reading right after a send. */
+  sendStartsRun = true;
   /** Every message a thread got after its first, in order. One that failed is not here. */
   readonly sent: { readonly thread: ThreadId; readonly message: string }[] = [];
+  /**
+   * What `status` answers for each thread. A start that delivers sets preparing with run 1 active, and the link `link()`
+   * gives for the thread. A thread with no entry reads gone.
+   */
+  readonly statuses = new Map<ThreadId, StatusResult>();
+  /** Every thread whose status was asked, in order. */
+  readonly asked: ThreadId[] = [];
+  /** A status call made while this is true takes its answer at once and gives it at `release()`, as a slow `thread show` would. */
+  statusHangs = false;
+  /** How many runs each thread has had, a queued one included. */
+  readonly #runs = new Map<ThreadId, number>();
   #held: (() => void)[] = [];
 
   /** How many calls are waiting for `release()`. */
@@ -32,6 +49,16 @@ export class FakeBridge implements AgentBridge {
 
   release(): void {
     for (const resolve of this.#held.splice(0)) resolve();
+  }
+
+  #runId(thread: ThreadId, ordinal: number): string {
+    return `run:${thread}:ordinal:${ordinal}`;
+  }
+
+  /** Changes what a thread's status reads. A thread that reads gone or unreachable has no status to change. */
+  #change(thread: ThreadId, edit: (status: ThreadStatus) => ThreadStatus): void {
+    const now = this.statuses.get(thread);
+    if (now?.kind === "ok") this.statuses.set(thread, { kind: "ok", status: edit(now.status) });
   }
 
   async start(input: StartInput): Promise<StartResult> {
@@ -44,6 +71,9 @@ export class FakeBridge implements AgentBridge {
     this.onStart?.(input);
     const thread = `f0000000-0000-4000-8000-${String(this.started.length + 1).padStart(12, "0")}` as ThreadId;
     this.started.push({ ...input, thread });
+    this.#runs.set(thread, 1);
+    const run = this.#runId(thread, 1);
+    this.statuses.set(thread, { kind: "ok", status: { status: "preparing", activeRunId: run, latestRunId: run, pending: 0, link: `https://app.t3.codes/threads/fake/${thread}` } });
     return this.startMode === "deliver_then_fail" ? { kind: "failed", error: "t3 did not answer within 15 s" } : { kind: "started", thread };
   }
 
@@ -56,7 +86,51 @@ export class FakeBridge implements AgentBridge {
   async send(thread: ThreadId, message: string): Promise<SendResult> {
     if (this.sendMode === "hang") await new Promise<void>((resolve) => this.#held.push(resolve));
     if (this.sendMode === "fail") return { kind: "failed", error: "t3 did not answer within 15 s" };
+    if (this.statuses.get(thread)?.kind === "gone") return { kind: "failed", error: `Thread ${thread} was not found.` };
     this.sent.push({ thread, message });
+    if (this.sendStartsRun) {
+      const ordinal = (this.#runs.get(thread) ?? 0) + 1;
+      this.#runs.set(thread, ordinal);
+      const run = this.#runId(thread, ordinal);
+      // T3 has made the run by the time send returns: active at once on an idle thread, queued behind the run on a busy one.
+      this.#change(thread, (status) => (status.activeRunId === null ? { ...status, status: "running", activeRunId: run, latestRunId: run } : { ...status, latestRunId: run }));
+    }
     return { kind: "sent" };
+  }
+
+  async status(thread: ThreadId): Promise<StatusResult> {
+    this.asked.push(thread);
+    const answer = this.statuses.get(thread) ?? { kind: "gone" };
+    if (this.statusHangs) await new Promise<void>((resolve) => this.#held.push(resolve));
+    return answer;
+  }
+
+  /** The active run reads running, as a prepared run does. */
+  run(thread: ThreadId): void {
+    this.#change(thread, (status) => ({ ...status, status: "running" }));
+  }
+
+  /** The active run ends. A run queued behind it takes over and reads running. With none queued the thread is idle. */
+  finish(thread: ThreadId, failed = false): void {
+    this.#change(thread, (status) => {
+      const next = Number(status.activeRunId?.split(":").at(-1)) + 1;
+      const queued = status.activeRunId !== null && Number(status.latestRunId?.split(":").at(-1)) >= next;
+      return queued ? { ...status, status: "running", activeRunId: this.#runId(thread, next) } : { ...status, status: failed ? "failed" : "completed", activeRunId: null };
+    });
+  }
+
+  /** How many requests of the agent's own wait on Rob in T3. */
+  request(thread: ThreadId, count: number): void {
+    this.#change(thread, (status) => ({ ...status, pending: count }));
+  }
+
+  /** T3 no longer has the thread: its status answers gone, and a send to it fails as T3's does. */
+  gone(thread: ThreadId): void {
+    this.statuses.set(thread, { kind: "gone" });
+  }
+
+  /** T3 doesn't answer for the thread's status. A send to it still goes through. */
+  unreachable(thread: ThreadId): void {
+    this.statuses.set(thread, { kind: "unreachable", error: "t3 did not answer within 5 s" });
   }
 }

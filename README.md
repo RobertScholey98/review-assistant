@@ -2,7 +2,7 @@
 
 # Review Assistant
 
-A local Electron app that keeps a code review current. A review is a guide to everything on one branch (the tip) that is not yet on another (the base): chapters of items, each one behaviour or decision Rob can say yes or no to. An agent in a T3 Code thread writes the items through the `review` CLI. Rob approves an item, or starts a T3 thread from it. He follows the thread in T3, and the item shows the thread's branch and what git knows of it.
+A local Electron app that keeps a code review current. A review is a guide to everything on one branch (the tip) that is not yet on another (the base): chapters of items, each one behaviour or decision Rob can say yes or no to. An agent in a T3 Code thread writes the items through the `review` CLI. Rob approves an item, or starts a T3 thread from it. He follows the thread in T3, and the item shows the thread's branch and what git knows of it. He can also select words on an item's page and dive deeper. A T3 thread of its own answers that one question, and the answer lands under the section he selected in.
 
 - `docs/design.md` is the contract the code builds against.
 - `docs/t3-cli.md` records the T3 CLI facts the app relies on.
@@ -18,6 +18,7 @@ Review Assistant keeps the guide's chapters and items and replaces what was froz
 - A review can have a reading order: groups of items, each with a few words on why they belong together. Rob turns on In order in the sidebar to read by it. A review with long items or no reading order offers a thread that tightens it.
 - The note box and Needs change are now a thread composer. Sending starts a T3 thread whose first message names the item.
 - "Changed since you approved" and "these words are behind the code" are worked out from the files each item lists.
+- A question about an item no longer needs a new conversation. Rob selects the words he wants to know more about and presses Dive deeper, and the answer is kept on the page where he asked.
 
 ## How it works with T3
 
@@ -36,16 +37,31 @@ Handle with the use-review skill: run `review context r_8f2k3a`.
 If `review` is not on your PATH, run it as `node "C:\…\bin\review.mjs"`.
 ```
 
-The app starts the thread and asks T3 for its link. If T3 gives none, the app asks again each time it starts. It learns nothing else from T3. Rob follows the thread in T3, and the app watches git. A thread the agent attaches to a review it writes gets its link the same way.
+The app starts the thread and asks T3 for its link. If T3 gives none, the app asks again each time it starts. It learns nothing else from T3 about a review's thread. Rob follows the thread in T3, and the app watches git. A thread the agent attaches to a review it writes gets its link the same way.
 
 - The foot of the item has one line for each open thread: the branch it owns, how many commits that branch is ahead of the tip, Open in T3 and Close.
 - A branch that is ahead lists its files, and each file opens its diff against the tip.
 - A worktree thread whose branch is merged into the tip reads merged and is no longer open. It is open again by itself once its branch has a new commit.
 - Approving an item closes every thread of it that isn't closed, a merged one too. Rob can reopen a thread he or an approval closed.
 
-When the work is done, Rob settles the review. The window asks first, and warns when an open thread's branch isn't merged into the tip. Settling closes the review's threads, sends each of their T3 threads one message that asks its agent to settle that thread, and stops reading git for the review. An agent can no longer commit to it. A settled review can be brought back, or deleted for good. Once the base holds the tip and every item is approved, the review's card says "Merged into `<base>`" and offers Settle. The app never settles a review by itself.
+When the work is done, Rob settles the review. The window asks first, and warns when an open thread's branch isn't merged into the tip. Settling closes the review's threads, sends each of their T3 threads one message that asks its agent to settle that thread, and stops reading git for the review. It drops each dive still in progress and tells that dive's thread. An agent can no longer commit to it. A settled review can be brought back, or deleted for good. Once the base holds the tip and every item is approved, the review's card says "Merged into `<base>`" and offers Settle. The app never settles a review by itself.
 
 When the agent changes the code, it rewrites the item through the CLI and the window updates at once. The app talks to T3 only through the `t3` CLI, in `src/core/bridge/t3.ts`.
+
+## Dive deeper
+
+Rob selects prose or code inside one section of an item's page. A button reading Dive deeper shows under the selection, and `D` does the same. A selection inside an earlier dive's answer starts a dive nested in that one.
+
+- Each dive starts a T3 thread of its own, with no worktree. T3 runs it in the project's folder, and `review context` tells the agent where the tip is checked out.
+- A chat opens where Rob selected, and its text box works at once. The agent asks with `review ask`, and its options show as buttons. Rob's choice or his typed words go to the thread through `t3 thread send`.
+- The app holds the question, so it never reads a T3 message. While a dive is in progress it asks T3 for the thread's status every 3 seconds, and for nothing else.
+- After Rob answers, the chat shrinks to a row at the foot of the section. A dive that isn't finished waits there on any later visit, and the sidebar marks the item when a dive has a question for him.
+- The agent lands its answer with `review dive`. It shows as a fold named "Deeper dive" with the dive's topic, shut at first, and holds the answer, more detail when there is some, and the code it points at.
+- When the code a dive was written against changes, the dive says "Written before the code changed" and offers Ask again.
+- Discard drops a dive in progress and tells its thread. The bin on a landed dive removes it and the dives nested in it, with Undo for a few seconds.
+- A dive changes no code and no item, and an agent that rewrites an item doesn't see its dives.
+
+A dive's agent reads code and runs `review` commands with nobody watching its thread. Run T3 in a mode that lets an agent do both without asking. An agent that waits on a permission shows on the dive's row as waiting for Rob in T3.
 
 ## Develop
 
@@ -59,7 +75,7 @@ npm run typecheck
 npm start            # builds, then opens the app
 npm run seed         # opens the app on a temp home with a demo review
 npm run verify:1     # the built CLI and the headless server against a temp repo and a fake T3
-npm run verify:2     # the Electron app: a reading order, an item's skim layer and folds, a thread from start to merge, an approval, then settle and delete
+npm run verify:2     # the Electron app: a reading order, an item's skim layer and folds, a thread from start to merge, an approval, a dive from a selection to its landed fold, then settle and delete
 npm run lint:skill   # the skill against the CLI, the validator, the issue codes and the voice rules
 npm run lint:design  # renderer classes stay on the closed scales and colour tokens
 ```
@@ -68,13 +84,13 @@ The app keeps its data in `%APPDATA%\review-assistant` on Windows, `~/Library/Ap
 
 ## The `review` command
 
-`npm link` puts `review` on PATH, and `review --help` lists its commands. Agents in T3 threads run it to read what a thread is for, pull a working copy, and commit items back. The first command that finds no app running starts it.
+`npm link` puts `review` on PATH, and `review --help` lists its commands. Agents in T3 threads run it to read what a thread is for, pull a working copy, and commit items back. A dive's agent runs it to ask Rob a question and to land its answer. The first command that finds no app running starts it.
 
 A thread the app starts also carries the command's own path in its first message, so an agent without `review` on PATH can still run it.
 
 ## The skill
 
-`skills/use-review` teaches an agent the CLI, the two kinds of thread, and how to write an item. Its `references/voice.md` gives the length and the voice an item's words are held to, and `review validate` and `review commit` warn about an item that breaks them without refusing it. A reading order that breaks one of its own rules is refused. The app copies it to `~/.claude/skills/use-review` each time it starts, so the skill always matches the app. Settings can turn that off, and an app running on a `REVIEW_HOME` leaves your skills alone. A copy you changed is moved to `~/.claude/skill-backups` first.
+`skills/use-review` teaches an agent the CLI, the two kinds of thread, how to write an item, and how to answer a dive. Its `references/voice.md` gives the length and the voice an item's words are held to, and `review validate` and `review commit` warn about an item that breaks them without refusing it. A reading order that breaks one of its own rules is refused. The app copies it to `~/.claude/skills/use-review` each time it starts, so the skill always matches the app. Settings can turn that off, and an app running on a `REVIEW_HOME` leaves your skills alone. A copy you changed is moved to `~/.claude/skill-backups` first.
 
 From a checkout, `npm run install-skill` does the same copy. `npm run install-skill -- --dry-run` says what it would do and writes nothing.
 
@@ -91,8 +107,9 @@ review import <guide.html> --project <repo folder> [--base <ref>] [--tip <ref>] 
 
 The guide's baked diffs, its file map and each item's `rev` fingerprint are left behind, because the app reads all three from git. The importer prints a warning for anything else it could not carry over, and the length and voice warnings an imported item draws.
 
-## What v0.1 leaves out
+## What v0.2 leaves out
 
 - **Installers and auto-update.** The app runs from a checkout. There is no packaged build, so `review` reaches PATH through `npm link`.
-- **What a thread says.** The app doesn't read a thread's messages or its state from T3. Open in T3 goes to the thread.
+- **What a thread says.** The app never reads a thread's messages from T3. It reads the state of a dive's thread while the dive is in progress, and of no other thread. Open in T3 goes to the thread.
+- **A dive without a pointer.** A dive starts from a selection, and the page has no caret to select with from the keyboard.
 - **Merging.** The app never writes to git. A worktree thread's branch is merged by asking its agent, or by hand.

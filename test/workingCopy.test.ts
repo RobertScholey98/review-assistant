@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BlobHash, ItemContent, ItemId, ReviewId, ReviewSummary, StoredImage, WireFile } from "../src/core/types";
-import { contentHash, emitWorkingCopy, GUIDE, imagesOf, manifestReview, ownedByPull, parseWorkingCopy } from "../src/core/workingCopy";
+import { contentHash, diveHash, emitWorkingCopy, GUIDE, imagesOf, manifestReview, ownedByPull, parseDive, parseWorkingCopy } from "../src/core/workingCopy";
 
 const REVIEW = "r_8f2k3a" as ReviewId;
 const blob = (n: number) => String(n).repeat(64).slice(0, 64) as BlobHash;
@@ -24,6 +24,12 @@ function issuesOf(files: Record<string, WireFile>) {
 }
 
 describe("parseWorkingCopy", () => {
+  it("reads a review.json and an item.json that start with a byte order mark, as Windows PowerShell 5.1 writes one", () => {
+    const marked = (file: WireFile): WireFile => ("text" in file ? { text: `﻿${file.text}` } : file);
+    const copy = parsed({ "review.json": marked(manifest()), "items/colours/item.json": marked(item()) });
+    expect([copy.order, copy.items[0]?.content.title]).toEqual([["colours"], "Colours by job"]);
+  });
+
   it("fills in everything an item may leave out", () => {
     const copy = parsed({ "review.json": manifest(), "items/colours/item.json": item(), ".gitignore": { text: "*\n" }, "GUIDE.md": { text: "x" } });
     expect(copy.chapters).toEqual([{ n: 1, title: "Foundations", blurb: "Tokens." }]);
@@ -272,5 +278,93 @@ describe("emitWorkingCopy", () => {
     expect(["notes.md", "scratch/items/a.json"].some(ownedByPull)).toBe(false);
     expect(manifestReview("{ nope")).toBeNull();
     expect(manifestReview(undefined)).toBeNull();
+  });
+});
+
+describe("parseDive", () => {
+  const SNIPPET = { file: "src/orders/saveFailure.ts", caption: "The fallback branch", code: "  return reason === null ? GENERIC : reason;\n" };
+  const dive = (fields: Record<string, unknown> = {}): string =>
+    JSON.stringify({ topic: "No-reason failures", answer: "The banner falls back to a generic message.", detail: "It reads the body first.", snippets: [SNIPPET], ...fields });
+  /** The issues a refused file draws, as an agent reads them. */
+  function refused(body: string) {
+    const result = parseDive(body);
+    if (result.ok) throw new Error("expected the dive to be refused");
+    return result.issues.map((i) => [i.code, i.file, i.pointer, i.message]);
+  }
+
+  it("reads the contract's shape, keeps a snippet's code as written, and trims the prose", () => {
+    expect(parseDive(dive({ topic: "  No-reason failures ", snippets: [{ ...SNIPPET, file: ".\\src\\orders\\saveFailure.ts" }] }))).toEqual({
+      ok: true,
+      content: {
+        topic: "No-reason failures",
+        answer: "The banner falls back to a generic message.",
+        detail: "It reads the body first.",
+        snippets: [{ file: "src/orders/saveFailure.ts", caption: "The fallback branch", code: "  return reason === null ? GENERIC : reason;\n" }],
+      },
+    });
+  });
+
+  it("fills in the detail and the snippets a dive leaves out", () => {
+    expect(parseDive(JSON.stringify({ topic: "No-reason failures", answer: "It falls back." }))).toEqual({ ok: true, content: { topic: "No-reason failures", answer: "It falls back.", detail: null, snippets: [] } });
+    expect(parseDive(dive({ detail: "  ", snippets: [] }))).toEqual({ ok: true, content: { topic: "No-reason failures", answer: "The banner falls back to a generic message.", detail: null, snippets: [] } });
+    expect(parseDive(dive({ detail: null }))).toMatchObject({ ok: true, content: { detail: null } });
+  });
+
+  it("refuses a file that is not JSON", () => {
+    expect(refused("{ topic: ")).toEqual([["invalid_json", "dive.json", null, expect.stringMatching(/^not valid JSON/)]]);
+  });
+
+  it("reads a file that starts with a byte order mark, as Windows PowerShell 5.1 writes one", () => {
+    expect(parseDive(`\uFEFF${dive()}`)).toEqual({
+      ok: true,
+      content: {
+        topic: "No-reason failures",
+        answer: "The banner falls back to a generic message.",
+        detail: "It reads the body first.",
+        snippets: [{ file: "src/orders/saveFailure.ts", caption: "The fallback branch", code: "  return reason === null ? GENERIC : reason;\n" }],
+      },
+    });
+    // One mark is taken off. A second one is not JSON.
+    expect(refused(`\uFEFF\uFEFF${dive()}`)).toEqual([["invalid_json", "dive.json", null, expect.stringMatching(/^not valid JSON/)]]);
+  });
+
+  it("refuses each fault of the shape, with a pointer to the place", () => {
+    expect(refused(JSON.stringify({ topic: "No-reason failures" }))).toEqual([["invalid_dive", "dive.json", "/answer", 'missing "answer"']]);
+    expect(refused(dive({ answer: "  " }))).toEqual([["invalid_dive", "dive.json", "/answer", "must not be empty"]]);
+    expect(refused(dive({ topic: "" }))).toEqual([["invalid_dive", "dive.json", "/topic", "must not be empty"]]);
+    expect(refused(dive({ question: "Which part?" }))).toEqual([["invalid_dive", "dive.json", "", 'Unrecognized key: "question"']]);
+    expect(refused(dive({ snippets: [{ file: SNIPPET.file, caption: SNIPPET.caption }] }))).toEqual([["invalid_dive", "dive.json", "/snippets/0/code", 'missing "code"']]);
+    expect(refused(dive({ snippets: [{ ...SNIPPET, code: " \n" }] }))).toEqual([["invalid_dive", "dive.json", "/snippets/0/code", "must not be empty"]]);
+    expect(refused(dive({ snippets: [{ file: SNIPPET.file, code: SNIPPET.code }] }))).toEqual([["invalid_dive", "dive.json", "/snippets/0/caption", 'missing "caption"']]);
+    expect(refused(dive({ snippets: [SNIPPET, { ...SNIPPET, file: "../outside.ts" }] }))).toEqual([["invalid_dive", "dive.json", "/snippets/1/file", "a repo-relative file path, such as src/app/main.ts"]]);
+    expect(refused(dive({ snippets: [{ ...SNIPPET, line: 12 }] }))).toEqual([["invalid_dive", "dive.json", "/snippets/0", 'Unrecognized key: "line"']]);
+  });
+
+  it("takes each field at its cap, and refuses it one over", () => {
+    const code = (length: number) => "x".repeat(length);
+    expect(parseDive(dive({ topic: code(120), answer: code(1000), detail: code(8000), snippets: Array.from({ length: 8 }, () => ({ ...SNIPPET, code: code(8000) })) })).ok).toBe(true);
+    expect(refused(dive({ topic: code(121) }))).toEqual([["invalid_dive", "dive.json", "/topic", "must be at most 120 characters"]]);
+    expect(refused(dive({ answer: code(1001) }))).toEqual([["invalid_dive", "dive.json", "/answer", "must be at most 1,000 characters"]]);
+    expect(refused(dive({ detail: code(8001) }))).toEqual([["invalid_dive", "dive.json", "/detail", "must be at most 8,000 characters"]]);
+    expect(refused(dive({ snippets: [{ ...SNIPPET, code: code(8001) }] }))).toEqual([["invalid_dive", "dive.json", "/snippets/0/code", "must be at most 8,000 characters"]]);
+    expect(refused(dive({ snippets: Array.from({ length: 9 }, () => SNIPPET) }))).toEqual([["invalid_dive", "dive.json", "/snippets", "a dive holds at most 8 snippets"]]);
+  });
+
+  it("reports every fault at once", () => {
+    expect(refused(dive({ topic: "", answer: "x".repeat(1001), snippets: [{ ...SNIPPET, file: "/etc/passwd" }] })).map(([code, , pointer]) => [code, pointer])).toEqual([
+      ["invalid_dive", "/topic"],
+      ["invalid_dive", "/answer"],
+      ["invalid_dive", "/snippets/0/file"],
+    ]);
+  });
+
+  it("hashes a dive by what it says, whatever order its keys are written in", () => {
+    const one = parseDive(dive());
+    const reordered = parseDive(JSON.stringify({ snippets: [{ code: SNIPPET.code, caption: SNIPPET.caption, file: SNIPPET.file }], detail: "It reads the body first.", answer: "The banner falls back to a generic message.", topic: "No-reason failures" }));
+    const other = parseDive(dive({ answer: "The banner falls back to a generic message, always." }));
+    if (!one.ok || !reordered.ok || !other.ok) throw new Error("expected each dive to parse");
+    expect(diveHash(one.content)).toBe(diveHash(reordered.content));
+    expect(diveHash(one.content)).not.toBe(diveHash(other.content));
+    expect(diveHash(one.content)).toMatch(/^[0-9a-f]{64}$/);
   });
 });

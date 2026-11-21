@@ -17,6 +17,8 @@ export type ChapterN = Brand<number, "ChapterN">;
 export type ThreadN = Brand<number, "ThreadN">;
 /** The SHA-256 of a stored image, in hex. */
 export type BlobHash = Brand<string, "BlobHash">;
+/** A dive's number in its review, counted from 1 and never reused. */
+export type DiveN = Brand<number, "DiveN">;
 
 export const REVIEW_ID_PATTERN = /^r_[0-9a-z]{6,16}$/;
 export const PROJECT_ID_PATTERN = /^p_[0-9a-f]{12}$/;
@@ -59,6 +61,9 @@ export const parseBlobHash = matching<BlobHash>(BLOB_HASH_PATTERN);
 export const parseRef = matching<string>(REF_PATTERN);
 export const parseChapterN = positiveInt<ChapterN>();
 export const parseThreadN = positiveInt<ThreadN>();
+export const parseDiveN = positiveInt<DiveN>();
+/** The most characters of a selection a dive keeps. */
+export const DIVE_QUOTE_MAX = 2000;
 
 export const imageType = (name: string): string | null => IMAGE_TYPES[name.split(".").pop()?.toLowerCase() ?? ""] ?? null;
 
@@ -85,7 +90,9 @@ export type IssueCode =
   /** `review.json`'s reading order breaks a rule. Always an error. */
   | "invalid_path"
   /** The review has a reading order, and no group of it names this item. Always a warning. */
-  | "unplaced_item";
+  | "unplaced_item"
+  /** `dive.json` breaks its shape, or a snippet of it is not code the tip has. Always an error. */
+  | "invalid_dive";
 
 export type Issue = {
   readonly code: IssueCode;
@@ -206,6 +213,35 @@ export type ItemContent<I> = {
 export const FOLD_SECTIONS = ["ruling", "shots", "arch", "excerpts", "weigh", "tests", "files", "history"] as const;
 export type FoldId = (typeof FOLD_SECTIONS)[number];
 
+/** The parts of an item page's skim layer that hold an agent's words, in page order. */
+export const SKIM_SECTIONS = ["summary", "shot", "needs", "risk"] as const;
+export type SkimId = (typeof SKIM_SECTIONS)[number];
+
+/** A place on an item page that holds an agent's words: a part of the skim layer, or a fold. A dive lands in one. */
+export type SectionId = SkimId | FoldId;
+
+/** What each section is called, on the page and to an agent. */
+export const SECTION_HEADING: Readonly<Record<SectionId, string>> = {
+  summary: "Summary",
+  shot: "Screenshot",
+  needs: "Needs you",
+  risk: "Risk",
+  ruling: "What you ruled",
+  shots: "Before and after",
+  arch: "How it fits together",
+  excerpts: "The code",
+  weigh: "For and against",
+  tests: "Tests",
+  files: "Files",
+  history: "How it got here",
+};
+
+const isSectionId = (raw: string): raw is SectionId => Object.hasOwn(SECTION_HEADING, raw);
+export const parseSectionId = (raw: string): SectionId | null => (isSectionId(raw) ? raw : null);
+
+/** How many of an item's costs the Risk section shows. The rest are under For and against. */
+export const RISK_SHOWN = 2;
+
 /** One run of items in the order to read them, and why they belong together, in at most 5 words. */
 export type PathGroup = { readonly why: string; readonly items: readonly ItemId[] };
 
@@ -252,9 +288,23 @@ export type StartInput = {
   readonly worktree: { readonly base: string; readonly branch: string } | null;
 };
 
+/** What `t3 thread show` says of a thread: its status and nothing else. `status` is T3's own word, kept as a string. */
+export type ThreadStatus = {
+  readonly status: string;
+  /** The run in progress, or null when no run is running and none is queued. */
+  readonly activeRunId: string | null;
+  readonly latestRunId: string | null;
+  /** How many requests of the agent's own, such as a permission, wait on Rob in T3. */
+  readonly pending: number;
+  readonly link: string | null;
+};
+
+/** One asking for a thread's status. `gone` is a thread T3 no longer has, and `unreachable` a T3 that didn't answer. */
+export type StatusResult = { readonly kind: "ok"; readonly status: ThreadStatus } | { readonly kind: "gone" } | { readonly kind: "unreachable"; readonly error: string };
+
 /**
- * The only way the app talks to T3: it starts a thread, asks where its page is, and tells it once that its review is
- * settled. `src/core/bridge/t3.ts` implements it over the `t3` CLI.
+ * The only way the app talks to T3: it starts a thread, asks where its page is, sends it a message, and asks a dive's
+ * thread for its status. `src/core/bridge/t3.ts` implements it over the `t3` CLI.
  */
 export interface AgentBridge {
   start(input: StartInput): Promise<StartResult>;
@@ -262,6 +312,8 @@ export interface AgentBridge {
   link(thread: ThreadId): Promise<string | null>;
   /** One more message to a thread, which a busy thread takes as its next turn. */
   send(thread: ThreadId, message: string): Promise<SendResult>;
+  /** One `thread show`, read for the thread's status alone. */
+  status(thread: ThreadId): Promise<StatusResult>;
 }
 
 // ---- git, read live ----
@@ -372,6 +424,123 @@ export type ThreadView = {
   readonly work: BranchWork | null;
 };
 
+// ---- dives ----
+
+export type DiveSnippet = { readonly file: string; readonly caption: string; readonly code: string };
+
+/** `dive.json`: what a dive's agent lands. */
+export type DiveContent = { readonly topic: string; readonly answer: string; readonly detail: string | null; readonly snippets: readonly DiveSnippet[] };
+
+/** Where one of the app's messages stands with T3. */
+export type Delivery =
+  | { readonly state: "waiting" }
+  | { readonly state: "sent"; readonly at: string }
+  | { readonly state: "failed"; readonly error: string };
+
+/** A question a dive's agent asked Rob. `number` counts the dive's questions from 1. */
+export type DiveQuestion = { readonly seq: number; readonly number: number; readonly text: string; readonly options: readonly string[] };
+
+/** One entry of a dive's log, in the order it reached the server. */
+export type DiveTurn =
+  | ({ readonly kind: "question" } & DiveQuestion)
+  /** `replyTo` is the seq of the question these words answer. Null for words sent with no open question. */
+  | { readonly kind: "words"; readonly seq: number; readonly text: string; readonly replyTo: number | null; readonly delivery: Delivery }
+  /** Retry on a run that failed or stopped: the app asks the agent to carry on. */
+  | { readonly kind: "retry"; readonly seq: number; readonly delivery: Delivery };
+
+/**
+ * What a dive's rows store, as one of four shapes. The store builds it, and nothing else reads the columns. These are
+ * stored shapes, not phases.
+ */
+export type DiveFacts =
+  /** No T3 thread. `error` null means the start is in flight. Rob may already have typed. */
+  | { readonly kind: "unstarted"; readonly error: string | null; readonly turns: readonly DiveTurn[] }
+  | { readonly kind: "talking"; readonly thread: ThreadId; readonly turns: readonly DiveTurn[] }
+  /** `files` are the item's files and the snippets' files when it landed, and `rev` their fingerprint at the tip then. */
+  | {
+      readonly kind: "landed";
+      readonly thread: ThreadId;
+      readonly content: DiveContent;
+      readonly files: readonly string[];
+      readonly rev: string;
+      readonly at: string;
+      /** When Rob binned it. Undo clears it. */
+      readonly removedAt: string | null;
+      /** When its item was removed from the review. Nothing clears it, so a later item of the same id starts with no dive. */
+      readonly goneAt: string | null;
+    }
+  | { readonly kind: "dropped"; readonly at: string; readonly thread: ThreadId | null };
+
+/**
+ * The poller's last reading of a dive's thread, kept in memory. `idlePolls` counts the interval's readings in a row
+ * that were idle on the same `latestRunId`.
+ */
+export type T3Reading = { readonly kind: "ok"; readonly status: ThreadStatus; readonly idlePolls: number } | { readonly kind: "gone" } | { readonly kind: "unreachable" };
+
+/** What a dive that waits on its agent is doing, as far as the app can tell. */
+export type DiveStep = "sending" | "unread" | "unreachable" | "preparing" | "running" | "between";
+
+/** Where a dive is: what its rows store, read against the poller's last reading of T3. `src/core/machines.ts` derives it. */
+export type DivePhase =
+  | { readonly kind: "starting" }
+  | { readonly kind: "start_failed"; readonly error: string }
+  /** The agent owes the next move, as far as the app knows. `step` is the one fact the words come from. */
+  | { readonly kind: "working"; readonly step: DiveStep }
+  /** `question` is the open question. `busy` says the last reading of T3 answered and was not idle. */
+  | { readonly kind: "asked"; readonly question: DiveQuestion; readonly busy: boolean }
+  /** T3 says the agent waits on a request of its own, such as a permission. */
+  | { readonly kind: "blocked" }
+  | { readonly kind: "unsent"; readonly error: string }
+  | { readonly kind: "run_failed" }
+  | { readonly kind: "stopped" }
+  /** T3 no longer has the thread. */
+  | { readonly kind: "lost" }
+  | { readonly kind: "landed" }
+  | { readonly kind: "dropped" };
+
+export type OpenDivePhase = Exclude<DivePhase, { readonly kind: "landed" | "dropped" }>;
+
+type DiveCommon = {
+  readonly n: DiveN;
+  readonly section: SectionId;
+  /** The landed dive this one is nested in. */
+  readonly parent: DiveN | null;
+  /** The words Rob selected. */
+  readonly quote: string;
+  /** The stale dive this one asks again. */
+  readonly againOf: DiveN | null;
+  /** Opens the dive's thread in T3. Null until T3 says where it is. */
+  readonly link: string | null;
+  readonly createdAt: string;
+};
+
+/** A dive as the item page draws it. Dropped and removed dives are never sent. */
+export type DiveView =
+  | (DiveCommon & {
+      readonly state: "open";
+      readonly phase: OpenDivePhase;
+      readonly turns: readonly DiveTurn[];
+      /** When the wait Rob is in began: the last sent turn, else the dive's making. */
+      readonly since: string;
+    })
+  | (DiveCommon & {
+      readonly state: "landed";
+      readonly topic: string;
+      readonly answer: string;
+      readonly detail: string | null;
+      readonly snippets: readonly DiveSnippet[];
+      /** The code the dive was written against has changed since it landed. */
+      readonly stale: boolean;
+      readonly landedAt: string;
+    });
+
+/** Where Rob starts a dive from. A nested dive takes its item and section from its parent, so it can't name another. */
+export type DiveFrom =
+  | { readonly kind: "section"; readonly item: ItemId; readonly section: SectionId; readonly quote: string }
+  | { readonly kind: "dive"; readonly parent: DiveN; readonly quote: string }
+  /** Ask again: a new dive with the selection of a landed one. */
+  | { readonly kind: "again"; readonly dive: DiveN };
+
 // ---- what the window reads ----
 
 /**
@@ -409,6 +578,8 @@ export type ItemListing = {
   readonly files: number;
   /** When its words were last written. */
   readonly updatedAt: string;
+  /** The item's most pressing visible dive: one that asks Rob, else one in trouble, else null. A review's row in a list reads none. */
+  readonly dive: "asking" | "trouble" | null;
 };
 
 export type ChapterView = Chapter & {
@@ -507,6 +678,8 @@ export type ItemView = {
   readonly threads: readonly ThreadView[];
   /** What Rob has typed in the composer and not sent. */
   readonly draft: string;
+  /** The item's dives that show, by number. The window builds the tree from each one's `parent`. */
+  readonly dives: readonly DiveView[];
 };
 
 // ---- what Rob does ----
@@ -525,7 +698,16 @@ export type RobAction =
   | { readonly kind: "set_refs"; readonly base: string; readonly tip: string }
   | { readonly kind: "rename"; readonly title: string }
   /** `true` settles the review and closes its threads. `false` brings it back, and reopens none of them. */
-  | { readonly kind: "settle"; readonly settled: boolean };
+  | { readonly kind: "settle"; readonly settled: boolean }
+  /** Rob's words to a dive's agent. `key` is the window's key for the click, so one posted twice is one turn. `replyTo` is the seq of the question they answer. */
+  | { readonly kind: "answer_dive"; readonly dive: DiveN; readonly key: string; readonly text: string; readonly replyTo: number | null }
+  /** Tries again what the dive's phase says went wrong: its start, a send, or a run that left nothing. */
+  | { readonly kind: "retry_dive"; readonly dive: DiveN; readonly key: string }
+  /** Discards a dive in progress. */
+  | { readonly kind: "drop_dive"; readonly dive: DiveN }
+  /** Bins a landed dive, and with it every dive nested in it. `restore_dive` undoes it. */
+  | { readonly kind: "remove_dive"; readonly dive: DiveN }
+  | { readonly kind: "restore_dive"; readonly dive: DiveN };
 
 /** The New review dialog: a review the app creates empty and hands to a new T3 thread to write. */
 export type NewReviewInput = {
@@ -560,6 +742,38 @@ export type AgentItem = {
   readonly files: readonly { readonly path: string; readonly change: FileChange | null }[];
 };
 
+/** Where a dive's agent reads the tip's code. T3 runs the thread in the project's folder, which may have another branch out. */
+export type DiveReadIn =
+  /** A checkout has the tip out. */
+  | { readonly kind: "checkout"; readonly path: string }
+  /** No checkout has it. The agent reads through git, by the tip's full sha. */
+  | { readonly kind: "git"; readonly tipSha: string }
+  /** Git can't answer now, or the review is settled and git is not read for it. */
+  | { readonly kind: "unknown"; readonly reason: string };
+
+/** The calling thread's dive, when the thread is one. */
+export type AgentDive = {
+  readonly n: DiveN;
+  readonly state: "open" | "landed" | "dropped";
+  readonly item: ItemId;
+  readonly section: SectionId;
+  readonly sectionHeading: string;
+  /** The section's words as the item has them now, one line each. Empty when the item was removed. */
+  readonly sectionText: readonly string[];
+  readonly quote: string;
+  /** Every dive this one is nested in, outermost first. */
+  readonly chain: readonly { readonly n: DiveN; readonly quote: string; readonly content: DiveContent }[];
+  /** The dive this one asks again. */
+  readonly previous: { readonly n: DiveN; readonly topic: string; readonly answer: string } | null;
+  /** The open question: the dive's last question, while Rob has sent nothing since. */
+  readonly question: DiveQuestion | null;
+  /** Whether Rob has sent this dive words, as an answer or with no question in front of him. */
+  readonly heard: boolean;
+  /** The dive's own topic, once it has landed. */
+  readonly topic: string | null;
+  readonly readIn: DiveReadIn;
+};
+
 export type AgentContext = {
   readonly review: ReviewSummary;
   readonly repoPath: string;
@@ -569,7 +783,9 @@ export type AgentContext = {
   /** The review's reading order as it reads now, with the items no group names. Null when it has none. */
   readonly path: ReadingPath | null;
   readonly thread: AgentThread | null;
-  /** The item `--item` named, or the calling thread's own. Null too for a thread whose own item was removed since it started. */
+  /** The calling thread's dive. Null for a thread that is no dive's, so an agent that rewrites an item sees none. */
+  readonly dive: AgentDive | null;
+  /** The item `--item` named, or the calling thread's own, or its dive's. Null too for a thread whose own item was removed since it started. */
   readonly item: AgentItem | null;
   /** Changed files no item covers. */
   readonly uncovered: readonly string[];
@@ -599,6 +815,19 @@ export type CommitResult = {
   readonly chapters: boolean;
   /** Whether the reading order changed. */
   readonly path: boolean;
+  readonly warnings: readonly Issue[];
+};
+
+/** What `review ask` answers. `repeated` says the same question was already the dive's last turn, so nothing was written. */
+export type AskResult = { readonly dive: DiveN; readonly question: number; readonly repeated: boolean };
+
+/** What `review dive` answers. `unchanged` says the dive had already landed with these words. */
+export type DiveResult = {
+  readonly dive: DiveN;
+  readonly item: ItemId;
+  readonly section: SectionId;
+  readonly topic: string;
+  readonly landed: "new" | "replaced" | "unchanged";
   readonly warnings: readonly Issue[];
 };
 
