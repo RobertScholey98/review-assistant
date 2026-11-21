@@ -660,19 +660,36 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   await openItem(DIVE_ITEM);
   await say("a start that fails after Rob left the item quotes the words he sent from its chat before it answered");
 
-  // The server takes the next start at once, and the window hears its answer only once Rob has binned the dive it nests in.
+  // The server takes the next start at once. The window hears its answer, and reads the item again, only once Rob has
+  // binned the dive it nests in, so no page shows the new dive.
   at("words left in a dive no page showed, nested in a dive Rob bins");
   if ((await tests.getAttribute("data-fold")) !== "open") await tests.locator("[data-fold-toggle]").click();
   await fold(fourth).waitFor({ timeout: 5000 });
   if ((await itemPage.locator(`[data-dive-body="${fourth}"]`).count()) === 0) await head(fourth).locator("[data-dive-toggle]").click();
-  await page.evaluate(() => {
+  await page.evaluate((item) => {
     const real = window.fetch;
+    const reads = [];
+    let holding = true;
+    window.rowsShown = new Set();
+    const rows = new MutationObserver(() => {
+      for (const row of document.querySelectorAll("[data-dive-row]")) window.rowsShown.add(row.getAttribute("data-dive-row"));
+    });
+    rows.observe(document.body, { childList: true, subtree: true });
     window.fetch = (input, init) => {
-      if (init?.method !== "POST" || !String(input).endsWith("/dives")) return real(input, init);
-      window.fetch = real;
-      return real(input, init).then((answer) => new Promise((resolve) => (window.answerDiveStart = () => resolve(answer))));
+      const url = String(input);
+      if (holding && (init?.method ?? "GET") === "GET" && url.endsWith(`/items/${item}`)) return new Promise((go) => reads.push(go)).then(() => real(input, init));
+      if (init?.method === "POST" && url.endsWith("/dives")) return real(input, init).then((answer) => new Promise((resolve) => (window.answerDiveStart = () => resolve(answer))));
+      return real(input, init);
     };
-  });
+    window.readItemAgain = () => {
+      holding = false;
+      for (const go of reads.splice(0)) go();
+    };
+    window.stopHolding = () => {
+      rows.disconnect();
+      window.fetch = real;
+    };
+  }, DIVE_ITEM);
   const beforeHidden = t3.started().length;
   await select(`[data-dive-body="${fourth}"] [data-dive-answer]`);
   same(await pillFor(), ["tests", String(fourth)], "a selection inside the dive in the Tests fold");
@@ -685,11 +702,15 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   await page.keyboard.press("Escape");
   await chat.waitFor({ state: "detached", timeout: 5000 });
   await head(fourth).locator("[data-dive-remove]").click();
+  await toast.filter({ hasText: 'Removed "What the test checks"' }).waitFor({ timeout: 10_000 });
+  await page.evaluate(() => window.readItemAgain());
   await fold(fourth).waitFor({ state: "detached", timeout: 10_000 });
   await page.evaluate(() => window.answerDiveStart());
   const hiddenWords = toast.filter({ hasText: "A dive ended before your words were sent" });
   await hiddenWords.waitFor({ timeout: 10_000 });
   same(await hiddenWords.locator("p").nth(1).innerText(), "Does a test read the dark values?", "the notice of words left in a dive no page showed, once Rob binned the dive it nests in");
+  same(await page.evaluate((n) => window.rowsShown.has(String(n)), hidden), false, "whether any page showed the dive nested in the binned one");
+  await page.evaluate(() => window.stopHolding());
   await hiddenWords.locator("[data-toast-close]").click();
   // Past the ten seconds Undo has, the nested dive is dropped and its thread told.
   same(firstLine((await sentTo(hiddenStart.thread, 1))[0]), `[review] review ${seed.review} · dive ${hidden} · dropped`, "what the thread of a dive nested in a binned one was sent");
