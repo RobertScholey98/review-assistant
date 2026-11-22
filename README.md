@@ -78,9 +78,23 @@ npm run verify:1     # the built CLI and the headless server against a temp repo
 npm run verify:2     # the Electron app: a reading order, an item's skim layer and folds, a thread from start to merge, an approval, a dive from a selection to its landed fold, then settle and delete
 npm run lint:skill   # the skill against the CLI, the validator, the issue codes and the voice rules
 npm run lint:design  # renderer classes stay on the closed scales and colour tokens
+npm run dist         # builds, then packages this platform's installer into release/
 ```
 
 The app keeps its data in `%APPDATA%\review-assistant` on Windows, `~/Library/Application Support/review-assistant` on macOS and `~/.config/review-assistant` on Linux. `REVIEW_HOME` names another folder, which is how the tests and `npm run seed` stay away from your reviews.
+
+## Release
+
+Pushing a `v*` tag runs `.github/workflows/release.yml`. The tag has to match `version` in `package.json`, so bump that first:
+
+```
+npm version 0.2.0 --no-git-tag-version
+git commit -am "release 0.2.0"
+git tag v0.2.0
+git push origin master v0.2.0
+```
+
+The workflow typechecks and tests on Windows. Then it builds the Windows installer (x64) and the macOS `.dmg` and `.zip` (Apple silicon and Intel), and attaches them to a draft GitHub release with generated notes. You publish the draft by hand. Running the workflow from the Actions tab builds the same files as workflow artifacts and makes no release.
 
 ## The `review` command
 
@@ -109,7 +123,8 @@ The guide's baked diffs, its file map and each item's `rev` fingerprint are left
 
 ## What v0.2 leaves out
 
-- **Installers and auto-update.** The app runs from a checkout. There is no packaged build, so `review` reaches PATH through `npm link`.
+- **Auto-update and code signing.** An installed app doesn't update itself. The Windows installer is unsigned, so SmartScreen warns before it runs. The macOS app is only ad-hoc signed, so the first open needs right-click → Open, or `xattr -dr com.apple.quarantine "/Applications/Review Assistant.app"`.
+- **`review` on PATH from an installer.** An installed app puts nothing on PATH. A thread's first message names the CLI's path, which an agent runs with `node`. A checkout still uses `npm link`.
 - **What a thread says.** The app never reads a thread's messages from T3. It reads the state of a dive's thread while the dive is in progress, and of no other thread. Open in T3 goes to the thread.
 - **A dive without a pointer.** A dive starts from a selection, and the page has no caret to select with from the keyboard.
 - **Merging.** The app never writes to git. A worktree thread's branch is merged by asking its agent, or by hand.

@@ -6,6 +6,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import { readArtifact } from "../core/importArtifact";
+import { installedExecutable } from "../core/installedApp";
 import { MODE_LABEL } from "../core/machines";
 import { logFile, reviewHome, readApi, type ApiInfo } from "../server/appData";
 import {
@@ -85,9 +86,14 @@ function launch(home: string): void {
   const root = repoRoot();
   const log = openSync(logFile(home), "a");
   const headless = process.env.REVIEW_APP === "headless";
-  // An installed app would run this CLI on its own Electron binary in node mode, and that binary is then the app.
-  const electron = process.versions.electron !== undefined ? process.execPath : (createRequire(join(root, "package.json"))("electron") as string);
-  const [command, args] = headless ? [process.execPath, ["--disable-warning=ExperimentalWarning", join(root, "dist", "server", "headless.js")]] : [electron, [root]];
+  // An installed app ships no electron package, so the CLI starts the installer's executable, which needs no folder.
+  const found = installedExecutable(root);
+  const installed = found !== null && existsSync(found) ? found : null;
+  const electron =
+    installed ?? (process.versions.electron !== undefined ? process.execPath : (createRequire(join(root, "package.json"))("electron") as string));
+  const [command, args] = headless
+    ? [process.execPath, ["--disable-warning=ExperimentalWarning", join(root, "dist", "server", "headless.js")]]
+    : [electron, installed !== null ? [] : [root]];
   // An agent running inside an Electron host such as T3 can inherit this, which would make electron run as plain node.
   const { ELECTRON_RUN_AS_NODE: _, ...env } = process.env;
   // stdout carries the UI URL with its token, which must never reach disk; only stderr is logged.

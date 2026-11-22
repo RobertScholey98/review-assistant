@@ -1,0 +1,35 @@
+# Packages the built app (npm run build first) into release/. The release workflow runs it on Windows and macOS.
+appId: io.github.robertscholey98.review-assistant
+# src/core/installedApp.ts finds the executable by this name, so the two change together.
+productName: Review Assistant
+artifactName: review-assistant-${version}-${os}-${arch}.${ext}
+directories:
+  output: release
+# Agents run the CLI as `node <install>/resources/app/bin/review.mjs`, and node can't read inside an asar archive.
+asar: false
+files:
+  - package.json
+  - bin/**
+  - dist/**
+  - skills/**
+publish: null
+
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+nsis:
+  oneClick: true
+  perMachine: false
+
+mac:
+  category: public.app-category.developer-tools
+  target:
+    - target: dmg
+      arch: [arm64, x64]
+    - target: zip
+      arch: [arm64, x64]
+  # Ad-hoc signed until there is a Developer ID: Apple silicon won't run an unsigned app at all. Ad-hoc signing needs
+  # the hardened runtime off.
+  identity: "-"
+  hardenedRuntime: false
