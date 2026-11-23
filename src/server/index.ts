@@ -6,10 +6,12 @@ import { resolve } from "node:path";
 import type { SkillHost } from "../core/about";
 import { createT3Bridge } from "../core/bridge/t3";
 import type { Git } from "../core/git";
+import { updatesOff, type AppUpdates } from "../core/appUpdate";
 import { DEFAULT_SETTINGS, type AppSettings } from "../core/prefs";
 import { Reviews } from "../core/reviews";
 import type { AgentBridge } from "../core/types";
 import { blobsDir, cliPath, dbFile, logFile, packageVersion, reviewHome, writeApi } from "./appData";
+import { openInVsCode, type OpenEditor } from "./editor";
 import { createHttpHandler } from "./http";
 
 const TRACKER_MS = 3000;
@@ -28,6 +30,10 @@ export type ServerOptions = {
   readonly skill?: SkillHost;
   /** Called with the stored settings once the database opens, before the server listens, and again on each change. */
   readonly onSettings?: (settings: AppSettings) => void;
+  /** The installed app's updater; the headless server has none. */
+  readonly updates?: AppUpdates;
+  /** Opens an item's files in an editor: VS Code, unless a test passes its own. */
+  readonly openEditor?: OpenEditor;
   /** Takes each line the service logs, for tests that read one. Without it each line is kept in the home's `server.log`. */
   readonly log?: (line: string) => void;
 };
@@ -90,7 +96,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
   const stored = service.prefs();
   options.onSettings?.(stored.ok ? stored.data.settings : DEFAULT_SETTINGS);
   const http = createHttpHandler(
-    { service, agentToken, uiToken, version, pickFolder: options.pickFolder ?? null, home, cli, skill: options.skill ?? null, onSettings: options.onSettings },
+    { service, agentToken, uiToken, version, pickFolder: options.pickFolder ?? null, home, cli, skill: options.skill ?? null, onSettings: options.onSettings, openEditor: options.openEditor ?? openInVsCode, updates: options.updates ?? updatesOff("The headless server has no app to update.") },
     () => port,
   );
   const server: Server = createServer(http.listener);

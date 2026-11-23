@@ -89,6 +89,8 @@ In the Actions tab, open **Release**, choose **Run workflow** on `master`, and p
 
 The run typechecks and tests on Windows. Then it builds the Windows installer (x64) and the macOS `.dmg` and `.zip` (Apple silicon and Intel) at the new version. It publishes them as a GitHub release tagged with that version, with generated notes. Nothing is committed back: the version lives in the tag, and `version` in `package.json` only labels a checkout.
 
+The release also carries `latest.yml` and `latest-mac.yml`, the feed an installed app updates from. It checks soon after it starts and every 30 minutes after, downloads a newer release in the background, and installs it when you press Restart to update at the foot of the sidebar or quit. The button beside Settings checks by hand, and Settings → Updates can turn the background download off. An app installed from a release older than this one has no updater, so install the next release by hand once.
+
 ## The `review` command
 
 `npm link` puts `review` on PATH, and `review --help` lists its commands. Agents in T3 threads run it to read what a thread is for, pull a working copy, and commit items back. A dive's agent runs it to ask Rob a question and to land its answer. The first command that finds no app running starts it.
@@ -116,7 +118,7 @@ The guide's baked diffs, its file map and each item's `rev` fingerprint are left
 
 ## What v0.2 leaves out
 
-- **Auto-update and code signing.** An installed app doesn't update itself. The Windows installer is unsigned, so SmartScreen warns before it runs. The macOS app is only ad-hoc signed, so the first open needs right-click → Open, or `xattr -dr com.apple.quarantine "/Applications/Review Assistant.app"`.
+- **Code signing.** The Windows installer is unsigned, so SmartScreen warns before it runs. The macOS app is only ad-hoc signed, so the first open needs right-click → Open, or `xattr -dr com.apple.quarantine "/Applications/Review Assistant.app"`.
 - **`review` on PATH from an installer.** An installed app puts nothing on PATH. A thread's first message names the CLI's path, which an agent runs with `node`. A checkout still uses `npm link`.
 - **What a thread says.** The app never reads a thread's messages from T3. It reads the state of a dive's thread while the dive is in progress, and of no other thread. Open in T3 goes to the thread.
 - **A dive without a pointer.** A dive starts from a selection, and the page has no caret to select with from the keyboard.

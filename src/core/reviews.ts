@@ -4,7 +4,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { Dives } from "./dives";
 import { fingerprint, Git } from "./git";
 import {
@@ -44,6 +44,7 @@ import {
   type DiveFrom,
   type DiveN,
   type DiveResult,
+  type EditorFiles,
   type FileChange,
   type FileDiff,
   type FileView,
@@ -614,6 +615,29 @@ export class Reviews {
       dives: this.#dives.views(review, itemId, live),
       lastDive: this.#store.lastDiveN(id),
     });
+  }
+
+  /**
+   * The item's files in the checkout that has the tip out, so an editor shows the tip's code. A file renamed since the
+   * item was written goes by its new path, and a file the tip deleted, or one outside the checkout, is left out.
+   */
+  async editorFiles(id: ReviewId, itemId: ItemId): Promise<Result<EditorFiles>> {
+    const found = this.#found(id);
+    if (found === null) return this.#missing(id);
+    const { review, project } = found;
+    if (review.settledAt !== null) return fail("invalid_action", "This review is settled, so its files aren't opened. Bring it back first.");
+    const row = this.#store.item(id, itemId);
+    if (row === null) return fail("not_found", `review ${id} has no item ${itemId}`);
+    const live = await this.#liveOf(review, project);
+    const folder = live.tipCheckout;
+    if (folder === null) return fail("invalid_action", `No checkout has ${review.tip} out, so the tip's files aren't on disk to open.`);
+    const renamed = new Map(live.files.flatMap((f) => (f.from === null ? [] : [[f.from, f.path] as const])));
+    const root = resolve(folder);
+    const files = [...new Set(this.#content(id, row).files.map((path) => resolve(root, renamed.get(path) ?? path)))].filter(
+      (file) => file.startsWith(root + sep) && existsSync(file),
+    );
+    if (files.length === 0) return fail("not_found", `None of the item's files are in ${folder}.`);
+    return ok({ folder, files });
   }
 
   async diff(id: ReviewId, path: string, threadN: ThreadN | null): Promise<Result<FileDiff>> {

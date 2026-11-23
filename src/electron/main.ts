@@ -10,6 +10,7 @@ import { OPENABLE, type Openable, type SkillHost } from "../core/about";
 import type { AppSettings } from "../core/prefs";
 import { reviewHome } from "../server/appData";
 import { startServer, type RunningServer } from "../server/index";
+import { createUpdater } from "./updater";
 
 const home = reviewHome();
 // Electron's profile defaults to %APPDATA%\<name>, which is REVIEW_HOME's default too. Keeping it under home also
@@ -91,13 +92,15 @@ async function run(): Promise<void> {
       const picked = window === null ? await dialog.showOpenDialog(options) : await dialog.showOpenDialog(window, options);
       return picked.canceled ? null : (picked.filePaths[0] ?? null);
     };
+    const updates = createUpdater();
     // The theme Rob picks is the native one, so the page's prefers-color-scheme and the title bar overlay follow it,
     // the same way they follow the OS.
     const onSettings = (next: AppSettings) => {
       settings = next;
       nativeTheme.themeSource = next.theme;
+      updates.setAutoDownload(next.autoUpdate);
     };
-    server = await startServer({ home, pickFolder, skill: skill ?? undefined, onSettings });
+    server = await startServer({ home, updates, pickFolder, skill: skill ?? undefined, onSettings });
   } catch (e) {
     dialog.showErrorBox("Review Assistant couldn't start", e instanceof Error ? e.message : String(e));
     app.exit(1);

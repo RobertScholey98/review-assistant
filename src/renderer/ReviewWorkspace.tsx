@@ -22,6 +22,7 @@ import { ReviewBar, TopBar } from "./TopBar";
 import type { TreeFilter } from "./tree";
 import { VerdictBar, VerdictBarSkeleton, type VerdictHandle } from "./VerdictBar";
 import { stepViewer, Viewer, type ViewerState } from "./Viewer";
+import { closeTab, dropTabs, followItem, itemDiffs, NO_TABS, openTab, replaceTab, shownTab, type ViewerTabs } from "./viewerTabs";
 
 /** How often the open review asks git for news, besides on window focus. */
 const CHECK_MS = 15_000;
@@ -103,7 +104,10 @@ export function ReviewWorkspace({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [item, setItem] = useState<ItemView | null>(null);
   const [itemError, setItemError] = useState<string | null>(null);
-  const [viewer, setViewer] = useState<ViewerState | null>(null);
+  const [tabs, setTabs] = useState<ViewerTabs>(NO_TABS);
+  const viewer = shownTab(tabs);
+  /** A page opens a view in a tab, or shuts the tab it shows with null. */
+  const showView = useCallback((state: ViewerState | null) => setTabs((t) => (state === null ? closeTab(t, t.active) : openTab(t, state))), []);
   const [tab, setTab] = useState<SidebarTab>("items");
   const [treeFilter, setTreeFilter] = useState<TreeFilter>("all");
   const [attempt, setAttempt] = useState(0);
@@ -197,7 +201,7 @@ export function ReviewWorkspace({
 
   // A settled review's diffs are not read, so a diff left open closes with it.
   useEffect(() => {
-    if (settled) setViewer((v) => (v?.kind === "diff" ? null : v));
+    if (settled) setTabs((t) => dropTabs(t, (s) => s.kind === "diff"));
   }, [settled]);
 
   // A new item starts at its top.
@@ -222,17 +226,9 @@ export function ReviewWorkspace({
     showNotice({ title: "This item was rewritten", detail: shown.revision.thread === null ? "Its words changed just now." : `Thread ${shown.revision.thread} changed its words just now.`, tone: "success" });
   }, [shown, showNotice]);
 
-  // Moving to another item keeps the panel open, on that item's first screenshot or its first file's diff.
+  // Moving to another item keeps the panel open, on that item's screenshots and diffs (followItem).
   useEffect(() => {
-    setViewer((v) => {
-      if (v === null) return v;
-      if (page.kind === "overview") return v.kind === "shot" || (v.item !== null && v.thread === null) ? null : v;
-      if (shown === null) return v;
-      if (v.item === null || v.item === shown.id) return v;
-      const firstFile = shown.files.find((f) => f.change !== null);
-      if (v.kind === "shot" && shown.content.shots.length > 0) return { kind: "shot", item: shown.id, index: 0, side: v.side };
-      return firstFile === undefined ? null : { kind: "diff", path: firstFile.path, thread: null, item: shown.id };
-    });
+    setTabs((t) => followItem(t, shown, page.kind === "overview"));
   }, [shown, page.kind]);
 
   // The items in the order Rob walks them: the review's own, or its reading order with In order on.
@@ -260,15 +256,15 @@ export function ReviewWorkspace({
       if (e.ctrlKey || e.metaKey || e.altKey || busyElsewhere(e.target)) return;
       const key = e.key.toLowerCase();
       if (viewer !== null && view !== null) {
-        if (key === "escape") return setViewer(null);
+        if (key === "escape") return setTabs(NO_TABS);
         if (key === "[" || key === "]") {
           const next = stepViewer(viewer, key === "[" ? -1 : 1, view, shown);
-          if (next !== null) setViewer(next);
+          if (next !== null) setTabs((t) => replaceTab(t, next));
           return;
         }
         if (key === "b" && viewer.kind === "shot") {
           const shot = shown?.content.shots[viewer.index];
-          if (shot?.before != null && shot.after != null) setViewer({ ...viewer, side: viewer.side === "before" ? "after" : "before" });
+          if (shot?.before != null && shot.after != null) setTabs((t) => replaceTab(t, { ...viewer, side: viewer.side === "before" ? "after" : "before" }));
           return;
         }
       }
@@ -318,7 +314,7 @@ export function ReviewWorkspace({
       treeFilter={treeFilter}
       onTreeFilter={setTreeFilter}
       file={file}
-      onFile={(path) => setViewer(path === null ? null : { kind: "diff", path, thread: null, item: null })}
+      onFile={(path) => showView(path === null ? null : { kind: "diff", path, thread: null, item: null })}
       onHome={onHome}
       onOverview={() => onPage({ kind: "overview" })}
       onItem={go}
@@ -361,7 +357,7 @@ export function ReviewWorkspace({
         review={view}
         act={act}
         viewer={viewer}
-        onViewer={setViewer}
+        onViewer={showView}
         onItem={go}
         onNext={goNext}
         onUncovered={() => {
@@ -407,7 +403,7 @@ export function ReviewWorkspace({
     content = (
       <>
         {scroll(
-          <ItemPage api={api} review={view} item={shown} now={now} act={act} tell={tell} refresh={refreshItem} showNotice={showNotice} dives={dives} viewer={viewer} onViewer={setViewer} onAsk={(text) => verdict.current?.ask(text)} mode={mode} openFolds={prefs.folds} onFold={setFold} position={position} />,
+          <ItemPage api={api} review={view} item={shown} now={now} act={act} tell={tell} refresh={refreshItem} showNotice={showNotice} dives={dives} viewer={viewer} onViewer={showView} onAllDiffs={() => setTabs({ open: itemDiffs(shown), active: 0 })} onAsk={(text) => verdict.current?.ask(text)} mode={mode} openFolds={prefs.folds} onFold={setFold} position={position} />,
         )}
         <VerdictBar
           key={shown.id}
@@ -458,8 +454,8 @@ export function ReviewWorkspace({
               api={api}
               review={view}
               item={shown}
-              state={viewer}
-              onState={setViewer}
+              tabs={tabs}
+              onTabs={setTabs}
               width={width}
               limits={limits}
               onWidth={setViewerWidth}

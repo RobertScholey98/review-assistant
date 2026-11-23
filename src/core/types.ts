@@ -336,6 +336,12 @@ export type GitState =
   | { readonly kind: "ok"; readonly baseSha: string; readonly tipSha: string; readonly mergeBase: string }
   | { readonly kind: "unavailable"; readonly reason: string };
 
+/** What an editor opens for an item: the checkout that has the tip out, and the item's files in it, as full paths. */
+export type EditorFiles = {
+  readonly folder: string;
+  readonly files: readonly string[];
+};
+
 export type FileDiff = {
   readonly path: string;
   /** A unified diff, or null when the file is binary or only renamed. */

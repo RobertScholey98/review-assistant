@@ -3,8 +3,9 @@ import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { Toast } from "@/components/ui/toast";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { AppAbout } from "../core/about";
+import type { AppUpdateState } from "../core/appUpdate";
 import { applyPrefs, NO_PREFS, type UiPrefs, type UiPrefsPatch } from "../core/prefs";
-import type { ReviewId, ReviewListing, ReviewSummary } from "../core/types";
+import type { Result, ReviewId, ReviewListing, ReviewSummary } from "../core/types";
 import type { Api } from "./api";
 import { ENDED_TITLE, takeDrafts } from "./diveDrafts";
 import { HomeOverview } from "./Home";
@@ -111,6 +112,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
 
   useEffect(() => void refreshList(), [refreshList]);
 
+  const [update, setUpdate] = useState<AppUpdateState | null>(null);
   // The stream carries only what changed. Each connection reads everything again, since changes may have passed before it.
   useEffect(() => {
     const controller = new AbortController();
@@ -122,15 +124,29 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
           if (id === current.current) setRevision((r) => r + 1);
         },
         onReviews: () => void refreshList(),
+        onUpdate: setUpdate,
         onOpen: () => {
           void refreshList();
           setRevision((r) => r + 1);
+          void api.update().then((r) => r.ok && setUpdate(r.data));
         },
       },
       controller.signal,
     );
     return () => controller.abort();
   }, [api, refreshList]);
+  const updateCall = useCallback(async (call: () => Promise<Result<AppUpdateState>>, failed: "update" | "check" | "download") => {
+    const result = await call();
+    if (result.ok) setUpdate(result.data);
+    else setNotice({ title: failedTitle(failed), detail: result.error.message });
+  }, []);
+  const footUpdate = {
+    state: update,
+    onSettings: () => setSettingsOpen(true),
+    onCheck: () => void updateCall(api.checkUpdate, "check"),
+    onDownload: () => void updateCall(api.downloadUpdate, "download"),
+    onInstall: () => void updateCall(api.installUpdate, "update"),
+  };
 
   useEffect(() => {
     if (settingsOpen && about === null) void api.about().then((r) => r.ok && setAbout(r.data));
@@ -196,7 +212,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
     <HomePanel reviews={reviews} failed={listError !== null} current={reviewId} home={nav.kind === "home"} onHome={() => setNav({ kind: "home" })} onReview={openReview} onNew={() => setNewOpen(true)} />
   );
   const sidebar = (panel: ReactNode) => (
-    <AppSidebar width={sidebarWidth} limits={sidebarLimits} onWidth={setSidebarWidth} onSettings={() => setSettingsOpen(true)}>
+    <AppSidebar width={sidebarWidth} limits={sidebarLimits} onWidth={setSidebarWidth} update={footUpdate}>
       {panel}
     </AppSidebar>
   );
@@ -259,7 +275,18 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
             toast={toast}
           />
         )}
-        <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} prefs={prefs} save={savePrefs} about={about} onSkill={reinstallSkill} />
+        <SettingsDialog
+          open={settingsOpen}
+          onOpenChange={setSettingsOpen}
+          prefs={prefs}
+          save={savePrefs}
+          about={about}
+          onSkill={reinstallSkill}
+          update={update}
+          onCheck={footUpdate.onCheck}
+          onDownload={footUpdate.onDownload}
+          onInstall={footUpdate.onInstall}
+        />
         <SettleDialog api={api} review={settling} onClose={() => setSettling(null)} onSettled={settled} />
         <DeleteDialog api={api} review={deleting} onClose={() => setDeleting(null)} onDeleted={deleted} />
         <NewReviewDialog

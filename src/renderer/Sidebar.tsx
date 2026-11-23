@@ -1,4 +1,4 @@
-import { ChevronRight, LayoutGrid, Plus, Settings } from "lucide-react";
+import { ChevronRight, LayoutGrid, Plus } from "lucide-react";
 import { useMemo, type ReactNode } from "react";
 import { arrowFocus } from "./arrowFocus";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -7,7 +7,6 @@ import { ResizeHandle } from "@/components/ui/resize-handle";
 import {
   Sidebar,
   SidebarContent,
-  SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
   SidebarGroupLabel,
@@ -23,23 +22,26 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
+import type { AppUpdateState } from "../core/appUpdate";
 import type { ProjectId, ReviewId, ReviewListing } from "../core/types";
 import type { PaneLimits } from "./hooks/use-pane-width";
 import { Mark } from "./Mark";
 import { StatusMark } from "./status";
 import { age, useNow } from "./time";
+import { SidebarFoot } from "./Update";
 
 export function AppSidebar({
   width,
   limits,
   onWidth,
-  onSettings,
+  update,
   children,
 }: {
   width: number;
   limits: PaneLimits;
   onWidth: (width: number) => void;
-  onSettings: () => void;
+  /** Where updating stands, and what Settings and the update button beside it do. */
+  update: { state: AppUpdateState | null; onSettings: () => void; onCheck: () => void; onDownload: () => void; onInstall: () => void };
   children: ReactNode;
 }) {
   const { isMobile } = useSidebar();
@@ -52,12 +54,7 @@ export function AppSidebar({
         <span className="text-sm font-semibold">Review Assistant</span>
       </SidebarHeader>
       {children}
-      <SidebarFooter>
-        <SidebarMenuButton tone="quiet" onClick={onSettings} data-settings-open>
-          <Settings aria-hidden />
-          <span>Settings</span>
-        </SidebarMenuButton>
-      </SidebarFooter>
+      <SidebarFoot {...update} />
       {!isMobile && <ResizeHandle edge="right" value={width} min={limits.min} max={limits.max} reset={limits.fallback} onValueChange={onWidth} aria-label="Sidebar width" />}
     </Sidebar>
   );

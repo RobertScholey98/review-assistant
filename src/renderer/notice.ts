@@ -15,7 +15,7 @@ export type Notice = {
   readonly ms?: number;
 };
 
-type Step = "list" | "load" | "item" | "diff" | "new_review" | "skill" | "repo" | "dive" | "ask_again";
+type Step = "list" | "load" | "item" | "diff" | "new_review" | "skill" | "repo" | "dive" | "ask_again" | "update" | "check" | "download";
 
 const STEP: Record<Step, string> = {
   list: "Couldn't refresh the reviews",
@@ -27,6 +27,9 @@ const STEP: Record<Step, string> = {
   repo: "Couldn't read that folder",
   dive: "Couldn't start the dive",
   ask_again: "Couldn't ask the dive again",
+  update: "Couldn't restart into the update",
+  check: "Couldn't check for updates",
+  download: "Couldn't download the update",
 };
 
 /** The step that failed, named as Rob took it, so a notice that came while he looked elsewhere still says what was lost. */
