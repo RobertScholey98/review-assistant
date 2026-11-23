@@ -27,15 +27,20 @@ export type ThemeChoice = "system" | "light" | "dark";
 /** System alerts for a thread that couldn't start, raised while the window is in the background. */
 export type NotifyChoice = "off" | "silent" | "sound";
 
-/** The choices Settings holds. The main process acts on `theme` and `skillUpdate`; the window acts on the rest. */
+/**
+ * The choices Settings holds. The main process acts on `theme`, `autoUpdate` and `skillUpdate`, since it owns the
+ * native theme, the updater and the skill copy; the window acts on the rest.
+ */
 export type AppSettings = {
   readonly theme: ThemeChoice;
   readonly notifications: NotifyChoice;
+  /** Download a newer release as soon as a check finds one. Off, a check only says there is one. */
+  readonly autoUpdate: boolean;
   /** Copy the bundled /use-review skill to ~/.claude each time the app starts. */
   readonly skillUpdate: boolean;
 };
 
-export const DEFAULT_SETTINGS: AppSettings = { theme: "system", notifications: "sound", skillUpdate: true };
+export const DEFAULT_SETTINGS: AppSettings = { theme: "system", notifications: "sound", autoUpdate: true, skillUpdate: true };
 
 export type UiPrefsPatch = {
   readonly panes?: { readonly sidebar?: number; readonly viewer?: number };
@@ -66,6 +71,7 @@ const knownFolds = (ids: readonly unknown[]): FoldId[] => FOLD_SECTIONS.filter((
 const SETTING = {
   theme: z.enum(["system", "light", "dark"]),
   notifications: z.enum(["off", "silent", "sound"]),
+  autoUpdate: z.boolean(),
   skillUpdate: z.boolean(),
 } satisfies { [K in keyof AppSettings]: z.ZodType<AppSettings[K]> };
 const isSetting = (name: string): name is keyof AppSettings => Object.hasOwn(SETTING, name);

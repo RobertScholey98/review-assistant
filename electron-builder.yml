@@ -12,7 +12,14 @@ files:
   - bin/**
   - dist/**
   - skills/**
-publish: null
+# The update feed, which electron-updater reads as resources/app-update.yml. The build still runs with --publish never:
+# this only makes electron-builder write latest.yml and latest-mac.yml beside the installers, and the release workflow
+# attaches them to the release.
+publish:
+  provider: github
+  owner: RobertScholey98
+  repo: review-assistant
+  releaseType: release
 
 win:
   target:
@@ -22,6 +29,7 @@ nsis:
   oneClick: true
   perMachine: false
 
+# The .dmg is the first install. The .zip is the update an installed app downloads (src/electron/macUpdater.ts).
 mac:
   category: public.app-category.developer-tools
   target:

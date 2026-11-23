@@ -1,4 +1,5 @@
 import type { AppAbout, SkillInstall } from "../core/about";
+import type { AppUpdateState } from "../core/appUpdate";
 import type { UiPrefs, UiPrefsPatch } from "../core/prefs";
 import type {
   BlobHash,
@@ -29,6 +30,8 @@ export type Api = {
   item(id: ReviewId, item: ItemId): Promise<Result<ItemView>>;
   /** One file's diff: the review's own, or with `thread` what that worktree thread's branch changes against the tip. */
   diff(id: ReviewId, path: string, thread?: ThreadN): Promise<Result<FileDiff>>;
+  /** Opens the item's files in VS Code, from the checkout that has the tip out. */
+  openEditor(id: ReviewId, item: ItemId): Promise<Result<null>>;
   act(id: ReviewId, action: RobAction): Promise<Result<ReviewView>>;
   /** Starts a dive from a selection, or asks a stale one again. The window sends one for each click and never retries it. */
   startDive(id: ReviewId, from: DiveFrom): Promise<Result<{ readonly dive: DiveN }>>;
@@ -45,11 +48,20 @@ export type Api = {
   about(): Promise<Result<AppAbout>>;
   /** Copies the bundled /use-review skill to ~/.claude now. */
   installSkill(): Promise<Result<SkillInstall>>;
+  /** Where the installed app is in updating itself. */
+  update(): Promise<Result<AppUpdateState>>;
+  /** Looks for a newer release now. */
+  checkUpdate(): Promise<Result<AppUpdateState>>;
+  /** Downloads the update a check offered while automatic downloads are off. */
+  downloadUpdate(): Promise<Result<AppUpdateState>>;
+  /** Quits into the downloaded update, which reopens the app. */
+  installUpdate(): Promise<Result<AppUpdateState>>;
   /**
-   * Calls `onReview` with each review that changed and `onReviews` when the list did, until `signal` aborts,
-   * reconnecting after a drop. `onOpen` runs on each connection, since changes may have been missed before it.
+   * Calls `onReview` with each review that changed, `onReviews` when the list did and `onUpdate` with each update
+   * state, until `signal` aborts, reconnecting after a drop. `onOpen` runs on each connection, since changes may have
+   * been missed before it.
    */
-  events(on: { onReview: (id: ReviewId) => void; onReviews: () => void; onOpen: () => void }, signal: AbortSignal): Promise<void>;
+  events(on: { onReview: (id: ReviewId) => void; onReviews: () => void; onUpdate: (state: AppUpdateState) => void; onOpen: () => void }, signal: AbortSignal): Promise<void>;
 };
 
 const RECONNECT_MS = 1000;
@@ -83,7 +95,7 @@ export function createApi(token: string): Api {
     return loading;
   }
 
-  async function events({ onReview, onReviews, onOpen }: Parameters<Api["events"]>[0], signal: AbortSignal): Promise<void> {
+  async function events({ onReview, onReviews, onUpdate, onOpen }: Parameters<Api["events"]>[0], signal: AbortSignal): Promise<void> {
     while (!signal.aborted) {
       try {
         // EventSource can't send the bearer header, so the stream is read with fetch.
@@ -105,6 +117,7 @@ export function createApi(token: string): Api {
             if (data === undefined) continue;
             if (/^event: review$/m.test(event)) onReview((JSON.parse(data) as { review: ReviewId }).review);
             else if (/^event: reviews$/m.test(event)) onReviews();
+            else if (/^event: update$/m.test(event)) onUpdate(JSON.parse(data) as AppUpdateState);
           }
         }
       } catch {
@@ -124,6 +137,7 @@ export function createApi(token: string): Api {
       if (thread !== undefined) query.set("thread", String(thread));
       return call("GET", `/v1/ui/reviews/${id}/diff?${query.toString()}`);
     },
+    openEditor: (id, item) => call("POST", `/v1/ui/reviews/${id}/items/${item}/open-editor`),
     act: (id, action) => call("POST", `/v1/ui/reviews/${id}/actions`, action),
     startDive: (id, from) => call("POST", `/v1/ui/reviews/${id}/dives`, from),
     deleteReview: (id) => call("DELETE", `/v1/ui/reviews/${id}`),
@@ -134,6 +148,10 @@ export function createApi(token: string): Api {
     setPrefs: (patch) => call("POST", "/v1/ui/prefs", patch),
     about: () => call("GET", "/v1/ui/about"),
     installSkill: () => call("POST", "/v1/ui/skill/install"),
+    update: () => call("GET", "/v1/ui/update"),
+    checkUpdate: () => call("POST", "/v1/ui/update/check"),
+    downloadUpdate: () => call("POST", "/v1/ui/update/download"),
+    installUpdate: () => call("POST", "/v1/ui/update/install"),
     events,
   };
 }

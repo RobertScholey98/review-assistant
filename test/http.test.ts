@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Git, type Repo, type Worktree } from "../src/core/git";
 import { cliPath, dbFile, readApi } from "../src/server/appData";
+import type { OpenEditor } from "../src/server/editor";
 import { startServer, type RunningServer } from "../src/server/index";
 import type {
   AgentContext,
@@ -35,6 +36,13 @@ import { disposeTemps, git, makeReviewedRepo, png, sha256, tempDir, until, type 
 
 /** `logged` takes each line the service logs. */
 type Ctx = { repo: TestRepo; home: string; bridge: FakeBridge; logged: string[]; server: RunningServer; agentToken: string; url: string };
+
+/** What the window asked VS Code to open, in order. A test that runs no editor never starts one. */
+const edited: { folder: string; files: readonly string[] }[] = [];
+const editor: OpenEditor = async (folder, files) => {
+  edited.push({ folder, files });
+  return { ok: true, data: null };
+};
 
 const open: RunningServer[] = [];
 afterEach(async () => {
@@ -192,7 +200,7 @@ async function setup(reader?: Git): Promise<Ctx> {
 
 /** With no `logged`, the server is given no log and keeps its own, as the app does. */
 async function serve(home: string, bridge: FakeBridge, logged: string[] | null, reader?: Git): Promise<Pick<Ctx, "server" | "agentToken" | "url">> {
-  const server = await startServer({ home, bridge, git: reader, trackerMs: 0, log: logged === null ? undefined : (line) => logged.push(line) });
+  const server = await startServer({ home, bridge, git: reader, trackerMs: 0, openEditor: editor, log: logged === null ? undefined : (line) => logged.push(line) });
   open.push(server);
   const api = readApi(home);
   if (api === null) throw new Error("the server wrote no api.json");
@@ -2505,6 +2513,40 @@ describe("deleting a review", () => {
 });
 
 describe("the window's own routes", () => {
+  it("opens an item's files in VS Code from the checkout that has the tip out", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const open = (item: string) => ui<null>(ctx, "POST", `/v1/ui/reviews/${id}/items/${item}/open-editor`);
+    edited.length = 0;
+    await good(open("app-constants"));
+    const root = (await view(ctx, id)).tipCheckout ?? "";
+    expect(edited).toEqual([{ folder: root, files: [join(root, "src", "app.ts"), join(root, "src", "added.ts")] }]);
+
+    // An item written before the rename names the old path, and the tip's deleted file isn't there to open.
+    await good(
+      agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, {
+        thread: null,
+        files: {
+          "review.json": manifest(id, undefined, ["app-constants", "rename-helper", "old-names"]),
+          "items/app-constants/item.json": itemJson(CONSTANTS),
+          "items/rename-helper/item.json": itemJson(RENAME),
+          "items/old-names/item.json": itemJson({ title: "Old names", files: ["src/old-name.ts", "legacy.txt"] }),
+        },
+      }),
+    );
+    await good(open("old-names"));
+    expect(edited.at(-1)?.files).toEqual([join(root, "src", "new-name.ts")]);
+
+    expect(await bad(open("nope"))).toMatchObject({ status: 404, code: "not_found" });
+    git(ctx.repo.root, "branch", "feature-2", "feature");
+    await act(ctx, id, { kind: "set_refs", base: "main", tip: "feature-2" });
+    expect(await bad(open("app-constants"))).toMatchObject({ status: 409, code: "invalid_action", message: "No checkout has feature-2 out, so the tip's files aren't on disk to open." });
+    await act(ctx, id, { kind: "set_refs", base: "main", tip: "feature" });
+    await act(ctx, id, { kind: "settle", settled: true });
+    expect(await bad(open("app-constants"))).toMatchObject({ status: 409, code: "invalid_action" });
+    expect(edited).toHaveLength(2);
+  });
+
   it("starts the thread that writes a new review", async () => {
     const ctx = await setup();
     const info = await good(ui<RepoInfo>(ctx, "GET", `/v1/ui/repo?path=${encodeURIComponent(`${ctx.repo.root}/src`)}`));

@@ -1,4 +1,4 @@
-import { Bell, Bot, FolderOpen, GitBranch, Keyboard, Palette, RefreshCw, type LucideIcon } from "lucide-react";
+import { ArrowUpRight, Bell, Bot, FolderOpen, GitBranch, Keyboard, Palette, RefreshCw, type LucideIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader } from "@/components/ui/dialog";
@@ -8,9 +8,17 @@ import { Segmented } from "@/components/ui/segmented";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { openFolderPath, type AppAbout, type Openable } from "../core/about";
+import type { AppUpdateState } from "../core/appUpdate";
 import type { AppSettings, NotifyChoice, UiPrefs, UiPrefsPatch } from "../core/prefs";
+import { useNow } from "./time";
+import { updateMove, updateStatus } from "./Update";
 
-type PageId = "general" | "appearance" | "threads" | "agent" | "files" | "shortcuts";
+type PageId = "general" | "appearance" | "threads" | "agent" | "files" | "updates" | "shortcuts";
+
+const RELEASES = "https://github.com/RobertScholey98/review-assistant/releases";
+
+/** Where updating stands, and Rob's three moves on it, which the sidebar's update button makes too. */
+type Updates = { readonly state: AppUpdateState | null; readonly now: number; readonly onCheck: () => void; readonly onDownload: () => void; readonly onInstall: () => void };
 
 /** A setting: what it is, what it does, and its control at the row's end. */
 type Row = { readonly id: string; readonly title: string; readonly description: string; readonly control?: ReactNode; readonly detail?: ReactNode };
@@ -47,9 +55,10 @@ const path = (p: string) => (
   </p>
 );
 
-function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAbout | null, onSkill: () => void, skillNote: string | null): readonly Page[] {
+function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAbout | null, onSkill: () => void, skillNote: string | null, updates: Updates): readonly Page[] {
   const s = prefs.settings;
   const setting = <K extends keyof AppSettings>(name: K, value: AppSettings[K]) => save({ settings: { [name]: value } });
+  const move = updateMove(updates.state);
   return [
     {
       id: "general",
@@ -207,10 +216,45 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
           description: "What an agent runs to read and write a review. A thread's first message names it for an agent without it on PATH.",
           detail: about === null ? null : path(about.cli),
         },
+      ],
+    },
+    {
+      id: "updates",
+      label: "Updates",
+      icon: RefreshCw,
+      heading: "Updates",
+      rows: [
         {
           id: "version",
-          title: "Version",
-          description: about === null ? "Reading the version" : `Review Assistant ${about.version}`,
+          title: about === null ? "Review Assistant" : `Review Assistant ${about.version}`,
+          description: updateStatus(updates.state, updates.now),
+          control:
+            move === null ? undefined : (
+              <Button
+                variant={move === "check" ? "outline" : "accent"}
+                onClick={move === "check" ? updates.onCheck : move === "download" ? updates.onDownload : updates.onInstall}
+                data-update-action={move}
+              >
+                {move === "check" ? "Check for updates" : move === "download" ? "Download" : "Restart to update"}
+              </Button>
+            ),
+        },
+        {
+          id: "autoUpdate",
+          title: "Download updates automatically",
+          description: "Download a new version in the background as soon as the app finds one. Off, it still checks, and only tells you when one is out.",
+          control: <Switch aria-label="Download updates automatically" checked={s.autoUpdate} onCheckedChange={(on) => setting("autoUpdate", on)} data-setting-control="autoUpdate" />,
+        },
+        {
+          id: "releases",
+          title: "Release notes",
+          description: "What changed in each version, on GitHub.",
+          control: (
+            <Button nativeButton={false} render={<a href={RELEASES} target="_blank" rel="noreferrer" />} data-releases>
+              Open
+              <ArrowUpRight data-icon="inline-end" aria-hidden />
+            </Button>
+          ),
         },
       ],
     },
@@ -248,6 +292,10 @@ export function SettingsDialog({
   save,
   about,
   onSkill,
+  update,
+  onCheck,
+  onDownload,
+  onInstall,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -256,10 +304,15 @@ export function SettingsDialog({
   about: AppAbout | null;
   /** Reinstalls the skill and resolves to a line saying what happened, or null when it failed and a notice said so. */
   onSkill: () => Promise<string | null>;
+  update: AppUpdateState | null;
+  onCheck: () => void;
+  onDownload: () => void;
+  onInstall: () => void;
 }) {
   const [pageId, setPageId] = useState<PageId>("general");
   const [skillNote, setSkillNote] = useState<string | null>(null);
-  const all = pages(prefs, save, about, () => void onSkill().then((note) => note !== null && setSkillNote(note)), skillNote);
+  const now = useNow();
+  const all = pages(prefs, save, about, () => void onSkill().then((note) => note !== null && setSkillNote(note)), skillNote, { state: update, now, onCheck, onDownload, onInstall });
   const page = all.find((p) => p.id === pageId) ?? all[0]!;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>

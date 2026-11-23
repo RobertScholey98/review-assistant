@@ -3,7 +3,9 @@ import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
 import type { AppAbout, SkillHost } from "../core/about";
+import type { AppUpdates } from "../core/appUpdate";
 import { packageRoot } from "../core/packageRoot";
+import type { OpenEditor } from "./editor";
 import { zBranded } from "../core/parse";
 import { uiPrefsPatch, type AppSettings } from "../core/prefs";
 import type { Reviews } from "../core/reviews";
@@ -178,10 +180,14 @@ export type HttpOptions = {
   readonly skill?: SkillHost | null;
   /** Told the settings each time a save changes any, so the main process can act on its own. */
   readonly onSettings?: (settings: AppSettings) => void;
+  /** Opens an item's files in VS Code. */
+  readonly openEditor: OpenEditor;
+  /** The installed app's updater, or one that says why there's none. */
+  readonly updates: AppUpdates;
 };
 
 export function createHttpHandler(options: HttpOptions, port: () => number) {
-  const { service } = options;
+  const { service, updates } = options;
   const streams = new Set<ServerResponse>();
   let closing = false;
 
@@ -349,6 +355,17 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       }),
     },
     {
+      method: "POST",
+      path: /^\/v1\/ui\/reviews\/([^/]+)\/items\/([^/]+)\/open-editor$/,
+      auth: "ui",
+      handle: withReview(async (id, { params }) => {
+        const item = parseItemId(decodeSegment(params[1] ?? "") ?? "");
+        if (item === null) return usage(`"${params[1]}" is not an item id`);
+        const target = await service.editorFiles(id, item);
+        return target.ok ? options.openEditor(target.data.folder, target.data.files) : target;
+      }),
+    },
+    {
       method: "GET",
       path: /^\/v1\/ui\/reviews\/([^/]+)\/diff$/,
       auth: "ui",
@@ -442,6 +459,36 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         }
       },
     },
+    { method: "GET", path: /^\/v1\/ui\/update$/, auth: "ui", handle: async () => ({ ok: true, data: updates.state() }) },
+    {
+      method: "POST",
+      path: /^\/v1\/ui\/update\/install$/,
+      auth: "ui",
+      handle: async () =>
+        updates.install()
+          ? { ok: true, data: updates.state() }
+          : { ok: false, error: { code: "invalid_action", message: "There's no downloaded update to install." } },
+    },
+    {
+      method: "POST",
+      path: /^\/v1\/ui\/update\/check$/,
+      auth: "ui",
+      handle: async () => {
+        if (updates.check()) return { ok: true, data: updates.state() };
+        const state = updates.state();
+        const message = state.kind === "off" ? state.reason : "Review Assistant is already checking for, downloading or installing an update.";
+        return { ok: false, error: { code: "invalid_action", message } };
+      },
+    },
+    {
+      method: "POST",
+      path: /^\/v1\/ui\/update\/download$/,
+      auth: "ui",
+      handle: async () =>
+        updates.download()
+          ? { ok: true, data: updates.state() }
+          : { ok: false, error: { code: "invalid_action", message: "There's no update waiting to download." } },
+    },
     { method: "GET", path: /^\/health$/, auth: "none", handle: async () => ({ ok: true, data: { pid: process.pid, version: options.version } }) },
   ];
 
@@ -486,10 +533,12 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
     const unsubscribe = service.subscribe((event) =>
       res.write(event.kind === "review" ? `event: review\ndata: ${JSON.stringify({ review: event.review })}\n\n` : "event: reviews\ndata: {}\n\n"),
     );
+    const unsubscribeUpdates = updates.subscribe((state) => res.write(`event: update\ndata: ${JSON.stringify(state)}\n\n`));
     const heartbeat = setInterval(() => res.write(": heartbeat\n\n"), HEARTBEAT_MS);
     req.on("close", () => {
       clearInterval(heartbeat);
       unsubscribe();
+      unsubscribeUpdates();
       streams.delete(res);
     });
   };

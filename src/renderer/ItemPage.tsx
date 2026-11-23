@@ -1,11 +1,12 @@
-import { ChevronRight, MessageCircleQuestion, MessageSquarePlus, TriangleAlert } from "lucide-react";
-import { useId, useMemo, type ReactNode, type Ref } from "react";
+import { ChevronRight, FileDiff, MessageCircleQuestion, MessageSquarePlus, TriangleAlert } from "lucide-react";
+import { useId, useMemo, useState, type ReactNode, type Ref } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Count } from "@/components/ui/count";
 import { PageHeader } from "@/components/ui/page-header";
+import { BlockedHint, Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import { isOpen, STATUS_LABEL } from "../core/machines";
 import { SECTION_HEADING, type Diagram, type DiagramSide, type Excerpt, type FoldId, type ItemContent, type ItemView, type Quote, type ReviewView, type RobAction, type SectionId, type Shot, type StoredImage, type ThreadMode } from "../core/types";
@@ -20,7 +21,61 @@ import { DiveMark, STATUS, Tag, type Tone } from "./status";
 import { ClosedThreads, ThreadLine, type Act, type OpenBranchDiff } from "./Threads";
 import { ago } from "./time";
 import { useDark } from "./useBlob";
+import { VsCodeIcon } from "./VsCodeIcon";
 import type { Side, ViewerState } from "./Viewer";
+
+/** Why a tool on the item's header is off, or null when it is on. */
+function editorBlock(review: ReviewView, item: ItemView): string | null {
+  if (review.review.settledAt !== null) return "This review is settled. Bring it back to open its files.";
+  if (review.tipCheckout === null) return `No checkout has ${review.review.tip} out, so the tip's files aren't on disk to open.`;
+  return item.files.length === 0 ? "This item names no files." : null;
+}
+
+/** The item's files in VS Code, and its diffs in the panel, a tab each. */
+function ItemTools({ api, review, item, showNotice, onAllDiffs }: { api: Api; review: ReviewView; item: ItemView; showNotice: (notice: Notice) => void; onAllDiffs: () => void }) {
+  const [opening, setOpening] = useState(false);
+  const diffs = item.files.filter((f) => f.change !== null).length;
+  const editorOff = editorBlock(review, item);
+  const diffsOff = review.review.settledAt !== null ? "This review is settled, so its diffs aren't read." : diffs === 0 ? "The review's diff changes none of this item's files." : null;
+  const openEditor = async () => {
+    setOpening(true);
+    const r = await api.openEditor(review.review.id, item.id);
+    setOpening(false);
+    if (!r.ok) showNotice({ title: "Couldn't open VS Code", detail: r.error.message });
+  };
+  const editor = (
+    <Button variant="ghost" size="icon" aria-label="Open the item's files in VS Code" disabled={editorOff !== null || opening} onClick={() => void openEditor()} data-open-editor>
+      <VsCodeIcon aria-hidden />
+    </Button>
+  );
+  const all = (
+    <Button variant="ghost" size="icon" aria-label="Open the item's diffs in the panel" disabled={diffsOff !== null} onClick={onAllDiffs} data-open-diffs>
+      <FileDiff aria-hidden />
+    </Button>
+  );
+  return (
+    <span className="flex shrink-0 items-center gap-1" data-item-tools>
+      {editorOff !== null ? (
+        <BlockedHint name="Open in VS Code" label={editorOff} side="bottom">
+          {editor}
+        </BlockedHint>
+      ) : (
+        <Hint label={`Open the item's ${item.files.length === 1 ? "file" : `${item.files.length} files`} in VS Code`} side="bottom">
+          {editor}
+        </Hint>
+      )}
+      {diffsOff !== null ? (
+        <BlockedHint name="Open the diffs" label={diffsOff} side="bottom">
+          {all}
+        </BlockedHint>
+      ) : (
+        <Hint label={`Open the item's ${diffs === 1 ? "diff" : `${diffs} diffs`} in the panel, a tab each`} side="bottom">
+          {all}
+        </Hint>
+      )}
+    </span>
+  );
+}
 
 /**
  * A section's heading or first words, which take the focus when the dive Rob removed was the last thing under them. No
@@ -241,6 +296,7 @@ export function ItemPage({
   dives,
   viewer,
   onViewer,
+  onAllDiffs,
   onAsk,
   mode,
   openFolds,
@@ -261,6 +317,8 @@ export function ItemPage({
   dives: Ref<DiveHandle>;
   viewer: ViewerState | null;
   onViewer: (state: ViewerState | null) => void;
+  /** Opens a tab in the panel for each of the item's files the review's diff changes, in place of the tabs it had. */
+  onAllDiffs: () => void;
   /** Puts words in the composer and the caret after them. */
   onAsk: (text: string) => void;
   /** The mode the composer is on, which a thread started from a banner takes. */
@@ -461,15 +519,20 @@ export function ItemPage({
       )}
 
       <header className="grid min-w-0 gap-3" data-item-head>
-        <PageHeader
-          heading={<Prose text={c.title} />}
-          description={
-            <span>
-              Chapter {c.chapter}
-              {chapter === undefined ? "" : ` · ${plainProse(chapter.title)}`} · item {position + 1} of {review.items.length}
-            </span>
-          }
-        />
+        <div className="flex min-w-0 items-start gap-4">
+          <div className="min-w-0 flex-1">
+            <PageHeader
+              heading={<Prose text={c.title} />}
+              description={
+                <span>
+                  Chapter {c.chapter}
+                  {chapter === undefined ? "" : ` · ${plainProse(chapter.title)}`} · item {position + 1} of {review.items.length}
+                </span>
+              }
+            />
+          </div>
+          <ItemTools api={api} review={review} item={item} showNotice={showNotice} onAllDiffs={onAllDiffs} />
+        </div>
         <div className="flex flex-wrap gap-1.5" data-item-tags>
           <Tag tone={item.status === "none" ? "plain" : status.tone} data-status={item.status}>
             {STATUS_LABEL[item.status]}

@@ -81,10 +81,14 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: installers-${{ runner.os }}
+          # latest*.yml is the update feed an installed app reads (latest.yml for Windows, latest-mac.yml for the Mac
+          # .zip), and the .blockmap lets it download only the parts of the installer that changed.
           path: |
             release/*.exe
             release/*.dmg
             release/*.zip
+            release/latest*.yml
+            release/*.blockmap
           if-no-files-found: error
 
   release:
