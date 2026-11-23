@@ -85,16 +85,9 @@ The app keeps its data in `%APPDATA%\review-assistant` on Windows, `~/Library/Ap
 
 ## Release
 
-Pushing a `v*` tag runs `.github/workflows/release.yml`. The tag has to match `version` in `package.json`, so bump that first:
+In the Actions tab, open **Release**, choose **Run workflow** on `master`, and pick a bump: patch, minor or major. The run takes the highest release tag (`0.0.1` and `v0.0.1` both count) and bumps it, so patch after `0.0.1` gives `0.0.2`.
 
-```
-npm version 0.2.0 --no-git-tag-version
-git commit -am "release 0.2.0"
-git tag v0.2.0
-git push origin master v0.2.0
-```
-
-The workflow typechecks and tests on Windows. Then it builds the Windows installer (x64) and the macOS `.dmg` and `.zip` (Apple silicon and Intel), and attaches them to a draft GitHub release with generated notes. You publish the draft by hand. Running the workflow from the Actions tab builds the same files as workflow artifacts and makes no release.
+The run typechecks and tests on Windows. Then it builds the Windows installer (x64) and the macOS `.dmg` and `.zip` (Apple silicon and Intel) at the new version. It publishes them as a GitHub release tagged with that version, with generated notes. Nothing is committed back: the version lives in the tag, and `version` in `package.json` only labels a checkout.
 
 ## The `review` command
 
