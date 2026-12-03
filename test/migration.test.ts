@@ -376,7 +376,7 @@ describe("a database from v0.1", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 5 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 6 });
     expect(db.prepare("SELECT name FROM pragma_table_info('thread') ORDER BY cid").all().map((c) => c.name)).toEqual([
       "review_id",
       "n",
@@ -472,7 +472,7 @@ describe("a database from v0.1", () => {
     copy.close();
     expect(readdirSync(home).filter((name) => name.endsWith(".tmp"))).toEqual([]);
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 5 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 6 });
     db.close();
   });
 
@@ -612,7 +612,7 @@ describe("a database from before reviews were settled", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 5 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 6 });
     expect(db.prepare(REVIEW_COLUMNS).all().map((c) => c.name)).toEqual(["id", "project_id", "title", "base", "tip", "created_at", "settled_at", "path_json"]);
     expect(db.prepare("SELECT id, title, settled_at FROM review ORDER BY id").all()).toEqual([
       { id: SHELVED, title: "Put away in January", settled_at: LATER },
@@ -716,7 +716,7 @@ describe("a database from before reviews had a reading order", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 5 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 6 });
     expect(db.prepare(REVIEW_COLUMNS).all().map((c) => c.name)).toEqual([...V3_COLUMNS, "path_json"]);
     expect(db.prepare("SELECT id, title, settled_at, path_json FROM review ORDER BY id").all()).toEqual([
       { id: SHELVED, title: "Settled in January", settled_at: LATER, path_json: null },
@@ -826,7 +826,7 @@ describe("a database from before dives", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 5 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 6 });
     expect(columns(db, "dive")).toEqual([
       "review_id",
       "n",
@@ -847,6 +847,7 @@ describe("a database from before dives", () => {
       "item_gone_at",
       "restarted_at",
       "created_at",
+      "diff_json",
     ]);
     // No column holds a run id: a dive's phase is derived from these facts and a reading of T3.
     expect(columns(db, "dive_turn")).toEqual(["review_id", "dive_n", "seq", "kind", "text", "options_json", "reply_to", "client_key", "sent_at", "send_error", "created_at"]);
@@ -973,6 +974,30 @@ describe("a database from before dives", () => {
       { seq: 5, kind: "retry", reply_to: null },
     ]);
     db.close();
+  });
+
+  it("comes up from version 5 with its dives kept, none of them from a diff, and a copy taken first", async () => {
+    const { home, dbPath } = v4Home();
+    open(home).close();
+    // Back to version 5, as the build before a diff could start a dive left it, with a dive whose start failed.
+    const old = new DatabaseSync(dbPath);
+    old.exec("ALTER TABLE dive DROP COLUMN diff_json; PRAGMA user_version = 5;");
+    insert(old, "dive", { ...DIVE, start_error: START_ERROR });
+    old.close();
+
+    const service = open(home);
+    const item = await service.item(REVIEW, ITEM as ItemId);
+    expect(item.ok && item.data.dives.map((d) => [d.n, d.section, d.quote, d.diff, d.state === "open" ? d.phase.kind : d.state])).toEqual([[1, "risk", "b is 42", null, "start_failed"]]);
+    service.close();
+
+    const db = new DatabaseSync(dbPath);
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 6 });
+    expect(columns(db, "dive").at(-1)).toBe("diff_json");
+    expect(db.prepare("SELECT n, diff_json FROM dive").all()).toEqual([{ n: 1, diff_json: null }]);
+    db.close();
+    const copy = new DatabaseSync(join(home, "review.v5.db"));
+    expect([copy.prepare("PRAGMA user_version").get(), columns(copy, "dive").includes("diff_json")]).toEqual([{ user_version: 5 }, false]);
+    copy.close();
   });
 });
 

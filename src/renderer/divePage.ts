@@ -4,7 +4,7 @@
  * word the same fact twice.
  */
 import { diveBucket, diveTail } from "../core/machines";
-import { DIVE_QUOTE_MAX, parseDiveN, parseSectionId, type DiveN, type DiveTurn, type DiveView, type OpenDivePhase, type SectionId } from "../core/types";
+import { DIVE_QUOTE_MAX, parseDiveN, parseSectionId, type DiveN, type DiveSpot, type DiveTurn, type DiveView, type OpenDivePhase, type SectionId } from "../core/types";
 import { plainProse } from "../core/voice";
 
 /** A dive in progress, as the item page has it. */
@@ -76,6 +76,21 @@ export function diveTarget(read: SelectionRead): DiveTarget | null {
   if (read.parent === null) return { section, parent: null };
   const parent = parseDiveN(Number(read.parent));
   return parent === null ? null : { section, parent };
+}
+
+/** A selected line of a diff, by its numbers on each side it shows on. An added line has no old number, a removed one no new. */
+export type DiffLine = { readonly old: number | null; readonly new: number | null };
+
+/**
+ * Where in a file's diff a selection sits: the first and last of its lines as the tip has them, or as the merge base
+ * had them when every selected line was removed. A selection that touched no numbered line names the file alone.
+ */
+export function diveSpot(file: string, lines: readonly DiffLine[]): DiveSpot {
+  const span = (side: "before" | "after", numbers: readonly number[]): DiveSpot["lines"] => ({ side, from: Math.min(...numbers), to: Math.max(...numbers) });
+  const after = lines.flatMap((line) => (line.new === null ? [] : [line.new]));
+  if (after.length > 0) return { file, lines: span("after", after) };
+  const before = lines.flatMap((line) => (line.old === null ? [] : [line.old]));
+  return { file, lines: before.length > 0 ? span("before", before) : null };
 }
 
 /**

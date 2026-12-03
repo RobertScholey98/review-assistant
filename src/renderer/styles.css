@@ -287,6 +287,14 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
 @utility grid-split {
   grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr);
 }
+/*
+ * Side by side, a selection keeps to the column it starts in, so a drag down the diff never takes a line's before and
+ * after together, and what shows selected is what a dive quotes.
+ */
+[data-diff="split"][data-selecting="before"] [data-side="after"],
+[data-diff="split"][data-selecting="after"] [data-side="before"] {
+  user-select: none;
+}
 /* Code keeps its tabs at two columns, as the reviewed repos indent. */
 @utility tab-2 {
   tab-size: 2;

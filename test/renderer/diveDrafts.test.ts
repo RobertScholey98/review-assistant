@@ -5,7 +5,7 @@ import { draftsOf, stranded, takeDrafts, type Draft } from "../../src/renderer/d
 const T0 = "2026-01-01T00:00:00.000Z";
 const HERE = "colour-tokens" as ItemId;
 const THERE = "retry-with-backoff" as ItemId;
-const common = (n: number) => ({ n: n as DiveN, section: "risk" as const, parent: null, quote: "No end-to-end test fails a save.", againOf: null, link: null, createdAt: T0 });
+const common = (n: number) => ({ n: n as DiveN, section: "risk" as const, parent: null, quote: "No end-to-end test fails a save.", diff: null, againOf: null, link: null, createdAt: T0 });
 const talking = (n: number): DiveView => ({ ...common(n), state: "open", phase: { kind: "working", step: "running" }, turns: [], since: T0 });
 const landed = (n: number): DiveView => ({ ...common(n), state: "landed", topic: "No-reason failures", answer: "A failure with no reason shows the fallback line.", detail: null, snippets: [], stale: false, landedAt: T0 });
 const drafts = (...all: [number, ItemId, string][]): Map<DiveN, Draft> => new Map(all.map(([n, item, text]) => [n as DiveN, { item, text }]));

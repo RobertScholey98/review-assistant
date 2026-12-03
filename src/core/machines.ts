@@ -10,6 +10,7 @@ import {
   type DiveN,
   type DivePhase,
   type DiveQuestion,
+  type DiveSpot,
   type DiveTurn,
   type Freshness,
   type GitState,
@@ -430,6 +431,19 @@ const reviewCommand = (cli: string | null, home: string | null): string[] => [
 ];
 
 /**
+ * Where in the review's diff a dive's words were selected, as a sentence goes on: "the diff of `src/app.ts`, lines 3 to
+ * 5 as the tip has them". The path is between backticks, so the window draws it as code.
+ */
+export function diveSpotText(spot: DiveSpot): string {
+  const { file, lines } = spot;
+  if (lines === null) return `the diff of \`${file}\``;
+  const one = lines.from === lines.to;
+  const which = one ? `line ${lines.from}` : `lines ${lines.from} to ${lines.to}`;
+  const side = lines.side === "after" ? `as the tip has ${one ? "it" : "them"}` : `as the merge base had ${one ? "it" : "them"}`;
+  return `the diff of \`${file}\`, ${which} ${side}`;
+}
+
+/**
  * The first message of a dive's thread. Its first line ends `· dive item <item>`, which the skill triggers on. The
  * second says where Rob selected, or that he asks an earlier dive again, and his selection follows as a quote.
  */
@@ -439,6 +453,8 @@ export function formatDiveMessage(input: {
   readonly item: ItemId;
   readonly sectionHeading: string;
   readonly quote: string;
+  /** Where in the review's diff Rob selected, for a dive started from a diff. */
+  readonly diff: DiveSpot | null;
   /** The topic of the dive this one is nested in. */
   readonly parentTopic: string | null;
   /** The dive this one asks again. */
@@ -451,7 +467,9 @@ export function formatDiveMessage(input: {
       ? `Rob asked this before as dive ${input.previous.n}, "${input.previous.topic}". The code has changed since. Answer it again for the code as it is now:`
       : input.parentTopic !== null
         ? `Rob selected this inside the dive "${input.parentTopic}", under "${input.sectionHeading}", and wants to dive deeper:`
-        : `Rob selected this under "${input.sectionHeading}" and wants to dive deeper:`;
+        : input.diff !== null
+          ? `Rob selected this in ${diveSpotText(input.diff)}, and wants to dive deeper:`
+          : `Rob selected this under "${input.sectionHeading}" and wants to dive deeper:`;
   return [
     `[review] review ${input.review} · dive ${input.dive} · dive item ${input.item}`,
     asks,

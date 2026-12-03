@@ -12,6 +12,7 @@ import type {
   AskResult,
   CommitResult,
   DiveFrom,
+  DiveSpot,
   DiveResult,
   DiveView,
   FileChange,
@@ -2842,7 +2843,7 @@ describe("dive deeper", () => {
       await holds(ctx, 1);
       // The row is there before T3 answers.
       const starting = await diveOf(ctx, id);
-      expect(starting).toEqual({ n: 1, section: "risk", parent: null, quote: RISK, againOf: null, link: null, createdAt: starting.createdAt, state: "open", phase: { kind: "starting" }, turns: [], since: starting.createdAt });
+      expect(starting).toEqual({ n: 1, section: "risk", parent: null, quote: RISK, diff: null, againOf: null, link: null, createdAt: starting.createdAt, state: "open", phase: { kind: "starting" }, turns: [], since: starting.createdAt });
       ctx.bridge.startMode = "deliver";
       ctx.bridge.release();
       await ctx.server.service.idle();
@@ -3035,6 +3036,76 @@ describe("dive deeper", () => {
       // A dive can't be nested in one that hasn't landed.
       await ctx.server.service.idle();
       expect(await bad(startDive(ctx, id, { kind: "dive", parent: 1 as never, quote: RISK }))).toMatchObject({ status: 409, code: "invalid_action" });
+    });
+
+    describe("from a selection in the review's diff", () => {
+      /** Line 2 of the tip's `src/new-name.ts`, a file the review renames and the first item doesn't list. */
+      const HELPER = { file: "src/new-name.ts", lines: { side: "after" as const, from: 2, to: 2 } };
+      const inDiff = (diff: DiveSpot = HELPER, quote = "return 'help';"): DiveFrom => ({ kind: "diff", item: "app-constants" as never, diff, quote });
+
+      it("lands under Files, and tells its thread the file and the lines", async () => {
+        const ctx = await setup();
+        const id = await reviewed(ctx);
+        expect(await started(ctx, id, inDiff())).toBe(1);
+        expect(ctx.bridge.started[0]?.message.split("\n").slice(0, 4)).toEqual([
+          `[review] review ${id} · dive 1 · dive item app-constants`,
+          "Rob selected this in the diff of `src/new-name.ts`, line 2 as the tip has it, and wants to dive deeper:",
+          "",
+          "> return 'help';",
+        ]);
+        expect(await diveOf(ctx, id)).toMatchObject({ n: 1, section: "files", parent: null, quote: "return 'help';", diff: HELPER, state: "open" });
+        const context = await contextOf(ctx, id, FIRST);
+        expect([context.dive?.section, context.dive?.sectionHeading, context.dive?.diff, context.dive?.quote]).toEqual(["files", "Files", HELPER, "return 'help';"]);
+        // Lines only the merge base had, and a selection that held no numbered line, are told as they are.
+        await started(ctx, id, inDiff({ file: "src/app.ts", lines: { side: "before", from: 2, to: 2 } }, "export const b = 2;"));
+        await started(ctx, id, inDiff({ file: "src/app.ts", lines: null }, "export const"));
+        expect(ctx.bridge.started.slice(1).map((start) => start.message.split("\n")[1])).toEqual([
+          "Rob selected this in the diff of `src/app.ts`, line 2 as the merge base had it, and wants to dive deeper:",
+          "Rob selected this in the diff of `src/app.ts`, and wants to dive deeper:",
+        ]);
+        // A dive nested in a diff's dive is the dive's, as any nested dive is.
+        await good(land(ctx, id, FIRST, { ...DIVE, snippets: [] }));
+        await started(ctx, id, { kind: "dive", parent: 1 as never, quote: "twenty rows" });
+        expect(await diveOf(ctx, id, 4)).toMatchObject({ section: "files", parent: 1, diff: null });
+      });
+
+      it("refuses a file the review's diff doesn't change, and lines that run backwards", async () => {
+        const ctx = await setup();
+        const id = await reviewed(ctx);
+        expect(await bad(startDive(ctx, id, inDiff({ file: "docs/notes.md", lines: null })))).toEqual({
+          status: 409,
+          code: "invalid_action",
+          message: "The review's diff no longer changes docs/notes.md, so no dive can start from it.",
+        });
+        expect(await bad(startDive(ctx, id, inDiff({ file: "src/app.ts", lines: { side: "after", from: 4, to: 2 } })))).toEqual({
+          status: 400,
+          code: "usage",
+          message: "a dive's lines run from the first to the last, and 4 is after 2",
+        });
+        expect(await bad(ui(ctx, "POST", `/v1/ui/reviews/${id}/dives`, { ...inDiff(), diff: { file: "src/app.ts", lines: { side: "middle", from: 1, to: 1 } } }))).toMatchObject({ status: 400, code: "usage" });
+        expect(await bad(ui(ctx, "POST", `/v1/ui/reviews/${id}/dives`, { ...inDiff(), diff: { file: "", lines: null } }))).toMatchObject({ status: 400, code: "usage" });
+        expect([await divesOf(ctx, id), ctx.bridge.started, rows(ctx, "SELECT n FROM dive")]).toEqual([[], [], []]);
+      });
+
+      it("is written against the diff's file, and Ask again keeps where it was selected", async () => {
+        const ctx = await setup();
+        const id = await reviewed(ctx);
+        await started(ctx, id, inDiff());
+        await good(land(ctx, id, FIRST, { ...DIVE, snippets: [] }));
+        expect(rows(ctx, "SELECT landed_files_json, diff_json FROM dive")).toEqual([{ landed_files_json: '["src/app.ts","src/added.ts","src/new-name.ts"]', diff_json: JSON.stringify(HELPER) }]);
+        const stale = async () => {
+          await refresh(ctx, id);
+          return (await divesOf(ctx, id)).map((d) => d.state === "landed" && d.stale);
+        };
+        expect(await stale()).toEqual([false]);
+        // A commit to the diff's file, which the item never listed.
+        ctx.repo.write("src/new-name.ts", "export function helper() {\n  return 'helped';\n}\n");
+        ctx.repo.commit("helped");
+        expect(await stale()).toEqual([true]);
+        expect(await started(ctx, id, { kind: "again", dive: 1 as never })).toBe(2);
+        expect(await diveOf(ctx, id, 2)).toMatchObject({ section: "files", quote: "return 'help';", diff: HELPER, againOf: 1 });
+        expect((await contextOf(ctx, id, SECOND)).dive?.diff).toEqual(HELPER);
+      });
     });
   });
 
@@ -3929,6 +4000,7 @@ describe("dive deeper", () => {
           section: "risk",
           parent: null,
           quote: RISK,
+          diff: null,
           againOf: null,
           link: linkOf(FIRST),
           createdAt: landed.createdAt,
@@ -4296,6 +4368,7 @@ describe("dive deeper", () => {
         // Risk shows the first two costs, so those are the section's words.
         sectionText: [RISK, "The fourth constant has no reader."],
         quote: "at once",
+        diff: null,
         chain: [
           { n: 1, quote: RISK, content: DIVE },
           { n: 2, quote: "twenty rows", content: INNER },

@@ -1,5 +1,6 @@
 import { Check, ChevronDown, ChevronRight, CircleAlert, ExternalLink, MessageCircleQuestionMark, RotateCcw, Trash2, TriangleAlert, X } from "lucide-react";
 import { createContext, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { createPortal } from "react-dom";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -9,14 +10,14 @@ import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { Hint, TooltipAction, TooltipLabel } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
-import { diveActions } from "../core/machines";
-import { FOLD_SECTIONS, SECTION_HEADING, type DiveFrom, type DiveN, type DiveView, type FoldId, type ItemView, type ReviewView, type RobAction, type SectionId } from "../core/types";
+import { diveActions, diveSpotText } from "../core/machines";
+import { FOLD_SECTIONS, SECTION_HEADING, type DiveFrom, type DiveN, type DiveSpot, type DiveView, type FoldId, type ItemView, type ReviewView, type RobAction, type SectionId } from "../core/types";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import { arrowFocus } from "./arrowFocus";
 import { sendOnChord } from "./Composer";
 import { draftsOf, ENDED_TITLE, stranded } from "./diveDrafts";
-import { diveNews, diveSteps, diveTarget, diveTree, hasClock, missedLanding, nestedIn, phaseLine, quoteLine, quoteOf, turnNote, type DiveNode, type DiveTarget, type LandedDive, type OpenDive, type PhaseLine } from "./divePage";
+import { diveNews, diveSpot, diveSteps, diveTarget, diveTree, hasClock, missedLanding, nestedIn, phaseLine, quoteLine, quoteOf, turnNote, type DiveNode, type DiveTarget, type LandedDive, type OpenDive, type PhaseLine } from "./divePage";
 import { Markdown } from "./Markdown";
 import { failedTitle, type Notice } from "./notice";
 import { CodeBox, PathText, Prose } from "./page";
@@ -27,9 +28,18 @@ import type { Act } from "./Threads";
 
 /**
  * A selection a dive can start from: where it would land, its words, the range that holds them, and the stretch of
- * each text node the words came from, which is what gets painted once the dive starts.
+ * each text node the words came from, which is what gets painted once the dive starts. A selection in the viewer's diff
+ * has the spot in the diff it was made at, and the element in the viewer its button and chat go in.
  */
-type Picked = { readonly target: DiveTarget; readonly quote: string; readonly range: Range; readonly words: readonly Range[] };
+type Picked = {
+  readonly target: DiveTarget;
+  readonly quote: string;
+  readonly range: Range;
+  readonly words: readonly Range[];
+  readonly diff: DiveSpot | null;
+  /** Null for a selection on the item page. */
+  readonly surface: HTMLElement | null;
+};
 
 /** What holds no words of the item or of a dive, wherever it sits in a section. */
 const NO_WORDS = "button, [data-no-dive], .sr-only";
@@ -48,9 +58,9 @@ function clip(range: Range, scope: Element): void {
 /**
  * The selected words of each paragraph, list entry or line of code in a range, in page order, and where each stretch
  * of them sits. It leaves out what is no word of the scope: a button, a dive's row or header, and the dives nested in
- * it.
+ * it. `keep` leaves out more: the other column of a side-by-side diff.
  */
-function wordsOf(range: Range, scope: Element): { readonly blocks: string[]; readonly words: Range[] } {
+function wordsOf(range: Range, scope: Element, keep: (holder: Element) => boolean = () => true): { readonly blocks: string[]; readonly words: Range[] } {
   if (range.collapsed) return { blocks: [], words: [] };
   const within = scope.matches("[data-dive-body]") ? scope : null;
   const top = range.commonAncestorContainer;
@@ -73,7 +83,7 @@ function wordsOf(range: Range, scope: Element): { readonly blocks: string[]; rea
   const words: Range[] = [];
   for (const text of texts) {
     const parent = text.parentElement;
-    if (parent === null || !scope.contains(parent) || parent.closest(NO_WORDS) !== null || parent.closest("[data-dive-body]") !== within) continue;
+    if (parent === null || !scope.contains(parent) || parent.closest(NO_WORDS) !== null || parent.closest("[data-dive-body]") !== within || !keep(parent)) continue;
     const [from, to] = [text === range.startContainer ? range.startOffset : 0, text === range.endContainer ? range.endOffset : text.data.length];
     if (to <= from) continue;
     const stretch = document.createRange();
@@ -99,7 +109,8 @@ function readSelection(page: HTMLElement): Picked | null {
   if (selection === null || selection.rangeCount === 0 || selection.isCollapsed) return null;
   const range = selection.getRangeAt(0).cloneRange();
   const start = elementOf(range.startContainer);
-  if (start === null || !page.contains(start)) return null;
+  if (start === null) return null;
+  if (!page.contains(start)) return readDiffSelection(range, start);
   const section = start.closest<HTMLElement>("[data-section]");
   const body = start.closest<HTMLElement>("[data-dive-body]");
   const scope = body ?? section;
@@ -114,12 +125,36 @@ function readSelection(page: HTMLElement): Picked | null {
     section: section?.dataset.section ?? null,
     parent: body?.dataset.diveBody ?? null,
   });
-  return target === null ? null : { target, quote, range, words };
+  return target === null ? null : { target, quote, range, words, diff: null, surface: null };
+}
+
+const lineNumber = (raw: string | undefined): number | null => (raw === undefined || raw === "" ? null : Number(raw));
+
+/**
+ * Reads a selection in the viewer's diff of one file, which the viewer offers only while an item is on the page. Its
+ * dive lands under the item's Files. Side by side, the words come from the column the selection starts in, so a drag
+ * down the page never mixes the before and after of a line. Line numbers, signs and hunk headers are no words.
+ */
+function readDiffSelection(range: Range, start: Element): Picked | null {
+  const surface = start.closest<HTMLElement>("[data-dive-surface]");
+  const file = surface?.dataset.diveFile;
+  const scope = surface?.querySelector("[data-diff-view]");
+  if (surface == null || file === undefined || file === "" || scope == null || !scope.contains(start)) return null;
+  clip(range, scope);
+  const side = start.closest<HTMLElement>("[data-side]")?.dataset.side;
+  const { blocks, words } = wordsOf(range, scope, side === undefined ? undefined : (holder) => holder.closest<HTMLElement>("[data-side]")?.dataset.side === side);
+  const quote = quoteOf(blocks);
+  if (quote === "") return null;
+  const lines = words.flatMap((stretch) => {
+    const line = elementOf(stretch.startContainer)?.closest<HTMLElement>("[data-diff-line]");
+    return line == null ? [] : [{ old: lineNumber(line.dataset.old), new: lineNumber(line.dataset.new) }];
+  });
+  return { target: { section: "files", parent: null }, quote, range, words, diff: diveSpot(file, lines), surface };
 }
 
 // ---- where the pill and the chat sit ----
 
-/** A place on the item page, in pixels from its root: a top edge, and the x the thing is centred on. */
+/** A place on the item page or in the viewer's diff, in pixels from the frame it sits in: a top edge, and the x the thing is centred on. */
 type Place = { readonly top: number; readonly x: number };
 
 /** The gap between a selection or a row and what opens off it. */
@@ -129,19 +164,33 @@ const EDGE = 8;
 /** The room under a selection that the pill needs, or it goes above. */
 const ROOM = 40;
 
-function placeUnder(box: DOMRect, page: HTMLElement): Place {
-  const frame = page.getBoundingClientRect();
+function placeUnder(box: DOMRect, root: HTMLElement): Place {
+  const frame = root.getBoundingClientRect();
   return { top: box.bottom - frame.top + GAP, x: box.left + box.width / 2 - frame.left };
 }
 
-/** Where the pill goes for a selection: centred under it, or above it when the scroller has no room left below. */
-function pillPlace(range: Range, page: HTMLElement): Place & { readonly above: boolean } {
-  const box = range.getBoundingClientRect();
-  const frame = page.getBoundingClientRect();
-  const scroller = page.closest("[data-page-scroll]")?.getBoundingClientRect() ?? frame;
-  const above = scroller.bottom - box.bottom < ROOM;
-  return { ...placeUnder(box, page), top: above ? box.top - frame.top - GAP : box.bottom - frame.top + GAP, above };
+/**
+ * The box a selection's words take up. On the item page it is the range's. In a side-by-side diff the range runs
+ * through the other column too, so the box is drawn round the selected words alone.
+ */
+function boxOf(picked: Pick<Picked, "range" | "words" | "surface">): DOMRect {
+  if (picked.surface === null || picked.words.length === 0) return picked.range.getBoundingClientRect();
+  const boxes = picked.words.map((stretch) => stretch.getBoundingClientRect()).filter((box) => box.width > 0 || box.height > 0);
+  if (boxes.length === 0) return picked.range.getBoundingClientRect();
+  const [left, top] = [Math.min(...boxes.map((b) => b.left)), Math.min(...boxes.map((b) => b.top))];
+  return new DOMRect(left, top, Math.max(...boxes.map((b) => b.right)) - left, Math.max(...boxes.map((b) => b.bottom)) - top);
 }
+
+/** Where the pill goes for a selection: centred under it, or above it when the scroller has no room left below. */
+function pillPlace(box: DOMRect, root: HTMLElement): Place & { readonly above: boolean } {
+  const frame = root.getBoundingClientRect();
+  const scroller = root.closest("[data-page-scroll], [data-viewer-body]")?.getBoundingClientRect() ?? frame;
+  const above = scroller.bottom - box.bottom < ROOM;
+  return { ...placeUnder(box, root), top: above ? box.top - frame.top - GAP : box.bottom - frame.top + GAP, above };
+}
+
+/** Draws what belongs where the selection was: in place on the item page, or in the viewer through a portal. */
+const where = (node: ReactNode, surface: HTMLElement | null): ReactNode => (surface === null ? node : createPortal(node, surface));
 
 /** Keeps something `width` wide and centred on `x` inside the page's sides, and answers its left edge. */
 function useLeft(x: number, pad: number): { readonly ref: Ref<HTMLDivElement>; readonly left: number | null } {
@@ -273,7 +322,9 @@ function DiveRow({ dive }: { dive: OpenDive }) {
       <p className="flex min-w-0 flex-1 basis-popover-sm items-start gap-2 text-sm">
         <LineIcon line={line} />
         <span className="min-w-0 wrap-anywhere">
-          <span className="text-fg-muted">Deeper dive · "{quote}" · </span>
+          <span className="text-fg-muted">
+            Deeper dive · {dive.diff === null ? "" : `${dive.diff.file.slice(dive.diff.file.lastIndexOf("/") + 1)} · `}"{quote}" ·{" "}
+          </span>
           <span className={TONE[line.tone]} data-dive-line>
             {line.text}
           </span>
@@ -612,6 +663,24 @@ function DiveChat({
 
 // ---- a landed dive ----
 
+/** Where in the review's diff a dive's words were selected, with the file's diff a click away while the diff changes it. */
+function FromDiff({ spot }: { spot: DiveSpot }) {
+  const layer = useContext(LayerContext);
+  if (layer === null) return null;
+  return (
+    <div className="flex min-w-0 items-center gap-2" data-no-dive data-dive-from-diff={spot.file}>
+      <p className="min-w-0 flex-1 text-xs text-fg-muted wrap-anywhere">
+        <Prose text={`Selected in ${diveSpotText(spot)}.`} />
+      </p>
+      {layer.changed.has(spot.file) && (
+        <Button size="xs" aria-pressed={layer.viewing === spot.file} onClick={() => layer.ops.diff(spot.file)} data-dive-spot-open={spot.file}>
+          Full diff
+        </Button>
+      )}
+    </div>
+  );
+}
+
 /** Whether a dive in progress sits in these dives, at any depth. */
 const holdsOpen = (nodes: readonly DiveNode[]): boolean => nodes.some((node) => node.dive.state === "open" || holdsOpen(node.nested));
 
@@ -681,6 +750,7 @@ function DiveFold({ node, depth }: { node: DiveNode & { readonly dive: LandedDiv
         )}
       </div>
       <CollapsibleContent className="grid min-w-0 gap-3 px-3 pt-1 pb-3" data-dive-body={dive.n}>
+        {dive.diff !== null && <FromDiff spot={dive.diff} />}
         <blockquote className="min-w-0 border-l-2 border-border-strong pl-3 text-sm whitespace-pre-line text-fg-muted wrap-anywhere" data-dive-quote>
           {dive.quote}
         </blockquote>
@@ -753,6 +823,8 @@ type Chat = {
   /** Null until the server has answered the start with the dive's number. */
   readonly n: DiveN | null;
   readonly at: Place;
+  /** The element in the viewer it sits in, for a dive started from a diff, and null on the item page. */
+  readonly surface: HTMLElement | null;
   /** The words it was started from. */
   readonly quote: string;
   /** Why the start failed. */
@@ -911,21 +983,23 @@ export function DiveLayer({
     paint(null);
     const active = document.activeElement;
     // A control that went while it held the focus dropped it on the page, which still counts as in the chat.
-    const inside = page.current?.querySelector("[data-dive-chat]")?.contains(active) === true || ((active === null || active === document.body) && focused.current === open.n);
+    const inside = document.querySelector("[data-dive-chat]")?.contains(active) === true || ((active === null || active === document.body) && focused.current === open.n);
     const words = why === "tuck" ? box.current : "";
     if (words !== "") keep(open, words);
-    // The focus goes to the dive's row, or to its fold once it has landed, and nothing scrolls.
-    if (open.n !== null && inside && !focusDive(open.n)) focusNext.current = open.n;
+    // The focus goes to the dive's row, or to its fold once it has landed, and nothing scrolls. A chat in the viewer
+    // gives it back to the diff Rob was reading, since the row may sit in a fold he has shut.
+    if (inside && open.surface !== null) open.surface.closest<HTMLElement>("[data-viewer-body]")?.focus({ preventScroll: true });
+    else if (open.n !== null && inside && !focusDive(open.n)) focusNext.current = open.n;
     box.current = "";
     if (why === "answered" && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
       setChat({ ...open, closing: true });
       setTimeout(() => setChat((at) => (at?.id === open.id ? null : at)), SHRINK_MS);
     } else setChat(null);
   };
-  const openChat = (n: DiveN | null, quote: string, at: Place) => {
+  const openChat = (n: DiveN | null, quote: string, at: Place, surface: HTMLElement | null = null) => {
     const open = state.current.chat;
     if (open !== null && box.current !== "") keep(open, box.current);
-    const next: Chat = { id: ++ids.current, n, at, quote, failed: null, closing: false };
+    const next: Chat = { id: ++ids.current, n, at, surface, quote, failed: null, closing: false };
     // While the chat is open its box holds the dive's words, so the draft goes into it.
     box.current = n === null ? "" : (drafts.current.get(n)?.text ?? "");
     if (n !== null) drafts.current.delete(n);
@@ -947,9 +1021,14 @@ export function DiveLayer({
     paint(from.words);
     document.getSelection()?.removeAllRanges();
     setPicked(null);
-    const open = openChat(null, from.quote, { top: from.range.getBoundingClientRect().bottom - (page.current?.getBoundingClientRect().top ?? 0) + GAP, x: from.at.x });
+    const frame = from.surface ?? page.current;
+    const open = openChat(null, from.quote, { top: boxOf(from).bottom - (frame?.getBoundingClientRect().top ?? 0) + GAP, x: from.at.x }, from.surface);
     const body: DiveFrom =
-      from.target.parent === null ? { kind: "section", item: item.id, section: from.target.section, quote: from.quote } : { kind: "dive", parent: from.target.parent, quote: from.quote };
+      from.diff !== null
+        ? { kind: "diff", item: item.id, diff: from.diff, quote: from.quote }
+        : from.target.parent === null
+          ? { kind: "section", item: item.id, section: from.target.section, quote: from.quote }
+          : { kind: "dive", parent: from.target.parent, quote: from.quote };
     starts.current.set(
       open.id,
       api.startDive(reviewId, body).then((result) => {
@@ -1196,8 +1275,14 @@ export function DiveLayer({
     if (root === null || state.current.settled) return null;
     const next = readSelection(root);
     if (next === null || document.getSelection()?.toString() === dismissed.current) return null;
-    return { ...next, at: pillPlace(next.range, root) };
+    return { ...next, at: pillPlace(boxOf(next), next.surface ?? root) };
   };
+  // The viewer can take away the place a pill or a chat sits in: it closes, or shows a screenshot. The chat is tucked
+  // away then, and its words wait for its dive as they do after Esc.
+  useLayoutEffect(() => {
+    if (chat?.surface != null && !chat.surface.isConnected) closeChat("tuck");
+    if (picked?.surface != null && !picked.surface.isConnected) setPicked(null);
+  });
   useEffect(() => {
     if (settled) return setPicked(null);
     let down = false;
@@ -1285,8 +1370,9 @@ export function DiveLayer({
       data-item-page={item.id}
     >
       <LayerContext.Provider value={layer}>{children}</LayerContext.Provider>
-      {picked !== null && !settled && <DivePill at={picked.at} target={picked.target} onStart={() => begin(picked)} />}
-      {chat !== null && (
+      {picked !== null && !settled && where(<DivePill at={picked.at} target={picked.target} onStart={() => begin(picked)} />, picked.surface)}
+      {chat !== null &&
+        where(
         <DiveChat
           key={chat.id}
           dive={chatDive?.state === "open" ? chatDive : null}
@@ -1313,8 +1399,9 @@ export function DiveLayer({
           }}
           onClose={closeChat}
           say={say}
-        />
-      )}
+        />,
+          chat.surface,
+        )}
       <p aria-live="polite" className="sr-only" data-no-dive data-dive-live>
         {said.text}
         {said.turn % 2 === 1 ? " " : ""}

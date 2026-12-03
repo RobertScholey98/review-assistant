@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import { readArtifact } from "../core/importArtifact";
 import { installedExecutable } from "../core/installedApp";
-import { MODE_LABEL } from "../core/machines";
+import { diveSpotText, MODE_LABEL } from "../core/machines";
 import { logFile, reviewHome, readApi, type ApiInfo } from "../server/appData";
 import {
   imageType,
@@ -386,7 +386,7 @@ function diveBlock(c: AgentContext, dive: AgentDive): string[] {
   return [
     `dive ${dive.n} · item ${dive.item} · under ${dive.sectionHeading}`,
     `  ${readInLine(dive.readIn, c.review.tip)}`,
-    "  rob selected:",
+    dive.diff === null ? "  rob selected:" : `  rob selected, in ${diveSpotText(dive.diff)}:`,
     ...dive.quote.split(/\r?\n/).map((line) => `    > ${line}`),
     ...(dive.chain.length === 0 ? [] : ["  nested in:", ...dive.chain.map((above) => `    dive ${above.n} "${above.content.topic}": ${above.content.answer}`)]),
     ...(dive.previous === null ? [] : [`  asked before as dive ${dive.previous.n} "${dive.previous.topic}": ${dive.previous.answer}`]),

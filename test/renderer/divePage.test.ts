@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { DiveN, DiveTurn, DiveView, OpenDivePhase, SectionId } from "../../src/core/types";
-import { diveCounts, diveNews, diveSteps, diveTarget, diveTree, hasClock, missedLanding, nestedIn, phaseLine, quoteLine, quoteOf, turnNote, type DiveNode, type LandedDive, type OpenDive, type SelectionRead } from "../../src/renderer/divePage";
+import { diveCounts, diveNews, diveSpot, diveSteps, diveTarget, diveTree, hasClock, missedLanding, nestedIn, phaseLine, quoteLine, quoteOf, turnNote, type DiveNode, type LandedDive, type OpenDive, type SelectionRead } from "../../src/renderer/divePage";
 
 const T0 = "2026-01-01T00:00:00.000Z";
 const at = (seconds: number): number => Date.parse(T0) + seconds * 1000;
-const common = (n: number, section: SectionId, parent: number | null) => ({ n: n as DiveN, section, parent: parent as DiveN | null, quote: "No end-to-end test fails a save.", againOf: null, link: null, createdAt: T0 });
+const common = (n: number, section: SectionId, parent: number | null) => ({ n: n as DiveN, section, parent: parent as DiveN | null, quote: "No end-to-end test fails a save.", diff: null, againOf: null, link: null, createdAt: T0 });
 
 const open = (n: number, phase: OpenDivePhase, more: Partial<Pick<OpenDive, "section" | "parent" | "turns" | "since">> = {}): OpenDive => ({
   ...common(n, "risk", null),
@@ -307,5 +307,23 @@ describe("diveNews", () => {
     expect(diveNews([open(1, { kind: "unsent", error: "T3 is not running" })], [open(1, { kind: "lost" })])).toEqual([{ kind: "trouble", dive: open(1, { kind: "lost" }) }]);
     expect(diveNews([], [open(1, { kind: "start_failed", error: "T3 is not running" })])).toEqual([{ kind: "trouble", dive: open(1, { kind: "start_failed", error: "T3 is not running" }) }]);
     expect(diveNews([open(1, working("unread"))], [open(1, working("running"))])).toEqual([]);
+  });
+});
+
+describe("diveSpot", () => {
+  const ctx = (n: number, at = n) => ({ old: at, new: n });
+  const added = (n: number) => ({ old: null, new: n });
+  const removed = (n: number) => ({ old: n, new: null });
+
+  it("gives the first and last of the selected lines as the tip has them", () => {
+    expect(diveSpot("src/app.ts", [ctx(3, 2), removed(3), added(4), added(5)])).toEqual({ file: "src/app.ts", lines: { side: "after", from: 3, to: 5 } });
+    expect(diveSpot("src/app.ts", [added(9)])).toEqual({ file: "src/app.ts", lines: { side: "after", from: 9, to: 9 } });
+    // A selection made from the bottom up is still read from the first line.
+    expect(diveSpot("src/app.ts", [added(7), ctx(4)])).toEqual({ file: "src/app.ts", lines: { side: "after", from: 4, to: 7 } });
+  });
+
+  it("gives the merge base's lines when every selected line was removed, and none when no line was numbered", () => {
+    expect(diveSpot("legacy.txt", [removed(1), removed(2)])).toEqual({ file: "legacy.txt", lines: { side: "before", from: 1, to: 2 } });
+    expect(diveSpot("src/app.ts", [])).toEqual({ file: "src/app.ts", lines: null });
   });
 });

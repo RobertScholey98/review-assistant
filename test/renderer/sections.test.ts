@@ -123,7 +123,7 @@ describe("foldsOf", () => {
 
 describe("foldsOf with dives", () => {
   const T0 = "2026-01-01T00:00:00.000Z";
-  const common = (n: number, section: SectionId, parent: number | null) => ({ n: n as DiveN, section, parent: parent as DiveN | null, quote: "keeps the form", againOf: null, link: null, createdAt: T0 });
+  const common = (n: number, section: SectionId, parent: number | null) => ({ n: n as DiveN, section, parent: parent as DiveN | null, quote: "keeps the form", diff: null, againOf: null, link: null, createdAt: T0 });
   const landed = (n: number, section: SectionId, parent: number | null = null): DiveView => ({
     ...common(n, section, parent),
     state: "landed",

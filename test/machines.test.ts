@@ -4,6 +4,7 @@ import {
   diveActions,
   diveBucket,
   divePhase,
+  diveSpotText,
   diveTail,
   diveThread,
   diveTitle,
@@ -540,7 +541,7 @@ describe("a dive's thread in T3", () => {
   const dive = 3 as DiveN;
   const item = "order-save-banner" as ItemId;
   const QUOTE = "The banner falls back to a generic message when the error has no body.";
-  const first = { review, dive, item, sectionHeading: "Risk", quote: QUOTE, parentTopic: null, previous: null, cli: null, home: null };
+  const first = { review, dive, item, sectionHeading: "Risk", quote: QUOTE, diff: null, parentTopic: null, previous: null, cli: null, home: null };
 
   it("titles the thread by chapter and item, and numbers an item's dives from the second", () => {
     expect(diveTitle("Search", "search-back-position" as ItemId, 1)).toBe("DEEP_DIVE_Search - search-back-position");
@@ -592,6 +593,25 @@ describe("a dive's thread in T3", () => {
       "",
       "Handle with the use-review skill: run `review context r_8f2k3a`.",
     ]);
+  });
+
+  it("says where in the review's diff a selection was made, with the side its lines are numbered on", () => {
+    const fromDiff = { ...first, sectionHeading: "Files", quote: "export const b = 20;", diff: { file: "src/app.ts", lines: { side: "after" as const, from: 2, to: 4 } } };
+    expect(formatDiveMessage(fromDiff).split("\n").slice(0, 4)).toEqual([
+      "[review] review r_8f2k3a · dive 3 · dive item order-save-banner",
+      "Rob selected this in the diff of `src/app.ts`, lines 2 to 4 as the tip has them, and wants to dive deeper:",
+      "",
+      "> export const b = 20;",
+    ]);
+    expect(diveSpotText({ file: "src/app.ts", lines: { side: "before", from: 7, to: 7 } })).toBe("the diff of `src/app.ts`, line 7 as the merge base had it");
+    expect(diveSpotText({ file: "src/app.ts", lines: { side: "after", from: 7, to: 7 } })).toBe("the diff of `src/app.ts`, line 7 as the tip has it");
+    expect(diveSpotText({ file: "src/old.ts", lines: { side: "before", from: 1, to: 3 } })).toBe("the diff of `src/old.ts`, lines 1 to 3 as the merge base had them");
+    expect(diveSpotText({ file: "src/app.ts", lines: null })).toBe("the diff of `src/app.ts`");
+    // A dive nested in a diff's dive, and Ask again of one, say what they always say.
+    expect(formatDiveMessage({ ...fromDiff, parentTopic: "The new value of b" }).split("\n")[1]).toBe('Rob selected this inside the dive "The new value of b", under "Files", and wants to dive deeper:');
+    expect(formatDiveMessage({ ...fromDiff, previous: { n: 2 as DiveN, topic: "The new value of b" } }).split("\n")[1]).toBe(
+      'Rob asked this before as dive 2, "The new value of b". The code has changed since. Answer it again for the code as it is now:',
+    );
   });
 
   it("says which dive Ask again asks again, whether or not it was nested", () => {

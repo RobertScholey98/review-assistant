@@ -39,8 +39,10 @@ import {
   type DiveN,
   type DivePhase,
   type DiveResult,
+  type DiveSpot,
   type DiveTurn,
   type DiveView,
+  type FileChange,
   type GitState,
   type Issue,
   type ItemContent,
@@ -87,6 +89,8 @@ const NO_WORDS: Partial<Readonly<Record<DivePhase["kind"], string>>> = {
 /** What git says of a review's tip right now, as `Reviews` reads it. */
 export type TipReading = {
   readonly git: GitState;
+  /** The files the review's diff changes. */
+  readonly files: readonly FileChange[];
   readonly tipBlobs: ReadonlyMap<string, string> | null;
   readonly tipCheckout: string | null;
 };
@@ -230,7 +234,7 @@ export class Dives {
   views(review: ReviewSummary, item: ItemId, tip: TipReading): DiveView[] {
     return this.#all(review, tip).flatMap(({ row, phase, stale, visible }): DiveView[] => {
       if (!visible || row.item !== item) return [];
-      const common = { n: row.n, section: row.section, parent: row.parent, quote: row.quote, againOf: row.againOf, link: row.link, createdAt: row.createdAt };
+      const common = { n: row.n, section: row.section, parent: row.parent, quote: row.quote, diff: row.diff, againOf: row.againOf, link: row.link, createdAt: row.createdAt };
       if (row.facts.kind === "landed") {
         const { content, at } = row.facts;
         return [{ ...common, state: "landed", topic: content.topic, answer: content.answer, detail: content.detail, snippets: content.snippets, stale, landedAt: at }];
@@ -274,6 +278,7 @@ export class Dives {
       sectionHeading: SECTION_HEADING[row.section],
       sectionText: content === null ? [] : sectionText(content, row.section),
       quote: row.quote,
+      diff: row.diff,
       chain,
       previous: before?.facts.kind === "landed" ? { n: before.n, topic: before.facts.content.topic, answer: before.facts.content.answer } : null,
       question: openQuestion(turnsOf(row)),
@@ -295,19 +300,24 @@ export class Dives {
     if (review.settledAt !== null) return fail("invalid_action", SETTLED_REFUSAL);
     const all = this.#all(review, null);
     const landed = (n: DiveN): DiveNow | null => all.find((d) => d.row.n === n && d.row.facts.kind === "landed" && d.visible) ?? null;
-    let anchor: { readonly item: ItemId; readonly section: SectionId; readonly parent: DiveN | null; readonly quote: string; readonly againOf: DiveN | null };
+    let anchor: { readonly item: ItemId; readonly section: SectionId; readonly parent: DiveN | null; readonly quote: string; readonly diff: DiveSpot | null; readonly againOf: DiveN | null };
     if (from.kind === "again") {
       const old = landed(from.dive);
       if (old === null) return fail("invalid_action", `Dive ${from.dive} is not a landed dive on the page, so it can't be asked again.`);
       const asking = all.find((d) => d.row.againOf === from.dive && isDiveOpen(d.phase));
       if (asking !== undefined) return ok({ dive: asking.row.n });
-      anchor = { item: old.row.item, section: old.row.section, parent: old.row.parent, quote: old.row.quote, againOf: old.row.n };
+      anchor = { item: old.row.item, section: old.row.section, parent: old.row.parent, quote: old.row.quote, diff: old.row.diff, againOf: old.row.n };
     } else if (from.kind === "dive") {
       const parent = landed(from.parent);
       if (parent === null) return fail("invalid_action", `Dive ${from.parent} is not a landed dive on the page, so no dive can be nested in it.`);
-      anchor = { item: parent.row.item, section: parent.row.section, parent: parent.row.n, quote: from.quote, againOf: null };
+      anchor = { item: parent.row.item, section: parent.row.section, parent: parent.row.n, quote: from.quote, diff: null, againOf: null };
+    } else if (from.kind === "diff") {
+      const { lines } = from.diff;
+      if (lines !== null && lines.from > lines.to) return fail("usage", `a dive's lines run from the first to the last, and ${lines.from} is after ${lines.to}`);
+      // A diff belongs to no section of the item, so its dives land under Files, beside the item's own files.
+      anchor = { item: from.item, section: "files", parent: null, quote: from.quote, diff: from.diff, againOf: null };
     } else {
-      anchor = { item: from.item, section: from.section, parent: null, quote: from.quote, againOf: null };
+      anchor = { item: from.item, section: from.section, parent: null, quote: from.quote, diff: null, againOf: null };
     }
     const noItem = fail("not_found", `review ${id} has no item ${anchor.item}`);
     if (this.#host.item(id, anchor.item) === null) return noItem;
@@ -316,11 +326,12 @@ export class Dives {
     // The agent reads the tip and the landing is checked against it, so a dive that git can't serve is not started.
     const tip = await this.#host.tip(review, project);
     if (tip.git.kind !== "ok") return fail("git_unavailable", tip.git.reason);
+    if (from.kind === "diff" && !tip.files.some((file) => file.path === from.diff.file)) return fail("invalid_action", `The review's diff no longer changes ${from.diff.file}, so no dive can start from it.`);
     // An agent may have removed the item while git answered.
     if (this.#host.item(id, anchor.item) === null) return noItem;
     const n = this.#store.transaction(() => {
       const next = this.#store.nextDiveN(id);
-      this.#store.insertDive({ review: id, n: next, item: anchor.item, section: anchor.section, parent: anchor.parent, quote, againOf: anchor.againOf, createdAt: this.#at() });
+      this.#store.insertDive({ review: id, n: next, item: anchor.item, section: anchor.section, parent: anchor.parent, quote, diff: anchor.diff, againOf: anchor.againOf, createdAt: this.#at() });
       return next;
     });
     this.#launch(id, n);
@@ -385,6 +396,7 @@ export class Dives {
         item: row.item,
         sectionHeading: SECTION_HEADING[row.section],
         quote: row.quote,
+        diff: row.diff,
         parentTopic: parent?.facts.kind === "landed" ? parent.facts.content.topic : null,
         previous: before?.facts.kind === "landed" ? { n: before.n, topic: before.facts.content.topic } : null,
         cli: this.#host.cli,
@@ -653,7 +665,7 @@ export class Dives {
       if (row.facts.kind === "landed" && diveHash(row.facts.content) === diveHash(content)) return ok({ ...result, landed: "unchanged" });
       // The code the dive was written against: the item's files and the snippets' files, each path once. Storing the
       // paths keeps a later change to the item's own list from turning the dive stale.
-      const files = [...new Set([...itemFiles, ...content.snippets.map((snippet) => snippet.file)])];
+      const files = [...new Set([...itemFiles, ...(row.diff === null ? [] : [row.diff.file]), ...content.snippets.map((snippet) => snippet.file)])];
       this.#store.landDive(id, row.n, { content, files, rev: fingerprint(files, blobs), at: this.#at() });
       return ok({ ...result, landed: row.facts.kind === "landed" ? "replaced" : "new" });
     });

@@ -118,9 +118,9 @@ Rob can close a thread while you still work in it. A thread is closed too when i
 
 ## A dive
 
-Rob selects words on an item's page and asks to dive deeper. The app starts one T3 thread for that question, with no worktree. The thread asks Rob with `review ask`, reads the code, and lands its answer with `review dive`. The item's page then shows the answer in a fold, under the section he selected in. The skill's **Answer a dive** has the steps.
+Rob selects words on an item's page, or in a file's diff beside it, and asks to dive deeper. The app starts one T3 thread for that question, with no worktree. The thread asks Rob with `review ask`, reads the code, and lands its answer with `review dive`. The item's page then shows the answer in a fold, under the section he selected in, or under Files for a selection in a diff. The skill's **Answer a dive** has the steps.
 
-`context` from a dive's thread prints the dive where a thread's line stands. The block gives the dive's item and section, where to read the code, Rob's selection, each dive this one is nested in, the section's words, and the question that waits on Rob when there is one. It prints no chapters, items or uncovered files. With `--json`, the block is `dive`.
+`context` from a dive's thread prints the dive where a thread's line stands. The block gives the dive's item and section, where to read the code, Rob's selection with the file and lines of a diff he selected it in, each dive this one is nested in, the section's words, and the question that waits on Rob when there is one. It prints no chapters, items or uncovered files. With `--json`, the block is `dive`.
 
 - T3 runs the thread in the project's folder, which may have another branch out. Read where `context` says, which is the checkout it names, or `git show <sha>:<path>` when no checkout has the tip out.
 - `review ask` takes one question of 300 characters at the most, and up to 4 `--option` values of 80 characters at the most, no two alike. Rob sees them as buttons beside a text box.
