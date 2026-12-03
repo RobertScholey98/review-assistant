@@ -313,11 +313,12 @@ if (diveFormatters.every((format) => typeof format === "function")) {
   // number, an item's id and a question's number. So a first line the app starts to send can't go untaught, and
   // review-loop.md's table can't keep one that is gone.
   const to = { review: "<id>", dive: "<n>" };
-  const first = { ...to, item: "<item>", sectionHeading: "Summary", quote: "words", parentTopic: null, previous: null, cli: null, home: null };
+  const first = { ...to, item: "<item>", sectionHeading: "Summary", quote: "words", diff: null, parentTopic: null, previous: null, cli: null, home: null };
   const messages = [
     formatDiveMessage(first),
     formatDiveMessage({ ...first, parentTopic: "a topic" }),
     formatDiveMessage({ ...first, previous: { n: "<n>", topic: "a topic" } }),
+    formatDiveMessage({ ...first, sectionHeading: "Files", diff: { file: "src/app.ts", lines: { side: "after", from: 1, to: 2 } } }),
     formatDiveReply({ ...to, turn: { kind: "words", text: "words", question: "<q>" } }),
     formatDiveReply({ ...to, turn: { kind: "words", text: "words", question: null } }),
     formatDiveReply({ ...to, turn: { kind: "retry" } }),

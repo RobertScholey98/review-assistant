@@ -506,6 +506,16 @@ export type DivePhase =
 
 export type OpenDivePhase = Exclude<DivePhase, { readonly kind: "landed" | "dropped" }>;
 
+/**
+ * Where in the review's diff Rob selected a dive's words. `lines` are the first and last numbers of the selected lines
+ * on one side of the diff: the tip's (`after`) when a selected line is on it, else the merge base's (`before`). Null
+ * when the selection held no numbered line.
+ */
+export type DiveSpot = {
+  readonly file: string;
+  readonly lines: { readonly side: "before" | "after"; readonly from: number; readonly to: number } | null;
+};
+
 type DiveCommon = {
   readonly n: DiveN;
   readonly section: SectionId;
@@ -513,6 +523,8 @@ type DiveCommon = {
   readonly parent: DiveN | null;
   /** The words Rob selected. */
   readonly quote: string;
+  /** Where in the review's diff he selected them, for a dive started from a diff, which lands under Files. */
+  readonly diff: DiveSpot | null;
   /** The stale dive this one asks again. */
   readonly againOf: DiveN | null;
   /** Opens the dive's thread in T3. Null until T3 says where it is. */
@@ -544,6 +556,8 @@ export type DiveView =
 export type DiveFrom =
   | { readonly kind: "section"; readonly item: ItemId; readonly section: SectionId; readonly quote: string }
   | { readonly kind: "dive"; readonly parent: DiveN; readonly quote: string }
+  /** A selection in the review's diff of one file, made while the item is on the page. It lands under the item's Files. */
+  | { readonly kind: "diff"; readonly item: ItemId; readonly diff: DiveSpot; readonly quote: string }
   /** Ask again: a new dive with the selection of a landed one. */
   | { readonly kind: "again"; readonly dive: DiveN };
 
@@ -772,6 +786,8 @@ export type AgentDive = {
   /** The section's words as the item has them now, one line each. Empty when the item was removed. */
   readonly sectionText: readonly string[];
   readonly quote: string;
+  /** Where in the review's diff Rob selected the words, for a dive started from a diff. */
+  readonly diff: DiveSpot | null;
   /** Every dive this one is nested in, outermost first. */
   readonly chain: readonly { readonly n: DiveN; readonly quote: string; readonly content: DiveContent }[];
   /** The dive this one asks again. */

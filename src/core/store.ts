@@ -10,6 +10,7 @@ import type {
   DiveContent,
   DiveFacts,
   DiveN,
+  DiveSpot,
   DiveTurn,
   ItemContent,
   ItemId,
@@ -136,6 +137,10 @@ const MIGRATIONS: readonly Migration[] = [
   );
   CREATE UNIQUE INDEX dive_turn_one_reply ON dive_turn(review_id, dive_n, reply_to) WHERE reply_to IS NOT NULL;
   `,
+  // Where in the review's diff a dive's words were selected: a DiveSpot, for a dive started from a diff.
+  `
+  ALTER TABLE dive ADD COLUMN diff_json TEXT;
+  `,
 ];
 
 type Row = Record<string, unknown>;
@@ -224,6 +229,8 @@ export type DiveRow = {
   /** The landed dive this one is nested in. */
   readonly parent: DiveN | null;
   readonly quote: string;
+  /** Where in the review's diff the quote was selected, for a dive started from a diff. */
+  readonly diff: DiveSpot | null;
   /** The stale dive this one asks again. */
   readonly againOf: DiveN | null;
   /** The thread's page in T3, as a status reading gave it. */
@@ -234,7 +241,7 @@ export type DiveRow = {
   readonly facts: DiveFacts;
 };
 
-export type NewDive = Pick<DiveRow, "review" | "n" | "item" | "section" | "parent" | "quote" | "againOf" | "createdAt">;
+export type NewDive = Pick<DiveRow, "review" | "n" | "item" | "section" | "parent" | "quote" | "diff" | "againOf" | "createdAt">;
 
 /** A turn to add to a dive's log. A question carries its options, and words or a retry the window's key for the click. */
 export type NewDiveTurn =
@@ -630,6 +637,7 @@ export class Store {
       section: str(r.section) as SectionId,
       parent: numOrNull(r.parent_n) as DiveN | null,
       quote: str(r.quote),
+      diff: r.diff_json === null || r.diff_json === undefined ? null : (JSON.parse(str(r.diff_json)) as DiveSpot),
       againOf: numOrNull(r.again_of) as DiveN | null,
       link: strOrNull(r.link),
       createdAt: str(r.created_at),
@@ -647,13 +655,14 @@ export class Store {
   }
   insertDive(d: NewDive): void {
     this.#run(
-      "INSERT INTO dive(review_id, n, item_id, section, parent_n, quote, again_of, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO dive(review_id, n, item_id, section, parent_n, quote, diff_json, again_of, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
       d.review,
       d.n,
       d.item,
       d.section,
       d.parent,
       d.quote,
+      d.diff === null ? null : JSON.stringify(d.diff),
       d.againOf,
       d.createdAt,
     );

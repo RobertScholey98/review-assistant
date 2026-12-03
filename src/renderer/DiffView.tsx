@@ -29,18 +29,29 @@ function More({ hidden, unit, onShow }: { hidden: number; unit: string; onShow: 
   );
 }
 
+/**
+ * What a dive reads off a line of the diff: its numbers on the side or sides it shows on, and which column it is in
+ * side by side. A hunk's header and git's notes hold no code, so a selection leaves them out.
+ */
+function lineAttrs(row: DiffRow, old: number | null, now: number | null, side?: "before" | "after"): Record<`data-${string}`, string | number | undefined> {
+  if (row.kind === "hunk" || row.kind === "meta") return { "data-no-dive": "" };
+  return { "data-diff-line": "", "data-old": old ?? undefined, "data-new": now ?? undefined, "data-side": side };
+}
+
 /** One file's diff in one column, as git prints it: both line numbers, the sign, the line. It scrolls sideways unless `wrap`. */
 function Unified({ rows, wrap }: { rows: readonly DiffRow[]; wrap: boolean }) {
   return (
     <div className={cn("pb-2 align-top", wrap ? "block" : "inline-block min-w-full")} data-diff="unified" data-wrap={wrap}>
       {rows.map((r, i) => (
         <div key={i} className={cn("flex", FILL[r.kind])} data-row={r.kind}>
-          <span className="sticky left-0 flex shrink-0 bg-inherit text-fg-muted tabular-nums select-none">
+          <span className="sticky left-0 flex shrink-0 bg-inherit text-fg-muted tabular-nums select-none" data-no-dive>
             <span className="w-10 pr-2 text-right">{r.old ?? ""}</span>
             <span className="w-10 pr-2 text-right">{r.new ?? ""}</span>
             <span className="w-4 text-center">{SIGN[r.kind]}</span>
           </span>
-          <span className={cn("pr-4", wrap ? "min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere" : "flex-1 whitespace-pre")}>{r.text === "" ? " " : r.text}</span>
+          <span className={cn("pr-4", wrap ? "min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere" : "flex-1 whitespace-pre")} {...lineAttrs(r, r.old, r.new)}>
+            {r.text === "" ? " " : r.text}
+          </span>
         </div>
       ))}
     </div>
@@ -64,8 +75,10 @@ function Half({ row, pair, side }: { row: DiffRow | null; pair: DiffRow | null |
   const fill = pair === undefined ? "bg-card" : side === "old" ? "diff-del" : "diff-add";
   return (
     <>
-      <span className={cn(NUMBER, fill, edge)}>{side === "old" ? row.old : row.new}</span>
-      <span className={cn(TEXT, fill)}>
+      <span className={cn(NUMBER, fill, edge)} data-no-dive>
+        {side === "old" ? row.old : row.new}
+      </span>
+      <span className={cn(TEXT, fill)} {...(side === "old" ? lineAttrs(row, row.old, null, "before") : lineAttrs(row, null, row.new, "after"))}>
         {pair === undefined ? row.text === "" ? " " : row.text : <Changed mine={row.text} other={pair?.text ?? null} mark={side === "old" ? "diff-del-mark" : "diff-add-mark"} />}
       </span>
     </>
@@ -80,9 +93,22 @@ function Split({ rows, from, to }: { rows: readonly DiffRow[]; from: string; to:
   const head = "sticky top-0 z-raised col-span-2 border-b border-border bg-card px-3 py-1.5 font-sans text-xs font-medium text-fg-muted";
   return (
     <>
-      <div className="grid-split grid pb-2" data-diff="split">
-        <span className={head}>Before · {from}</span>
-        <span className={cn(head, "border-l")}>After · {to}</span>
+      <div
+        className="grid-split grid pb-2"
+        data-diff="split"
+        // The column a press lands in is the one a selection may take, which styles.css holds the other column to.
+        onPointerDown={(e) => {
+          const side = e.target instanceof Element ? e.target.closest<HTMLElement>("[data-side]")?.dataset.side : undefined;
+          if (side === undefined) delete e.currentTarget.dataset.selecting;
+          else e.currentTarget.dataset.selecting = side;
+        }}
+      >
+        <span className={head} data-no-dive>
+          Before · {from}
+        </span>
+        <span className={cn(head, "border-l")} data-no-dive>
+          After · {to}
+        </span>
         {shown.map((p, i) =>
           p.kind === "pair" ? (
             <Fragment key={i}>
@@ -95,7 +121,7 @@ function Split({ rows, from, to }: { rows: readonly DiffRow[]; from: string; to:
               <Half row={p.row} pair={undefined} side="new" />
             </Fragment>
           ) : (
-            <span key={i} className={cn("col-span-full px-3 py-0.5", p.kind === "hunk" ? "diff-hunk" : "text-fg-muted")} data-row={p.kind}>
+            <span key={i} className={cn("col-span-full px-3 py-0.5", p.kind === "hunk" ? "diff-hunk" : "text-fg-muted")} data-row={p.kind} data-no-dive>
               {p.row.text}
             </span>
           ),

@@ -281,7 +281,11 @@ export function Viewer({
           No text diff for this file: it is binary, or it was only renamed.
         </p>
       ) : (
-        <DiffView key={key} text={result.diff.text} layout={layout} wrap={prefs.wrap} from={result.diff.from} to={result.diff.to} />
+        // The item page's dive layer reads a selection in here, and puts its button and its chat in here too. A dive
+        // starts only from the review's own diff, while an item is on the page to land it under.
+        <div className="relative min-w-full" data-dive-surface data-dive-file={state.thread === null && item !== null && review.review.settledAt === null ? state.path : undefined}>
+          <DiffView key={key} text={result.diff.text} layout={layout} wrap={prefs.wrap} from={result.diff.from} to={result.diff.to} />
+        </div>
       );
   }
 

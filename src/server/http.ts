@@ -98,6 +98,15 @@ const mode = z.enum(["worktree", "tip"]);
 const diveFrom: z.ZodType<DiveFrom> = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("section"), item: itemId, section: sectionId, quote: z.string() }),
   z.strictObject({ kind: z.literal("dive"), parent: diveN, quote: z.string() }),
+  z.strictObject({
+    kind: z.literal("diff"),
+    item: itemId,
+    diff: z.strictObject({
+      file: z.string().min(1).max(4096),
+      lines: z.strictObject({ side: z.enum(["before", "after"]), from: z.number().int().positive(), to: z.number().int().positive() }).nullable(),
+    }),
+    quote: z.string(),
+  }),
   z.strictObject({ kind: z.literal("again"), dive: diveN }),
 ]);
 /** The window makes one key for each click, so a click posted twice is one turn. */

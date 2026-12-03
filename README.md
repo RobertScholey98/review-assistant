@@ -50,7 +50,7 @@ When the agent changes the code, it rewrites the item through the CLI and the wi
 
 ## Dive deeper
 
-Rob selects prose or code inside one section of an item's page. A button reading Dive deeper shows under the selection, and `D` does the same. A selection inside an earlier dive's answer starts a dive nested in that one.
+Rob selects prose or code inside one section of an item's page. A button reading Dive deeper shows under the selection, and `D` does the same. A selection inside an earlier dive's answer starts a dive nested in that one. A selection in a file's diff in the viewer works the same way while an item is on the page: the chat opens in the viewer, the agent is told the file and the lines, and the answer lands under the item's Files.
 
 - Each dive starts a T3 thread of its own, with no worktree. T3 runs it in the project's folder, and `review context` tells the agent where the tip is checked out.
 - A chat opens where Rob selected, and its text box works at once. The agent asks with `review ask`, and its options show as buttons. Rob's choice or his typed words go to the thread through `t3 thread send`.
