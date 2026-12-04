@@ -31,6 +31,7 @@ import type {
   ThreadId,
   WireFile,
 } from "../src/core/types";
+import { REWRITE_MESSAGE, SETTLES_MESSAGE } from "../src/core/machines";
 import type { UiPrefs } from "../src/core/prefs";
 import { FakeBridge } from "./fakeBridge";
 import { disposeTemps, git, makeReviewedRepo, png, sha256, tempDir, until, type TestRepo } from "./helpers";
@@ -396,7 +397,7 @@ describe("an agent writes a review and the window reads it", () => {
     expect(await bad(ui(ctx, "GET", `/v1/ui/reviews/${id}/diff?path=README.md`))).toMatchObject({ status: 404 });
 
     const context = await good(agent<AgentContext>(ctx, "GET", `/v1/agent/reviews/${id}/context?thread=${thread}`));
-    expect(context.thread).toEqual({ n: 1, scope: { kind: "review", purpose: "generate" }, mode: "tip", branch: "feature", message: null, closed: false });
+    expect(context.thread).toEqual({ n: 1, scope: { kind: "review", purpose: "generate" }, mode: "tip", branch: "feature", message: null, closed: false, settles: false });
     expect(context.uncovered).toEqual(["legacy.txt"]);
     expect(context.items.map((i) => i.id)).toEqual(["rename-helper", "app-constants"]);
     expect(context.item).toBeNull();
@@ -758,8 +759,56 @@ describe("a review whose words need tightening", () => {
     expect(start?.message.split("\n").slice(0, 2)).toEqual([`[review] review ${id} · thread 1 · tighten`, "Tighten this review."]);
     expect(started.threads.map((t) => [t.n, t.scope, t.title])).toEqual([[1, { kind: "review", purpose: "tighten" }, "Tighten the review: Feature work"]]);
     const context = await good(agent<AgentContext>(ctx, "GET", `/v1/agent/reviews/${id}/context?thread=${start?.thread}`));
-    expect(context.thread).toEqual({ n: 1, scope: { kind: "review", purpose: "tighten" }, mode: "tip", branch: "feature", message: "Tighten this review.", closed: false });
+    expect(context.thread).toEqual({ n: 1, scope: { kind: "review", purpose: "tighten" }, mode: "tip", branch: "feature", message: "Tighten this review.", closed: false, settles: false });
     expect(context.next).toEqual([`review pull ${id}`, `review commit ${id} --note "<what you wrote>"`]);
+  });
+
+  it("starts Update all's threads on the items behind the code with no thread on them, and closes each once its commit lands", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const updateAll = () => ui(ctx, "POST", `/v1/ui/reviews/${id}/actions`, { kind: "update_all" });
+    const refused = { status: 409, code: "invalid_action", message: "No item's words are behind the code without a thread on it already." };
+    expect(await bad(updateAll())).toEqual(refused);
+    ctx.repo.write("src/app.ts", "export const a = 1;\nexport const b = 21;\nexport const c = 3;\nexport const d = 4;\n");
+    ctx.repo.commit("b is 21 now");
+    await refresh(ctx, id);
+
+    const started = await act(ctx, id, { kind: "update_all" });
+    await ctx.server.service.idle();
+    // Only the item behind the code gets a thread, on the tip, since a checkout has it out and the thread writes no code.
+    expect(ctx.bridge.started).toHaveLength(1);
+    const [start] = ctx.bridge.started;
+    expect(start?.worktree).toBeNull();
+    expect(start?.message.split("\n").slice(0, 2)).toEqual([`[review] review ${id} · thread 1 · item app-constants`, `${REWRITE_MESSAGE} ${SETTLES_MESSAGE}`]);
+    expect(started.threads.map((t) => [t.n, t.scope, t.mode, t.settles])).toEqual([[1, { kind: "item", item: "app-constants" }, "tip", true]]);
+    expect((await view(ctx, id)).items.map((i) => [i.id, i.status])).toEqual([
+      ["app-constants", "thread"],
+      ["rename-helper", "none"],
+    ]);
+    // The item is in a thread now, so there is nothing left for a second press.
+    expect(await bad(updateAll())).toEqual(refused);
+
+    const context = () => good(agent<AgentContext>(ctx, "GET", `/v1/agent/reviews/${id}/context?thread=${start?.thread}`));
+    expect((await context()).thread).toMatchObject({ n: 1, mode: "tip", closed: false, settles: true });
+    // The words still hold, so the agent commits the item unchanged. That brings it up to date and ends the thread.
+    await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread: start?.thread, files: { "review.json": manifest(id), "items/app-constants/item.json": itemJson(CONSTANTS) } }));
+    const after = await view(ctx, id);
+    expect(after.items.map((i) => [i.id, i.freshness, i.status])).toEqual([
+      ["app-constants", "current", "none"],
+      ["rename-helper", "current", "none"],
+    ]);
+    expect(after.threads.map((t) => [t.n, t.phase.kind])).toEqual([[1, "closed"]]);
+    expect((await context()).thread).toMatchObject({ closed: true, settles: true });
+  });
+
+  it("closes no thread Rob started himself when its agent commits the item", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: "app-constants" as never }, message: REWRITE_MESSAGE, mode: "tip" });
+    await ctx.server.service.idle();
+    const [start] = ctx.bridge.started;
+    await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread: start?.thread, files: { "review.json": manifest(id), "items/app-constants/item.json": itemJson({ ...CONSTANTS, summary: "New words." }) } }));
+    expect((await view(ctx, id)).threads.map((t) => [t.n, t.settles, t.phase.kind])).toEqual([[1, false, "started"]]);
   });
 });
 
@@ -843,7 +892,7 @@ describe("a thread from an item", () => {
     ctx.repo.commit("b is 42", tree);
 
     const context = await good(agent<AgentContext>(ctx, "GET", `/v1/agent/reviews/${id}/context?thread=${t3}`));
-    expect(context.thread).toEqual({ n: 1, scope: { kind: "item", item: "app-constants" }, mode: "worktree", branch, message: "Why is b 20? Make it 42.", closed: false });
+    expect(context.thread).toEqual({ n: 1, scope: { kind: "item", item: "app-constants" }, mode: "worktree", branch, message: "Why is b 20? Make it 42.", closed: false, settles: false });
     expect(context.item).toMatchObject({ id: "app-constants", chapter: 1, freshness: "current" });
     expect(context.next).toEqual([`review pull ${id} --item app-constants`, `review commit ${id} --note "<what changed>"`]);
 
@@ -1223,7 +1272,7 @@ describe("a thread from an item", () => {
     expect([before.item?.id, before.next]).toEqual(["rename-helper", [`review pull ${id} --item rename-helper`, `review commit ${id} --note "<what changed>"`]]);
 
     await good(agent(ctx, "POST", `/v1/agent/reviews/${id}/remove`, { thread: null, items: ["rename-helper"] }));
-    const closed = { n: 1, scope: { kind: "item", item: "rename-helper" }, mode: "worktree", branch, message: "Say what it helps with.", closed: true };
+    const closed = { n: 1, scope: { kind: "item", item: "rename-helper" }, mode: "worktree", branch, message: "Say what it helps with.", closed: true, settles: false };
     const gone = await context();
     expect([gone.thread, gone.item, gone.next]).toEqual([closed, null, []]);
     expect(gone.items.map((i) => i.id)).toEqual(["app-constants"]);
@@ -1589,7 +1638,7 @@ describe("a thread from an item", () => {
     const { id, branch, tree } = await ahead(ctx);
     const t3 = ctx.bridge.started[0]!.thread;
     const context = () => good(agent<AgentContext>(ctx, "GET", `/v1/agent/reviews/${id}/context?thread=${t3}`));
-    expect((await context()).thread).toEqual({ n: 1, scope: { kind: "item", item: "rename-helper" }, mode: "worktree", branch, message: "Say what it helps with.", closed: false });
+    expect((await context()).thread).toEqual({ n: 1, scope: { kind: "item", item: "rename-helper" }, mode: "worktree", branch, message: "Say what it helps with.", closed: false, settles: false });
 
     // Rob approves while the agent is still at work. It commits its code, and then the item.
     await act(ctx, id, { kind: "approve", item: "rename-helper" as never });
@@ -1599,7 +1648,7 @@ describe("a thread from an item", () => {
     await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread: t3, note: "helps more", files }));
 
     const after = await context();
-    expect(after.thread).toEqual({ n: 1, scope: { kind: "item", item: "rename-helper" }, mode: "worktree", branch, message: "Say what it helps with.", closed: true });
+    expect(after.thread).toEqual({ n: 1, scope: { kind: "item", item: "rename-helper" }, mode: "worktree", branch, message: "Say what it helps with.", closed: true, settles: false });
     expect(after.item).toMatchObject({ id: "rename-helper", freshness: "behind" });
   });
 
@@ -2153,7 +2202,7 @@ describe("settling a review", () => {
     const context = await good(agent<AgentContext>(ctx, "GET", `/v1/agent/reviews/${id}/context?thread=${FIRST}`));
     expect(context.review.settledAt).toBe(settled.review.settledAt);
     expect(context.git).toEqual(FROZEN);
-    expect(context.thread).toEqual({ n: 1, scope: { kind: "item", item: "rename-helper" }, mode: "worktree", branch, message: "Look again.", closed: true });
+    expect(context.thread).toEqual({ n: 1, scope: { kind: "item", item: "rename-helper" }, mode: "worktree", branch, message: "Look again.", closed: true, settles: false });
     expect(context.items.map((i) => [i.id, i.freshness])).toEqual([
       ["app-constants", "unknown"],
       ["rename-helper", "unknown"],

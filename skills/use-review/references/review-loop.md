@@ -116,6 +116,15 @@ Rob can close a thread while you still work in it. A thread is closed too when i
 - Say in the reply that the thread was closed, so Rob knows why the item reads behind.
 - When the item the thread was started for was removed, `context` says so, and prints no item and no `next`. With `--json`, `item` is null and `next` is empty. There is nothing to rewrite, so commit no item, and say in the reply that the item is no longer in the review.
 
+## A thread that settles itself
+
+Rob's Update all starts one thread on each item whose words are behind the code and that has no open thread. Its message asks for the item's words to be brought up to date. `context` prints `settles itself` on the thread's line, and `--json` gives `"settles": true` in `thread`.
+
+- Change no code. The thread exists to rewrite the item's words.
+- Commit the item even when its words still hold. A commit with no change says so, and the item reads `current` again.
+- The commit closes the thread. `context` then prints `closed`, which here is expected, so commit nothing more.
+- Rob won't read the thread. Settle this T3 thread with T3's thread-organize tool, and reply in one line. If the commit failed and you can't fix it, leave the thread open and say why in the reply, so Rob finds it in a thread.
+
 ## A dive
 
 Rob selects words on an item's page, or in a file's diff beside it, and asks to dive deeper. The app starts one T3 thread for that question, with no worktree. The thread asks Rob with `review ask`, reads the code, and lands its answer with `review dive`. The item's page then shows the answer in a fold, under the section he selected in, or under Files for a selection in a diff. The skill's **Answer a dive** has the steps.

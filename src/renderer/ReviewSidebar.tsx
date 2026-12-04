@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, LayoutDashboard } from "lucide-react";
+import { ChevronLeft, ChevronRight, LayoutDashboard, RefreshCw } from "lucide-react";
 import { useEffect, useId, useMemo, useState } from "react";
 import { cn } from "cn";
 import { arrowFocus } from "./arrowFocus";
@@ -20,7 +20,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { BlockedHint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
-import { followedPath, STATUS_LABEL } from "../core/machines";
+import { followedPath, rewritable, STATUS_LABEL } from "../core/machines";
 import type { ItemId, ItemListing, ItemStatus, ReviewView } from "../core/types";
 import { plainProse } from "../core/voice";
 import { contentsGroups, type ContentsGroup } from "./contents";
@@ -125,6 +125,7 @@ export function ReviewPanel({
   onHome,
   onOverview,
   onItem,
+  onUpdateAll,
 }: {
   /** Null while the review loads. */
   review: ReviewView | null;
@@ -145,10 +146,19 @@ export function ReviewPanel({
   onHome: () => void;
   onOverview: () => void;
   onItem: (item: ItemId) => void;
+  /** Starts a thread on each item whose words are behind the code. True when the server took it. */
+  onUpdateAll: () => Promise<boolean>;
 }) {
   const uncovered = useMemo(() => (review?.files ?? []).filter((f) => f.items.length === 0).length, [review]);
   const groups = useMemo(() => (review === null ? [] : contentsGroups(review, inOrder)), [review, inOrder]);
   const followed = followedPath(review?.path ?? null, inOrder) !== null;
+  // The items Update all would start a thread on. A settled review takes no thread, and with git unread no item reads behind.
+  const behind = review === null || review.review.settledAt !== null ? 0 : review.items.filter(rewritable).length;
+  const [updating, setUpdating] = useState(false);
+  const updateAll = () => {
+    setUpdating(true);
+    void onUpdateAll().finally(() => setUpdating(false));
+  };
   const currentGroup = current === null ? null : (groups.find((group) => group.items.some((i) => i.id === current))?.key ?? null);
 
   // The one open group, or null with every group shut, as on the overview: there the list is the review's groups and
@@ -174,6 +184,17 @@ export function ReviewPanel({
               <span>All reviews</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
+          {behind > 0 && (
+            <SidebarMenuItem>
+              {/* Each thread rewrites one item's words, and nobody reads it: its commit closes it, and its agent settles its T3 thread. */}
+              <SidebarMenuButton onClick={updateAll} disabled={updating} data-update-all>
+                <RefreshCw aria-hidden className={cn(updating && "animate-spin")} />
+                <span>Update all</span>
+                <Count className="ml-auto text-xs">{behind}</Count>
+                <span className="sr-only">{behind === 1 ? "item whose words are behind the code" : "items whose words are behind the code"}</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          )}
           <SidebarMenuItem>
             <SidebarMenuButton isActive={overview} onClick={onOverview} data-overview>
               <LayoutDashboard aria-hidden />

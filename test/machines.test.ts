@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   approvalOf,
+  rewritable,
   diveActions,
   diveBucket,
   divePhase,
@@ -165,6 +166,14 @@ describe("an item's standing", () => {
   });
 });
 
+describe("Update all", () => {
+  it("takes an item whose words are behind the code and that no open thread is on", () => {
+    expect(rewritable({ freshness: "behind", threads: [] })).toBe(true);
+    expect(rewritable({ freshness: "behind", threads: [{ n: 1, phase: "started" }] })).toBe(false);
+    for (const freshness of ["current", "pending", "unknown"] as const) expect(rewritable({ freshness, threads: [] }), freshness).toBe(false);
+  });
+});
+
 describe("a review's reading order", () => {
   const ids = (...names: string[]) => names as ItemId[];
   const stored: PathGroup[] = [
@@ -279,6 +288,7 @@ describe("a settled review", () => {
       link: null,
       mode: "worktree",
       branch: "review/r_8f2k3a/x-1",
+      settles: false,
       phase,
       work: null,
       ...fields,

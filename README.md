@@ -43,6 +43,7 @@ The app starts the thread and asks T3 for its link. If T3 gives none, the app as
 - A branch that is ahead lists its files, and each file opens its diff against the tip.
 - A worktree thread whose branch is merged into the tip reads merged and is no longer open. It is open again by itself once its branch has a new commit.
 - Approving an item closes every thread of it that isn't closed, a merged one too. Rob can reopen a thread he or an approval closed.
+- **Update all** sits above Overview in the sidebar while some items' words are behind the code, with their count. It starts one thread on each such item that has no open thread, to bring its words up to date. Nobody needs to read these threads: the commit that rewrites the item closes its thread, and the agent settles its own T3 thread.
 
 When the work is done, Rob settles the review. The window asks first, and warns when an open thread's branch isn't merged into the tip. Settling closes the review's threads, sends each of their T3 threads one message that asks its agent to settle that thread, and stops reading git for the review. It drops each dive still in progress and tells that dive's thread. An agent can no longer commit to it. A settled review can be brought back, or deleted for good. Once the base holds the tip and every item is approved, the review's card says "Merged into `<base>`" and offers Settle. The app never settles a review by itself.
 
