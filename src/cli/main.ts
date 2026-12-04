@@ -401,7 +401,7 @@ function contextLines(c: AgentContext): string[] {
   const { review, thread, item, dive } = c;
   const git = c.git.kind === "ok" ? `base ${review.base} (${c.git.baseSha.slice(0, 8)}) · tip ${review.tip} (${c.git.tipSha.slice(0, 8)})` : `base ${review.base} · tip ${review.tip}`;
   const scope = thread === null ? null : thread.scope.kind === "item" ? `item ${thread.scope.item}` : thread.scope.purpose === "general" ? "the whole review" : thread.scope.purpose;
-  const threadLine = thread === null ? "thread: this thread is not one the review knows" : `thread ${thread.n} · ${scope}${thread.closed ? " · closed" : ""}`;
+  const threadLine = thread === null ? "thread: this thread is not one the review knows" : `thread ${thread.n} · ${scope}${thread.settles ? " · settles itself" : ""}${thread.closed ? " · closed" : ""}`;
   // A settled review is frozen. Git is not read for it and it takes no commit, so there is no diff to show and nothing to run next.
   if (review.settledAt !== null) {
     return [
@@ -463,6 +463,12 @@ function contextLines(c: AgentContext): string[] {
           ? [
               `Tighten the review: rewrite each item review validate warns about, leaving its files as they are. ${c.path === null ? "Then write the reading order in review.json's path." : "Keep the reading order, and add each item it leaves out to a group."} Change no code.`,
             ]
+          : item !== null && thread?.settles === true
+            ? [
+                "Update all started this thread to bring the item's words up to the tip's code. Change no code.",
+                "Pull the item, read its files as the tip has them now, rewrite what no longer holds and commit it. Commit it unchanged when its words still hold: that says so, and either commit closes this thread.",
+                "Rob won't read this thread. Once the commit lands, settle this T3 thread and stop.",
+              ]
           : item !== null
             ? ["When your change is committed in git, pull the item, bring its words up to date with the code and commit it.", "Committing it unchanged says its words still hold for the code as it is now."]
             : [];

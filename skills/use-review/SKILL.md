@@ -44,6 +44,8 @@ Every other branch runs `review` commands. Read [the review loop](references/rev
 6. Run `review context <id>` again and read the item's freshness. `current` is done. `pending` is done on a worktree thread whose branch waits for a merge. `behind` means code landed after the words, so commit the code and then the item again. On a thread in its own worktree that `context` marks `closed`, `behind` is expected, so do not commit again. Finish what Rob asked, and say in the reply that the thread was closed, as the loop reference's **A closed thread** says.
 7. Reply in a few lines: what changed, the branch and commit, and what Rob should look at. A question for Rob is the reply itself, asked plainly.
 
+When `context` prints `settles itself` on the thread's line, Rob pressed Update all and won't read this thread. Change no code. Pull the item, read its files as the tip has them now, and rewrite what no longer holds. Commit it unchanged when its words still hold. The commit closes the thread, so `closed` after it is expected. Then settle this T3 thread with T3's thread-organize tool, calling `t3_thread_organize` with the action `settle`, and reply in one line. The loop reference's **A thread that settles itself** has the rest.
+
 ## Write the review
 
 The app made the review and started this thread to fill it.

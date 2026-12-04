@@ -85,6 +85,18 @@ export function itemStatus(approval: Approval, openThreads: readonly OpenThreadP
   return freshness === "behind" ? "behind" : "none";
 }
 
+/** What a thread is asked that brings an item's words up to the tip's code: the item page's offer, and Update all. */
+export const REWRITE_MESSAGE =
+  "The code under this item has changed since it was written. Read the files as the tip has them now and bring the item's words, excerpts and screenshots up to date.";
+
+/** What Update all adds for a thread nobody reads: the commit is the end of it, and the agent puts the thread away. */
+export const SETTLES_MESSAGE = "Change no code. Commit the item even if its words still hold. Rob won't read this thread, so once the commit lands, settle this T3 thread and stop.";
+
+/** Whether Update all starts a thread on an item: its words are behind the code and no open thread is on it already. */
+export function rewritable(item: { readonly freshness: Freshness; readonly threads: readonly unknown[] }): boolean {
+  return item.freshness === "behind" && item.threads.length === 0;
+}
+
 export const STATUS_LABEL: Readonly<Record<ItemStatus, string>> = {
   failed: "Thread couldn't start",
   thread: "In a thread",
@@ -171,6 +183,7 @@ export const ALLOWED_WHEN_SETTLED: Readonly<Record<RobAction["kind"], boolean>> 
   approve: false,
   unapprove: false,
   start_thread: false,
+  update_all: false,
   retry_start: false,
   close_thread: false,
   reopen_thread: false,

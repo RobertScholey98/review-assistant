@@ -376,7 +376,7 @@ describe("a database from v0.1", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 6 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 7 });
     expect(db.prepare("SELECT name FROM pragma_table_info('thread') ORDER BY cid").all().map((c) => c.name)).toEqual([
       "review_id",
       "n",
@@ -394,6 +394,7 @@ describe("a database from v0.1", () => {
       "closed_at",
       "active_at",
       "link",
+      "settles",
     ]);
     expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all().map((t) => t.name)).toEqual([
       "blob",
@@ -423,7 +424,7 @@ describe("a database from v0.1", () => {
       [9, NEW_LINK],
     ]);
     // What the migration had no business with is as it was, column for column.
-    expect(db.prepare("SELECT * FROM thread WHERE n = 8").get()).toEqual({ ...ITEM_THREAD, link: null });
+    expect(db.prepare("SELECT * FROM thread WHERE n = 8").get()).toEqual({ ...ITEM_THREAD, link: null, settles: 0 });
     expect(db.prepare("SELECT * FROM item").all()).toEqual([{ review_id: REVIEW, id: ITEM, position: 0, revision: 1 }]);
     expect(db.prepare("SELECT * FROM item_revision").all()).toEqual([REVISION]);
     expect(db.prepare("SELECT * FROM verdict").all()).toEqual([VERDICT]);
@@ -472,7 +473,7 @@ describe("a database from v0.1", () => {
     copy.close();
     expect(readdirSync(home).filter((name) => name.endsWith(".tmp"))).toEqual([]);
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 6 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 7 });
     db.close();
   });
 
@@ -612,7 +613,7 @@ describe("a database from before reviews were settled", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 6 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 7 });
     expect(db.prepare(REVIEW_COLUMNS).all().map((c) => c.name)).toEqual(["id", "project_id", "title", "base", "tip", "created_at", "settled_at", "path_json"]);
     expect(db.prepare("SELECT id, title, settled_at FROM review ORDER BY id").all()).toEqual([
       { id: SHELVED, title: "Put away in January", settled_at: LATER },
@@ -628,7 +629,7 @@ describe("a database from before reviews were settled", () => {
       { review_id: REVIEW, n: 2, state: "started", error: null, closed_at: null, link: null },
       { review_id: REVIEW, n: 8, state: "closed", error: null, closed_at: LATER, link: null },
     ]);
-    expect(db.prepare("SELECT * FROM thread WHERE n = 8").get()).toEqual({ ...ITEM_THREAD, link: null });
+    expect(db.prepare("SELECT * FROM thread WHERE n = 8").get()).toEqual({ ...ITEM_THREAD, link: null, settles: 0 });
     expect(db.prepare("SELECT * FROM item").all()).toEqual([{ review_id: REVIEW, id: ITEM, position: 0, revision: 1 }]);
     expect(db.prepare("SELECT * FROM item_revision").all()).toEqual([REVISION]);
     expect(db.prepare("SELECT * FROM verdict").all()).toEqual([VERDICT]);
@@ -716,14 +717,14 @@ describe("a database from before reviews had a reading order", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 6 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 7 });
     expect(db.prepare(REVIEW_COLUMNS).all().map((c) => c.name)).toEqual([...V3_COLUMNS, "path_json"]);
     expect(db.prepare("SELECT id, title, settled_at, path_json FROM review ORDER BY id").all()).toEqual([
       { id: SHELVED, title: "Settled in January", settled_at: LATER, path_json: null },
       { id: REVIEW, title: "Feature work", settled_at: null, path_json: JSON.stringify(PATH) },
     ]);
     // What the migration had no business with is as it was, column for column.
-    expect(db.prepare("SELECT * FROM thread").all()).toEqual([{ ...ITEM_THREAD, link: null }]);
+    expect(db.prepare("SELECT * FROM thread").all()).toEqual([{ ...ITEM_THREAD, link: null, settles: 0 }]);
     expect(db.prepare("SELECT * FROM item").all()).toEqual([{ review_id: REVIEW, id: ITEM, position: 0, revision: 1 }]);
     expect(db.prepare("SELECT * FROM item_revision").all()).toEqual([REVISION]);
     expect(db.prepare("SELECT * FROM verdict").all()).toEqual([VERDICT]);
@@ -826,7 +827,7 @@ describe("a database from before dives", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 6 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 7 });
     expect(columns(db, "dive")).toEqual([
       "review_id",
       "n",
@@ -863,7 +864,7 @@ describe("a database from before dives", () => {
       { id: SHELVED, title: "Settled in January", settled_at: LATER, path_json: null },
       { id: REVIEW, title: "Feature work", settled_at: null, path_json: JSON.stringify(PATH) },
     ]);
-    expect(db.prepare("SELECT * FROM thread").all()).toEqual([{ ...ITEM_THREAD, link: null }]);
+    expect(db.prepare("SELECT * FROM thread").all()).toEqual([{ ...ITEM_THREAD, link: null, settles: 0 }]);
     expect(db.prepare("SELECT * FROM item").all()).toEqual([{ review_id: REVIEW, id: ITEM, position: 0, revision: 1 }]);
     expect(db.prepare("SELECT * FROM item_revision").all()).toEqual([REVISION]);
     expect(db.prepare("SELECT * FROM verdict").all()).toEqual([VERDICT]);
@@ -981,7 +982,7 @@ describe("a database from before dives", () => {
     open(home).close();
     // Back to version 5, as the build before a diff could start a dive left it, with a dive whose start failed.
     const old = new DatabaseSync(dbPath);
-    old.exec("ALTER TABLE dive DROP COLUMN diff_json; PRAGMA user_version = 5;");
+    old.exec("ALTER TABLE dive DROP COLUMN diff_json; ALTER TABLE thread DROP COLUMN settles; PRAGMA user_version = 5;");
     insert(old, "dive", { ...DIVE, start_error: START_ERROR });
     old.close();
 
@@ -991,12 +992,39 @@ describe("a database from before dives", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 6 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 7 });
     expect(columns(db, "dive").at(-1)).toBe("diff_json");
     expect(db.prepare("SELECT n, diff_json FROM dive").all()).toEqual([{ n: 1, diff_json: null }]);
     db.close();
     const copy = new DatabaseSync(join(home, "review.v5.db"));
     expect([copy.prepare("PRAGMA user_version").get(), columns(copy, "dive").includes("diff_json")]).toEqual([{ user_version: 5 }, false]);
+    copy.close();
+  });
+});
+
+describe("a database from before Update all", () => {
+  const columns = (db: DatabaseSync, table: string) => db.prepare(`SELECT name FROM pragma_table_info('${table}') ORDER BY cid`).all().map((c) => c.name);
+
+  it("comes up from version 6 with every thread one Rob reads, and a copy taken first", async () => {
+    const { home, dbPath } = v4Home();
+    open(home).close();
+    // Back to version 6, as the build before Update all left it.
+    const old = new DatabaseSync(dbPath);
+    old.exec("ALTER TABLE thread DROP COLUMN settles; PRAGMA user_version = 6;");
+    old.close();
+
+    const service = open(home);
+    const item = await service.item(REVIEW, ITEM as ItemId);
+    expect(item.ok && item.data.threads.map((t) => [t.n, t.settles])).toEqual([[8, false]]);
+    service.close();
+
+    const db = new DatabaseSync(dbPath);
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 7 });
+    expect(columns(db, "thread").at(-1)).toBe("settles");
+    expect(db.prepare("SELECT * FROM thread").all()).toEqual([{ ...ITEM_THREAD, link: null, settles: 0 }]);
+    db.close();
+    const copy = new DatabaseSync(join(home, "review.v6.db"));
+    expect([copy.prepare("PRAGMA user_version").get(), columns(copy, "thread").includes("settles")]).toEqual([{ user_version: 6 }, false]);
     copy.close();
   });
 });

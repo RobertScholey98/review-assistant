@@ -318,6 +318,7 @@ export function ReviewWorkspace({
       onHome={onHome}
       onOverview={() => onPage({ kind: "overview" })}
       onItem={go}
+      onUpdateAll={() => act({ kind: "update_all" })}
     />
   );
 

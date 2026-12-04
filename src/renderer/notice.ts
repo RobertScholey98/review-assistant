@@ -42,6 +42,8 @@ export function failedTitle(action: RobAction | Step): string {
       return "Couldn't take the approval back";
     case "start_thread":
       return "Couldn't start the thread";
+    case "update_all":
+      return "Couldn't start the threads";
     case "retry_start":
       return "Couldn't start the thread again";
     case "close_thread":

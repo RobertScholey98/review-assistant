@@ -8,7 +8,7 @@ import { Count } from "@/components/ui/count";
 import { PageHeader } from "@/components/ui/page-header";
 import { BlockedHint, Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
-import { isOpen, STATUS_LABEL } from "../core/machines";
+import { isOpen, REWRITE_MESSAGE, STATUS_LABEL } from "../core/machines";
 import { SECTION_HEADING, type Diagram, type DiagramSide, type Excerpt, type FoldId, type ItemContent, type ItemView, type Quote, type ReviewView, type RobAction, type SectionId, type Shot, type StoredImage, type ThreadMode } from "../core/types";
 import type { Api } from "./api";
 import { lineDiff } from "./diff";
@@ -84,7 +84,6 @@ function ItemTools({ api, review, item, showNotice, onAllDiffs }: { api: Api; re
 const LANDING = "rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 /** A thread started for Rob from a banner, with words he didn't have to type. */
-const REWRITE = "The code under this item has changed since it was written. Read the files as the tip has them now and bring the item's words, excerpts and screenshots up to date.";
 
 function rulingTags(content: ItemContent<StoredImage>): { readonly label: string; readonly tone: Tone | "plain" }[] {
   if (content.ruling === "ruled") {
@@ -499,7 +498,7 @@ export function ItemPage({
           tone="warning"
           heading="These words are behind the code"
           actions={
-            <Button onClick={() => void act({ kind: "start_thread", scope: { kind: "item", item: item.id }, message: REWRITE, mode })} data-rewrite>
+            <Button onClick={() => void act({ kind: "start_thread", scope: { kind: "item", item: item.id }, message: REWRITE_MESSAGE, mode })} data-rewrite>
               Start a thread to rewrite it
             </Button>
           }

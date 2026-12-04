@@ -12,6 +12,9 @@ import {
   approvalOf,
   formatSettledMessage,
   formatThreadMessage,
+  REWRITE_MESSAGE,
+  rewritable,
+  SETTLES_MESSAGE,
   freshnessOf,
   isOpen,
   itemStatus,
@@ -501,6 +504,7 @@ export class Reviews {
       link: row.link,
       mode: row.mode,
       branch: row.mode === "worktree" ? row.branch : review.tip,
+      settles: row.settles,
       phase,
       work,
     }));
@@ -734,6 +738,7 @@ export class Reviews {
         branch: null,
         startSha: null,
         state: "started",
+        settles: false,
         createdAt: review.createdAt,
       });
       return next;
@@ -764,7 +769,7 @@ export class Reviews {
   // ---- threads ----
 
   /** Writes the thread's row and starts it in T3 without waiting: the window shows "Starting in T3" until T3 answers. */
-  #start(review: ReviewSummary, project: ProjectRow, live: Live, scope: ThreadScope, message: string, mode: ThreadMode): Result<ThreadN> {
+  #start(review: ReviewSummary, project: ProjectRow, live: Live, scope: ThreadScope, message: string, mode: ThreadMode, settles = false): Result<ThreadN> {
     if (live.git.kind !== "ok") return fail("git_unavailable", live.git.reason);
     if (mode === "tip" && live.tipCheckout === null) {
       return fail("invalid_action", `No checkout has ${review.tip} out, so a thread can't work on it directly. Start it in its own worktree.`);
@@ -785,6 +790,7 @@ export class Reviews {
         branch: mode === "worktree" ? threadBranch(review.id, scope, next) : null,
         startSha: live.git.kind === "ok" ? live.git.tipSha : null,
         state: "starting",
+        settles,
         createdAt: this.#at(),
       });
       return next;
@@ -1063,6 +1069,22 @@ export class Reviews {
         this.#changed(id);
         return ok(null);
       }
+      case "update_all": {
+        const live = await this.#liveOf(review, project, true);
+        if (live.git.kind !== "ok") return fail("git_unavailable", live.git.reason);
+        const listings = await this.#listings(id, project.repoPath, live, this.#items(id), await this.#threads(id, project.repoPath, live));
+        const due = listings.filter(rewritable);
+        if (due.length === 0) return fail("invalid_action", "No item's words are behind the code without a thread on it already.");
+        // Rewriting words changes no code, so each runs where the tip is checked out when a checkout has it, as the New
+        // review dialog's thread does, and in a worktree of its own otherwise.
+        const mode: ThreadMode = live.tipCheckout === null ? "worktree" : "tip";
+        for (const item of due) {
+          const started = this.#start(review, project, live, { kind: "item", item: item.id }, `${REWRITE_MESSAGE} ${SETTLES_MESSAGE}`, mode, true);
+          if (!started.ok) return started;
+        }
+        this.#changed(id);
+        return ok(null);
+      }
       case "retry_start": {
         const row = threadRow(action.thread);
         if (row === null) return noThread(action.thread);
@@ -1244,7 +1266,7 @@ export class Reviews {
     const byPath = new Map(live.files.map((f) => [f.path, f]));
     const covered = new Set(items.flatMap((i) => i.content.files));
     const thread: AgentThread | null =
-      row === null ? null : { n: row.n, scope: scopeOf(row), mode: row.mode, branch: row.mode === "worktree" ? row.branch : review.tip, message: row.message, closed: row.state === "closed" };
+      row === null ? null : { n: row.n, scope: scopeOf(row), mode: row.mode, branch: row.mode === "worktree" ? row.branch : review.tip, message: row.message, closed: row.state === "closed", settles: row.settles };
     const scope = thread?.scope ?? null;
     // A settled review takes no commit, so it has no command to run next. Neither has a thread whose item is gone. A
     // dive writes no item: one in progress asks or lands, and one that is over has nothing left to run. Its file is
@@ -1454,6 +1476,7 @@ export class Reviews {
     const position = new Map(order.map((item, index) => [item, index]));
     const reorder = listed.length > 0 || created.length > 0;
     const at = this.#at();
+    const settles = thread !== null && thread.settles && thread.state !== "closed" && thread.item !== null && copy.items.some((i) => i.id === thread.item);
     // A tighten thread rewrites an item's words and reads no code. So an item whose files it leaves alone keeps the
     // fingerprint its words were written against, and one that was behind the code still reads behind.
     const describedRev = (item: ParsedItem): string | null => {
@@ -1481,8 +1504,10 @@ export class Reviews {
       for (const r of restamped) this.#store.restamp(id, r.item, r.n, r.rev);
       if (reorder) for (const i of existing) if (position.get(i.row.id) !== i.row.position) this.#store.setPosition(id, i.row.id, position.get(i.row.id) ?? i.row.position);
       if (thread !== null && (created.length > 0 || changed.length > 0 || restamped.length > 0)) this.#store.updateThread(id, thread.n, { activeAt: at });
+      // Update all's thread was started to rewrite its item, and nobody reads it, so the commit that writes the item is its end.
+      if (settles) this.#store.updateThread(id, thread.n, { state: "closed", closedAt: at });
     });
-    if (created.length > 0 || changed.length > 0 || chapters || path || restamped.length > 0 || reorder) this.#changed(id);
+    if (created.length > 0 || changed.length > 0 || chapters || path || restamped.length > 0 || reorder || settles) this.#changed(id);
     return ok(result);
   }
 

@@ -380,7 +380,7 @@ export type ThreadPurpose =
 
 export type ThreadScope = { readonly kind: "item"; readonly item: ItemId } | { readonly kind: "review"; readonly purpose: ThreadPurpose };
 
-/** What a thread's row stores. A start, Rob and the removal of its item change it. Nothing git says is ever written to it. */
+/** What a thread's row stores. A start, Rob, the removal of its item and an Update all thread's own commit change it. Nothing git says is ever written to it. */
 export type ThreadState = "starting" | "started" | "start_failed" | "closed";
 
 /**
@@ -425,6 +425,8 @@ export type ThreadView = {
   readonly mode: ThreadMode;
   /** A worktree thread's own branch, or the tip ref. */
   readonly branch: string | null;
+  /** Update all started it: the commit that rewrites its item closes it, and its agent settles its T3 thread. */
+  readonly settles: boolean;
   readonly phase: ThreadPhase;
   /** Null for a thread on the tip branch, and when git can't say. */
   readonly work: BranchWork | null;
@@ -713,6 +715,11 @@ export type RobAction =
   | { readonly kind: "approve"; readonly item: ItemId }
   | { readonly kind: "unapprove"; readonly item: ItemId }
   | { readonly kind: "start_thread"; readonly scope: ThreadScope; readonly message: string; readonly mode: ThreadMode }
+  /**
+   * Starts a thread on each item whose words are behind the code and that has no open thread, to bring its words up to
+   * date. Nobody reads them: the commit that rewrites the item closes its thread, and the agent settles its T3 thread.
+   */
+  | { readonly kind: "update_all" }
   /** Tries a start that failed again, with the same message. */
   | { readonly kind: "retry_start"; readonly thread: ThreadN }
   | { readonly kind: "close_thread"; readonly thread: ThreadN }
@@ -756,6 +763,8 @@ export type AgentThread = {
   readonly message: string | null;
   /** Whether the thread is stored as closed, as it is once Rob closes it, its item is approved or removed, or its review is settled. A closed thread's branch never makes an item `pending`. */
   readonly closed: boolean;
+  /** Update all started it. Its agent commits the item, then settles its own T3 thread, and the commit closes it here. */
+  readonly settles: boolean;
 };
 
 export type AgentItem = {

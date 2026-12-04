@@ -141,6 +141,10 @@ const MIGRATIONS: readonly Migration[] = [
   `
   ALTER TABLE dive ADD COLUMN diff_json TEXT;
   `,
+  // A thread Update all started: its agent settles its own T3 thread once its commit lands, and that commit closes it.
+  `
+  ALTER TABLE thread ADD COLUMN settles INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 type Row = Record<string, unknown>;
@@ -182,12 +186,14 @@ export type ThreadRow = {
   readonly error: string | null;
   /** The thread's page in T3, as T3 gave it when the app asked. */
   readonly link: string | null;
+  /** Started by Update all: nobody reads it, so the commit that rewrites its item closes it and its agent settles its T3 thread. */
+  readonly settles: boolean;
   readonly createdAt: string;
   readonly closedAt: string | null;
   readonly activeAt: string;
 };
 
-export type NewThread = Pick<ThreadRow, "review" | "n" | "item" | "purpose" | "threadId" | "title" | "message" | "mode" | "branch" | "startSha" | "state" | "createdAt">;
+export type NewThread = Pick<ThreadRow, "review" | "n" | "item" | "purpose" | "threadId" | "title" | "message" | "mode" | "branch" | "startSha" | "state" | "settles" | "createdAt">;
 
 const reviewOf = (r: Row): ReviewSummary => ({
   id: str(r.id) as ReviewId,
@@ -215,6 +221,7 @@ const threadOf = (r: Row): ThreadRow => ({
   state: str(r.state) as ThreadState,
   error: strOrNull(r.error),
   link: strOrNull(r.link),
+  settles: num(r.settles) === 1,
   createdAt: str(r.created_at),
   closedAt: strOrNull(r.closed_at),
   activeAt: str(r.active_at),
@@ -557,8 +564,8 @@ export class Store {
   }
   insertThread(t: NewThread): void {
     this.#run(
-      `INSERT INTO thread(review_id, n, item_id, purpose, thread_id, title, message, mode, branch, start_sha, state, created_at, active_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO thread(review_id, n, item_id, purpose, thread_id, title, message, mode, branch, start_sha, state, settles, created_at, active_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       t.review,
       t.n,
       t.item,
@@ -570,6 +577,7 @@ export class Store {
       t.branch,
       t.startSha,
       t.state,
+      t.settles ? 1 : 0,
       t.createdAt,
       t.createdAt,
     );
