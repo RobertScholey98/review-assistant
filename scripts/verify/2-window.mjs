@@ -666,7 +666,7 @@ try {
   const dives = await diveSteps({ page, t3, seed, env, shot, say, same, openItem, at: (text) => (step = text), openReview });
 
   // ---- comment chains ----
-  const chains = await chainSteps({ page, shot, say, same, openItem, at: (text) => (step = text), openReview, expectLog: (want) => expectedLogs.push(want) });
+  const chains = await chainSteps({ app, page, shot, say, same, openItem, at: (text) => (step = text), openReview, expectLog: (want) => expectedLogs.push(want) });
 
   step = "a second open thread whose branch isn't merged";
   const second = startedOn("errors-say-what-failed");
@@ -810,7 +810,7 @@ try {
   say("a settled item shows its landed dives with Open in T3, and offers no dive action, no button on a selection and nothing on D");
 
   step = "a settled item's chains";
-  await settledChains({ page, shot, same, openItem }, chains);
+  await settledChains({ app, page, shot, same, openItem }, chains);
   say("a settled item shows its chains and their words, and offers no box, no Approve, no Comment and nothing on C");
 
   step = "bringing the review back";

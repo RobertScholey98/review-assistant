@@ -191,7 +191,7 @@ function pillPlace(box: DOMRect, root: HTMLElement): Place & { readonly above: b
 }
 
 /** Paints the words a dive's chat or a comment's box is about, or takes the paint away. */
-export function paint(layer: "dive" | "comment", words: readonly Range[] | null): void {
+export function paint(layer: "dive" | "comment" | "chain", words: readonly Range[] | null): void {
   if (!("highlights" in CSS)) return;
   if (words === null) CSS.highlights.delete(layer);
   else CSS.highlights.set(layer, new Highlight(...words));

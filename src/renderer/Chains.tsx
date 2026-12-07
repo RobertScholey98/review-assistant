@@ -1,5 +1,5 @@
 import { Check, ChevronDown, CircleCheck, MessageSquareMore, MessageSquarePlus, MessageSquareReply, MessageSquareText, X, type LucideIcon } from "lucide-react";
-import { createContext, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type ComponentProps, type FocusEvent, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { Button } from "@/components/ui/button";
 import { SubmitKey } from "@/components/ui/kbd";
 import { OverlayPanel, PopoverFooter } from "@/components/ui/popover";
@@ -11,7 +11,7 @@ import { SECTION_HEADING, type ChainAnchor, type ChainN, type ChainState, type C
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import { commentDraftsOf } from "./chainDrafts";
-import { anchorOf, chainName, chainSection, draftKey, entryWho, findQuote, indexWords, stack, type Commenting, type DraftFor, type SelectionAnchor } from "./chainPage";
+import { anchorOf, chainLayout, chainName, chainSection, draftKey, entryWho, findQuote, indexWords, stack, type ChainLayout, type Commenting, type DraftFor, type SelectionAnchor } from "./chainPage";
 import { sendOnChord } from "./Composer";
 import { FromDiff, NO_WORDS, paint, placeUnder, useCaret, useLeft, where, type Place } from "./Dives";
 import { failedTitle, type Notice } from "./notice";
@@ -30,6 +30,9 @@ const CHAIN_LOOK: Record<ChainState, { readonly tone: Tone; readonly icon: Lucid
 /** The height of a marker, an `icon-xs` button, which the strip stacks them by. */
 const MARKER = 24;
 const MARKER_GAP = 4;
+/** The gap between two chains stacked in the margin, and the gap between the page's edge and the margin. */
+const MARGIN_GAP = 8;
+const MARGIN_INSET = 16;
 /** The gap between the words a card quotes, or its marker, and the card under them. */
 const CARD_GAP = 6;
 
@@ -139,6 +142,13 @@ function RequestBox({
   );
 }
 
+/** Escape in a box or a card tucks it away or closes it, and goes no further, so the viewer beside the page stays open. */
+const onEscape = (close: () => void) => (e: KeyboardEvent<HTMLElement>) => {
+  if (e.key !== "Escape") return;
+  e.stopPropagation();
+  close();
+};
+
 /** The comment box that is open: what its chain would be about, where it sits, and what takes the focus back once it is tucked away. */
 type Box = { readonly id: number; readonly about: SelectionAnchor; readonly at: Place; readonly surface: HTMLElement | null; readonly back: HTMLElement | null };
 
@@ -161,12 +171,7 @@ function CommentBox({ open, onConfirm, onTuck }: { open: Box; onConfirm: (text: 
       aria-labelledby={heading}
       aria-describedby={quote}
       style={{ top: open.at.top, left: left ?? 0, visibility: left === null ? "hidden" : undefined }}
-      onKeyDown={(e) => {
-        if (e.key !== "Escape") return;
-        // The box keeps its own Escape, so the viewer beside the page stays open.
-        e.stopPropagation();
-        onTuck();
-      }}
+      onKeyDown={onEscape(onTuck)}
       data-no-dive
       data-chain-box={open.about.kind}
     >
@@ -259,12 +264,25 @@ function NextWords({ chain, hint, boxRef }: { chain: ChainView; hint?: string; b
   return <RequestBox draft={{ kind: "chain", n: chain.n }} confirm={(text) => chains.request(chain.n, text)} label={`Your next words on the ${chainName(chain)}`} placeholder="Say more, or answer the reply" hint={hint} boxRef={boxRef} grows />;
 }
 
+function CloseButton({ onClose }: { onClose: () => void }) {
+  return (
+    <Hint label="Close" shortcut="Esc" side="top" align="end">
+      <Button variant="ghost" size="icon-xs" aria-label="Close" onClick={onClose} data-chain-close>
+        <X aria-hidden />
+      </Button>
+    </Hint>
+  );
+}
+
+/** What a card does as the focus comes and goes: the card that holds it paints the words its chain quotes. */
+type Paints = { readonly onFocus: () => void; readonly onBlur: (e: FocusEvent<HTMLElement>) => void };
+
 /**
  * A chain's card over the content, which its marker opens. It opens under the words it quotes, as the comment box does,
  * so they stay in sight, or under its marker when the page doesn't draw them. It is a dialog that is not modal. Esc and
  * a press outside close it, and its box's words wait.
  */
-function ChainCard({ chain, at, onClose }: { chain: ChainView; at: Place; onClose: () => void }) {
+function ChainCard({ chain, at, paints, onClose }: { chain: ChainView; at: Place; paints: Paints; onClose: () => void }) {
   const id = useId();
   const heading = `${id}-heading`;
   const { ref: panel, left } = useLeft(at.x, 0);
@@ -283,11 +301,8 @@ function ChainCard({ chain, at, onClose }: { chain: ChainView; at: Place; onClos
       aria-labelledby={heading}
       tabIndex={-1}
       style={{ top: at.top, left: left ?? 0, visibility: placed ? undefined : "hidden" }}
-      onKeyDown={(e) => {
-        if (e.key !== "Escape") return;
-        e.stopPropagation();
-        onClose();
-      }}
+      onKeyDown={onEscape(onClose)}
+      {...paints}
       data-no-dive
       data-chain-card={chain.n}
     >
@@ -299,11 +314,7 @@ function ChainCard({ chain, at, onClose }: { chain: ChainView; at: Place; onClos
           </h2>
         }
       >
-        <Hint label="Close" shortcut="Esc" side="top" align="end">
-          <Button variant="ghost" size="icon-xs" aria-label="Close" onClick={onClose} data-chain-close>
-            <X aria-hidden />
-          </Button>
-        </Hint>
+        <CloseButton onClose={onClose} />
       </ChainHead>
       <ChainWords chain={chain} />
       <NextWords chain={chain} hint="Esc closes this" boxRef={box} />
@@ -311,35 +322,50 @@ function ChainCard({ chain, at, onClose }: { chain: ChainView; at: Place; onClos
   );
 }
 
-/** Where a chain's marker sits, level with its quote or at the top of its section, and where its card opens. */
-type Spot = { readonly top: number; readonly at: "quote" | "section"; readonly card: Place };
+/** Where a chain sits: level with its quote, or at the top of its section. */
+type Spot = { readonly top: number; readonly at: "quote" | "section" };
 
-/** A chain's marker on the content's edge, which opens its card. Its name says the chain's state and the words it quotes. */
-function ChainMarker({ chain, spot, open, onToggle }: { chain: ChainView; spot: Spot; open: boolean; onToggle: () => void }) {
+/**
+ * A chain's marker, which opens its card: on the content's edge, or in the margin for an approved chain. Its name says
+ * the chain's state and the words it quotes. Only a marker on the edge opens a dialog.
+ */
+function ChainMarker({ chain, at, open, dialog, onToggle }: { chain: ChainView; at: Spot["at"] | undefined; open: boolean; dialog: boolean; onToggle: () => void }) {
   const look = CHAIN_LOOK[chain.state];
   const name = `${CHAIN_STATE_LABEL[chain.state]} ${chainName(chain)}`;
   return (
     // No hint: the marker takes the focus once its chain starts, and a hint would cover the words it marks.
-    <div className="absolute right-0" style={{ top: spot.top }} data-no-dive>
-      <Button variant="outline" size="icon-xs" aria-label={name} aria-expanded={open} aria-haspopup="dialog" onClick={onToggle} data-chain-marker={chain.n} data-chain-state={chain.state} data-marker-at={spot.at}>
-        <look.icon aria-hidden className={TONE_TEXT[look.tone]} />
-      </Button>
-    </div>
+    <Button variant="outline" size="icon-xs" aria-label={name} aria-expanded={open} aria-haspopup={dialog ? "dialog" : undefined} onClick={onToggle} data-chain-marker={chain.n} data-chain-state={chain.state} data-marker-at={at}>
+      <look.icon aria-hidden className={TONE_TEXT[look.tone]} />
+    </Button>
   );
 }
 
-// ---- the item's foot ----
-
-/** A chain about the whole item, as a card in the Comments section. */
-function ItemChain({ chain }: { chain: ChainView }) {
+/**
+ * A chain as a card in the page: under Comments for one about the whole item, and in the margin for one on a selection.
+ * An approved chain's card in the margin, which its marker opened, closes with Esc and its close button.
+ */
+function ChainItem({ chain, onClose, className, ...props }: { chain: ChainView; onClose?: () => void } & ComponentProps<"li">) {
   return (
-    <li className="grid min-w-0 gap-3 rounded-md p-3 ring-1 ring-border" data-chain-card={chain.n}>
-      <ChainHead chain={chain} heading={<h3 className="sr-only">{chainName(chain)}</h3>} />
+    <li
+      className={cn("grid min-w-0 gap-3 rounded-md p-3 ring-1 ring-border", className)}
+      onKeyDown={onClose === undefined ? undefined : onEscape(onClose)}
+      data-chain-card={chain.n}
+      {...props}
+    >
+      <ChainHead chain={chain} heading={<h3 className="sr-only">{chainName(chain)}</h3>}>
+        {onClose !== undefined && (
+          <div className="ml-auto">
+            <CloseButton onClose={onClose} />
+          </div>
+        )}
+      </ChainHead>
       <ChainWords chain={chain} />
       <NextWords chain={chain} />
     </li>
   );
 }
+
+// ---- the item's foot ----
 
 /**
  * The foot of the item's content, after the folds and before Threads: each chain about the whole item, then a box that
@@ -356,7 +382,7 @@ export function CommentsFoot({ item }: { item: ItemView }) {
       {whole.length > 0 && (
         <ul className="grid min-w-0 gap-2" data-comments-list>
           {whole.map((chain) => (
-            <ItemChain key={chain.n} chain={chain} />
+            <ChainItem key={chain.n} chain={chain} />
           ))}
         </ul>
       )}
@@ -393,11 +419,11 @@ function textsIn(section: Element): Text[] {
   return texts;
 }
 
-/** Where a chain on a selection wants its marker, in viewport pixels, and the box of the words it quotes when the page draws them. */
-type Want = { readonly top: number; readonly quote: DOMRect | null };
+/** Where a chain on a selection wants to sit, in viewport pixels, and the words it quotes when the page draws them. */
+type Want = { readonly top: number; readonly quote: Range | null };
 
 /**
- * Where each chain on a selection in one section wants its marker: level with the first line of its words while the
+ * Where each chain on a selection in one section wants to sit: level with the first line of its words while the
  * section draws them, or else at the section's top. A section the page leaves out puts them at the top of Comments. The
  * section's words are read once, for every chain in it.
  */
@@ -414,24 +440,45 @@ function wantsIn(root: HTMLElement, id: SectionId, abouts: readonly (readonly [C
     const range = document.createRange();
     range.setStart(first, hit.start.offset);
     range.setEnd(last, hit.end.offset + 1);
-    return [n, { top: (range.getClientRects()[0] ?? range.getBoundingClientRect()).top, quote: range.getBoundingClientRect() }];
+    return [n, { top: (range.getClientRects()[0] ?? range.getBoundingClientRect()).top, quote: range }];
   });
 }
 
-const sameSpots = (a: ReadonlyMap<ChainN, Spot>, b: ReadonlyMap<ChainN, Spot>): boolean =>
-  a.size === b.size &&
-  [...a].every(([n, spot]) => {
-    const other = b.get(n);
-    return other?.top === spot.top && other.at === spot.at && other.card.top === spot.card.top && other.card.x === spot.card.x;
+/** Whether the margin fits beside the page, from the width of the pane's column the page is centred in. */
+function layoutOf(page: HTMLElement, pane: HTMLElement | null, card: number): ChainLayout {
+  if (pane === null) return "markers";
+  const column = getComputedStyle(pane);
+  return chainLayout({ column: pane.clientWidth - Number.parseFloat(column.paddingLeft) - Number.parseFloat(column.paddingRight), page: page.offsetWidth, card, gap: MARGIN_INSET });
+}
+
+/** How the layer draws its chains on selections, where each sits, and where the card open over the content sits. */
+type Placed = { readonly layout: ChainLayout; readonly spots: ReadonlyMap<ChainN, Spot>; readonly opened: { readonly n: ChainN; readonly at: Place } | null };
+
+const samePlaced = (a: Placed, b: Placed): boolean =>
+  a.layout === b.layout &&
+  a.opened?.n === b.opened?.n &&
+  a.opened?.at.top === b.opened?.at.top &&
+  a.opened?.at.x === b.opened?.at.x &&
+  a.spots.size === b.spots.size &&
+  [...a.spots].every(([n, spot]) => {
+    const other = b.spots.get(n);
+    return other?.top === spot.top && other.at === spot.at;
   });
+
+const markerOf = (n: ChainN) => `[data-chain-marker="${n}"]`;
+const marginCardOf = (n: ChainN) => `[data-chain-margin] [data-chain-card="${n}"]`;
+/** A chain as one layout draws it. The old layout is still drawn as the switch is seen, so each looks only in its own place. */
+const drawnIn = (layout: ChainLayout, n: ChainN) => (layout === "margin" ? `[data-chain-margin] ${markerOf(n)}, ${marginCardOf(n)}` : `[data-chain-strip] ${markerOf(n)}`);
 
 /** What the item page asks of the chain layer from outside it: a selection the dive layer read, for a comment's box. */
 export type ChainHandle = { comment(from: Commenting): void };
 
 /**
- * Everything about an item's comment chains that no one section owns: the comment box, a marker on the content's edge for
- * each chain on a selection, the card a marker opens, and what a screen reader is told. Comments and Answer draw
- * themselves through `CommentsFoot` and `AnswerButton`. The strip down the right holds the markers.
+ * Everything about an item's comment chains that no one section owns: the comment box, each chain on a selection, and
+ * what a screen reader is told. A column with room for the margin right of the page shows each such chain there as its
+ * card, folded to a marker while approved. A narrower one gives each a marker in the strip down the content's right
+ * edge, which opens its card over the content. Comments and Answer draw themselves through `CommentsFoot` and
+ * `AnswerButton`.
  */
 export function ChainLayer({
   api,
@@ -462,14 +509,19 @@ export function ChainLayer({
   const marked = item.chains.flatMap((chain) => (chain.anchor.kind === "item" ? [] : [{ chain, about: chain.anchor }]));
   const [box, setBox] = useState<Box | null>(null);
   const [card, setCard] = useState<ChainN | null>(null);
-  const [places, setPlaces] = useState<ReadonlyMap<ChainN, Spot>>(new Map());
+  const [placed, setPlaced] = useState<Placed>({ layout: "markers", spots: new Map(), opened: null });
+  const { layout, spots } = placed;
   const [said, setSaid] = useState({ text: "", turn: 0 });
   const ids = useRef(0);
-  /** The chain whose marker takes the focus once the page shows it. */
-  const focusNext = useRef<ChainN | null>(null);
+  /** What takes the focus once the page shows it: a chain's marker, or its card in the margin. */
+  const focusNext = useRef<string | null>(null);
+  /** The words each chain on a selection quotes, while the page draws them. */
+  const quotes = useRef(new Map<ChainN, Range>());
+  /** The chain whose words are painted while its card holds the focus. */
+  const painted = useRef<ChainN | null>(null);
   // What the listeners read, as it stands now.
-  const state = useRef({ box, card, marked });
-  state.current = { box, card, marked };
+  const state = useRef({ box, card, marked, layout });
+  state.current = { box, card, marked, layout };
 
   const say = (text: string) => setSaid((before) => ({ text, turn: before.turn + 1 }));
 
@@ -495,12 +547,13 @@ export function ChainLayer({
   const begin = async (about: ChainAnchor, text: string): Promise<{ readonly refused: string } | { readonly chain: ChainN }> => {
     const result = await api.startChain(reviewId, { about, text });
     if (!result.ok) return { refused: result.error.message };
-    say(about.kind === "section" || about.kind === "diff" ? `Comment added. Its marker sits by ${SECTION_HEADING[chainSection(about)]}.` : "Comment added under Comments.");
+    const sits = state.current.layout === "margin" ? "card" : "marker";
+    say(about.kind === "section" || about.kind === "diff" ? `Comment added. Its ${sits} sits by ${SECTION_HEADING[chainSection(about)]}.` : "Comment added under Comments.");
     refresh();
     return { chain: result.data.chain };
   };
   const refusal = (why: string) => `${failedTitle("comment")}. ${why}`;
-  /** The comment box's start: the box goes once its chain starts, and the focus to the chain's marker or back to the diff. */
+  /** The comment box's start: the box goes once its chain starts, and the focus to the chain or back to the diff. */
   const startFrom = async (open: Box, text: string): Promise<string | null> => {
     const done = await begin(open.about, text);
     const still = state.current.box?.id === open.id;
@@ -513,7 +566,7 @@ export function ChainLayer({
       paint("comment", null);
       setBox(null);
       if (open.surface !== null) open.surface.closest<HTMLElement>("[data-viewer-body]")?.focus({ preventScroll: true });
-      else focusNext.current = done.chain;
+      else focusNext.current = `${markerOf(done.chain)}, ${marginCardOf(done.chain)}`;
     }
     return null;
   };
@@ -523,7 +576,10 @@ export function ChainLayer({
   const toggle = (n: ChainN) => {
     setBox(null);
     paint("comment", null);
-    setCard((open) => (open === n ? null : n));
+    const opening = state.current.card !== n;
+    setCard(opening ? n : null);
+    // In the margin the card takes its marker's place, so the focus goes on to the card.
+    if (opening && state.current.layout === "margin") focusNext.current = marginCardOf(n);
   };
   const closeCard = () => {
     const n = state.current.card;
@@ -531,8 +587,22 @@ export function ChainLayer({
     // Ask for this chain's card: the cards under Comments come earlier in the page.
     const inside = frame.current?.querySelector(`[data-chain-card="${n}"]`)?.contains(document.activeElement) === true;
     setCard(null);
-    if (inside) frame.current?.querySelector<HTMLElement>(`[data-chain-marker="${n}"]`)?.focus({ preventScroll: true });
+    // A card in the margin gives its place back to its marker, so the marker takes the focus once it shows.
+    if (inside) focusNext.current = markerOf(n);
   };
+  /** The card that holds the focus paints the words its chain quotes, and the paint goes with the focus. */
+  const paints = (n: ChainN): Paints => ({
+    onFocus: () => {
+      const quote = quotes.current.get(n);
+      painted.current = quote === undefined ? null : n;
+      paint("chain", quote === undefined ? null : [quote]);
+    },
+    onBlur: (e) => {
+      if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
+      painted.current = null;
+      paint("chain", null);
+    },
+  });
 
   const chains: Chains = {
     settled,
@@ -549,8 +619,13 @@ export function ChainLayer({
       return null;
     },
     approve: async (n) => {
+      const now = state.current;
+      // A card in the margin folds to its marker once its chain is approved, so the marker takes the focus.
+      const folds = now.layout === "margin" && now.card !== n && now.marked.some(({ chain }) => chain.n === n);
+      if (folds) focusNext.current = markerOf(n);
       const done = await act({ kind: "approve_chain", chain: n });
       if (done) say("Comment approved.");
+      else if (folds) focusNext.current = null;
       return done;
     },
     answer: (question, from) => {
@@ -584,66 +659,147 @@ export function ChainLayer({
   useEffect(() => {
     if (settled) tuck();
   }, [settled]);
-  useEffect(() => () => paint("comment", null), []);
+  useEffect(
+    () => () => {
+      paint("comment", null);
+      paint("chain", null);
+    },
+    [],
+  );
 
-  // ---- where the markers sit ----
+  // ---- where the chains sit ----
 
+  /** The pane the page is centred in, and the width of a card in the margin, read once for the layer. */
+  const column = useRef<{ readonly pane: HTMLElement | null; readonly card: number } | null>(null);
   const measure = () => {
     const root = frame.current;
+    const { pane, card: cardWidth } = column.current ?? { pane: null, card: 0 };
     if (root === null) return;
     const origin = root.getBoundingClientRect();
+    const layout = layoutOf(root, pane, cardWidth);
+    const now = state.current;
+    // Each layout draws a chain as a different element, so a switch closes the open card, and the focus in a chain's
+    // card or marker goes on to that chain as the new layout draws it.
+    const moved = layout !== now.layout;
+    if (moved) {
+      const held = document.activeElement?.closest<HTMLElement>("[data-chain-card], [data-chain-marker]");
+      const n = held != null && root.contains(held) ? (held.dataset.chainCard ?? held.dataset.chainMarker) : undefined;
+      const chain = now.marked.find(({ chain }) => String(chain.n) === n)?.chain;
+      if (chain !== undefined) focusNext.current = drawnIn(layout, chain.n);
+      setCard(null);
+    }
     const bySection = new Map<SectionId, [ChainN, SelectionAnchor][]>();
-    for (const { chain, about } of state.current.marked) {
+    for (const { chain, about } of now.marked) {
       const id = chainSection(about);
       bySection.set(id, [...(bySection.get(id) ?? []), [chain.n, about]]);
     }
     const wants = new Map([...bySection].flatMap(([id, abouts]) => wantsIn(root, id, abouts)));
+    quotes.current = new Map([...wants].flatMap(([n, want]) => (want.quote === null ? [] : [[n, want.quote] as const])));
+    // In the margin each chain is as tall as its card or marker was drawn. One not drawn yet counts as a marker, and the
+    // measure after it is drawn stacks it by its own height.
+    const height = (n: ChainN) => (layout === "margin" ? root.querySelector<HTMLElement>(`[data-margin-chain="${n}"]`)?.offsetHeight : undefined) ?? MARKER;
     const tops = stack(
-      [...wants].map(([key, want]) => ({ key, top: Math.round(want.top - origin.top), height: MARKER })),
-      MARKER_GAP,
+      [...wants].map(([key, want]) => ({ key, top: Math.round(want.top - origin.top), height: height(key) })),
+      layout === "margin" ? MARGIN_GAP : MARKER_GAP,
     );
-    const next = new Map(
-      [...tops].map(([n, top]): [ChainN, Spot] => {
-        const quote = wants.get(n)?.quote ?? null;
-        // A card opens under the words it quotes, or under its marker at the strip's end.
-        const card = quote === null ? { top: top + MARKER + CARD_GAP, x: root.clientWidth } : { top: Math.round(quote.bottom - origin.top + CARD_GAP), x: Math.round(quote.left + quote.width / 2 - origin.left) };
-        return [n, { top, at: quote === null ? "section" : "quote", card }];
-      }),
-    );
-    setPlaces((before) => (sameSpots(before, next) ? before : next));
+    const spots = new Map([...tops].map(([n, top]): [ChainN, Spot] => [n, { top, at: wants.get(n)?.quote == null ? "section" : "quote" }]));
+    // A card over the content opens under the words it quotes, or under its marker at the strip's end.
+    const open = layout === "markers" && !moved ? now.card : null;
+    const openTop = open === null ? undefined : tops.get(open);
+    const quote = open === null ? null : (wants.get(open)?.quote?.getBoundingClientRect() ?? null);
+    const opened =
+      open === null || openTop === undefined
+        ? null
+        : { n: open, at: quote === null ? { top: openTop + MARKER + CARD_GAP, x: root.clientWidth } : { top: Math.round(quote.bottom - origin.top + CARD_GAP), x: Math.round(quote.left + quote.width / 2 - origin.left) } };
+    const next = { layout, spots, opened };
+    setPlaced((before) => (samePlaced(before, next) ? before : next));
   };
-  // Every render may move a quote: a fold opened or shut, or the item's words rewritten. A picture that loads or a
-  // column that narrows moves them with no render, and the frame's size says so.
-  useLayoutEffect(measure);
+  // Every render may move a quote: a fold opened or shut, or the item's words rewritten. A picture that loads, a dive
+  // row that changes, a column that narrows or a card whose box grows moves them with no render here, and a size says so.
+  const sizes = useRef<ResizeObserver | null>(null);
   useLayoutEffect(() => {
     const root = frame.current;
     if (root === null) return;
-    const sizes = new ResizeObserver(measure);
-    sizes.observe(root);
-    return () => sizes.disconnect();
+    column.current = { pane: root.closest<HTMLElement>("[data-slot='scroll-pane']"), card: Number.parseFloat(getComputedStyle(root).getPropertyValue("--spacing-margin")) };
+    const watch = new ResizeObserver(() => measure());
+    sizes.current = watch;
+    watch.observe(root);
+    if (column.current.pane !== null) watch.observe(column.current.pane);
+    return () => watch.disconnect();
   }, []);
-  // The viewer can take away the place a box sits in. The box is tucked away then.
+  useLayoutEffect(measure);
+  /** Each chain in the margin is watched while it is drawn. */
+  const watchChain = useCallback((el: HTMLLIElement | null) => {
+    const watch = sizes.current;
+    if (el === null || watch === null) return;
+    watch.observe(el);
+    return () => watch.unobserve(el);
+  }, []);
   useLayoutEffect(() => {
+    // The viewer can take away the place a box sits in. The box is tucked away then.
     if (box?.surface != null && !box.surface.isConnected) tuck();
+    // A card that folded to its marker with the focus in it takes its paint with it.
+    const shown = painted.current;
+    if (shown !== null && frame.current?.querySelector(`[data-chain-card="${shown}"]`)?.contains(document.activeElement) !== true) {
+      painted.current = null;
+      paint("chain", null);
+    }
     const next = focusNext.current;
     if (next === null) return;
-    const marker = frame.current?.querySelector<HTMLElement>(`[data-chain-marker="${next}"]`);
-    if (marker == null) return;
-    focusNext.current = null;
-    marker.focus({ preventScroll: true });
+    const target = frame.current?.querySelector<HTMLElement>(next);
+    if (target == null) return;
+    target.focus({ preventScroll: true });
+    // A card is drawn out of sight until it is placed, and takes no focus until then.
+    if (target.contains(document.activeElement)) focusNext.current = null;
   });
 
-  const opened = card === null ? undefined : marked.find(({ chain }) => chain.n === card)?.chain;
-  const openSpot = card === null ? undefined : places.get(card);
+  /** A chain in the margin is its card, folded to a marker while it is approved and its card is shut. */
+  const folded = (chain: ChainView) => chain.state === "approved" && card !== chain.n;
+  const top = (n: ChainN) => spots.get(n)?.top ?? 0;
+  const opened = placed.opened !== null && placed.opened.n === card ? marked.find(({ chain }) => chain.n === card)?.chain : undefined;
   return (
-    <div ref={frame} className="relative grid min-w-0 gap-4 pr-8" data-chain-layer>
+    <div ref={frame} className="relative grid min-w-0 gap-4 pr-8" data-chain-layer={layout}>
       <ChainContext.Provider value={chains}>
         {children}
-        {marked.map(({ chain }) => {
-          const spot = places.get(chain.n);
-          return spot === undefined ? null : <ChainMarker key={chain.n} chain={chain} spot={spot} open={card === chain.n} onToggle={() => toggle(chain.n)} />;
-        })}
-        {opened !== undefined && openSpot !== undefined && <ChainCard key={opened.n} chain={opened} at={openSpot.card} onClose={closeCard} />}
+        {layout === "markers" &&
+          marked.map(({ chain }) => {
+            const spot = spots.get(chain.n);
+            return spot === undefined ? null : (
+              <div key={chain.n} className="absolute right-0" style={{ top: spot.top }} data-no-dive data-chain-strip>
+                <ChainMarker chain={chain} at={spot.at} open={card === chain.n} dialog onToggle={() => toggle(chain.n)} />
+              </div>
+            );
+          })}
+        {layout === "margin" && marked.length > 0 && (
+          <ul aria-label="Comments beside the item" className="absolute inset-y-0 w-margin" style={{ left: `calc(100% + ${MARGIN_INSET}px)` }} data-no-dive data-chain-margin>
+            {/* Drawn top down, so Tab walks the margin in the order it reads. */}
+            {[...marked]
+              .sort((a, b) => top(a.chain.n) - top(b.chain.n))
+              .map(({ chain }) => {
+                const spot = spots.get(chain.n);
+                // A chain not placed yet is drawn out of sight, so the next measure has its height.
+                const at = { top: spot?.top ?? 0, visibility: spot === undefined ? "hidden" : undefined } as const;
+                return folded(chain) ? (
+                  <li key={chain.n} ref={watchChain} className="absolute inset-x-0 flex" style={at} data-margin-chain={chain.n}>
+                    <ChainMarker chain={chain} at={spot?.at} open={false} dialog={false} onToggle={() => toggle(chain.n)} />
+                  </li>
+                ) : (
+                  <ChainItem
+                    key={chain.n}
+                    ref={watchChain}
+                    chain={chain}
+                    onClose={card === chain.n && chain.state === "approved" ? closeCard : undefined}
+                    tabIndex={-1}
+                    className="absolute inset-x-0 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    style={at}
+                    {...paints(chain.n)}
+                    data-margin-chain={chain.n}
+                  />
+                );
+              })}
+          </ul>
+        )}
+        {opened !== undefined && placed.opened !== null && <ChainCard key={opened.n} chain={opened} at={placed.opened.at} paints={paints(opened.n)} onClose={closeCard} />}
         {box !== null && !settled && where(<CommentBox key={box.id} open={box} onConfirm={(text) => startFrom(box, text)} onTuck={tuck} />, box.surface)}
       </ChainContext.Provider>
       <p aria-live="polite" className="sr-only" data-no-dive data-chain-live>

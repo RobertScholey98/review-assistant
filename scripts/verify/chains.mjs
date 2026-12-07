@@ -1,18 +1,24 @@
 // The comment chain steps of npm run verify:2, in the real window. The user selects words and finds Dive deeper and
 // Comment, starts a chain with C and reads its marker beside the quote, opens its card, adds words, approves, and adds
 // words again. They start a chain about the whole item, one from the viewer's diff and one from Answer, have a start
-// refused, and shut the fold a chain was made in. A settled review shows its chains and takes nothing.
+// refused, and shut the fold a chain was made in. In a window wide enough for the margin they read chains as cards
+// beside their quotes, stacked, folded to a marker once approved, and back to markers while the viewer narrows the
+// column. A settled review shows its chains and takes nothing.
 
 /** The item the chains are on: it has Risk, a question under Needs you, a For and against fold and a file in the review's diff. */
 export const CHAIN_ITEM = "spinner-busy-state";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** A window this wide, with the sidebar open, leaves room for the margin right of the page. */
+const MARGIN_WIDTH = 2000;
+const windowSize = (app) => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize());
+const resizeWindow = (app, width) => app.evaluate(({ BrowserWindow }, width) => BrowserWindow.getAllWindows()[0].setSize(width, BrowserWindow.getAllWindows()[0].getSize()[1]), width);
 
 const firstCost = "It has no reduced-motion variant yet.";
 const question = "Should the spinner stop turning under prefers-reduced-motion, or fade instead?";
 const pro = "One mark for busy, and it is announced.";
 
 /** Runs the steps and answers the chains it made, for the settled review to show. It leaves no words in any box. */
-export async function chainSteps({ page, shot, say, at, same, openItem, openReview, expectLog }) {
+export async function chainSteps({ app, page, shot, say, at, same, openItem, openReview, expectLog }) {
   const itemPage = page.locator(`[data-item-page="${CHAIN_ITEM}"]`);
   const section = (id) => itemPage.locator(`[data-section="${id}"]`);
   const pill = page.locator("[data-dive-pill]");
@@ -279,12 +285,146 @@ export async function chainSteps({ page, shot, say, at, same, openItem, openRevi
   // The folds are open on every item, so they go back as the steps found them.
   await setFold("weigh", foldsBefore.weigh);
   await setFold("files", foldsBefore.files);
+
+  await marginSteps({ app, page, shot, say, at, same, openItem, reads, focusIn });
   same(await page.evaluate(() => [...document.querySelectorAll("[data-chain-words]")].map((el) => el.value).filter((text) => text !== "")), [], "the words left in any box");
   return { marked: [risk, fromDiff, answered, inFold].sort((a, b) => a - b), whole: [wholeN] };
 }
 
+/** The item the margin steps comment on, which has no chain before them. Its summary runs over three lines. */
+const MARGIN_ITEM = "card-own-header";
+const lineOne = "A card's title now sits in a header the card draws itself";
+const lineTwo = "The title goes from 20px to 16px.";
+
+/**
+ * A window wide enough for the margin: each chain is its card beside its quote, cards stack, an approved chain folds to
+ * a marker, the card with the focus paints its quote, and the viewer narrows the column back to markers. The content
+ * keeps its place and width throughout. The window goes back to its size after.
+ */
+async function marginSteps({ app, page, shot, say, at, same, openItem, reads, focusIn }) {
+  const itemPage = page.locator(`[data-item-page="${MARGIN_ITEM}"]`);
+  const box = page.locator("[data-chain-box]");
+  const margin = itemPage.locator("[data-chain-margin]");
+  const marginCard = (n) => margin.locator(`[data-chain-card="${n}"]`);
+  const layout = () => itemPage.locator("[data-chain-layer]").getAttribute("data-chain-layer");
+  /** The item head's left edge and width, which no chain may move. */
+  const content = () => itemPage.locator("[data-item-head]").evaluate((el) => [Math.round(el.getBoundingClientRect().left), Math.round(el.getBoundingClientRect().width)]);
+  /**
+   * Finds `words` in the summary, then selects them, or with `chain` answers how far the top of that chain in the margin
+   * sits from the top of the line the words start on.
+   */
+  const inSummary = (words, chain = null) =>
+    page.evaluate(
+      ([words, chain]) => {
+        const walker = document.createTreeWalker(document.querySelector("[data-item-page] [data-item-summary]"), NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+          const at = node.data.indexOf(words);
+          if (at === -1) continue;
+          const range = document.createRange();
+          range.setStart(node, at);
+          range.setEnd(node, at + words.length);
+          if (chain !== null) return Math.round(document.querySelector(`[data-chain-margin] [data-margin-chain="${chain}"]`).getBoundingClientRect().top - range.getClientRects()[0].top);
+          getSelection().removeAllRanges();
+          getSelection().addRange(range);
+          return null;
+        }
+        throw new Error(`the summary has no "${words}"`);
+      },
+      [words, chain],
+    );
+  /** Selects `words` inside the summary and starts a chain on them with C. */
+  const comment = async (words, text) => {
+    await inSummary(words);
+    await page.locator("[data-dive-pill]").waitFor({ timeout: 5000 });
+    await page.keyboard.press("c");
+    await box.waitFor({ timeout: 5000 });
+    await page.keyboard.type(text);
+    const before = await margin.locator("[data-margin-chain]").count().catch(() => 0);
+    await page.keyboard.press("Control+Enter");
+    await box.waitFor({ state: "detached", timeout: 10_000 });
+    await reads(() => margin.locator("[data-margin-chain]").count(), before + 1, "the chains in the margin once one more starts");
+    return Number(await page.evaluate(() => document.activeElement?.closest("[data-chain-card]")?.getAttribute("data-chain-card")));
+  };
+  /** How far the top of a chain in the margin sits from the top of the summary line its quote starts on. */
+  const level = (n, words) => inSummary(words, n);
+  /** The words the chain paint covers, which a card with the focus puts on its quote. */
+  const painted = () => page.evaluate(() => (CSS.highlights.has("chain") ? [...CSS.highlights.get("chain")].map((range) => range.toString()) : []));
+  /** The top and foot of a chain in the margin, in window pixels. */
+  const edgesOf = (n) =>
+    margin.locator(`[data-margin-chain="${n}"]`).evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return { top: Math.round(r.top), bottom: Math.round(r.bottom) };
+    });
+
+  at("chains in the margin of a wide window");
+  const [firstWidth] = await windowSize(app);
+  await openItem(MARGIN_ITEM);
+  same(await layout(), "markers", `the layout at ${firstWidth} px`);
+  await resizeWindow(app, MARGIN_WIDTH);
+  await reads(layout, "margin", `the layout at ${MARGIN_WIDTH} px`);
+  same(await itemPage.locator("[data-chain-card], [data-chain-marker]").count(), 0, "the chains on the margin's item before any comment");
+  const bare = await content();
+
+  const first = await comment(lineOne, "Say what an untitled card draws.");
+  await focusIn(`[data-chain-margin] [data-chain-card="${first}"]`, "the new chain's card in the margin");
+  same([await level(first, lineOne), await painted()], [0, [lineOne]], "a new card in the margin: level with its quote's line, and its quote painted while it has the focus");
+  same(await content(), bare, "the content's left edge and width once a chain exists");
+  const edges = await page.evaluate(() => [document.querySelector("[data-item-page] [data-chain-layer]").getBoundingClientRect().right, document.querySelector("[data-chain-margin] [data-chain-card]").getBoundingClientRect().left]);
+  same(Math.round(edges[1] - edges[0]), 16, "the gap between the page's edge and a card in the margin");
+  await shot("chain-margin");
+  await page.evaluate(() => document.activeElement?.blur());
+  same(await painted(), [], "the paint once the focus leaves the card");
+  await say("a window wide enough shows a chain as its card in the margin, level with its quote's line, and the card with the focus paints its quote");
+
+  at("two chains on neighbouring lines");
+  const second = await comment(lineTwo, "Say why 16px.");
+  await reads(async () => (await edgesOf(second)).top - (await edgesOf(first)).bottom, 8, "the gap from the first card's foot to the second's top");
+  const wanted = await level(second, lineTwo);
+  if (wanted <= 0) throw new Error(`the second card sits ${wanted} px from its quote's line, so it never had to move under the first`);
+  await shot("chain-margin-stacked");
+  await say("a card whose quote is on the next line starts under the card above it, a gap apart");
+
+  at("an approved chain in the margin");
+  await marginCard(first).locator("[data-chain-approve]").click();
+  const folded = margin.locator(`[data-chain-marker="${first}"]`);
+  await folded.waitFor({ timeout: 10_000 });
+  await focusIn(`[data-chain-marker="${first}"]`, "the marker an approved card folded to");
+  same([await marginCard(first).count(), await folded.getAttribute("data-chain-state"), await level(first, lineOne)], [0, "approved", 0], "the approved chain, folded to a marker level with its quote");
+  await reads(async () => (await edgesOf(second)).top - (await edgesOf(first)).bottom, 8, "the second card once the first folded to a marker");
+  await folded.click();
+  await marginCard(first).waitFor();
+  await focusIn(`[data-chain-margin] [data-chain-card="${first}"]`, "the approved chain's card, opened from its marker");
+  same([await marginCard(first).locator("[data-chain-state]").innerText(), await marginCard(first).locator("[data-chain-approve]").count(), await painted()], ["Approved", 0, [lineOne]], "the approved chain's card in the margin");
+  same(await content(), bare, "the content's left edge and width with a card open");
+  await page.keyboard.press("Escape");
+  await focusIn(`[data-chain-marker="${first}"]`, "the marker, once Escape folded the card");
+  same([await marginCard(first).count(), await painted()], [0, []], "the card folded again, and its paint gone");
+  await say("Approve folds a card in the margin to a marker level with its quote, the marker opens it there, and Escape folds it again");
+
+  at("the viewer narrowing the column under an open card");
+  await folded.click();
+  await marginCard(first).waitFor();
+  await focusIn(`[data-chain-margin] [data-chain-card="${first}"]`, "the approved chain's card, opened again from its marker");
+  // A click from the script presses nothing on the page, so the focus stays in the card while the viewer narrows the column.
+  await itemPage.locator("[data-open-diffs]").evaluate((button) => button.click());
+  await page.locator("[data-viewer]").waitFor();
+  await reads(layout, "markers", "the layout with the viewer open");
+  same(await page.locator("[role='dialog'][data-chain-card]").count(), 0, "the cards over the content once the column narrowed under a card open in the margin");
+  await focusIn(`[data-chain-marker="${first}"]`, "the chain's marker, once the column narrowed under its open card");
+  same([await margin.count(), await itemPage.locator("[data-chain-marker]").evaluateAll((all) => all.map((el) => Number(el.dataset.chainMarker)).sort((a, b) => a - b))], [0, [first, second].sort((a, b) => a - b)], "the chains as markers with the viewer open");
+  await shot("chain-margin-narrow");
+  await page.locator("[data-viewer-close]").click();
+  await page.locator("[data-viewer]").waitFor({ state: "detached" });
+  await reads(layout, "margin", "the layout once the viewer shuts");
+  same([await marginCard(second).count(), await margin.locator(`[data-chain-marker="${first}"]`).count(), await content()], [1, 1, bare], "the margin again once the viewer shuts, with the content where it was");
+  await say("opening the viewer narrows the column so the chains fold to markers and a card open in the margin closes with the focus on its marker, and shutting the viewer brings the margin back");
+
+  await resizeWindow(app, firstWidth);
+  await reads(layout, "markers", `the layout back at ${firstWidth} px`);
+}
+
 /** On a settled review: the item shows its chains, and offers no box, no Approve and no Comment. */
-export async function settledChains({ page, shot, same, openItem }, chains) {
+export async function settledChains({ app, page, shot, same, openItem }, chains) {
   const itemPage = page.locator(`[data-item-page="${CHAIN_ITEM}"]`);
   await openItem(CHAIN_ITEM);
   const markers = itemPage.locator("[data-chain-marker]");
@@ -311,4 +451,16 @@ export async function settledChains({ page, shot, same, openItem }, chains) {
   await sleep(300);
   same([await page.locator("[data-dive-pill]").count(), await page.locator("[data-chain-box]").count()], [0, 0], "a settled review's selection: no Comment, and C opens no box");
   await page.evaluate(() => getSelection().removeAllRanges());
+
+  const [firstWidth] = await windowSize(app);
+  await resizeWindow(app, MARGIN_WIDTH);
+  const margin = itemPage.locator("[data-chain-margin]");
+  await margin.waitFor({ timeout: 10_000 });
+  same(
+    [await margin.locator("[data-chain-card]").evaluateAll((all) => all.map((el) => Number(el.dataset.chainCard)).sort((a, b) => a - b)), await margin.locator("[data-chain-words], [data-chain-approve]").count()],
+    [chains.marked, 0],
+    "a settled item's chains as cards in the margin, with no box or Approve",
+  );
+  await resizeWindow(app, firstWidth);
+  await margin.waitFor({ state: "detached", timeout: 10_000 });
 }

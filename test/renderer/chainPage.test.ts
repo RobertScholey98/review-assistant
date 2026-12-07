@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChainEntry, ChainN, ItemId, RoundN, ThreadN } from "../../src/core/types";
-import { anchorOf, chainName, chainSection, draftKey, entryWho, findQuote, indexWords, stack } from "../../src/renderer/chainPage";
+import { anchorOf, chainLayout, chainName, chainSection, draftKey, entryWho, findQuote, indexWords, stack } from "../../src/renderer/chainPage";
 
 const item = "colour-tokens" as ItemId;
 const T0 = "2026-01-01T00:00:00.000Z";
@@ -72,6 +72,30 @@ describe("anchorOf", () => {
   it("makes a selection in the diff a chain about the diff, whatever section the page draws it in", () => {
     const diff = { file: "src/app.ts", lines: { side: "after" as const, from: 2, to: 4 } };
     expect(anchorOf(item, { section: "files", diff, quote: "return 42;" })).toEqual({ kind: "diff", item: "colour-tokens", diff: { file: "src/app.ts", lines: { side: "after", from: 2, to: 4 } }, quote: "return 42;" });
+  });
+});
+
+describe("chainLayout", () => {
+  const at = (column: number) => chainLayout({ column, page: 920, card: 320, gap: 16 });
+
+  it("puts chains in the margin when the gutter right of the page holds a card and its gap", () => {
+    expect(at(1648)).toBe("margin");
+  });
+
+  it("puts chains in the margin when the gutter holds them exactly", () => {
+    expect(at(1592)).toBe("margin");
+  });
+
+  it("folds chains to markers when the gutter is a pixel short", () => {
+    expect(at(1591)).toBe("markers");
+  });
+
+  it("folds chains to markers in the column a 1440 px window gives with the sidebar open", () => {
+    expect(at(1088)).toBe("markers");
+  });
+
+  it("folds chains to markers when the page fills its column", () => {
+    expect(chainLayout({ column: 700, page: 700, card: 320, gap: 16 })).toBe("markers");
   });
 });
 

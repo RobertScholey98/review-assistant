@@ -1,7 +1,7 @@
 /**
- * What the item page works out about its comment chains with no DOM: where a chain's marker sits, the order markers
- * stack in, what a chain is called, who wrote each entry, and where unsent words are kept. `Chains.tsx` measures the
- * page and draws from these.
+ * What the item page works out about its comment chains with no DOM: whether chains sit in the margin, where a chain
+ * sits, the order chains stack in, what a chain is called, who wrote each entry, and where unsent words are kept.
+ * `Chains.tsx` measures the page and draws from these.
  */
 import type { ChainEntry, ChainN, ChainView, DiveSpot, ItemAnchor, ItemId, SectionId } from "../core/types";
 import { quoteLine } from "./divePage";
@@ -57,6 +57,17 @@ export function findQuote(index: WordIndex, quote: string): { readonly start: Te
   const from = index.words.indexOf(wanted);
   const [start, end] = [index.at[from], index.at[from + wanted.length - 1]];
   return from === -1 || start === undefined || end === undefined ? null : { start, end };
+}
+
+/** How the item page draws its chains on selections: as cards in the margin right of the content, or as markers on its edge. */
+export type ChainLayout = "margin" | "markers";
+
+/**
+ * The layout a column `column` px wide gives, with the page centred in it at `page` px. The margin is the gutter right
+ * of the page, and it shows when that gutter holds a card `card` px wide and the `gap` before it.
+ */
+export function chainLayout({ column, page, card, gap }: { readonly column: number; readonly page: number; readonly card: number; readonly gap: number }): ChainLayout {
+  return (column - page) / 2 >= card + gap ? "margin" : "markers";
 }
 
 /** Something that stands in a strip down the page: its key, the top it wants, and its height. */

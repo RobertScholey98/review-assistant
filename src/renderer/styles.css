@@ -52,6 +52,8 @@
   --spacing-sheet: 720px;
   /* A review page's column, wide enough for a screenshot pair side by side. */
   --spacing-page: 920px;
+  /* A comment chain's card in the margin right of a review page. */
+  --spacing-margin: 320px;
   /* The New review dialog. */
   --spacing-dialog: 560px;
   /* The least an empty picture or a loading box stands. */
@@ -300,9 +302,10 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
   tab-size: 2;
 }
 
-/* The words a dive was started from stay painted while its chat is open, and a comment's while its box is, in the tint a selected row has. */
+/* The words a dive was started from stay painted while its chat is open, a comment's while its box is, and a chain's while its card has the focus, in the tint a selected row has. */
 ::highlight(dive),
-::highlight(comment) {
+::highlight(comment),
+::highlight(chain) {
   background-color: var(--selected);
 }
 
