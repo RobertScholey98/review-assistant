@@ -745,8 +745,9 @@ try {
   // ---- with no server running, the CLI starts one ----
   await server.stop();
   server = null;
-  const again = cliJson(env, ["list", "--project", repo]);
-  check("the CLI starts the app when none is running, on the same data", again.result.ok && again.result.data.some((r) => r.id === id && r.tally.approved === 1), JSON.stringify(again.result));
+  const noElectron = { ...env, NODE_OPTIONS: `--require ${JSON.stringify(join(root, "scripts", "lib", "no-electron.cjs"))}` };
+  const again = cliJson(noElectron, ["list", "--project", repo]);
+  check("the CLI starts the app when none is running, on the same data, without loading electron", again.result.ok && again.result.data.some((r) => r.id === id && r.tally.approved === 1), JSON.stringify(again.result));
   stray = readJson(join(home, "api.json")).pid;
 } catch (e) {
   failures += 1;
