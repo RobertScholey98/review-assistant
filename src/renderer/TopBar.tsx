@@ -30,8 +30,9 @@ export function TopBar({ children }: { children?: ReactNode }) {
 }
 
 /**
- * One open review's header: where it is, its two branches, how far the review has got, and the way to the next item.
- * The breadcrumb gives way first when the window is narrow, and the branches go under 1280 px.
+ * One open review's header: where it is, its two branches, how far the review has got, the way to the next item, and
+ * last the controls that send the user's requests. The breadcrumb gives way first when the window is narrow, and the
+ * branches go under 1280 px.
  */
 export function ReviewBar({
   project,
@@ -42,6 +43,7 @@ export function ReviewBar({
   page,
   onOverview,
   onNext,
+  rounds,
 }: {
   /** Null until the review has loaded. */
   project: string | null;
@@ -54,6 +56,8 @@ export function ReviewBar({
   onOverview: () => void;
   /** Null when nothing is left to review. */
   onNext: (() => void) | null;
+  /** Send changes and its dropdown, once the review has loaded. */
+  rounds: ReactNode;
 }) {
   return (
     <>
@@ -78,7 +82,7 @@ export function ReviewBar({
         {page !== null && (
           <>
             <ChevronRight aria-hidden className="size-3.5 shrink-0 text-fg-muted" />
-            <span className="flex min-w-0 flex-1 font-semibold" aria-current="page">
+            <span className="flex min-w-0 shrink font-semibold" aria-current="page">
               <Truncate>{page}</Truncate>
             </span>
           </>
@@ -116,6 +120,7 @@ export function ReviewBar({
             </Button>
           </Hint>
         )}
+        {rounds}
       </div>
     </>
   );

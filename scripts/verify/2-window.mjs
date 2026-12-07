@@ -4,7 +4,8 @@
 // fold and finds it open on the next item and after a reload, opens a screenshot and a diff, reads a chapter, a title
 // and a screenshot whose words name code, and a shut fold's button as a screen reader hears it, starts a thread from an
 // item, commits on that thread's branch and merges it the way an agent would, and approves. It dives deeper from a
-// selection, with the steps in dives.mjs, and comments, with the steps in chains.mjs. Then it settles the review from its card, reads
+// selection, with the steps in dives.mjs, comments, with the steps in chains.mjs, and sends a round of requests to the
+// review's author, with the steps in rounds.mjs. Then it settles the review from its card, reads
 // it settled, brings it back, settles it again from its overview and deletes it, and last has a card suggest settling
 // a review whose tip the base holds. Screenshots go to test-results/verify-2/.
 // It prints VERIFIED, or exits non-zero with what failed. Any error or warning the window logs fails it.
@@ -15,6 +16,7 @@ import { _electron as electron } from "playwright";
 import { fakeT3 } from "../../test/fake-t3/control.mjs";
 import { chainSteps, settledChains } from "./chains.mjs";
 import { diveSteps, settledDives } from "./dives.mjs";
+import { roundSteps, settledRounds } from "./rounds.mjs";
 import { cliJson, commitOnBranch, git, readJson, removeQuietly, requireBuilt, root, runEnv, tempDir, write } from "../lib/harness.mjs";
 
 requireBuilt("dist/cli/main.js", "dist/server/headless.js", "dist/electron/main.cjs", "dist/renderer/index.html");
@@ -668,6 +670,9 @@ try {
   // ---- comment chains ----
   const chains = await chainSteps({ app, page, shot, say, same, openItem, at: (text) => (step = text), openReview, expectLog: (want) => expectedLogs.push(want) });
 
+  // ---- a round of requests ----
+  await roundSteps({ app, page, t3, seed, env, shot, say, same, openItem, at: (text) => (step = text), openReview }, chains);
+
   step = "a second open thread whose branch isn't merged";
   const second = startedOn("errors-say-what-failed");
   if (second === undefined) throw new Error("the fake T3 started no worktree thread for errors-say-what-failed");
@@ -812,6 +817,10 @@ try {
   step = "a settled item's chains";
   await settledChains({ app, page, shot, same, openItem }, chains);
   say("a settled item shows its chains and their words, and offers no box, no Approve, no Comment and nothing on C");
+
+  step = "Send changes on a settled review";
+  await settledRounds({ page, same });
+  say("a settled review's Send changes is off, with a hint that says why");
 
   step = "bringing the review back";
   await page.locator("[data-review-panel-head] [data-overview]").click();

@@ -19,8 +19,9 @@ import { sendOnChord } from "./Composer";
 import { draftsOf, ENDED_TITLE, stranded } from "./diveDrafts";
 import { diveNews, diveSpot, diveSteps, diveTarget, diveTree, hasClock, missedLanding, nestedIn, phaseLine, quoteLine, quoteOf, turnNote, type DiveNode, type DiveTarget, type LandedDive, type OpenDive, type PhaseLine } from "./divePage";
 import type { Commenting } from "./chainPage";
+import { useSay } from "./hooks";
 import { Markdown } from "./Markdown";
-import { failedTitle, type Notice } from "./notice";
+import { failedTitle, NEWS_MS, type Notice } from "./notice";
 import { CodeBox, PathText, Prose } from "./page";
 import { Tag } from "./status";
 import type { Act } from "./Threads";
@@ -188,6 +189,13 @@ function pillPlace(box: DOMRect, root: HTMLElement): Place & { readonly above: b
   const scroller = root.closest("[data-page-scroll], [data-viewer-body]")?.getBoundingClientRect() ?? frame;
   const above = scroller.bottom - box.bottom < ROOM;
   return { ...placeUnder(box, root), top: above ? box.top - frame.top - GAP : box.bottom - frame.top + GAP, above };
+}
+
+/** Whether any of an element shows in the page's scroller, so news of it needs no notice. */
+export function inView(el: Element | null | undefined): boolean {
+  const box = el?.getBoundingClientRect();
+  const view = el?.closest("[data-page-scroll]")?.getBoundingClientRect();
+  return box !== undefined && view !== undefined && box.bottom > view.top && box.top < view.bottom;
 }
 
 /** Paints the words a dive's chat or a comment's box is about, or takes the paint away. */
@@ -862,8 +870,7 @@ type Chat = {
 const SHRINK_MS = 150;
 /** How long a fold that just landed keeps its ring. */
 const FRESH_MS = 2400;
-/** How long the notices that offer a way on stay: the one about a question, and the one that offers Undo. */
-const ASKED_MS = 8000;
+/** How long the notice that offers Undo stays. */
 const UNDO_NOTICE_MS = 6000;
 
 const foldOf = (section: SectionId): FoldId | null => FOLD_SECTIONS.find((fold) => fold === section) ?? null;
@@ -920,7 +927,7 @@ export function DiveLayer({
   const [chat, setChat] = useState<Chat | null>(null);
   const [folds, setFolds] = useState<ReadonlyMap<DiveN, boolean>>(new Map());
   const [fresh, setFresh] = useState<ReadonlySet<DiveN>>(new Set());
-  const [said, setSaid] = useState({ text: "", turn: 0 });
+  const [say, live] = useSay("data-dive-live");
   /** The dive a notice's Show is on its way to. */
   const [showing, setShowing] = useState<DiveN | null>(null);
 
@@ -973,7 +980,6 @@ export function DiveLayer({
   const dismissed = useRef<string | null>(null);
   const offered = useRef(false);
 
-  const say = (text: string) => setSaid((before) => ({ text, turn: before.turn + 1 }));
   const focusDive = (n: DiveN): boolean => {
     const el = page.current?.querySelector<HTMLElement>(selectorOf(n));
     el?.focus({ preventScroll: true });
@@ -1277,10 +1283,8 @@ export function DiveLayer({
           continue;
         }
         say(`A dive in ${SECTION_HEADING[dive.section]} has a question.`);
-        const row = page.current?.querySelector(`[data-dive-row="${dive.n}"]`)?.getBoundingClientRect();
-        const view = page.current?.closest("[data-page-scroll]")?.getBoundingClientRect();
-        if (row !== undefined && view !== undefined && row.bottom > view.top && row.top < view.bottom) continue;
-        showNotice({ title: `A dive in ${SECTION_HEADING[dive.section]} has a question`, detail: words, tone: "info", ms: ASKED_MS, action: { label: "Show", run: () => show(dive.n) } });
+        if (inView(page.current?.querySelector(`[data-dive-row="${dive.n}"]`))) continue;
+        showNotice({ title: `A dive in ${SECTION_HEADING[dive.section]} has a question`, detail: words, tone: "info", ms: NEWS_MS, action: { label: "Show", run: () => show(dive.n) } });
       }
     }
     tellLeft();
@@ -1441,10 +1445,7 @@ export function DiveLayer({
         />,
           chat.surface,
         )}
-      <p aria-live="polite" className="sr-only" data-no-dive data-dive-live>
-        {said.text}
-        {said.turn % 2 === 1 ? " " : ""}
-      </p>
+      {live}
     </div>
   );
 }

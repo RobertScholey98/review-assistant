@@ -1,9 +1,12 @@
 /**
- * What the item page works out about its comment chains with no DOM: whether chains sit in the margin, where a chain
- * sits, the order chains stack in, what a chain is called, who wrote each entry, and where unsent words are kept.
- * `Chains.tsx` measures the page and draws from these.
+ * What the window works out about comment chains and rounds with no DOM: whether chains sit in the margin, where a
+ * chain sits, the order chains stack in, which fold to a marker, what a chain is called, who wrote each entry, where
+ * unsent words are kept, which replies are news, and what the header says of the rounds. `Chains.tsx` and
+ * `Rounds.tsx` measure and draw from these.
  */
-import type { ChainEntry, ChainN, ChainView, DiveSpot, ItemAnchor, ItemId, SectionId } from "../core/types";
+import { noTipCheckout, roundRetries, roundWords } from "../core/machines";
+import type { ChainEntry, ChainN, ChainState, ChainView, DiveSpot, ItemAnchor, ItemId, RoundChain, RoundView, SectionId } from "../core/types";
+import { plainProse } from "../core/voice";
 import { quoteLine } from "./divePage";
 
 /** A chain about words the user selected: in a section of the item page, or in the review's diff. */
@@ -97,13 +100,13 @@ export function chainName(chain: Pick<ChainView, "anchor" | "entries">): string 
 export function entryWho(entry: ChainEntry): string {
   switch (entry.kind) {
     case "comment":
-      return "You";
+      return "You commented";
     case "ask":
       return "You asked";
     case "request":
       return "You asked for a change";
     case "reply":
-      return entry.thread === null ? "The agent replied" : `Thread ${entry.thread} replied`;
+      return "The author replied";
   }
 }
 
@@ -127,4 +130,121 @@ export function draftKey(about: DraftFor): string {
       return `diff ${about.item} ${file} ${lines === null ? "file" : `${lines.side} ${lines.from}-${lines.to}`} ${about.quote}`;
     }
   }
+}
+
+/**
+ * Whether a chain in the margin folds to its marker while its card is shut. An approved chain needs nothing more, and a
+ * working one waits on the author, so the margin is kept for chains that wait on the user.
+ */
+export const foldsInMargin = (state: ChainState): boolean => state === "approved" || state === "working";
+
+/**
+ * The chains of an item whose newest reply came after an earlier reading of the same item. A chain the earlier reading
+ * lacked counts once it has a reply.
+ */
+export function repliedChains(before: readonly ChainView[], after: readonly ChainView[]): readonly ChainView[] {
+  const lastReply = (chain: ChainView) => chain.entries.findLast((entry) => entry.kind === "reply")?.seq ?? 0;
+  const seen = new Map(before.map((chain) => [chain.n, lastReply(chain)]));
+  return after.filter((chain) => lastReply(chain) > (seen.get(chain.n) ?? 0));
+}
+
+/** The heading of the notice that replies landed on chains of the item on the page. */
+export const repliedTitle = (count: number): string => (count === 1 ? "A comment has a reply" : `${count} comments have replies`);
+
+/** What replies that landed tell the user: a line for a screen reader, and a notice of the ones out of sight, whose Show opens the first. */
+export type ReplyNews = { readonly line: string; readonly notice: { readonly title: string; readonly detail: string; readonly chain: ChainN } | null };
+
+/**
+ * What the replies since an earlier reading of the item tell the user, or null when none landed. In the margin a chain
+ * on a selection shows its card again by itself, so only a chain drawn as a marker, or one under Comments, raises the
+ * notice, and not while its card is open or in sight: `shown` holds those chains. The notice quotes the first one's reply.
+ */
+export function replyNews(before: readonly ChainView[], after: readonly ChainView[], layout: ChainLayout, shown: ReadonlySet<ChainN>): ReplyNews | null {
+  const replied = repliedChains(before, after);
+  if (replied.length === 0) return null;
+  const unseen = replied.filter((chain) => !shown.has(chain.n) && (chain.anchor.kind === "item" || layout === "markers"));
+  const first = unseen[0];
+  const reply = first?.entries.findLast((entry) => entry.kind === "reply")?.text ?? "";
+  return {
+    line: `${repliedTitle(replied.length)}.`,
+    notice: first === undefined ? null : { title: repliedTitle(unseen.length), detail: roundWords(plainProse(reply)), chain: first.n },
+  };
+}
+
+/**
+ * The line an open chain shows, beside Retry, when the round that took its latest request was not sent, stopped, failed
+ * or was lost. Null for a chain in any other state, or whose round still runs.
+ */
+export function chainRoundLine(chain: Pick<ChainView, "state" | "round">): string | null {
+  const { round } = chain;
+  if (chain.state !== "open" || round === null || !roundRetries(round.status)) return null;
+  switch (round.status.kind) {
+    case "unsent":
+      return `Round ${round.n} was not sent. ${round.status.error}`;
+    case "stopped":
+      return `Round ${round.n} stopped before the author replied to this.`;
+    case "failed":
+      return `Round ${round.n} failed before the author replied to this.`;
+    default:
+      return `Round ${round.n} was lost: T3 no longer has the author's thread.`;
+  }
+}
+
+/** What a round underway is doing, as the header's Underway says it. A round that was not sent shows T3's reason under it. */
+export function underwayLine(round: RoundView): string {
+  const owed = round.chains.filter((chain) => chain.state === "open" || chain.state === "working").length;
+  const unanswered = `${owed} comment${owed === 1 ? "" : "s"} unanswered`;
+  switch (round.status.kind) {
+    case "sending":
+      return "Being sent to the author";
+    case "unsent":
+      return "Not sent";
+    case "working":
+      return "The author is at work on it";
+    case "stopped":
+      return `The author stopped with ${unanswered}`;
+    case "failed":
+      return `The author's run failed with ${unanswered}`;
+    case "lost":
+      return "T3 no longer has the author's thread";
+    case "answered":
+      return "Every comment has a reply";
+  }
+}
+
+/** Why no round can go to the author, or null: no checkout has the tip out for them to work in. Send changes and Retry are off for it. */
+export const roundBlocked = (tip: string, tipCheckout: string | null): string | null => (tipCheckout === null ? `${noTipCheckout(tip)} Check it out to send changes` : null);
+
+/** Why Send changes is off, or null when it sends: the review is settled, the open round holds no request, or `roundBlocked`. */
+export function sendBlocked({ settled, requests, tip, tipCheckout }: { readonly settled: boolean; readonly requests: number; readonly tip: string; readonly tipCheckout: string | null }): string | null {
+  if (settled) return "This review is settled, so it takes no changes";
+  if (requests === 0) return "Nothing to send. Comment on the item's words and press Request change";
+  return roundBlocked(tip, tipCheckout);
+}
+
+/** What the dropdown's trigger shows: a round that needs Retry, one still underway, or none, and the words that name it. */
+export type RoundsLook = { readonly kind: "retry" | "underway" | "idle"; readonly name: string };
+
+/** The trigger's look. A settled review offers no Retry, so a round that ended there reads as underway. */
+export function roundsLook(underway: readonly RoundView[], settled: boolean): RoundsLook {
+  const count = `${underway.length} round${underway.length === 1 ? "" : "s"} underway`;
+  if (!settled && underway.some((round) => roundRetries(round.status))) return { kind: "retry", name: `${count}, one needs Retry` };
+  if (underway.length > 0) return { kind: "underway", name: count };
+  return { kind: "idle", name: "nothing underway" };
+}
+
+/** A heading of the open round's list and the rows under it: one item's chains, or those about the whole review. */
+export type RoundGroup = { readonly key: string; readonly title: string; readonly chains: readonly RoundChain[] };
+
+/** The open round's rows under their item's title, in the order each item first comes. */
+export function roundGroups(rows: readonly RoundChain[]): readonly RoundGroup[] {
+  const groups = new Map<string, { readonly title: string; readonly chains: RoundChain[] }>();
+  for (const row of rows) {
+    const key = row.item === null ? "review" : `item ${row.item.id}`;
+    const title = row.item === null ? "The whole review" : row.item.title === null ? "A removed item" : plainProse(row.item.title);
+    const group = groups.get(key) ?? { title, chains: [] };
+    group.chains.push(row);
+    groups.set(key, group);
+  }
+  return [...groups].map(([key, group]) => ({ key, ...group }));
 }

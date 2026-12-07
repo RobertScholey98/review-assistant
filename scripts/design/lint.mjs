@@ -64,7 +64,7 @@ export const VARIANT_KIT = new Set(["Badge", "Button", "Callout", "Kbd", "Popove
 const INVERSE_FILL = /^bg-inverse(?:\/\d+)?$/;
 const PAGE_TITLE = /^text-title(?:\/|$)/;
 /** Files whose hints sit on the window header, where opening down would cover the canvas bar or the Inspector header. */
-const HEADER_FILES = /(?:^|[\\/])TopBar\.tsx$/;
+const HEADER_FILES = /(?:^|[\\/])(?:TopBar|Rounds)\.tsx$/;
 /** Above and below a sidebar row are its neighbours. */
 const SIDEBAR_FILES = /(?:^|[\\/])(?:Sidebar|ReviewSidebar|FileTree)\.tsx$/;
 const LAYOUT = /^(?:m[trblxyse]?-|w-|min-w-|max-w-|flex-1$|grow|shrink|basis-|self-|justify-self-|order-|col-|row-)/;

@@ -15,6 +15,9 @@ export type Notice = {
   readonly ms?: number;
 };
 
+/** How long news that offers a way on shows: a dive's question, or a chain's reply. */
+export const NEWS_MS = 8000;
+
 type Step = "list" | "load" | "item" | "diff" | "new_review" | "skill" | "repo" | "dive" | "comment" | "ask_again" | "update" | "check" | "download";
 
 const STEP: Record<Step, string> = {

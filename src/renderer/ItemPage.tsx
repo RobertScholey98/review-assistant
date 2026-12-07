@@ -9,7 +9,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { BlockedHint, Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import { isOpen, REWRITE_MESSAGE, STATUS_LABEL } from "../core/machines";
-import { SECTION_HEADING, type Diagram, type DiagramSide, type Excerpt, type FoldId, type ItemContent, type ItemView, type Quote, type ReviewView, type UserAction, type SectionId, type Shot, type StoredImage, type ThreadMode } from "../core/types";
+import { SECTION_HEADING, type ChainN, type Diagram, type DiagramSide, type Excerpt, type FoldId, type ItemContent, type ItemView, type Quote, type ReviewView, type UserAction, type SectionId, type Shot, type StoredImage, type ThreadMode } from "../core/types";
 import type { Api } from "./api";
 import { AnswerButton, ChainLayer, CommentsFoot, type ChainHandle } from "./Chains";
 import { lineDiff } from "./diff";
@@ -298,6 +298,9 @@ export function ItemPage({
   viewer,
   onViewer,
   onAllDiffs,
+  chainAsked,
+  onChainAsked,
+  onChain,
   mode,
   openFolds,
   onFold,
@@ -319,6 +322,11 @@ export function ItemPage({
   onViewer: (state: ViewerState | null) => void;
   /** Opens a tab in the panel for each of the item's files the review's diff changes, in place of the tabs it had. */
   onAllDiffs: () => void;
+  /** A chain of this item asked to open, until the chain layer meets the ask or drops it with `onChainAsked`. */
+  chainAsked: ChainN | null;
+  onChainAsked: () => void;
+  /** Asks for a chain of this item to open, as the header's dropdown does. */
+  onChain: (n: ChainN) => void;
   /** The mode the composer is on, which a thread started from a banner takes. */
   mode: ThreadMode;
   /** The folds the user has open, on this item and every other. */
@@ -480,7 +488,7 @@ export function ItemPage({
       onFold={onFold}
       onComment={(from) => chains.current?.comment(from)}
     >
-      <ChainLayer ref={chains} api={api} review={review} item={item} act={act} tell={tell} refresh={refresh} showNotice={showNotice}>
+      <ChainLayer ref={chains} api={api} review={review} item={item} act={act} tell={tell} refresh={refresh} showNotice={showNotice} asked={chainAsked} onAsked={onChainAsked} onShow={onChain}>
         {item.approval.state === "stale" && (
           <Callout
             tone="warning"

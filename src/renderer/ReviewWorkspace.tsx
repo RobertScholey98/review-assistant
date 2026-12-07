@@ -7,7 +7,7 @@ import { SidebarInset } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { nextUnreviewed, walkOrder } from "../core/machines";
 import type { UiPrefs, UiPrefsPatch } from "../core/prefs";
-import { FOLD_SECTIONS, type FoldId, type ItemId, type ItemView, type ReviewId, type ReviewSummary, type ReviewView, type UserAction, type ThreadMode } from "../core/types";
+import { FOLD_SECTIONS, type ChainN, type FoldId, type ItemId, type ItemView, type ReviewId, type ReviewSummary, type ReviewView, type UserAction, type ThreadMode } from "../core/types";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import type { DiveHandle } from "./Dives";
@@ -16,6 +16,7 @@ import { ItemPage } from "./ItemPage";
 import { failedTitle, type Notice } from "./notice";
 import { Overview } from "./Overview";
 import { ReviewPanel, type SidebarTab } from "./ReviewSidebar";
+import { RoundsControls } from "./Rounds";
 import type { Act } from "./Threads";
 import { useNow } from "./time";
 import { ReviewBar, TopBar } from "./TopBar";
@@ -120,6 +121,8 @@ export function ReviewWorkspace({
   const verdict = useRef<VerdictHandle>(null);
   const dives = useRef<DiveHandle>(null);
   const reveal = useRef(false);
+  /** The chain asked to open, on its item, until that item's page meets the ask or drops it. */
+  const [chainAsked, setChainAsked] = useState<{ readonly item: ItemId; readonly n: ChainN } | null>(null);
   const now = useNow();
 
   // The review, read again whenever the server says it changed.
@@ -237,6 +240,19 @@ export function ReviewWorkspace({
   const go = useCallback((target: ItemId) => onPage({ kind: "item", item: target }), [onPage]);
   const nextOpen = useMemo(() => nextUnreviewed(items, itemId), [items, itemId]);
   const goNext = nextOpen === null ? null : () => go(nextOpen.id);
+  // A step to the item already on the page would only put the review's panel back in the sidebar's place.
+  const openChain = useCallback(
+    (target: ItemId, n: ChainN) => {
+      if (itemId !== target) go(target);
+      setChainAsked({ item: target, n });
+    },
+    [go, itemId],
+  );
+  const chainAskedDone = useCallback(() => setChainAsked(null), []);
+  // An ask whose item the user left before it showed is dropped with it.
+  useEffect(() => {
+    setChainAsked((asked) => (asked !== null && asked.item !== itemId ? null : asked));
+  }, [itemId]);
   const approveNext = useCallback(async () => {
     if (shown === null) return;
     const after = shown.approval.state === "approved" ? view : await send({ kind: "approve", item: shown.id });
@@ -409,7 +425,7 @@ export function ReviewWorkspace({
     content = (
       <>
         {scroll(
-          <ItemPage api={api} review={view} item={shown} now={now} act={act} tell={tell} refresh={refreshItem} showNotice={showNotice} dives={dives} viewer={viewer} onViewer={showView} onAllDiffs={() => setTabs({ open: itemDiffs(shown), active: 0 })} mode={mode} openFolds={prefs.folds} onFold={setFold} position={position} />,
+          <ItemPage api={api} review={view} item={shown} now={now} act={act} tell={tell} refresh={refreshItem} showNotice={showNotice} dives={dives} viewer={viewer} onViewer={showView} onAllDiffs={() => setTabs({ open: itemDiffs(shown), active: 0 })} chainAsked={chainAsked?.item === shown.id ? chainAsked.n : null} onChainAsked={chainAskedDone} onChain={(n) => openChain(shown.id, n)} mode={mode} openFolds={prefs.folds} onFold={setFold} position={position} />,
         )}
         <VerdictBar
           key={shown.id}
@@ -445,6 +461,7 @@ export function ReviewWorkspace({
               page={pageTitle === null ? null : plainProse(pageTitle)}
               onOverview={() => onPage({ kind: "overview" })}
               onNext={goNext}
+              rounds={view === null ? null : <RoundsControls review={view} act={act} onChain={openChain} />}
             />
           </TopBar>
         }

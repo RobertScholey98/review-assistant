@@ -1,6 +1,26 @@
 import { describe, expect, it } from "vitest";
-import type { ChainEntry, ChainN, ItemId, RoundN, ThreadN } from "../../src/core/types";
-import { anchorOf, chainLayout, chainName, chainSection, draftKey, entryWho, findQuote, indexWords, stack } from "../../src/renderer/chainPage";
+import type { ChainEntry, ChainN, ChainView, ItemId, RoundChain, RoundN, RoundStatus, RoundView, ThreadN } from "../../src/core/types";
+import {
+  anchorOf,
+  chainLayout,
+  chainName,
+  chainRoundLine,
+  chainSection,
+  draftKey,
+  entryWho,
+  findQuote,
+  foldsInMargin,
+  indexWords,
+  repliedChains,
+  repliedTitle,
+  replyNews,
+  roundBlocked,
+  roundGroups,
+  roundsLook,
+  sendBlocked,
+  stack,
+  underwayLine,
+} from "../../src/renderer/chainPage";
 
 const item = "colour-tokens" as ItemId;
 const T0 = "2026-01-01T00:00:00.000Z";
@@ -162,7 +182,7 @@ describe("entryWho", () => {
         entryWho({ kind: "reply", ...at, thread: 3 as ThreadN }),
         entryWho({ kind: "reply", ...at, thread: null }),
       ],
-    ).toEqual(["You", "You asked", "You asked for a change", "Thread 3 replied", "The agent replied"]);
+    ).toEqual(["You commented", "You asked", "You asked for a change", "The author replied", "The author replied"]);
   });
 });
 
@@ -180,5 +200,191 @@ describe("draftKey", () => {
 
   it("keeps a chain's next words by its number, and the whole item's by the item", () => {
     expect([draftKey({ kind: "chain", n: 7 as ChainN }), draftKey({ kind: "item", item })]).toEqual(["chain 7", "item colour-tokens"]);
+  });
+});
+
+const request = (seq: number, round: number | null): ChainEntry => ({ kind: "request", seq, text: "Say why.", round: round as RoundN | null, at: T0 });
+const reply = (seq: number): ChainEntry => ({ kind: "reply", seq, text: "- one\n- two", thread: 1 as ThreadN, at: T0 });
+const chainOf = (n: number, entries: readonly ChainEntry[], state: ChainView["state"] = "open", round: ChainView["round"] = null): ChainView => ({
+  n: n as ChainN,
+  anchor: { kind: "item", item },
+  state,
+  entries,
+  round,
+  createdAt: T0,
+});
+
+describe("foldsInMargin", () => {
+  it("folds an approved chain and a working one, and keeps an open or waiting one as its card", () => {
+    expect((["open", "working", "waiting", "approved"] as const).map(foldsInMargin)).toEqual([false, true, false, true]);
+  });
+});
+
+describe("repliedChains", () => {
+  it("finds the chain a new reply reached, and leaves a chain whose reply was read before", () => {
+    const before = [chainOf(1, [request(1, 1)]), chainOf(2, [request(1, 1), reply(2)])];
+    const after = [chainOf(1, [request(1, 1), reply(2)]), chainOf(2, [request(1, 1), reply(2)])];
+    expect(repliedChains(before, after).map((chain) => chain.n)).toEqual([1]);
+  });
+
+  it("finds a second reply on a chain, and a chain the earlier reading lacked once it has a reply", () => {
+    const before = [chainOf(1, [request(1, 1), reply(2), request(3, 2)])];
+    const after = [chainOf(1, [request(1, 1), reply(2), request(3, 2), reply(4)]), chainOf(2, [request(1, 2), reply(2)]), chainOf(3, [request(1, null)])];
+    expect(repliedChains(before, after).map((chain) => chain.n)).toEqual([1, 2]);
+  });
+
+  it("finds nothing when no reply came", () => {
+    const chains = [chainOf(1, [request(1, 1)])];
+    expect(repliedChains(chains, [chainOf(1, [request(1, 1), request(2, null)])])).toEqual([]);
+  });
+});
+
+describe("repliedTitle", () => {
+  it("says one reply and several", () => {
+    expect([repliedTitle(1), repliedTitle(2)]).toEqual(["A comment has a reply", "2 comments have replies"]);
+  });
+});
+
+describe("replyNews", () => {
+  const onSelection = (chain: ChainView): ChainView => ({ ...chain, anchor: { kind: "section", item, section: "risk", quote: "no alias catches it" } });
+  const before = [chainOf(1, [request(1, 1)]), onSelection(chainOf(2, [request(1, 1)]))];
+  const after = [chainOf(1, [request(1, 1), reply(2)]), onSelection(chainOf(2, [request(1, 1), reply(2)]))];
+  const none = new Set<ChainN>();
+
+  it("says nothing when no reply came", () => {
+    expect(replyNews(before, before, "markers", none)).toBeNull();
+  });
+
+  it("raises a notice of every reply out of sight with markers, quoting the first reply on one line", () => {
+    expect(replyNews(before, after, "markers", none)).toEqual({
+      line: "2 comments have replies.",
+      notice: { title: "2 comments have replies", detail: "- one - two", chain: 1 },
+    });
+  });
+
+  it("leaves out a chain in the margin, which shows its card by itself, but still says it", () => {
+    expect(replyNews(before, after, "margin", none)).toEqual({
+      line: "2 comments have replies.",
+      notice: { title: "A comment has a reply", detail: "- one - two", chain: 1 },
+    });
+  });
+
+  it("leaves out a chain whose card is open or in sight, and raises nothing when every one is", () => {
+    expect(replyNews(before, after, "markers", new Set([1 as ChainN]))?.notice).toEqual({ title: "A comment has a reply", detail: "- one - two", chain: 2 });
+    expect(replyNews(before, after, "margin", new Set([1 as ChainN]))).toEqual({ line: "2 comments have replies.", notice: null });
+  });
+});
+
+describe("chainRoundLine", () => {
+  const at = (status: RoundStatus, state: ChainView["state"] = "open") => chainRoundLine({ state, round: { n: 2 as RoundN, status } });
+
+  it("says which way an open chain's round ended", () => {
+    expect([at({ kind: "unsent", error: "T3 refused the message." }), at({ kind: "stopped" }), at({ kind: "failed" }), at({ kind: "lost" })]).toEqual([
+      "Round 2 was not sent. T3 refused the message.",
+      "Round 2 stopped before the author replied to this.",
+      "Round 2 failed before the author replied to this.",
+      "Round 2 was lost: T3 no longer has the author's thread.",
+    ]);
+  });
+
+  it("says nothing while the round runs, of a chain that is not open, or of one in no sent round", () => {
+    expect([at({ kind: "sending" }, "working"), at({ kind: "working" }, "working"), at({ kind: "stopped" }, "waiting"), at({ kind: "stopped" }, "approved"), chainRoundLine({ state: "open", round: null })]).toEqual([
+      null,
+      null,
+      null,
+      null,
+      null,
+    ]);
+  });
+});
+
+describe("underwayLine", () => {
+  const row = (chain: number, state: RoundChain["state"]): RoundChain => ({ chain: chain as ChainN, item: { id: item, title: "Colour tokens" }, words: "Say why.", state });
+  const chains = [row(1, "open"), row(2, "waiting"), row(3, "approved"), row(4, "open")];
+  const line = (status: RoundStatus, rows = chains) => underwayLine({ n: 1 as RoundN, status, chains: rows });
+
+  it("says what a round is doing for each status, counting the comments with no reply", () => {
+    expect([
+      line({ kind: "sending" }),
+      line({ kind: "unsent", error: "T3 refused it." }),
+      line({ kind: "working" }),
+      line({ kind: "stopped" }),
+      line({ kind: "failed" }),
+      line({ kind: "lost" }),
+      line({ kind: "answered" }),
+    ]).toEqual([
+      "Being sent to the author",
+      "Not sent",
+      "The author is at work on it",
+      "The author stopped with 2 comments unanswered",
+      "The author's run failed with 2 comments unanswered",
+      "T3 no longer has the author's thread",
+      "Every comment has a reply",
+    ]);
+  });
+
+  it("counts one comment as one", () => {
+    expect(line({ kind: "stopped" }, [row(1, "open"), row(2, "waiting")])).toBe("The author stopped with 1 comment unanswered");
+  });
+});
+
+describe("sendBlocked", () => {
+  const blocked = (patch: Partial<Parameters<typeof sendBlocked>[0]>) => sendBlocked({ settled: false, requests: 2, tip: "ui/refresh", tipCheckout: "C:/work/app", ...patch });
+
+  it("sends a round with requests while a checkout has the tip out", () => {
+    expect(blocked({})).toBeNull();
+  });
+
+  it("says why it is off: settled first, then an empty round, then no checkout of the tip", () => {
+    expect([blocked({ settled: true, requests: 0, tipCheckout: null }), blocked({ requests: 0, tipCheckout: null }), blocked({ tipCheckout: null })]).toEqual([
+      "This review is settled, so it takes no changes",
+      "Nothing to send. Comment on the item's words and press Request change",
+      "No checkout has ui/refresh out, so a thread can't work on it directly. Check it out to send changes",
+    ]);
+  });
+});
+
+describe("roundBlocked", () => {
+  it("lets a round go while a checkout has the tip out, and says why it can't when none has", () => {
+    expect([roundBlocked("ui/refresh", "C:/work/app"), roundBlocked("ui/refresh", null)]).toEqual([
+      null,
+      "No checkout has ui/refresh out, so a thread can't work on it directly. Check it out to send changes",
+    ]);
+  });
+});
+
+describe("roundsLook", () => {
+  const round = (n: number, status: RoundStatus): RoundView => ({ n: n as RoundN, status, chains: [] });
+
+  it("shows a round that needs Retry before one still underway, and says how many are underway", () => {
+    expect([roundsLook([], false), roundsLook([round(1, { kind: "working" })], false), roundsLook([round(1, { kind: "working" }), round(2, { kind: "stopped" })], false)]).toEqual([
+      { kind: "idle", name: "nothing underway" },
+      { kind: "underway", name: "1 round underway" },
+      { kind: "retry", name: "2 rounds underway, one needs Retry" },
+    ]);
+  });
+
+  it("offers no Retry on a settled review, so a round that ended there reads as underway", () => {
+    expect(roundsLook([round(1, { kind: "failed" })], true)).toEqual({ kind: "underway", name: "1 round underway" });
+  });
+});
+
+describe("roundGroups", () => {
+  it("puts each row under its item's title in the order the items first come, with the whole review and a removed item named", () => {
+    const rows: RoundChain[] = [
+      { chain: 1 as ChainN, item: { id: item, title: "Colour `--accent` tokens" }, words: "a", state: "open" },
+      { chain: 2 as ChainN, item: null, words: "b", state: "open" },
+      { chain: 3 as ChainN, item: { id: item, title: "Colour `--accent` tokens" }, words: "c", state: "open" },
+      { chain: 4 as ChainN, item: { id: "gone" as ItemId, title: null }, words: "d", state: "open" },
+    ];
+    expect(roundGroups(rows).map((group) => [group.key, group.title, group.chains.map((row) => row.chain)])).toEqual([
+      ["item colour-tokens", "Colour --accent tokens", [1, 3]],
+      ["review", "The whole review", [2]],
+      ["item gone", "A removed item", [4]],
+    ]);
+  });
+
+  it("gives no groups for an empty round", () => {
+    expect(roundGroups([])).toEqual([]);
   });
 });

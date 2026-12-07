@@ -7,15 +7,36 @@ import { Textarea } from "@/components/ui/textarea";
 import { Hint } from "@/components/ui/tooltip";
 import { cn } from "cn";
 import { CHAIN_STATE_LABEL } from "../core/machines";
-import { SECTION_HEADING, type ChainAnchor, type ChainN, type ChainState, type ChainView, type ItemView, type ReviewView, type SectionId, type UserAction } from "../core/types";
+import { SECTION_HEADING, type ChainAnchor, type ChainN, type ChainState, type ChainView, type ItemView, type ReviewView, type RoundN, type SectionId, type UserAction } from "../core/types";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import { commentDraftsOf } from "./chainDrafts";
-import { anchorOf, chainLayout, chainName, chainSection, draftKey, entryWho, findQuote, indexWords, stack, type ChainLayout, type Commenting, type DraftFor, type SelectionAnchor } from "./chainPage";
+import {
+  anchorOf,
+  chainLayout,
+  chainName,
+  chainRoundLine,
+  chainSection,
+  draftKey,
+  entryWho,
+  findQuote,
+  foldsInMargin,
+  indexWords,
+  replyNews,
+  roundBlocked,
+  stack,
+  type ChainLayout,
+  type Commenting,
+  type DraftFor,
+  type SelectionAnchor,
+} from "./chainPage";
 import { sendOnChord } from "./Composer";
-import { FromDiff, NO_WORDS, paint, placeUnder, useCaret, useLeft, where, type Place } from "./Dives";
-import { failedTitle, type Notice } from "./notice";
-import { Prose, Section } from "./page";
+import { FromDiff, inView, NO_WORDS, paint, placeUnder, useCaret, useLeft, where, type Place } from "./Dives";
+import { useSay } from "./hooks";
+import { Markdown } from "./Markdown";
+import { failedTitle, NEWS_MS, type Notice } from "./notice";
+import { Section } from "./page";
+import { RetryButton } from "./Rounds";
 import { Tag, TONE_TEXT, type Tone } from "./status";
 import type { Act } from "./Threads";
 
@@ -46,6 +67,9 @@ type Chains = {
   readonly start: (about: ChainAnchor, text: string) => Promise<string | null>;
   readonly request: (n: ChainN, text: string) => Promise<string | null>;
   readonly approve: (n: ChainN) => Promise<boolean>;
+  /** Sends a round that was not sent, stopped, failed or was lost again, unless `retryBlocked` says why it can't go. */
+  readonly retry: (round: RoundN) => Promise<boolean>;
+  readonly retryBlocked: string | null;
   /** Opens the comment box at a question of Needs you, quoting it. */
   readonly answer: (question: string, from: HTMLElement) => void;
 };
@@ -231,7 +255,23 @@ function ChainHead({ chain, heading, children }: { chain: ChainView; heading: Re
   );
 }
 
-/** What a chain quotes, then its entries, oldest first. */
+/** Why an open chain's round ended, with Retry, which a settled review leaves out. Nothing while its round runs. */
+function RoundLine({ chain }: { chain: ChainView }) {
+  const chains = useContext(ChainContext);
+  const line = chainRoundLine(chain);
+  const round = chain.round;
+  if (chains === null || line === null || round === null) return null;
+  return (
+    <div className="flex min-w-0 items-start gap-2" data-chain-round={round.status.kind}>
+      <p className="min-w-0 flex-1 text-xs text-fg-muted wrap-anywhere" data-chain-round-line>
+        {line}
+      </p>
+      {!chains.settled && <RetryButton round={round.n} blocked={chains.retryBlocked} retry={chains.retry} data-chain-retry />}
+    </div>
+  );
+}
+
+/** What a chain quotes, then its entries, oldest first. An agent's reply is drawn from the Markdown subset, and the user's words stay plain. */
 function ChainWords({ chain }: { chain: ChainView }) {
   return (
     <>
@@ -247,9 +287,15 @@ function ChainWords({ chain }: { chain: ChainView }) {
             <span className="text-xs text-fg-muted" data-chain-who>
               {entryWho(entry)}
             </span>
-            <p className="text-sm whitespace-pre-line wrap-anywhere" data-chain-text>
-              {entry.kind === "reply" ? <Prose text={entry.text} /> : entry.text}
-            </p>
+            {entry.kind === "reply" ? (
+              <div className="min-w-0" data-chain-text>
+                <Markdown source={entry.text} />
+              </div>
+            ) : (
+              <p className="text-sm whitespace-pre-line wrap-anywhere" data-chain-text>
+                {entry.text}
+              </p>
+            )}
           </li>
         ))}
       </ol>
@@ -316,6 +362,7 @@ function ChainCard({ chain, at, paints, onClose }: { chain: ChainView; at: Place
       >
         <CloseButton onClose={onClose} />
       </ChainHead>
+      <RoundLine chain={chain} />
       <ChainWords chain={chain} />
       <NextWords chain={chain} hint="Esc closes this" boxRef={box} />
     </OverlayPanel>
@@ -347,7 +394,8 @@ function ChainMarker({ chain, at, open, dialog, onToggle }: { chain: ChainView; 
 function ChainItem({ chain, onClose, className, ...props }: { chain: ChainView; onClose?: () => void } & ComponentProps<"li">) {
   return (
     <li
-      className={cn("grid min-w-0 gap-3 rounded-md p-3 ring-1 ring-border", className)}
+      tabIndex={-1}
+      className={cn("grid min-w-0 gap-3 rounded-md p-3 ring-1 ring-border outline-none focus-visible:ring-2 focus-visible:ring-ring", className)}
       onKeyDown={onClose === undefined ? undefined : onEscape(onClose)}
       data-chain-card={chain.n}
       {...props}
@@ -359,6 +407,7 @@ function ChainItem({ chain, onClose, className, ...props }: { chain: ChainView; 
           </div>
         )}
       </ChainHead>
+      <RoundLine chain={chain} />
       <ChainWords chain={chain} />
       <NextWords chain={chain} />
     </li>
@@ -467,6 +516,7 @@ const samePlaced = (a: Placed, b: Placed): boolean =>
 
 const markerOf = (n: ChainN) => `[data-chain-marker="${n}"]`;
 const marginCardOf = (n: ChainN) => `[data-chain-margin] [data-chain-card="${n}"]`;
+const commentsCardOf = (n: ChainN) => `[data-comments-list] [data-chain-card="${n}"]`;
 /** A chain as one layout draws it. The old layout is still drawn as the switch is seen, so each looks only in its own place. */
 const drawnIn = (layout: ChainLayout, n: ChainN) => (layout === "margin" ? `[data-chain-margin] ${markerOf(n)}, ${marginCardOf(n)}` : `[data-chain-strip] ${markerOf(n)}`);
 
@@ -488,6 +538,9 @@ export function ChainLayer({
   tell,
   refresh,
   showNotice,
+  asked,
+  onAsked,
+  onShow,
   ref,
   children,
 }: {
@@ -499,6 +552,11 @@ export function ChainLayer({
   tell: (action: UserAction) => Promise<string | null>;
   refresh: () => void;
   showNotice: (notice: Notice) => void;
+  /** A chain asked to open, by the header's dropdown or a notice's Show. `onAsked` takes the ask back once it is met or can't be. */
+  asked: ChainN | null;
+  onAsked: () => void;
+  /** Asks for a chain of this item to open, wherever the page is by then. */
+  onShow: (n: ChainN) => void;
   ref?: Ref<ChainHandle>;
   children: ReactNode;
 }) {
@@ -511,7 +569,9 @@ export function ChainLayer({
   const [card, setCard] = useState<ChainN | null>(null);
   const [placed, setPlaced] = useState<Placed>({ layout: "markers", spots: new Map(), opened: null });
   const { layout, spots } = placed;
-  const [said, setSaid] = useState({ text: "", turn: 0 });
+  const [say, live] = useSay("data-chain-live");
+  /** The chain in the margin or under Comments on its way into view. */
+  const [showing, setShowing] = useState<ChainN | null>(null);
   const ids = useRef(0);
   /** What takes the focus once the page shows it: a chain's marker, or its card in the margin. */
   const focusNext = useRef<string | null>(null);
@@ -522,8 +582,6 @@ export function ChainLayer({
   // What the listeners read, as it stands now.
   const state = useRef({ box, card, marked, layout });
   state.current = { box, card, marked, layout };
-
-  const say = (text: string) => setSaid((before) => ({ text, turn: before.turn + 1 }));
 
   // ---- the box ----
 
@@ -628,6 +686,8 @@ export function ChainLayer({
       else if (folds) focusNext.current = null;
       return done;
     },
+    retry: (round) => act({ kind: "retry_round", round }),
+    retryBlocked: roundBlocked(review.review.tip, review.tipCheckout),
     answer: (question, from) => {
       const row = from.closest("[data-question]") ?? from;
       openBox({ kind: "section", item: item.id, section: "needs", quote: plainProse(question) }, row.getBoundingClientRect(), null, null, from);
@@ -667,10 +727,42 @@ export function ChainLayer({
     [],
   );
 
+  // ---- a chain to show ----
+
+  /**
+   * Opens a chain where the page draws it: a marker's card over the content, which brings itself into view, or a card
+   * in the margin or under Comments, which `showing` brings into view with the focus once it is drawn.
+   */
+  const show = (n: ChainN) => {
+    const now = state.current;
+    const onSelection = now.marked.find(({ chain }) => chain.n === n)?.chain;
+    setBox(null);
+    paint("comment", null);
+    if (onSelection !== undefined && now.layout === "markers") return setCard(n);
+    if (onSelection !== undefined && foldsInMargin(onSelection.state)) setCard(n);
+    setShowing(n);
+  };
+
+  // A reply that lands is news, and a notice says so of the replies out of sight. Nothing opens until the user asks.
+  const readChains = useRef(item.chains);
+  useEffect(() => {
+    const before = readChains.current;
+    readChains.current = item.chains;
+    const { card: open, layout: now } = state.current;
+    const shown = item.chains.filter((chain) => chain.n === open || (chain.anchor.kind === "item" && inView(frame.current?.querySelector(commentsCardOf(chain.n)))));
+    const news = replyNews(before, item.chains, now, new Set(shown.map((chain) => chain.n)));
+    if (news === null) return;
+    say(news.line);
+    const { notice } = news;
+    if (notice !== null) showNotice({ title: notice.title, detail: notice.detail, tone: "info", ms: NEWS_MS, action: { label: "Show", run: () => onShow(notice.chain) } });
+  }, [item.chains]);
+
   // ---- where the chains sit ----
 
   /** The pane the page is centred in, and the width of a card in the margin, read once for the layer. */
   const column = useRef<{ readonly pane: HTMLElement | null; readonly card: number } | null>(null);
+  /** Where the latest measure placed the chains. `placed` holds the same once the render it asked for comes. */
+  const measured = useRef<Placed | null>(null);
   const measure = () => {
     const root = frame.current;
     const { pane, card: cardWidth } = column.current ?? { pane: null, card: 0 };
@@ -712,6 +804,7 @@ export function ChainLayer({
         ? null
         : { n: open, at: quote === null ? { top: openTop + MARKER + CARD_GAP, x: root.clientWidth } : { top: Math.round(quote.bottom - origin.top + CARD_GAP), x: Math.round(quote.left + quote.width / 2 - origin.left) } };
     const next = { layout, spots, opened };
+    measured.current = next;
     setPlaced((before) => (samePlaced(before, next) ? before : next));
   };
   // Every render may move a quote: a fold opened or shut, or the item's words rewritten. A picture that loads, a dive
@@ -728,6 +821,27 @@ export function ChainLayer({
     return () => watch.disconnect();
   }, []);
   useLayoutEffect(measure);
+  // A chain asked for opens once the layer has placed this item's chains, so it opens as the column draws it. One the
+  // item lacks, or the page doesn't place, is dropped.
+  useLayoutEffect(() => {
+    if (asked === null || measured.current === null || !samePlaced(placed, measured.current)) return;
+    const chain = item.chains.find((other) => other.n === asked);
+    onAsked();
+    if (chain !== undefined && (chain.anchor.kind === "item" || placed.spots.has(chain.n))) show(chain.n);
+  }, [asked, item, placed]);
+  // A card on its way into view takes the focus once it is drawn and placed. One the page no longer draws there is let go.
+  useLayoutEffect(() => {
+    if (showing === null) return;
+    const chain = item.chains.find((other) => other.n === showing);
+    if (chain === undefined || (chain.anchor.kind !== "item" && layout === "markers")) return setShowing(null);
+    const target = frame.current?.querySelector<HTMLElement>(chain.anchor.kind === "item" ? commentsCardOf(chain.n) : marginCardOf(chain.n));
+    if (target == null) return;
+    target.focus({ preventScroll: true });
+    // A card is drawn out of sight until it is placed, and takes no focus until then.
+    if (!target.contains(document.activeElement)) return;
+    target.scrollIntoView({ block: "center" });
+    setShowing(null);
+  });
   /** Each chain in the margin is watched while it is drawn. */
   const watchChain = useCallback((el: HTMLLIElement | null) => {
     const watch = sizes.current;
@@ -753,8 +867,8 @@ export function ChainLayer({
     if (target.contains(document.activeElement)) focusNext.current = null;
   });
 
-  /** A chain in the margin is its card, folded to a marker while it is approved and its card is shut. */
-  const folded = (chain: ChainView) => chain.state === "approved" && card !== chain.n;
+  /** A chain in the margin is its card, folded to a marker while it is approved or working and its card is shut. */
+  const folded = (chain: ChainView) => foldsInMargin(chain.state) && card !== chain.n;
   const top = (n: ChainN) => spots.get(n)?.top ?? 0;
   const opened = placed.opened !== null && placed.opened.n === card ? marked.find(({ chain }) => chain.n === card)?.chain : undefined;
   return (
@@ -788,9 +902,8 @@ export function ChainLayer({
                     key={chain.n}
                     ref={watchChain}
                     chain={chain}
-                    onClose={card === chain.n && chain.state === "approved" ? closeCard : undefined}
-                    tabIndex={-1}
-                    className="absolute inset-x-0 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    onClose={card === chain.n && foldsInMargin(chain.state) ? closeCard : undefined}
+                    className="absolute inset-x-0"
                     style={at}
                     {...paints(chain.n)}
                     data-margin-chain={chain.n}
@@ -802,10 +915,7 @@ export function ChainLayer({
         {opened !== undefined && placed.opened !== null && <ChainCard key={opened.n} chain={opened} at={placed.opened.at} paints={paints(opened.n)} onClose={closeCard} />}
         {box !== null && !settled && where(<CommentBox key={box.id} open={box} onConfirm={(text) => startFrom(box, text)} onTuck={tuck} />, box.surface)}
       </ChainContext.Provider>
-      <p aria-live="polite" className="sr-only" data-no-dive data-chain-live>
-        {said.text}
-        {said.turn % 2 === 1 ? " " : ""}
-      </p>
+      {live}
     </div>
   );
 }
