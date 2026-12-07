@@ -4,6 +4,10 @@ import { basename, dirname, extname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type {
   BlobHash,
+  ChainAnchor,
+  ChainEntry,
+  ChainFacts,
+  ChainN,
   Chapter,
   ChapterN,
   Delivery,
@@ -18,6 +22,7 @@ import type {
   ProjectId,
   ReviewId,
   ReviewSummary,
+  RoundN,
   SectionId,
   StoredImage,
   ThreadId,
@@ -144,6 +149,40 @@ const MIGRATIONS: readonly Migration[] = [
   // A thread Update all started: its agent settles its own T3 thread once its commit lands, and that commit closes it.
   `
   ALTER TABLE thread ADD COLUMN settles INTEGER NOT NULL DEFAULT 0;
+  `,
+  // A comment chain: what it is about, and a log of the user's words and the agents' replies. Only its approval is
+  // stored, and its state is derived.
+  `
+  CREATE TABLE chain(
+    review_id TEXT NOT NULL REFERENCES review,
+    n INTEGER NOT NULL,
+    item_id TEXT,
+    section TEXT,
+    quote TEXT,
+    diff_json TEXT,
+    approved_at TEXT,
+    item_gone_at TEXT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(review_id, n),
+    CHECK((section IS NULL) = (quote IS NULL)),
+    CHECK(diff_json IS NULL OR quote IS NOT NULL),
+    CHECK(item_id IS NOT NULL OR quote IS NULL)
+  );
+  CREATE TABLE chain_entry(
+    review_id TEXT NOT NULL,
+    chain_n INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    who TEXT NOT NULL CHECK(who IN ('user','agent')),
+    kind TEXT NOT NULL CHECK(kind IN ('comment','ask','request','reply')),
+    text TEXT NOT NULL,
+    round_n INTEGER,
+    thread_n INTEGER,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(review_id, chain_n, seq),
+    FOREIGN KEY(review_id, chain_n) REFERENCES chain(review_id, n),
+    CHECK((who = 'agent') = (kind = 'reply')),
+    CHECK(round_n IS NULL OR kind = 'request')
+  );
   `,
 ];
 
@@ -294,6 +333,63 @@ const factsOf = (r: Row, turns: () => DiveTurn[]): DiveFacts => {
 /** A guard on a write to a turn: its dive's thread is still the one named. */
 const SAME_THREAD = "EXISTS (SELECT 1 FROM dive d WHERE d.review_id = dive_turn.review_id AND d.n = dive_turn.dive_n AND d.thread_id = ?)";
 
+/** A chain's anchor, the stamp its item's removal leaves, and what its rows store. `facts` is the one reading of the columns that hold its state. */
+export type ChainRow = {
+  readonly review: ReviewId;
+  readonly n: ChainN;
+  readonly anchor: ChainAnchor;
+  /** When its item was removed from the review. Nothing clears it, so a later item of the same id starts with no chain. */
+  readonly goneAt: string | null;
+  readonly createdAt: string;
+  readonly facts: ChainFacts;
+};
+
+export type NewChain = Pick<ChainRow, "review" | "n" | "anchor" | "createdAt">;
+
+/** An entry to add to the end of a chain's log. Each of the user's requests starts in the open round. */
+export type NewChainEntry = { readonly kind: "request"; readonly text: string };
+
+/** The columns that say what a chain is about. A selection in the diff sits under the item's Files. */
+function anchorColumns(anchor: ChainAnchor): { item: ItemId | null; section: SectionId | null; quote: string | null; diff: string | null } {
+  switch (anchor.kind) {
+    case "review":
+      return { item: null, section: null, quote: null, diff: null };
+    case "item":
+      return { item: anchor.item, section: null, quote: null, diff: null };
+    case "section":
+      return { item: anchor.item, section: anchor.section, quote: anchor.quote, diff: null };
+    case "diff":
+      return { item: anchor.item, section: "files", quote: anchor.quote, diff: JSON.stringify(anchor.diff) };
+  }
+}
+
+const anchorOf = (r: Row): ChainAnchor => {
+  const item = strOrNull(r.item_id) as ItemId | null;
+  const quote = strOrNull(r.quote);
+  const diff = strOrNull(r.diff_json);
+  if (item === null) return { kind: "review" };
+  if (quote === null) return { kind: "item", item };
+  return diff === null ? { kind: "section", item, section: str(r.section) as SectionId, quote } : { kind: "diff", item, diff: JSON.parse(diff) as DiveSpot, quote };
+};
+
+const entryOf = (r: Row): ChainEntry => {
+  const common = { seq: num(r.seq), text: str(r.text), at: str(r.created_at) };
+  const kind = str(r.kind) as ChainEntry["kind"];
+  if (kind === "request") return { ...common, kind, round: numOrNull(r.round_n) as RoundN | null };
+  if (kind === "reply") return { ...common, kind, thread: numOrNull(r.thread_n) as ThreadN | null };
+  return { ...common, kind };
+};
+
+/** A chain from its row and its log's rows in `seq` order. */
+const chainOf = (r: Row, entries: readonly Row[]): ChainRow => ({
+  review: str(r.review_id) as ReviewId,
+  n: num(r.n) as ChainN,
+  anchor: anchorOf(r),
+  goneAt: strOrNull(r.item_gone_at),
+  createdAt: str(r.created_at),
+  facts: { approvedAt: strOrNull(r.approved_at), entries: entries.map(entryOf) },
+});
+
 const ITEM_COLUMNS = `i.id, i.position, i.revision, r.hash, r.described_rev, r.thread_n, r.note, r.created_at`;
 const ITEM_JOIN = `FROM item i JOIN item_revision r ON r.review_id = i.review_id AND r.item_id = i.id AND r.n = i.revision`;
 
@@ -442,8 +538,8 @@ export class Store {
   }
   /** Every row the review has, in each table that holds any. Its project stays, and so do the images. */
   deleteReview(id: ReviewId): void {
-    // A dive's turns go before the dive, and its dives before the review, as their foreign keys ask.
-    for (const table of ["dive_turn", "dive", "thread", "draft", "verdict", "item_revision", "item", "chapter"]) this.#run(`DELETE FROM ${table} WHERE review_id = ?`, id);
+    // A log's rows go before what they belong to, and those before the review, as their foreign keys ask.
+    for (const table of ["chain_entry", "chain", "dive_turn", "dive", "thread", "draft", "verdict", "item_revision", "item", "chapter"]) this.#run(`DELETE FROM ${table} WHERE review_id = ?`, id);
     this.#run("DELETE FROM review WHERE id = ?", id);
   }
 
@@ -818,6 +914,48 @@ export class Store {
        AND EXISTS (SELECT 1 FROM dive d WHERE d.review_id = dive_turn.review_id AND d.n = dive_turn.dive_n AND d.thread_id IS NOT NULL)`,
       error,
     );
+  }
+
+  // ---- comment chains ----
+
+  nextChainN(review: ReviewId): ChainN {
+    return ((numOrNull(this.#get("SELECT MAX(n) AS n FROM chain WHERE review_id = ?", review)?.n) ?? 0) + 1) as ChainN;
+  }
+  insertChain(c: NewChain): void {
+    const { item, section, quote, diff } = anchorColumns(c.anchor);
+    this.#run("INSERT INTO chain(review_id, n, item_id, section, quote, diff_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", c.review, c.n, item, section, quote, diff, c.createdAt);
+  }
+  chain(review: ReviewId, n: ChainN): ChainRow | null {
+    const r = this.#get("SELECT * FROM chain WHERE review_id = ? AND n = ?", review, n);
+    return r === undefined ? null : chainOf(r, this.#all("SELECT * FROM chain_entry WHERE review_id = ? AND chain_n = ? ORDER BY seq", review, n));
+  }
+  /** An item's chains, by number, without those of an earlier item of the same id that was removed. */
+  itemChains(review: ReviewId, item: ItemId): ChainRow[] {
+    const entries = new Map<number, Row[]>();
+    const sql =
+      "SELECT e.* FROM chain_entry e JOIN chain c ON c.review_id = e.review_id AND c.n = e.chain_n " +
+      "WHERE c.review_id = ? AND c.item_id = ? AND c.item_gone_at IS NULL ORDER BY e.chain_n, e.seq";
+    for (const r of this.#all(sql, review, item)) {
+      const log = entries.get(num(r.chain_n)) ?? [];
+      log.push(r);
+      entries.set(num(r.chain_n), log);
+    }
+    return this.#all("SELECT * FROM chain WHERE review_id = ? AND item_id = ? AND item_gone_at IS NULL ORDER BY n", review, item).map((r) =>
+      chainOf(r, entries.get(num(r.n)) ?? []),
+    );
+  }
+  /** Adds an entry to the end of a chain's log. */
+  insertChainEntry(review: ReviewId, n: ChainN, entry: NewChainEntry, at: string): void {
+    const seq = (numOrNull(this.#get("SELECT MAX(seq) AS seq FROM chain_entry WHERE review_id = ? AND chain_n = ?", review, n)?.seq) ?? 0) + 1;
+    this.#run("INSERT INTO chain_entry(review_id, chain_n, seq, who, kind, text, created_at) VALUES (?, ?, ?, 'user', ?, ?, ?)", review, n, seq, entry.kind, entry.text, at);
+  }
+  /** When the user approved a chain, or null to clear it. */
+  setChainApproved(review: ReviewId, n: ChainN, at: string | null): void {
+    this.#run("UPDATE chain SET approved_at = ? WHERE review_id = ? AND n = ?", at, review, n);
+  }
+  /** An item was removed from the review. Nothing takes the stamp off its chains. */
+  setChainsItemGone(review: ReviewId, item: ItemId, at: string): void {
+    this.#run("UPDATE chain SET item_gone_at = ? WHERE review_id = ? AND item_id = ? AND item_gone_at IS NULL", at, review, item);
   }
 
   // ---- blobs ----

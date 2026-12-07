@@ -19,6 +19,10 @@ export type ThreadN = Brand<number, "ThreadN">;
 export type BlobHash = Brand<string, "BlobHash">;
 /** A dive's number in its review, counted from 1 and never reused. */
 export type DiveN = Brand<number, "DiveN">;
+/** A comment chain's number in its review, counted from 1 and never reused. */
+export type ChainN = Brand<number, "ChainN">;
+/** A round's number in its review, counted from 1. */
+export type RoundN = Brand<number, "RoundN">;
 
 export const REVIEW_ID_PATTERN = /^r_[0-9a-z]{6,16}$/;
 export const PROJECT_ID_PATTERN = /^p_[0-9a-f]{12}$/;
@@ -62,6 +66,7 @@ export const parseRef = matching<string>(REF_PATTERN);
 export const parseChapterN = positiveInt<ChapterN>();
 export const parseThreadN = positiveInt<ThreadN>();
 export const parseDiveN = positiveInt<DiveN>();
+export const parseChainN = positiveInt<ChainN>();
 /** The most characters of a selection a dive keeps. */
 export const DIVE_QUOTE_MAX = 2000;
 
@@ -563,6 +568,49 @@ export type DiveFrom =
   /** Ask again: a new dive with the selection of a landed one. */
   | { readonly kind: "again"; readonly dive: DiveN };
 
+// ---- comment chains ----
+
+/** What a chain is about. A selection in the review's diff, made while the item is on the page, sits under the item's Files. */
+export type ChainAnchor =
+  | { readonly kind: "section"; readonly item: ItemId; readonly section: SectionId; readonly quote: string }
+  | { readonly kind: "diff"; readonly item: ItemId; readonly diff: DiveSpot; readonly quote: string }
+  | { readonly kind: "item"; readonly item: ItemId }
+  | { readonly kind: "review" };
+
+/** A chain about one item: a selection in it, or the whole item. */
+export type ItemAnchor = Exclude<ChainAnchor, { readonly kind: "review" }>;
+
+/** One entry of a chain's log. The user writes comments, Asks and requests, and an agent writes replies. */
+export type ChainEntry =
+  | { readonly kind: "comment" | "ask"; readonly seq: number; readonly text: string; readonly at: string }
+  /** `round` is the round that sent it, or null while it waits in the open round. */
+  | { readonly kind: "request"; readonly seq: number; readonly text: string; readonly round: RoundN | null; readonly at: string }
+  /** `thread` is the review's thread that wrote it, or null for one written by no thread of the review. */
+  | { readonly kind: "reply"; readonly seq: number; readonly text: string; readonly thread: ThreadN | null; readonly at: string };
+
+/** What a chain's rows store. The store builds it, and nothing else reads the columns. `chainState` in `machines.ts` derives the state. */
+export type ChainFacts = {
+  /** When the user approved the chain. Their next words in it clear it. */
+  readonly approvedAt: string | null;
+  /** The chain's log, oldest first. */
+  readonly entries: readonly ChainEntry[];
+};
+
+/** Whose move a chain waits on: the user's words no agent has yet, an agent's, the user's look at a reply, or nobody's. */
+export type ChainState = "open" | "working" | "waiting" | "approved";
+
+/** A chain as the window draws it on its item. */
+export type ChainView = {
+  readonly n: ChainN;
+  readonly anchor: ItemAnchor;
+  readonly state: ChainState;
+  readonly entries: readonly ChainEntry[];
+  readonly createdAt: string;
+};
+
+/** The user's first words in a new chain, and what the chain is about. */
+export type ChainFrom = { readonly about: ChainAnchor; readonly text: string };
+
 // ---- what the window reads ----
 
 /**
@@ -707,6 +755,8 @@ export type ItemView = {
    * with a number up to it that `dives` leaves out has ended, or is hidden in a dive the user binned.
    */
   readonly lastDive: DiveN | null;
+  /** The item's comment chains, by number. A chain whose item was removed never shows on a later item of the same id. */
+  readonly chains: readonly ChainView[];
 };
 
 // ---- what the user does ----
@@ -739,7 +789,11 @@ export type UserAction =
   | { readonly kind: "drop_dive"; readonly dive: DiveN }
   /** Bins a landed dive, and with it every dive nested in it. `restore_dive` undoes it. */
   | { readonly kind: "remove_dive"; readonly dive: DiveN }
-  | { readonly kind: "restore_dive"; readonly dive: DiveN };
+  | { readonly kind: "restore_dive"; readonly dive: DiveN }
+  /** The user's next words in a chain, as a request in the open round. Words in an approved chain clear the approval. */
+  | { readonly kind: "request_chain"; readonly chain: ChainN; readonly text: string }
+  /** Resolves a chain. Nothing else does. */
+  | { readonly kind: "approve_chain"; readonly chain: ChainN };
 
 /** The New review dialog: a review the app creates empty and hands to a new T3 thread to write. */
 export type NewReviewInput = {

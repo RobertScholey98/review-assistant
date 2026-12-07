@@ -11,12 +11,15 @@ import { uiPrefsPatch, type AppSettings } from "../core/prefs";
 import type { Reviews } from "../core/reviews";
 import {
   parseBlobHash,
+  parseChainN,
   parseDiveN,
   parseItemId,
   parseReviewId,
   parseSectionId,
   parseThreadId,
   parseThreadN,
+  type ChainAnchor,
+  type ChainFrom,
   type DiveFrom,
   type Failure,
   type FailureCode,
@@ -62,6 +65,7 @@ const itemId = zBranded(z.string(), parseItemId, "item id");
 const blobHash = zBranded(z.string(), parseBlobHash, "image hash");
 const threadN = zBranded(z.number(), parseThreadN, "thread number");
 const diveN = zBranded(z.number(), parseDiveN, "dive number");
+const chainN = zBranded(z.number(), parseChainN, "chain number");
 const sectionId = zBranded(z.string(), parseSectionId, "section of an item page");
 const callingThread = threadId.nullable().default(null);
 const wireFiles = z.record(z.string(), z.union([z.strictObject({ text: z.string() }), z.strictObject({ blob: blobHash })]));
@@ -95,20 +99,27 @@ const scope: z.ZodType<ThreadScope> = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("review"), purpose: z.enum(["generate", "cover", "tighten", "general"]) }),
 ]);
 const mode = z.enum(["worktree", "tip"]);
+const diveSpot = z.strictObject({
+  file: z.string().min(1).max(4096),
+  lines: z.strictObject({ side: z.enum(["before", "after"]), from: z.number().int().positive(), to: z.number().int().positive() }).nullable(),
+});
+/** A selection in one of an item's sections, which a dive or a chain can start from. */
+const inSection = z.strictObject({ kind: z.literal("section"), item: itemId, section: sectionId, quote: z.string() });
+/** A selection in an item's diff, which a dive or a chain can start from. */
+const inDiff = z.strictObject({ kind: z.literal("diff"), item: itemId, diff: diveSpot, quote: z.string() });
 const diveFrom: z.ZodType<DiveFrom> = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("section"), item: itemId, section: sectionId, quote: z.string() }),
+  inSection,
   z.strictObject({ kind: z.literal("dive"), parent: diveN, quote: z.string() }),
-  z.strictObject({
-    kind: z.literal("diff"),
-    item: itemId,
-    diff: z.strictObject({
-      file: z.string().min(1).max(4096),
-      lines: z.strictObject({ side: z.enum(["before", "after"]), from: z.number().int().positive(), to: z.number().int().positive() }).nullable(),
-    }),
-    quote: z.string(),
-  }),
+  inDiff,
   z.strictObject({ kind: z.literal("again"), dive: diveN }),
 ]);
+const chainAnchor: z.ZodType<ChainAnchor> = z.discriminatedUnion("kind", [
+  inSection,
+  inDiff,
+  z.strictObject({ kind: z.literal("item"), item: itemId }),
+  z.strictObject({ kind: z.literal("review") }),
+]);
+const chainFrom: z.ZodType<ChainFrom> = z.strictObject({ about: chainAnchor, text: z.string() });
 /** The window makes one key for each click, so a click posted twice is one turn. */
 const clientKey = z.string().min(1).max(100);
 
@@ -130,6 +141,8 @@ const ACTIONS: { readonly [K in UserAction["kind"]]: z.ZodType<Extract<UserActio
   drop_dive: z.strictObject({ kind: z.literal("drop_dive"), dive: diveN }),
   remove_dive: z.strictObject({ kind: z.literal("remove_dive"), dive: diveN }),
   restore_dive: z.strictObject({ kind: z.literal("restore_dive"), dive: diveN }),
+  request_chain: z.strictObject({ kind: z.literal("request_chain"), chain: chainN, text: z.string() }),
+  approve_chain: z.strictObject({ kind: z.literal("approve_chain"), chain: chainN }),
 };
 
 const isActionKind = (k: unknown): k is UserAction["kind"] => typeof k === "string" && Object.hasOwn(ACTIONS, k);
@@ -404,6 +417,15 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       handle: withReview(async (id, { body }) => {
         const from = parseBody(diveFrom, body);
         return from.ok ? service.startDive(id, from.data) : from;
+      }),
+    },
+    {
+      method: "POST",
+      path: /^\/v1\/ui\/reviews\/([^/]+)\/chains$/,
+      auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const from = parseBody(chainFrom, body);
+        return from.ok ? service.startChain(id, from.data) : from;
       }),
     },
     { method: "GET", path: /^\/v1\/ui\/blobs\/([^/]+)$/, auth: "ui", handle: readBlob },

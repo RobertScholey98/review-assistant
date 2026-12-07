@@ -1,0 +1,140 @@
+/**
+ * Comment chains: the user's words about a selection, an item or the whole review, and every reply to them. This is the
+ * part of the `Reviews` service that knows chains. `Reviews` owns the queue, the events and the reading of git, and
+ * hands them in. A chain starts nothing in T3. Its rows store facts only, and `chainState` derives its state on each read.
+ */
+import { SETTLED_REFUSAL, WORDS_MAX, type TipReading } from "./dives";
+import { chainState } from "./machines";
+import type { ProjectRow, Store } from "./store";
+import {
+  DIVE_QUOTE_MAX,
+  fail,
+  ok,
+  type ChainAnchor,
+  type ChainFrom,
+  type ChainN,
+  type ChainView,
+  type ItemContent,
+  type ItemId,
+  type Result,
+  type ReviewId,
+  type ReviewSummary,
+  type UserAction,
+} from "./types";
+
+const WORDS_USAGE = `words in a chain are 1 to ${WORDS_MAX.toLocaleString("en-GB")} characters`;
+const ITEM_GONE = "This chain's item was removed from the review, so the chain takes no more words.";
+
+/** What the chains need of the service they are part of. */
+export type ChainsHost = {
+  readonly store: Store;
+  readonly now: () => Date;
+  /** Tells the window a review changed. No list shows a chain, so the lists are told nothing. */
+  readonly changed: (review: ReviewId) => void;
+  /** Reads git for a review now. */
+  readonly tip: (review: ReviewSummary, project: ProjectRow) => Promise<TipReading>;
+  /** An item's words as the review has them now, or null for an item it doesn't have. */
+  readonly item: (review: ReviewId, item: ItemId) => ItemContent<unknown> | null;
+};
+
+type ChainAction = Extract<UserAction, { readonly kind: "request_chain" | "approve_chain" }>;
+
+/** The user's words trimmed, or null when there are none or too many. */
+const wordsOf = (text: string): string | null => {
+  const words = text.trim();
+  return words === "" || words.length > WORDS_MAX ? null : words;
+};
+
+export class Chains {
+  readonly #host: ChainsHost;
+  readonly #store: Store;
+
+  constructor(host: ChainsHost) {
+    this.#host = host;
+    this.#store = host.store;
+  }
+
+  #at(): string {
+    return this.#host.now().toISOString();
+  }
+
+  /** An item's chains as its page draws them, by number. A chain whose item was removed shows on no later item of the same id. */
+  views(review: ReviewId, item: ItemId): ChainView[] {
+    return this.#store.itemChains(review, item).flatMap(({ n, anchor, facts, createdAt }): ChainView[] =>
+      anchor.kind === "review" ? [] : [{ n, anchor, state: chainState(facts), entries: facts.entries, createdAt }],
+    );
+  }
+
+  /**
+   * The user's start of a chain, with their first words as a request in the open round. `Reviews` runs it in the
+   * review's queue. A start posted twice makes two chains.
+   */
+  async start(review: ReviewSummary, project: ProjectRow, from: ChainFrom): Promise<Result<{ readonly chain: ChainN }>> {
+    const id = review.id;
+    if (review.settledAt !== null) return fail("invalid_action", SETTLED_REFUSAL);
+    const text = wordsOf(from.text);
+    if (text === null) return fail("usage", WORDS_USAGE);
+    const anchor = await this.#checked(review, project, from.about);
+    if (!anchor.ok) return anchor;
+    const at = this.#at();
+    const n = this.#store.transaction(() => {
+      const next = this.#store.nextChainN(id);
+      this.#store.insertChain({ review: id, n: next, anchor: anchor.data, createdAt: at });
+      this.#store.insertChainEntry(id, next, { kind: "request", text }, at);
+      return next;
+    });
+    this.#host.changed(id);
+    return ok({ chain: n });
+  }
+
+  /** What a chain is about, once the review is found to have it, with the selection trimmed. */
+  async #checked(review: ReviewSummary, project: ProjectRow, about: ChainAnchor): Promise<Result<ChainAnchor>> {
+    const id = review.id;
+    if (about.kind === "review") return ok(about);
+    const noItem = fail("not_found", `review ${id} has no item ${about.item}`);
+    if (this.#host.item(id, about.item) === null) return noItem;
+    if (about.kind === "item") return ok(about);
+    const quote = about.quote.trim();
+    if (quote === "" || quote.length > DIVE_QUOTE_MAX) return fail("usage", `a chain's selection is 1 to ${DIVE_QUOTE_MAX.toLocaleString("en-GB")} characters`);
+    if (about.kind === "section") return ok({ ...about, quote });
+    const { file, lines } = about.diff;
+    if (lines !== null && lines.from > lines.to) return fail("usage", `a chain's lines run from the first to the last, and ${lines.from} is after ${lines.to}`);
+    const tip = await this.#host.tip(review, project);
+    if (tip.git.kind !== "ok") return fail("git_unavailable", tip.git.reason);
+    if (!tip.files.some((change) => change.path === file)) return fail("invalid_action", `The review's diff no longer changes ${file}, so no chain can start from it.`);
+    // An agent may have removed the item while git answered.
+    return this.#host.item(id, about.item) === null ? noItem : ok({ ...about, quote });
+  }
+
+  /** One of the user's actions on a chain. `Reviews` runs it in the review's queue, and has refused a settled review. */
+  act(review: ReviewSummary, action: ChainAction): Result<null> {
+    const id = review.id;
+    const row = this.#store.chain(id, action.chain);
+    if (row === null) return fail("not_found", `review ${id} has no chain ${action.chain}`);
+    switch (action.kind) {
+      case "request_chain": {
+        if (row.goneAt !== null) return fail("invalid_action", ITEM_GONE);
+        const text = wordsOf(action.text);
+        if (text === null) return fail("usage", WORDS_USAGE);
+        const at = this.#at();
+        this.#store.transaction(() => {
+          this.#store.insertChainEntry(id, row.n, { kind: "request", text }, at);
+          this.#store.setChainApproved(id, row.n, null);
+        });
+        break;
+      }
+      case "approve_chain": {
+        if (row.facts.approvedAt !== null) return ok(null);
+        this.#store.setChainApproved(id, row.n, this.#at());
+        break;
+      }
+    }
+    this.#host.changed(id);
+    return ok(null);
+  }
+
+  /** Stamps the chains of removed items, inside the caller's transaction. They are kept, and show on no later item of the same id. */
+  itemsRemoved(id: ReviewId, items: readonly ItemId[], at: string): void {
+    for (const item of items) this.#store.setChainsItemGone(id, item, at);
+  }
+}

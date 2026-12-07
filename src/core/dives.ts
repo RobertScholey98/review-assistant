@@ -64,13 +64,15 @@ import { DIVE_FILE, diveHash, parseDive } from "./workingCopy";
 
 /** How many status calls a poll makes at once. */
 const POLLS_AT_ONCE = 4;
-const WORDS_MAX = 4000;
+/** The most characters of the user's words that a dive or a chain takes at once. */
+export const WORDS_MAX = 4000;
 // The limits of `review ask`. The skill's loop reference states them, so its lint reads them here.
 export const QUESTION_MAX = 300;
 export const OPTIONS_MAX = 4;
 export const OPTION_MAX = 80;
 
-const SETTLED_REFUSAL = "This review is settled. Bring it back first.";
+/** What the user is told when they would change a settled review. */
+export const SETTLED_REFUSAL = "This review is settled. Bring it back first.";
 /** What a dive's agent is told on a settled review, whatever state its dive is in. */
 const SETTLED_TO_DIVE = "This review is settled, so its dives take nothing more. Settle this T3 thread and stop.";
 const DROPPED_TO_DIVE = "The user dropped this dive. Settle this T3 thread and stop.";

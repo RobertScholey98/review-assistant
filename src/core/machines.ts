@@ -6,6 +6,8 @@ import {
   RISK_SHOWN,
   type Approval,
   type BranchWork,
+  type ChainFacts,
+  type ChainState,
   type DiveFacts,
   type DiveN,
   type DivePhase,
@@ -198,6 +200,8 @@ export const ALLOWED_WHEN_SETTLED: Readonly<Record<UserAction["kind"], boolean>>
   drop_dive: false,
   remove_dive: false,
   restore_dive: false,
+  request_chain: false,
+  approve_chain: false,
 };
 
 /**
@@ -570,6 +574,17 @@ export function sectionText(content: ItemContent<unknown>, section: SectionId): 
     case "history":
       return linesOf(content.history);
   }
+}
+
+// ---- a comment chain ----
+
+/**
+ * A chain's state from what its rows store. Approval wins, since nothing but the user's next words clears it. The rest
+ * is read from the last entry: a reply waits on the user, and their own words wait on an agent.
+ */
+export function chainState(facts: ChainFacts): ChainState {
+  if (facts.approvedAt !== null) return "approved";
+  return facts.entries.at(-1)?.kind === "reply" ? "waiting" : "open";
 }
 
 /**

@@ -3,6 +3,8 @@ import type { AppUpdateState } from "../core/appUpdate";
 import type { UiPrefs, UiPrefsPatch } from "../core/prefs";
 import type {
   BlobHash,
+  ChainFrom,
+  ChainN,
   DiveFrom,
   DiveN,
   FileDiff,
@@ -35,6 +37,8 @@ export type Api = {
   act(id: ReviewId, action: UserAction): Promise<Result<ReviewView>>;
   /** Starts a dive from a selection, or asks a stale one again. The window sends one for each click and never retries it. */
   startDive(id: ReviewId, from: DiveFrom): Promise<Result<{ readonly dive: DiveN }>>;
+  /** Starts a comment chain with the user's first words as a request. The window sends one for each click and never retries it. */
+  startChain(id: ReviewId, from: ChainFrom): Promise<Result<{ readonly chain: ChainN }>>;
   /** Deletes a settled review for good. */
   deleteReview(id: ReviewId): Promise<Result<{ readonly deleted: ReviewId }>>;
   /** An image as an object URL, cached by hash for the life of the window. Null when it can't be fetched. */
@@ -140,6 +144,7 @@ export function createApi(token: string): Api {
     openEditor: (id, item) => call("POST", `/v1/ui/reviews/${id}/items/${item}/open-editor`),
     act: (id, action) => call("POST", `/v1/ui/reviews/${id}/actions`, action),
     startDive: (id, from) => call("POST", `/v1/ui/reviews/${id}/dives`, from),
+    startChain: (id, from) => call("POST", `/v1/ui/reviews/${id}/chains`, from),
     deleteReview: (id) => call("DELETE", `/v1/ui/reviews/${id}`),
     blobUrl,
     repo: (path) => call("GET", `/v1/ui/repo?${new URLSearchParams({ path }).toString()}`),

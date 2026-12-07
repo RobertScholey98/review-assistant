@@ -104,6 +104,8 @@ export function uiClient(server) {
     act: (id, action) => call("POST", `/v1/ui/reviews/${id}/actions`, action),
     /** The user's start of a dive from a selection, which answers `{ dive }`, the new dive's number. */
     startDive: (id, from) => call("POST", `/v1/ui/reviews/${id}/dives`, from),
+    /** The user's start of a comment chain, which answers `{ chain }`, the new chain's number. */
+    startChain: (id, from) => call("POST", `/v1/ui/reviews/${id}/chains`, from),
     /** Asks git now, then polls until `check(view)` holds. */
     async until(id, check, what, timeoutMs = 20_000) {
       const deadline = Date.now() + timeoutMs;

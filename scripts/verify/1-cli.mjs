@@ -508,6 +508,23 @@ try {
     git(repo, "checkout", "-q", "feature");
   }
 
+  // ---- the user comments on an item: a chain beside its words, which starts nothing in T3 ----
+  const startsBefore = t3.started().length;
+  const commentOn = { kind: "section", item: "app-constants", section: "summary", quote: "the answer now" };
+  const { chain: comment } = await ui.startChain(id, { about: commentOn, text: "Say why b changed." });
+  const chainOf = async (n) => (await ui.item(id, "app-constants")).chains.find((c) => c.n === n) ?? null;
+  const commented = await chainOf(comment);
+  check(
+    "a comment on a selection starts an open chain on its item, with the user's words as a request in the open round",
+    commented?.state === "open" &&
+      JSON.stringify(commented.anchor) === JSON.stringify(commentOn) &&
+      JSON.stringify(commented.entries.map((e) => [e.seq, e.kind, e.text, e.round])) === JSON.stringify([[1, "request", "Say why b changed.", null]]),
+    JSON.stringify(commented),
+  );
+  check("and starts nothing in T3", t3.started().length === startsBefore, JSON.stringify(t3.started().slice(startsBefore)));
+  await ui.act(id, { kind: "approve_chain", chain: comment });
+  check("approving the chain resolves it", (await chainOf(comment))?.state === "approved", JSON.stringify(await chainOf(comment)));
+
   // ---- the user settles the review: its threads close, the T3 thread that was open is told, and git is left alone ----
   await ui.act(id, { kind: "start_thread", scope: { kind: "review", purpose: "tighten" }, message: "Anything left to tighten?", mode: "tip" });
   view = await ui.until(id, (v) => v.threads[0].phase.kind === "started", "the last thread to start");
@@ -528,6 +545,15 @@ try {
     "settling closes every thread and stops reading git for the window",
     view.review.settledAt !== null && view.threads.length === 6 && view.threads.every((t) => t.phase.kind === "closed") && view.git.kind === "unavailable" && view.git.reason === "settled",
     JSON.stringify([view.review, view.threads.map((t) => t.phase.kind), view.git]),
+  );
+  const commentRefused = await ui.startChain(id, { about: commentOn, text: "One more thing." }).then(
+    () => "taken",
+    (e) => e.message,
+  );
+  check(
+    "a settled review takes no new comment, and still shows its chains",
+    commentRefused === `POST /v1/ui/reviews/${id}/chains: invalid_action: This review is settled. Bring it back first.` && (await chainOf(comment))?.state === "approved",
+    commentRefused,
   );
   // Two threads were open. The fake T3 never started the agent's own, so that message fails and is dropped, and the
   // settle stands all the same.

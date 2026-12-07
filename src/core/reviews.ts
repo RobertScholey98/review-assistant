@@ -5,7 +5,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
-import { Dives } from "./dives";
+import { Chains } from "./chains";
+import { Dives, SETTLED_REFUSAL } from "./dives";
 import { fingerprint, Git } from "./git";
 import {
   ALLOWED_WHEN_SETTLED,
@@ -40,6 +41,8 @@ import {
   type AskResult,
   type BlobHash,
   type BranchWork,
+  type ChainFrom,
+  type ChainN,
   type Chapter,
   type ChapterView,
   type CommitInput,
@@ -141,7 +144,6 @@ type Untold = { readonly review: ReviewId; readonly n: ThreadN; readonly thread:
 const NO_GIT = (reason: string): Live => ({ git: { kind: "unavailable", reason }, files: [], tipBlobs: null, heads: new Map(), tipCheckout: null });
 /** Why a settled review has no git reading, as its `GitState` says it. */
 const SETTLED = "settled";
-const SETTLED_REFUSAL = "This review is settled. Bring it back first.";
 /** What an agent is told when it would change a settled review. */
 const SETTLED_TO_AGENT = "This review is settled. The user brings it back before anything more is committed to it.";
 /** What a dive's agent is told when it would write an item. */
@@ -206,6 +208,8 @@ export class Reviews {
   readonly #untold = new Set<Untold>();
   /** Dive deeper: the dives, their threads and the poller that reads them. */
   readonly #dives: Dives;
+  /** The user's comment chains. */
+  readonly #chains: Chains;
   #ticking = false;
   #closed = false;
 
@@ -227,10 +231,14 @@ export class Reviews {
       changed: (review) => this.#emit({ kind: "review", review }),
       tip: (review, project) => this.#liveOf(review, project, true),
       start: async (review, project, input) => this.#startFromFolders(project, await this.#startFolders(review, project), input),
-      item: (review, item) => {
-        const row = this.#store.item(review, item);
-        return row === null ? null : this.#content(review, row);
-      },
+      item: (review, item) => this.#itemContent(review, item),
+    });
+    this.#chains = new Chains({
+      store: this.#store,
+      now: () => this.#now(),
+      changed: (review) => this.#emit({ kind: "review", review }),
+      tip: (review, project) => this.#liveOf(review, project, true),
+      item: (review, item) => this.#itemContent(review, item),
     });
     this.#cli = options.cli ?? null;
     this.#agentHome = options.agentHome ?? null;
@@ -390,6 +398,11 @@ export class Reviews {
     if (content === null) throw new Error(`item ${row.id} of ${review} has no revision ${row.revision}`);
     this.#contents.set(key, content);
     return content;
+  }
+  /** An item's words as the review has them now, or null for an item it doesn't have. */
+  #itemContent(review: ReviewId, item: ItemId): ItemContent<StoredImage> | null {
+    const row = this.#store.item(review, item);
+    return row === null ? null : this.#content(review, row);
   }
 
   /** Every item in the review's own order: by chapter, then as the agent ordered them. */
@@ -618,6 +631,7 @@ export class Reviews {
       draft: this.#store.draft(id, itemId),
       dives: this.#dives.views(review, itemId, live),
       lastDive: this.#store.lastDiveN(id),
+      chains: this.#chains.views(id, itemId),
     });
   }
 
@@ -1181,7 +1195,18 @@ export class Reviews {
       case "remove_dive":
       case "restore_dive":
         return this.#dives.act(review, action);
+      case "request_chain":
+      case "approve_chain":
+        return this.#chains.act(review, action);
     }
+  }
+
+  /** The user's start of a comment chain. It waits its turn with their actions on the review. */
+  startChain(id: ReviewId, from: ChainFrom): Promise<Result<{ readonly chain: ChainN }>> {
+    return this.#inTurn(id, async () => {
+      const found = this.#found(id);
+      return found === null ? this.#missing(id) : this.#chains.start(found.review, found.project, from);
+    });
   }
 
   /** The user's start of a dive, from a selection on an item page. It waits its turn with their actions on the review. */
@@ -1525,6 +1550,7 @@ export class Reviews {
       for (const t of this.#store.threads(id)) {
         if (t.item !== null && input.items.includes(t.item) && t.state !== "closed") this.#store.updateThread(id, t.n, { state: "closed", closedAt: at });
       }
+      this.#chains.itemsRemoved(id, input.items, at);
       // Neither has a dive. One in progress is dropped, and a landed one goes with its item.
       return this.#dives.itemsRemoved(id, input.items, at);
     });

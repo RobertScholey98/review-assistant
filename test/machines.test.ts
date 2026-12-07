@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   approvalOf,
+  chainState,
   rewritable,
   diveActions,
   diveBucket,
@@ -38,6 +39,7 @@ import {
 import type {
   Approval,
   BranchWork,
+  ChainEntry,
   ChapterN,
   Delivery,
   DiveFacts,
@@ -735,6 +737,20 @@ describe("sectionText", () => {
   it("gives no line for a section the item has nothing in, and the reason an item has no screenshot", () => {
     expect(sectionText(empty, "shot")).toEqual(["Nothing a user sees changed."]);
     for (const section of ["needs", "risk", "ruling", "shots", "arch", "excerpts", "weigh", "tests", "files", "history"] as const) expect(sectionText(empty, section), section).toEqual([]);
+  });
+});
+
+describe("a comment chain's state", () => {
+  const AT = "2026-12-07T10:00:00.000Z";
+  const request = (seq: number): ChainEntry => ({ kind: "request", seq, text: "Name the reason in the banner.", round: null, at: AT });
+  const reply = (seq: number): ChainEntry => ({ kind: "reply", seq, text: "Done in a1b2c3d.", thread: 1 as ThreadN, at: AT });
+
+  it("is open while the user's words wait, waiting once a reply lands, and approved until the user writes again", () => {
+    expect(chainState({ approvedAt: null, entries: [request(1)] })).toBe("open");
+    expect(chainState({ approvedAt: null, entries: [request(1), reply(2)] })).toBe("waiting");
+    expect(chainState({ approvedAt: null, entries: [request(1), reply(2), request(3)] })).toBe("open");
+    expect(chainState({ approvedAt: AT, entries: [request(1), reply(2)] })).toBe("approved");
+    expect(chainState({ approvedAt: AT, entries: [request(1)] })).toBe("approved");
   });
 });
 

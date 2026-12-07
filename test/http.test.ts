@@ -10,6 +10,8 @@ import { startServer, type RunningServer } from "../src/server/index";
 import type {
   AgentContext,
   AskResult,
+  ChainAnchor,
+  ChainN,
   CommitResult,
   DiveFrom,
   DiveSpot,
@@ -19,6 +21,7 @@ import type {
   FileDiff,
   GitState,
   ImportResult,
+  ItemId,
   ItemView,
   NewReviewResult,
   PullResult,
@@ -241,6 +244,17 @@ async function bad(pending: Promise<{ status: number; result: Result<unknown> }>
 const act = (ctx: Ctx, id: ReviewId, action: UserAction) => good(ui<ReviewView>(ctx, "POST", `/v1/ui/reviews/${id}/actions`, action));
 const view = (ctx: Ctx, id: ReviewId) => good(ui<ReviewView>(ctx, "GET", `/v1/ui/reviews/${id}`));
 const itemView = (ctx: Ctx, id: ReviewId, item: string) => good(ui<ItemView>(ctx, "GET", `/v1/ui/reviews/${id}/items/${item}`));
+/** What the window is told when it posts an action the service refuses. */
+const refused = (ctx: Ctx, id: ReviewId, action: Record<string, unknown>) => bad(ui(ctx, "POST", `/v1/ui/reviews/${id}/actions`, action));
+/** Rows read straight from the database, where what no route answers can be seen. */
+function rows(ctx: Ctx, sql: string): Record<string, unknown>[] {
+  const db = new DatabaseSync(dbFile(ctx.home), { readOnly: true });
+  try {
+    return db.prepare(sql).all().map((row) => ({ ...row }));
+  } finally {
+    db.close();
+  }
+}
 /** Looks at git now, as the tracker's tick and the window's check do. */
 async function refresh(ctx: Ctx, id: ReviewId): Promise<ReviewView> {
   await ctx.server.service.tick();
@@ -2854,23 +2868,12 @@ describe("dive deeper", () => {
     act(ctx, id, { kind: "answer_dive", dive: dive as never, key, text, replyTo });
   const retry = (ctx: Ctx, id: ReviewId, key: string, dive = 1) => act(ctx, id, { kind: "retry_dive", dive: dive as never, key });
   const drop = (ctx: Ctx, id: ReviewId, dive = 1) => act(ctx, id, { kind: "drop_dive", dive: dive as never });
-  const refused = (ctx: Ctx, id: ReviewId, action: Record<string, unknown>) => bad(ui(ctx, "POST", `/v1/ui/reviews/${id}/actions`, action));
   /** What a refused landing says: its status and code, and each issue as the agent reads it. */
   async function landingIssues(pending: ReturnType<typeof land>) {
     const { status, result } = await pending;
     if (result.ok) throw new Error("expected the landing to be refused");
     return [status, result.error.code, "issues" in result.error ? result.error.issues.map((i) => [i.code, i.file, i.pointer, i.message]) : result.error.message];
   }
-  /** Rows read straight from the database, where what no route answers can be seen. */
-  function rows(ctx: Ctx, sql: string): Record<string, unknown>[] {
-    const db = new DatabaseSync(dbFile(ctx.home), { readOnly: true });
-    try {
-      return db.prepare(sql).all().map((row) => ({ ...row }));
-    } finally {
-      db.close();
-    }
-  }
-
   /** The two lines every first message of a thread ends with here, since the tests run on a home of their own. */
   const ending = (ctx: Ctx) => `\nIf \`review\` is not on your PATH, run it as \`node "${cliPath()}"\`.\nSet REVIEW_HOME=${resolve(ctx.home)} on every review command.`;
   const firstMessage = (ctx: Ctx, id: ReviewId, n: number, quote = RISK, asks = 'The user selected this under "Risk" and wants to dive deeper:') =>
@@ -4629,5 +4632,201 @@ describe("dive deeper", () => {
       expect(await bad(landing)).toEqual(DROPPED_TO_DIVE);
       expect(rows(ctx, "SELECT landed_at FROM dive")).toEqual([{ landed_at: null }]);
     });
+  });
+});
+
+describe("comment chains", () => {
+  const RISK = "Nothing checks that b fits.";
+  const COSTS = [RISK, "The fourth constant has no reader."];
+  /** Line 2 of the tip's `src/new-name.ts`, a file the review renames and the first item doesn't list. */
+  const HELPER = { file: "src/new-name.ts", lines: { side: "after" as const, from: 2, to: 2 } };
+  const ITEM = "app-constants" as ItemId;
+  const SETTLED = { status: 409, code: "invalid_action", message: "This review is settled. Bring it back first." };
+
+  /** `seeded`, with costs on the first item so that it has a Risk to select in. */
+  async function reviewed(ctx: Ctx): Promise<ReviewId> {
+    const id = await seeded(ctx);
+    await good(
+      agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, {
+        thread: null,
+        files: { "review.json": manifest(id, undefined, ["app-constants", "rename-helper"]), "items/app-constants/item.json": itemJson({ ...CONSTANTS, cons: COSTS }) },
+      }),
+    );
+    return id;
+  }
+  const underRisk = (quote = RISK): ChainAnchor => ({ kind: "section", item: ITEM, section: "risk", quote });
+  const inDiff: ChainAnchor = { kind: "diff", item: ITEM, diff: HELPER, quote: "return 'help';" };
+  const startChain = (ctx: Ctx, id: ReviewId, about: ChainAnchor = underRisk(), text = "Say what b must fit.") => ui<{ chain: number }>(ctx, "POST", `/v1/ui/reviews/${id}/chains`, { about, text });
+  /** The item's chains, each as its number, what it is about, its state, and its entries' seq, kind, words and round. */
+  const chainsOf = async (ctx: Ctx, id: ReviewId, item: string = ITEM) =>
+    (await itemView(ctx, id, item)).chains.map((c) => [c.n, c.anchor, c.state, c.entries.map((e) => [e.seq, e.kind, e.text, e.kind === "request" ? e.round : null])]);
+  const statesOf = async (ctx: Ctx, id: ReviewId) => (await itemView(ctx, id, ITEM)).chains.map((c) => [c.n, c.state]);
+
+  it("starts from a selection in a section, a selection in the diff, the whole item or the whole review, and starts nothing in T3", async () => {
+    const ctx = await setup();
+    const id = await reviewed(ctx);
+    expect(await good(startChain(ctx, id, underRisk(`  ${RISK}\n`)))).toEqual({ chain: 1 });
+    expect(await good(startChain(ctx, id, inDiff, "  Why keep the old name?  "))).toEqual({ chain: 2 });
+    expect(await good(startChain(ctx, id, { kind: "item", item: ITEM }, "Split this item in two."))).toEqual({ chain: 3 });
+    expect(await good(startChain(ctx, id, { kind: "review" }, "Order the chapters by risk."))).toEqual({ chain: 4 });
+
+    expect(await chainsOf(ctx, id)).toEqual([
+      [1, { kind: "section", item: ITEM, section: "risk", quote: RISK }, "open", [[1, "request", "Say what b must fit.", null]]],
+      [2, { kind: "diff", item: ITEM, diff: HELPER, quote: "return 'help';" }, "open", [[1, "request", "Why keep the old name?", null]]],
+      [3, { kind: "item", item: ITEM }, "open", [[1, "request", "Split this item in two.", null]]],
+    ]);
+    expect(await chainsOf(ctx, id, "rename-helper")).toEqual([]);
+    // A selection in the diff is stored under Files, and a chain about the whole review names no item.
+    expect(rows(ctx, "SELECT n, item_id, section, quote, diff_json FROM chain ORDER BY n")).toEqual([
+      { n: 1, item_id: ITEM, section: "risk", quote: RISK, diff_json: null },
+      { n: 2, item_id: ITEM, section: "files", quote: "return 'help';", diff_json: JSON.stringify(HELPER) },
+      { n: 3, item_id: ITEM, section: null, quote: null, diff_json: null },
+      { n: 4, item_id: null, section: null, quote: null, diff_json: null },
+    ]);
+    expect(rows(ctx, "SELECT chain_n, seq, who, kind, text, round_n, thread_n FROM chain_entry WHERE chain_n = 4")).toEqual([
+      { chain_n: 4, seq: 1, who: "user", kind: "request", text: "Order the chapters by risk.", round_n: null, thread_n: null },
+    ]);
+    // A chain is no thread of the review, and changes no item's status.
+    const v = await view(ctx, id);
+    expect([ctx.bridge.started, ctx.bridge.sent, v.threads, v.items.map((i) => i.status)]).toEqual([[], [], [], ["none", "none"]]);
+  });
+
+  it("refuses a start that names nothing it can hang a chain on, or has no words, and writes no row", async () => {
+    const reader = new TestGit();
+    const ctx = await setup(reader);
+    const id = await reviewed(ctx);
+    expect(await bad(startChain(ctx, id, { kind: "item", item: "no-such-item" as ItemId }))).toEqual({ status: 404, code: "not_found", message: `review ${id} has no item no-such-item` });
+    expect(await bad(startChain(ctx, id, underRisk(), "  \n "))).toEqual({ status: 400, code: "usage", message: "words in a chain are 1 to 4,000 characters" });
+    expect(await bad(startChain(ctx, id, underRisk(), "x".repeat(4001)))).toEqual({ status: 400, code: "usage", message: "words in a chain are 1 to 4,000 characters" });
+    expect(await bad(startChain(ctx, id, underRisk(" ")))).toEqual({ status: 400, code: "usage", message: "a chain's selection is 1 to 2,000 characters" });
+    expect(await bad(startChain(ctx, id, { kind: "diff", item: ITEM, diff: { file: "docs/notes.md", lines: null }, quote: "notes" }))).toEqual({
+      status: 409,
+      code: "invalid_action",
+      message: "The review's diff no longer changes docs/notes.md, so no chain can start from it.",
+    });
+    expect(await bad(startChain(ctx, id, { kind: "diff", item: ITEM, diff: { file: "src/app.ts", lines: { side: "after", from: 4, to: 2 } }, quote: "b" }))).toEqual({
+      status: 400,
+      code: "usage",
+      message: "a chain's lines run from the first to the last, and 4 is after 2",
+    });
+    reader.failNext("git is busy");
+    expect(await bad(startChain(ctx, id, inDiff))).toMatchObject({ status: 409, code: "git_unavailable" });
+    expect(await bad(ui(ctx, "POST", `/v1/ui/reviews/${id}/chains`, { about: { kind: "section", item: ITEM, section: "threads", quote: RISK }, text: "Why?" }))).toMatchObject({ status: 400, code: "usage" });
+    expect(await bad(ui(ctx, "POST", `/v1/ui/reviews/${id}/chains`, { about: { kind: "review" } }))).toMatchObject({ status: 400, code: "usage" });
+    expect(await bad(ui(ctx, "POST", "/v1/ui/reviews/r_missing1/chains", { about: { kind: "review" }, text: "Why?" }))).toMatchObject({ status: 404, code: "not_found" });
+    expect([await chainsOf(ctx, id), rows(ctx, "SELECT n FROM chain"), rows(ctx, "SELECT seq FROM chain_entry")]).toEqual([[], [], []]);
+  });
+
+  it("takes a later request, waits on the user after a reply, and clears an approval at the user's next words", async () => {
+    const ctx = await setup();
+    const id = await reviewed(ctx);
+    await good(startChain(ctx, id));
+    await act(ctx, id, { kind: "request_chain", chain: 1 as ChainN, text: " And name the limit in the error. " });
+    expect(await chainsOf(ctx, id)).toEqual([
+      [
+        1,
+        underRisk(),
+        "open",
+        [
+          [1, "request", "Say what b must fit.", null],
+          [2, "request", "And name the limit in the error.", null],
+        ],
+      ],
+    ]);
+    // No route writes an agent's reply yet, so one is written as the author's will be.
+    const db = new DatabaseSync(dbFile(ctx.home));
+    db.prepare("INSERT INTO chain_entry(review_id, chain_n, seq, who, kind, text, thread_n, created_at) VALUES (?, 1, 3, 'agent', 'reply', 'Done in a1b2c3d.', 1, ?)").run(id, new Date().toISOString());
+    db.close();
+    expect(await statesOf(ctx, id)).toEqual([[1, "waiting"]]);
+
+    await act(ctx, id, { kind: "approve_chain", chain: 1 as ChainN });
+    expect(await statesOf(ctx, id)).toEqual([[1, "approved"]]);
+    const [approved] = rows(ctx, "SELECT approved_at FROM chain");
+    // Approving it again changes nothing.
+    await act(ctx, id, { kind: "approve_chain", chain: 1 as ChainN });
+    expect(rows(ctx, "SELECT approved_at FROM chain")).toEqual([approved]);
+
+    await act(ctx, id, { kind: "request_chain", chain: 1 as ChainN, text: "One more: log it." });
+    expect(await statesOf(ctx, id)).toEqual([[1, "open"]]);
+    expect([rows(ctx, "SELECT approved_at FROM chain"), rows(ctx, "SELECT seq, who, kind FROM chain_entry ORDER BY seq")]).toEqual([
+      [{ approved_at: null }],
+      [
+        { seq: 1, who: "user", kind: "request" },
+        { seq: 2, who: "user", kind: "request" },
+        { seq: 3, who: "agent", kind: "reply" },
+        { seq: 4, who: "user", kind: "request" },
+      ],
+    ]);
+
+    expect(await refused(ctx, id, { kind: "request_chain", chain: 9, text: "Why?" })).toEqual({ status: 404, code: "not_found", message: `review ${id} has no chain 9` });
+    expect(await refused(ctx, id, { kind: "approve_chain", chain: 9 })).toEqual({ status: 404, code: "not_found", message: `review ${id} has no chain 9` });
+    expect(await refused(ctx, id, { kind: "request_chain", chain: 1, text: " " })).toEqual({ status: 400, code: "usage", message: "words in a chain are 1 to 4,000 characters" });
+    expect(await refused(ctx, id, { kind: "approve_chain", chain: 0 })).toMatchObject({ status: 400, code: "usage" });
+    expect(rows(ctx, "SELECT count(*) AS n FROM chain_entry")).toEqual([{ n: 4 }]);
+  });
+
+  it("takes nothing on a settled review, still shows its chains, and takes them again once it is back", async () => {
+    const ctx = await setup();
+    const id = await reviewed(ctx);
+    await good(startChain(ctx, id));
+    await act(ctx, id, { kind: "settle", settled: true });
+    for (const about of [underRisk(), inDiff, { kind: "item", item: ITEM }, { kind: "review" }] as const) expect(await bad(startChain(ctx, id, about)), about.kind).toEqual(SETTLED);
+    expect(await refused(ctx, id, { kind: "request_chain", chain: 1, text: "Why?" })).toEqual(SETTLED);
+    expect(await refused(ctx, id, { kind: "approve_chain", chain: 1 })).toEqual(SETTLED);
+    expect(await chainsOf(ctx, id)).toEqual([[1, underRisk(), "open", [[1, "request", "Say what b must fit.", null]]]]);
+    expect(rows(ctx, "SELECT count(*) AS n FROM chain_entry")).toEqual([{ n: 1 }]);
+
+    await act(ctx, id, { kind: "settle", settled: false });
+    await act(ctx, id, { kind: "approve_chain", chain: 1 as ChainN });
+    expect(await good(startChain(ctx, id, { kind: "review" }))).toEqual({ chain: 2 });
+    expect(await statesOf(ctx, id)).toEqual([[1, "approved"]]);
+  });
+
+  it("keeps a removed item's chains, stamped, and shows none of them on a later item of the same id", async () => {
+    const ctx = await setup();
+    const id = await reviewed(ctx);
+    await good(startChain(ctx, id));
+    await good(startChain(ctx, id, { kind: "item", item: "rename-helper" as ItemId }, "Keep the old name."));
+    expect(await good(agent(ctx, "POST", `/v1/agent/reviews/${id}/remove`, { thread: null, items: [ITEM] }))).toEqual({ removed: [ITEM] });
+    expect(rows(ctx, "SELECT n, item_gone_at IS NOT NULL AS gone FROM chain ORDER BY n")).toEqual([
+      { n: 1, gone: 1 },
+      { n: 2, gone: 0 },
+    ]);
+    expect(await refused(ctx, id, { kind: "request_chain", chain: 1, text: "Why?" })).toEqual({
+      status: 409,
+      code: "invalid_action",
+      message: "This chain's item was removed from the review, so the chain takes no more words.",
+    });
+    // It can still be resolved.
+    await act(ctx, id, { kind: "approve_chain", chain: 1 as ChainN });
+    expect(rows(ctx, "SELECT n, approved_at IS NOT NULL AS approved FROM chain WHERE n = 1")).toEqual([{ n: 1, approved: 1 }]);
+    expect(await bad(startChain(ctx, id))).toEqual({ status: 404, code: "not_found", message: `review ${id} has no item ${ITEM}` });
+
+    await good(
+      agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, {
+        thread: null,
+        files: { "review.json": manifest(id, undefined, ["app-constants", "rename-helper"]), "items/app-constants/item.json": itemJson({ ...CONSTANTS, cons: COSTS }) },
+      }),
+    );
+    expect(await chainsOf(ctx, id)).toEqual([]);
+    expect((await chainsOf(ctx, id, "rename-helper")).map(([n, , state]) => [n, state])).toEqual([[2, "open"]]);
+    expect(await good(startChain(ctx, id))).toEqual({ chain: 3 });
+    expect(await statesOf(ctx, id)).toEqual([[3, "open"]]);
+  });
+
+  it("goes with its review when the review is deleted, and leaves another review's", async () => {
+    const ctx = await setup();
+    const doomed = await reviewed(ctx);
+    const kept = await reviewed(ctx);
+    await good(startChain(ctx, doomed));
+    await good(startChain(ctx, doomed, { kind: "review" }, "Order the chapters by risk."));
+    await act(ctx, doomed, { kind: "request_chain", chain: 1 as ChainN, text: "And name the limit." });
+    await good(startChain(ctx, kept));
+    await act(ctx, doomed, { kind: "settle", settled: true });
+    await ctx.server.service.idle();
+    expect(await good(ui<{ deleted: ReviewId }>(ctx, "DELETE", `/v1/ui/reviews/${doomed}`))).toEqual({ deleted: doomed });
+    expect(rows(ctx, "SELECT review_id, n FROM chain")).toEqual([{ review_id: kept, n: 1 }]);
+    expect(rows(ctx, "SELECT review_id, chain_n, seq FROM chain_entry")).toEqual([{ review_id: kept, chain_n: 1, seq: 1 }]);
+    expect(await bad(startChain(ctx, doomed))).toMatchObject({ status: 404, code: "not_found" });
   });
 });

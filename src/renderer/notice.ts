@@ -70,5 +70,9 @@ export function failedTitle(action: UserAction | Step): string {
       return "Couldn't remove the dive";
     case "restore_dive":
       return "Couldn't put the dive back";
+    case "request_chain":
+      return "Couldn't add your request";
+    case "approve_chain":
+      return "Couldn't approve the comment";
   }
 }

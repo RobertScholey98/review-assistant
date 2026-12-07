@@ -40,6 +40,7 @@ const view = (content: Partial<ItemContent<StoredImage>> = {}, fields: Partial<I
   draft: "",
   dives: [],
   lastDive: null,
+  chains: [],
   ...fields,
 });
 
