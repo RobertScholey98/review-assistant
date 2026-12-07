@@ -648,21 +648,27 @@ The change uses four words:
 - A **round** is the requests one press of Send changes sends.
 - The **author** is the T3 thread that wrote the review. Feedback goes back to it.
 
+A chain is stored as a dive is. A `chain` row holds what the chain is about, and a `chain_entry` log holds Rob's words and the agents' replies. A request's entry carries its round, and an entry with none is in the open round. Only a chain's approval is stored. The four states of part 1 are worked out from the entries, the rounds and what T3 says of an Ask's thread, by `chainState` in `machines.ts`. The review stores which thread is its author.
+
 ### 1. A comment is a chain beside the item
 
 - A selection on an item's page gets two buttons, Dive deeper and Comment. A selection in the viewer's diff gets the same two.
 - Comment opens a box at the selection. The box has two confirm buttons, Ask and Request change. Until part 5 lands it has Request change alone.
 - Answer on a Needs you question opens the same box with the question quoted. It no longer fills the composer.
 - Each chain sits in the margin beside the item's content, level with its selection. A chain shows the selection it quotes, Rob's words and each reply, oldest first.
-- When the window has no room for the margin, a chain folds to a marker on the content's edge. The marker opens the chain over the content.
+- A chain stays level with its quote while the quote still occurs in its section. Once a rewrite takes the quote away, the chain sits at the top of the section.
+- A chain made in the viewer's diff sits on the item page under Files and shows its file and lines. Its box opens in the viewer at the selection, as a dive's chat does.
+- When the page's column has no room for the content and the margin together, a chain folds to a marker on the content's edge. The marker opens the chain over the content. A container query on the column decides, since the viewer's width moves. With the viewer open the column rarely has that room, so the marker is the usual case there.
 - The foot of an item's content has Comments, for words about the whole item. It lists each such chain, then a box that starts a new one, with the same two confirm buttons. It scrolls with the content and is no part of the verdict bar.
 - Request change makes the comment a request and adds it to the open round. Every chain keeps a box for Rob's next words, with the same two buttons. A request made from a chain carries the chain's earlier words to the author.
 - A chain's header shows its state and has Approve. A chain is in one of four states at any time:
-  - **Open.** Rob's words are in it and no agent has them. A request in the open round is open.
+  - **Open.** Rob's words are in it and no agent has them. A request in the open round is open. So is a chain whose Ask or round failed or stopped with no reply, and it says what happened, with Retry.
   - **Working.** An agent has it. An Ask being answered is working, and so is a request in a round that is underway.
   - **Waiting.** A reply has landed and the chain waits on Rob.
-  - **Approved.** Rob approved it, which resolves the chain. Nothing else resolves one.
+  - **Approved.** Rob approved it, which resolves the chain. Nothing else resolves one. His next words in it clear the approval.
 - A comment starts nothing in T3.
+- A settled review takes no new comment and no Approve. Its chains can still be read.
+- A removed item's chains are kept, and say their item was removed.
 
 ### 2. Send changes sends one round to the author
 
@@ -673,17 +679,20 @@ The change uses four words:
 - A sent chain folds to its marker until the author replies, so the margin is free for new comments.
 - Rob can send the next round while one is underway. T3 queues it behind the run in progress.
 - While a round is underway the app asks T3 for the status of the author's thread, as it does for a dive. Underway says at work, stopped with requests still unanswered, or failed, with Retry.
-- When T3 no longer has the author's thread, or the review has none, Send changes starts one thread for the round. That thread is the author from then on.
+- When T3 no longer has the author's thread, or the review has none, Send changes starts one thread for the round. That thread is the author from then on. The bridge's `send` says when T3 no longer has a thread, from T3's own words for it.
+- The review stores its author. A review written before v0.3 takes the newest thread that wrote it. An author Rob closed in the app is still the author.
+- A round's commits land on the tip. `review context` names the checkout that has the tip out, as it does for a thread on the tip branch. Send changes is off, with a hint, while no checkout has it.
 
 ### 3. The author answers every request
 
 - `review context` gives the author the round: each request with its item, its selection and its chain.
 - The author groups the requests by the files they would change. Requests that touch the same files go to one subagent, and at most three subagents run at once.
-- The author checks each subagent's work itself, runs the project's checks, and commits. Each commit names the comment it answers in a trailer, `Review-Comment: <id>`.
+- The author checks each subagent's work itself, runs the project's checks, and commits. Each commit names the chain it answers in a trailer, `Review-Comment: <review id>/<chain number>`. The review's id is in it because one repo can hold several reviews.
 - The author then rewrites every item that reads behind the code, whether this round's commits left it there or earlier ones did.
 - The author replies on every request with `review reply`. A reply says what changed and why, as in "I've changed X so that Y", or says "Not changed" and gives the reason.
 - A round is finished when every request in it has a reply and no item reads behind the code. Until then `review context` names each request with no reply and each item still behind.
 - A reply shows in its chain and opens the chain from its marker.
+- A reply draws the `style` warnings an item's words draw, and is never refused for them.
 
 ### 4. Secondary changes are read from git
 
@@ -705,24 +714,25 @@ The change uses four words:
 - Discuss in T3 on a chain starts a T3 thread titled `DISP - ` and the start of the comment. Its first message carries the item, the selection and the chain so far.
 - The chain shows Open in T3 for it.
 - The thread is for talk. It writes no item, and what Rob decides there reaches the code through a request he writes in the app.
-- Rob settles a disposable thread himself in T3 when he is ready. The app never settles one.
+- Rob settles a disposable thread himself in T3 when he is ready. The app never settles one. It is stored on its chain, apart from the review's threads, so settling the review sends it nothing.
 
 ### 7. The app checks a thread that asked for no worktree
 
 - An Ask thread, a disposable thread and a dive's thread start with no `--worktree`. The CLI has no flag that refuses one, so T3's own default decides.
-- The `thread show` the app already runs returns `worktreePath`. When it is set for such a thread, the window says once that T3 gave the thread a worktree, and names the T3 setting that stops it, `defaultThreadEnvMode`.
+- The `thread show` the app already runs returns `worktreePath`. When it is set for such a thread, the window says once in each run of the app that T3 gave the thread a worktree, and names the T3 setting that stops it, `defaultThreadEnvMode`.
 - Rob sets his T3 project's default to `local`, which stops it there. The check stays for the next project and the next T3 update.
 
 ### 8. A finding no longer starts a thread
 
 - The verdict bar loses its composer and its worktree or tip switch. It keeps its navigation and approve buttons and nothing else. The Comments box of part 1 takes the composer's place.
+- `review import --verdicts` brings a Needs change note in as a request about the whole item, in the open round. It was a draft in the composer.
 - Threads at the foot of the item page lists only the threads the item already has. Each keeps its line until it is closed.
 - Dives stay as they are, each with a T3 thread that settles itself.
 
 ### 9. The author does the review's other work
 
 - The thread that writes a review starts as it does today, and it is the author.
-- Update all becomes Sync, a sync Rob runs by hand. It stays in the review sidebar above Overview. It shows while an item reads behind the code or a changed file has no item, with the count of both.
+- Update all becomes Sync, a sync Rob runs by hand. It stays in the review sidebar above Overview. It shows while an item reads behind the code or a changed file has no item, with the count of both. It counts an item behind the code whether or not an old thread is open on it.
 - One press of Sync sends the author one message through `t3 thread send`. The message asks it to bring each such item up to date and to cover each such file. Sync starts no thread, and it replaces the overview's thread to cover new files.
 - Sync is for code that moved outside a round. Rob may commit to the tip himself, and a colleague may push to a branch under review. A round needs no Sync after it, since part 3 has every round bring each item behind the code up to date before it finishes.
 - The banner on an item that reads behind the code keeps its words and loses its action.
