@@ -95,7 +95,7 @@ describe("the T3 bridge", () => {
   it("sends a thread one more message on stdin, and says why a send failed", async () => {
     const bridge = createT3Bridge({ cli: CLI });
     await bridge.start({ cwd: folder, title: "T", message: "m", worktree: null });
-    const message = '[review] review r_8f2k3a · thread 1 · settled\nRob settled this "review" & it is 100% done.\n\nHandle with the use-review skill.';
+    const message = '[review] review r_8f2k3a · thread 1 · settled\nThe user settled this "review" & it is 100% done.\n\nHandle with the use-review skill.';
     expect(await bridge.send(FIRST, message)).toEqual({ kind: "sent" });
     expect(state().sent).toEqual([{ thread: FIRST, message }]);
 
@@ -161,7 +161,7 @@ describe("the T3 bridge", () => {
     expect(safeTitle("x".repeat(200))).toHaveLength(80);
     expect(resolveT3Cli({ REVIEW_T3_CLI: "C:\\x\\t3.cmd", T3CODE_CLI_PATH: "C:\\y\\t3.cmd" }, "win32")).toBe("C:\\x\\t3.cmd");
     expect(resolveT3Cli({ T3CODE_CLI_PATH: "C:\\y\\t3.cmd" }, "win32")).toBe("C:\\y\\t3.cmd");
-    expect(resolveT3Cli({ USERPROFILE: "C:\\Users\\rob" }, "win32")).toBe("C:\\Users\\rob\\.t3\\bin\\t3.cmd");
-    expect(resolveT3Cli({ HOME: "/home/rob" }, "linux")).toBe("/home/rob/.t3/bin/t3");
+    expect(resolveT3Cli({ USERPROFILE: "C:\\Users\\user" }, "win32")).toBe("C:\\Users\\user\\.t3\\bin\\t3.cmd");
+    expect(resolveT3Cli({ HOME: "/home/user" }, "linux")).toBe("/home/user/.t3/bin/t3");
   });
 });

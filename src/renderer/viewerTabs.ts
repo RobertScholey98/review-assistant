@@ -66,7 +66,7 @@ export function dropTabs(tabs: ViewerTabs, drop: (state: ViewerState) => boolean
 }
 
 /**
- * The panel as Rob moves to another page. The overview shuts each tab of an item's own screenshots and files. On another
+ * The panel as the user moves to another page. The overview shuts each tab of an item's own screenshots and files. On another
  * item, the last item's screenshots become this item's first one, and its diffs become this item's: all of them when
  * the panel had more than one, or else its first.
  */

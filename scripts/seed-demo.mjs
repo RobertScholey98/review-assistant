@@ -1,11 +1,11 @@
 // npm run seed — a demo review to look at the window with, built the way a real one is: an agent's commits through the
-// CLI, Rob's verdicts, threads and one dive through the window's routes, and a fake T3 that the threads start in.
+// CLI, the user's verdicts, threads and one dive through the window's routes, and a fake T3 that the threads start in.
 //
 //   node scripts/seed-demo.mjs [<home>]             seed, then open the Electron app on that home
 //   node scripts/seed-demo.mjs --headless [<home>]  seed, keep the headless server up and print its UI URL
 //   node scripts/seed-demo.mjs --no-open [<home>]   seed, stop the server and print where everything is
 //
-// Without <home> it uses a temp folder, so Rob's own reviews never get the fake threads. The last line it prints is
+// Without <home> it uses a temp folder, so the user's own reviews never get the fake threads. The last line it prints is
 // `SEED {json}` with the home, the repo, the fake T3's state file, the review's id and, with --headless, the URL.
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
@@ -318,7 +318,7 @@ const path = [
 writeFileSync(join(copy, "review.json"), JSON.stringify({ ...readJson(join(copy, "review.json")), path }, null, 2));
 must(cliJson(env, ["commit", id, "--from", copy, "--thread", WRITER, "--note", "The reading order"]), "the reading order");
 
-// ---- Rob reviews: approvals, and a thread in each state the window shows ----
+// ---- the user reviews: approvals, and a thread in each state the window shows ----
 
 const start = async (item, message, mode = "worktree") => {
   await ui.act(id, { kind: "start_thread", scope: { kind: "item", item }, message, mode });
@@ -327,7 +327,7 @@ const start = async (item, message, mode = "worktree") => {
 };
 const asAgent = (thread) => ({ ...env, T3CODE_THREAD_ID: thread });
 
-// Approved, which closed the thread Rob had asked a question in.
+// Approved, which closed the thread the user had asked a question in.
 await start("colour-tokens", "Is the lighter indigo on the chart bars one of our colours, or new for the dark theme?", "tip");
 await ui.act(id, { kind: "approve", item: "colour-tokens" });
 
@@ -378,10 +378,10 @@ t3.setFail(["start"]);
 await start("errors-say-what-failed", "Give 403 and 429 their own sentences.");
 t3.setFail(false);
 
-// Words Rob typed and hasn't sent.
+// Words the user typed and hasn't sent.
 await ui.act(id, { kind: "set_draft", item: "dashboard-loading-and-failure", text: "The message says retry and there's nothing to press. Add the button." });
 
-// A dive that landed. Rob selected the cost under Risk, and the agent answered from the code at the tip, in the dive's
+// A dive that landed. The user selected the cost under Risk, and the agent answered from the code at the tip, in the dive's
 // own thread.
 const cost = "Worst case, a failure takes 4.2 s longer to show.";
 const { dive } = await ui.startDive(id, { kind: "section", item: "retry-with-backoff", section: "risk", quote: cost });

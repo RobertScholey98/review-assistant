@@ -1,6 +1,6 @@
 // npm run verify:1 — the built CLI and the headless server against a temp repo and the fake T3, end to end: an agent
-// writes a review, Rob starts a thread from an item, the agent commits on its branch, the review follows git alone, Rob
-// dives deeper into an item and an agent answers him, and Rob settles the review and brings it back. Prints VERIFIED or
+// writes a review, the user starts a thread from an item, the agent commits on its branch, the review follows git alone, the user
+// dives deeper into an item and an agent answers them, and the user settles the review and brings it back. Prints VERIFIED or
 // exits non-zero with what failed.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -164,14 +164,14 @@ try {
   const refused = cli(env, ["pull", id, "--out", foreign]);
   check("review pull refuses a directory that holds something else, exit 2", refused.code === 2 && readFileSync(join(foreign, "notes.md"), "utf8") === "mine\n", said(refused));
 
-  // ---- Rob starts a thread from an item, and the agent works in it ----
+  // ---- the user starts a thread from an item, and the agent works in it ----
   view = await ui.act(id, { kind: "start_thread", scope: { kind: "item", item: "app-constants" }, message: "Why is b 20? Make it 42.", mode: "worktree" });
   view = await ui.until(id, (v) => v.threads[0]?.link != null, "T3 to start the thread and say where it is");
   const thread = view.threads[0];
   const started = t3.started().at(-1);
   const branch = `review/${id}/app-constants-2`;
   check("the thread starts in the repo, in a worktree of the tip", started.cwd.toLowerCase() === repo.toLowerCase() && started.worktree?.base === "feature" && started.worktree?.branch === branch, JSON.stringify(started));
-  check("its first message is the marker, Rob's words and how to begin", started.message.startsWith(`[review] review ${id} · thread 2 · item app-constants\nWhy is b 20? Make it 42.\n\nHandle with the use-review skill: run \`review context ${id}\`.`), started.message);
+  check("its first message is the marker, the user's words and how to begin", started.message.startsWith(`[review] review ${id} · thread 2 · item app-constants\nWhy is b 20? Make it 42.\n\nHandle with the use-review skill: run \`review context ${id}\`.`), started.message);
   check("the message names this run's home, since it isn't the default", started.message.includes(`Set REVIEW_HOME=${home}`), started.message);
   check(
     "the item is in a thread that owns a branch with no commits yet",
@@ -257,14 +257,14 @@ try {
     "review context tells a thread whose item was removed that there is nothing to rewrite, and gives it no next command",
     orphaned.code === 0 &&
       orphaned.stdout.includes(
-        '\nthread 5 · item added-flag · closed\n  rob: "Is the flag still used?"\n  The item this thread was started for is no longer in the review, so there is nothing to rewrite.\n  Say so in your reply.\n',
+        '\nthread 5 · item added-flag · closed\n  user: "Is the flag still used?"\n  The item this thread was started for is no longer in the review, so there is nothing to rewrite.\n  Say so in your reply.\n',
       ) &&
       !orphaned.stdout.includes("next:") &&
       !orphaned.stdout.includes("review commit"),
     said(orphaned),
   );
 
-  // ---- Rob dives deeper: a thread with no worktree asks him a question, and lands an answer under the words he selected ----
+  // ---- the user dives deeper: a thread with no worktree asks them a question, and lands an answer under the words they selected ----
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const diveOf = async (n) => (await ui.item(id, "app-constants")).dives.find((d) => d.n === n) ?? null;
   /** A dive as one phrase. A dropped dive is not on the item's page, so it reads as gone. */
@@ -291,7 +291,7 @@ try {
     await diveUntil(dive, (d) => d.phase.kind !== "starting", `dive ${dive} to start`);
     return { n: dive, start: t3.started().at(-1) };
   };
-  const droppedMessage = (n) => `[review] review ${id} · dive ${n} · dropped\nRob dropped this dive. Nothing more is needed in this thread.\n\nHandle with the use-review skill: settle this T3 thread, then stop.`;
+  const droppedMessage = (n) => `[review] review ${id} · dive ${n} · dropped\nThe user dropped this dive. Nothing more is needed in this thread.\n\nHandle with the use-review skill: settle this T3 thread, then stop.`;
   /** The two commands review context gives an open dive. The file is named for the review and the dive, so no two dives share one. */
   const diveNext = (review, n) => `next:\n  review ask ${review} "<question>" --option "<a>" --option "<b>"\n  review dive ${review} --from <temp folder>/dive-${review}-${n}.json\n`;
 
@@ -304,9 +304,9 @@ try {
     JSON.stringify(first),
   );
   check(
-    "its first line ends with the dive's scope, and the message quotes Rob's selection and says how to begin",
+    "its first line ends with the dive's scope, and the message quotes the user's selection and says how to begin",
     first.start.message.startsWith(
-      `[review] review ${id} · dive 1 · dive item app-constants\nRob selected this under "Summary" and wants to dive deeper:\n\n> b is the answer now.\n\nHandle with the use-review skill: run \`review context ${id}\`.`,
+      `[review] review ${id} · dive 1 · dive item app-constants\nThe user selected this under "Summary" and wants to dive deeper:\n\n> b is the answer now.\n\nHandle with the use-review skill: run \`review context ${id}\`.`,
     ) && first.start.message.includes(`Set REVIEW_HOME=${home}`),
     first.start.message,
   );
@@ -322,9 +322,9 @@ try {
       diveContext.stdout.includes("\ndive 1 · item app-constants · under Summary\n  Read in ") &&
       readIn !== null &&
       resolve(readIn[1]).toLowerCase() === repo.toLowerCase() &&
-      diveContext.stdout.includes('\n  rob selected:\n    > b is the answer now.\n  the section says:\n    - b is the answer now.\n  no question is waiting on Rob\nitem app-constants "b is 42, and c arrives" · chapter 1 · ') &&
+      diveContext.stdout.includes('\n  user selected:\n    > b is the answer now.\n  the section says:\n    - b is the answer now.\n  no question is waiting on the user\nitem app-constants "b is 42, and c arrives" · chapter 1 · ') &&
       diveContext.stdout.endsWith(
-        `\n\nAsk Rob what he wants to know before you read code, then end your turn. His answer is your next message.\nWhen you can answer, write the dive's file, land it, and settle this T3 thread.\n${diveNext(id, 1)}`,
+        `\n\nAsk the user what they want to know before you read code, then end your turn. Their answer is your next message.\nWhen you can answer, write the dive's file, land it, and settle this T3 thread.\n${diveNext(id, 1)}`,
       ) &&
       !diveContext.stdout.includes("thread:") &&
       !diveContext.stdout.includes("chapters:") &&
@@ -336,13 +336,13 @@ try {
   const asked = cli(diveEnv, question);
   check(
     "review ask takes a question with three options, and tells the agent to end its turn",
-    asked.code === 0 && asked.stdout === "asked question 1 with 3 options\nRob sees it in Review Assistant. End your turn now. His answer is your next message.\n",
+    asked.code === 0 && asked.stdout === "asked question 1 with 3 options\nThe user sees it in Review Assistant. End your turn now. Their answer is your next message.\n",
     said(asked),
   );
   const askedTwice = cli(diveEnv, question);
   check(
     "the same question asked twice is written once",
-    askedTwice.code === 0 && askedTwice.stdout === "question 1 is already waiting on Rob\nRob sees it in Review Assistant. End your turn now. His answer is your next message.\n",
+    askedTwice.code === 0 && askedTwice.stdout === "question 1 is already waiting on the user\nThe user sees it in Review Assistant. End your turn now. Their answer is your next message.\n",
     said(askedTwice),
   );
   const asking = await diveOf(1);
@@ -357,32 +357,32 @@ try {
   );
   const waiting = cli(diveEnv, ["context", id]);
   check(
-    "review context prints the question that waits on Rob",
-    waiting.code === 0 && waiting.stdout.includes('\n  question 1 is waiting on Rob: "Which constant do you mean?" (Why b is 42 | Why c arrived | Who reads a)\n'),
+    "review context prints the question that waits on the user",
+    waiting.code === 0 && waiting.stdout.includes('\n  question 1 is waiting on the user: "Which constant do you mean?" (Why b is 42 | Why c arrived | Who reads a)\n'),
     said(waiting),
   );
   check(
     "and while it waits, review context tells the agent to end its turn, and not to ask first",
-    waiting.stdout.endsWith(`\n\nQuestion 1 is waiting on Rob, so end your turn. His answer is your next message.\n${diveNext(id, 1)}`) && !waiting.stdout.includes("Ask Rob what he wants to know"),
+    waiting.stdout.endsWith(`\n\nQuestion 1 is waiting on the user, so end your turn. Their answer is your next message.\n${diveNext(id, 1)}`) && !waiting.stdout.includes("Ask the user what they want to know"),
     said(waiting),
   );
 
   await ui.act(id, { kind: "answer_dive", dive: 1, key: "verify-answer-1", text: "Why b is 42", replyTo: asking.phase.question.seq });
   const answered = await sentTo(diveThread, 1);
   check(
-    "Rob's answer reaches the dive's thread as the answer to question 1",
+    "The user's answer reaches the dive's thread as the answer to question 1",
     answered.length === 1 && answered[0] === `[review] review ${id} · dive 1 · answer 1\nWhy b is 42\n\nHandle with the use-review skill: ask again with \`review ask\`, or land the dive with \`review dive\`.`,
     JSON.stringify(answered),
   );
   const heard = cli(diveEnv, ["context", id]);
   check(
-    "once Rob has answered, review context says so, and to ask again only if his words leave two readings",
+    "once the user has answered, review context says so, and to ask again only if their words leave two readings",
     heard.code === 0 &&
-      heard.stdout.includes("\n  no question is waiting on Rob\n") &&
+      heard.stdout.includes("\n  no question is waiting on the user\n") &&
       heard.stdout.endsWith(
-        `\n\nRob has answered. Ask again only if his words still leave two readings. Then read the code, write the dive's file, land it, and settle this T3 thread.\n${diveNext(id, 1)}`,
+        `\n\nThe user has answered. Ask again only if their words still leave two readings. Then read the code, write the dive's file, land it, and settle this T3 thread.\n${diveNext(id, 1)}`,
       ) &&
-      !heard.stdout.includes("Ask Rob what he wants to know"),
+      !heard.stdout.includes("Ask the user what they want to know"),
     said(heard),
   );
   const queued = readJson(statePath).threads[diveThread];
@@ -396,14 +396,14 @@ try {
     [...read].join(" · "),
   );
 
-  // An option is drawn from Rob's selection, which may be about a flag. So the argument after --option is its text,
+  // An option is drawn from the user's selection, which may be about a flag. So the argument after --option is its text,
   // even one that starts with a dash or is a flag of the command itself.
   const dashed = cli(diveEnv, ["ask", id, "Which flag do you mean?", "--option", "--json output", "--option", "--json", "--option", "-q"]);
   const asksFlags = await diveOf(1);
   check(
     "review ask takes an option that starts with a dash as it is written, and reads none as a flag of its own",
     dashed.code === 0 &&
-      dashed.stdout === "asked question 2 with 3 options\nRob sees it in Review Assistant. End your turn now. His answer is your next message.\n" &&
+      dashed.stdout === "asked question 2 with 3 options\nThe user sees it in Review Assistant. End your turn now. Their answer is your next message.\n" &&
       asksFlags?.phase.kind === "asked" &&
       JSON.stringify(asksFlags.phase.question.options) === JSON.stringify(["--json output", "--json", "-q"]),
     `${said(dashed)}\n${JSON.stringify(asksFlags?.phase)}`,
@@ -411,7 +411,7 @@ try {
 
   const diveFile = join(work, `dive-${id}-1.json`);
   const snippet = { file: "src/app.ts", caption: "The constants as the tip has them", code: "  export const b = 42;\n  export const c = 3;" };
-  const words = { topic: "Why b is 42", answer: "Rob asked for it. The thread's commit changed it. Nothing else reads it.", snippets: [snippet] };
+  const words = { topic: "Why b is 42", answer: "The user asked for it. The thread's commit changed it. Nothing else reads it.", snippets: [snippet] };
   writeFileSync(diveFile, JSON.stringify(words, null, 2));
   const landed = cli(diveEnv, ["dive", id, "--from", diveFile]);
   check(
@@ -455,11 +455,11 @@ try {
   check("the item's second dive carries its number in the thread's title", two.n === 2 && two.start.title === "DEEP_DIVE_Core - app-constants 2", JSON.stringify(two.start));
   await ui.act(id, { kind: "drop_dive", dive: 2 });
   const dropped = await sentTo(two.start.thread, 1);
-  check("discarding a dive tells its thread that Rob dropped it, and takes it off the page", dropped.length === 1 && dropped[0] === droppedMessage(2) && (await diveOf(2)) === null, JSON.stringify(dropped));
+  check("discarding a dive tells its thread that the user dropped it, and takes it off the page", dropped.length === 1 && dropped[0] === droppedMessage(2) && (await diveOf(2)) === null, JSON.stringify(dropped));
   const askDropped = cli(twoEnv, ["ask", id, "Still there?"]);
   check(
     "review ask from a dropped dive's thread is refused, exit 1",
-    askDropped.code === 1 && askDropped.stdout === "" && askDropped.stderr.includes("error invalid_action: Rob dropped this dive. Settle this T3 thread and stop."),
+    askDropped.code === 1 && askDropped.stdout === "" && askDropped.stderr.includes("error invalid_action: The user dropped this dive. Settle this T3 thread and stop."),
     said(askDropped),
   );
   const droppedContext = cli(twoEnv, ["context", id]);
@@ -508,7 +508,7 @@ try {
     git(repo, "checkout", "-q", "feature");
   }
 
-  // ---- Rob settles the review: its threads close, the T3 thread that was open is told, and git is left alone ----
+  // ---- the user settles the review: its threads close, the T3 thread that was open is told, and git is left alone ----
   await ui.act(id, { kind: "start_thread", scope: { kind: "review", purpose: "tighten" }, message: "Anything left to tighten?", mode: "tip" });
   view = await ui.until(id, (v) => v.threads[0].phase.kind === "started", "the last thread to start");
   const last = view.threads[0];
@@ -538,7 +538,7 @@ try {
     while (t3.sent().filter(ends).length < count && Date.now() < deadline) await sleep(250);
     return t3.sent().filter(ends);
   };
-  const settledMessage = `[review] review ${id} · thread 6 · settled\nRob settled this review. Nothing more is needed in this thread.\n\nHandle with the use-review skill: settle this T3 thread, then stop.`;
+  const settledMessage = `[review] review ${id} · thread 6 · settled\nThe user settled this review. Nothing more is needed in this thread.\n\nHandle with the use-review skill: settle this T3 thread, then stop.`;
   const sent = await told("settled", 1);
   check("the T3 thread that was open is sent the settled message, once", sent.length === 1 && sent[0].thread === last.thread && sent[0].message === settledMessage, JSON.stringify(sent));
   // A settled review asks nothing more. Dives 3 and 4 were still in progress, so each is dropped and its thread told so.
@@ -565,26 +565,26 @@ try {
     settledContext.code === 0 &&
       settledContext.stdout.startsWith(`review ${id} "Feature work" · base main · tip feature · settled\n`) &&
       settledContext.stdout.includes("\nthread 2 · item app-constants · closed\n") &&
-      settledContext.stdout.endsWith("\nRob settled this review. The app reads no git for it, and it takes no commit until Rob brings it back.\nThere is nothing to do but settle this T3 thread and stop.\n") &&
+      settledContext.stdout.endsWith("\nThe user settled this review. The app reads no git for it, and it takes no commit until the user brings it back.\nThere is nothing to do but settle this T3 thread and stop.\n") &&
       !settledContext.stdout.includes("next:"),
     said(settledContext),
   );
-  // A caller the review has no thread for, such as Rob's own thread, is told to leave its thread as it is.
+  // A caller the review has no thread for, such as the user's own thread, is told to leave its thread as it is.
   const stranger = cli(env, ["context", id]);
   check(
-    "review context tells a thread the review doesn't know to tell Rob, and not to settle its T3 thread",
+    "review context tells a thread the review doesn't know to tell the user, and not to settle its T3 thread",
     stranger.code === 0 &&
       stranger.stdout.includes("\nthread: this thread is not one the review knows\n") &&
       stranger.stdout.endsWith(
-        "\nRob settled this review. The app reads no git for it, and it takes no commit until Rob brings it back.\nThere is nothing to do in it. Tell Rob it is settled, and stop. Don't settle this T3 thread, which is not the review's to settle.\n",
+        "\nThe user settled this review. The app reads no git for it, and it takes no commit until the user brings it back.\nThere is nothing to do in it. Tell the user it is settled, and stop. Don't settle this T3 thread, which is not the review's to settle.\n",
       ),
     said(stranger),
   );
   writeFileSync(itemFile, JSON.stringify({ ...readJson(itemFile), summary: "Written after the settle." }, null, 2));
   const settledCommit = cli(agentEnv, ["commit", id, "--from", mine, "--note", "After the settle"]);
   check(
-    "review commit is refused on a settled review, exit 1, and says Rob brings it back first",
-    settledCommit.code === 1 && settledCommit.stdout === "" && settledCommit.stderr.includes("error invalid_action: This review is settled. Rob brings it back before anything more is committed to it."),
+    "review commit is refused on a settled review, exit 1, and says the user brings it back first",
+    settledCommit.code === 1 && settledCommit.stdout === "" && settledCommit.stderr.includes("error invalid_action: This review is settled. The user brings it back before anything more is committed to it."),
     said(settledCommit),
   );
   const unwritten = await ui.item(id, "app-constants");
@@ -597,7 +597,7 @@ try {
   const refusal = await frozen.json();
   check("a settled review refuses a change to a verdict until it is brought back", frozen.status === 409 && refusal.error?.code === "invalid_action" && refusal.error.message === "This review is settled. Bring it back first.", JSON.stringify(refusal));
   // A dive's agent finds the review settled too, whatever state its dive is in. Its landed dive keeps the words it has.
-  const twoSentences = { ...words, answer: "Rob asked for it. The thread's commit changed it." };
+  const twoSentences = { ...words, answer: "The user asked for it. The thread's commit changed it." };
   writeFileSync(diveFile, JSON.stringify(twoSentences, null, 2));
   const settledDive = cli(diveEnv, ["dive", id, "--from", diveFile]);
   check(
@@ -619,7 +619,7 @@ try {
     settledDiveContext.code === 0 &&
       settledDiveContext.stdout.startsWith(`review ${id} "Feature work" · base main · tip feature · settled\n`) &&
       settledDiveContext.stdout.endsWith(
-        '\ndive 1 · landed as "Why b is 42". Settle this T3 thread and stop.\n\nRob settled this review. The app reads no git for it, and it takes no commit until Rob brings it back.\nThere is nothing to do but settle this T3 thread and stop.\n',
+        '\ndive 1 · landed as "Why b is 42". Settle this T3 thread and stop.\n\nThe user settled this review. The app reads no git for it, and it takes no commit until the user brings it back.\nThere is nothing to do but settle this T3 thread and stop.\n',
       ) &&
       !settledDiveContext.stdout.includes("next:") &&
       !settledDiveContext.stdout.includes("Read in") &&
@@ -647,7 +647,7 @@ try {
     "review context names the settle among the reasons a thread is closed, once the review is back",
     closedContext.code === 0 &&
       closedContext.stdout.includes(
-        "\nthread 2 · item app-constants · closed\n  rob: \"Why is b 20? Make it 42.\"\n  This thread is closed. Rob closed it, or its item was approved or removed, or its review was settled. An item you commit from its branch reads as behind the code. That is expected, and committing again changes nothing.\n  Finish what you were asked, and say in your reply that the thread was closed.\n",
+        "\nthread 2 · item app-constants · closed\n  user: \"Why is b 20? Make it 42.\"\n  This thread is closed. The user closed it, or its item was approved or removed, or its review was settled. An item you commit from its branch reads as behind the code. That is expected, and committing again changes nothing.\n  Finish what you were asked, and say in your reply that the thread was closed.\n",
       ) &&
       closedContext.stdout.includes("\nnext:\n"),
     said(closedContext),
@@ -696,7 +696,7 @@ try {
     nestedContext.code === 0 &&
       nestedContext.stdout.includes("\ndive 3 · item added-flag · under Summary\n") &&
       nestedContext.stdout.includes(
-        `\n  rob selected:\n    > of the tip\n  nested in:\n    dive 1 "${flag.topic}": ${flag.answer}\n    dive 2 "${readers.topic}": ${readers.answer}\n  the section says:\n    - A new file exports a flag.\n  no question is waiting on Rob\n`,
+        `\n  user selected:\n    > of the tip\n  nested in:\n    dive 1 "${flag.topic}": ${flag.answer}\n    dive 2 "${readers.topic}": ${readers.answer}\n  the section says:\n    - A new file exports a flag.\n  no question is waiting on the user\n`,
       ) &&
       !nestedContext.stdout.includes("asked before") &&
       nestedContext.stdout.endsWith(`\nWhen you can answer, write the dive's file, land it, and settle this T3 thread.\n${diveNext(aside, 3)}`),
@@ -710,11 +710,11 @@ try {
     againContext.code === 0 &&
       againContext.stdout.includes("\ndive 4 · item added-flag · under Summary\n") &&
       againContext.stdout.includes(
-        `\n  rob selected:\n    > exports a flag\n  asked before as dive 1 "${flag.topic}": ${flag.answer}\n  the section says:\n    - A new file exports a flag.\n  no question is waiting on Rob\n`,
+        `\n  user selected:\n    > exports a flag\n  asked before as dive 1 "${flag.topic}": ${flag.answer}\n  the section says:\n    - A new file exports a flag.\n  no question is waiting on the user\n`,
       ) &&
       !againContext.stdout.includes("nested in:") &&
-      againContext.stdout.endsWith(`\n\nRob asked for this dive again, so ask nothing first. Read the code, write the dive's file, land it, and settle this T3 thread.\n${diveNext(aside, 4)}`) &&
-      !againContext.stdout.includes("Ask Rob what he wants to know"),
+      againContext.stdout.endsWith(`\n\nThe user asked for this dive again, so ask nothing first. Read the code, write the dive's file, land it, and settle this T3 thread.\n${diveNext(aside, 4)}`) &&
+      !againContext.stdout.includes("Ask the user what they want to know"),
     said(againContext),
   );
 

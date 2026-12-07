@@ -32,7 +32,7 @@ import {
   threadsToSettle,
   threadTitle,
   tighteningNeeded,
-  waitsOnRob,
+  waitsOnUser,
   walkOrder,
 } from "../src/core/machines";
 import type {
@@ -240,7 +240,7 @@ describe("a review's reading order", () => {
 describe("a settled review", () => {
   it("tells a thread so in one message that opens with the marker and names no review command", () => {
     expect(formatSettledMessage({ review: "r_8f2k3a" as ReviewId, thread: 4 as ThreadN })).toBe(
-      "[review] review r_8f2k3a · thread 4 · settled\nRob settled this review. Nothing more is needed in this thread.\n\nHandle with the use-review skill: settle this T3 thread, then stop.",
+      "[review] review r_8f2k3a · thread 4 · settled\nThe user settled this review. Nothing more is needed in this thread.\n\nHandle with the use-review skill: settle this T3 thread, then stop.",
     );
   });
 
@@ -502,15 +502,15 @@ describe("a dive's phase", () => {
       const name = JSON.stringify(phase);
       expect(diveActions(phase), name).toEqual(actions);
       expect(diveBucket(phase), name).toBe(bucket);
-      expect(waitsOnRob(phase), name).toBe(waits);
+      expect(waitsOnUser(phase), name).toBe(waits);
       expect(isDiveOpen(phase), name).toBe(bucket !== "done");
     }
   });
 
-  it("never reads stalled in the moments after Rob answers an idle thread", () => {
+  it("never reads stalled in the moments after the user answers an idle thread", () => {
     const answering = talking(question(1), words(2, WAITING, 1));
     const answered = talking(question(1), words(2, SENT, 1));
-    // The reading from before his answer says the thread has long been idle. It is dropped when the send succeeds.
+    // The reading from before their answer says the thread has long been idle. It is dropped when the send succeeds.
     expect(divePhase(answering, idle(7))).toEqual({ kind: "working", step: "sending" });
     expect(divePhase(answered, null)).toEqual({ kind: "working", step: "unread" });
     expect(divePhase(answered, read())).toEqual({ kind: "working", step: "running" });
@@ -571,7 +571,7 @@ describe("a dive's thread in T3", () => {
   it("writes the first message for a selection under a section, with its first line ending in the item", () => {
     expect(formatDiveMessage(first).split("\n")).toEqual([
       "[review] review r_8f2k3a · dive 3 · dive item order-save-banner",
-      'Rob selected this under "Risk" and wants to dive deeper:',
+      'The user selected this under "Risk" and wants to dive deeper:',
       "",
       "> The banner falls back to a generic message when the error has no body.",
       "",
@@ -582,7 +582,7 @@ describe("a dive's thread in T3", () => {
   it("names the command's path and the app's home when the app has them", () => {
     expect(formatDiveMessage({ ...first, cli: "C:\\app\\bin\\review.mjs", home: "C:\\tmp\\home" }).split("\n")).toEqual([
       "[review] review r_8f2k3a · dive 3 · dive item order-save-banner",
-      'Rob selected this under "Risk" and wants to dive deeper:',
+      'The user selected this under "Risk" and wants to dive deeper:',
       "",
       "> The banner falls back to a generic message when the error has no body.",
       "",
@@ -595,7 +595,7 @@ describe("a dive's thread in T3", () => {
   it("says which dive a nested selection is inside, and quotes each line of a selection", () => {
     expect(formatDiveMessage({ ...first, parentTopic: "No-reason failures", quote: "reasonOf returns null.\r\n\r\nThe banner then says so." }).split("\n")).toEqual([
       "[review] review r_8f2k3a · dive 3 · dive item order-save-banner",
-      'Rob selected this inside the dive "No-reason failures", under "Risk", and wants to dive deeper:',
+      'The user selected this inside the dive "No-reason failures", under "Risk", and wants to dive deeper:',
       "",
       "> reasonOf returns null.",
       ">",
@@ -609,7 +609,7 @@ describe("a dive's thread in T3", () => {
     const fromDiff = { ...first, sectionHeading: "Files", quote: "export const b = 20;", diff: { file: "src/app.ts", lines: { side: "after" as const, from: 2, to: 4 } } };
     expect(formatDiveMessage(fromDiff).split("\n").slice(0, 4)).toEqual([
       "[review] review r_8f2k3a · dive 3 · dive item order-save-banner",
-      "Rob selected this in the diff of `src/app.ts`, lines 2 to 4 as the tip has them, and wants to dive deeper:",
+      "The user selected this in the diff of `src/app.ts`, lines 2 to 4 as the tip has them, and wants to dive deeper:",
       "",
       "> export const b = 20;",
     ]);
@@ -618,9 +618,9 @@ describe("a dive's thread in T3", () => {
     expect(diveSpotText({ file: "src/old.ts", lines: { side: "before", from: 1, to: 3 } })).toBe("the diff of `src/old.ts`, lines 1 to 3 as the merge base had them");
     expect(diveSpotText({ file: "src/app.ts", lines: null })).toBe("the diff of `src/app.ts`");
     // A dive nested in a diff's dive, and Ask again of one, say what they always say.
-    expect(formatDiveMessage({ ...fromDiff, parentTopic: "The new value of b" }).split("\n")[1]).toBe('Rob selected this inside the dive "The new value of b", under "Files", and wants to dive deeper:');
+    expect(formatDiveMessage({ ...fromDiff, parentTopic: "The new value of b" }).split("\n")[1]).toBe('The user selected this inside the dive "The new value of b", under "Files", and wants to dive deeper:');
     expect(formatDiveMessage({ ...fromDiff, previous: { n: 2 as DiveN, topic: "The new value of b" } }).split("\n")[1]).toBe(
-      'Rob asked this before as dive 2, "The new value of b". The code has changed since. Answer it again for the code as it is now:',
+      'The user asked this before as dive 2, "The new value of b". The code has changed since. Answer it again for the code as it is now:',
     );
   });
 
@@ -628,7 +628,7 @@ describe("a dive's thread in T3", () => {
     const again = { ...first, dive: 5 as DiveN, previous: { n: 3 as DiveN, topic: "No-reason failures" } };
     const lines = [
       "[review] review r_8f2k3a · dive 5 · dive item order-save-banner",
-      'Rob asked this before as dive 3, "No-reason failures". The code has changed since. Answer it again for the code as it is now:',
+      'The user asked this before as dive 3, "No-reason failures". The code has changed since. Answer it again for the code as it is now:',
       "",
       "> The banner falls back to a generic message when the error has no body.",
       "",
@@ -638,7 +638,7 @@ describe("a dive's thread in T3", () => {
     expect(formatDiveMessage({ ...again, parentTopic: "The fallback" }).split("\n")).toEqual(lines);
   });
 
-  it("sends Rob's reply to a question as an answer, and his other words as words", () => {
+  it("sends the user's reply to a question as an answer, and their other words as words", () => {
     expect(formatDiveReply({ review, dive, turn: { kind: "words", text: "Only the case with no reason at all.", question: 1 } }).split("\n")).toEqual([
       "[review] review r_8f2k3a · dive 3 · answer 1",
       "Only the case with no reason at all.",
@@ -657,13 +657,13 @@ describe("a dive's thread in T3", () => {
   it("asks the agent to carry on after a run that left nothing, and tells it when its dive is dropped", () => {
     expect(formatDiveReply({ review, dive, turn: { kind: "retry" } }).split("\n")).toEqual([
       "[review] review r_8f2k3a · dive 3 · retry",
-      "Your last turn left no question for Rob and no dive.",
+      "Your last turn left no question for the user and no dive.",
       "",
       "Handle with the use-review skill: run `review context r_8f2k3a`, then ask with `review ask` or land the dive with `review dive`.",
     ]);
     expect(formatDroppedMessage(review, dive).split("\n")).toEqual([
       "[review] review r_8f2k3a · dive 3 · dropped",
-      "Rob dropped this dive. Nothing more is needed in this thread.",
+      "The user dropped this dive. Nothing more is needed in this thread.",
       "",
       "Handle with the use-review skill: settle this T3 thread, then stop.",
     ]);

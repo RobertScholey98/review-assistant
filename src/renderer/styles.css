@@ -305,7 +305,7 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
   background-color: var(--selected);
 }
 
-/* A dive that just landed is ringed in the accent for a moment, so Rob sees where its row went. With motion reduced the ring holds, then goes. */
+/* A dive that just landed is ringed in the accent for a moment, so the user sees where its row went. With motion reduced the ring holds, then goes. */
 @utility landed-flash {
   outline: 2px solid var(--accent);
   @media (prefers-reduced-motion: no-preference) {

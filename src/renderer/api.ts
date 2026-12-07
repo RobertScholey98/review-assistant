@@ -14,7 +14,7 @@ import type {
   ReviewId,
   ReviewListing,
   ReviewView,
-  RobAction,
+  UserAction,
   ThreadN,
 } from "../core/types";
 
@@ -32,7 +32,7 @@ export type Api = {
   diff(id: ReviewId, path: string, thread?: ThreadN): Promise<Result<FileDiff>>;
   /** Opens the item's files in VS Code, from the checkout that has the tip out. */
   openEditor(id: ReviewId, item: ItemId): Promise<Result<null>>;
-  act(id: ReviewId, action: RobAction): Promise<Result<ReviewView>>;
+  act(id: ReviewId, action: UserAction): Promise<Result<ReviewView>>;
   /** Starts a dive from a selection, or asks a stale one again. The window sends one for each click and never retries it. */
   startDive(id: ReviewId, from: DiveFrom): Promise<Result<{ readonly dive: DiveN }>>;
   /** Deletes a settled review for good. */
@@ -41,7 +41,7 @@ export type Api = {
   blobUrl(hash: BlobHash): Promise<string | null>;
   /** What the New review dialog needs to know about a folder. */
   repo(path: string): Promise<Result<RepoInfo>>;
-  /** Opens the app's native folder dialog; `path` is null when Rob cancels it. */
+  /** Opens the app's native folder dialog; `path` is null when the user cancels it. */
   pickFolder(): Promise<Result<{ readonly path: string | null }>>;
   prefs(): Promise<Result<UiPrefs>>;
   setPrefs(patch: UiPrefsPatch): Promise<Result<UiPrefs>>;

@@ -1,8 +1,8 @@
-import type { RobAction } from "../core/types";
+import type { UserAction } from "../core/types";
 
 /**
- * A notice at the foot of the page. A failure says what Rob tried, then why it didn't happen, and stays until he closes
- * it. A success says what the app did, for a step whose result shows nowhere else, and news says what changed while he
+ * A notice at the foot of the page. A failure says what the user tried, then why it didn't happen, and stays until they close
+ * it. A success says what the app did, for a step whose result shows nowhere else, and news says what changed while they
  * looked elsewhere. Those two go by themselves, after `ms` when it is given. `action` is one way on from the notice,
  * such as Undo.
  */
@@ -32,8 +32,8 @@ const STEP: Record<Step, string> = {
   download: "Couldn't download the update",
 };
 
-/** The step that failed, named as Rob took it, so a notice that came while he looked elsewhere still says what was lost. */
-export function failedTitle(action: RobAction | Step): string {
+/** The step that failed, named as the user took it, so a notice that came while they looked elsewhere still says what was lost. */
+export function failedTitle(action: UserAction | Step): string {
   if (typeof action === "string") return STEP[action];
   switch (action.kind) {
     case "approve":

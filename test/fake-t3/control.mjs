@@ -93,7 +93,7 @@ export function fakeT3(statePath) {
         t.activeRunId = queued ? runId(thread, next) : null;
         t.status = queued ? "running" : status;
       }),
-    /** How many requests of the agent's own wait on Rob in T3. */
+    /** How many requests of the agent's own wait on the user in T3. */
     request: (thread, count) => change(thread, (t) => (t.pendingRequestCount = count)),
     /** Removes the thread, so `show` says it is gone and `send` says it was not found. */
     forget: (thread) => change(thread, (_t, state) => delete state.threads[thread]),

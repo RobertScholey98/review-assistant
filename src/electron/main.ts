@@ -14,7 +14,7 @@ import { createUpdater } from "./updater";
 
 const home = reviewHome();
 // Electron's profile defaults to %APPDATA%\<name>, which is REVIEW_HOME's default too. Keeping it under home also
-// scopes the single-instance lock to one home, so a test app on a temp home never focuses Rob's window.
+// scopes the single-instance lock to one home, so a test app on a temp home never focuses the user's window.
 app.setPath("userData", join(home, "electron"));
 
 /**
@@ -93,7 +93,7 @@ async function run(): Promise<void> {
       return picked.canceled ? null : (picked.filePaths[0] ?? null);
     };
     const updates = createUpdater();
-    // The theme Rob picks is the native one, so the page's prefers-color-scheme and the title bar overlay follow it,
+    // The theme the user picks is the native one, so the page's prefers-color-scheme and the title bar overlay follow it,
     // the same way they follow the OS.
     const onSettings = (next: AppSettings) => {
       settings = next;

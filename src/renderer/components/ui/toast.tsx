@@ -14,14 +14,14 @@ const TONE: Record<Tone, { readonly icon: LucideIcon; readonly ink: string; read
 }
 
 /**
- * A failure notice on the shared overlay surface: a title naming what Rob tried, then why it failed, in the danger
+ * A failure notice on the shared overlay surface: a title naming what the user tried, then why it failed, in the danger
  * Callout's recipe (a danger title over a 12 px fg reason), so one failure reads one way across the window. It sits at the
  * bottom right of the region that holds it, 16 px off the bottom and 16 px off the scrollbar that region's scroller
  * keeps at its right, so it never covers the Inspector or its feedback actions. Its edge takes the danger tone at 40%, as a
  * danger strip's does, so it reads as a failure over a dark frame and not by its icon alone. It stays
- * until Rob closes it or the next call he makes succeeds, so a notice that came while he looked elsewhere is still there.
+ * until the user closes it or the next call they make succeeds, so a notice that came while they looked elsewhere is still there.
  * The success tone, for a step whose result shows nowhere else such as a manual sync, swaps the danger hue for success.
- * The info tone is for news that is neither: something changed while Rob looked elsewhere. An `action` is the one way
+ * The info tone is for news that is neither: something changed while the user looked elsewhere. An `action` is the one way
  * on from the notice, such as Undo, and sits before the close button.
  */
 function Toast({

@@ -84,7 +84,7 @@ const WEB_LINK = /^https?:\/\/./i;
 const TITLE_MAX = 80;
 
 /**
- * A thread title is Rob's words, or an agent's, so before it goes on the command line it keeps only characters cmd.exe
+ * A thread title is the user's words, or an agent's, so before it goes on the command line it keeps only characters cmd.exe
  * treats as plain inside quotes. An empty result leaves the title to T3, which takes the message's first line.
  */
 export function safeTitle(title: string): string | null {

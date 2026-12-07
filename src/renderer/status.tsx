@@ -14,7 +14,7 @@ export const TONE_TEXT: Record<Tone, string> = {
   muted: "text-fg-muted",
 };
 
-/** One item's standing as a glyph and a hue. A thread outranks Rob's verdict, as `itemStatus` orders them. */
+/** One item's standing as a glyph and a hue. A thread outranks the user's verdict, as `itemStatus` orders them. */
 export const STATUS: Record<ItemStatus, { readonly tone: Tone; readonly icon: LucideIcon }> = {
   failed: { tone: "danger", icon: CircleAlert },
   thread: { tone: "accent", icon: CircleDot },
@@ -29,7 +29,7 @@ export function StatusMark({ status, className }: { status: ItemStatus; classNam
   return <s.icon aria-hidden className={cn("size-3.5 shrink-0", TONE_TEXT[s.tone], status === "none" && "opacity-60", className)} data-status-mark={status} />;
 }
 
-/** What an item's most pressing dive wants of Rob: an answer, or a look at what went wrong. */
+/** What an item's most pressing dive wants of the user: an answer, or a look at what went wrong. */
 export type DiveMarkKind = NonNullable<ItemListing["dive"]>;
 
 const DIVE_MARK: Record<DiveMarkKind, { readonly label: string; readonly tone: Tone; readonly icon: LucideIcon }> = {
@@ -41,7 +41,7 @@ const DIVE_MARK: Record<DiveMarkKind, { readonly label: string; readonly tone: T
 export const firstDiveMark = (marks: readonly ItemListing["dive"][]): DiveMarkKind | null => (marks.includes("asking") ? "asking" : marks.includes("trouble") ? "trouble" : null);
 
 /**
- * The mark of a dive that waits on Rob, with its words for a screen reader. It sits beside an item's title and never
+ * The mark of a dive that waits on the user, with its words for a screen reader. It sits beside an item's title and never
  * in place of its status mark, since a dive changes no item's status.
  */
 export function DiveMark({ mark, className }: { mark: DiveMarkKind; className?: string }) {

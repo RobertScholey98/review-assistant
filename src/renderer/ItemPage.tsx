@@ -9,7 +9,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { BlockedHint, Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import { isOpen, REWRITE_MESSAGE, STATUS_LABEL } from "../core/machines";
-import { SECTION_HEADING, type Diagram, type DiagramSide, type Excerpt, type FoldId, type ItemContent, type ItemView, type Quote, type ReviewView, type RobAction, type SectionId, type Shot, type StoredImage, type ThreadMode } from "../core/types";
+import { SECTION_HEADING, type Diagram, type DiagramSide, type Excerpt, type FoldId, type ItemContent, type ItemView, type Quote, type ReviewView, type UserAction, type SectionId, type Shot, type StoredImage, type ThreadMode } from "../core/types";
 import type { Api } from "./api";
 import { lineDiff } from "./diff";
 import { DiveLayer, SectionDives, type DiveHandle } from "./Dives";
@@ -78,12 +78,12 @@ function ItemTools({ api, review, item, showNotice, onAllDiffs }: { api: Api; re
 }
 
 /**
- * A section's heading or first words, which take the focus when the dive Rob removed was the last thing under them. No
+ * A section's heading or first words, which take the focus when the dive the user removed was the last thing under them. No
  * key reaches it, so the ring shows only then.
  */
 const LANDING = "rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
-/** A thread started for Rob from a banner, with words he didn't have to type. */
+/** A thread started for the user from a banner, with words they didn't have to type. */
 
 function rulingTags(content: ItemContent<StoredImage>): { readonly label: string; readonly tone: Tone | "plain" }[] {
   if (content.ruling === "ruled") {
@@ -246,7 +246,7 @@ function Architecture({ api, arch, base, tip }: { api: Api; arch: Diagram<Stored
  * One fold of the page: a row that names the section and, while it is shut, says in a line what is inside. Open, the
  * row keeps its heading and the body shows under it. The preview keeps its whole text in the page, which can be a
  * paragraph, so the button is named by the heading alone and the preview is its description. A shut fold with a dive
- * that asks Rob a question carries the mark the sidebar gives its item.
+ * that asks the user a question carries the mark the sidebar gives its item.
  */
 function FoldRow({ fold, open, onOpen, children }: { fold: Fold; open: boolean; onOpen: (open: boolean) => void; children: ReactNode }) {
   const id = useId();
@@ -278,9 +278,9 @@ function FoldRow({ fold, open, onOpen, children }: { fold: Fold; open: boolean; 
 }
 
 /**
- * One review item, read top down. The skim layer is what Rob decides from: the summary, the first screenshot pair, the
- * questions that need him and the two costliest risks. Everything else is a fold that starts shut and stays open, on
- * every item, once he opens it. The item's threads close the page, one line each. Each section ends with the dives Rob
+ * One review item, read top down. The skim layer is what the user decides from: the summary, the first screenshot pair, the
+ * questions that need them and the two costliest risks. Everything else is a fold that starts shut and stays open, on
+ * every item, once they open it. The item's threads close the page, one line each. Each section ends with the dives the user
  * started from its words, and the dive layer the page sits in gives a selection its button.
  */
 export function ItemPage({
@@ -308,7 +308,7 @@ export function ItemPage({
   now: number;
   act: Act;
   /** Sends an action with no notice, and answers why the server refused it, or null. */
-  tell: (action: RobAction) => Promise<string | null>;
+  tell: (action: UserAction) => Promise<string | null>;
   /** Reads the item again. */
   refresh: () => void;
   showNotice: (notice: Notice) => void;
@@ -322,10 +322,10 @@ export function ItemPage({
   onAsk: (text: string) => void;
   /** The mode the composer is on, which a thread started from a banner takes. */
   mode: ThreadMode;
-  /** The folds Rob has open, on this item and every other. */
+  /** The folds the user has open, on this item and every other. */
   openFolds: readonly FoldId[];
   onFold: (fold: FoldId, open: boolean) => void;
-  /** The item's place in the order Rob walks the items in, from 0. With In order on that is the reading order. */
+  /** The item's place in the order the user walks the items in, from 0. With In order on that is the reading order. */
   position: number;
 }) {
   const c = item.content;
@@ -560,7 +560,7 @@ export function ItemPage({
         <div className="grid min-w-0 gap-4 rounded-lg bg-card p-4 shadow-xs ring-1 ring-border" data-skim>
           {showShot && (
             <div className="grid min-w-0 gap-2" {...sectionAttr("shot")}>
-              {/* With a picture or a reason under it, only a screen reader needs the heading. With dives alone, Rob does too. */}
+              {/* With a picture or a reason under it, only a screen reader needs the heading. With dives alone, the user does too. */}
               <h2 className={cn(LANDING, shot === null ? "text-base font-semibold" : "sr-only")} tabIndex={-1} data-section-heading>
                 {SECTION_HEADING.shot}
               </h2>

@@ -1,12 +1,12 @@
 import type { DiveN, DiveView, ItemId, ReviewId } from "../core/types";
 
-/** Words Rob left in a dive's chat and did not send, with the item the dive is on. */
+/** Words the user left in a dive's chat and did not send, with the item the dive is on. */
 export type Draft = { readonly item: ItemId; readonly text: string };
 
-/** The notice that quotes words whose dive ended before Rob sent them. */
+/** The notice that quotes words whose dive ended before the user sent them. */
 export const ENDED_TITLE = "A dive ended before your words were sent";
 
-// They live as long as the window, so his words wait through a move to another item and back.
+// They live as long as the window, so their words wait through a move to another item and back.
 const DRAFTS = new Map<ReviewId, Map<DiveN, Draft>>();
 
 const forReview = <T>(all: Map<ReviewId, T>, review: ReviewId, make: () => T): T => {
@@ -17,12 +17,12 @@ const forReview = <T>(all: Map<ReviewId, T>, review: ReviewId, make: () => T): T
   return made;
 };
 
-/** What Rob left in each dive's chat, for one review. */
+/** What the user left in each dive's chat, for one review. */
 export const draftsOf = (review: ReviewId): Map<DiveN, Draft> => forReview(DRAFTS, review, () => new Map());
 
 /**
  * Takes every draft of a review. A settle drops each dive that takes words, so none has a chat left to show them. The
- * review keeps its one map, which a page Rob left may still write to.
+ * review keeps its one map, which a page the user left may still write to.
  */
 export function takeDrafts(review: ReviewId): string[] {
   const drafts = DRAFTS.get(review);

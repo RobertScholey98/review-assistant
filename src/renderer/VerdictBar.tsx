@@ -6,7 +6,7 @@ import type { ItemView, ReviewView, ThreadMode } from "../core/types";
 import { Composer } from "./Composer";
 import type { Act } from "./Threads";
 
-/** How long the composer rests before what Rob typed is kept on the server. */
+/** How long the composer rests before what the user typed is kept on the server. */
 const DRAFT_MS = 900;
 
 export type VerdictHandle = {
@@ -16,7 +16,7 @@ export type VerdictHandle = {
 };
 
 /**
- * The bar at the foot of an item: the thread composer, then the verdict. Starting a thread is how Rob says something
+ * The bar at the foot of an item: the thread composer, then the verdict. Starting a thread is how the user says something
  * should change or asks a question; Approve says it shouldn't. A draft is kept on the server after a pause, since the
  * window's own storage is lost at each launch. The parent keys this by item, so each item starts from its own draft.
  * On a settled review the composer and the verdict are off, and Previous and Next still move.

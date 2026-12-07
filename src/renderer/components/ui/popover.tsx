@@ -75,7 +75,7 @@ function PopoverHeader({ heading, description, icon }: { heading: React.ReactNod
 }
 
 /**
- * A popover placed by its caller rather than a Popover's positioner, such as the pin composer at the element Rob
+ * A popover placed by its caller rather than a Popover's positioner, such as the pin composer at the element the user
  * picked: the same surface, widths, padding and gap. It is a flex column like PopoverContent, so a long row truncates
  * inside it; a grid's track would widen to the row and run its controls past the box's edge.
  *

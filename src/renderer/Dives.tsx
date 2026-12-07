@@ -11,7 +11,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Hint, TooltipAction, TooltipLabel } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import { diveActions, diveSpotText } from "../core/machines";
-import { FOLD_SECTIONS, SECTION_HEADING, type DiveFrom, type DiveN, type DiveSpot, type DiveView, type FoldId, type ItemView, type ReviewView, type RobAction, type SectionId } from "../core/types";
+import { FOLD_SECTIONS, SECTION_HEADING, type DiveFrom, type DiveN, type DiveSpot, type DiveView, type FoldId, type ItemView, type ReviewView, type UserAction, type SectionId } from "../core/types";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import { arrowFocus } from "./arrowFocus";
@@ -207,7 +207,7 @@ function useLeft(x: number, pad: number): { readonly ref: Ref<HTMLDivElement>; r
 
 /**
  * The button a selection gets, in a tooltip's look, beside the words and never over them. It takes no focus, so the
- * selection stays painted while Rob reaches for it.
+ * selection stays painted while the user reaches for it.
  */
 function DivePill({ at, target, onStart }: { at: Place & { readonly above: boolean }; target: DiveTarget; onStart: () => void }) {
   const { ref, left } = useLeft(at.x, EDGE);
@@ -256,7 +256,7 @@ type Layer = {
   readonly now: number;
   /** The dive whose chat is open. */
   readonly chatOn: DiveN | null;
-  /** The folds Rob opened or shut on this visit. */
+  /** The folds the user opened or shut on this visit. */
   readonly folds: ReadonlyMap<DiveN, boolean>;
   /** The dives that landed a moment ago. */
   readonly fresh: ReadonlySet<DiveN>;
@@ -400,13 +400,13 @@ function DiveProgress({ dive, now }: { dive: OpenDive | null; now: number }) {
   );
 }
 
-/** Why a chat closed: Rob tucked it away, his answer was taken, its dive is over, or he threw its words away. */
+/** Why a chat closed: the user tucked it away, their answer was taken, its dive is over, or they threw its words away. */
 type Closed = "tuck" | "answered" | "over" | "discard";
 
 /**
- * The conversation with a dive's agent, open in the page where Rob asked. It shows what the dive is doing, then the
- * agent's question with its choices as buttons, and takes his words. It never throws his words away: when its dive
- * can take no more, the words stay in the box with the reason above them until he closes it.
+ * The conversation with a dive's agent, open in the page where the user asked. It shows what the dive is doing, then the
+ * agent's question with its choices as buttons, and takes their words. It never throws their words away: when its dive
+ * can take no more, the words stay in the box with the reason above them until they close it.
  */
 function DiveChat({
   dive,
@@ -429,7 +429,7 @@ function DiveChat({
   quote: string;
   at: Place;
   now: number;
-  /** The words Rob left in this dive's box earlier in the visit. */
+  /** The words the user left in this dive's box earlier in the visit. */
   draft: string;
   /** The chat is on its way out and takes nothing more. */
   closing: boolean;
@@ -452,7 +452,7 @@ function DiveChat({
   const [sending, setSending] = useState(0);
   /** The question a send has started for, whose choices are off until the item is read again. */
   const [answering, setAnswering] = useState<number | null>(null);
-  /** Rob answered the open question and the server took it, so the chat closes once nothing else is in it. */
+  /** The user answered the open question and the server took it, so the chat closes once nothing else is in it. */
   const [answered, setAnswered] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
   const { ref: panel, left } = useLeft(at.x, 0);
@@ -498,7 +498,7 @@ function DiveChat({
     onDraft(next);
     if (next !== "") setAnswered(false);
   };
-  /** The caret goes back to the box when the control Rob pressed is about to switch off, or the focus falls to the page. */
+  /** The caret goes back to the box when the control the user pressed is about to switch off, or the focus falls to the page. */
   const holdFocus = () => box.current?.focus({ preventScroll: true });
   const send = async (words: string, replyTo: number | null) => {
     const body = words.trim();
@@ -685,7 +685,7 @@ function FromDiff({ spot }: { spot: DiveSpot }) {
 const holdsOpen = (nodes: readonly DiveNode[]): boolean => nodes.some((node) => node.dive.state === "open" || holdsOpen(node.nested));
 
 /**
- * A landed dive: one row while shut, with its topic and the start of its answer. Open, it shows the words Rob selected,
+ * A landed dive: one row while shut, with its topic and the start of its answer. Open, it shows the words the user selected,
  * the answer, the detail and the code it points at, and then the dives nested in it. A selection inside its body starts
  * a dive nested in this one.
  */
@@ -832,7 +832,7 @@ type Chat = {
   readonly closing: boolean;
 };
 
-/** How long a chat takes to shrink into its row once Rob has answered. */
+/** How long a chat takes to shrink into its row once the user has answered. */
 const SHRINK_MS = 150;
 /** How long a fold that just landed keeps its ring. */
 const FRESH_MS = 2400;
@@ -868,7 +868,7 @@ export function DiveLayer({
   item: ItemView;
   act: Act;
   /** Sends an action and answers why the server refused it, or null. It raises no notice, since the chat shows the reason. */
-  tell: (action: RobAction) => Promise<string | null>;
+  tell: (action: UserAction) => Promise<string | null>;
   /** Reads the item again. */
   refresh: () => void;
   showNotice: (notice: Notice) => void;
@@ -898,7 +898,7 @@ export function DiveLayer({
   const chatDive = chat === null || chat.n === null ? undefined : dives.find((dive) => dive.n === chat.n);
   const now = useSeconds((chat !== null && chat.n === null && chat.failed === null) || dives.some((dive) => dive.state === "open" && hasClock(dive.phase)));
   /**
-   * Why the open chat's dive takes no more words. The chat keeps what Rob typed and says this above it. A dive the page
+   * Why the open chat's dive takes no more words. The chat keeps what the user typed and says this above it. A dive the page
    * leaves out reads as dropped once the page was read after it started, and as still to come before.
    */
   const over =
@@ -924,12 +924,12 @@ export function DiveLayer({
   const held = useRef(new Map<number, string>());
   /** The words of sends that wait for their chat's start, by chat. */
   const early = useRef(new Map<number, readonly string[]>());
-  /** What Rob left in each dive's box, kept for the review across its items' pages. */
+  /** What the user left in each dive's box, kept for the review across its items' pages. */
   const drafts = useRef(draftsOf(reviewId));
   /** The words in the open chat's box. */
   const box = useRef("");
   /**
-   * Rob's messages on their way to T3, by dive: how many of his words the dive showed at the first of them, and each
+   * The user's messages on their way to T3, by dive: how many of their words the dive showed at the first of them, and each
    * message's key and words. They are said to be sent only once the dive shows them all and T3 has each.
    */
   const sent = useRef(new Map<DiveN, { readonly base: number; readonly out: readonly { readonly key: string; readonly text: string }[] }>());
@@ -971,7 +971,7 @@ export function DiveLayer({
     const start = open.n !== null ? { n: open.n } : answered.current.get(open.id);
     if (start === undefined) held.current.set(open.id, words);
     else if ("n" in start) {
-      // A page Rob left may have put a refused send's words there since the chat opened.
+      // A page the user left may have put a refused send's words there since the chat opened.
       const kept = drafts.current.get(start.n);
       drafts.current.set(start.n, { item: item.id, text: kept === undefined ? words : `${kept.text}\n${words}` });
     }
@@ -987,7 +987,7 @@ export function DiveLayer({
     const words = why === "tuck" ? box.current : "";
     if (words !== "") keep(open, words);
     // The focus goes to the dive's row, or to its fold once it has landed, and nothing scrolls. A chat in the viewer
-    // gives it back to the diff Rob was reading, since the row may sit in a fold he has shut.
+    // gives it back to the diff the user was reading, since the row may sit in a fold they have shut.
     if (inside && open.surface !== null) open.surface.closest<HTMLElement>("[data-viewer-body]")?.focus({ preventScroll: true });
     else if (open.n !== null && inside && !focusDive(open.n)) focusNext.current = open.n;
     box.current = "";
@@ -1060,7 +1060,7 @@ export function DiveLayer({
     const n = open.n ?? (await starts.current.get(open.id)) ?? null;
     early.current.delete(open.id);
     if (n === null) return "The dive didn't start, so these words were not sent.";
-    const action: RobAction = { kind: "answer_dive", dive: n, key: crypto.randomUUID(), text, replyTo };
+    const action: UserAction = { kind: "answer_dive", dive: n, key: crypto.randomUUID(), text, replyTo };
     // Each send joins the ones on their way, so a second send made before the view shows the first is waited for too.
     // Only words are counted, since a Retry of a lost thread takes the agent's questions and the retries away.
     const dive = state.current.dives.find((other) => other.n === n);
@@ -1078,8 +1078,8 @@ export function DiveLayer({
     }
     // The landing's notice quoted these words already.
     if (told) return refused;
-    // A chat Rob closed while its send was on the way can't take the words back, so the notice quotes them. A dive that
-    // still takes words keeps them as its draft too, unless Rob has its chat open again, whose box would write over it.
+    // A chat the user closed while its send was on the way can't take the words back, so the notice quotes them. A dive that
+    // still takes words keeps them as its draft too, unless the user has its chat open again, whose box would write over it.
     if (state.current.chat?.id !== open.id) {
       const live = state.current.dives.some((other) => other.n === n && other.state === "open");
       if (live && state.current.chat?.n !== n) {
@@ -1182,7 +1182,7 @@ export function DiveLayer({
     setShowing(null);
   });
 
-  // ---- what changed under Rob ----
+  // ---- what changed under the user ----
 
   /** Takes the drafts no dive takes now. Words left in a tucked chat whose dive takes no more would have nowhere to show. */
   const takeStranded = (): Map<DiveN, string> => {
@@ -1216,7 +1216,7 @@ export function DiveLayer({
     for (const news of diveNews(was, dives)) {
       const { dive } = news;
       if (news.kind === "landed") {
-        // A landing takes the dive's log and its chat with it, so words that never reached the agent would go without a word to Rob.
+        // A landing takes the dive's log and its chat with it, so words that never reached the agent would go without a word to the user.
         const earlier = was.find((other) => other.n === dive.n);
         const shownWords = earlier?.state === "open" ? earlier.turns.filter((turn) => turn.kind === "words") : [];
         const waiting = shownWords.filter((turn) => turn.delivery.state !== "sent");

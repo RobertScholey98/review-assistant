@@ -130,7 +130,7 @@ export function styleFindings(text: string): StyleFinding[] {
 }
 
 /**
- * The fields of an item that hold prose an agent wrote, each with its JSON pointer. Rob's own words in a quote's
+ * The fields of an item that hold prose an agent wrote, each with its JSON pointer. The user's own words in a quote's
  * `answer` are left out, and so are code, file paths, test names and a diagram's source.
  */
 function proseFields(c: ItemContent<unknown>): { readonly pointer: string; readonly text: string }[] {
@@ -157,7 +157,7 @@ export function voiceIssues(content: ItemContent<unknown>, file: string): Issue[
   const warn = (code: "over_limit" | "style", message: string, pointer: string): Issue => issue(code, message, { file, pointer, severity: "warning" });
   const issues: Issue[] = [];
 
-  // A title is counted as Rob reads it, so the backticks around its code cost nothing.
+  // A title is counted as the user reads it, so the backticks around its code cost nothing.
   const characters = Array.from(plainProse(content.title)).length;
   if (characters > LIMITS.title) issues.push(warn("over_limit", `the title is ${characters} characters, over the limit of ${LIMITS.title}; cut it`, "/title"));
   const sentences = sentenceCount(content.summary);
@@ -165,7 +165,7 @@ export function voiceIssues(content: ItemContent<unknown>, file: string): Issue[
     issues.push(warn("over_limit", `the summary is ${sentences} sentences, over the limit of ${LIMITS.summarySentences}; cut it, or split the item`, "/summary"));
   }
   if (content.open.length > LIMITS.open) {
-    issues.push(warn("over_limit", `the item asks ${content.open.length} open questions, over the limit of ${LIMITS.open}; keep the ones Rob must answer, or split the item`, "/open"));
+    issues.push(warn("over_limit", `the item asks ${content.open.length} open questions, over the limit of ${LIMITS.open}; keep the ones the user must answer, or split the item`, "/open"));
   }
   if (content.excerpts.length > LIMITS.excerpts) {
     issues.push(warn("over_limit", `the item has ${content.excerpts.length} excerpts, over the limit of ${LIMITS.excerpts}; keep the ones that carry the change, or split the item`, "/excerpts"));

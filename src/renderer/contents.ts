@@ -9,7 +9,7 @@ import { plainProse } from "../core/voice";
 export type ContentsGroup = {
   /**
    * Tells the groups of one list apart, and a chapter from a group of the reading order. A group of the reading order
-   * is known by its first item, so the group Rob has open stays open when an agent moves the groups around it.
+   * is known by its first item, so the group the user has open stays open when an agent moves the groups around it.
    */
   readonly key: string;
   readonly kind: "chapter" | "path" | "unplaced";

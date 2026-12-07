@@ -40,7 +40,7 @@ function BranchSelect({ label, value, onChange, branches, disabled, data }: { la
 
 /**
  * The New review dialog: a repository, the two branches, a title, and what to attend to. Starting makes an empty review
- * and the T3 thread that writes it, and opens the review so Rob watches it fill in.
+ * and the T3 thread that writes it, and opens the review so the user watches it fill in.
  */
 export function NewReviewDialog({ api, open, onOpenChange, onStarted }: { api: Api; open: boolean; onOpenChange: (open: boolean) => void; onStarted: (review: ReviewId) => void }) {
   const [path, setPath] = useState("");

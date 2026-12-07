@@ -19,7 +19,7 @@ import type { ViewerState } from "./Viewer";
 
 const COVER = "Write items for the changed files that no item covers yet, in the chapters they belong to.";
 const GENERATE = "Write this review: read the diff, plan its chapters, and write an item for each behaviour or decision.";
-/** What Rob asks a thread that tightens the review for. It keeps a reading order the review already has. */
+/** What the user asks a thread that tightens the review for. It keeps a reading order the review already has. */
 const tightenAsk = (hasPath: boolean): string =>
   `Tighten this review: rewrite each item that review validate warns about, leaving its files as they are. ${hasPath ? "Keep the reading order, and place any item it leaves out." : "Then write the reading order."} Change no code.`;
 /** What the offer to tighten a review says under its heading, by what is wrong with it. */
@@ -59,7 +59,7 @@ const PURPOSE: Record<ThreadPurpose, string> = { generate: "To write the review"
 
 /**
  * One review at a glance: how far it has got, which threads are open, what nothing covers yet, and its chapters.
- * It is also where a thread about the review as a whole starts, and where Rob settles it. A settled review says so in
+ * It is also where a thread about the review as a whole starts, and where the user settles it. A settled review says so in
  * place of everything git would tell, and offers the two ways on: Bring back and Delete.
  */
 export function Overview({

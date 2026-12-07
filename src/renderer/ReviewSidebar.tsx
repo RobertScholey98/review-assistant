@@ -77,7 +77,7 @@ function FilterChips<T extends string>({
 
 /**
  * The In order switch: on, the items list follows the review's reading order. A review with no reading order shows it
- * off and disabled whatever Rob last chose, and says why in a hint that a keyboard and a screen reader reach too.
+ * off and disabled whatever the user last chose, and says why in a hint that a keyboard and a screen reader reach too.
  */
 function InOrderSwitch({ path, inOrder, onInOrder }: { path: ReviewView["path"]; inOrder: boolean; onInOrder: (inOrder: boolean) => void }) {
   const why = useId();
@@ -135,7 +135,7 @@ export function ReviewPanel({
   overview: boolean;
   tab: SidebarTab;
   onTab: (tab: SidebarTab) => void;
-  /** Rob's choice to read by the reading order, which a review with none ignores. */
+  /** The user's choice to read by the reading order, which a review with none ignores. */
   inOrder: boolean;
   onInOrder: (inOrder: boolean) => void;
   treeFilter: TreeFilter;
@@ -281,7 +281,7 @@ export function ReviewPanel({
                 const expanded = open === group.key;
                 return (
                   <Collapsible key={group.key} open={expanded} onOpenChange={(next) => setOpen(next ? group.key : null)} render={<SidebarMenuItem {...hook(group)} />}>
-                    {/* The open group's row stays at the top while its items scroll under it, so the group Rob is in is always named. */}
+                    {/* The open group's row stays at the top while its items scroll under it, so the group the user is in is always named. */}
                     <div className={cn(expanded && "sticky top-0 z-sticky bg-app")} {...hook(group, "-head")}>
                       <SidebarMenuButton render={<CollapsibleTrigger />} {...hook(group, "-label")}>
                         <span className="w-4 shrink-0 text-right text-fg-muted tabular-nums">{group.n}</span>

@@ -27,7 +27,7 @@ import type {
   ReviewId,
   ReviewListing,
   ReviewView,
-  RobAction,
+  UserAction,
   ThreadId,
   WireFile,
 } from "../src/core/types";
@@ -238,7 +238,7 @@ async function bad(pending: Promise<{ status: number; result: Result<unknown> }>
   return { status, code: result.error.code, message: result.error.message };
 }
 
-const act = (ctx: Ctx, id: ReviewId, action: RobAction) => good(ui<ReviewView>(ctx, "POST", `/v1/ui/reviews/${id}/actions`, action));
+const act = (ctx: Ctx, id: ReviewId, action: UserAction) => good(ui<ReviewView>(ctx, "POST", `/v1/ui/reviews/${id}/actions`, action));
 const view = (ctx: Ctx, id: ReviewId) => good(ui<ReviewView>(ctx, "GET", `/v1/ui/reviews/${id}`));
 const itemView = (ctx: Ctx, id: ReviewId, item: string) => good(ui<ItemView>(ctx, "GET", `/v1/ui/reviews/${id}/items/${item}`));
 /** Looks at git now, as the tracker's tick and the window's check do. */
@@ -436,7 +436,7 @@ describe("an agent writes a review and the window reads it", () => {
     const files = { ...pulled.files, "items/rename-helper/item.json": itemJson({ ...RENAME, title: `The helper's file is renamed${", and renamed again".repeat(4)}`, summary: "We delve into the helper.", open: questions }) };
     const warnings = [
       ["over_limit", "warning", "items/rename-helper/item.json", "/title", "the title is 104 characters, over the limit of 90; cut it"],
-      ["over_limit", "warning", "items/rename-helper/item.json", "/open", "the item asks 4 open questions, over the limit of 3; keep the ones Rob must answer, or split the item"],
+      ["over_limit", "warning", "items/rename-helper/item.json", "/open", "the item asks 4 open questions, over the limit of 3; keep the ones the user must answer, or split the item"],
       ["style", "warning", "items/rename-helper/item.json", "/summary", '"delve" is a banned word; use a plain one'],
     ];
     const lines = (result: CommitResult) => result.warnings.map((w) => [w.code, w.severity, w.file, w.pointer, w.message]);
@@ -702,7 +702,7 @@ describe("a review whose words need tightening", () => {
     expect((await view(ctx, id)).needsTightening).toBe(1);
   });
 
-  it("keeps Rob's approval of an item rewritten in new words with the same files", async () => {
+  it("keeps the user's approval of an item rewritten in new words with the same files", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
     await act(ctx, id, { kind: "approve", item: "rename-helper" as never });
@@ -753,7 +753,7 @@ describe("a review whose words need tightening", () => {
     const started = await act(ctx, id, { kind: "start_thread", scope: { kind: "review", purpose: "tighten" }, message: "Tighten this review.", mode: "tip" });
     await ctx.server.service.idle();
     const [start] = ctx.bridge.started;
-    // Rob chose the tip, so T3 is asked for no worktree.
+    // The user chose the tip, so T3 is asked for no worktree.
     expect(start?.worktree).toBeNull();
     expect(start?.title).toBe("Tighten the review: Feature work");
     expect(start?.message.split("\n").slice(0, 2)).toEqual([`[review] review ${id} · thread 1 · tighten`, "Tighten this review."]);
@@ -801,7 +801,7 @@ describe("a review whose words need tightening", () => {
     expect((await context()).thread).toMatchObject({ closed: true, settles: true });
   });
 
-  it("closes no thread Rob started himself when its agent commits the item", async () => {
+  it("closes no thread the user started themselves when its agent commits the item", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
     await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: "app-constants" as never }, message: REWRITE_MESSAGE, mode: "tip" });
@@ -812,7 +812,7 @@ describe("a review whose words need tightening", () => {
   });
 });
 
-describe("Rob's verdicts follow the code", () => {
+describe("The user's verdicts follow the code", () => {
   it("turns an approval stale and an item's words behind when its files change", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
@@ -984,7 +984,7 @@ describe("a thread from an item", () => {
     expect(after.items[1]).toMatchObject({ id: "rename-helper", freshness: "current", threads: [] });
   });
 
-  it("reads words as pending from the branch of another item's thread that wrote them, and as behind once Rob closes it, though a third branch took in the same code", async () => {
+  it("reads words as pending from the branch of another item's thread that wrote them, and as behind once the user closes it, though a third branch took in the same code", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
     await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: "rename-helper" as never }, message: "Change what the other item adds too.", mode: "worktree" });
@@ -1032,7 +1032,7 @@ describe("a thread from an item", () => {
     expect((await refresh(ctx, id)).items[0]).toMatchObject({ id: "app-constants", freshness: "behind" });
   });
 
-  it("starts a tighten thread in its own worktree when Rob chose one, and its rewrite still leaves an item behind the code", async () => {
+  it("starts a tighten thread in its own worktree when the user chose one, and its rewrite still leaves an item behind the code", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
     ctx.repo.write("src/app.ts", "export const a = 1;\nexport const b = 21;\nexport const c = 3;\nexport const d = 4;\n");
@@ -1201,7 +1201,7 @@ describe("a thread from an item", () => {
     expect(v.items[1]).toMatchObject({ id: "rename-helper", freshness: "pending", threads: [{ n: 1, phase: "started" }], status: "thread" });
   });
 
-  it("reads a thread Rob reopens as merged when the tip already has its branch, and as open once the branch moves ahead", async () => {
+  it("reads a thread the user reopens as merged when the tip already has its branch, and as open once the branch moves ahead", async () => {
     const ctx = await setup();
     const { id, branch, tree } = await ahead(ctx);
     await act(ctx, id, { kind: "close_thread", thread: 1 as never });
@@ -1218,7 +1218,7 @@ describe("a thread from an item", () => {
     expect(v.items[1]).toMatchObject({ id: "rename-helper", threads: [{ n: 1, phase: "started" }], status: "thread" });
   });
 
-  it("leaves closed a thread Rob closed, when its branch gains a commit", async () => {
+  it("leaves closed a thread the user closed, when its branch gains a commit", async () => {
     const ctx = await setup();
     const { id, tree } = await ahead(ctx);
     expect((await act(ctx, id, { kind: "close_thread", thread: 1 as never })).threads[0]?.phase).toEqual({ kind: "closed" });
@@ -1239,7 +1239,7 @@ describe("a thread from an item", () => {
     return refresh(ctx, id);
   }
 
-  it("closes a merged thread for good when Rob approves its item", async () => {
+  it("closes a merged thread for good when the user approves its item", async () => {
     const v = await endedWhileMerged((ctx, id) => act(ctx, id, { kind: "approve", item: "rename-helper" as never }));
     expect(v.threads[0]).toMatchObject({ n: 1, phase: { kind: "closed" }, work: { state: "ahead", ahead: 1 } });
     expect(v.items[1]).toMatchObject({ id: "rename-helper", approval: { state: "approved" }, threads: [], status: "approved" });
@@ -1285,7 +1285,7 @@ describe("a thread from an item", () => {
     expect([settled.git, settled.thread, settled.item, settled.next]).toEqual([{ kind: "unavailable", reason: "settled" }, closed, null, []]);
   });
 
-  it("runs Rob's actions on a review in the order they arrive, so a reopen sent while an approval waits on git ends with the thread open", async () => {
+  it("runs the user's actions on a review in the order they arrive, so a reopen sent while an approval waits on git ends with the thread open", async () => {
     const ctx = await setup();
     const { id } = await ahead(ctx);
     await act(ctx, id, { kind: "close_thread", thread: 1 as never });
@@ -1336,7 +1336,7 @@ describe("a thread from an item", () => {
   it("measures a branch from the commit T3 cut it from, and says when the branch is gone", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
-    // The tip moves between Rob asking for the thread and T3 making its branch.
+    // The tip moves between the user asking for the thread and T3 making its branch.
     ctx.bridge.onStart = (input) => {
       ctx.repo.write("docs/notes.md", "# Notes\n\nMore.\n");
       ctx.repo.commit("the tip moves");
@@ -1414,7 +1414,7 @@ describe("a thread from an item", () => {
     git(ctx.repo.root, "branch", branch, "feature");
     held.letGo();
     await ctx.server.service.idle();
-    // Measured from the tip as it was when Rob asked, a branch with no commits of its own would read merged.
+    // Measured from the tip as it was when the user asked, a branch with no commits of its own would read merged.
     expect((await refresh(ctx, id)).threads[0]).toMatchObject({ n: 1, thread: FIRST, link: FIRST_PAGE, phase: { kind: "started" }, work: { branch, state: "empty", ahead: 0, files: [] } });
   });
 
@@ -1441,7 +1441,7 @@ describe("a thread from an item", () => {
     });
   });
 
-  it("notes on a thread Rob closed while it was starting that the app quit before T3 answered, and shows the note once he reopens it", async () => {
+  it("notes on a thread the user closed while it was starting that the app quit before T3 answered, and shows the note once they reopen it", async () => {
     let ctx = await setup();
     const id = await seeded(ctx);
     ctx.bridge.startMode = "hang";
@@ -1466,7 +1466,7 @@ describe("a thread from an item", () => {
     expect(await pages(ctx, id)).toEqual([[1, null, null, "start_failed"]]);
   });
 
-  it("reads a thread Rob closed and reopened while its start waited on T3 as starting, with no second start, and as started once T3 answers", async () => {
+  it("reads a thread the user closed and reopened while its start waited on T3 as starting, with no second start, and as started once T3 answers", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
     ctx.bridge.startMode = "hang";
@@ -1493,7 +1493,7 @@ describe("a thread from an item", () => {
     expect(ctx.bridge.started.map((start) => start.thread)).toEqual([FIRST]);
   });
 
-  it("reads a start that broke as failed, with its reason, when Rob closed and reopened the thread while it waited on T3", async () => {
+  it("reads a start that broke as failed, with its reason, when the user closed and reopened the thread while it waited on T3", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
     ctx.bridge.startMode = "hang";
@@ -1581,7 +1581,7 @@ describe("a thread from an item", () => {
     expect(await pages(ctx, shelved)).toEqual([[1, THIRD, null, "closed"]]);
   });
 
-  it("closes every open thread of an item when Rob approves it, and leaves the other items' threads", async () => {
+  it("closes every open thread of an item when the user approves it, and leaves the other items' threads", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
     const start = (item: string, message: string) => act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: item as never }, message, mode: "worktree" });
@@ -1593,7 +1593,7 @@ describe("a thread from an item", () => {
     ctx.bridge.startMode = "deliver";
     await start("rename-helper", "Rename it back.");
     await ctx.server.service.idle();
-    // The fourth is still on its way to T3 when Rob approves.
+    // The fourth is still on its way to T3 when the user approves.
     ctx.bridge.startMode = "hang";
     let v = await start("app-constants", "And d 9.");
     expect(v.threads.map((t) => [t.n, t.phase.kind])).toEqual([
@@ -1633,14 +1633,14 @@ describe("a thread from an item", () => {
     expect(v.threads[3]).toMatchObject({ n: 1, phase: { kind: "closed" } });
   });
 
-  it("tells an agent its thread is closed once Rob approves the item, where the item it then commits reads behind", async () => {
+  it("tells an agent its thread is closed once the user approves the item, where the item it then commits reads behind", async () => {
     const ctx = await setup();
     const { id, branch, tree } = await ahead(ctx);
     const t3 = ctx.bridge.started[0]!.thread;
     const context = () => good(agent<AgentContext>(ctx, "GET", `/v1/agent/reviews/${id}/context?thread=${t3}`));
     expect((await context()).thread).toEqual({ n: 1, scope: { kind: "item", item: "rename-helper" }, mode: "worktree", branch, message: "Say what it helps with.", closed: false, settles: false });
 
-    // Rob approves while the agent is still at work. It commits its code, and then the item.
+    // The user approves while the agent is still at work. It commits its code, and then the item.
     await act(ctx, id, { kind: "approve", item: "rename-helper" as never });
     helpMore(ctx, tree);
     const pulled = await good(agent<PullResult>(ctx, "GET", `/v1/agent/reviews/${id}/pull?item=rename-helper`));
@@ -1674,7 +1674,7 @@ describe("a thread from an item", () => {
     expect((await itemView(ctx, id, "app-constants")).revision.n).toBe(1);
   });
 
-  it("shows a start that failed, and starts it again when Rob retries", async () => {
+  it("shows a start that failed, and starts it again when the user retries", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
     const item = { kind: "item", item: "rename-helper" } as const;
@@ -1763,19 +1763,19 @@ describe("settling a review", () => {
   const FOURTH = "f0000000-0000-4000-8000-000000000004";
   /** The one message a thread gets when its review is settled. */
   const settledMessage = (id: ReviewId, n: number): string =>
-    `[review] review ${id} · thread ${n} · settled\nRob settled this review. Nothing more is needed in this thread.\n\nHandle with the use-review skill: settle this T3 thread, then stop.`;
+    `[review] review ${id} · thread ${n} · settled\nThe user settled this review. Nothing more is needed in this thread.\n\nHandle with the use-review skill: settle this T3 thread, then stop.`;
   /** What a settled review says of git, which is never asked about it. */
   const FROZEN: GitState = { kind: "unavailable", reason: "settled" };
   const REFUSED = { status: 409, code: "invalid_action", message: "This review is settled. Bring it back first." };
   /** What an agent is told when it would change a settled review. */
-  const SETTLED_TO_AGENT = { status: 409, code: "invalid_action", message: "This review is settled. Rob brings it back before anything more is committed to it." };
+  const SETTLED_TO_AGENT = { status: 409, code: "invalid_action", message: "This review is settled. The user brings it back before anything more is committed to it." };
 
   const settle = (ctx: Ctx, id: ReviewId) => act(ctx, id, { kind: "settle", settled: true });
   const bringBack = (ctx: Ctx, id: ReviewId) => act(ctx, id, { kind: "settle", settled: false });
   const listing = async (ctx: Ctx, id: ReviewId) => (await good(ui<ReviewListing[]>(ctx, "GET", "/v1/ui/reviews"))).find((r) => r.id === id);
   /** Each thread with its T3 id and its phase, newest first. */
   const phases = (v: ReviewView) => v.threads.map((t) => [t.n, t.thread, t.phase.kind]);
-  const general = (message: string): RobAction => ({ kind: "start_thread", scope: { kind: "review", purpose: "general" }, message, mode: "tip" });
+  const general = (message: string): UserAction => ({ kind: "start_thread", scope: { kind: "review", purpose: "general" }, message, mode: "tip" });
 
   /** Starts thread `n` on an item in its own worktree, and puts one commit on its branch. */
   async function worktreeThread(ctx: Ctx, id: ReviewId, item: "app-constants" | "rename-helper", n: number): Promise<{ branch: string; tree: string }> {
@@ -1791,8 +1791,8 @@ describe("settling a review", () => {
   it("closes every thread that isn't closed, and tells each of those T3 has, once, that the review is settled", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
-    // Thread 1 is open, with a branch ahead of the tip. Rob closes thread 2. Thread 3 never started. Thread 4 reads
-    // merged. Thread 5 is still starting when Rob settles.
+    // Thread 1 is open, with a branch ahead of the tip. The user closes thread 2. Thread 3 never started. Thread 4 reads
+    // merged. Thread 5 is still starting when the user settles.
     await worktreeThread(ctx, id, "rename-helper", 1);
     await act(ctx, id, general("Look at the whole of it."));
     await ctx.server.service.idle();
@@ -1874,16 +1874,16 @@ describe("settling a review", () => {
     expect(ctx.bridge.linked).toEqual([FIRST]);
     expect(ctx.bridge.sent).toEqual([]);
 
-    // Brought back, git is read again. The branch is measured from the tip's commit when Rob asked for the thread.
+    // Brought back, git is read again. The branch is measured from the tip's commit when the user asked for the thread.
     const back = await bringBack(ctx, id);
     expect(reader.asked).toBeGreaterThan(asked);
     expect(back.threads.map((t) => [t.n, t.phase.kind, t.work])).toEqual([[1, "closed", { branch: `review/${id}/rename-helper-1`, state: "empty", ahead: 0, files: [] }]]);
   });
 
-  /** The line the log keeps for a thread that a settle had yet to tell when Rob brought the review back. */
-  const broughtBackFirst = (id: ReviewId, n: number): string => `couldn't tell thread ${n} of review ${id} that the review is settled: Rob brought the review back first`;
+  /** The line the log keeps for a thread that a settle had yet to tell when the user brought the review back. */
+  const broughtBackFirst = (id: ReviewId, n: number): string => `couldn't tell thread ${n} of review ${id} that the review is settled: the user brought the review back first`;
 
-  it("tells no thread still waiting once Rob has brought the review back, and logs each of them, when T3 was slow to take the first message", async () => {
+  it("tells no thread still waiting once the user has brought the review back, and logs each of them, when T3 was slow to take the first message", async () => {
     const ctx = await setup();
     const id = await twoThreads(ctx);
     ctx.bridge.sendMode = "hang";
@@ -1923,7 +1923,7 @@ describe("settling a review", () => {
     expect(ctx.bridge.sent).toEqual([{ thread: FIRST, message: settledMessage(id, 1) }]);
   });
 
-  it("tells nothing to a thread that a bring back left untold when Rob settles the review again while T3 still holds the first message", async () => {
+  it("tells nothing to a thread that a bring back left untold when the user settles the review again while T3 still holds the first message", async () => {
     const ctx = await setup();
     const id = await twoThreads(ctx);
     ctx.bridge.sendMode = "hang";
@@ -1944,7 +1944,7 @@ describe("settling a review", () => {
     expect(ctx.logged).toEqual([broughtBackFirst(id, 2)]);
   });
 
-  it("still tells each thread of a review Rob deleted while T3 was slow to take the first message", async () => {
+  it("still tells each thread of a review the user deleted while T3 was slow to take the first message", async () => {
     const ctx = await setup();
     const id = await twoThreads(ctx);
     ctx.bridge.sendMode = "hang";
@@ -1993,7 +1993,7 @@ describe("settling a review", () => {
     await ctx.server.service.idle();
     expect(phases(await view(ctx, id))).toEqual([[1, null, "closed"]]);
     expect(await listing(ctx, id)).toMatchObject({ threads: { open: 0, failed: 0 } });
-    // The reason is kept, so the thread says why it has no T3 thread once Rob brings the review back and reopens it.
+    // The reason is kept, so the thread says why it has no T3 thread once the user brings the review back and reopens it.
     await bringBack(ctx, id);
     const reopened = await act(ctx, id, { kind: "reopen_thread", thread: 1 as never });
     expect(reopened.threads.map((t) => [t.n, t.thread, t.phase])).toEqual([[1, null, { kind: "start_failed", error: "t3 fell over" }]]);
@@ -2059,7 +2059,7 @@ describe("settling a review", () => {
     await ctx.server.service.idle();
     expect(ctx.bridge.sent).toEqual([{ thread: FIRST, message: settledMessage(id, 1) }]);
 
-    // Rob's actions work on it again.
+    // The user's actions work on it again.
     expect((await act(ctx, id, { kind: "reopen_thread", thread: 1 as never })).threads[0]).toMatchObject({ n: 1, phase: { kind: "started" }, work: { branch, state: "ahead", ahead: 1 } });
   });
 
@@ -2148,7 +2148,7 @@ describe("settling a review", () => {
     await settle(ctx, id);
     await ctx.server.service.idle();
 
-    const actions: RobAction[] = [
+    const actions: UserAction[] = [
       { kind: "approve", item: "rename-helper" as never },
       { kind: "unapprove", item: "app-constants" as never },
       general("One more thing."),
@@ -2178,7 +2178,7 @@ describe("settling a review", () => {
     const reader = new TestGit();
     const ctx = await setup(reader);
     const id = await seeded(ctx);
-    // An agent is still at work in thread 1 when Rob settles.
+    // An agent is still at work in thread 1 when the user settles.
     const { branch } = await worktreeThread(ctx, id, "rename-helper", 1);
     const settled = await settle(ctx, id);
     await ctx.server.service.idle();
@@ -2233,7 +2233,7 @@ describe("settling a review", () => {
     expect((await view(ctx, id)).items.map((i) => i.id)).toEqual(["app-constants"]);
   });
 
-  it("refuses a commit that was waiting on git when Rob settled the review, and writes nothing", async () => {
+  it("refuses a commit that was waiting on git when the user settled the review, and writes nothing", async () => {
     const slow = new TestGit();
     const ctx = await setup(slow);
     const id = await seeded(ctx);
@@ -2464,7 +2464,7 @@ describe("deleting a review", () => {
     expect(rows(ctx, id)).toEqual(GONE);
   });
 
-  it("answers not_found to a commit that waited on git while Rob settled the review and deleted it, and writes nothing", async () => {
+  it("answers not_found to a commit that waited on git while the user settled the review and deleted it, and writes nothing", async () => {
     const slow = new TestGit();
     const ctx = await setup(slow);
     const id = await seeded(ctx);
@@ -2652,7 +2652,7 @@ describe("the window's own routes", () => {
     expect(result).toMatchObject({ items: 2, approved: 1, drafts: 1 });
     // An imported item is held to the same length and voice as a committed one, and comes over all the same.
     expect(result.warnings.map((w) => [w.code, w.severity, w.file, w.pointer, w.message])).toEqual([
-      ["over_limit", "warning", "items/notes/item.json", "/open", "the item asks 4 open questions, over the limit of 3; keep the ones Rob must answer, or split the item"],
+      ["over_limit", "warning", "items/notes/item.json", "/open", "the item asks 4 open questions, over the limit of 3; keep the ones the user must answer, or split the item"],
       ["style", "warning", "items/notes/item.json", "/summary", '"showcase" is a banned word; use a plain one'],
     ]);
     expect((await itemView(ctx, result.review.id, "notes")).content.open).toEqual(questions);
@@ -2680,7 +2680,7 @@ describe("the window's own routes", () => {
     expect((await good(ui<{ version: string; cli: string; skill: unknown }>(ctx, "GET", "/v1/ui/about"))).skill).toBeNull();
   });
 
-  it("remembers whether Rob reads in order, through a patch of another preference and a restart", async () => {
+  it("remembers whether the user reads in order, through a patch of another preference and a restart", async () => {
     let ctx = await setup();
     const inOrder = async () => (await good(ui<UiPrefs>(ctx, "GET", "/v1/ui/prefs"))).inOrder;
     expect(await inOrder()).toBe(false);
@@ -2800,7 +2800,7 @@ describe("dive deeper", () => {
     snippets: [{ file: "src/app.ts", caption: "Where b is set", code: "export const b = 20;" }],
   };
   const SETTLED_TO_DIVE = { status: 409, code: "invalid_action", message: "This review is settled, so its dives take nothing more. Settle this T3 thread and stop." };
-  const DROPPED_TO_DIVE = { status: 409, code: "invalid_action", message: "Rob dropped this dive. Settle this T3 thread and stop." };
+  const DROPPED_TO_DIVE = { status: 409, code: "invalid_action", message: "The user dropped this dive. Settle this T3 thread and stop." };
 
   /** `seeded`, with costs on the first item so that it has a Risk to select in. */
   async function reviewed(ctx: Ctx): Promise<ReviewId> {
@@ -2873,15 +2873,15 @@ describe("dive deeper", () => {
 
   /** The two lines every first message of a thread ends with here, since the tests run on a home of their own. */
   const ending = (ctx: Ctx) => `\nIf \`review\` is not on your PATH, run it as \`node "${cliPath()}"\`.\nSet REVIEW_HOME=${resolve(ctx.home)} on every review command.`;
-  const firstMessage = (ctx: Ctx, id: ReviewId, n: number, quote = RISK, asks = 'Rob selected this under "Risk" and wants to dive deeper:') =>
+  const firstMessage = (ctx: Ctx, id: ReviewId, n: number, quote = RISK, asks = 'The user selected this under "Risk" and wants to dive deeper:') =>
     `[review] review ${id} · dive ${n} · dive item app-constants\n${asks}\n\n> ${quote}\n\nHandle with the use-review skill: run \`review context ${id}\`.${ending(ctx)}`;
-  /** One of Rob's messages after the first: `answer 1` for a reply to question 1, and `words` for anything else. */
+  /** One of the user's messages after the first: `answer 1` for a reply to question 1, and `words` for anything else. */
   const reply = (id: ReviewId, n: number, kind: string, text: string) =>
     `[review] review ${id} · dive ${n} · ${kind}\n${text}\n\nHandle with the use-review skill: ask again with \`review ask\`, or land the dive with \`review dive\`.`;
   const retryMessage = (id: ReviewId, n: number) =>
-    `[review] review ${id} · dive ${n} · retry\nYour last turn left no question for Rob and no dive.\n\nHandle with the use-review skill: run \`review context ${id}\`, then ask with \`review ask\` or land the dive with \`review dive\`.`;
+    `[review] review ${id} · dive ${n} · retry\nYour last turn left no question for the user and no dive.\n\nHandle with the use-review skill: run \`review context ${id}\`, then ask with \`review ask\` or land the dive with \`review dive\`.`;
   const droppedMessage = (id: ReviewId, n: number) =>
-    `[review] review ${id} · dive ${n} · dropped\nRob dropped this dive. Nothing more is needed in this thread.\n\nHandle with the use-review skill: settle this T3 thread, then stop.`;
+    `[review] review ${id} · dive ${n} · dropped\nThe user dropped this dive. Nothing more is needed in this thread.\n\nHandle with the use-review skill: settle this T3 thread, then stop.`;
 
   describe("starting a dive", () => {
     it("starts a T3 thread of its own with no worktree, titled by chapter and item, and reads at once what T3 says of it", async () => {
@@ -2915,7 +2915,7 @@ describe("dive deeper", () => {
       await good(startDive(ctx, id, { kind: "section", item: "rename-helper" as never, section: "summary", quote: "What changed." }));
       await ctx.server.service.idle();
       expect(ctx.bridge.started[2]?.title).toBe("DEEP_DIVE_Core - rename-helper");
-      expect(ctx.bridge.started[2]?.message.split("\n").slice(0, 4)).toEqual([`[review] review ${id} · dive 3 · dive item rename-helper`, 'Rob selected this under "Summary" and wants to dive deeper:', "", "> What changed."]);
+      expect(ctx.bridge.started[2]?.message.split("\n").slice(0, 4)).toEqual([`[review] review ${id} · dive 3 · dive item rename-helper`, 'The user selected this under "Summary" and wants to dive deeper:', "", "> What changed."]);
       expect((await itemView(ctx, id, "rename-helper")).dives.map((d) => [d.n, d.section])).toEqual([[3, "summary"]]);
     });
 
@@ -2977,7 +2977,7 @@ describe("dive deeper", () => {
       expect((await contextOf(ctx, id, FIRST)).dive?.readIn).toEqual({ kind: "git", tipSha: ctx.repo.sha("main") });
     });
 
-    it("sends the words Rob typed while it was starting as soon as T3 answers, and waits for no reading first", async () => {
+    it("sends the words the user typed while it was starting as soon as T3 answers, and waits for no reading first", async () => {
       const ctx = await setup();
       const id = await reviewed(ctx);
       ctx.bridge.startMode = "hang";
@@ -3000,7 +3000,7 @@ describe("dive deeper", () => {
       ctx.bridge.release();
       await ctx.server.service.idle();
       expect(await phaseOf(ctx, id)).toEqual({ kind: "working", step: "preparing" });
-      // The wait Rob is in began when his words were sent.
+      // The wait the user is in began when their words were sent.
       const dive = await diveOf(ctx, id);
       const sentAt = sent?.kind === "words" && sent.delivery.state === "sent" ? sent.delivery.at : null;
       expect(sentAt).not.toBeNull();
@@ -3023,7 +3023,7 @@ describe("dive deeper", () => {
       expect(await diveOf(ctx, id)).toMatchObject({ link: linkOf(FIRST), phase: { kind: "asked", question: ASKED, busy: false } });
     });
 
-    it("says why a start failed, takes no words meanwhile, and starts again when Rob retries", async () => {
+    it("says why a start failed, takes no words meanwhile, and starts again when the user retries", async () => {
       // Only the clock is faked, so the Retry comes a minute after the dive was made.
       vi.useFakeTimers({ toFake: ["Date"] });
       try {
@@ -3098,7 +3098,7 @@ describe("dive deeper", () => {
         expect(await started(ctx, id, inDiff())).toBe(1);
         expect(ctx.bridge.started[0]?.message.split("\n").slice(0, 4)).toEqual([
           `[review] review ${id} · dive 1 · dive item app-constants`,
-          "Rob selected this in the diff of `src/new-name.ts`, line 2 as the tip has it, and wants to dive deeper:",
+          "The user selected this in the diff of `src/new-name.ts`, line 2 as the tip has it, and wants to dive deeper:",
           "",
           "> return 'help';",
         ]);
@@ -3109,8 +3109,8 @@ describe("dive deeper", () => {
         await started(ctx, id, inDiff({ file: "src/app.ts", lines: { side: "before", from: 2, to: 2 } }, "export const b = 2;"));
         await started(ctx, id, inDiff({ file: "src/app.ts", lines: null }, "export const"));
         expect(ctx.bridge.started.slice(1).map((start) => start.message.split("\n")[1])).toEqual([
-          "Rob selected this in the diff of `src/app.ts`, line 2 as the merge base had it, and wants to dive deeper:",
-          "Rob selected this in the diff of `src/app.ts`, and wants to dive deeper:",
+          "The user selected this in the diff of `src/app.ts`, line 2 as the merge base had it, and wants to dive deeper:",
+          "The user selected this in the diff of `src/app.ts`, and wants to dive deeper:",
         ]);
         // A dive nested in a diff's dive is the dive's, as any nested dive is.
         await good(land(ctx, id, FIRST, { ...DIVE, snippets: [] }));
@@ -3159,7 +3159,7 @@ describe("dive deeper", () => {
   });
 
   describe("a dive's conversation", () => {
-    it("holds the agent's question, sends Rob's answer as a reply to it, and reads the run that answer started with no poll", async () => {
+    it("holds the agent's question, sends the user's answer as a reply to it, and reads the run that answer started with no poll", async () => {
       const ctx = await setup();
       const id = await reviewed(ctx);
       await started(ctx, id);
@@ -3211,7 +3211,7 @@ describe("dive deeper", () => {
       ]);
     });
 
-    it("sends words Rob types before the agent asks as words, and reads the question as busy while T3 runs them", async () => {
+    it("sends words the user types before the agent asks as words, and reads the question as busy while T3 runs them", async () => {
       const ctx = await setup();
       const id = await reviewed(ctx);
       await started(ctx, id);
@@ -3236,12 +3236,12 @@ describe("dive deeper", () => {
       });
     });
 
-    it("reads Rob's words, not the question, once he has answered while the agent asks again", async () => {
+    it("reads the user's words, not the question, once they have answered while the agent asks again", async () => {
       const ctx = await setup();
       const id = await reviewed(ctx);
       await started(ctx, id);
       await good(ask(ctx, id, FIRST));
-      // Question then words: the dive waits on its agent, and his words go as the answer to question 1.
+      // Question then words: the dive waits on its agent, and their words go as the answer to question 1.
       await say(ctx, id, "The new value of b", "k1", 1);
       await ctx.server.service.idle();
       expect([await phaseOf(ctx, id), ctx.bridge.sent.map((s) => s.message)]).toEqual([{ kind: "working", step: "preparing" }, [reply(id, 1, "answer 1", "The new value of b")]]);
@@ -3255,12 +3255,12 @@ describe("dive deeper", () => {
       ]);
     });
 
-    it("sends Rob's answer as the reply to the question he answered, though the agent's next question landed before it", async () => {
+    it("sends the user's answer as the reply to the question they answered, though the agent's next question landed before it", async () => {
       const ctx = await setup();
       const id = await reviewed(ctx);
       await started(ctx, id);
       await good(ask(ctx, id, FIRST));
-      // The agent asks again before Rob's click arrives. His answer names the first question, which he had in front of him.
+      // The agent asks again before the user's click arrives. Their answer names the first question, which they had in front of them.
       expect(await good(ask(ctx, id, FIRST, { question: "For the form or the list?", options: ["The form", "The list"] }))).toEqual({ dive: 1, question: 2, repeated: false });
       await say(ctx, id, "The new value of b", "k1", 1);
       await ctx.server.service.idle();
@@ -3270,7 +3270,7 @@ describe("dive deeper", () => {
         { kind: "words", seq: 3, text: "The new value of b", replyTo: 1, delivery: { state: "sent", at: expect.any(String) } },
       ]);
       expect(ctx.bridge.sent).toEqual([{ thread: FIRST, message: reply(id, 1, "answer 1", "The new value of b") }]);
-      // His words are the last turn, so the dive waits on its agent and the second question does not show.
+      // Their words are the last turn, so the dive waits on its agent and the second question does not show.
       expect(await phaseOf(ctx, id)).toEqual({ kind: "working", step: "preparing" });
     });
 
@@ -3316,7 +3316,7 @@ describe("dive deeper", () => {
   });
 
   describe("the delivery chain", () => {
-    it("reads unsent when T3 refuses the send, and sends the turn when Rob retries", async () => {
+    it("reads unsent when T3 refuses the send, and sends the turn when the user retries", async () => {
       const ctx = await setup();
       const id = await reviewed(ctx);
       await started(ctx, id);
@@ -3337,7 +3337,7 @@ describe("dive deeper", () => {
       expect(await phaseOf(ctx, id)).toEqual({ kind: "working", step: "preparing" });
     });
 
-    it("sends two answers in the order Rob wrote them, and keeps none of his other actions waiting on T3", async () => {
+    it("sends two answers in the order the user wrote them, and keeps none of their other actions waiting on T3", async () => {
       const ctx = await setup();
       const id = await reviewed(ctx);
       await started(ctx, id);
@@ -3365,7 +3365,7 @@ describe("dive deeper", () => {
       ]);
     });
 
-    it("sends nothing past a failed turn until Rob retries, then both in the order he wrote them", async () => {
+    it("sends nothing past a failed turn until the user retries, then both in the order they wrote them", async () => {
       const ctx = await setup();
       const id = await reviewed(ctx);
       await started(ctx, id);
@@ -3465,7 +3465,7 @@ describe("dive deeper", () => {
       ]);
     });
 
-    it("takes nothing from a send to a lost thread that answers after Retry started another, and sends Rob's words to the new thread", async () => {
+    it("takes nothing from a send to a lost thread that answers after Retry started another, and sends the user's words to the new thread", async () => {
       const ctx = await setup();
       const id = await reviewed(ctx);
       await started(ctx, id);
@@ -3477,7 +3477,7 @@ describe("dive deeper", () => {
       await poll(ctx);
       expect(await phaseOf(ctx, id)).toEqual({ kind: "lost" });
       await retry(ctx, id, "r1");
-      // The second thread has started and been read once. Rob's words wait behind the send that is still out.
+      // The second thread has started and been read once. The user's words wait behind the send that is still out.
       await until(() => ctx.bridge.asked.includes(SECOND), "the second thread's first reading");
       expect([ctx.bridge.started.map((s) => s.thread), ctx.bridge.sent]).toEqual([[FIRST, SECOND], []]);
 
@@ -3490,7 +3490,7 @@ describe("dive deeper", () => {
       expect(await phaseOf(ctx, id)).toEqual({ kind: "working", step: "preparing" });
     });
 
-    it("counts no send that T3 took for a lost thread after Retry started another, and sends Rob's words to the new thread too", async () => {
+    it("counts no send that T3 took for a lost thread after Retry started another, and sends the user's words to the new thread too", async () => {
       const ctx = await setup();
       const id = await reviewed(ctx);
       await started(ctx, id);
@@ -3631,7 +3631,7 @@ describe("dive deeper", () => {
       expect([ctx.bridge.started.map((s) => s.thread), ctx.bridge.sent, ctx.logged]).toEqual([[FIRST], [{ thread: FIRST, message: droppedMessage(id, 1) }], []]);
     });
 
-    it("leaves a landed dive alone when Rob discards it, and logs a dropped message T3 would not take", async () => {
+    it("leaves a landed dive alone when the user discards it, and logs a dropped message T3 would not take", async () => {
       const ctx = await setup();
       const id = await reviewed(ctx);
       await started(ctx, id);
@@ -3672,7 +3672,7 @@ describe("dive deeper", () => {
       const id = await reviewed(ctx);
       const deleted = await reviewed(ctx);
       const kept = await reviewed(ctx);
-      // Three starts are out. Rob discards the first dive, settles and deletes the second's review, and leaves the third.
+      // Three starts are out. The user discards the first dive, settles and deletes the second's review, and leaves the third.
       ctx.bridge.startMode = "hang";
       await good(startDive(ctx, id));
       await holds(ctx, 1);
@@ -3701,7 +3701,7 @@ describe("dive deeper", () => {
       const id = await reviewed(ctx);
       await poll(ctx);
       expect(ctx.bridge.asked).toEqual([]);
-      // One dive landed, one dropped, one that never got a thread, and one in a review Rob then settled.
+      // One dive landed, one dropped, one that never got a thread, and one in a review the user then settled.
       await started(ctx, id);
       await started(ctx, id);
       await good(land(ctx, id, T(1)));
@@ -3733,7 +3733,7 @@ describe("dive deeper", () => {
       expect([...ctx.bridge.asked].sort()).toEqual([T(4), T(5), T(6)]);
     });
 
-    it("leaves a dive alone once twenty readings in a row say it waits on Rob, and asks again once it is written to", async () => {
+    it("leaves a dive alone once twenty readings in a row say it waits on the user, and asks again once it is written to", async () => {
       const ctx = await setup();
       const id = await reviewed(ctx);
       for (let n = 1; n <= 7; n += 1) await started(ctx, id);
@@ -3755,8 +3755,8 @@ describe("dive deeper", () => {
       ctx.bridge.asked.length = 0;
       await polls(ctx, 25);
       const asks = [1, 2, 3, 4, 5, 6, 7].map((n) => ctx.bridge.asked.filter((thread) => thread === T(n)).length);
-      // Dive 2 read between on its first poll, so its twenty readings as stopped end one poll later. Dive 4 waits on Rob
-      // in T3, where what he does writes nothing to the dive, so it never rests.
+      // Dive 2 read between on its first poll, so its twenty readings as stopped end one poll later. Dive 4 waits on the user
+      // in T3, where what they do writes nothing to the dive, so it never rests.
       expect(asks).toEqual([20, 21, 20, 25, 20, 25, 25]);
       expect((await divesOf(ctx, id)).map((d) => (d.state === "open" ? [d.phase.kind, d.phase.kind === "asked" ? d.phase.busy : d.phase.kind === "working" ? d.phase.step : null] : null))).toEqual([
         ["asked", false],
@@ -3768,7 +3768,7 @@ describe("dive deeper", () => {
         ["asked", true],
       ]);
 
-      // Rob answers the request in T3 and the run ends with nothing. The row says so.
+      // The user answers the request in T3 and the run ends with nothing. The row says so.
       ctx.bridge.request(T(4), 0);
       ctx.bridge.finish(T(4));
       await polls(ctx, 2);
@@ -3790,7 +3790,7 @@ describe("dive deeper", () => {
       expect([...ctx.bridge.asked].sort()).toEqual([T(1), T(2), T(3), T(4), T(5), T(6), T(7)]);
     });
 
-    it("shows nothing of a thread deleted while its dive rested until Rob acts, then reads lost and starts again on Retry", async () => {
+    it("shows nothing of a thread deleted while its dive rested until the user acts, then reads lost and starts again on Retry", async () => {
       const ctx = await setup();
       const id = await reviewed(ctx);
       await started(ctx, id);
@@ -3802,7 +3802,7 @@ describe("dive deeper", () => {
       await poll(ctx);
       expect([ctx.bridge.asked, await phaseOf(ctx, id)]).toEqual([[], { kind: "asked", question: ASKED, busy: false }]);
 
-      // His answer wakes the dive. T3 refuses the send, in the words it has for a thread it lacks.
+      // Their answer wakes the dive. T3 refuses the send, in the words it has for a thread it lacks.
       await say(ctx, id, "The fourth constant", "k1", 1);
       await ctx.server.service.idle();
       expect(await phaseOf(ctx, id)).toEqual({ kind: "unsent", error: `Thread ${FIRST} was not found.` });
@@ -3812,7 +3812,7 @@ describe("dive deeper", () => {
       await say(ctx, id, "The fourth constant", "k1", 1);
       expect((await turnsOf(ctx, id)).filter((turn) => turn.kind === "words")).toHaveLength(1);
 
-      // Retry starts a new thread for the same selection, and his words go to it again as plain words.
+      // Retry starts a new thread for the same selection, and their words go to it again as plain words.
       await retry(ctx, id, "r1");
       await ctx.server.service.idle();
       expect(ctx.bridge.started.map((s) => [s.thread, s.title, s.message])).toEqual([
@@ -3874,7 +3874,7 @@ describe("dive deeper", () => {
       await polling;
     });
 
-    it("throws away a reading that was asked for before Rob's answer was sent", async () => {
+    it("throws away a reading that was asked for before the user's answer was sent", async () => {
       const ctx = await setup();
       const id = await reviewed(ctx);
       await started(ctx, id);
@@ -3888,7 +3888,7 @@ describe("dive deeper", () => {
       await say(ctx, id, "The fourth constant", "k1", 1);
       await ctx.server.service.idle();
       expect(ctx.bridge.sent).toHaveLength(1);
-      // The idle answer arrives after the send. It says nothing of the run his answer started.
+      // The idle answer arrives after the send. It says nothing of the run their answer started.
       ctx.bridge.release();
       await polling;
       expect(await phaseOf(ctx, id)).toEqual({ kind: "working", step: "running" });
@@ -3960,7 +3960,7 @@ describe("dive deeper", () => {
       const polling = poll(ctx);
       await until(() => ctx.bridge.held >= 4, "the poll's status calls");
       ctx.bridge.statusHangs = false;
-      // Rob retries the fifth dive meanwhile. Its new thread starts, and the reading made at once says it is preparing.
+      // The user retries the fifth dive meanwhile. Its new thread starts, and the reading made at once says it is preparing.
       await retry(ctx, id, "r1", 5);
       await ctx.server.service.idle();
       expect(await diveOf(ctx, id, 5)).toMatchObject({ link: linkOf(T(6)), phase: { kind: "working", step: "preparing" } });
@@ -3972,7 +3972,7 @@ describe("dive deeper", () => {
       expect(await diveOf(ctx, id, 5)).toMatchObject({ link: linkOf(T(6)), phase: { kind: "working", step: "preparing" } });
     });
 
-    it("reads blocked while the agent waits on a request of its own in T3, and still takes Rob's words", async () => {
+    it("reads blocked while the agent waits on a request of its own in T3, and still takes the user's words", async () => {
       const ctx = await setup();
       const id = await reviewed(ctx);
       await started(ctx, id);
@@ -4085,7 +4085,7 @@ describe("dive deeper", () => {
         vi.useRealTimers();
       }
 
-      // A landed dive asks nothing more and takes no more of Rob's words, and no poll asks about it.
+      // A landed dive asks nothing more and takes no more of the user's words, and no poll asks about it.
       expect(await bad(ask(ctx, id, FIRST))).toEqual({ status: 409, code: "invalid_action", message: "This dive has landed. Settle this T3 thread and stop." });
       expect(await refused(ctx, id, { kind: "answer_dive", dive: 1, key: "k2", text: "And c?", replyTo: null })).toEqual({ status: 409, code: "invalid_action", message: "This dive landed before your words were sent." });
       const context = await contextOf(ctx, id, FIRST);
@@ -4095,7 +4095,7 @@ describe("dive deeper", () => {
       expect([ctx.bridge.asked, await markOf(ctx, id)]).toEqual([[], null]);
     });
 
-    it("lands while Rob's words are on their way, and sends none that waited behind them", async () => {
+    it("lands while the user's words are on their way, and sends none that waited behind them", async () => {
       const ctx = await setup();
       const id = await reviewed(ctx);
       await started(ctx, id);
@@ -4112,7 +4112,7 @@ describe("dive deeper", () => {
       expect([await phaseOf(ctx, id), rows(ctx, "SELECT count(*) AS n FROM dive_turn")]).toEqual([{ kind: "landed" }, [{ n: 0 }]]);
     });
 
-    it("lands though a turn of Rob's never reached T3, and the turn goes with the rest", async () => {
+    it("lands though a turn of the user's never reached T3, and the turn goes with the rest", async () => {
       const ctx = await setup();
       const id = await reviewed(ctx);
       await started(ctx, id);
@@ -4227,7 +4227,7 @@ describe("dive deeper", () => {
       await good(land(ctx, id, FIRST));
       expect(await good(startDive(ctx, id, { kind: "dive", parent: 1 as never, quote: "twenty rows" }))).toEqual({ dive: 2 });
       await ctx.server.service.idle();
-      expect(ctx.bridge.started[1]?.message).toBe(firstMessage(ctx, id, 2, "twenty rows", 'Rob selected this inside the dive "The new value of b", under "Risk", and wants to dive deeper:'));
+      expect(ctx.bridge.started[1]?.message).toBe(firstMessage(ctx, id, 2, "twenty rows", 'The user selected this inside the dive "The new value of b", under "Risk", and wants to dive deeper:'));
       ctx.bridge.finish(SECOND);
       await good(ask(ctx, id, SECOND));
       const shown = async () => (await divesOf(ctx, id)).map((d) => [d.n, d.parent, d.section, d.state === "open" ? d.phase.kind : d.state]);
@@ -4238,7 +4238,7 @@ describe("dive deeper", () => {
         ],
         "asking",
       ]);
-      // The nested dive waits on Rob for a minute, so no poll asks about it any more.
+      // The nested dive waits on the user for a minute, so no poll asks about it any more.
       await polls(ctx, 20);
 
       // A dive in progress is discarded, not binned.
@@ -4319,7 +4319,7 @@ describe("dive deeper", () => {
       expect(await good(startDive(ctx, id, { kind: "again", dive: 1 as never }))).toEqual({ dive: 2 });
       await ctx.server.service.idle();
       expect(ctx.bridge.started.map((s) => s.title)).toEqual(["DEEP_DIVE_Core - app-constants", "DEEP_DIVE_Core - app-constants 2"]);
-      expect(ctx.bridge.started[1]?.message).toBe(firstMessage(ctx, id, 2, RISK, 'Rob asked this before as dive 1, "The new value of b". The code has changed since. Answer it again for the code as it is now:'));
+      expect(ctx.bridge.started[1]?.message).toBe(firstMessage(ctx, id, 2, RISK, 'The user asked this before as dive 1, "The new value of b". The code has changed since. Answer it again for the code as it is now:'));
       expect((await divesOf(ctx, id)).map((d) => [d.n, d.state, d.section, d.parent, d.quote, d.againOf])).toEqual([
         [1, "landed", "risk", null, RISK, null],
         [2, "open", "risk", null, RISK, 1],
@@ -4370,7 +4370,7 @@ describe("dive deeper", () => {
       expect([ctx.bridge.sent, ctx.bridge.started.length]).toEqual([[{ thread: FIRST, message: reply(id, 1, "words", "Hello") }], 3]);
       expect((await divesOf(again, id)).map((d) => (d.state === "open" ? d.phase.kind : null))).toEqual(["unsent", "working", "start_failed"]);
       expect(await phaseOf(again, id, 2)).toEqual({ kind: "working", step: "running" });
-      // Rob looked in T3 and retries both.
+      // The user looked in T3 and retries both.
       await retry(again, id, "r1", 1);
       await retry(again, id, "r2", 3);
       await again.server.service.idle();
@@ -4431,9 +4431,9 @@ describe("dive deeper", () => {
       // The file's name holds the review and the dive, so no two dives in progress share one.
       expect(context.next).toEqual([`review ask ${id} "<question>" --option "<a>" --option "<b>"`, `review dive ${id} --from <temp folder>/dive-${id}-3.json`]);
       // The third dive's first message names the dive it is nested in.
-      expect(ctx.bridge.started[2]?.message.split("\n")[1]).toBe('Rob selected this inside the dive "Twenty rows", under "Risk", and wants to dive deeper:');
+      expect(ctx.bridge.started[2]?.message.split("\n")[1]).toBe('The user selected this inside the dive "Twenty rows", under "Risk", and wants to dive deeper:');
 
-      // Once Rob has sent anything after it, no question waits, and the dive has heard from him.
+      // Once the user has sent anything after it, no question waits, and the dive has heard from them.
       await say(ctx, id, "The fourth constant", "k1", 1, 3);
       expect((await contextOf(ctx, id, THIRD)).dive).toMatchObject({ question: null, heard: true });
       // A thread of the review that is no dive sees none, and a thread the review doesn't know sees neither.
@@ -4488,7 +4488,7 @@ describe("dive deeper", () => {
       await good(ask(ctx, id, SECOND));
       expect(await good(agent(ctx, "POST", `/v1/agent/reviews/${id}/remove`, { thread: null, items: ["app-constants"] }))).toEqual({ removed: ["app-constants"] });
       await ctx.server.service.idle();
-      // The dive in progress is dropped and its thread told. The landed one goes with its item, which is not Rob's bin.
+      // The dive in progress is dropped and its thread told. The landed one goes with its item, which is not the user's bin.
       expect(ctx.bridge.sent).toEqual([{ thread: SECOND, message: droppedMessage(id, 2) }]);
       expect(rows(ctx, "SELECT n, dropped_at IS NOT NULL AS dropped, removed_at IS NOT NULL AS removed, item_gone_at IS NOT NULL AS gone FROM dive ORDER BY n")).toEqual([
         { n: 1, dropped: 0, removed: 0, gone: 1 },
@@ -4512,7 +4512,7 @@ describe("dive deeper", () => {
     const settle = (ctx: Ctx, id: ReviewId) => act(ctx, id, { kind: "settle", settled: true });
     const bringBack = (ctx: Ctx, id: ReviewId) => act(ctx, id, { kind: "settle", settled: false });
 
-    it("drops every dive in progress when Rob settles, tells each one's thread that, and restores none when he brings the review back", async () => {
+    it("drops every dive in progress when the user settles, tells each one's thread that, and restores none when they bring the review back", async () => {
       const ctx = await setup();
       const id = await reviewed(ctx);
       // A thread of the review, a landed dive, a dive that asks, and a dive whose start is still out.
@@ -4531,7 +4531,7 @@ describe("dive deeper", () => {
       await ctx.server.service.idle();
       // The review's thread is told the review is settled. A dive's thread is told its dive was dropped, and no more.
       expect([...ctx.bridge.sent].sort((a, b) => a.thread.localeCompare(b.thread))).toEqual([
-        { thread: T(1), message: `[review] review ${id} · thread 1 · settled\nRob settled this review. Nothing more is needed in this thread.\n\nHandle with the use-review skill: settle this T3 thread, then stop.` },
+        { thread: T(1), message: `[review] review ${id} · thread 1 · settled\nThe user settled this review. Nothing more is needed in this thread.\n\nHandle with the use-review skill: settle this T3 thread, then stop.` },
         { thread: T(3), message: droppedMessage(id, 2) },
         { thread: T(4), message: droppedMessage(id, 3) },
       ]);
@@ -4597,7 +4597,7 @@ describe("dive deeper", () => {
       expect(replaced.state === "landed" && replaced.answer).toBe("b is 20 because the form shows twenty rows. Nothing else reads it.");
     });
 
-    it("refuses a landing that was waiting on git when Rob settled the review, and drops the dive", async () => {
+    it("refuses a landing that was waiting on git when the user settled the review, and drops the dive", async () => {
       const slow = new TestGit();
       const ctx = await setup(slow);
       const id = await reviewed(ctx);
@@ -4613,7 +4613,7 @@ describe("dive deeper", () => {
       expect(ctx.bridge.sent).toEqual([{ thread: FIRST, message: droppedMessage(id, 1) }]);
     });
 
-    it("refuses a landing that was waiting on git when Rob discarded the dive", async () => {
+    it("refuses a landing that was waiting on git when the user discarded the dive", async () => {
       const slow = new TestGit();
       const ctx = await setup(slow);
       const id = await reviewed(ctx);

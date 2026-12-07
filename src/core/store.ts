@@ -243,7 +243,7 @@ export type DiveRow = {
   /** The thread's page in T3, as a status reading gave it. */
   readonly link: string | null;
   readonly createdAt: string;
-  /** When Rob's Retry last started the dive's thread again, or null if it never did. */
+  /** When the user's Retry last started the dive's thread again, or null if it never did. */
   readonly restartedAt: string | null;
   readonly facts: DiveFacts;
 };
@@ -728,7 +728,7 @@ export class Store {
   setDiveStartError(review: ReviewId, n: DiveN, error: string): void {
     this.#run("UPDATE dive SET start_error = ? WHERE review_id = ? AND n = ? AND thread_id IS NULL", error, review, n);
   }
-  /** Rob's Retry starts a dive's thread again after a start that failed. */
+  /** The user's Retry starts a dive's thread again after a start that failed. */
   restartDive(review: ReviewId, n: DiveN, at: string): void {
     this.#run("UPDATE dive SET start_error = NULL, restarted_at = ? WHERE review_id = ? AND n = ? AND thread_id IS NULL", at, review, n);
   }
@@ -737,7 +737,7 @@ export class Store {
     this.#run("UPDATE dive SET start_error = ? WHERE thread_id IS NULL AND start_error IS NULL AND dropped_at IS NULL", error);
   }
   /**
-   * Takes a dive back to before its thread started, for a thread T3 lost. Rob's words stay, each waiting to be sent
+   * Takes a dive back to before its thread started, for a thread T3 lost. The user's words stay, each waiting to be sent
    * again as plain words, and the agent's questions and the retries go, since the new thread never saw them.
    */
   resetDiveThread(review: ReviewId, n: DiveN, at: string): void {
@@ -767,7 +767,7 @@ export class Store {
     this.#run("UPDATE dive SET dropped_at = ? WHERE review_id = ? AND n = ? AND landed_at IS NULL AND dropped_at IS NULL", at, review, n);
     this.#run("DELETE FROM dive_turn WHERE review_id = ? AND dive_n = ?", review, n);
   }
-  /** When Rob binned a landed dive, or null to put it back. */
+  /** When the user binned a landed dive, or null to put it back. */
   setDiveRemoved(review: ReviewId, n: DiveN, at: string | null): void {
     this.#run("UPDATE dive SET removed_at = ? WHERE review_id = ? AND n = ? AND landed_at IS NOT NULL", at, review, n);
   }

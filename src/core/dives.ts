@@ -1,5 +1,5 @@
 /**
- * Dive deeper: a question Rob asks from a selection on an item page, answered in a T3 thread of its own. This is the
+ * Dive deeper: a question the user asks from a selection on an item page, answered in a T3 thread of its own. This is the
  * part of the `Reviews` service that knows dives. `Reviews` owns the queue, the events and the reading of git, and
  * hands them in. The rules that need no store are in `machines.ts`.
  *
@@ -23,7 +23,7 @@ import {
   sectionText,
   snippetInFile,
   UNDO_MS,
-  waitsOnRob,
+  waitsOnUser,
 } from "./machines";
 import type { DiveRow, ProjectRow, Store } from "./store";
 import {
@@ -50,7 +50,7 @@ import {
   type Result,
   type ReviewId,
   type ReviewSummary,
-  type RobAction,
+  type UserAction,
   type SectionId,
   type SendResult,
   type StartInput,
@@ -73,12 +73,12 @@ export const OPTION_MAX = 80;
 const SETTLED_REFUSAL = "This review is settled. Bring it back first.";
 /** What a dive's agent is told on a settled review, whatever state its dive is in. */
 const SETTLED_TO_DIVE = "This review is settled, so its dives take nothing more. Settle this T3 thread and stop.";
-const DROPPED_TO_DIVE = "Rob dropped this dive. Settle this T3 thread and stop.";
+const DROPPED_TO_DIVE = "The user dropped this dive. Settle this T3 thread and stop.";
 const LANDED_TO_DIVE = "This dive has landed. Settle this T3 thread and stop.";
 const ITEM_GONE_TO_DIVE = "This dive's item was removed from the review, so there is nothing to write. Say so in your reply.";
 const outsideThread = (command: string): string => `${command} runs inside a dive's T3 thread. $T3CODE_THREAD_ID is not set, so pass --thread <id>`;
 
-/** Why a phase that takes no words takes none, as Rob is told. */
+/** Why a phase that takes no words takes none, as the user is told. */
 const NO_WORDS: Partial<Readonly<Record<DivePhase["kind"], string>>> = {
   landed: "This dive landed before your words were sent.",
   dropped: "This dive was dropped.",
@@ -118,7 +118,7 @@ export type DivesHost = {
   readonly item: (review: ReviewId, item: ItemId) => ItemContent<unknown> | null;
 };
 
-type DiveAction = Extract<RobAction, { readonly kind: "answer_dive" | "retry_dive" | "drop_dive" | "remove_dive" | "restore_dive" }>;
+type DiveAction = Extract<UserAction, { readonly kind: "answer_dive" | "retry_dive" | "drop_dive" | "remove_dive" | "restore_dive" }>;
 
 /** A dive as it reads now: its row, the phase that follows from it and the last reading of T3, and how it shows. */
 type DiveNow = {
@@ -135,7 +135,7 @@ type DiveWatch = {
   /** Taken from one counter for the whole service, so no two memories ever share one. A reading made under another epoch is thrown away. */
   epoch: number;
   reading: T3Reading | null;
-  /** The interval readings in a row that gave this phase kind while it waits on Rob. */
+  /** The interval readings in a row that gave this phase kind while it waits on the user. */
   rest: { readonly kind: DivePhase["kind"]; readonly polls: number } | null;
 };
 
@@ -243,13 +243,13 @@ export class Dives {
       const turns = turnsOf(row);
       const sent = turns.findLast((turn) => turn.kind !== "question" && turn.delivery.state === "sent");
       const sentAt = sent !== undefined && sent.kind !== "question" && sent.delivery.state === "sent" ? sent.delivery.at : null;
-      // The clock runs from whatever last set the agent going: the start, Rob's Retry of it, or a send T3 took.
+      // The clock runs from whatever last set the agent going: the start, the user's Retry of it, or a send T3 took.
       const since = [row.createdAt, row.restartedAt, sentAt].reduce<string>((latest, at) => (at !== null && at > latest ? at : latest), row.createdAt);
       return [{ ...common, state: "open", phase, turns, since }];
     });
   }
 
-  /** Each item's most pressing visible dive: one that asks Rob, else one in trouble. An item with neither is not in the map. */
+  /** Each item's most pressing visible dive: one that asks the user, else one in trouble. An item with neither is not in the map. */
   marks(review: ReviewSummary): Map<ItemId, "asking" | "trouble"> {
     const marks = new Map<ItemId, "asking" | "trouble">();
     for (const { row, phase, visible } of this.#all(review, null)) {
@@ -288,10 +288,10 @@ export class Dives {
     };
   }
 
-  // ---- Rob starts a dive ----
+  // ---- the user starts a dive ----
 
   /**
-   * Rob's start. It writes the dive and starts its thread without waiting for T3, so the window has a row to show at
+   * The user's start. It writes the dive and starts its thread without waiting for T3, so the window has a row to show at
    * once. `Reviews` runs it in the review's queue. A repeated call makes a second dive, except for Ask again, which
    * answers the dive already asking.
    */
@@ -341,7 +341,7 @@ export class Dives {
 
   /**
    * Starts a dive's thread in T3, off the queue. A dive never gets a worktree: T3 runs the thread in the project's
-   * folder, and `review context` tells the agent where to read. The row is read again when T3 answers, since Rob may
+   * folder, and `review context` tells the agent where to read. The row is read again when T3 answers, since the user may
    * have discarded the dive meanwhile. Until then the start is in `#starting`, where `close` finds it.
    */
   #launch(id: ReviewId, n: DiveN): void {
@@ -371,7 +371,7 @@ export class Dives {
       this.#forget(id, n);
       this.#host.changed(id);
       if (result.kind === "failed") return;
-      // Words Rob typed while the dive was starting go now, and wait for no reading of T3.
+      // Words the user typed while the dive was starting go now, and wait for no reading of T3.
       this.#deliver(id, n);
       this.#readNow(id, n);
     };
@@ -410,7 +410,7 @@ export class Dives {
 
   /**
    * Puts `step` behind every message already on its way to the dive's thread. Each dive has one chain, so its messages
-   * reach T3 in the order they were written, and a slow T3 keeps no other dive and none of Rob's actions waiting.
+   * reach T3 in the order they were written, and a slow T3 keeps no other dive and none of the user's actions waiting.
    */
   #chain(id: ReviewId, n: DiveN, step: () => Promise<void>): void {
     const key = keyOf(id, n);
@@ -429,7 +429,7 @@ export class Dives {
 
   /**
    * Sends each waiting turn in `seq` order, and stops at one that failed: nothing is ever sent past a failed turn, and
-   * only Rob's Retry sends one again. It reads no status before it sends. The dive is read again before each send,
+   * only the user's Retry sends one again. It reads no status before it sends. The dive is read again before each send,
    * since a landing or a drop ends the conversation.
    */
   async #sendWaiting(id: ReviewId, n: DiveN): Promise<void> {
@@ -487,9 +487,9 @@ export class Dives {
     }
   }
 
-  // ---- what Rob does to a dive ----
+  // ---- what the user does to a dive ----
 
-  /** One of Rob's five actions on a dive. `Reviews` runs it in the review's queue, and has refused a settled review. It never waits for T3. */
+  /** One of the user's five actions on a dive. `Reviews` runs it in the review's queue, and has refused a settled review. It never waits for T3. */
   act(review: ReviewSummary, action: DiveAction): Result<null> {
     const id = review.id;
     const row = this.#store.dive(id, action.dive);
@@ -517,7 +517,7 @@ export class Dives {
           this.#store.restartDive(id, n, this.#at());
           this.#launch(id, n);
         } else if (phase.kind === "lost") {
-          // A new thread for the same selection. Rob's words go to it again, in the order he wrote them.
+          // A new thread for the same selection. The user's words go to it again, in the order they wrote them.
           this.#store.transaction(() => this.#store.resetDiveThread(id, n, this.#at()));
           this.#launch(id, n);
         } else if (phase.kind === "unsent") {
@@ -580,7 +580,7 @@ export class Dives {
   // ---- what a dive's agent does ----
 
   /**
-   * `review ask`: the agent asks Rob. The checks and the write happen with nothing between them, so a settle or a
+   * `review ask`: the agent asks the user. The checks and the write happen with nothing between them, so a settle or a
    * Discard can't come between. A question the dive's log already ends with is written once.
    */
   ask(id: ReviewId, input: { readonly thread: ThreadId | null; readonly question: string; readonly options: readonly string[] }): Result<AskResult> {
@@ -611,7 +611,7 @@ export class Dives {
 
   /**
    * `review dive`: the agent lands the dive. Git is read first, and each snippet is checked against the tip once, here
-   * and never again. Then the checks run again in the write's transaction, since Rob may have settled or discarded
+   * and never again. Then the checks run again in the write's transaction, since the user may have settled or discarded
    * while git answered. The same words landed twice are written once.
    */
   async land(id: ReviewId, input: { readonly thread: ThreadId | null; readonly text: string }): Promise<Result<DiveResult>> {
@@ -715,14 +715,14 @@ export class Dives {
     const before = divePhase(row.facts, watch.reading);
     watch.reading = readingOf(result, watch.reading, interval);
     const after = divePhase(row.facts, watch.reading);
-    if (interval) watch.rest = !waitsOnRob(after) ? null : { kind: after.kind, polls: watch.rest?.kind === after.kind ? watch.rest.polls + 1 : 1 };
+    if (interval) watch.rest = !waitsOnUser(after) ? null : { kind: after.kind, polls: watch.rest?.kind === after.kind ? watch.rest.polls + 1 : 1 };
     if (JSON.stringify(before) !== JSON.stringify(after)) this.#host.changed(id);
   }
 
   /**
    * The poller's tick. The sweep comes first and needs no dive to be polled. Then T3 is asked for the status of each
    * dive that is in progress, has a thread, is in a review that is not settled, and is not at rest. A dive is at rest
-   * once `REST_POLLS` readings in a row gave it the same phase that waits on Rob, and stays so until it is written to.
+   * once `REST_POLLS` readings in a row gave it the same phase that waits on the user, and stays so until it is written to.
    * A tick that finds the last one still asking does only the sweep.
    */
   async poll(): Promise<void> {

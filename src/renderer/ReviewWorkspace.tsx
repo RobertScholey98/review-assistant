@@ -7,7 +7,7 @@ import { SidebarInset } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { nextUnreviewed, walkOrder } from "../core/machines";
 import type { UiPrefs, UiPrefsPatch } from "../core/prefs";
-import { FOLD_SECTIONS, type FoldId, type ItemId, type ItemView, type ReviewId, type ReviewSummary, type ReviewView, type RobAction, type ThreadMode } from "../core/types";
+import { FOLD_SECTIONS, type FoldId, type ItemId, type ItemView, type ReviewId, type ReviewSummary, type ReviewView, type UserAction, type ThreadMode } from "../core/types";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import type { DiveHandle } from "./Dives";
@@ -33,7 +33,7 @@ const PAGE_MIN = 400;
 /** What the main panel shows of an open review. */
 export type Page = { readonly kind: "overview" } | { readonly kind: "item"; readonly item: ItemId };
 
-/** Whether a key press belongs to something Rob is typing in or a layer over the page, which keep their own keys. */
+/** Whether a key press belongs to something the user is typing in or a layer over the page, which keep their own keys. */
 function busyElsewhere(target: EventTarget | null): boolean {
   const el = target instanceof HTMLElement ? target : null;
   if (el?.closest("input, textarea, select, [contenteditable='true'], [data-dive-chat]") != null) return true;
@@ -87,7 +87,7 @@ export function ReviewWorkspace({
   page: Page;
   onPage: (page: Page) => void;
   sidebar: (panel: ReactNode) => ReactNode;
-  /** The home list in the sidebar's place, while Rob picks another review with this one still open. */
+  /** The home list in the sidebar's place, while the user picks another review with this one still open. */
   homePanel: ReactNode | null;
   onHome: () => void;
   /** Asks whether to settle this review. */
@@ -139,7 +139,7 @@ export function ReviewWorkspace({
     };
   }, [api, reviewId, revision, attempt, showNotice]);
 
-  // The item on the page, read again with the review, and after each of Rob's actions.
+  // The item on the page, read again with the review, and after each of the user's actions.
   useEffect(() => {
     if (itemId === null) return;
     let live = true;
@@ -156,7 +156,7 @@ export function ReviewWorkspace({
   }, [api, reviewId, itemId, revision, itemTurn]);
 
   const send = useCallback(
-    async (action: RobAction): Promise<ReviewView | null> => {
+    async (action: UserAction): Promise<ReviewView | null> => {
       const result = await api.act(reviewId, action);
       if (!result.ok) {
         showNotice({ title: failedTitle(action), detail: result.error.message });
@@ -173,7 +173,7 @@ export function ReviewWorkspace({
   // A dive's chat shows a refusal itself, beside the words it could not send, so this raises no notice. The item is read
   // again either way, since a refusal says the dive is not where the page thought.
   const tell = useCallback(
-    async (action: RobAction): Promise<string | null> => {
+    async (action: UserAction): Promise<string | null> => {
       const result = await api.act(reviewId, action);
       if (result.ok) setView(result.data);
       setItemTurn((n) => n + 1);
@@ -182,7 +182,7 @@ export function ReviewWorkspace({
     [api, reviewId],
   );
   const refreshItem = useCallback(() => setItemTurn((n) => n + 1), []);
-  // A draft is kept without a notice or a refetch: losing one is no reason to interrupt Rob mid-sentence.
+  // A draft is kept without a notice or a refetch: losing one is no reason to interrupt the user mid-sentence.
   const saveDraft = useCallback((target: ItemId, text: string) => void api.act(reviewId, { kind: "set_draft", item: target, text }), [api, reviewId]);
 
   // Git is asked for news on focus and every so often. The server tells the window of anything it finds.
@@ -209,14 +209,14 @@ export function ReviewWorkspace({
     scroller.current?.scrollTo({ top: 0 });
   }, [itemId, page.kind]);
 
-  // A thread Rob just started is brought into view once the item shows it.
+  // A thread the user just started is brought into view once the item shows it.
   useEffect(() => {
     if (!reveal.current || shown === null || shown.threads.length === 0) return;
     reveal.current = false;
     scroller.current?.querySelector("[data-section='threads']")?.scrollIntoView({ block: "start", behavior: "smooth" });
   }, [shown]);
 
-  // An item rewritten while Rob is on it says so, since its words change under him without a click.
+  // An item rewritten while the user is on it says so, since its words change under them without a click.
   const seen = useRef<{ readonly id: ItemId; readonly n: number } | null>(null);
   useEffect(() => {
     if (shown === null) return;
@@ -231,7 +231,7 @@ export function ReviewWorkspace({
     setTabs((t) => followItem(t, shown, page.kind === "overview"));
   }, [shown, page.kind]);
 
-  // The items in the order Rob walks them: the review's own, or its reading order with In order on.
+  // The items in the order the user walks them: the review's own, or its reading order with In order on.
   const items = useMemo(() => (view === null ? [] : walkOrder(view.items, view.path, prefs.inOrder)), [view, prefs.inOrder]);
   const position = itemId === null ? -1 : items.findIndex((i) => i.id === itemId);
   const go = useCallback((target: ItemId) => onPage({ kind: "item", item: target }), [onPage]);
@@ -284,7 +284,7 @@ export function ReviewWorkspace({
     return () => document.removeEventListener("keydown", onKey);
   }, [viewer, view, shown, items, position, nextOpen, go, approveNext, settled]);
 
-  // The panel never takes more than leaves the page readable, however wide Rob left it in a wider window.
+  // The panel never takes more than leaves the page readable, however wide the user left it in a wider window.
   const row = useRef<HTMLDivElement>(null);
   const [room, setRoom] = useState(0);
   useLayoutEffect(() => {

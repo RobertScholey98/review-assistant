@@ -51,7 +51,7 @@ const read = (file) => readFileSync(file, "utf8").replaceAll("\r\n", "\n");
 const yaml = join(skill, "agents", "openai.yaml");
 expect(existsSync(yaml) && read(yaml).includes(`$${SKILL}`), `agents/openai.yaml names $${SKILL}`);
 
-// ---- links, and Rob's dashes ----
+// ---- links, and the user's dashes ----
 
 for (const file of mdFiles) {
   const text = read(file);

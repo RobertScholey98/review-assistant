@@ -2,7 +2,7 @@ import { z } from "zod";
 import { FOLD_SECTIONS, type FoldId, type ThreadMode } from "./types";
 
 /**
- * How Rob left the window, and what he chose in Settings. The window's origin changes with each launch's port, so its
+ * How the user left the window, and what they chose in Settings. The window's origin changes with each launch's port, so its
  * own storage forgets these; the server keeps them, one row per preference.
  */
 export type UiPrefs = {
@@ -10,9 +10,9 @@ export type UiPrefs = {
   readonly panes: { readonly sidebar: number | null; readonly viewer: number | null };
   /** How a file's diff is laid out, and whether a unified diff wraps. */
   readonly diff: DiffPrefs;
-  /** The mode the thread composer starts on: Rob's last choice. */
+  /** The mode the thread composer starts on: the user's last choice. */
   readonly threadMode: ThreadMode;
-  /** The folds of an item page Rob has open, in page order. A fold he opens on one item is open on every item. */
+  /** The folds of an item page the user has open, in page order. A fold they open on one item is open on every item. */
   readonly folds: readonly FoldId[];
   /** Whether the sidebar lists a review's items by its reading order, and J, K and Next unreviewed follow it. A review with no reading order ignores it. */
   readonly inOrder: boolean;

@@ -12,7 +12,7 @@ import { ancestors, buildTree, type TreeDir, type TreeFile, type TreeFilter } fr
 
 const ROW = "flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 text-left text-sm outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
 
-/** A tree this size or smaller opens its top folders; a larger one starts shut, so Rob opens only what he wants. */
+/** A tree this size or smaller opens its top folders; a larger one starts shut, so the user opens only what they want. */
 const OPEN_UNDER = 120;
 
 function FileRow({
@@ -96,7 +96,7 @@ function DirRows({
               <FileMark state={d.state} />
               <Count className="text-xs">{`${d.approved}/${d.total}`}</Count>
             </button>
-            {/* Rendered only while open, so a tree of hundreds of files costs what Rob has opened. */}
+            {/* Rendered only while open, so a tree of hundreds of files costs what the user has opened. */}
             {open && (
               <ul className="ml-3 grid gap-0.5 border-l border-border pl-1">
                 <DirRows dir={d} isOpen={isOpen} onToggle={onToggle} selected={selected} items={items} onFile={onFile} onItem={onItem} />
@@ -131,7 +131,7 @@ export function FileTree({
 }) {
   const items = useMemo(() => new Map(review.items.map((i) => [i.id, i])), [review.items]);
   const tree = useMemo(() => buildTree(review.files, (id) => items.get(id)?.status, filter), [review.files, items, filter]);
-  // Rob's own opens and shuts, over the default: top folders open in a small tree, and the way to the chosen file.
+  // The user's own opens and shuts, over the default: top folders open in a small tree, and the way to the chosen file.
   const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map());
   const onWay = useMemo(() => new Set(selected === null ? [] : ancestors(tree, selected)), [tree, selected]);
   const top = useMemo(() => new Set(tree.dirs.map((d) => d.path)), [tree]);

@@ -22,7 +22,7 @@ import {
   type PathGroup,
   type ReadingPath,
   type ReviewId,
-  type RobAction,
+  type UserAction,
   type SectionId,
   type T3Reading,
   type Tally,
@@ -60,7 +60,7 @@ export function isOpen(phase: ThreadPhaseKind): phase is OpenThreadPhase {
 
 // ---- an item's standing ----
 
-/** `rev` is the fingerprint of the item's files when Rob approved; null when git couldn't give one. */
+/** `rev` is the fingerprint of the item's files when the user approved; null when git couldn't give one. */
 export function approvalOf(verdict: { readonly rev: string | null; readonly at: string } | null, currentRev: string | null): Approval {
   if (verdict === null) return { state: "none" };
   const moved = verdict.rev !== null && currentRev !== null && verdict.rev !== currentRev;
@@ -90,7 +90,7 @@ export const REWRITE_MESSAGE =
   "The code under this item has changed since it was written. Read the files as the tip has them now and bring the item's words, excerpts and screenshots up to date.";
 
 /** What Update all adds for a thread nobody reads: the commit is the end of it, and the agent puts the thread away. */
-export const SETTLES_MESSAGE = "Change no code. Commit the item even if its words still hold. Rob won't read this thread, so once the commit lands, settle this T3 thread and stop.";
+export const SETTLES_MESSAGE = "Change no code. Commit the item even if its words still hold. The user won't read this thread, so once the commit lands, settle this T3 thread and stop.";
 
 /** Whether Update all starts a thread on an item: its words are behind the code and no open thread is on it already. */
 export function rewritable(item: { readonly freshness: Freshness; readonly threads: readonly unknown[] }): boolean {
@@ -176,10 +176,10 @@ export function tighteningNeeded(items: number, hasPath: boolean): string | null
 // ---- a settled review ----
 
 /**
- * What Rob can still do to a settled review. It is frozen, so everything that would change an item, a thread or the
- * branches waits until he brings it back. `check` stays, and reads no git for it.
+ * What the user can still do to a settled review. It is frozen, so everything that would change an item, a thread or the
+ * branches waits until they bring it back. `check` stays, and reads no git for it.
  */
-export const ALLOWED_WHEN_SETTLED: Readonly<Record<RobAction["kind"], boolean>> = {
+export const ALLOWED_WHEN_SETTLED: Readonly<Record<UserAction["kind"], boolean>> = {
   approve: false,
   unapprove: false,
   start_thread: false,
@@ -239,7 +239,7 @@ export function threadsToSettle(threads: readonly ThreadView[]): SettleCounts {
 const scopeText = (scope: ThreadScope): string => (scope.kind === "item" ? `item ${scope.item}` : scope.purpose === "general" ? "review" : scope.purpose);
 
 /**
- * The first message of a thread the app starts. Its first line is the marker the agent's skill triggers on; Rob's words
+ * The first message of a thread the app starts. Its first line is the marker the agent's skill triggers on; the user's words
  * follow; the last lines say how to begin. `cli` is the `review` command's own path, for an agent without it on PATH,
  * and `home` is named only when the app runs on a home other than the default, since T3 gives agents its own
  * environment.
@@ -270,7 +270,7 @@ export function formatThreadMessage(input: {
 export function formatSettledMessage(input: { readonly review: ReviewId; readonly thread: ThreadN }): string {
   return [
     `[review] review ${input.review} · thread ${input.thread} · settled`,
-    "Rob settled this review. Nothing more is needed in this thread.",
+    "The user settled this review. Nothing more is needed in this thread.",
     "",
     "Handle with the use-review skill: settle this T3 thread, then stop.",
   ].join("\n");
@@ -307,7 +307,7 @@ export const MODE_LABEL: Readonly<Record<ThreadMode, string>> = { worktree: "Own
 
 /** How many idle interval readings in a row say a run has ended, with no question and no dive left behind. */
 export const SETTLED_POLLS = 2;
-/** How many interval readings in a row in one phase that waits on Rob, before the dive is left alone. About a minute. */
+/** How many interval readings in a row in one phase that waits on the user, before the dive is left alone. About a minute. */
 export const REST_POLLS = 20;
 /** How long after a landed dive is binned a dive in progress nested in it is kept, so Undo brings it back whole. */
 export const UNDO_MS = 10_000;
@@ -384,7 +384,7 @@ const DIVE_BUCKET: Readonly<Record<DivePhase["kind"], "wait" | "you" | "trouble"
   dropped: "done",
 };
 
-/** Whose move a dive waits on: its agent's, Rob's answer, Rob's look at what went wrong, or nobody's. */
+/** Whose move a dive waits on: its agent's, the user's answer, the user's look at what went wrong, or nobody's. */
 export function diveBucket(phase: DivePhase): "wait" | "you" | "trouble" | "done" {
   return DIVE_BUCKET[phase.kind];
 }
@@ -409,16 +409,16 @@ const DIVE_ACTIONS: Readonly<Record<DivePhase["kind"], DiveActions>> = {
   dropped: OVER,
 };
 
-/** What a phase offers Rob. The row, the chat and the server all ask here. */
+/** What a phase offers the user. The row, the chat and the server all ask here. */
 export function diveActions(phase: DivePhase): DiveActions {
   return DIVE_ACTIONS[phase.kind];
 }
 
 /**
- * Whether nothing more happens to the dive until Rob acts in the app. The poller counts toward rest only while this is
- * true. A blocked dive waits on Rob in T3, which writes nothing to the dive, so it never rests.
+ * Whether nothing more happens to the dive until the user acts in the app. The poller counts toward rest only while this is
+ * true. A blocked dive waits on the user in T3, which writes nothing to the dive, so it never rests.
  */
-export function waitsOnRob(phase: DivePhase): boolean {
+export function waitsOnUser(phase: DivePhase): boolean {
   if (phase.kind === "asked") return !phase.busy;
   return phase.kind === "unsent" || phase.kind === "run_failed" || phase.kind === "stopped" || phase.kind === "lost";
 }
@@ -458,7 +458,7 @@ export function diveSpotText(spot: DiveSpot): string {
 
 /**
  * The first message of a dive's thread. Its first line ends `· dive item <item>`, which the skill triggers on. The
- * second says where Rob selected, or that he asks an earlier dive again, and his selection follows as a quote.
+ * second says where the user selected, or that they ask an earlier dive again, and their selection follows as a quote.
  */
 export function formatDiveMessage(input: {
   readonly review: ReviewId;
@@ -466,7 +466,7 @@ export function formatDiveMessage(input: {
   readonly item: ItemId;
   readonly sectionHeading: string;
   readonly quote: string;
-  /** Where in the review's diff Rob selected, for a dive started from a diff. */
+  /** Where in the review's diff the user selected, for a dive started from a diff. */
   readonly diff: DiveSpot | null;
   /** The topic of the dive this one is nested in. */
   readonly parentTopic: string | null;
@@ -477,12 +477,12 @@ export function formatDiveMessage(input: {
 }): string {
   const asks =
     input.previous !== null
-      ? `Rob asked this before as dive ${input.previous.n}, "${input.previous.topic}". The code has changed since. Answer it again for the code as it is now:`
+      ? `The user asked this before as dive ${input.previous.n}, "${input.previous.topic}". The code has changed since. Answer it again for the code as it is now:`
       : input.parentTopic !== null
-        ? `Rob selected this inside the dive "${input.parentTopic}", under "${input.sectionHeading}", and wants to dive deeper:`
+        ? `The user selected this inside the dive "${input.parentTopic}", under "${input.sectionHeading}", and wants to dive deeper:`
         : input.diff !== null
-          ? `Rob selected this in ${diveSpotText(input.diff)}, and wants to dive deeper:`
-          : `Rob selected this under "${input.sectionHeading}" and wants to dive deeper:`;
+          ? `The user selected this in ${diveSpotText(input.diff)}, and wants to dive deeper:`
+          : `The user selected this under "${input.sectionHeading}" and wants to dive deeper:`;
   return [
     `[review] review ${input.review} · dive ${input.dive} · dive item ${input.item}`,
     asks,
@@ -495,8 +495,8 @@ export function formatDiveMessage(input: {
 }
 
 /**
- * A message the app sends a dive's thread after its first: Rob's words, or a retry. `question` is the number of the
- * question the words answer, and null for words he sent with no open question in front of him.
+ * A message the app sends a dive's thread after its first: the user's words, or a retry. `question` is the number of the
+ * question the words answer, and null for words they sent with no open question in front of them.
  */
 export function formatDiveReply(input: {
   readonly review: ReviewId;
@@ -507,7 +507,7 @@ export function formatDiveReply(input: {
   if (input.turn.kind === "retry") {
     return [
       `${head} · retry`,
-      "Your last turn left no question for Rob and no dive.",
+      "Your last turn left no question for the user and no dive.",
       "",
       `Handle with the use-review skill: run \`review context ${input.review}\`, then ask with \`review ask\` or land the dive with \`review dive\`.`,
     ].join("\n");
@@ -520,11 +520,11 @@ export function formatDiveReply(input: {
   ].join("\n");
 }
 
-/** What a dive's thread is told when the dive is dropped: by Rob's Discard, a settle, the removal of its item, or a bin. */
+/** What a dive's thread is told when the dive is dropped: by the user's Discard, a settle, the removal of its item, or a bin. */
 export function formatDroppedMessage(review: ReviewId, dive: DiveN): string {
   return [
     `[review] review ${review} · dive ${dive} · dropped`,
-    "Rob dropped this dive. Nothing more is needed in this thread.",
+    "The user dropped this dive. Nothing more is needed in this thread.",
     "",
     "Handle with the use-review skill: settle this T3 thread, then stop.",
   ].join("\n");

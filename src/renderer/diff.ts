@@ -8,7 +8,7 @@ export type RowKind = "ctx" | "add" | "del" | "hunk" | "meta";
 /** One line of a diff: its kind, its number on each side when it has one, and its text without the sign. */
 export type DiffRow = { readonly kind: RowKind; readonly old: number | null; readonly new: number | null; readonly text: string };
 
-/** More rows than this are held back until Rob asks for them, so a generated file doesn't stall the window. */
+/** More rows than this are held back until the user asks for them, so a generated file doesn't stall the window. */
 export const DIFF_CAP = 4000;
 
 const HUNK = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;

@@ -52,7 +52,7 @@ describe("over_limit", () => {
   it("warns about more than 3 open questions", () => {
     expect(found({ open: ["One?", "Two?", "Three?"] })).toEqual([]);
     expect(found({ open: ["One?", "Two?", "Three?", "Four?"] })).toEqual([
-      ["over_limit", "/open", "the item asks 4 open questions, over the limit of 3; keep the ones Rob must answer, or split the item"],
+      ["over_limit", "/open", "the item asks 4 open questions, over the limit of 3; keep the ones the user must answer, or split the item"],
     ]);
   });
 
@@ -234,7 +234,7 @@ describe("style", () => {
     ]);
   });
 
-  it("skips Rob's own words, code, paths, names and a diagram's source", () => {
+  it("skips the user's own words, code, paths, names and a diagram's source", () => {
     const marks = "Yes \u2014 it\u2019s crucial \u2013 really.\n**Now:** go";
     expect(
       found({

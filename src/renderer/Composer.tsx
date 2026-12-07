@@ -38,7 +38,7 @@ export function ModeSwitch({ mode, onMode, tip, tipCheckout }: { mode: ThreadMod
 }
 
 /**
- * The thread composer: what Rob wants, where the thread works, and Start thread. It replaces the published guide's
+ * The thread composer: what the user wants, where the thread works, and Start thread. It replaces the published guide's
  * "Note for Claude" box and its Needs change button: a note sat in the guide until an agent read it, and a thread
  * starts an agent on it at once. On a settled review it is off, and its button says why.
  */
@@ -69,9 +69,9 @@ export function Composer({
   busy: boolean;
   onSend: () => void;
   label?: string;
-  /** A thread that needs no words from Rob, such as one that covers new files. */
+  /** A thread that needs no words from the user, such as one that covers new files. */
   optional?: boolean;
-  /** True on a settled review, where no thread starts until Rob brings it back. */
+  /** True on a settled review, where no thread starts until the user brings it back. */
   settled?: boolean;
 }) {
   const blocked = busy || settled || (!optional && value.trim() === "");

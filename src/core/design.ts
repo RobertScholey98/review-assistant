@@ -7,7 +7,7 @@
 export type Theme = "light" | "dark";
 export const THEMES: readonly Theme[] = ["light", "dark"];
 
-/** Lagoon, Rob's pick at the foundation checkpoint (2026-11-05). */
+/** Lagoon, the user's pick at the foundation checkpoint (2026-11-05). */
 const ACCENT: Readonly<Record<Theme, { readonly accent: string; readonly fg: string }>> = {
   light: { accent: "#0b7570", fg: "#ffffff" },
   dark: { accent: "#43c4b9", fg: "#062421" },

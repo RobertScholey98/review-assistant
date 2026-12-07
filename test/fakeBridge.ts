@@ -119,7 +119,7 @@ export class FakeBridge implements AgentBridge {
     });
   }
 
-  /** How many requests of the agent's own wait on Rob in T3. */
+  /** How many requests of the agent's own wait on the user in T3. */
   request(thread: ThreadId, count: number): void {
     this.#change(thread, (status) => ({ ...status, pending: count }));
   }

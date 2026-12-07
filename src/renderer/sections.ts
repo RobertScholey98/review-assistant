@@ -9,7 +9,7 @@ export type Fold = {
   readonly preview: string;
   /** The item has nothing of its own under it, and it is on the page for its dives. */
   readonly empty: boolean;
-  /** A dive in it asks Rob a question. */
+  /** A dive in it asks the user a question. */
   readonly asking: boolean;
 };
 
@@ -43,7 +43,7 @@ const PREVIEW: { readonly [Id in FoldId]: (item: ItemView) => string | null } = 
 
 /**
  * The folds this item has, in page order. A section with nothing in it is not in the list, unless a dive sits in it.
- * A preview ends with how many dives the section holds, at any depth, and how many of them wait on Rob.
+ * A preview ends with how many dives the section holds, at any depth, and how many of them wait on the user.
  */
 export function foldsOf(item: ItemView): readonly Fold[] {
   return FOLD_SECTIONS.flatMap((id) => {

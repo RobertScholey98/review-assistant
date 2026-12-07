@@ -34,12 +34,12 @@ type Nav = { readonly kind: "home" } | { readonly kind: "review"; readonly id: R
 export function App({ api }: { api: Api }) {
   const [prefs, setPrefs] = useState<UiPrefs | null>(null);
   useEffect(() => void api.prefs().then((r) => setPrefs(r.ok ? r.data : NO_PREFS)), [api]);
-  // One save goes at a time, in the order Rob made them. Two that crossed on the way could leave the older list of folds stored.
+  // One save goes at a time, in the order the user made them. Two that crossed on the way could leave the older list of folds stored.
   const saving = useRef<Promise<unknown>>(Promise.resolve());
   const savePrefs = useCallback(
     (patch: UiPrefsPatch) => {
       setPrefs((p) => applyPrefs(p ?? NO_PREFS, patch));
-      // Not keeping a layout is no reason to interrupt Rob, so a failed save says nothing.
+      // Not keeping a layout is no reason to interrupt the user, so a failed save says nothing.
       saving.current = saving.current.then(() => api.setPrefs(patch));
     },
     [api],
@@ -62,7 +62,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   const sidebarLimits = useWiderThan(1280) ? SIDEBAR_WIDE : SIDEBAR_NARROW;
   const [sidebarWidth, setSidebarWidth] = usePaneWidth(prefs.panes.sidebar, sidebarLimits, (sidebar) => savePrefs({ panes: { sidebar } }));
 
-  // A failure stays until Rob closes it or the next call he makes succeeds; a success says what it did and goes, and so
+  // A failure stays until the user closes it or the next call they make succeeds; a success says what it did and goes, and so
   // does any notice that says how long it shows.
   const clearNotice = useCallback(() => setNotice(null), []);
   const showNotice = useCallback((next: Notice) => setNotice(next), []);
@@ -77,7 +77,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   const current = useRef<ReviewId | null>(null);
   current.current = reviewId;
   const loaded = useRef(false);
-  // Choosing the review that is already open only brings its own panel back; its page stays where Rob left it.
+  // Choosing the review that is already open only brings its own panel back; its page stays where the user left it.
   const openReview = useCallback(
     (id: ReviewId) => setNav((at) => (at.kind === "review" && at.id === id ? { ...at, panel: "review" } : { kind: "review", id, panel: "review", page: { kind: "overview" } })),
     [],
@@ -162,7 +162,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, []);
-  // A notification needs the OS's leave, asked for once, when Rob has them on.
+  // A notification needs the OS's leave, asked for once, when the user has them on.
   useEffect(() => {
     if (prefs.settings.notifications !== "off" && typeof Notification !== "undefined" && Notification.permission === "default") void Notification.requestPermission();
   }, [prefs.settings.notifications]);
@@ -191,7 +191,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   // The open review reads again at once, without waiting for the server's word that it changed.
   const settled = useCallback(
     (id: ReviewId) => {
-      // The settle dropped every dive that took words, so the words Rob left in their chats are quoted now.
+      // The settle dropped every dive that took words, so the words the user left in their chats are quoted now.
       const words = takeDrafts(id);
       if (words.length > 0) setNotice({ title: ENDED_TITLE, detail: words.join("\n") });
       void refreshList();

@@ -72,7 +72,7 @@ import {
   type ReviewListing,
   type ReviewSummary,
   type ReviewView,
-  type RobAction,
+  type UserAction,
   type SendResult,
   type StartInput,
   type StartResult,
@@ -143,7 +143,7 @@ const NO_GIT = (reason: string): Live => ({ git: { kind: "unavailable", reason }
 const SETTLED = "settled";
 const SETTLED_REFUSAL = "This review is settled. Bring it back first.";
 /** What an agent is told when it would change a settled review. */
-const SETTLED_TO_AGENT = "This review is settled. Rob brings it back before anything more is committed to it.";
+const SETTLED_TO_AGENT = "This review is settled. The user brings it back before anything more is committed to it.";
 /** What a dive's agent is told when it would write an item. */
 const DIVE_WRITES_NO_ITEM = "A dive's thread answers a question. It writes no item.";
 
@@ -198,7 +198,7 @@ export class Reviews {
   readonly #launches = new Set<Promise<void>>();
   /** The thread starts in flight, each as `startKey` names it. `#launch` alone adds one, and takes it out when the start is over. */
   readonly #starting = new Set<string>();
-  /** The last of Rob's actions, or a delete, still running or waiting on each review, which the next one waits for. A `check` is never among them. */
+  /** The last of the user's actions, or a delete, still running or waiting on each review, which the next one waits for. A `check` is never among them. */
   readonly #acting = new Map<ReviewId, Promise<unknown>>();
   /** The folder T3 last took a start from, by project, so the next start goes there first. */
   readonly #t3Folders = new Map<ProjectId, string>();
@@ -245,7 +245,7 @@ export class Reviews {
     const unanswered = "Review Assistant closed before T3 answered. Look in T3 before retrying, in case the thread did start.";
     for (const row of service.#store.threadsInState("starting")) service.#store.updateThread(row.review, row.n, { state: "start_failed", error: unanswered });
     // A thread closed while it was starting is such a start too. Every answer T3 gives is written down as an id or an
-    // error, so a closed row with neither never had one. It stays closed, and the note shows once Rob reopens it.
+    // error, so a closed row with neither never had one. It stays closed, and the note shows once the user reopens it.
     for (const row of service.#store.threadsInState("closed")) {
       if (row.threadId === null && row.error === null) service.#store.updateThread(row.review, row.n, { error: unanswered });
     }
@@ -821,7 +821,7 @@ export class Reviews {
     const key = startKey(id, n);
     this.#starting.add(key);
     const run = this.#startInT3(id, n).catch((e: unknown) => {
-      // Only a start T3 never answered for has failed. A thread T3 answered for keeps its id. One Rob closed, or a settle
+      // Only a start T3 never answered for has failed. A thread T3 answered for keeps its id. One the user closed, or a settle
       // did, stays closed, and keeps the reason so that reopening it shows why it has no thread.
       const thread = this.#closed ? null : this.#store.thread(id, n);
       if (thread === null || thread.threadId !== null || thread.error !== null) return;
@@ -845,7 +845,7 @@ export class Reviews {
     };
     const result = await this.#startFromFolders(project, await this.#startFolders(review, project), input);
     if (this.#closed) return;
-    // Rob may have closed it while T3 was answering; a closed thread stays closed, and keeps what T3 said.
+    // The user may have closed it while T3 was answering; a closed thread stays closed, and keeps what T3 said.
     const closed = (): boolean => this.#store.thread(id, n)?.state === "closed";
     if (result.kind === "failed") {
       this.#store.updateThread(id, n, { ...(closed() ? {} : { state: "start_failed" as const }), error: result.error });
@@ -858,7 +858,7 @@ export class Reviews {
     // A worktree start made a branch, which the last reading of the repo doesn't have.
     this.#live.delete(id);
     this.#changed(id);
-    // Rob may have settled the review while T3 was answering, or deleted it. Git is asked nothing about a review that
+    // The user may have settled the review while T3 was answering, or deleted it. Git is asked nothing about a review that
     // is frozen or gone, and the commit recorded at the asking stands.
     if (input.worktree !== null && this.#store.review(id)?.settledAt === null) {
       // The commit T3 cut the branch from. The tip may have moved since the start was asked for, and the agent may have
@@ -933,7 +933,7 @@ export class Reviews {
    * retries it, and the review stays settled.
    *
    * T3 can be slow, so each send looks again first. Bring back takes the threads still waiting out of `#untold` and
-   * logs them, and a thread no longer there is not told, even when Rob has settled the review again by then. Neither
+   * logs them, and a thread no longer there is not told, even when the user has settled the review again by then. Neither
    * is one no longer stored as closed. A review deleted since the settle has no rows to look at, and its threads are
    * told all the same. Once the app closes nothing more is sent, and `close` logs the threads left.
    */
@@ -1001,7 +1001,7 @@ export class Reviews {
     if (last === undefined || last.signature !== signature) this.#changed(id);
   }
 
-  // ---- what Rob does ----
+  // ---- what the user does ----
 
   /** Runs `run` once everything already waiting on the review is over, and holds the next in line behind it. */
   #inTurn<T>(id: ReviewId, run: () => Promise<T>): Promise<T> {
@@ -1015,11 +1015,11 @@ export class Reviews {
   }
 
   /**
-   * Rob's actions on one review run one at a time, in the order they arrive. Some wait on git before they write, and one
+   * The user's actions on one review run one at a time, in the order they arrive. Some wait on git before they write, and one
    * that overtook another there would write over what the other was about to decide. A `check` writes nothing, so it
    * runs at once and waits in no queue, and a slow git never keeps a write waiting behind it.
    */
-  async act(id: ReviewId, action: RobAction): Promise<Result<ReviewView>> {
+  async act(id: ReviewId, action: UserAction): Promise<Result<ReviewView>> {
     const run = async (): Promise<Result<null>> => {
       const found = this.#found(id);
       return found === null ? this.#missing(id) : this.#act(found.review, found.project, action);
@@ -1028,7 +1028,7 @@ export class Reviews {
     return done.ok ? this.view(id) : done;
   }
 
-  async #act(review: ReviewSummary, project: ProjectRow, action: RobAction): Promise<Result<null>> {
+  async #act(review: ReviewSummary, project: ProjectRow, action: UserAction): Promise<Result<null>> {
     const id = review.id;
     const threadRow = (n: ThreadN): ThreadRow | null => this.#store.thread(id, n);
     const noThread = (n: ThreadN) => fail("not_found", `review ${id} has no thread ${n}`);
@@ -1042,7 +1042,7 @@ export class Reviews {
         const at = this.#at();
         this.#store.transaction(() => {
           this.#store.setVerdict(id, action.item, rev, at);
-          // Approving says Rob is done with the item, so its threads are done with too.
+          // Approving says the user is done with the item, so its threads are done with too.
           for (const t of this.#store.threads(id)) {
             if (t.item === action.item && t.state !== "closed") this.#store.updateThread(id, t.n, { state: "closed", closedAt: at });
           }
@@ -1153,7 +1153,7 @@ export class Reviews {
           for (const one of [...this.#untold]) {
             if (one.review !== id) continue;
             this.#untold.delete(one);
-            this.#log(`couldn't tell thread ${one.n} of review ${id} that the review is settled: Rob brought the review back first`);
+            this.#log(`couldn't tell thread ${one.n} of review ${id} that the review is settled: the user brought the review back first`);
           }
           // Git is read for it again, and the tracker's first look at it says so. No thread reopens.
           this.#live.delete(id);
@@ -1184,7 +1184,7 @@ export class Reviews {
     }
   }
 
-  /** Rob's start of a dive, from a selection on an item page. It waits its turn with his actions on the review. */
+  /** The user's start of a dive, from a selection on an item page. It waits its turn with their actions on the review. */
   startDive(id: ReviewId, from: DiveFrom): Promise<Result<{ readonly dive: DiveN }>> {
     return this.#inTurn(id, async () => {
       const found = this.#found(id);
@@ -1194,7 +1194,7 @@ export class Reviews {
 
   /**
    * Deletes a settled review for good: every row it has, then each image its words named that no other review's words
-   * name, as a row and as a file. It waits its turn behind Rob's actions on the review, so a settle sent just before it
+   * name, as a row and as a file. It waits its turn behind the user's actions on the review, so a settle sent just before it
    * counts. Git and T3 are never touched, and the review's project stays.
    */
   deleteReview(id: ReviewId): Promise<Result<{ readonly deleted: ReviewId }>> {
@@ -1309,7 +1309,7 @@ export class Reviews {
     });
   }
 
-  /** `review ask`: a dive's agent asks Rob a question. It waits in no queue. */
+  /** `review ask`: a dive's agent asks the user a question. It waits in no queue. */
   ask(id: ReviewId, input: { thread: ThreadId | null; question: string; options: readonly string[] }): Result<AskResult> {
     return this.#dives.ask(id, input);
   }
@@ -1409,7 +1409,7 @@ export class Reviews {
     } catch {
       // What the branch changes only feeds a warning, which then goes by the review's own diff. The words keep their fingerprint.
     }
-    // Rob may have settled the review while git answered, and deleted it after. Nothing below waits, so what holds here
+    // The user may have settled the review while git answered, and deleted it after. Nothing below waits, so what holds here
     // holds through the write.
     const now = this.#store.review(id);
     if (now === null) return this.#missing(id);
@@ -1638,7 +1638,7 @@ export class Reviews {
           this.#store.setVerdict(review.id, verdict.item, blobsAt === null ? null : fingerprint(itemFiles, blobsAt), at);
           approved += 1;
         }
-        // What Rob wrote in the guide's note box waits in the item's composer, one press from being a thread.
+        // What the user wrote in the guide's note box waits in the item's composer, one press from being a thread.
         if (verdict.note.trim() !== "") {
           this.#store.setDraft(review.id, verdict.item, verdict.note.trim().slice(0, DRAFT_MAX));
           drafts += 1;

@@ -23,7 +23,7 @@ import {
   type ItemId,
   type Result,
   type ReviewId,
-  type RobAction,
+  type UserAction,
   type ThreadScope,
 } from "../core/types";
 
@@ -112,7 +112,7 @@ const diveFrom: z.ZodType<DiveFrom> = z.discriminatedUnion("kind", [
 /** The window makes one key for each click, so a click posted twice is one turn. */
 const clientKey = z.string().min(1).max(100);
 
-const ACTIONS: { readonly [K in RobAction["kind"]]: z.ZodType<Extract<RobAction, { kind: K }>> } = {
+const ACTIONS: { readonly [K in UserAction["kind"]]: z.ZodType<Extract<UserAction, { kind: K }>> } = {
   approve: z.strictObject({ kind: z.literal("approve"), item: itemId }),
   unapprove: z.strictObject({ kind: z.literal("unapprove"), item: itemId }),
   start_thread: z.strictObject({ kind: z.literal("start_thread"), scope, message: z.string(), mode }),
@@ -132,12 +132,12 @@ const ACTIONS: { readonly [K in RobAction["kind"]]: z.ZodType<Extract<RobAction,
   restore_dive: z.strictObject({ kind: z.literal("restore_dive"), dive: diveN }),
 };
 
-const isActionKind = (k: unknown): k is RobAction["kind"] => typeof k === "string" && Object.hasOwn(ACTIONS, k);
+const isActionKind = (k: unknown): k is UserAction["kind"] => typeof k === "string" && Object.hasOwn(ACTIONS, k);
 
-function parseAction(raw: unknown): Result<RobAction> {
+function parseAction(raw: unknown): Result<UserAction> {
   const kind = typeof raw === "object" && raw !== null ? (raw as { kind?: unknown }).kind : undefined;
   if (!isActionKind(kind)) return usage(`kind must be one of ${Object.keys(ACTIONS).join(", ")}`);
-  const schema: z.ZodType<RobAction> = ACTIONS[kind];
+  const schema: z.ZodType<UserAction> = ACTIONS[kind];
   return parseBody(schema, raw);
 }
 

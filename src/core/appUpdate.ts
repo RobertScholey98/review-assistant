@@ -1,8 +1,8 @@
 /**
  * The installed app updating itself from GitHub releases, as T3 Code and Brainstorm do: electron-updater checks the
- * release feed, downloads a newer installer in the background, and Rob restarts into it from the sidebar. An update he
- * doesn't restart for installs when he next quits. With automatic downloads off in Settings, a found update waits for
- * his Download. This module is the state and its transitions; src/electron/updater.ts
+ * release feed, downloads a newer installer in the background, and the user restarts into it from the sidebar. An update they
+ * doesn't restart for installs when they next quit. With automatic downloads off in Settings, a found update waits for
+ * their Download. This module is the state and its transitions; src/electron/updater.ts
  * drives them from electron-updater's events, and the server hands the state to the window.
  */
 
@@ -12,7 +12,7 @@ export type AppUpdateState =
   /** Up to date as of `checkedAt`, or not checked yet. */
   | { readonly kind: "idle"; readonly checkedAt: string | null }
   | { readonly kind: "checking" }
-  /** Found with automatic updates off: Rob decides whether to download it. */
+  /** Found with automatic updates off: the user decides whether to download it. */
   | { readonly kind: "available"; readonly version: string }
   | { readonly kind: "downloading"; readonly version: string; readonly percent: number }
   /** Downloaded; a restart installs it, and so does the next quit. */
@@ -23,7 +23,7 @@ export type AppUpdateState =
 
 export type AppUpdateEvent =
   | { readonly kind: "checking" }
-  /** `download` is false when automatic updates are off, so the update waits for Rob. */
+  /** `download` is false when automatic updates are off, so the update waits for the user. */
   | { readonly kind: "found"; readonly version: string; readonly download: boolean }
   | { readonly kind: "none"; readonly at: string }
   | { readonly kind: "progress"; readonly percent: number }
@@ -40,7 +40,7 @@ export function nextUpdateState(state: AppUpdateState, event: AppUpdateEvent): A
   if (state.kind === "off") return state;
   switch (event.kind) {
     case "checking":
-      // A downloaded update stays ready, and one waiting for Rob stays offered, while a later poll looks for a newer one.
+      // A downloaded update stays ready, and one waiting for the user stays offered, while a later poll looks for a newer one.
       return state.kind === "idle" || (state.kind === "failed" && state.version === null) ? { kind: "checking" } : state;
     case "found":
       if (state.kind === "installing" || installable(state) === event.version) return state;
@@ -65,7 +65,7 @@ export function nextUpdateState(state: AppUpdateState, event: AppUpdateEvent): A
   }
 }
 
-/** What the server needs from the updater: the state, its changes, Rob's check and download, and the restart. */
+/** What the server needs from the updater: the state, its changes, the user's check and download, and the restart. */
 export type AppUpdates = {
   state(): AppUpdateState;
   subscribe(listener: (state: AppUpdateState) => void): () => void;
@@ -79,7 +79,7 @@ export type AppUpdates = {
   install(): boolean;
 };
 
-/** Whether Rob can ask for a check now: not while one runs, nor while a download or restart is under way. */
+/** Whether the user can ask for a check now: not while one runs, nor while a download or restart is under way. */
 export function canCheck(state: AppUpdateState): boolean {
   return state.kind === "idle" || state.kind === "available" || (state.kind === "failed" && state.version === null);
 }

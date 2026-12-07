@@ -90,17 +90,17 @@ const V3 = `
 `;
 
 const REVIEW = "r_8f2k3a" as ReviewId;
-/** A second review, which Rob put away on `LATER` in the build before this one. */
+/** A second review, which the user put away on `LATER` in the build before this one. */
 const SHELVED = "r_3m9x1c" as ReviewId;
 const AT = "2026-01-01T00:00:00.000Z";
 const T3 = (n: number) => `5a000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const LINK = `https://app.t3.codes/threads/p/${T3(1)}`;
 const SNAPSHOT = JSON.stringify({ thread: { threadId: T3(1), projectId: "p", title: "Seen in T3", link: LINK, status: "completed" }, messages: [{ role: "assistant", runId: "run:1", text: "Done." }] });
 
-/** What v0.1 held besides threads: an item with its words, Rob's verdict on it and what he had typed, and a worktree thread of the item that he closed. */
+/** What v0.1 held besides threads: an item with its words, the user's verdict on it and what they had typed, and a worktree thread of the item that they closed. */
 const ITEM = "app-constants";
 const LATER = "2026-01-02T00:00:00.000Z";
-/** Between `AT` and `LATER`, when Rob closed a thread of the review he then put away. */
+/** Between `AT` and `LATER`, when the user closed a thread of the review they then put away. */
 const NOON = "2026-01-01T12:00:00.000Z";
 const START_ERROR = "t3 did not answer within 15 s";
 /** What a start reads once the app has closed before T3 answered it. */
@@ -213,7 +213,7 @@ function v1Home(): { home: string; dbPath: string } {
 /**
  * A version 2 database in a new home: the review, the item and the closed thread `v1Home` makes, two started threads
  * of that review, one with its link and one without, and a review put away then. That review has three threads: one
- * started with no link, one Rob closed at `NOON`, and one whose start failed.
+ * started with no link, one the user closed at `NOON`, and one whose start failed.
  */
 function v2Home(): { home: string; dbPath: string } {
   const repo = makeReviewedRepo();
@@ -352,7 +352,7 @@ describe("a database from v0.1", () => {
       [1, "Checked by the old tracker", T3(1), LINK, { kind: "started" }],
     ]);
 
-    // The item reads as it did: its words, the verdict on code that has since moved, and what Rob had typed.
+    // The item reads as it did: its words, the verdict on code that has since moved, and what the user had typed.
     const item = await service.item(REVIEW, ITEM as ItemId);
     expect(item.ok && [item.data.content, item.data.revision, item.data.approval, item.data.draft, item.data.threads.map((t) => [t.n, t.mode, t.branch])]).toEqual([
       JSON.parse(CONTENT),
@@ -362,7 +362,7 @@ describe("a database from v0.1", () => {
       [[8, "worktree", ITEM_THREAD.branch]],
     ]);
 
-    // The store still takes a new thread, with its link, and each of Rob's actions on an old one.
+    // The store still takes a new thread, with its link, and each of the user's actions on an old one.
     bridge.linkAnswers = true;
     const started = await service.act(REVIEW, { kind: "start_thread", scope: { kind: "review", purpose: "general" }, message: "Eight.", mode: "tip" });
     expect(started.ok).toBe(true);
@@ -619,7 +619,7 @@ describe("a database from before reviews were settled", () => {
       { id: SHELVED, title: "Put away in January", settled_at: LATER },
       { id: REVIEW, title: "Feature work", settled_at: null },
     ]);
-    // The settled review's open threads are closed as of when it was put away, and the one Rob closed keeps its own
+    // The settled review's open threads are closed as of when it was put away, and the one the user closed keeps its own
     // time. The other review's threads are as they were.
     expect(db.prepare("SELECT review_id, n, state, error, closed_at, link FROM thread ORDER BY review_id, n").all()).toEqual([
       { review_id: SHELVED, n: 1, state: "closed", error: null, closed_at: LATER, link: null },
@@ -636,7 +636,7 @@ describe("a database from before reviews were settled", () => {
     expect(db.prepare("SELECT * FROM draft").all()).toEqual([DRAFT]);
     db.close();
 
-    // The store takes Rob's settle and bring back on the rows it migrated.
+    // The store takes the user's settle and bring back on the rows it migrated.
     service = open(home);
     const back = await service.act(SHELVED, { kind: "settle", settled: false });
     expect(back.ok && [back.data.review.settledAt, back.data.git.kind, back.data.threads.map((t) => [t.n, t.phase.kind])]).toEqual([
@@ -798,7 +798,7 @@ describe("a database from before dives", () => {
   };
   /** What a landing writes on a dive. */
   const LANDED: Fields = { thread_id: T3(20), content_json: "{}", landed_files_json: "[]", landed_rev: "0123456789abcdef0123", landed_at: LATER };
-  /** Words of Rob's that break no rule, waiting to be sent. */
+  /** Words of the user's that break no rule, waiting to be sent. */
   const WORDS: Fields = { review_id: REVIEW, dive_n: 1, seq: 2, kind: "words", text: "Only the first.", options_json: null, reply_to: null, client_key: "k2", sent_at: null, send_error: null, created_at: AT };
   const QUESTION: Fields = { ...WORDS, seq: 1, kind: "question", text: "Which part?", options_json: "[]", client_key: null };
 
@@ -1005,7 +1005,7 @@ describe("a database from before dives", () => {
 describe("a database from before Update all", () => {
   const columns = (db: DatabaseSync, table: string) => db.prepare(`SELECT name FROM pragma_table_info('${table}') ORDER BY cid`).all().map((c) => c.name);
 
-  it("comes up from version 6 with every thread one Rob reads, and a copy taken first", async () => {
+  it("comes up from version 6 with every thread one the user reads, and a copy taken first", async () => {
     const { home, dbPath } = v4Home();
     open(home).close();
     // Back to version 6, as the build before Update all left it.

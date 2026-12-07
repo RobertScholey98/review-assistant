@@ -17,7 +17,7 @@ type PageId = "general" | "appearance" | "threads" | "agent" | "files" | "update
 
 const RELEASES = "https://github.com/RobertScholey98/review-assistant/releases";
 
-/** Where updating stands, and Rob's three moves on it, which the sidebar's update button makes too. */
+/** Where updating stands, and the user's three moves on it, which the sidebar's update button makes too. */
 type Updates = { readonly state: AppUpdateState | null; readonly now: number; readonly onCheck: () => void; readonly onDownload: () => void; readonly onInstall: () => void };
 
 /** A setting: what it is, what it does, and its control at the row's end. */

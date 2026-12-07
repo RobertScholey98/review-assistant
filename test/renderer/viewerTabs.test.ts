@@ -58,7 +58,7 @@ describe("the viewer's tabs", () => {
     expect(shownTab(dropTabs(tabs, (s) => s.kind === "diff" && s.path !== "x.ts"))).toEqual(diff("x.ts"));
   });
 
-  it("follows Rob to the next item with all its diffs when the panel had more than one", () => {
+  it("follows the user to the next item with all its diffs when the panel had more than one", () => {
     const tabs: ViewerTabs = { open: [diff("README.md"), ...itemDiffs(A)], active: 2 };
     const next = followItem(tabs, B, false);
     expect(paths(next)).toEqual(["README.md", "src/two.ts@b", "src/three.ts@b"]);

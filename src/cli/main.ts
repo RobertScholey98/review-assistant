@@ -327,11 +327,11 @@ function commitLines(r: CommitResult, wrote: boolean): string[] {
   return [...r.warnings.map(issueLine), nothing ? `${wrote ? "nothing changed" : "ok: nothing would change"}${r.unchanged > 0 ? `; ${plural(r.unchanged, "item")} unchanged` : ""}` : `${wrote ? "" : "ok: "}${parts.join(" · ")}`];
 }
 
-/** What `review ask` says. Rob reads the question in the app, so the agent's turn ends here. */
+/** What `review ask` says. The user reads the question in the app, so the agent's turn ends here. */
 function askLines(r: AskResult, options: number): string[] {
   return [
-    r.repeated ? `question ${r.question} is already waiting on Rob` : `asked question ${r.question} with ${options === 0 ? "no options" : plural(options, "option")}`,
-    "Rob sees it in Review Assistant. End your turn now. His answer is your next message.",
+    r.repeated ? `question ${r.question} is already waiting on the user` : `asked question ${r.question} with ${options === 0 ? "no options" : plural(options, "option")}`,
+    "The user sees it in Review Assistant. End your turn now. Their answer is your next message.",
   ];
 }
 
@@ -372,10 +372,10 @@ function readInLine(readIn: DiveReadIn, tip: string): string {
 
 /** What an open dive's agent does next. It depends on what the dive holds already, and the first case that fits decides. */
 function diveClosing(dive: AgentDive): string[] {
-  if (dive.question !== null) return [`Question ${dive.question.number} is waiting on Rob, so end your turn. His answer is your next message.`];
-  if (dive.heard) return ["Rob has answered. Ask again only if his words still leave two readings. Then read the code, write the dive's file, land it, and settle this T3 thread."];
-  if (dive.previous !== null) return ["Rob asked for this dive again, so ask nothing first. Read the code, write the dive's file, land it, and settle this T3 thread."];
-  return ["Ask Rob what he wants to know before you read code, then end your turn. His answer is your next message.", "When you can answer, write the dive's file, land it, and settle this T3 thread."];
+  if (dive.question !== null) return [`Question ${dive.question.number} is waiting on the user, so end your turn. Their answer is your next message.`];
+  if (dive.heard) return ["The user has answered. Ask again only if their words still leave two readings. Then read the code, write the dive's file, land it, and settle this T3 thread."];
+  if (dive.previous !== null) return ["The user asked for this dive again, so ask nothing first. Read the code, write the dive's file, land it, and settle this T3 thread."];
+  return ["Ask the user what they want to know before you read code, then end your turn. Their answer is your next message.", "When you can answer, write the dive's file, land it, and settle this T3 thread."];
 }
 
 /** A dive's block, which stands where a thread's line stands. A dive that is over is one line. */
@@ -388,14 +388,14 @@ function diveBlock(c: AgentContext, dive: AgentDive): string[] {
   return [
     `dive ${dive.n} · item ${dive.item} · under ${dive.sectionHeading}`,
     `  ${readInLine(dive.readIn, c.review.tip)}`,
-    dive.diff === null ? "  rob selected:" : `  rob selected, in ${diveSpotText(dive.diff)}:`,
+    dive.diff === null ? "  user selected:" : `  user selected, in ${diveSpotText(dive.diff)}:`,
     ...dive.quote.split(/\r?\n/).map((line) => `    > ${line}`),
     ...(dive.chain.length === 0 ? [] : ["  nested in:", ...dive.chain.map((above) => `    dive ${above.n} "${above.content.topic}": ${above.content.answer}`)]),
     ...(dive.previous === null ? [] : [`  asked before as dive ${dive.previous.n} "${dive.previous.topic}": ${dive.previous.answer}`]),
     ...(itemGone.length > 0 ? itemGone : dive.sectionText.length === 0 ? ["  the section has no words now"] : ["  the section says:", ...dive.sectionText.map((line) => `    - ${line}`)]),
     question === null
-      ? "  no question is waiting on Rob"
-      : `  question ${question.number} is waiting on Rob: ${JSON.stringify(question.text)}${question.options.length === 0 ? "" : ` (${question.options.join(" | ")})`}`,
+      ? "  no question is waiting on the user"
+      : `  question ${question.number} is waiting on the user: ${JSON.stringify(question.text)}${question.options.length === 0 ? "" : ` (${question.options.join(" | ")})`}`,
   ];
 }
 
@@ -411,11 +411,11 @@ function contextLines(c: AgentContext): string[] {
       `repo: ${c.repoPath}`,
       ...(dive === null ? [threadLine] : diveBlock(c, dive)),
       "",
-      "Rob settled this review. The app reads no git for it, and it takes no commit until Rob brings it back.",
-      // A caller the review has no thread for may be Rob's own long-running thread, which a settle must not put away.
+      "The user settled this review. The app reads no git for it, and it takes no commit until the user brings it back.",
+      // A caller the review has no thread for may be the user's own long-running thread, which a settle must not put away.
       // A dive's thread is the review's own.
       thread === null && dive === null
-        ? "There is nothing to do in it. Tell Rob it is settled, and stop. Don't settle this T3 thread, which is not the review's to settle."
+        ? "There is nothing to do in it. Tell the user it is settled, and stop. Don't settle this T3 thread, which is not the review's to settle."
         : "There is nothing to do but settle this T3 thread and stop.",
     ];
   }
@@ -442,7 +442,7 @@ function contextLines(c: AgentContext): string[] {
     thread === null
       ? []
       : thread.mode === "worktree" && thread.branch !== null
-        ? [`  ${MODE_LABEL.worktree}: you are on branch ${thread.branch}, in a worktree made from ${review.tip}.`, `  Commit your work on that branch. Don't merge it into ${review.tip} unless Rob asks.`]
+        ? [`  ${MODE_LABEL.worktree}: you are on branch ${thread.branch}, in a worktree made from ${review.tip}.`, `  Commit your work on that branch. Don't merge it into ${review.tip} unless the user asks.`]
         : thread.message === null
           ? []
           : c.tipCheckout === null
@@ -453,12 +453,12 @@ function contextLines(c: AgentContext): string[] {
     : thread === null || !thread.closed
       ? []
       : [
-          `  This thread is closed. Rob closed it, or its item was approved or removed, or its review was settled.${thread.mode === "worktree" ? " An item you commit from its branch reads as behind the code. That is expected, and committing again changes nothing." : ""}`,
+          `  This thread is closed. The user closed it, or its item was approved or removed, or its review was settled.${thread.mode === "worktree" ? " An item you commit from its branch reads as behind the code. That is expected, and committing again changes nothing." : ""}`,
           "  Finish what you were asked, and say in your reply that the thread was closed.",
         ];
   const whatToDo =
     thread?.scope.kind === "review" && thread.scope.purpose === "generate"
-      ? ["Write the review: its chapters in review.json and one folder per item. Commit a chapter at a time, so Rob sees it fill in."]
+      ? ["Write the review: its chapters in review.json and one folder per item. Commit a chapter at a time, so the user sees it fill in."]
       : thread?.scope.kind === "review" && thread.scope.purpose === "cover"
         ? ["Cover the uncovered files below: add each to the item it belongs to, or write a new item for it."]
         : thread?.scope.kind === "review" && thread.scope.purpose === "tighten"
@@ -469,7 +469,7 @@ function contextLines(c: AgentContext): string[] {
             ? [
                 "Update all started this thread to bring the item's words up to the tip's code. Change no code.",
                 "Pull the item, read its files as the tip has them now, rewrite what no longer holds and commit it. Commit it unchanged when its words still hold: that says so, and either commit closes this thread.",
-                "Rob won't read this thread. Once the commit lands, settle this T3 thread and stop.",
+                "The user won't read this thread. Once the commit lands, settle this T3 thread and stop.",
               ]
           : item !== null
             ? ["When your change is committed in git, pull the item, bring its words up to date with the code and commit it.", "Committing it unchanged says its words still hold for the code as it is now."]
@@ -481,7 +481,7 @@ function contextLines(c: AgentContext): string[] {
     `repo: ${c.repoPath}`,
     ...(c.git.kind === "ok" ? [] : [`git: unavailable: ${c.git.reason}`]),
     threadLine,
-    ...(thread === null ? [] : [...(thread.message === null || thread.message === "" ? [] : [`  rob: ${JSON.stringify(thread.message)}`]), ...closed, ...where]),
+    ...(thread === null ? [] : [...(thread.message === null || thread.message === "" ? [] : [`  user: ${JSON.stringify(thread.message)}`]), ...closed, ...where]),
     ...(item === null ? [] : itemLines(item)),
     `chapters:${c.chapters.length === 0 ? " none yet" : ""}`,
     ...byChapter,
@@ -687,7 +687,7 @@ const COMMANDS: Record<string, Command> = {
   },
   ask: {
     options: { option: { type: "string", multiple: true }, ...threadOption },
-    // An option is drawn from Rob's selection, which may be about a flag.
+    // An option is drawn from the user's selection, which may be about a flag.
     verbatim: ["option"],
     positionals: { names: "<review> <question>", min: 2, max: 2 },
     async run({ flags, positionals }) {

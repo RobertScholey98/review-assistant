@@ -1,6 +1,6 @@
 /**
  * The contract every part of Review Assistant builds against: the ids, what an agent writes, what the window reads, and
- * what Rob can do. docs/design.md explains the shape; when the two disagree, fix one of them in the same change.
+ * what the user can do. docs/design.md explains the shape; when the two disagree, fix one of them in the same change.
  */
 
 declare const brand: unique symbol;
@@ -117,7 +117,7 @@ export type FailureCode =
   | "unauthorized"
   | "not_found"
   | "validation_failed"
-  /** Rob or an agent asked for something the review's state doesn't allow, such as a thread on a tip branch no checkout has out, or an approval of or a commit to a settled review. */
+  /** The user or an agent asked for something the review's state doesn't allow, such as a thread on a tip branch no checkout has out, or an approval of or a commit to a settled review. */
   | "invalid_action"
   /** Git couldn't answer: the repo is gone, or a ref no longer exists. */
   | "git_unavailable"
@@ -140,10 +140,10 @@ export const fail = (code: Exclude<FailureCode, "validation_failed">, message: s
 
 export type Chapter = { readonly n: ChapterN; readonly title: string; readonly blurb: string };
 
-/** Who decided what an item does. `ruled` means Rob's own words are quoted; `attributed` that a record says he decided, without his words. */
+/** Who decided what an item does. `ruled` means the user's own words are quoted; `attributed` that a record says they decided, without their words. */
 export type Ruling = "ruled" | "attributed" | "not-ruled";
 
-/** Something Rob was asked, and his answer. `answer` null is a decision recorded as his without his words. */
+/** Something the user was asked, and their answer. `answer` null is a decision recorded as theirs without their words. */
 export type Quote = {
   readonly question: string | null;
   readonly answer: string | null;
@@ -197,7 +197,7 @@ export type ItemContent<I> = {
   readonly notRuled: readonly string[];
   readonly pros: readonly string[];
   readonly cons: readonly string[];
-  /** Questions for Rob. */
+  /** Questions for the user. */
   readonly open: readonly string[];
   readonly excerpts: readonly Excerpt[];
   readonly tests: readonly TestRef[];
@@ -294,7 +294,7 @@ export type ThreadStatus = {
   /** The run in progress, or null when no run is running and none is queued. */
   readonly activeRunId: string | null;
   readonly latestRunId: string | null;
-  /** How many requests of the agent's own, such as a permission, wait on Rob in T3. */
+  /** How many requests of the agent's own, such as a permission, wait on the user in T3. */
   readonly pending: number;
   readonly link: string | null;
 };
@@ -380,7 +380,7 @@ export type ThreadPurpose =
 
 export type ThreadScope = { readonly kind: "item"; readonly item: ItemId } | { readonly kind: "review"; readonly purpose: ThreadPurpose };
 
-/** What a thread's row stores. A start, Rob, the removal of its item and an Update all thread's own commit change it. Nothing git says is ever written to it. */
+/** What a thread's row stores. A start, the user, the removal of its item and an Update all thread's own commit change it. Nothing git says is ever written to it. */
 export type ThreadState = "starting" | "started" | "start_failed" | "closed";
 
 /**
@@ -394,7 +394,7 @@ export type ThreadPhase =
   | { readonly kind: "started" }
   /** Stored as started, and the tip now holds its branch's commits. It reads `started` again once the branch is ahead. */
   | { readonly kind: "merged" }
-  /** Rob closed it, or approving or removing its item did, or settling its review. */
+  /** The user closed it, or approving or removing its item did, or settling its review. */
   | { readonly kind: "closed" };
 
 export type ThreadPhaseKind = ThreadPhase["kind"];
@@ -445,7 +445,7 @@ export type Delivery =
   | { readonly state: "sent"; readonly at: string }
   | { readonly state: "failed"; readonly error: string };
 
-/** A question a dive's agent asked Rob. `number` counts the dive's questions from 1. */
+/** A question a dive's agent asked the user. `number` counts the dive's questions from 1. */
 export type DiveQuestion = { readonly seq: number; readonly number: number; readonly text: string; readonly options: readonly string[] };
 
 /** One entry of a dive's log, in the order it reached the server. */
@@ -461,7 +461,7 @@ export type DiveTurn =
  * stored shapes, not phases.
  */
 export type DiveFacts =
-  /** No T3 thread. `error` null means the start is in flight. Rob may already have typed. */
+  /** No T3 thread. `error` null means the start is in flight. The user may already have typed. */
   | { readonly kind: "unstarted"; readonly error: string | null; readonly turns: readonly DiveTurn[] }
   | { readonly kind: "talking"; readonly thread: ThreadId; readonly turns: readonly DiveTurn[] }
   /** `files` are the item's files and the snippets' files when it landed, and `rev` their fingerprint at the tip then. */
@@ -472,7 +472,7 @@ export type DiveFacts =
       readonly files: readonly string[];
       readonly rev: string;
       readonly at: string;
-      /** When Rob binned it. Undo clears it. */
+      /** When the user binned it. Undo clears it. */
       readonly removedAt: string | null;
       /** When its item was removed from the review. Nothing clears it, so a later item of the same id starts with no dive. */
       readonly goneAt: string | null;
@@ -509,7 +509,7 @@ export type DivePhase =
 export type OpenDivePhase = Exclude<DivePhase, { readonly kind: "landed" | "dropped" }>;
 
 /**
- * Where in the review's diff Rob selected a dive's words. `lines` are the first and last numbers of the selected lines
+ * Where in the review's diff the user selected a dive's words. `lines` are the first and last numbers of the selected lines
  * on one side of the diff: the tip's (`after`) when a selected line is on it, else the merge base's (`before`). Null
  * when the selection held no numbered line.
  */
@@ -523,9 +523,9 @@ type DiveCommon = {
   readonly section: SectionId;
   /** The landed dive this one is nested in. */
   readonly parent: DiveN | null;
-  /** The words Rob selected. */
+  /** The words the user selected. */
   readonly quote: string;
-  /** Where in the review's diff he selected them, for a dive started from a diff, which lands under Files. */
+  /** Where in the review's diff they selected them, for a dive started from a diff, which lands under Files. */
   readonly diff: DiveSpot | null;
   /** The stale dive this one asks again. */
   readonly againOf: DiveN | null;
@@ -540,7 +540,7 @@ export type DiveView =
       readonly state: "open";
       readonly phase: OpenDivePhase;
       readonly turns: readonly DiveTurn[];
-      /** When the wait Rob is in began: the last sent turn, else the dive's making. */
+      /** When the wait the user is in began: the last sent turn, else the dive's making. */
       readonly since: string;
     })
   | (DiveCommon & {
@@ -554,7 +554,7 @@ export type DiveView =
       readonly landedAt: string;
     });
 
-/** Where Rob starts a dive from. A nested dive takes its item and section from its parent, so it can't name another. */
+/** Where the user starts a dive from. A nested dive takes its item and section from its parent, so it can't name another. */
 export type DiveFrom =
   | { readonly kind: "section"; readonly item: ItemId; readonly section: SectionId; readonly quote: string }
   | { readonly kind: "dive"; readonly parent: DiveN; readonly quote: string }
@@ -566,8 +566,8 @@ export type DiveFrom =
 // ---- what the window reads ----
 
 /**
- * Rob's verdict on an item. `stale` is an approval given to code that has since changed: one of the item's files is not
- * what it was when he approved.
+ * The user's verdict on an item. `stale` is an approval given to code that has since changed: one of the item's files is not
+ * what it was when they approved.
  */
 export type Approval = { readonly state: "none" } | { readonly state: "approved"; readonly at: string } | { readonly state: "stale"; readonly at: string };
 
@@ -580,7 +580,7 @@ export type Freshness = "current" | "pending" | "behind" | "unknown";
 
 /**
  * One item's standing, as one word, for a dot or a tag, from what the app holds and git. In order of precedence: a
- * thread that couldn't start, any other open thread, Rob's verdict, then words that are behind the code.
+ * thread that couldn't start, any other open thread, the user's verdict, then words that are behind the code.
  */
 export type ItemStatus = "failed" | "thread" | "stale" | "approved" | "behind" | "none";
 
@@ -600,7 +600,7 @@ export type ItemListing = {
   readonly files: number;
   /** When its words were last written. */
   readonly updatedAt: string;
-  /** The item's most pressing visible dive: one that asks Rob, else one in trouble, else null. A review's row in a list reads none. */
+  /** The item's most pressing visible dive: one that asks the user, else one in trouble, else null. A review's row in a list reads none. */
   readonly dive: "asking" | "trouble" | null;
 };
 
@@ -622,7 +622,7 @@ export type ReviewSummary = {
   readonly base: string;
   readonly tip: string;
   readonly createdAt: string;
-  /** When Rob settled it, or null while it isn't settled. A settled review is frozen: git is not read for it. */
+  /** When the user settled it, or null while it isn't settled. A settled review is frozen: git is not read for it. */
   readonly settledAt: string | null;
 };
 
@@ -672,7 +672,7 @@ export type ReviewView = {
    * and then only a worktree thread can start.
    */
   readonly tipCheckout: string | null;
-  /** The mode the composer starts on: Rob's last choice. */
+  /** The mode the composer starts on: the user's last choice. */
   readonly defaultMode: ThreadMode;
 };
 
@@ -698,20 +698,20 @@ export type ItemView = {
   readonly files: readonly { readonly path: string; readonly change: FileChange | null }[];
   /** Every thread of the item, the open ones first and then the rest, newest first within each. */
   readonly threads: readonly ThreadView[];
-  /** What Rob has typed in the composer and not sent. */
+  /** What the user has typed in the composer and not sent. */
   readonly draft: string;
   /** The item's dives that show, by number. The window builds the tree from each one's `parent`. */
   readonly dives: readonly DiveView[];
   /**
    * The highest number a dive of the review has, shown or not, or null before its first. A dive the window started
-   * with a number up to it that `dives` leaves out has ended, or is hidden in a dive Rob binned.
+   * with a number up to it that `dives` leaves out has ended, or is hidden in a dive the user binned.
    */
   readonly lastDive: DiveN | null;
 };
 
-// ---- what Rob does ----
+// ---- what the user does ----
 
-export type RobAction =
+export type UserAction =
   | { readonly kind: "approve"; readonly item: ItemId }
   | { readonly kind: "unapprove"; readonly item: ItemId }
   | { readonly kind: "start_thread"; readonly scope: ThreadScope; readonly message: string; readonly mode: ThreadMode }
@@ -731,7 +731,7 @@ export type RobAction =
   | { readonly kind: "rename"; readonly title: string }
   /** `true` settles the review and closes its threads. `false` brings it back, and reopens none of them. */
   | { readonly kind: "settle"; readonly settled: boolean }
-  /** Rob's words to a dive's agent. `key` is the window's key for the click, so one posted twice is one turn. `replyTo` is the seq of the question they answer. */
+  /** The user's words to a dive's agent. `key` is the window's key for the click, so one posted twice is one turn. `replyTo` is the seq of the question they answer. */
   | { readonly kind: "answer_dive"; readonly dive: DiveN; readonly key: string; readonly text: string; readonly replyTo: number | null }
   /** Tries again what the dive's phase says went wrong: its start, a send, or a run that left nothing. */
   | { readonly kind: "retry_dive"; readonly dive: DiveN; readonly key: string }
@@ -748,7 +748,7 @@ export type NewReviewInput = {
   readonly title: string;
   readonly base: string;
   readonly tip: string;
-  /** What Rob wants the review to attend to. May be empty. */
+  /** What the user wants the review to attend to. May be empty. */
   readonly instructions: string;
 };
 
@@ -761,7 +761,7 @@ export type AgentThread = {
   readonly mode: ThreadMode;
   readonly branch: string | null;
   readonly message: string | null;
-  /** Whether the thread is stored as closed, as it is once Rob closes it, its item is approved or removed, or its review is settled. A closed thread's branch never makes an item `pending`. */
+  /** Whether the thread is stored as closed, as it is once the user closes it, its item is approved or removed, or its review is settled. A closed thread's branch never makes an item `pending`. */
   readonly closed: boolean;
   /** Update all started it. Its agent commits the item, then settles its own T3 thread, and the commit closes it here. */
   readonly settles: boolean;
@@ -795,15 +795,15 @@ export type AgentDive = {
   /** The section's words as the item has them now, one line each. Empty when the item was removed. */
   readonly sectionText: readonly string[];
   readonly quote: string;
-  /** Where in the review's diff Rob selected the words, for a dive started from a diff. */
+  /** Where in the review's diff the user selected the words, for a dive started from a diff. */
   readonly diff: DiveSpot | null;
   /** Every dive this one is nested in, outermost first. */
   readonly chain: readonly { readonly n: DiveN; readonly quote: string; readonly content: DiveContent }[];
   /** The dive this one asks again. */
   readonly previous: { readonly n: DiveN; readonly topic: string; readonly answer: string } | null;
-  /** The open question: the dive's last question, while Rob has sent nothing since. */
+  /** The open question: the dive's last question, while the user has sent nothing since. */
   readonly question: DiveQuestion | null;
-  /** Whether Rob has sent this dive words, as an answer or with no question in front of him. */
+  /** Whether the user has sent this dive words, as an answer or with no question in front of them. */
   readonly heard: boolean;
   /** The dive's own topic, once it has landed. */
   readonly topic: string | null;
@@ -886,7 +886,7 @@ export type ArtifactReview = {
   readonly warnings: readonly string[];
 };
 
-/** What Rob said about an item in the guide a review is imported from. */
+/** What the user said about an item in the guide a review is imported from. */
 export type ImportedVerdict = { readonly item: ItemId; readonly state: "approved" | "changes" | "none"; readonly note: string };
 
 /** A whole review written at once, from a guide published before the app existed. It only ever makes a new review. */

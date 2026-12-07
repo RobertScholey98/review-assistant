@@ -36,7 +36,7 @@ const app = await electron.launch({ args: [root], env: { ...env, REVIEW_APP: "" 
 let failed = null;
 try {
   const page = await app.firstWindow();
-  // The window opens under Rob's own cursor. A real move would shift the page's hover from where the script put it, so
+  // The window opens under the user's own cursor. A real move would shift the page's hover from where the script put it, so
   // the window takes no OS mouse input; the script's input comes through DevTools, not the OS.
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setIgnoreMouseEvents(true));
   page.on("console", (m) => (m.type() === "error" || m.type() === "warning") && problems.push(`the window logged: ${m.text()}`));
@@ -261,7 +261,7 @@ try {
   await page.locator('[data-path-group-items="2"] [data-item-row="colour-tokens"][aria-current="true"]').waitFor();
   await page.keyboard.press("k");
   await page.locator('[data-item-page="errors-say-what-failed"]').waitFor();
-  // From here the next item Rob hasn't reviewed is button-two-sizes by the reading order, and toast-becomes-notice without it.
+  // From here the next item the user hasn't reviewed is button-two-sizes by the reading order, and toast-becomes-notice without it.
   await openItem("retry-with-backoff");
   await page.locator("[data-next-unreviewed]").click();
   await page.locator('[data-item-page="button-two-sizes"]').waitFor();
@@ -277,7 +277,7 @@ try {
   await inOrder.click();
   await page.locator("[data-chapters]").waitFor();
   same([await inOrder.getAttribute("aria-checked"), await page.locator("[data-path-group]").count()], ["false", 0], "the sidebar with In order off again");
-  // The thread has done what it was started for. Rob closes it, so the steps below count the threads the seed made.
+  // The thread has done what it was started for. The user closes it, so the steps below count the threads the seed made.
   await tightening("started").locator("[data-thread-close]").click();
   await tightening("started").waitFor({ state: "detached" });
   say("the choice to read in order outlasts a reload, and turning it off brings the chapters back");
@@ -491,7 +491,7 @@ try {
   await foot.locator('[data-thread][data-phase="started"]').waitFor({ timeout: 15_000 });
   say("a start that failed says why on its line, and Retry starts it");
 
-  // The thread Rob starts, read through git alone: a commit on its branch, the merge, then a commit after the merge.
+  // The thread the user starts, read through git alone: a commit on its branch, the merge, then a commit after the merge.
   await openItem("dashboard-loading-and-failure");
   const field = page.locator("[data-composer-field]");
   const draft = await field.inputValue();
@@ -738,7 +738,7 @@ try {
   await leftWords.waitFor({ timeout: 5000 });
   same(await leftWords.locator("p").nth(1).innerText(), dives.left.map((dive) => dive.words).join("\n"), "the notice of the words left in a dropped dive's chat, as the settle from Home drops it");
   await leftWords.locator("[data-toast-close]").click();
-  say("settling from Home quotes the words Rob left in the chat of a dive it drops");
+  say("settling from Home quotes the words the user left in the chat of a dive it drops");
   await page.locator("[data-home-settled]").click();
   const settledCard = page.locator(`[data-review-card="${seed.review}"][data-settled]`);
   await settledCard.waitFor({ timeout: 10_000 });
@@ -746,7 +746,7 @@ try {
   await settledCard.locator("[data-bring-back]").waitFor({ state: "attached" });
   await settledCard.locator("[data-delete-review]").waitFor({ state: "attached" });
   await page.locator("[data-settled-group]").waitFor();
-  const settledMessage = (n) => `[review] review ${seed.review} · thread ${n} · settled\nRob settled this review. Nothing more is needed in this thread.\n\nHandle with the use-review skill: settle this T3 thread, then stop.`;
+  const settledMessage = (n) => `[review] review ${seed.review} · thread ${n} · settled\nThe user settled this review. Nothing more is needed in this thread.\n\nHandle with the use-review skill: settle this T3 thread, then stop.`;
   const sendsBy = Date.now() + 30_000;
   const sinceSettle = () => t3.sent().slice(sentBefore);
   const toThread = (m) => /^\[review\] review r_\w+ · thread \d+ · /.test(m.message);
@@ -756,10 +756,10 @@ try {
   if (sent.length !== 6 || new Set(sent.map((m) => m.thread)).size !== 6) throw new Error(`T3 was sent ${sent.length} messages: ${JSON.stringify(sent.map((m) => m.thread))}`);
   const mineN = /· thread (\d+) ·/.exec(mine.message)?.[1];
   const toMine = sent.filter((m) => m.thread === mine.thread);
-  if (toMine.length !== 1 || toMine[0].message !== settledMessage(mineN)) throw new Error(`the thread Rob started was sent ${JSON.stringify(toMine)}`);
+  if (toMine.length !== 1 || toMine[0].message !== settledMessage(mineN)) throw new Error(`the thread the user started was sent ${JSON.stringify(toMine)}`);
   if (!sent.every((m) => /^\[review\] review r_\w+ · thread \d+ · settled\n/.test(m.message))) throw new Error(`a message isn't the settled one: ${JSON.stringify(sent.map((m) => m.message.split("\n")[0]))}`);
   const approvedBefore = startedOn("card-own-header");
-  if (approvedBefore === undefined || sent.some((m) => m.thread === approvedBefore.thread)) throw new Error("the thread Rob's approval had closed was sent the message too");
+  if (approvedBefore === undefined || sent.some((m) => m.thread === approvedBefore.thread)) throw new Error("the thread the user's approval had closed was sent the message too");
   await shot("19-home-settled");
   say("settling moves the review under Settled, and each T3 thread that was open is sent the settled message once");
 
