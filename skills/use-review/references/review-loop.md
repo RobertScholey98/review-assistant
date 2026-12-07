@@ -173,7 +173,7 @@ Rob settles a review when its work is done. A settled review is frozen. The app 
 That message arrives as your next turn, so a turn already under way can find the review settled first. Three answers say so:
 
 - `review context` says the review is settled, and that there is nothing to do but settle this T3 thread and stop. It prints no diff and no `next`. With `--json`, `review.settledAt` is a time, `git` is `{ "kind": "unavailable", "reason": "settled" }`, every item's freshness is `unknown` and `next` is empty.
-- `review validate`, `review commit` and `review remove` exit 1 with `invalid_action` and the message "This review is settled. Rob brings it back before anything more is committed to it." Nothing was saved.
+- `review validate`, `review commit` and `review remove` exit 1 with `invalid_action` and the message "This review is settled. The user brings it back before anything more is committed to it." Nothing was saved.
 - `review ask` and `review dive` exit 1 with `invalid_action` and the message "This review is settled, so its dives take nothing more. Settle this T3 thread and stop." Nothing was saved.
 
 On any of them:

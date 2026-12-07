@@ -94,7 +94,7 @@ T3 is given the title with its colon out, because `safeTitle` in the bridge keep
 
 ```
 [review] review r_8f2k3a · thread 4 · settled
-Rob settled this review. Nothing more is needed in this thread.
+The user settled this review. Nothing more is needed in this thread.
 
 Handle with the use-review skill: settle this T3 thread, then stop.
 ```
@@ -174,14 +174,14 @@ A dive is a question Rob asks from a selection on an item page. A new T3 thread 
 
 ```
 [review] review r_8f2k3a · dive 3 · dive item order-save-banner
-Rob selected this under "Risk" and wants to dive deeper:
+The user selected this under "Risk" and wants to dive deeper:
 
 > A failure with no reason shows the fallback text.
 
 Handle with the use-review skill: run `review context r_8f2k3a`.
 ```
 
-For a nested dive the second line reads `Rob selected this inside the dive "<topic>", under "<Section>", and wants to dive deeper:`. For a selection in a diff it reads ``Rob selected this in the diff of `src/app.ts`, lines 2 to 4 as the tip has them, and wants to dive deeper:`` (`diveSpotText`). For Ask again it reads `Rob asked this before as dive 3, "<topic>". The code has changed since. Answer it again for the code as it is now:`. The lines about `PATH` and `REVIEW_HOME` follow as they do in a review thread's first message.
+For a nested dive the second line reads `The user selected this inside the dive "<topic>", under "<Section>", and wants to dive deeper:`. For a selection in a diff it reads ``The user selected this in the diff of `src/app.ts`, lines 2 to 4 as the tip has them, and wants to dive deeper:`` (`diveSpotText`). For Ask again it reads `The user asked this before as dive 3, "<topic>". The code has changed since. Answer it again for the code as it is now:`. The lines about `PATH` and `REVIEW_HOME` follow as they do in a review thread's first message.
 
 **The conversation.**
 
