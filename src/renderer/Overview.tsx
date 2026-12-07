@@ -55,7 +55,7 @@ function Stat({ value, of, label, tone }: { value: number; of?: number; label: s
 }
 
 /** What a thread about the review as a whole is for. */
-const PURPOSE: Record<ThreadPurpose, string> = { generate: "To write the review", cover: "To cover new files", tighten: "To tighten the review", general: "About the whole review" };
+const PURPOSE: Record<ThreadPurpose, string> = { generate: "To write the review", cover: "To cover new files", tighten: "To tighten the review", general: "About the whole review", rounds: "To make the changes you asked for" };
 
 /**
  * One review at a glance: how far it has got, which threads are open, what nothing covers yet, and its chapters.

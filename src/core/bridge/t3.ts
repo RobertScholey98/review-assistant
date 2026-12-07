@@ -78,6 +78,8 @@ const statusShape = z.object({
 });
 /** What `thread show` says of a thread T3 no longer has. */
 const THREAD_GONE = /is no longer available/i;
+/** What `thread send` says of a thread T3 no longer has (M7), naming that thread, so no other words that happen to say "not found" read as gone. */
+const sendGone = (thread: string): string => `Thread ${thread} was not found.`;
 /** A link the window can follow: its open handler passes only these to the browser, so any other string would be a dead button. */
 const WEB_LINK = /^https?:\/\/./i;
 
@@ -150,12 +152,17 @@ export function createT3Bridge(options: { cli?: string; timeoutMs?: number; star
       return parsed.ok && WEB_LINK.test(parsed.value.thread.link) ? parsed.value.thread.link : null;
     },
 
-    /** `thread send <id> -`, with the message on stdin and no `--wait`. The id goes on a command line, so its pattern is checked again here. */
+    /**
+     * `thread send <id> -`, with the message on stdin and no `--wait`. The id goes on a command line, so its pattern is
+     * checked again here. A thread T3 no longer has reads as gone, with T3's words, so a caller can start another.
+     */
     async send(thread, message): Promise<SendResult> {
       if (!usable) return { kind: "failed", error: unusable };
       if (parseThreadId(thread) === null) return { kind: "failed", error: `"${thread}" is not a T3 thread id` };
       const run = await runThread(cli, ["send", thread, "-"], message, timeoutMs);
-      return run.code === 0 && !run.timedOut ? { kind: "sent" } : { kind: "failed", error: describeFailure(run, timeoutMs) };
+      if (run.code === 0 && !run.timedOut) return { kind: "sent" };
+      const error = describeFailure(run, timeoutMs);
+      return !run.timedOut && (run.stderr + run.stdout).includes(sendGone(thread)) ? { kind: "gone", error } : { kind: "failed", error };
     },
 
     /**

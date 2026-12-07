@@ -75,5 +75,11 @@ export function failedTitle(action: UserAction | Step): string {
       return "Couldn't add your request";
     case "approve_chain":
       return "Couldn't approve the comment";
+    case "withdraw_chain":
+      return "Couldn't take the comment out of the round";
+    case "send_round":
+      return "Couldn't send the round";
+    case "retry_round":
+      return "Couldn't send the round again";
   }
 }

@@ -525,6 +525,72 @@ try {
   await ui.act(id, { kind: "approve_chain", chain: comment });
   check("approving the chain resolves it", (await chainOf(comment))?.state === "approved", JSON.stringify(await chainOf(comment)));
 
+  // ---- the user sends a round: their requests go to the review's author as one message ----
+  await ui.act(id, { kind: "withdraw_chain", chain: comment });
+  const { chain: onItem } = await ui.startChain(id, { about: { kind: "item", item: "app-constants" }, text: "Name the limit b must fit." });
+  await ui.startChain(id, { about: { kind: "review" }, text: "Say in the summary why b changed." });
+  view = await ui.view(id);
+  check(
+    "taking a chain out of the open round leaves its words as a comment, and the open round lists the two chains left",
+    JSON.stringify(view.rounds.open.map((r) => [r.chain, r.item?.id ?? null, r.words, r.state])) ===
+      JSON.stringify([
+        [onItem, "app-constants", "Name the limit b must fit.", "open"],
+        [onItem + 1, null, "Say in the summary why b changed.", "open"],
+      ]) && (await chainOf(comment))?.entries[0]?.kind === "comment",
+    JSON.stringify([view.rounds, await chainOf(comment)]),
+  );
+  const threadsBefore = view.threads.length;
+  const roundMessage = (n, chains) => `[review] review ${id} · round ${n}\nThe user asks for changes in ${chains}.\n\nHandle with the use-review skill: run \`review context ${id}\`.`;
+  await ui.act(id, { kind: "send_round" });
+  view = await ui.until(id, (v) => v.threads.length === threadsBefore + 1 && v.rounds.underway[0]?.status.kind === "working", "the round's author to start", 30_000);
+  const author = view.threads[0];
+  const startedRound = t3.started().at(-1);
+  // T3 never started the review's own thread, so the send finds it gone and starts an author with the round.
+  check(
+    "the send starts an author when T3 lost the review's own thread, with the round as its first message and no worktree",
+    author.scope.kind === "review" &&
+      author.scope.purpose === "rounds" &&
+      startedRound.thread === author.thread &&
+      startedRound.worktree === null &&
+      // T3 is given the title with its colon out.
+      startedRound.title === "Make the requested changes Feature work" &&
+      startedRound.message.startsWith(roundMessage(1, "2 comment chains")),
+    JSON.stringify([author, startedRound]),
+  );
+  const authorContext = cli({ ...env, T3CODE_THREAD_ID: author.thread }, ["context", id]);
+  check(
+    "review context tells an author the app started where the tip is checked out",
+    authorContext.code === 0 && /On the tip branch: work in .+, which has feature out\. Commit there\./.test(authorContext.stdout),
+    said(authorContext),
+  );
+  check("the chains the round took read working", (await chainOf(onItem))?.state === "working", JSON.stringify(await chainOf(onItem)));
+  t3.finish(author.thread);
+  view = await ui.until(id, (v) => v.rounds.underway[0]?.status.kind === "stopped", "the round to read stopped", 30_000);
+  check(
+    "once the author's run ends with requests unanswered, the round reads stopped and its chains open again",
+    view.rounds.underway.length === 1 && (await chainOf(onItem))?.state === "open" && (await chainOf(onItem))?.round?.status.kind === "stopped",
+    JSON.stringify([view.rounds, await chainOf(onItem)]),
+  );
+  await ui.act(id, { kind: "retry_round", round: 1 });
+  const resent = await sentTo(author.thread, 1);
+  check("Retry sends the round to the author again", resent.length === 1 && resent[0].startsWith(roundMessage(1, "2 comment chains")), JSON.stringify(resent));
+  await ui.until(id, (v) => v.rounds.underway[0]?.status.kind === "working", "the round to read working again", 30_000);
+  t3.forget(author.thread);
+  await ui.act(id, { kind: "request_chain", chain: onItem, text: "And name it in the error." });
+  await ui.act(id, { kind: "send_round" });
+  view = await ui.until(id, (v) => v.threads.length === threadsBefore + 2 && v.rounds.underway.some((r) => r.n === 2 && r.status.kind === "working"), "a new author for round 2", 30_000);
+  const nextAuthor = view.threads[0];
+  check(
+    "once T3 forgets the author, the next send starts a new one with that round",
+    nextAuthor.scope.kind === "review" &&
+      nextAuthor.scope.purpose === "rounds" &&
+      nextAuthor.thread !== author.thread &&
+      t3.started().at(-1).thread === nextAuthor.thread &&
+      t3.started().at(-1).message.startsWith(roundMessage(2, "1 comment chain")) &&
+      t3.sent(author.thread).length === 1,
+    JSON.stringify([nextAuthor, t3.started().at(-1)]),
+  );
+
   // ---- the user settles the review: its threads close, the T3 thread that was open is told, and git is left alone ----
   await ui.act(id, { kind: "start_thread", scope: { kind: "review", purpose: "tighten" }, message: "Anything left to tighten?", mode: "tip" });
   view = await ui.until(id, (v) => v.threads[0].phase.kind === "started", "the last thread to start");
@@ -543,7 +609,7 @@ try {
   view = await ui.act(id, { kind: "settle", settled: true });
   check(
     "settling closes every thread and stops reading git for the window",
-    view.review.settledAt !== null && view.threads.length === 6 && view.threads.every((t) => t.phase.kind === "closed") && view.git.kind === "unavailable" && view.git.reason === "settled",
+    view.review.settledAt !== null && view.threads.length === 8 && view.threads.every((t) => t.phase.kind === "closed") && view.git.kind === "unavailable" && view.git.reason === "settled",
     JSON.stringify([view.review, view.threads.map((t) => t.phase.kind), view.git]),
   );
   const commentRefused = await ui.startChain(id, { about: commentOn, text: "One more thing." }).then(
@@ -555,8 +621,8 @@ try {
     commentRefused === `POST /v1/ui/reviews/${id}/chains: invalid_action: This review is settled. Bring it back first.` && (await chainOf(comment))?.state === "approved",
     commentRefused,
   );
-  // Two threads were open. The fake T3 never started the agent's own, so that message fails and is dropped, and the
-  // settle stands all the same.
+  // Four threads were open. The fake T3 never started the agent's own, and forgot the first author, so those two messages
+  // fail and are dropped, and the settle stands all the same.
   /** What T3 was sent whose first line ends with `scope`, once there are `count` of them. A dive's messages are sent the same way. */
   const told = async (scope, count) => {
     const ends = (m) => m.message.split("\n")[0].endsWith(` · ${scope}`);
@@ -564,9 +630,15 @@ try {
     while (t3.sent().filter(ends).length < count && Date.now() < deadline) await sleep(250);
     return t3.sent().filter(ends);
   };
-  const settledMessage = `[review] review ${id} · thread 6 · settled\nThe user settled this review. Nothing more is needed in this thread.\n\nHandle with the use-review skill: settle this T3 thread, then stop.`;
-  const sent = await told("settled", 1);
-  check("the T3 thread that was open is sent the settled message, once", sent.length === 1 && sent[0].thread === last.thread && sent[0].message === settledMessage, JSON.stringify(sent));
+  const settledMessage = (n) => `[review] review ${id} · thread ${n} · settled\nThe user settled this review. Nothing more is needed in this thread.\n\nHandle with the use-review skill: settle this T3 thread, then stop.`;
+  const sent = await told("settled", 2);
+  check(
+    "each T3 thread that was open and T3 still has is sent the settled message, once",
+    sent.length === 2 &&
+      sent.some((m) => m.thread === nextAuthor.thread && m.message === settledMessage(7)) &&
+      sent.some((m) => m.thread === last.thread && m.message === settledMessage(8)),
+    JSON.stringify(sent),
+  );
   // A settled review asks nothing more. Dives 3 and 4 were still in progress, so each is dropped and its thread told so.
   const droppedBySettle = (await told("dropped", 3)).filter((m) => m.thread !== two.start.thread);
   check(

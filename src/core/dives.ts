@@ -19,7 +19,6 @@ import {
   isDiveOpen,
   openQuestion,
   REST_POLLS,
-  runState,
   sectionText,
   snippetInFile,
   UNDO_MS,
@@ -31,6 +30,7 @@ import {
   fail,
   issue,
   ok,
+  reason,
   SECTION_HEADING,
   type AgentBridge,
   type AgentDive,
@@ -55,15 +55,12 @@ import {
   type SendResult,
   type StartInput,
   type StartResult,
-  type StatusResult,
-  type T3Reading,
   type ThreadId,
 } from "./types";
 import { diveIssues } from "./voice";
+import { T3Watch, type Watched } from "./watch";
 import { DIVE_FILE, diveHash, parseDive } from "./workingCopy";
 
-/** How many status calls a poll makes at once. */
-const POLLS_AT_ONCE = 4;
 /** The most characters of the user's words that a dive or a chain takes at once. */
 export const WORDS_MAX = 4000;
 // The limits of `review ask`. The skill's loop reference states them, so its lint reads them here.
@@ -132,14 +129,6 @@ type DiveNow = {
   readonly visible: boolean;
 };
 
-/** The poller's memory of one dive. Nothing in it is stored. */
-type DiveWatch = {
-  /** Taken from one counter for the whole service, so no two memories ever share one. A reading made under another epoch is thrown away. */
-  epoch: number;
-  reading: T3Reading | null;
-  /** The interval readings in a row that gave this phase kind while it waits on the user. */
-  rest: { readonly kind: DivePhase["kind"]; readonly polls: number } | null;
-};
 
 /** A dropped dive whose thread is still to be told. */
 type Untold = { readonly review: ReviewId; readonly n: DiveN };
@@ -148,39 +137,28 @@ type Untold = { readonly review: ReviewId; readonly n: DiveN };
 type Starting = { readonly review: ReviewId; readonly n: DiveN };
 
 const keyOf = (review: ReviewId, n: DiveN): string => `${review}:${n}`;
-const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
 const turnsOf = (row: DiveRow): readonly DiveTurn[] => (row.facts.kind === "unstarted" || row.facts.kind === "talking" ? row.facts.turns : []);
 const invalid = (issues: readonly Issue[]): { readonly ok: false; readonly error: { readonly code: "validation_failed"; readonly message: string; readonly issues: readonly Issue[] } } => ({
   ok: false,
   error: { code: "validation_failed", message: `${issues.length} problem${issues.length === 1 ? "" : "s"} in ${DIVE_FILE}`, issues },
 });
 
-/**
- * What a status call's answer makes the dive's reading. An interval reading that is idle counts one more than the
- * reading before when both are idle on the same run, and 1 otherwise. A reading at once never adds to the count.
- */
-function readingOf(result: StatusResult, before: T3Reading | null, interval: boolean): T3Reading {
-  if (result.kind !== "ok") return { kind: result.kind };
-  if (runState(result.status) !== "idle") return { kind: "ok", status: result.status, idlePolls: 0 };
-  const sofar = before?.kind === "ok" && runState(before.status) === "idle" && before.status.latestRunId === result.status.latestRunId ? before.idlePolls : 0;
-  return { kind: "ok", status: result.status, idlePolls: interval ? sofar + 1 : sofar };
-}
-
 export class Dives {
   readonly #host: DivesHost;
   readonly #store: Store;
-  readonly #watch = new Map<string, DiveWatch>();
+  /** The poller's last reading of each dive's thread. A dive rests once `REST_POLLS` readings in a row give it one phase that waits on the user. */
+  readonly #watch: T3Watch<DivePhase>;
   /** The last message on its way to each dive's thread, which the next one waits behind. */
   readonly #chains = new Map<string, Promise<void>>();
   readonly #untold = new Set<Untold>();
   /** The starts in flight. `#launch` alone adds one and takes it out. */
   readonly #starting = new Set<Starting>();
-  #epochs = 0;
-  #polling = false;
 
   constructor(host: DivesHost) {
     this.#host = host;
     this.#store = host.store;
+    this.#watch = new T3Watch<DivePhase>({ bridge: host.bridge, closed: host.closed, track: host.track, log: host.log, rests: waitsOnUser, restPolls: REST_POLLS });
   }
 
   /**
@@ -214,7 +192,7 @@ export class Dives {
   // ---- reading ----
 
   #phase(row: DiveRow): DivePhase {
-    return divePhase(row.facts, this.#watch.get(keyOf(row.review, row.n))?.reading ?? null);
+    return divePhase(row.facts, this.#watch.reading(keyOf(row.review, row.n)));
   }
 
   /** Every dive of a review as it reads now, by number. Every reader takes a dive's phase from here. `tip` null gives `stale` false. */
@@ -455,7 +433,7 @@ export class Dives {
       if (!wrote) return;
       this.#forget(id, n);
       this.#host.changed(id);
-      if (sent.kind === "failed") return;
+      if (sent.kind !== "sent") return;
       this.#readNow(id, n);
     }
   }
@@ -472,7 +450,7 @@ export class Dives {
       if (this.#host.closed()) return;
       this.#untold.delete(one);
       const sent = await this.#host.bridge.send(thread, formatDroppedMessage(id, n)).catch((e: unknown): SendResult => ({ kind: "failed", error: reason(e) }));
-      if (sent.kind === "failed") this.#host.log(`couldn't tell dive ${n} of review ${id} that it was dropped: ${sent.error}`);
+      if (sent.kind !== "sent") this.#host.log(`couldn't tell dive ${n} of review ${id} that it was dropped: ${sent.error}`);
     });
   }
 
@@ -482,7 +460,7 @@ export class Dives {
    */
   dropped(rows: readonly DiveRow[]): void {
     for (const row of rows) {
-      this.#watch.delete(keyOf(row.review, row.n));
+      this.#watch.drop(keyOf(row.review, row.n));
       const thread = diveThread(row.facts);
       if (thread !== null) this.#tell(row.review, row.n, thread);
       this.#host.changed(row.review);
@@ -680,75 +658,51 @@ export class Dives {
 
   // ---- the poller ----
 
-  /**
-   * Drops the poller's reading of a dive and gives it a new epoch, so a status call still in flight for it is thrown
-   * away, and a dive at rest is polled again. Every write to a dive's rows but a link calls it.
-   */
-  #forget(id: ReviewId, n: DiveN): DiveWatch {
-    const watch: DiveWatch = { epoch: (this.#epochs += 1), reading: null, rest: null };
-    this.#watch.set(keyOf(id, n), watch);
-    return watch;
+  /** Drops the poller's reading of a dive, so a status call in flight for it is thrown away and a dive at rest is polled again. Every write to a dive's rows but a link calls it. */
+  #forget(id: ReviewId, n: DiveN): void {
+    this.#watch.forget(keyOf(id, n));
   }
 
-  /** One status call at once, after a start answers and after each send T3 took. Nothing waits for it, and it never counts toward a run's end or toward rest. */
+  /** One status call at once, after a start answers and after each send T3 took. */
   #readNow(id: ReviewId, n: DiveN): void {
     const row = this.#store.dive(id, n);
     if (row === null || row.facts.kind !== "talking") return;
-    this.#host.track(this.#read(id, n, row.facts.thread, false).catch((e: unknown) => this.#host.log(`a reading of dive ${n} of review ${id} was lost: ${reason(e)}`)));
+    this.#watch.readNow(this.#watched(row.review, row.n, row.facts.thread));
   }
 
   /**
-   * Asks T3 for a dive's status and takes the answer as its reading, unless the dive was written to while T3 answered.
-   * An answer about a thread the dive no longer has is thrown away too, since a poll takes its rows once and can reach
-   * a dive after Retry gave it a new thread. A link is stored from any answer that has one, thrown away or not, since a
-   * link says nothing about a run. The store's check on the thread keeps a lost thread's link off the thread Retry
-   * started in its place.
+   * A dive as the poller reads it. An answer about a thread the dive no longer has is thrown away, since a poll takes
+   * its rows once and can reach a dive after Retry gave it a new thread. The store's check on the thread keeps a lost
+   * thread's link off the thread Retry started in its place.
    */
-  async #read(id: ReviewId, n: DiveN, thread: ThreadId, interval: boolean): Promise<void> {
-    const key = keyOf(id, n);
-    // A dive with no memory gets one here, so the first poll after the app starts counts.
-    const epoch = (this.#watch.get(key) ?? this.#forget(id, n)).epoch;
-    const result = await this.#host.bridge.status(thread).catch((e: unknown): StatusResult => ({ kind: "unreachable", error: reason(e) }));
-    if (this.#host.closed()) return;
-    if (result.kind === "ok" && result.status.link !== null && this.#store.setDiveLink(id, n, thread, result.status.link)) this.#host.changed(id);
-    const watch = this.#watch.get(key);
-    const row = this.#store.dive(id, n);
-    if (watch === undefined || watch.epoch !== epoch || row === null || diveThread(row.facts) !== thread) return;
-    const before = divePhase(row.facts, watch.reading);
-    watch.reading = readingOf(result, watch.reading, interval);
-    const after = divePhase(row.facts, watch.reading);
-    if (interval) watch.rest = !waitsOnUser(after) ? null : { kind: after.kind, polls: watch.rest?.kind === after.kind ? watch.rest.polls + 1 : 1 };
-    if (JSON.stringify(before) !== JSON.stringify(after)) this.#host.changed(id);
+  #watched(id: ReviewId, n: DiveN, thread: ThreadId): Watched<DivePhase> {
+    return {
+      key: keyOf(id, n),
+      thread,
+      name: `dive ${n} of review ${id}`,
+      now: () => {
+        const row = this.#store.dive(id, n);
+        return row === null || diveThread(row.facts) !== thread ? null : (reading) => divePhase(row.facts, reading);
+      },
+      link: (link) => this.#store.setDiveLink(id, n, thread, link),
+      changed: () => this.#host.changed(id),
+    };
   }
 
   /**
    * The poller's tick. The sweep comes first and needs no dive to be polled. Then T3 is asked for the status of each
-   * dive that is in progress, has a thread, is in a review that is not settled, and is not at rest. A dive is at rest
-   * once `REST_POLLS` readings in a row gave it the same phase that waits on the user, and stays so until it is written to.
-   * A tick that finds the last one still asking does only the sweep.
+   * dive that is in progress, has a thread, is in a review that is not settled, and is not at rest. A dive that landed,
+   * was dropped or whose review was settled has left the set, and its memory goes with it.
    */
   async poll(): Promise<void> {
     if (this.#host.closed()) return;
     this.#sweep();
-    if (this.#polling) return;
-    this.#polling = true;
-    try {
-      const rows = this.#store.divesToPoll();
-      const polled = new Set(rows.map((row) => keyOf(row.review, row.n)));
-      // A dive that landed, was dropped or whose review was settled has left the set, and its memory goes with it.
-      for (const key of [...this.#watch.keys()]) if (!polled.has(key)) this.#watch.delete(key);
-      const due = rows.filter((row) => (this.#watch.get(keyOf(row.review, row.n))?.rest?.polls ?? 0) < REST_POLLS);
-      let next = 0;
-      const asker = async (): Promise<void> => {
-        for (let row = due[next++]; row !== undefined; row = due[next++]) {
-          const thread = diveThread(row.facts);
-          if (thread !== null) await this.#read(row.review, row.n, thread, true).catch((e: unknown) => this.#host.log(`a reading of dive ${row?.n} of review ${row?.review} was lost: ${reason(e)}`));
-        }
-      };
-      await Promise.all(Array.from({ length: Math.min(POLLS_AT_ONCE, due.length) }, asker));
-    } finally {
-      this.#polling = false;
-    }
+    await this.#watch.poll(() =>
+      this.#store.divesToPoll().flatMap((row) => {
+        const thread = diveThread(row.facts);
+        return thread === null ? [] : [this.#watched(row.review, row.n, thread)];
+      }),
+    );
   }
 
   /** Drops each dive in progress nested in a dive binned over `UNDO_MS` ago, and tells its thread. Until then Undo brings it back whole. */

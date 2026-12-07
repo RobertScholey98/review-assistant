@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   approvalOf,
+  chainRound,
   chainState,
+  formatRoundMessage,
+  roundStatus,
+  roundWords,
+  unanswered,
   rewritable,
   diveActions,
   diveBucket,
@@ -40,6 +45,7 @@ import type {
   Approval,
   BranchWork,
   ChainEntry,
+  ChainFacts,
   ChapterN,
   Delivery,
   DiveFacts,
@@ -53,6 +59,8 @@ import type {
   PathGroup,
   ReadingPath,
   ReviewId,
+  RoundN,
+  RoundStatus,
   T3Reading,
   Tally,
   ThreadId,
@@ -746,11 +754,122 @@ describe("a comment chain's state", () => {
   const reply = (seq: number): ChainEntry => ({ kind: "reply", seq, text: "Done in a1b2c3d.", thread: 1 as ThreadN, at: AT });
 
   it("is open while the user's words wait, waiting once a reply lands, and approved until the user writes again", () => {
-    expect(chainState({ approvedAt: null, entries: [request(1)] })).toBe("open");
-    expect(chainState({ approvedAt: null, entries: [request(1), reply(2)] })).toBe("waiting");
-    expect(chainState({ approvedAt: null, entries: [request(1), reply(2), request(3)] })).toBe("open");
-    expect(chainState({ approvedAt: AT, entries: [request(1), reply(2)] })).toBe("approved");
-    expect(chainState({ approvedAt: AT, entries: [request(1)] })).toBe("approved");
+    expect(chainState({ approvedAt: null, entries: [request(1)] }, null)).toBe("open");
+    expect(chainState({ approvedAt: null, entries: [request(1), reply(2)] }, null)).toBe("waiting");
+    expect(chainState({ approvedAt: null, entries: [request(1), reply(2), request(3)] }, null)).toBe("open");
+    expect(chainState({ approvedAt: AT, entries: [request(1), reply(2)] }, null)).toBe("approved");
+    expect(chainState({ approvedAt: AT, entries: [request(1)] }, null)).toBe("approved");
+  });
+
+  const sentIn = (seq: number, round: number): ChainEntry => ({ kind: "request", seq, text: "Name the reason in the banner.", round: round as RoundN, at: AT });
+
+  it("is working while the round of its latest request is being sent or worked on", () => {
+    expect(chainState({ approvedAt: null, entries: [sentIn(1, 1)] }, { kind: "sending" })).toBe("working");
+    expect(chainState({ approvedAt: null, entries: [sentIn(1, 1)] }, { kind: "working" })).toBe("working");
+    // A comment after the request leaves the author owing the reply.
+    expect(chainState({ approvedAt: null, entries: [sentIn(1, 1), { kind: "comment", seq: 2, text: "Also the toast.", at: AT }] }, { kind: "working" })).toBe("working");
+  });
+
+  it("is open again when its round was not sent, stopped, failed or was lost, and its round says which", () => {
+    const entries = [sentIn(1, 1)];
+    const reasons: RoundStatus[] = [{ kind: "unsent", error: "t3 did not answer within 15 s" }, { kind: "stopped" }, { kind: "failed" }, { kind: "lost" }];
+    expect(reasons.map((status) => [chainState({ approvedAt: null, entries }, status), chainRound(entries)])).toEqual([
+      ["open", 1],
+      ["open", 1],
+      ["open", 1],
+      ["open", 1],
+    ]);
+  });
+
+  it("goes by its latest request: one in the open round is open, whatever the round before is doing", () => {
+    const entries = [sentIn(1, 1), reply(2), request(3)];
+    expect([chainState({ approvedAt: null, entries }, null), chainRound(entries)]).toEqual(["open", null]);
+    expect(chainState({ approvedAt: null, entries: [sentIn(1, 1), reply(2)] }, { kind: "working" })).toBe("waiting");
+    expect(chainState({ approvedAt: AT, entries: [sentIn(1, 1)] }, { kind: "working" })).toBe("approved");
+  });
+});
+
+describe("a round's status", () => {
+  const AT = "2026-12-07T10:00:00.000Z";
+  const T3_ERROR = "t3 did not answer within 15 s";
+  const read = (fields: Partial<ThreadStatus> = {}, idlePolls = 0): T3Reading => ({ kind: "ok", status: { status: "running", activeRunId: "run:1", latestRunId: "run:1", pending: 0, link: null, ...fields }, idlePolls });
+  const idle = (idlePolls: number, word = "completed"): T3Reading => read({ status: word, activeRunId: null }, idlePolls);
+  const SENT: Delivery = { state: "sent", at: AT };
+
+  it("names each status from the delivery, the replies and the author's run", () => {
+    expect([
+      roundStatus({ state: "waiting" }, 2, null, false),
+      roundStatus({ state: "failed", error: T3_ERROR }, 2, null, false),
+      roundStatus(SENT, 2, null, false),
+      roundStatus(SENT, 2, read(), false),
+      roundStatus(SENT, 2, idle(2), false),
+      roundStatus(SENT, 2, idle(2, "failed"), false),
+      roundStatus(SENT, 2, { kind: "gone" }, false),
+      roundStatus(SENT, 0, idle(2, "failed"), false),
+    ]).toEqual([
+      { kind: "sending" },
+      { kind: "unsent", error: T3_ERROR },
+      { kind: "working" },
+      { kind: "working" },
+      { kind: "stopped" },
+      { kind: "failed" },
+      { kind: "lost" },
+      { kind: "answered" },
+    ]);
+  });
+
+  it("reads at work until two idle readings agree, while T3 doesn't answer, and while the author waits on the user in T3", () => {
+    expect([
+      roundStatus(SENT, 1, idle(1), false),
+      roundStatus(SENT, 1, read({ status: "preparing" }), false),
+      roundStatus(SENT, 1, { kind: "unreachable" }, false),
+      roundStatus(SENT, 1, read({ status: "completed", activeRunId: null, pending: 1 }, 2), false),
+    ]).toEqual([{ kind: "working" }, { kind: "working" }, { kind: "working" }, { kind: "working" }]);
+  });
+
+  it("reads stopped on a settled review while replies are owed, whatever the author's run, since nothing reads it", () => {
+    expect([roundStatus(SENT, 2, read(), true), roundStatus(SENT, 2, null, true), roundStatus(SENT, 0, read(), true), roundStatus({ state: "waiting" }, 2, null, true)]).toEqual([
+      { kind: "stopped" },
+      { kind: "stopped" },
+      { kind: "answered" },
+      { kind: "sending" },
+    ]);
+  });
+
+  it("counts the requests in a round that no reply follows, and none in an approved chain", () => {
+    const request = (seq: number, round: number | null): ChainEntry => ({ kind: "request", seq, text: "Rename it.", round: round as RoundN | null, at: AT });
+    const reply = (seq: number): ChainEntry => ({ kind: "reply", seq, text: "Done.", thread: 2 as ThreadN, at: AT });
+    const open = (...entries: ChainEntry[]): ChainFacts => ({ approvedAt: null, entries });
+    const chains = [open(request(1, 1), reply(2)), open(request(1, 1), request(2, 1)), open(request(1, 1), reply(2), request(3, 2)), open(request(1, null))];
+    expect([unanswered(chains, 1 as RoundN), unanswered(chains, 2 as RoundN), unanswered(chains, 3 as RoundN)]).toEqual([2, 1, 0]);
+    // The user approved a chain the author never replied in. It owes nothing.
+    expect(unanswered([...chains, { approvedAt: AT, entries: [request(1, 1), request(2, 1)] }], 1 as RoundN)).toBe(2);
+  });
+});
+
+describe("a round's message", () => {
+  const review = "r_8f2k3a" as ReviewId;
+
+  it("names the round on its first line, counts the chains, and closes the way a thread's first message does", () => {
+    expect(formatRoundMessage({ review, round: 2 as RoundN, chains: 3, cli: null, home: null })).toBe(
+      "[review] review r_8f2k3a · round 2\nThe user asks for changes in 3 comment chains.\n\nHandle with the use-review skill: run `review context r_8f2k3a`.",
+    );
+    expect(formatRoundMessage({ review, round: 1 as RoundN, chains: 1, cli: "C:\\Apps\\review\\cli.js", home: "D:\\review-home" }).split("\n")).toEqual([
+      "[review] review r_8f2k3a · round 1",
+      "The user asks for changes in 1 comment chain.",
+      "",
+      "Handle with the use-review skill: run `review context r_8f2k3a`.",
+      'If `review` is not on your PATH, run it as `node "C:\\Apps\\review\\cli.js"`.',
+      "Set REVIEW_HOME=D:\\review-home on every review command.",
+    ]);
+  });
+
+  it("shows the start of a request on one line", () => {
+    expect([roundWords("Name the reason\n\n  in the banner. "), roundWords("w".repeat(81)), roundWords(`${"w".repeat(78)} and more`)]).toEqual([
+      "Name the reason in the banner.",
+      `${"w".repeat(79)}…`,
+      `${"w".repeat(78)}…`,
+    ]);
   });
 });
 

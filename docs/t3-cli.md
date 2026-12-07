@@ -12,11 +12,11 @@ A second run of 2026-11-21, against the same `t3 v0.1.12-nightly.20261120.5009`,
 
 The bridge runs three commands:
 
-1. `t3 thread start`, when Rob starts a thread or a dive. It starts the thread and prints its id.
-2. `t3 thread show`, for two things. One is a thread's link. For a review thread it runs right after a start that succeeded, when an agent attaches its own thread with `review new --thread`, and again each time the app starts for a thread that still has no link. The other is the status of a dive's thread while the dive is in progress, which also gives the dive its link.
-3. `t3 thread send`, for every message a thread gets after its first. Settling a review sends one to each T3 thread the settle closes. A dive's thread is sent Rob's answers and words, a retry, and the message that says the dive was dropped.
+1. `t3 thread start`, when Rob starts a thread or a dive, and when a round finds the review with no author or with one T3 no longer has. It starts the thread and prints its id.
+2. `t3 thread show`, for two things. One is a thread's link. For a review thread it runs right after a start that succeeded, when an agent attaches its own thread with `review new --thread`, and again each time the app starts for a thread that still has no link. The other is the status of a dive's thread while the dive is in progress, which also gives the dive its link, and of the review's author while a round it was sent owes replies.
+3. `t3 thread send`, for every message a thread gets after its first. Settling a review sends one to each T3 thread the settle closes. A dive's thread is sent Rob's answers and words, a retry, and the message that says the dive was dropped. The review's author is sent each round.
 
-For a review thread the app asks T3 for the link and nothing else. It follows the thread's branch in git, and Rob follows the thread in T3. For a dive's thread it also asks for the status, and only the status. It never reads a message from T3. A dive's question reaches the app through `review ask`, and its answer through `review dive`.
+For a review thread the app asks T3 for the link and nothing else, except the author, whose status it also reads while a round owes replies. It follows the thread's branch in git, and Rob follows the thread in T3. For a dive's thread it also asks for the status, and only the status. It never reads a message from T3. A dive's question reaches the app through `review ask`, and its answer through `review dive`.
 
 Everything else on this page is not used by the app. Those facts stay because they were observed, and each is marked.
 
@@ -70,9 +70,9 @@ For a review thread the bridge reads one field, `thread.link`. The link opens th
 - The app asks again each time it starts. It takes each thread that has a T3 id and no link, one at a time, and leaves out settled reviews and threads it stores as closed. It doesn't ask again while it runs. A dive that has a thread and no link is asked the same way, unless it was dropped.
 - `thread start` doesn't print the link, which is why this call exists.
 
-### Used for a dive in progress
+### Used for a dive in progress, and for a round's author
 
-The same command gives the status of a dive's thread. The bridge's `status` reads four more fields, and stores none of them:
+The same command gives the status of a dive's thread, and of the review's author while a round owes replies. The bridge's `status` reads four more fields, and stores none of them:
 
 - `thread.status`. `preparing` and `running` are a run at work. The app reads any other word as idle once `activeRunId` is null, and `failed` then says the run failed. M2: the first `show` after a start read `preparing`, and about 5.6 s later `running`. M3: when the agent's reply was in, it read `waiting` for about 0.9 s with `activeRunId` still set, then `completed`. Carried over: `failed`, and `starting` while a new run spins up.
 - `thread.activeRunId`, the run in progress, and null when no run is. M6: in every reading taken, null meant that no run was running and none was queued. So the app reads a thread as idle only when it is null.
@@ -85,6 +85,7 @@ How the app asks:
 - Each call gets 5 s. `--messages 1` stays on the command, and the bridge parses no message.
 - The app asks every 3 seconds, for each dive that is in progress, has a thread, and is in a review that is not settled. At most four calls run at once. It also asks once right after a start answers and after each send that succeeds.
 - A dive that has read the same way for 20 polls in a row while it waits on Rob is left alone until something is written to it. So a dive Rob forgot costs no `t3` process.
+- The author is asked on the same interval, once for all the rounds it owes replies, while a sent round in a review that is not settled has a request with no reply. A round that reads stopped, failed or lost is left alone after that one reading, until Rob's Retry sends it again. Rounds and dives share the poller's code, and each keeps its own memory and its own limit of four calls.
 - M7: `show` for an id T3 does not have exits 1 with `Thread <id> is no longer available.` The bridge reads that as gone, and the dive reads as lost. Any other failure, a timeout, or an answer it can't read is unreachable, which says nothing about a run. Neither is stored.
 - A run counts as ended after two polls in a row read idle on the same `latestRunId`, 3 s apart. A reading made right after a send doesn't count toward the two.
 
@@ -100,7 +101,7 @@ Observed: a missing or deleted thread exits 1 and prints `Thread <id> is no long
 
 ## `t3 thread send <thread> <message|->`
 
-Used by the app for every message a thread gets after its first: the settled message, and what a dive's thread is sent.
+Used by the app for every message a thread gets after its first: the settled message, what a dive's thread is sent, and each round the review's author is sent.
 
 Observed from `--help`: a busy thread gets the message as its next turn, and nothing is interrupted. `--wait` exits 1 if the run fails and 2 if the agent waits for an answer. `-` reads the message from stdin.
 
@@ -108,7 +109,7 @@ Observed on 2026-11-21: `t3 thread send <id> -` with the message on stdin printe
 
 - M4: to an idle thread, `send` prints `Sent.` With `--json` it prints `{ "threadId", "link", "messageId", "runId", "status": "starting", "delivery": "started" }`. A `show` 0.4 s later read `running` with both run ids naming the new run. No `preparing` was seen after a send.
 - M5: to a busy thread, `send` prints `Queued.`, and with `--json` `"status": "queued", "delivery": "queued"` with the `runId` the message will run as. `show` then read `activeRunId` naming the run in progress and `latestRunId` naming the queued one. When the run in progress ended, the status read `waiting` with `activeRunId` still naming it, and within about 0.9 s `running` with `activeRunId` naming the queued run. No reading between the two had `activeRunId: null`.
-- M7: `send` to an id T3 does not have exits 1 with `Thread <id> was not found.`
+- M7: `send` to an id T3 does not have exits 1 with `Thread <id> was not found.` The bridge reads a failed send as gone when its output has that sentence for the thread it sent to, and keeps T3's words as the error. Other words that say "not found" read as a failure. A round that finds its author gone starts a new author with the round as its first message. A dive's send and the settled message treat gone as any failure.
 
 Review Assistant runs this with the message on stdin:
 

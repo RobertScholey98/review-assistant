@@ -20,6 +20,7 @@ import {
   isOpen,
   itemStatus,
   mergedIntoBase,
+  noTipCheckout,
   readingPath,
   tally,
   threadBranch,
@@ -27,9 +28,11 @@ import {
   threadTitle,
 } from "./machines";
 import { applyPrefs, prefRows, readPrefs, type UiPrefs, type UiPrefsPatch } from "./prefs";
+import { Rounds } from "./rounds";
 import { Store, type ItemRow, type ProjectRow, type ThreadRow } from "./store";
 import {
   fail,
+  reason,
   IMAGE_TYPES,
   issue,
   ok,
@@ -83,6 +86,7 @@ import {
   type ThreadId,
   type ThreadMode,
   type ThreadN,
+  type ThreadPurpose,
   type ThreadPhase,
   type ThreadScope,
   type ThreadView,
@@ -148,6 +152,8 @@ const SETTLED = "settled";
 const SETTLED_TO_AGENT = "This review is settled. The user brings it back before anything more is committed to it.";
 /** What a dive's agent is told when it would write an item. */
 const DIVE_WRITES_NO_ITEM = "A dive's thread answers a question. It writes no item.";
+/** What a review thread's commit note says. A thread that writes the review's items says what it wrote, and one that changes code says what changed. */
+const NOTE_SAYS: Readonly<Record<ThreadPurpose, string>> = { generate: "what you wrote", cover: "what you wrote", tighten: "what you wrote", general: "what changed", rounds: "what changed" };
 
 const samePath = (a: string, b: string): boolean => {
   const norm = (p: string) => (process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p));
@@ -210,6 +216,8 @@ export class Reviews {
   readonly #dives: Dives;
   /** The user's comment chains. */
   readonly #chains: Chains;
+  /** The rounds that take the chains' requests to the review's author, and the poller that reads the author. */
+  readonly #rounds: Rounds;
   #ticking = false;
   #closed = false;
 
@@ -240,6 +248,21 @@ export class Reviews {
       tip: (review, project) => this.#liveOf(review, project, true),
       item: (review, item) => this.#itemContent(review, item),
     });
+    this.#rounds = new Rounds({
+      store: this.#store,
+      bridge: this.#bridge,
+      cli: options.cli ?? null,
+      agentHome: options.agentHome ?? null,
+      now: () => this.#now(),
+      log: (line) => this.#log(line),
+      closed: () => this.#closed,
+      track: (work) => this.#track(work),
+      changed: (review) => this.#changed(review),
+      tip: (review, project) => this.#liveOf(review, project, true),
+      start: async (review, project, input) => this.#startFromFolders(project, await this.#startFolders(review, project), input),
+      link: (review, n, thread) => this.#storeLink(review, n, thread).catch(() => undefined),
+      settled: (review, closed) => this.#tellSettled(review, [closed]),
+    });
     this.#cli = options.cli ?? null;
     this.#agentHome = options.agentHome ?? null;
     this.#now = options.now ?? (() => new Date());
@@ -258,6 +281,7 @@ export class Reviews {
       if (row.threadId === null && row.error === null) service.#store.updateThread(row.review, row.n, { error: unanswered });
     }
     service.#dives.reopen();
+    service.#rounds.reopen();
     service.#askForLinks();
     return service;
   }
@@ -336,7 +360,7 @@ export class Reviews {
       ]);
       return { git, files, tipBlobs, heads, tipCheckout };
     } catch (e) {
-      return NO_GIT(`Git couldn't read the repository at ${repo}: ${e instanceof Error ? e.message : String(e)}`);
+      return NO_GIT(`Git couldn't read the repository at ${repo}: ${reason(e)}`);
     }
   }
 
@@ -592,6 +616,7 @@ export class Reviews {
       tally: tally(listings),
       tipCheckout: live.tipCheckout,
       defaultMode: this.#prefs().threadMode,
+      rounds: this.#rounds.view(review, new Map(items.map(({ row, content }) => [row.id, content.title]))),
     });
   }
 
@@ -631,7 +656,7 @@ export class Reviews {
       draft: this.#store.draft(id, itemId),
       dives: this.#dives.views(review, itemId, live),
       lastDive: this.#store.lastDiveN(id),
-      chains: this.#chains.views(id, itemId),
+      chains: this.#chains.views(id, itemId, this.#rounds.statuses(review)),
     });
   }
 
@@ -684,7 +709,7 @@ export class Reviews {
       const text = change.binary ? null : await this.#git.diff(repo, from, sha, change.path, change.from);
       return ok({ path: change.path, text, from: review.tip, to: work.branch });
     } catch (e) {
-      return fail("git_unavailable", e instanceof Error ? e.message : String(e));
+      return fail("git_unavailable", reason(e));
     }
   }
 
@@ -755,6 +780,8 @@ export class Reviews {
         settles: false,
         createdAt: review.createdAt,
       });
+      // The thread that writes the review is the one its rounds go to.
+      this.#store.setAuthor(review.id, next);
       return next;
     });
     this.#changed(review.id);
@@ -786,7 +813,7 @@ export class Reviews {
   #start(review: ReviewSummary, project: ProjectRow, live: Live, scope: ThreadScope, message: string, mode: ThreadMode, settles = false): Result<ThreadN> {
     if (live.git.kind !== "ok") return fail("git_unavailable", live.git.reason);
     if (mode === "tip" && live.tipCheckout === null) {
-      return fail("invalid_action", `No checkout has ${review.tip} out, so a thread can't work on it directly. Start it in its own worktree.`);
+      return fail("invalid_action", `${noTipCheckout(review.tip)} Start it in its own worktree.`);
     }
     const itemTitle = scope.kind === "item" ? (this.#items(review.id).find((i) => i.row.id === scope.item)?.content.title ?? null) : null;
     if (scope.kind === "item" && itemTitle === null) return fail("not_found", `review ${review.id} has no item ${scope.item}`);
@@ -840,7 +867,7 @@ export class Reviews {
       const thread = this.#closed ? null : this.#store.thread(id, n);
       if (thread === null || thread.threadId !== null || thread.error !== null) return;
       if (thread.state !== "starting" && thread.state !== "closed") return;
-      const error = e instanceof Error ? e.message : String(e);
+      const error = reason(e);
       this.#store.updateThread(id, n, thread.state === "starting" ? { state: "start_failed", error } : { error });
       this.#changed(id);
     });
@@ -868,7 +895,12 @@ export class Reviews {
     }
     // The id T3 gave is stored before git or T3 is asked anything more, so an app that quits while one of them answers
     // still knows the thread started, and offers no second start of it.
-    this.#store.updateThread(id, n, { threadId: result.thread, ...(closed() ? {} : { state: "started" as const }), error: null, activeAt: this.#at() });
+    this.#store.transaction(() => {
+      this.#store.updateThread(id, n, { threadId: result.thread, ...(closed() ? {} : { state: "started" as const }), error: null, activeAt: this.#at() });
+      // A thread that writes the review becomes its author once T3 started it, closed or not, so a review's rounds go to
+      // the newest one.
+      if (row.purpose === "generate" && row.item === null) this.#store.setAuthor(id, n);
+    });
     // A worktree start made a branch, which the last reading of the repo doesn't have.
     this.#live.delete(id);
     this.#changed(id);
@@ -962,8 +994,8 @@ export class Reviews {
         if (this.#store.review(id) !== null && this.#store.thread(id, one.n)?.state !== "closed") continue;
         const sent = await this.#bridge
           .send(one.thread, formatSettledMessage({ review: id, thread: one.n }))
-          .catch((e: unknown): SendResult => ({ kind: "failed", error: e instanceof Error ? e.message : String(e) }));
-        if (sent.kind === "failed") this.#log(`couldn't tell thread ${one.n} of review ${id} that the review is settled: ${sent.error}`);
+          .catch((e: unknown): SendResult => ({ kind: "failed", error: reason(e) }));
+        if (sent.kind !== "sent") this.#log(`couldn't tell thread ${one.n} of review ${id} that the review is settled: ${sent.error}`);
       }
     };
     this.#track(run());
@@ -996,6 +1028,11 @@ export class Reviews {
    */
   pollDives(): Promise<void> {
     return this.#dives.poll();
+  }
+
+  /** The rounds' poller, which reads each author a sent round still owes replies. It reads T3 alone, as the dives' poller does. */
+  pollRounds(): Promise<void> {
+    return this.#rounds.poll();
   }
 
   async #watchGit(id: ReviewId, now: number): Promise<void> {
@@ -1197,7 +1234,11 @@ export class Reviews {
         return this.#dives.act(review, action);
       case "request_chain":
       case "approve_chain":
+      case "withdraw_chain":
         return this.#chains.act(review, action);
+      case "send_round":
+      case "retry_round":
+        return this.#rounds.act(review, project, action);
     }
   }
 
@@ -1240,7 +1281,7 @@ export class Reviews {
         try {
           rmSync(this.#blobFile(hash), { force: true });
         } catch (e) {
-          this.#log(`couldn't remove the image file ${hash} of the deleted review ${id}: ${e instanceof Error ? e.message : String(e)}`);
+          this.#log(`couldn't remove the image file ${hash} of the deleted review ${id}: ${reason(e)}`);
         }
       }
       this.#live.delete(id);
@@ -1305,7 +1346,7 @@ export class Reviews {
             : []
           : loaded !== null
             ? [`review pull ${id} --item ${loaded.row.id}`, `review commit ${id} --note "<what changed>"`]
-            : [`review pull ${id}`, `review commit ${id} --note "<${scope?.kind === "review" && scope.purpose !== "general" ? "what you wrote" : "what changed"}>"`];
+            : [`review pull ${id}`, `review commit ${id} --note "<${scope?.kind === "review" ? NOTE_SAYS[scope.purpose] : "what changed"}>"`];
     return ok({
       review,
       repoPath: project.repoPath,

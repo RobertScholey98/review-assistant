@@ -67,6 +67,7 @@ export const parseChapterN = positiveInt<ChapterN>();
 export const parseThreadN = positiveInt<ThreadN>();
 export const parseDiveN = positiveInt<DiveN>();
 export const parseChainN = positiveInt<ChainN>();
+export const parseRoundN = positiveInt<RoundN>();
 /** The most characters of a selection a dive keeps. */
 export const DIVE_QUOTE_MAX = 2000;
 
@@ -140,6 +141,8 @@ export const fail = (code: Exclude<FailureCode, "validation_failed">, message: s
   ok: false,
   error: { code, message },
 });
+/** What went wrong, in the words a thrown value carries. */
+export const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 // ---- what an agent writes: a review's chapters and items ----
 
@@ -282,7 +285,11 @@ export type WireFiles = Readonly<Record<string, WireFile>>;
 
 export type StartResult = { readonly kind: "started"; readonly thread: ThreadId } | { readonly kind: "failed"; readonly error: string };
 
-export type SendResult = { readonly kind: "sent" } | { readonly kind: "failed"; readonly error: string };
+/** `gone` is a thread T3 no longer has, with T3's own words for it. */
+export type SendResult =
+  | { readonly kind: "sent" }
+  | { readonly kind: "gone"; readonly error: string }
+  | { readonly kind: "failed"; readonly error: string };
 
 export type StartInput = {
   /** A folder inside the T3 project. The CLI runs there and names the project as `.`, so no path reaches a command line. */
@@ -309,13 +316,13 @@ export type StatusResult = { readonly kind: "ok"; readonly status: ThreadStatus 
 
 /**
  * The only way the app talks to T3: it starts a thread, asks where its page is, sends it a message, and asks a dive's
- * thread for its status. `src/core/bridge/t3.ts` implements it over the `t3` CLI.
+ * thread or the review's author for its status. `src/core/bridge/t3.ts` implements it over the `t3` CLI.
  */
 export interface AgentBridge {
   start(input: StartInput): Promise<StartResult>;
   /** The page that opens the thread in T3, or null when T3 doesn't say. */
   link(thread: ThreadId): Promise<string | null>;
-  /** One more message to a thread, which a busy thread takes as its next turn. */
+  /** One more message to a thread, which a busy thread takes as its next turn. It says when T3 no longer has the thread. */
   send(thread: ThreadId, message: string): Promise<SendResult>;
   /** One `thread show`, read for the thread's status alone. */
   status(thread: ThreadId): Promise<StatusResult>;
@@ -381,7 +388,9 @@ export type ThreadPurpose =
   | "cover"
   /** Rewrite the items that run long or break the voice rules, and write the reading order when the review has none. It changes no code. */
   | "tighten"
-  | "general";
+  | "general"
+  /** Make the changes the user's rounds ask for. A send starts one when the review has no author, or T3 lost it. */
+  | "rounds";
 
 export type ThreadScope = { readonly kind: "item"; readonly item: ItemId } | { readonly kind: "review"; readonly purpose: ThreadPurpose };
 
@@ -485,7 +494,7 @@ export type DiveFacts =
   | { readonly kind: "dropped"; readonly at: string; readonly thread: ThreadId | null };
 
 /**
- * The poller's last reading of a dive's thread, kept in memory. `idlePolls` counts the interval's readings in a row
+ * The poller's last reading of a dive's thread or of a review's author, kept in memory. `idlePolls` counts the interval's readings in a row
  * that were idle on the same `latestRunId`.
  */
 export type T3Reading = { readonly kind: "ok"; readonly status: ThreadStatus; readonly idlePolls: number } | { readonly kind: "gone" } | { readonly kind: "unreachable" };
@@ -599,17 +608,64 @@ export type ChainFacts = {
 /** Whose move a chain waits on: the user's words no agent has yet, an agent's, the user's look at a reply, or nobody's. */
 export type ChainState = "open" | "working" | "waiting" | "approved";
 
+/**
+ * Where a sent round stands, from its delivery, its requests' replies and the poller's last reading of the author's
+ * thread. `roundStatus` in `machines.ts` derives it, and nothing stores it.
+ */
+export type RoundStatus =
+  /** The app is sending it to the author, or starting an author with it. */
+  | { readonly kind: "sending" }
+  /** T3 refused it, or the app closed while sending it. Retry sends it again. */
+  | { readonly kind: "unsent"; readonly error: string }
+  /** The author has it and owes replies, as far as the app can tell. */
+  | { readonly kind: "working" }
+  /** The author's run ended with requests unanswered. */
+  | { readonly kind: "stopped" }
+  /** The author's run ended, and T3 says it failed. */
+  | { readonly kind: "failed" }
+  /** T3 no longer has the author's thread. Retry starts a new author with the round. */
+  | { readonly kind: "lost" }
+  /** Every request in it has a reply. */
+  | { readonly kind: "answered" };
+
 /** A chain as the window draws it on its item. */
 export type ChainView = {
   readonly n: ChainN;
   readonly anchor: ItemAnchor;
   readonly state: ChainState;
   readonly entries: readonly ChainEntry[];
+  /**
+   * The sent round of the chain's latest request, and how it stands. Null while that request waits in the open round,
+   * or the chain has none. A chain whose round is unsent, stopped, failed or lost is open again, and this says why.
+   */
+  readonly round: { readonly n: RoundN; readonly status: RoundStatus } | null;
   readonly createdAt: string;
 };
 
 /** The user's first words in a new chain, and what the chain is about. */
 export type ChainFrom = { readonly about: ChainAnchor; readonly text: string };
+
+// ---- rounds ----
+
+/** One row of a round: a chain with a request in it. */
+export type RoundChain = {
+  readonly chain: ChainN;
+  /** The chain's item, or null for a chain about the whole review. `title` is null once the item was removed. */
+  readonly item: { readonly id: ItemId; readonly title: string | null } | null;
+  /** The start of the chain's latest request in the round, on one line. */
+  readonly words: string;
+  readonly state: ChainState;
+};
+
+/** A sent round that is underway: a request in it has no reply yet. */
+export type RoundView = { readonly n: RoundN; readonly status: RoundStatus; readonly chains: readonly RoundChain[] };
+
+export type ReviewRounds = {
+  /** The open round: each chain with a request no send has taken, by chain number. */
+  readonly open: readonly RoundChain[];
+  /** Each round underway, oldest first. An answered round is in neither list. */
+  readonly underway: readonly RoundView[];
+};
 
 // ---- what the window reads ----
 
@@ -722,6 +778,7 @@ export type ReviewView = {
   readonly tipCheckout: string | null;
   /** The mode the composer starts on: the user's last choice. */
   readonly defaultMode: ThreadMode;
+  readonly rounds: ReviewRounds;
 };
 
 /** One writing of an item's words. */
@@ -793,7 +850,13 @@ export type UserAction =
   /** The user's next words in a chain, as a request in the open round. Words in an approved chain clear the approval. */
   | { readonly kind: "request_chain"; readonly chain: ChainN; readonly text: string }
   /** Resolves a chain. Nothing else does. */
-  | { readonly kind: "approve_chain"; readonly chain: ChainN };
+  | { readonly kind: "approve_chain"; readonly chain: ChainN }
+  /** Takes a chain out of the open round. Its requests there become plain comments, and the chain stays. */
+  | { readonly kind: "withdraw_chain"; readonly chain: ChainN }
+  /** Sends the open round to the review's author as one message, or starts an author with it. */
+  | { readonly kind: "send_round" }
+  /** Sends a round that is unsent, stopped, failed or lost again. */
+  | { readonly kind: "retry_round"; readonly round: RoundN };
 
 /** The New review dialog: a review the app creates empty and hands to a new T3 thread to write. */
 export type NewReviewInput = {

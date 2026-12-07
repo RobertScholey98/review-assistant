@@ -86,7 +86,7 @@ export class FakeBridge implements AgentBridge {
   async send(thread: ThreadId, message: string): Promise<SendResult> {
     if (this.sendMode === "hang") await new Promise<void>((resolve) => this.#held.push(resolve));
     if (this.sendMode === "fail") return { kind: "failed", error: "t3 did not answer within 15 s" };
-    if (this.statuses.get(thread)?.kind === "gone") return { kind: "failed", error: `Thread ${thread} was not found.` };
+    if (this.statuses.get(thread)?.kind === "gone") return { kind: "gone", error: `Thread ${thread} was not found.` };
     this.sent.push({ thread, message });
     if (this.sendStartsRun) {
       const ordinal = (this.#runs.get(thread) ?? 0) + 1;
@@ -124,7 +124,7 @@ export class FakeBridge implements AgentBridge {
     this.#change(thread, (status) => ({ ...status, pending: count }));
   }
 
-  /** T3 no longer has the thread: its status answers gone, and a send to it fails as T3's does. */
+  /** T3 no longer has the thread: its status answers gone, and a send to it reads gone with T3's words. */
   gone(thread: ThreadId): void {
     this.statuses.set(thread, { kind: "gone" });
   }

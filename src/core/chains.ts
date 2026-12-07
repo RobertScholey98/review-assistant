@@ -4,7 +4,7 @@
  * hands them in. A chain starts nothing in T3. Its rows store facts only, and `chainState` derives its state on each read.
  */
 import { SETTLED_REFUSAL, WORDS_MAX, type TipReading } from "./dives";
-import { chainState } from "./machines";
+import { chainRound, chainState } from "./machines";
 import type { ProjectRow, Store } from "./store";
 import {
   DIVE_QUOTE_MAX,
@@ -19,6 +19,8 @@ import {
   type Result,
   type ReviewId,
   type ReviewSummary,
+  type RoundN,
+  type RoundStatus,
   type UserAction,
 } from "./types";
 
@@ -37,7 +39,7 @@ export type ChainsHost = {
   readonly item: (review: ReviewId, item: ItemId) => ItemContent<unknown> | null;
 };
 
-type ChainAction = Extract<UserAction, { readonly kind: "request_chain" | "approve_chain" }>;
+type ChainAction = Extract<UserAction, { readonly kind: "request_chain" | "approve_chain" | "withdraw_chain" }>;
 
 /** The user's words trimmed, or null when there are none or too many. */
 const wordsOf = (text: string): string | null => {
@@ -58,11 +60,17 @@ export class Chains {
     return this.#host.now().toISOString();
   }
 
-  /** An item's chains as its page draws them, by number. A chain whose item was removed shows on no later item of the same id. */
-  views(review: ReviewId, item: ItemId): ChainView[] {
-    return this.#store.itemChains(review, item).flatMap(({ n, anchor, facts, createdAt }): ChainView[] =>
-      anchor.kind === "review" ? [] : [{ n, anchor, state: chainState(facts), entries: facts.entries, createdAt }],
-    );
+  /**
+   * An item's chains as its page draws them, by number, read against how the review's rounds stand. A chain whose item
+   * was removed shows on no later item of the same id.
+   */
+  views(review: ReviewId, item: ItemId, rounds: ReadonlyMap<RoundN, RoundStatus>): ChainView[] {
+    return this.#store.itemChains(review, item).flatMap(({ n, anchor, facts, createdAt }): ChainView[] => {
+      if (anchor.kind === "review") return [];
+      const round = chainRound(facts.entries);
+      const status = round === null ? null : (rounds.get(round) ?? null);
+      return [{ n, anchor, state: chainState(facts, status), entries: facts.entries, round: round === null || status === null ? null : { n: round, status }, createdAt }];
+    });
   }
 
   /**
@@ -126,6 +134,10 @@ export class Chains {
       case "approve_chain": {
         if (row.facts.approvedAt !== null) return ok(null);
         this.#store.setChainApproved(id, row.n, this.#at());
+        break;
+      }
+      case "withdraw_chain": {
+        if (this.#store.withdrawChain(id, row.n) === 0) return fail("invalid_action", `Chain ${row.n} has no request in the open round.`);
         break;
       }
     }

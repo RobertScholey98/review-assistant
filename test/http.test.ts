@@ -30,6 +30,7 @@ import type {
   ReviewId,
   ReviewListing,
   ReviewView,
+  RoundN,
   UserAction,
   ThreadId,
   WireFile,
@@ -4828,5 +4829,308 @@ describe("comment chains", () => {
     expect(rows(ctx, "SELECT review_id, n FROM chain")).toEqual([{ review_id: kept, n: 1 }]);
     expect(rows(ctx, "SELECT review_id, chain_n, seq FROM chain_entry")).toEqual([{ review_id: kept, chain_n: 1, seq: 1 }]);
     expect(await bad(startChain(ctx, doomed))).toMatchObject({ status: 404, code: "not_found" });
+  });
+});
+
+describe("rounds", () => {
+  const ITEM = "app-constants" as ItemId;
+  /** The thread `review new --thread` attached, which writes the review and so is its author. */
+  const AUTHOR = "5a000000-0000-4000-8000-0000000000aa" as ThreadId;
+  /** The first thread the fake T3 starts. */
+  const STARTED = "f0000000-0000-4000-8000-000000000001" as ThreadId;
+  const SETTLED = { status: 409, code: "invalid_action", message: "This review is settled. Bring it back first." };
+  const CLOSED_MID_SEND = "Review Assistant closed while sending this. T3 may already have it. Look in T3 before retrying.";
+  const T3_ERROR = "t3 did not answer within 15 s";
+
+  /** `seeded` with the author attached, which T3 has, idle. */
+  async function authored(ctx: Ctx): Promise<ReviewId> {
+    ctx.bridge.statuses.set(AUTHOR, { kind: "ok", status: { status: "completed", activeRunId: null, latestRunId: null, pending: 0, link: null } });
+    return seeded(ctx, AUTHOR);
+  }
+  const startChain = (ctx: Ctx, id: ReviewId, about: ChainAnchor, text: string) => good(ui<{ chain: number }>(ctx, "POST", `/v1/ui/reviews/${id}/chains`, { about, text }));
+  /** Two chains in the open round: one on the first item with two requests, and one about the whole review. */
+  async function twoChains(ctx: Ctx, id: ReviewId): Promise<void> {
+    await startChain(ctx, id, { kind: "item", item: ITEM }, "Name the reason in the banner.");
+    await startChain(ctx, id, { kind: "review" }, "Order the chapters\nby risk.");
+    await act(ctx, id, { kind: "request_chain", chain: 1 as ChainN, text: "And say what b must fit." });
+  }
+  const send = async (ctx: Ctx, id: ReviewId) => {
+    await act(ctx, id, { kind: "send_round" });
+    await ctx.server.service.idle();
+  };
+  const retry = async (ctx: Ctx, id: ReviewId, round: number) => {
+    await act(ctx, id, { kind: "retry_round", round: round as RoundN });
+    await ctx.server.service.idle();
+  };
+  const roundsOf = async (ctx: Ctx, id: ReviewId) => (await view(ctx, id)).rounds;
+  const statusOf = async (ctx: Ctx, id: ReviewId) => (await roundsOf(ctx, id)).underway.map((r) => [r.n, r.status]);
+  const chainStates = async (ctx: Ctx, id: ReviewId) => (await itemView(ctx, id, ITEM)).chains.map((c) => [c.n, c.state, c.round]);
+  const poll = (ctx: Ctx) => ctx.server.service.pollRounds();
+  const polls = async (ctx: Ctx, count: number) => {
+    for (let i = 0; i < count; i += 1) await poll(ctx);
+  };
+  /** No route writes an agent's reply yet, so one is written as the author's will be. */
+  function reply(ctx: Ctx, id: ReviewId, chain: number, thread = 1): void {
+    const db = new DatabaseSync(dbFile(ctx.home));
+    const seq = Number((db.prepare("SELECT max(seq) AS seq FROM chain_entry WHERE review_id = ? AND chain_n = ?").get(id, chain) as { seq: number }).seq) + 1;
+    db.prepare("INSERT INTO chain_entry(review_id, chain_n, seq, who, kind, text, thread_n, created_at) VALUES (?, ?, ?, 'agent', 'reply', 'Done in a1b2c3d.', ?, ?)").run(id, chain, seq, thread, new Date().toISOString());
+    db.close();
+  }
+  const ending = (ctx: Ctx) => `\nIf \`review\` is not on your PATH, run it as \`node "${cliPath()}"\`.\nSet REVIEW_HOME=${resolve(ctx.home)} on every review command.`;
+  const message = (ctx: Ctx, id: ReviewId, round: number, chains: string) =>
+    `[review] review ${id} · round ${round}\nThe user asks for changes in ${chains}.\n\nHandle with the use-review skill: run \`review context ${id}\`.${ending(ctx)}`;
+  const ROW_1 = { chain: 1, item: { id: ITEM, title: "Constants grow a fourth" }, words: "And say what b must fit." };
+  const ROW_2 = { chain: 2, item: null, words: "Order the chapters by risk." };
+
+  it("lists the open round, sends it to the author as one message, and reads the chains it took as working", async () => {
+    const ctx = await setup();
+    const id = await authored(ctx);
+    await twoChains(ctx, id);
+    expect(await roundsOf(ctx, id)).toEqual({ open: [{ ...ROW_1, state: "open" }, { ...ROW_2, state: "open" }], underway: [] });
+
+    await send(ctx, id);
+    expect(ctx.bridge.sent).toEqual([{ thread: AUTHOR, message: message(ctx, id, 1, "2 comment chains") }]);
+    expect(await roundsOf(ctx, id)).toEqual({ open: [], underway: [{ n: 1, status: { kind: "working" }, chains: [{ ...ROW_1, state: "working" }, { ...ROW_2, state: "working" }] }] });
+    expect(await chainStates(ctx, id)).toEqual([[1, "working", { n: 1, status: { kind: "working" } }]]);
+    expect(rows(ctx, "SELECT n, author_n, sent_at IS NOT NULL AS sent, send_error FROM round")).toEqual([{ n: 1, author_n: 1, sent: 1, send_error: null }]);
+    expect(rows(ctx, "SELECT chain_n, seq, kind, round_n FROM chain_entry ORDER BY chain_n, seq")).toEqual([
+      { chain_n: 1, seq: 1, kind: "request", round_n: 1 },
+      { chain_n: 1, seq: 2, kind: "request", round_n: 1 },
+      { chain_n: 2, seq: 1, kind: "request", round_n: 1 },
+    ]);
+    // The author was asked at once how its run stands, and no thread started.
+    expect([ctx.bridge.asked, ctx.bridge.started, rows(ctx, `SELECT author_n FROM review WHERE id = '${id}'`)]).toEqual([[AUTHOR], [], [{ author_n: 1 }]]);
+  });
+
+  it("starts an author with the round as its first message when the review has none, and asks for its link", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    await twoChains(ctx, id);
+    await send(ctx, id);
+    expect(ctx.bridge.started.map((s) => [s.title, s.message, s.worktree])).toEqual([["Make the requested changes: Feature work", message(ctx, id, 1, "2 comment chains"), null]]);
+    expect(ctx.bridge.sent).toEqual([]);
+    const v = await view(ctx, id);
+    expect(v.threads.map((t) => [t.n, t.scope, t.thread, t.title, t.link, t.mode, t.phase.kind])).toEqual([
+      [1, { kind: "review", purpose: "rounds" }, STARTED, "Make the requested changes: Feature work", `https://app.t3.codes/threads/fake/${STARTED}`, "tip", "started"],
+    ]);
+    expect(v.rounds.underway.map((r) => [r.n, r.status])).toEqual([[1, { kind: "working" }]]);
+    expect([rows(ctx, `SELECT author_n FROM review WHERE id = '${id}'`), rows(ctx, "SELECT n, author_n FROM round"), ctx.bridge.linked.at(-1)]).toEqual([[{ author_n: 1 }], [{ n: 1, author_n: 1 }], STARTED]);
+
+    // The next round goes to the author the first one started.
+    await act(ctx, id, { kind: "request_chain", chain: 2 as ChainN, text: "Put Docs last." });
+    await send(ctx, id);
+    expect([ctx.bridge.started.length, ctx.bridge.sent]).toEqual([1, [{ thread: STARTED, message: message(ctx, id, 2, "1 comment chain") }]]);
+  });
+
+  it("starts a new author when T3 no longer has the old one, and the round goes to it", async () => {
+    const ctx = await setup();
+    const id = await authored(ctx);
+    await twoChains(ctx, id);
+    ctx.bridge.gone(AUTHOR);
+    await send(ctx, id);
+    expect([ctx.bridge.sent, ctx.bridge.started.map((s) => [s.title, s.message, s.worktree])]).toEqual([[], [["Make the requested changes: Feature work", message(ctx, id, 1, "2 comment chains"), null]]]);
+    expect([rows(ctx, `SELECT author_n FROM review WHERE id = '${id}'`), rows(ctx, "SELECT n, author_n, send_error FROM round")]).toEqual([[{ author_n: 2 }], [{ n: 1, author_n: 2, send_error: null }]]);
+    expect((await view(ctx, id)).threads.map((t) => [t.n, t.scope, t.thread])).toEqual([
+      [2, { kind: "review", purpose: "rounds" }, STARTED],
+      [1, { kind: "review", purpose: "generate" }, AUTHOR],
+    ]);
+    expect(await statusOf(ctx, id)).toEqual([[1, { kind: "working" }]]);
+  });
+
+  it("refuses a settled review, an empty round, a tip no checkout has out, and a round not at rest, and writes no round", async () => {
+    const ctx = await setup();
+    const id = await authored(ctx);
+    expect(await refused(ctx, id, { kind: "send_round" })).toEqual({ status: 409, code: "invalid_action", message: "The open round has no requests to send." });
+    expect(await refused(ctx, id, { kind: "retry_round", round: 9 })).toEqual({ status: 404, code: "not_found", message: `review ${id} has no round 9` });
+    expect(await refused(ctx, id, { kind: "retry_round", round: 0 })).toMatchObject({ status: 400, code: "usage" });
+    await twoChains(ctx, id);
+    git(ctx.repo.root, "branch", "feature-2", "feature");
+    await act(ctx, id, { kind: "set_refs", base: "main", tip: "feature-2" });
+    expect(await refused(ctx, id, { kind: "send_round" })).toEqual({
+      status: 409,
+      code: "invalid_action",
+      message: "No checkout has feature-2 out, so a thread can't work on it directly. Check it out, then send the round again.",
+    });
+    expect(rows(ctx, "SELECT n FROM round")).toEqual([]);
+    await act(ctx, id, { kind: "set_refs", base: "main", tip: "feature" });
+    await send(ctx, id);
+    expect(await refused(ctx, id, { kind: "retry_round", round: 1 })).toEqual({
+      status: 409,
+      code: "invalid_action",
+      message: "Only a round that was not sent, or that stopped, failed or was lost, can be sent again.",
+    });
+    expect(await refused(ctx, id, { kind: "withdraw_chain", chain: 1 })).toEqual({ status: 409, code: "invalid_action", message: "Chain 1 has no request in the open round." });
+
+    await act(ctx, id, { kind: "request_chain", chain: 1 as ChainN, text: "One more." });
+    await act(ctx, id, { kind: "settle", settled: true });
+    for (const action of [{ kind: "send_round" }, { kind: "retry_round", round: 1 }, { kind: "withdraw_chain", chain: 1 }]) expect(await refused(ctx, id, action)).toEqual(SETTLED);
+    expect([rows(ctx, "SELECT n FROM round"), ctx.bridge.sent.filter((s) => s.message.includes("· round")).length]).toEqual([[{ n: 1 }], 1]);
+  });
+
+  it("puts a request made after a send in the next round, which goes while the first is underway", async () => {
+    const ctx = await setup();
+    const id = await authored(ctx);
+    await twoChains(ctx, id);
+    await send(ctx, id);
+    await act(ctx, id, { kind: "request_chain", chain: 1 as ChainN, text: "Also the toast." });
+    expect(await roundsOf(ctx, id)).toEqual({
+      open: [{ ...ROW_1, words: "Also the toast.", state: "open" }],
+      underway: [{ n: 1, status: { kind: "working" }, chains: [{ ...ROW_1, state: "open" }, { ...ROW_2, state: "working" }] }],
+    });
+
+    await send(ctx, id);
+    // T3 queues it behind the run the first round started.
+    expect(ctx.bridge.sent).toEqual([
+      { thread: AUTHOR, message: message(ctx, id, 1, "2 comment chains") },
+      { thread: AUTHOR, message: message(ctx, id, 2, "1 comment chain") },
+    ]);
+    expect(await roundsOf(ctx, id)).toEqual({
+      open: [],
+      underway: [
+        { n: 1, status: { kind: "working" }, chains: [{ ...ROW_1, state: "working" }, { ...ROW_2, state: "working" }] },
+        { n: 2, status: { kind: "working" }, chains: [{ ...ROW_1, words: "Also the toast.", state: "working" }] },
+      ],
+    });
+    expect(await chainStates(ctx, id)).toEqual([[1, "working", { n: 2, status: { kind: "working" } }]]);
+  });
+
+  it("takes a chain out of the open round: its requests there become comments, and the chain stays", async () => {
+    const ctx = await setup();
+    const id = await authored(ctx);
+    await twoChains(ctx, id);
+    await act(ctx, id, { kind: "withdraw_chain", chain: 1 as ChainN });
+    expect((await roundsOf(ctx, id)).open).toEqual([{ ...ROW_2, state: "open" }]);
+    expect((await itemView(ctx, id, ITEM)).chains.map((c) => [c.n, c.state, c.round, c.entries.map((e) => [e.seq, e.kind, e.text])])).toEqual([
+      [
+        1,
+        "open",
+        null,
+        [
+          [1, "comment", "Name the reason in the banner."],
+          [2, "comment", "And say what b must fit."],
+        ],
+      ],
+    ]);
+    await send(ctx, id);
+    expect(ctx.bridge.sent).toEqual([{ thread: AUTHOR, message: message(ctx, id, 1, "1 comment chain") }]);
+    expect(rows(ctx, "SELECT chain_n, seq, kind, round_n FROM chain_entry ORDER BY chain_n, seq")).toEqual([
+      { chain_n: 1, seq: 1, kind: "comment", round_n: null },
+      { chain_n: 1, seq: 2, kind: "comment", round_n: null },
+      { chain_n: 2, seq: 1, kind: "request", round_n: 1 },
+    ]);
+  });
+
+  it("keeps T3's words on a round it refused, opens its chains again, and sends it on Retry", async () => {
+    const ctx = await setup();
+    const id = await authored(ctx);
+    await twoChains(ctx, id);
+    ctx.bridge.sendMode = "fail";
+    await send(ctx, id);
+    const unsent = { kind: "unsent", error: T3_ERROR };
+    expect(await statusOf(ctx, id)).toEqual([[1, unsent]]);
+    expect(await chainStates(ctx, id)).toEqual([[1, "open", { n: 1, status: unsent }]]);
+    expect(rows(ctx, "SELECT n, author_n, sent_at, send_error FROM round")).toEqual([{ n: 1, author_n: null, sent_at: null, send_error: T3_ERROR }]);
+
+    ctx.bridge.sendMode = "deliver";
+    await retry(ctx, id, 1);
+    expect([ctx.bridge.sent, await statusOf(ctx, id), await chainStates(ctx, id)]).toEqual([
+      [{ thread: AUTHOR, message: message(ctx, id, 1, "2 comment chains") }],
+      [[1, { kind: "working" }]],
+      [[1, "working", { n: 1, status: { kind: "working" } }]],
+    ]);
+  });
+
+  it("reads a round whose send threw as not sent, with a note to look in T3 first, and sends it on Retry", async () => {
+    const ctx = await setup();
+    const id = await authored(ctx);
+    await twoChains(ctx, id);
+    const deliver = ctx.bridge.send.bind(ctx.bridge);
+    ctx.bridge.send = () => {
+      throw new Error("the bridge broke");
+    };
+    await send(ctx, id);
+    const unsent = { kind: "unsent", error: "Review Assistant couldn't finish sending this (the bridge broke). T3 may already have it. Look in T3 before retrying." };
+    expect([await statusOf(ctx, id), await chainStates(ctx, id)]).toEqual([[[1, unsent]], [[1, "open", { n: 1, status: unsent }]]]);
+
+    ctx.bridge.send = deliver;
+    await retry(ctx, id, 1);
+    expect([ctx.bridge.sent, await statusOf(ctx, id)]).toEqual([[{ thread: AUTHOR, message: message(ctx, id, 1, "2 comment chains") }], [[1, { kind: "working" }]]]);
+  });
+
+  it("reads a round the app closed while sending as not sent, with a note to look in T3 first", async () => {
+    let ctx = await setup();
+    const id = await authored(ctx);
+    await twoChains(ctx, id);
+    ctx.bridge.sendMode = "hang";
+    await act(ctx, id, { kind: "send_round" });
+    await vi.waitFor(() => expect(ctx.bridge.held).toBe(1), 10_000);
+    expect([await statusOf(ctx, id), await chainStates(ctx, id)]).toEqual([[[1, { kind: "sending" }]], [[1, "working", { n: 1, status: { kind: "sending" } }]]]);
+
+    ctx = await restarted(ctx);
+    ctx.bridge.sendMode = "deliver";
+    ctx.bridge.release();
+    const unsent = { kind: "unsent", error: CLOSED_MID_SEND };
+    expect([await statusOf(ctx, id), await chainStates(ctx, id)]).toEqual([[[1, unsent]], [[1, "open", { n: 1, status: unsent }]]]);
+  });
+
+  it("polls the author while a round owes replies: stopped and failed rest with Retry, and an answered round leaves the list", async () => {
+    const ctx = await setup();
+    const id = await authored(ctx);
+    await twoChains(ctx, id);
+    await send(ctx, id);
+    await polls(ctx, 2);
+    expect(await statusOf(ctx, id)).toEqual([[1, { kind: "working" }]]);
+
+    // The run ends with requests unanswered. Two idle readings in a row say so.
+    ctx.bridge.finish(AUTHOR);
+    await poll(ctx);
+    expect(await statusOf(ctx, id)).toEqual([[1, { kind: "working" }]]);
+    await poll(ctx);
+    expect([await statusOf(ctx, id), await chainStates(ctx, id)]).toEqual([[[1, { kind: "stopped" }]], [[1, "open", { n: 1, status: { kind: "stopped" } }]]]);
+    // A round at rest is not polled.
+    const asked = ctx.bridge.asked.length;
+    await polls(ctx, 3);
+    expect(ctx.bridge.asked.length).toBe(asked);
+
+    await retry(ctx, id, 1);
+    expect([ctx.bridge.sent.length, await statusOf(ctx, id)]).toEqual([2, [[1, { kind: "working" }]]]);
+    ctx.bridge.finish(AUTHOR, true);
+    await polls(ctx, 2);
+    expect([await statusOf(ctx, id), await chainStates(ctx, id)]).toEqual([[[1, { kind: "failed" }]], [[1, "open", { n: 1, status: { kind: "failed" } }]]]);
+
+    // One reply answers chain 1's two requests, and the round is answered once chain 2 has one too.
+    await retry(ctx, id, 1);
+    reply(ctx, id, 1);
+    expect(await statusOf(ctx, id)).toEqual([[1, { kind: "working" }]]);
+    reply(ctx, id, 2);
+    expect([await roundsOf(ctx, id), await chainStates(ctx, id)]).toEqual([{ open: [], underway: [] }, [[1, "waiting", { n: 1, status: { kind: "answered" } }]]]);
+    const before = ctx.bridge.asked.length;
+    await polls(ctx, 2);
+    expect(ctx.bridge.asked.length).toBe(before);
+  });
+
+  it("reads a lost author, starts a new one on Retry, and polls no settled review", async () => {
+    const ctx = await setup();
+    const id = await authored(ctx);
+    await twoChains(ctx, id);
+    await send(ctx, id);
+    ctx.bridge.gone(AUTHOR);
+    await poll(ctx);
+    expect([await statusOf(ctx, id), await chainStates(ctx, id)]).toEqual([[[1, { kind: "lost" }]], [[1, "open", { n: 1, status: { kind: "lost" } }]]]);
+
+    await retry(ctx, id, 1);
+    expect([ctx.bridge.started.map((s) => s.message), rows(ctx, "SELECT n, author_n FROM round"), await statusOf(ctx, id)]).toEqual([
+      [message(ctx, id, 1, "2 comment chains")],
+      [{ n: 1, author_n: 2 }],
+      [[1, { kind: "working" }]],
+    ]);
+
+    await act(ctx, id, { kind: "settle", settled: true });
+    await ctx.server.service.idle();
+    const asked = ctx.bridge.asked.length;
+    await polls(ctx, 2);
+    expect(ctx.bridge.asked.length).toBe(asked);
+    // Nothing reads a settled review's author, so a round that still owes replies has stopped, and its chains are open.
+    expect([await statusOf(ctx, id), await chainStates(ctx, id)]).toEqual([[[1, { kind: "stopped" }]], [[1, "open", { n: 1, status: { kind: "stopped" } }]]]);
   });
 });

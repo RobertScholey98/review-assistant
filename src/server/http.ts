@@ -12,6 +12,7 @@ import type { Reviews } from "../core/reviews";
 import {
   parseBlobHash,
   parseChainN,
+  parseRoundN,
   parseDiveN,
   parseItemId,
   parseReviewId,
@@ -66,6 +67,7 @@ const blobHash = zBranded(z.string(), parseBlobHash, "image hash");
 const threadN = zBranded(z.number(), parseThreadN, "thread number");
 const diveN = zBranded(z.number(), parseDiveN, "dive number");
 const chainN = zBranded(z.number(), parseChainN, "chain number");
+const roundN = zBranded(z.number(), parseRoundN, "round number");
 const sectionId = zBranded(z.string(), parseSectionId, "section of an item page");
 const callingThread = threadId.nullable().default(null);
 const wireFiles = z.record(z.string(), z.union([z.strictObject({ text: z.string() }), z.strictObject({ blob: blobHash })]));
@@ -143,6 +145,9 @@ const ACTIONS: { readonly [K in UserAction["kind"]]: z.ZodType<Extract<UserActio
   restore_dive: z.strictObject({ kind: z.literal("restore_dive"), dive: diveN }),
   request_chain: z.strictObject({ kind: z.literal("request_chain"), chain: chainN, text: z.string() }),
   approve_chain: z.strictObject({ kind: z.literal("approve_chain"), chain: chainN }),
+  withdraw_chain: z.strictObject({ kind: z.literal("withdraw_chain"), chain: chainN }),
+  send_round: z.strictObject({ kind: z.literal("send_round") }),
+  retry_round: z.strictObject({ kind: z.literal("retry_round"), round: roundN }),
 };
 
 const isActionKind = (k: unknown): k is UserAction["kind"] => typeof k === "string" && Object.hasOwn(ACTIONS, k);

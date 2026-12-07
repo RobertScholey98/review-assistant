@@ -184,6 +184,23 @@ const MIGRATIONS: readonly Migration[] = [
     CHECK(round_n IS NULL OR kind = 'request')
   );
   `,
+  // A round: the requests one send took to the review's author. The open round has no row. The author is the thread a
+  // round goes to, and a review's first is the newest thread that writes it and that T3 started.
+  `
+  CREATE TABLE round(
+    review_id TEXT NOT NULL REFERENCES review,
+    n INTEGER NOT NULL,
+    author_n INTEGER,
+    sent_at TEXT,
+    send_error TEXT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(review_id, n),
+    CHECK(sent_at IS NULL OR send_error IS NULL)
+  );
+  ALTER TABLE review ADD COLUMN author_n INTEGER;
+  UPDATE review SET author_n = (SELECT max(t.n) FROM thread t
+    WHERE t.review_id = review.id AND t.purpose = 'generate' AND t.thread_id IS NOT NULL);
+  `,
 ];
 
 type Row = Record<string, unknown>;
@@ -345,6 +362,24 @@ export type ChainRow = {
 };
 
 export type NewChain = Pick<ChainRow, "review" | "n" | "anchor" | "createdAt">;
+
+/** A round a send took. `author` is the thread it went to, null until a send reached one. */
+export type RoundRow = { readonly review: ReviewId; readonly n: RoundN; readonly author: ThreadN | null; readonly delivery: Delivery; readonly createdAt: string };
+
+const roundOf = (r: Row): RoundRow => {
+  const sentAt = strOrNull(r.sent_at);
+  const error = strOrNull(r.send_error);
+  return {
+    review: str(r.review_id) as ReviewId,
+    n: num(r.n) as RoundN,
+    author: numOrNull(r.author_n) as ThreadN | null,
+    delivery: sentAt !== null ? { state: "sent", at: sentAt } : error !== null ? { state: "failed", error } : { state: "waiting" },
+    createdAt: str(r.created_at),
+  };
+};
+
+/** A guard on a write to a round: no send has answered for it since it was last sent. */
+const SENDING = "sent_at IS NULL AND send_error IS NULL";
 
 /** An entry to add to the end of a chain's log. Each of the user's requests starts in the open round. */
 export type NewChainEntry = { readonly kind: "request"; readonly text: string };
@@ -528,6 +563,13 @@ export class Store {
     if (patch.tip !== undefined) this.#run("UPDATE review SET tip = ? WHERE id = ?", patch.tip, id);
     if (patch.settledAt !== undefined) this.#run("UPDATE review SET settled_at = ? WHERE id = ?", patch.settledAt, id);
   }
+  /** The thread the review's rounds go to, or null before one started. A closed author is still the author. */
+  author(id: ReviewId): ThreadN | null {
+    return numOrNull(this.#get("SELECT author_n FROM review WHERE id = ?", id)?.author_n) as ThreadN | null;
+  }
+  setAuthor(id: ReviewId, n: ThreadN): void {
+    this.#run("UPDATE review SET author_n = ? WHERE id = ?", n, id);
+  }
   /** The reading order an agent last committed, whole, or null when the review has none. */
   path(id: ReviewId): PathGroup[] | null {
     const json = strOrNull(this.#get("SELECT path_json FROM review WHERE id = ?", id)?.path_json);
@@ -539,7 +581,7 @@ export class Store {
   /** Every row the review has, in each table that holds any. Its project stays, and so do the images. */
   deleteReview(id: ReviewId): void {
     // A log's rows go before what they belong to, and those before the review, as their foreign keys ask.
-    for (const table of ["chain_entry", "chain", "dive_turn", "dive", "thread", "draft", "verdict", "item_revision", "item", "chapter"]) this.#run(`DELETE FROM ${table} WHERE review_id = ?`, id);
+    for (const table of ["round", "chain_entry", "chain", "dive_turn", "dive", "thread", "draft", "verdict", "item_revision", "item", "chapter"]) this.#run(`DELETE FROM ${table} WHERE review_id = ?`, id);
     this.#run("DELETE FROM review WHERE id = ?", id);
   }
 
@@ -931,18 +973,21 @@ export class Store {
   }
   /** An item's chains, by number, without those of an earlier item of the same id that was removed. */
   itemChains(review: ReviewId, item: ItemId): ChainRow[] {
+    return this.#chains("c.review_id = ? AND c.item_id = ? AND c.item_gone_at IS NULL", review, item);
+  }
+  /** Every chain of a review, by number, those about the whole review and those whose item was removed included. */
+  reviewChains(review: ReviewId): ChainRow[] {
+    return this.#chains("c.review_id = ?", review);
+  }
+  /** The chains `where` picks, by number, each with its log. `where` names the chain table `c`. */
+  #chains(where: string, ...args: string[]): ChainRow[] {
     const entries = new Map<number, Row[]>();
-    const sql =
-      "SELECT e.* FROM chain_entry e JOIN chain c ON c.review_id = e.review_id AND c.n = e.chain_n " +
-      "WHERE c.review_id = ? AND c.item_id = ? AND c.item_gone_at IS NULL ORDER BY e.chain_n, e.seq";
-    for (const r of this.#all(sql, review, item)) {
+    for (const r of this.#all(`SELECT e.* FROM chain_entry e JOIN chain c ON c.review_id = e.review_id AND c.n = e.chain_n WHERE ${where} ORDER BY e.chain_n, e.seq`, ...args)) {
       const log = entries.get(num(r.chain_n)) ?? [];
       log.push(r);
       entries.set(num(r.chain_n), log);
     }
-    return this.#all("SELECT * FROM chain WHERE review_id = ? AND item_id = ? AND item_gone_at IS NULL ORDER BY n", review, item).map((r) =>
-      chainOf(r, entries.get(num(r.n)) ?? []),
-    );
+    return this.#all(`SELECT c.* FROM chain c WHERE ${where} ORDER BY c.n`, ...args).map((r) => chainOf(r, entries.get(num(r.n)) ?? []));
   }
   /** Adds an entry to the end of a chain's log. */
   insertChainEntry(review: ReviewId, n: ChainN, entry: NewChainEntry, at: string): void {
@@ -953,9 +998,71 @@ export class Store {
   setChainApproved(review: ReviewId, n: ChainN, at: string | null): void {
     this.#run("UPDATE chain SET approved_at = ? WHERE review_id = ? AND n = ?", at, review, n);
   }
+  /** Makes a chain's requests in the open round plain comments. Answers how many it changed. */
+  withdrawChain(review: ReviewId, n: ChainN): number {
+    return Number(
+      this.#db.prepare("UPDATE chain_entry SET kind = 'comment' WHERE review_id = ? AND chain_n = ? AND kind = 'request' AND round_n IS NULL").run(review, n).changes,
+    );
+  }
   /** An item was removed from the review. Nothing takes the stamp off its chains. */
   setChainsItemGone(review: ReviewId, item: ItemId, at: string): void {
     this.#run("UPDATE chain SET item_gone_at = ? WHERE review_id = ? AND item_id = ? AND item_gone_at IS NULL", at, review, item);
+  }
+
+  // ---- rounds ----
+
+  rounds(review: ReviewId): RoundRow[] {
+    return this.#all("SELECT * FROM round WHERE review_id = ? ORDER BY n", review).map(roundOf);
+  }
+
+  /** How many requests wait in the review's open round. */
+  openRequests(review: ReviewId): number {
+    return num(this.#get("SELECT count(*) AS n FROM chain_entry WHERE review_id = ? AND kind = 'request' AND round_n IS NULL", review)?.n);
+  }
+  /** How many chains have a request in a round. */
+  roundChains(review: ReviewId, n: RoundN): number {
+    return num(this.#get("SELECT count(DISTINCT chain_n) AS n FROM chain_entry WHERE review_id = ? AND kind = 'request' AND round_n = ?", review, n)?.n);
+  }
+  /** Writes the next round, waiting to be sent, and stamps every request in the open round with it. Answers its number. */
+  takeOpenRound(review: ReviewId, at: string): RoundN {
+    const n = ((numOrNull(this.#get("SELECT MAX(n) AS n FROM round WHERE review_id = ?", review)?.n) ?? 0) + 1) as RoundN;
+    this.#run("INSERT INTO round(review_id, n, created_at) VALUES (?, ?, ?)", review, n, at);
+    this.#run("UPDATE chain_entry SET round_n = ? WHERE review_id = ? AND kind = 'request' AND round_n IS NULL", n, review);
+    return n;
+  }
+  /** The rounds waiting to be sent, oldest first. */
+  roundsToSend(review: ReviewId): RoundRow[] {
+    return this.#all(`SELECT * FROM round WHERE review_id = ? AND ${SENDING} ORDER BY n`, review).map(roundOf);
+  }
+  /**
+   * Each author a sent round of a review that is not settled still owes a reply, with its T3 thread. A request is owed
+   * one while its chain is not approved and no reply follows it, as `unanswered` in `machines.ts` counts.
+   */
+  authorsOwed(): { readonly review: ReviewId; readonly author: ThreadN; readonly thread: ThreadId }[] {
+    return this.#all(
+      `SELECT DISTINCT r.review_id, r.author_n, t.thread_id FROM round r
+       JOIN review v ON v.id = r.review_id
+       JOIN thread t ON t.review_id = r.review_id AND t.n = r.author_n
+       WHERE v.settled_at IS NULL AND r.sent_at IS NOT NULL AND t.thread_id IS NOT NULL
+       AND EXISTS (SELECT 1 FROM chain_entry e JOIN chain c ON c.review_id = e.review_id AND c.n = e.chain_n
+         WHERE e.review_id = r.review_id AND e.round_n = r.n AND e.kind = 'request' AND c.approved_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM chain_entry x WHERE x.review_id = e.review_id AND x.chain_n = e.chain_n AND x.kind = 'reply' AND x.seq > e.seq))
+       ORDER BY r.review_id, r.author_n`,
+    ).map((r) => ({ review: str(r.review_id) as ReviewId, author: num(r.author_n) as ThreadN, thread: str(r.thread_id) as ThreadId }));
+  }
+  markRoundSent(review: ReviewId, n: RoundN, author: ThreadN, at: string): boolean {
+    return this.#wrote(`UPDATE round SET sent_at = ?, author_n = ? WHERE review_id = ? AND n = ? AND ${SENDING}`, at, author, review, n);
+  }
+  markRoundFailed(review: ReviewId, n: RoundN, error: string): boolean {
+    return this.#wrote(`UPDATE round SET send_error = ? WHERE review_id = ? AND n = ? AND ${SENDING}`, error, review, n);
+  }
+  /** Puts a round back to waiting, for Retry. The thread it last went to stays until a send reaches another. */
+  resendRound(review: ReviewId, n: RoundN): void {
+    this.#run("UPDATE round SET sent_at = NULL, send_error = NULL WHERE review_id = ? AND n = ?", review, n);
+  }
+  /** A round still waiting when the app last closed. */
+  failSendingRounds(error: string): void {
+    this.#run(`UPDATE round SET send_error = ? WHERE ${SENDING}`, error);
   }
 
   // ---- blobs ----

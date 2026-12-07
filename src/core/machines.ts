@@ -6,8 +6,10 @@ import {
   RISK_SHOWN,
   type Approval,
   type BranchWork,
+  type ChainEntry,
   type ChainFacts,
   type ChainState,
+  type Delivery,
   type DiveFacts,
   type DiveN,
   type DivePhase,
@@ -24,6 +26,8 @@ import {
   type PathGroup,
   type ReadingPath,
   type ReviewId,
+  type RoundN,
+  type RoundStatus,
   type UserAction,
   type SectionId,
   type T3Reading,
@@ -202,6 +206,9 @@ export const ALLOWED_WHEN_SETTLED: Readonly<Record<UserAction["kind"], boolean>>
   restore_dive: false,
   request_chain: false,
   approve_chain: false,
+  withdraw_chain: false,
+  send_round: false,
+  retry_round: false,
 };
 
 /**
@@ -293,6 +300,7 @@ const PURPOSE_TITLE: Readonly<Record<ThreadPurpose, string>> = {
   cover: "Cover new changes",
   tighten: "Tighten the review",
   general: "Review",
+  rounds: "Make the requested changes",
 };
 
 /**
@@ -303,6 +311,9 @@ export function threadTitle(scope: ThreadScope, itemTitle: string | null, review
   const title = scope.kind === "item" ? (itemTitle === null ? scope.item : plainProse(itemTitle)) : `${PURPOSE_TITLE[scope.purpose]}: ${reviewTitle}`;
   return title.length > TITLE_MAX ? `${title.slice(0, TITLE_MAX - 1).trimEnd()}…` : title;
 }
+
+/** Why a thread can't work on the tip branch. A round's author works there, so no round can be sent either. */
+export const noTipCheckout = (tip: string): string => `No checkout has ${tip} out, so a thread can't work on it directly.`;
 
 /** What a mode means, said the same way in the composer and to the agent. */
 export const MODE_LABEL: Readonly<Record<ThreadMode, string>> = { worktree: "Own worktree", tip: "On the tip branch" };
@@ -578,13 +589,22 @@ export function sectionText(content: ItemContent<unknown>, section: SectionId): 
 
 // ---- a comment chain ----
 
+/** The round of a chain's latest request, or null while that request waits in the open round or the chain has none. */
+export function chainRound(entries: readonly ChainEntry[]): RoundN | null {
+  const request = entries.findLast((entry) => entry.kind === "request");
+  return request?.kind === "request" ? request.round : null;
+}
+
 /**
- * A chain's state from what its rows store. Approval wins, since nothing but the user's next words clears it. The rest
- * is read from the last entry: a reply waits on the user, and their own words wait on an agent.
+ * A chain's state from what its rows store and how the round of its latest request stands, null while that request
+ * waits in the open round. Approval wins, since nothing but the user's next words clears it. A reply last waits on the
+ * user. A chain whose round is still being sent or worked on waits on the author. Anything else is open, and so is a
+ * chain whose round was not sent, stopped, failed or was lost.
  */
-export function chainState(facts: ChainFacts): ChainState {
+export function chainState(facts: ChainFacts, round: RoundStatus | null): ChainState {
   if (facts.approvedAt !== null) return "approved";
-  return facts.entries.at(-1)?.kind === "reply" ? "waiting" : "open";
+  if (facts.entries.at(-1)?.kind === "reply") return "waiting";
+  return round?.kind === "sending" || round?.kind === "working" ? "working" : "open";
 }
 
 export const CHAIN_STATE_LABEL: Readonly<Record<ChainState, string>> = {
@@ -593,6 +613,81 @@ export const CHAIN_STATE_LABEL: Readonly<Record<ChainState, string>> = {
   waiting: "Waiting",
   approved: "Approved",
 };
+
+// ---- a round ----
+
+/**
+ * How many of a round's requests no reply follows in their chain. One reply answers every request before it, and a
+ * request in an approved chain waits on nobody.
+ */
+export function unanswered(chains: readonly ChainFacts[], round: RoundN): number {
+  let count = 0;
+  for (const { approvedAt, entries } of chains) {
+    if (approvedAt !== null) continue;
+    const lastReply = entries.findLastIndex((entry) => entry.kind === "reply");
+    count += entries.filter((entry, i) => i > lastReply && entry.kind === "request" && entry.round === round).length;
+  }
+  return count;
+}
+
+/**
+ * How the author's run stands for a round it owes replies to, from the poller's last reading of its thread. A run has
+ * ended once `SETTLED_POLLS` idle readings in a row agree. T3's word `failed` makes it failed, and any other end
+ * stopped. No reading yet, a T3 that didn't answer, or a request the author waits on in T3 all read as at work.
+ */
+export function authorRun(t3: T3Reading | null): RoundStatus {
+  if (t3 === null || t3.kind === "unreachable") return { kind: "working" };
+  if (t3.kind === "gone") return { kind: "lost" };
+  if (runState(t3.status) !== "idle" || t3.status.pending > 0 || t3.idlePolls < SETTLED_POLLS) return { kind: "working" };
+  return t3.status.status === "failed" ? { kind: "failed" } : { kind: "stopped" };
+}
+
+/**
+ * Where a round stands: its delivery first, then its replies, then the author's run. A settled review's author is read
+ * no more, so a round of it that still owes replies has stopped.
+ */
+export function roundStatus(delivery: Delivery, unansweredRequests: number, t3: T3Reading | null, settled: boolean): RoundStatus {
+  if (delivery.state === "waiting") return { kind: "sending" };
+  if (delivery.state === "failed") return { kind: "unsent", error: delivery.error };
+  if (unansweredRequests === 0) return { kind: "answered" };
+  return settled ? { kind: "stopped" } : authorRun(t3);
+}
+
+/** A round at rest takes no more readings until it is sent again. */
+export const roundAtRest = (status: RoundStatus): boolean => status.kind === "stopped" || status.kind === "failed" || status.kind === "lost";
+
+/** Whether Retry sends a round again: T3 never took it, or the author is no longer working on it. */
+export const roundRetries = (status: RoundStatus): boolean => status.kind === "unsent" || roundAtRest(status);
+
+/** How much of a request a round's row shows. */
+const ROUND_WORDS = 80;
+
+/** The start of a request's words, on one line, as a round's row shows them. */
+export function roundWords(text: string): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > ROUND_WORDS ? `${line.slice(0, ROUND_WORDS - 1).trimEnd()}…` : line;
+}
+
+/**
+ * The one message a round sends the review's author, which is also the first message of an author a send starts. Its
+ * first line ends `· round <n>`, which the skill triggers on. It counts the chains the author replies in, since one
+ * reply answers every request of a chain. The requests themselves are in `review context`.
+ */
+export function formatRoundMessage(input: {
+  readonly review: ReviewId;
+  readonly round: RoundN;
+  readonly chains: number;
+  readonly cli: string | null;
+  readonly home: string | null;
+}): string {
+  return [
+    `[review] review ${input.review} · round ${input.round}`,
+    `The user asks for changes in ${input.chains} comment chain${input.chains === 1 ? "" : "s"}.`,
+    "",
+    `Handle with the use-review skill: run \`review context ${input.review}\`.`,
+    ...reviewCommand(input.cli, input.home),
+  ].join("\n");
+}
 
 /**
  * A text as lines with nothing after their last character, as a snippet is compared. A byte order mark at the text's
