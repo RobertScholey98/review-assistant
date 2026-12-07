@@ -78,6 +78,8 @@ const removeBody = z.strictObject({ thread: callingThread, items: z.array(itemId
 /** The service checks a question's and an option's length, so its own sentence is the one the agent reads. */
 const askBody = z.strictObject({ thread: callingThread, question: z.string(), options: z.array(z.string()).default([]) });
 const diveBody = z.strictObject({ thread: callingThread, text: z.string() });
+/** The service checks a reply's length, so its own sentence is the one the agent reads. */
+const replyBody = z.strictObject({ thread: callingThread, chain: chainN, text: z.string() });
 const missingBody = z.strictObject({ hashes: z.array(z.string()).max(10_000) });
 const importBody = z.strictObject({
   path: z.string().trim().min(1),
@@ -327,6 +329,15 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       handle: withReview(async (id, { body }) => {
         const b = parseBody(diveBody, body);
         return b.ok ? service.landDive(id, b.data) : b;
+      }),
+    },
+    {
+      method: "POST",
+      path: /^\/v1\/agent\/reviews\/([^/]+)\/reply$/,
+      auth: "agent",
+      handle: withReview(async (id, { body }) => {
+        const b = parseBody(replyBody, body);
+        return b.ok ? service.reply(id, b.data) : b;
       }),
     },
     {

@@ -14,6 +14,7 @@ review commit   <review> [--from <dir>] [--note <text>]
 review remove   <review> <item>...
 review ask      <review> <question> [--option <text>]...   # a dive's question for Rob, from the dive's own thread
 review dive     <review> --from <dive.json>               # land a dive's answer, from the dive's own thread
+review reply    <review> <chain> -- <text>                # answer a comment chain, from the review's author thread
 ```
 
 - `--thread` defaults to `$T3CODE_THREAD_ID` and `--project` to the current folder. Leave both off.
@@ -37,6 +38,21 @@ If `review` is not on your PATH, run it as `node "C:\…\bin\review.mjs"`.
 The first line names the review, the thread's number in it, and the scope: `item <id>`, `review`, `generate`, `cover`, `tighten` or `settled`. Rob's words follow. `context` repeats all of it and adds what the message can't hold: the mode, the branch, whether the thread is closed, the refs as they resolve now, the item's files as the diff has them, each item's freshness, the uncovered files, and `next`.
 
 `settled` is the one scope with nothing to read or commit. It arrives in a thread that already did its work, when Rob settles the review: settle this T3 thread and stop, as the skill's **Settle the thread** says.
+
+The review's author, the thread that wrote it, also gets Rob's rounds. Its first message may be a round, when Send changes started it.
+
+```
+[review] review r_8f2k3a · round 2
+The user asks for changes in 3 comment chains.
+
+Handle with the use-review skill: run `review context r_8f2k3a`.
+```
+
+| The first line ends | The turn is |
+|---|---|
+| `· round <n>` | Rob's requests from comment chains, sent together. Answer them as the skill's **Answer a round** says. |
+
+**A round** below says what it asks of you.
 
 A dive's thread has five first lines of its own. Each names the dive's number where a thread's line names the thread's, as in `[review] review r_8f2k3a · dive 3 · answer 1`.
 
@@ -125,6 +141,19 @@ Rob's Update all starts one thread on each item whose words are behind the code 
 - The commit closes the thread. `context` then prints `closed`, which here is expected, so commit nothing more.
 - Rob won't read the thread. Settle this T3 thread with T3's thread-organize tool, and reply in one line. If the commit failed and you can't fix it, leave the thread open and say why in the reply, so Rob finds it in a thread.
 
+## A round
+
+Rob comments on a selection in an item's words or in its diff, on a whole item, or on the review as a whole, and each comment starts a **comment chain**. The comments he wants acted on wait as requests, and Send changes sends them to the review's author as one round. The skill's **Answer a round** has the steps.
+
+`context` from the author prints the round while a round sent to the thread owes a reply. Each chain gives its number, what it is about, the words Rob selected, its entries oldest first with who wrote each, and its trailer. A chain reads `owes a reply`, `replied`, or `approved by the user, so it owes no reply`. Below the chains, `context` names the chains still owed a reply and the items behind the code, and `next` has a `review reply` line for each chain owed. With `--json`, the block is `rounds`. Once no round sent to the thread owes a reply, `context` prints no round, and the thread's line still names the checkout that has the tip out.
+
+- A round's commits land on the tip, in the checkout `context` names, whatever mode the thread was started in.
+- A commit that answers a chain ends with the trailer `Review-Comment: <review>/<chain>`, one line for each chain it answers. The review's id is in it because one repo can hold several reviews.
+- `review reply` takes a reply of 4,000 characters at the most, after `--`, so a reply that opens with a list is not read as an option. One reply answers every request before it in the chain. Another reply on the same chain is added beside it, so send one per chain.
+- A reply draws the `style` warnings an item's words draw.
+- `review reply` prints the chain it replied on. Then it prints the chains still owed a reply, or once none is, the items behind the code, or "The round is finished" once there are neither.
+- `review reply` runs only in the review's author thread, on a chain a round sent to that thread. **Responses** below has what it refuses.
+
 ## A dive
 
 Rob selects words on an item's page, or in a file's diff beside it, and asks to dive deeper. The app starts one T3 thread for that question, with no worktree. The thread asks Rob with `review ask`, reads the code, and lands its answer with `review dive`. The item's page then shows the answer in a fold, under the section he selected in, or under Files for a selection in a diff. The skill's **Answer a dive** has the steps.
@@ -170,15 +199,16 @@ A dive lands under one section of the item's page. `context` and `review dive` n
 
 Rob settles a review when its work is done. A settled review is frozen. The app reads no git for it and takes no change to it until Rob brings it back. Settling closes every thread of the review, and sends each one T3 has the `settled` message. It drops every dive still in progress too, and sends each one's thread the `dropped` message.
 
-That message arrives as your next turn, so a turn already under way can find the review settled first. Three answers say so:
+That message arrives as your next turn, so a turn already under way can find the review settled first, and so can a round that arrives after the settle. Four answers say so:
 
 - `review context` says the review is settled, and that there is nothing to do but settle this T3 thread and stop. It prints no diff and no `next`. With `--json`, `review.settledAt` is a time, `git` is `{ "kind": "unavailable", "reason": "settled" }`, every item's freshness is `unknown` and `next` is empty.
 - `review validate`, `review commit` and `review remove` exit 1 with `invalid_action` and the message "This review is settled. The user brings it back before anything more is committed to it." Nothing was saved.
 - `review ask` and `review dive` exit 1 with `invalid_action` and the message "This review is settled, so its dives take nothing more. Settle this T3 thread and stop." Nothing was saved.
+- `review reply` exits 1 with `invalid_action` and the message "This review is settled, so it takes no reply. Settle this T3 thread and stop." Nothing was saved.
 
 On any of them:
 
-- Stop committing. Don't run `review validate`, `review commit` or `review remove` again, and change no more code. In a dive's thread, don't run `review ask` or `review dive` again.
+- Stop committing. Don't run `review validate`, `review commit` or `review remove` again, and change no more code. In a dive's thread, don't run `review ask` or `review dive` again, and in the author's thread don't run `review reply` again.
 - Settle this T3 thread and reply in one line, as the skill's **Settle the thread** says in its steps 2 and 3.
 - When `context` says this thread is not one the review knows, the thread is not the review's to settle. `context` then says not to settle it. Leave it as it is, and tell Rob in one line that the review is settled. A dive's thread is one the review knows, so settle it.
 
@@ -191,10 +221,10 @@ Errors mean nothing was saved:
 | Code | Do this |
 |---|---|
 | `validation_failed` | Fix every listed issue, then commit again. |
-| `not_found` | The review or item id is wrong. Run `review list` for reviews, or `review context <review>` for its items. From `review ask` or `review dive`, the thread you ran it in is no dive of that review. |
+| `not_found` | The review or item id is wrong. Run `review list` for reviews, or `review context <review>` for its items. From `review ask` or `review dive`, the thread you ran it in is no dive of that review. From `review reply`, it is not the review's author, or the review has no chain of that number. |
 | `git_unavailable` | Git couldn't read the repo or one of the review's refs. Tell Rob which in one line and stop. From `review dive`, run it again, since nothing landed. |
-| `invalid_action` | The message says which. Rob settled the review, so follow **A settled review** above. Or the dive is dropped or landed, or a dive's thread tried to write an item, so follow **A dive** above. |
-| `usage` | Fix the command. `review ask` and `review dive` run only in a dive's own thread. |
+| `invalid_action` | The message says which. Rob settled the review, so follow **A settled review** above. Or the dive is dropped or landed, or a dive's thread tried to write an item, so follow **A dive** above. Or `review reply` named a chain no round sent this thread, so reply only on the chains `context` lists. |
+| `usage` | Fix the command. `review ask` and `review dive` run only in a dive's own thread, and `review reply` only in the author's. |
 
 Each issue names its file, and a JSON pointer when it is about one field:
 
@@ -222,4 +252,4 @@ Warnings arrive with a saved commit, or from `validate` before one. Fix the ones
 | `empty_review` | The review has no items and this commit adds none. Write the first chapter's items before you commit. |
 | `over_limit` | A title, a summary, `open` or `excerpts` runs past its limit. Cut it, or split the item, as [the limits](voice.md#limits) say. From `review dive`, a dive's `topic`, `answer`, `detail` or `snippets` runs past [a dive's limits](voice.md#a-dive). Cut it and run `review dive` again. |
 | `unplaced_item` | The review has a reading order, and no group of it names this item. Add the item to the group it belongs with in `path`, or to a new group. |
-| `style` | A field holds an em dash, an en dash used as a dash, a curly quote, a banned word or a bold label that opens a line. The message names what it found. Rewrite the sentence as [the voice rules](voice.md#voice) say. A group's `why` is checked the same way, and so are a dive's `topic`, `answer`, `detail` and captions. |
+| `style` | A field holds an em dash, an en dash used as a dash, a curly quote, a banned word or a bold label that opens a line. The message names what it found. Rewrite the sentence as [the voice rules](voice.md#voice) say. A group's `why` is checked the same way, and so are a dive's `topic`, `answer`, `detail` and captions. From `review reply`, the reply is saved, so write the next one without it. |

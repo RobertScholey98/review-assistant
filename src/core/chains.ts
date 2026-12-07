@@ -24,7 +24,8 @@ import {
   type UserAction,
 } from "./types";
 
-const WORDS_USAGE = `words in a chain are 1 to ${WORDS_MAX.toLocaleString("en-GB")} characters`;
+/** What a chain's words that are empty or too long are refused with, the user's and the author's alike. */
+export const WORDS_USAGE = `words in a chain are 1 to ${WORDS_MAX.toLocaleString("en-GB")} characters`;
 const ITEM_GONE = "This chain's item was removed from the review, so the chain takes no more words.";
 
 /** What the chains need of the service they are part of. */
@@ -41,8 +42,8 @@ export type ChainsHost = {
 
 type ChainAction = Extract<UserAction, { readonly kind: "request_chain" | "approve_chain" | "withdraw_chain" }>;
 
-/** The user's words trimmed, or null when there are none or too many. */
-const wordsOf = (text: string): string | null => {
+/** Words for a chain, trimmed, or null when there are none or too many. */
+export const wordsOf = (text: string): string | null => {
   const words = text.trim();
   return words === "" || words.length > WORDS_MAX ? null : words;
 };

@@ -381,8 +381,8 @@ const roundOf = (r: Row): RoundRow => {
 /** A guard on a write to a round: no send has answered for it since it was last sent. */
 const SENDING = "sent_at IS NULL AND send_error IS NULL";
 
-/** An entry to add to the end of a chain's log. Each of the user's requests starts in the open round. */
-export type NewChainEntry = { readonly kind: "request"; readonly text: string };
+/** An entry to add to the end of a chain's log. Each of the user's requests starts in the open round, and an agent's reply names its thread. */
+export type NewChainEntry = { readonly kind: "request"; readonly text: string } | { readonly kind: "reply"; readonly text: string; readonly thread: ThreadN };
 
 /** The columns that say what a chain is about. A selection in the diff sits under the item's Files. */
 function anchorColumns(anchor: ChainAnchor): { item: ItemId | null; section: SectionId | null; quote: string | null; diff: string | null } {
@@ -992,7 +992,8 @@ export class Store {
   /** Adds an entry to the end of a chain's log. */
   insertChainEntry(review: ReviewId, n: ChainN, entry: NewChainEntry, at: string): void {
     const seq = (numOrNull(this.#get("SELECT MAX(seq) AS seq FROM chain_entry WHERE review_id = ? AND chain_n = ?", review, n)?.seq) ?? 0) + 1;
-    this.#run("INSERT INTO chain_entry(review_id, chain_n, seq, who, kind, text, created_at) VALUES (?, ?, ?, 'user', ?, ?, ?)", review, n, seq, entry.kind, entry.text, at);
+    const [who, thread] = entry.kind === "reply" ? ["agent", entry.thread] : ["user", null];
+    this.#run("INSERT INTO chain_entry(review_id, chain_n, seq, who, kind, text, thread_n, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", review, n, seq, who, entry.kind, entry.text, thread, at);
   }
   /** When the user approved a chain, or null to clear it. */
   setChainApproved(review: ReviewId, n: ChainN, at: string | null): void {

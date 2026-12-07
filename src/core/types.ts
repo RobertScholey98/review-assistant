@@ -882,6 +882,8 @@ export type AgentThread = {
   readonly closed: boolean;
   /** Update all started it. Its agent commits the item, then settles its own T3 thread, and the commit closes it here. */
   readonly settles: boolean;
+  /** Whether a round was ever sent to the thread. Its work is then on the tip, whatever mode it was started in. */
+  readonly roundsSent: boolean;
 };
 
 export type AgentItem = {
@@ -927,6 +929,33 @@ export type AgentDive = {
   readonly readIn: DiveReadIn;
 };
 
+export type ChainReply = "owed" | "replied" | "approved";
+
+/** A chain a round sent to the calling thread asks about, as the review's author reads it. */
+export type AgentChain = {
+  readonly n: ChainN;
+  readonly about: ChainAnchor;
+  /** The title of the chain's item. Null for a chain about the whole review, and once the item was removed. */
+  readonly itemTitle: string | null;
+  /** The chain's log, oldest first. A reply names the thread that wrote it. */
+  readonly entries: readonly ChainEntry[];
+  /**
+   * `owed` while a request a round sent to this thread has no reply after it, `replied` once one follows, and `approved`
+   * when the user approved the chain, which then owes no reply.
+   */
+  readonly reply: ChainReply;
+  /** The trailer a commit that answers the chain carries, `Review-Comment: <review>/<chain>`. */
+  readonly trailer: string;
+};
+
+/** The rounds sent to the calling thread that still owe a reply, and the chains they ask about. */
+export type AgentRounds = {
+  /** Oldest first. */
+  readonly rounds: readonly RoundN[];
+  /** By number. */
+  readonly chains: readonly AgentChain[];
+};
+
 export type AgentContext = {
   readonly review: ReviewSummary;
   readonly repoPath: string;
@@ -938,6 +967,8 @@ export type AgentContext = {
   readonly thread: AgentThread | null;
   /** The calling thread's dive. Null for a thread that is no dive's, so an agent that rewrites an item sees none. */
   readonly dive: AgentDive | null;
+  /** What the review's rounds ask of the calling thread, while it is the author and a round sent to it owes a reply. Null otherwise, and on a settled review. */
+  readonly rounds: AgentRounds | null;
   /** The item `--item` named, or the calling thread's own, or its dive's. Null too for a thread whose own item was removed since it started. */
   readonly item: AgentItem | null;
   /** Changed files no item covers. */
@@ -982,6 +1013,22 @@ export type DiveResult = {
   readonly topic: string;
   readonly landed: "new" | "replaced" | "unchanged";
   readonly warnings: readonly Issue[];
+};
+
+/**
+ * What the rounds sent to a thread still need after a reply: replies on the chains they still owe one, by number, or once
+ * none is owed, the items whose words read behind the code, or nothing, when they are finished.
+ */
+export type RoundLeft =
+  | { readonly kind: "owed"; readonly chains: readonly ChainN[] }
+  | { readonly kind: "behind"; readonly items: readonly ItemId[] }
+  | { readonly kind: "finished" };
+
+/** What `review reply` answers: the reply was written, its `style` warnings, and what the rounds sent to the thread still need. */
+export type ReplyResult = {
+  readonly chain: ChainN;
+  readonly warnings: readonly Issue[];
+  readonly left: RoundLeft;
 };
 
 /**

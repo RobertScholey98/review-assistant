@@ -591,6 +591,80 @@ try {
     JSON.stringify([nextAuthor, t3.started().at(-1)]),
   );
 
+// ---- the author answers a round: it reads the chains in review context and replies on each ----
+  await ui.act(id, { kind: "approve_chain", chain: onItem });
+  await ui.act(id, { kind: "approve_chain", chain: onItem + 1 });
+  const onWords = { kind: "section", item: "app-constants", section: "summary", quote: "the answer now" };
+  const onDiff = { kind: "diff", item: "app-constants", diff: { file: "src/app.ts", lines: { side: "after", from: 2, to: 2 } }, quote: "export const b = 42;" };
+  const { chain: aboutWords } = await ui.startChain(id, { about: onWords, text: "Say why b changed." });
+  const { chain: aboutLine } = await ui.startChain(id, { about: onDiff, text: "Name the limit b must fit." });
+  await ui.act(id, { kind: "send_round" });
+  const round3 = await sentTo(nextAuthor.thread, 1);
+  check("the round goes to the author as one message", round3.length === 1 && round3[0].startsWith(roundMessage(3, "2 comment chains")), JSON.stringify(round3));
+  const { title } = (await ui.item(id, "app-constants")).content;
+  const asAuthor = { ...env, T3CODE_THREAD_ID: nextAuthor.thread };
+  const toAnswer = cli(asAuthor, ["context", id]);
+  check(
+    "review context gives the author both chains, what each is about and the trailer each commit carries",
+    toAnswer.code === 0 &&
+      toAnswer.stdout.includes(
+        [
+          "round 3 asks about 2 comment chains:",
+          `chain ${aboutWords} · item app-constants "${title}" · under Summary · owes a reply`,
+          "  user selected:",
+          "    > the answer now",
+          '  user requested in round 3: "Say why b changed."',
+          `  trailer: Review-Comment: ${id}/${aboutWords}`,
+          `chain ${aboutLine} · item app-constants "${title}" · in the diff of \`src/app.ts\`, line 2 as the tip has it · owes a reply`,
+          "  user selected:",
+          "    > export const b = 42;",
+          '  user requested in round 3: "Name the limit b must fit."',
+          `  trailer: Review-Comment: ${id}/${aboutLine}`,
+        ].join("\n"),
+      ) &&
+      toAnswer.stdout.includes(`\nstill owed a reply: chain ${aboutWords}, chain ${aboutLine}\n`) &&
+      toAnswer.stdout.includes(`\n  review reply ${id} ${aboutWords} -- "<what changed and why>"\n  review reply ${id} ${aboutLine} -- "<what changed and why>"\n`),
+    said(toAnswer),
+  );
+  const firstReply = cli(asAuthor, ["reply", id, String(aboutWords), "--", "I've said why in the summary, so b reads as a choice."]);
+  check(
+    "review reply answers one chain and names the other still owed",
+    firstReply.code === 0 && firstReply.stdout === `replied on chain ${aboutWords}\nstill owed a reply: chain ${aboutLine}\nnext:\n  review reply ${id} ${aboutLine} -- "<what changed and why>"\n`,
+    said(firstReply),
+  );
+  const stillOwed = cli(asAuthor, ["context", id]);
+  check(
+    "review context then reads the first chain replied and the second still owed",
+    stillOwed.code === 0 && stillOwed.stdout.includes(`\nchain ${aboutWords} · item app-constants "${title}" · under Summary · replied\n`) && stillOwed.stdout.includes(`\nstill owed a reply: chain ${aboutLine}\n`),
+    said(stillOwed),
+  );
+  const noThread = cli(env, ["reply", id, String(aboutLine), "--", "Done."]);
+  check("review reply outside a thread is a usage error, exit 2", noThread.code === 2 && noThread.stderr.includes("error usage: review reply runs inside the review's author thread."), said(noThread));
+  // A reply often opens with a list. Without `--` the parser reads its first line as an option.
+  const listReply = "- Not changed. The limit is named in the error already.\n- The test covers it.";
+  const asOption = cli(asAuthor, ["reply", id, String(aboutLine), listReply]);
+  check(
+    "review reply refuses a reply that starts with a dash before --, and says to put -- first, exit 2",
+    asOption.code === 2 &&
+      asOption.stderr.startsWith("error usage: review reply reads a reply that starts with a dash as an option. Put -- before the reply: review reply <review> <chain> [--thread <id>] -- <text>\n"),
+    said(asOption),
+  );
+  const lastReply = cli(asAuthor, ["reply", id, String(aboutLine), "--", listReply]);
+  const lastChain = await chainOf(aboutLine);
+  check(
+    "review reply takes the same reply after --, and on the last chain says the round is finished",
+    lastReply.code === 0 &&
+      lastReply.stdout === `replied on chain ${aboutLine}\nThe round is finished: every chain has a reply and no item reads behind the code.\n` &&
+      lastChain?.entries.at(-1)?.text === listReply,
+    [said(lastReply), JSON.stringify(lastChain)].join("\n"),
+  );
+  view = await ui.view(id);
+  check(
+    "the user's view shows both chains waiting on them, and the round no longer underway",
+    (await chainOf(aboutWords))?.state === "waiting" && (await chainOf(aboutLine))?.state === "waiting" && !view.rounds.underway.some((r) => r.n === 3),
+    JSON.stringify([view.rounds, await chainOf(aboutWords), await chainOf(aboutLine)]),
+  );
+
   // ---- the user settles the review: its threads close, the T3 thread that was open is told, and git is left alone ----
   await ui.act(id, { kind: "start_thread", scope: { kind: "review", purpose: "tighten" }, message: "Anything left to tighten?", mode: "tip" });
   view = await ui.until(id, (v) => v.threads[0].phase.kind === "started", "the last thread to start");

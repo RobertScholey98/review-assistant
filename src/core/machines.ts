@@ -8,6 +8,8 @@ import {
   type BranchWork,
   type ChainEntry,
   type ChainFacts,
+  type ChainN,
+  type ChainReply,
   type ChainState,
   type Delivery,
   type DiveFacts,
@@ -616,19 +618,37 @@ export const CHAIN_STATE_LABEL: Readonly<Record<ChainState, string>> = {
 
 // ---- a round ----
 
+/** Whether an entry is a request one of `rounds` sent. */
+const sentIn = (entry: ChainEntry, rounds: ReadonlySet<RoundN>): boolean => entry.kind === "request" && entry.round !== null && rounds.has(entry.round);
+
 /**
- * How many of a round's requests no reply follows in their chain. One reply answers every request before it, and a
+ * How many of a chain's requests that `rounds` sent no reply follows. One reply answers every request before it, and a
  * request in an approved chain waits on nobody.
  */
-export function unanswered(chains: readonly ChainFacts[], round: RoundN): number {
-  let count = 0;
-  for (const { approvedAt, entries } of chains) {
-    if (approvedAt !== null) continue;
-    const lastReply = entries.findLastIndex((entry) => entry.kind === "reply");
-    count += entries.filter((entry, i) => i > lastReply && entry.kind === "request" && entry.round === round).length;
-  }
-  return count;
+function owedRequests({ approvedAt, entries }: ChainFacts, rounds: ReadonlySet<RoundN>): number {
+  if (approvedAt !== null) return 0;
+  const lastReply = entries.findLastIndex((entry) => entry.kind === "reply");
+  return entries.filter((entry, i) => i > lastReply && sentIn(entry, rounds)).length;
 }
+
+/** How many of a round's requests no reply follows in their chain. */
+export function unanswered(chains: readonly ChainFacts[], round: RoundN): number {
+  const sent = new Set([round]);
+  return chains.reduce((count, facts) => count + owedRequests(facts, sent), 0);
+}
+
+/** Whether any of `rounds` asks about a chain: it sent one of the chain's requests. */
+export const asksAbout = ({ entries }: ChainFacts, rounds: ReadonlySet<RoundN>): boolean => entries.some((entry) => sentIn(entry, rounds));
+
+/**
+ * How a chain that `rounds` ask about stands for the thread they were sent to: `approved` when the user approved it,
+ * which then owes no reply, `owed` while a request they sent has no reply after it, and `replied` once one follows.
+ */
+export const chainReply = (facts: ChainFacts, rounds: ReadonlySet<RoundN>): ChainReply =>
+  facts.approvedAt !== null ? "approved" : owedRequests(facts, rounds) > 0 ? "owed" : "replied";
+
+/** The trailer a commit that answers a chain carries. It names the review too, since one repo can hold several reviews. */
+export const commentTrailer = (review: ReviewId, chain: ChainN): string => `Review-Comment: ${review}/${chain}`;
 
 /**
  * How the author's run stands for a round it owes replies to, from the poller's last reading of its thread. A run has

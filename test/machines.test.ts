@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   approvalOf,
+  asksAbout,
+  chainReply,
   chainRound,
   chainState,
   formatRoundMessage,
@@ -844,6 +846,30 @@ describe("a round's status", () => {
     expect([unanswered(chains, 1 as RoundN), unanswered(chains, 2 as RoundN), unanswered(chains, 3 as RoundN)]).toEqual([2, 1, 0]);
     // The user approved a chain the author never replied in. It owes nothing.
     expect(unanswered([...chains, { approvedAt: AT, entries: [request(1, 1), request(2, 1)] }], 1 as RoundN)).toBe(2);
+  });
+
+  it("reads which rounds ask about a chain, and whether the chain owes their thread a reply, has one, or was approved", () => {
+    const request = (seq: number, round: number | null): ChainEntry => ({ kind: "request", seq, text: "Rename it.", round: round as RoundN | null, at: AT });
+    const reply = (seq: number): ChainEntry => ({ kind: "reply", seq, text: "Done.", thread: 2 as ThreadN, at: AT });
+    const comment: ChainEntry = { kind: "comment", seq: 1, text: "Odd name.", at: AT };
+    const rounds = (...ns: number[]) => new Set(ns as RoundN[]);
+    const replied: ChainFacts = { approvedAt: null, entries: [request(1, 1), reply(2)] };
+    const askedAgain: ChainFacts = { approvedAt: null, entries: [request(1, 1), reply(2), request(3, 2)] };
+    const unsent: ChainFacts = { approvedAt: null, entries: [comment, request(2, null)] };
+    const approved: ChainFacts = { approvedAt: AT, entries: [request(1, 2)] };
+    expect([replied, askedAgain, unsent, approved].map((facts) => [asksAbout(facts, rounds(2)), asksAbout(facts, rounds(1, 3))])).toEqual([
+      [false, true],
+      [true, true],
+      [false, false],
+      [true, false],
+    ]);
+    // Round 2's request came after the reply, so the chain owes round 2's thread a reply and none to round 1's.
+    expect([chainReply(replied, rounds(1)), chainReply(askedAgain, rounds(1)), chainReply(askedAgain, rounds(1, 2)), chainReply(approved, rounds(2))]).toEqual([
+      "replied",
+      "replied",
+      "owed",
+      "approved",
+    ]);
   });
 });
 

@@ -15,6 +15,7 @@ Pick the branch that matches the turn:
 - For one that ends `· thread <n> · cover`, follow **Cover new changes**.
 - For one that ends `· thread <n> · tighten`, follow **Tighten the review**.
 - For one that ends `· thread <n> · settled`, follow **Settle the thread**. It runs no `review` command.
+- For a turn whose first line ends `· round <n>`, follow **Answer a round**. This thread is the review's author, and Rob sent it his requests.
 - For a turn whose first line ends `· dive item <item>`, follow **Answer a dive**.
 - For one that ends `· dive <n> · answer <q>`, `· words` or `· retry`, follow **Answer a dive** from step 4.
 - For one that ends `· dive <n> · dropped`, settle this T3 thread with T3's thread-organize tool, run no `review` command, and reply in one line.
@@ -78,6 +79,21 @@ Rob asked for the review's words to meet the length and voice rules, and for a r
 5. When `context` says the review has no reading order, write `path` in `review.json`, as [A reading order](references/writing-a-review.md#a-reading-order) says, with every item of the review in exactly one group. When it has one, keep its groups and their items as they are. Add each item `context` names as not placed to the group it belongs with, and reword a `why` only when `validate` warns about it.
 6. Run `review validate <id>` until it prints no `over_limit`, `style` or `unplaced_item` warning but the ones step 4 left. Then run `review commit <id> --note "<what you tightened>"`.
 7. Reply in a few lines: how many items you rewrote, the groups you wrote or the items you placed, each item you left whole, and each item that is still behind the code.
+
+## Answer a round
+
+Rob commented on the review in **comment chains** and sent the comments he wants acted on to this thread, the review's author, as one round. A round is finished when every chain in it has a reply and no item reads behind the code.
+
+1. If the message gives a `node "<path>"` form of the command or names `REVIEW_HOME`, use them on every `review` command.
+2. Run `review context <id>` and read the round it prints. When it prints no round, every chain already has a reply, so do step 6 and then step 8.
+3. Work in the checkout that the thread's line in `context` names.
+4. Group the chains that owe a reply by the files their changes would touch, so chains that touch the same files share a group. Give each group to one subagent with the checkout and the chains as `context` prints them, and run at most three at once. Where you can't start subagents, work through the groups in turn. A chain that only asks a question needs no group. This step is done when every chain that owes a reply is in a group or is a question.
+5. Check each group's work yourself against what its chains ask, and run the project's checks for what changed. Commit the code with git, staging only the files the group changed. End each commit's message with the trailer from the `trailer:` line of every chain it answers, one line each. This step is done when `git log` shows the trailer of every chain you changed code for.
+6. Rewrite every item `context` names as behind the code, whether this round's commits left it there or earlier ones did. Pull, rewrite, validate and commit it as **Work a thread** steps 4 and 5 say. This step is done when `review context <id>` names no item behind the code.
+7. Reply on every chain that owes a reply with `review reply <id> <chain> -- "<reply>"`. Say what changed and why, as in "I've changed X so that Y." When you changed nothing, start with "Not changed" and give the reason. When Rob must decide something first, ask him the question in the reply. Write it to [the voice rules](references/voice.md#voice). This step is done when the last reply prints "The round is finished". When it names items behind the code instead, rewrite them as step 6 says.
+8. Reply in the thread in a few lines: how many chains you answered, the commits, and any question you asked Rob. He reads the replies in the app.
+
+The loop reference's **A round** has the trailer, the reply's limits and what `review reply` refuses.
 
 ## Settle the thread
 

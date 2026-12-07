@@ -72,6 +72,7 @@ import {
   type PathGroup,
   type ProjectId,
   type PullResult,
+  type ReplyResult,
   type RepoInfo,
   type Result,
   type ReviewId,
@@ -152,6 +153,8 @@ const SETTLED = "settled";
 const SETTLED_TO_AGENT = "This review is settled. The user brings it back before anything more is committed to it.";
 /** What a dive's agent is told when it would write an item. */
 const DIVE_WRITES_NO_ITEM = "A dive's thread answers a question. It writes no item.";
+/** The review's items' titles, by id. */
+const titlesOf = (items: readonly Loaded[]): ReadonlyMap<ItemId, string> => new Map(items.map(({ row, content }) => [row.id, content.title]));
 /** What a review thread's commit note says. A thread that writes the review's items says what it wrote, and one that changes code says what changed. */
 const NOTE_SAYS: Readonly<Record<ThreadPurpose, string>> = { generate: "what you wrote", cover: "what you wrote", tighten: "what you wrote", general: "what changed", rounds: "what changed" };
 
@@ -616,7 +619,7 @@ export class Reviews {
       tally: tally(listings),
       tipCheckout: live.tipCheckout,
       defaultMode: this.#prefs().threadMode,
-      rounds: this.#rounds.view(review, new Map(items.map(({ row, content }) => [row.id, content.title]))),
+      rounds: this.#rounds.view(review, titlesOf(items)),
     });
   }
 
@@ -1321,18 +1324,23 @@ export class Reviews {
     // agent learns the thread is closed, or the review settled, and that there is no item left to rewrite.
     const itemGone = itemId !== null && loaded === null;
     const dive = diveRow === null ? null : this.#dives.agentDive(diveRow, live, items.find((i) => i.row.id === diveRow.item)?.content ?? null);
-    // Freshness is all an agent is told of an item's standing, so the threads are read as stored and git is asked nothing
-    // about how a branch reads.
-    const threads = this.#store.threads(id);
-    const listed: AgentContext["items"][number][] = [];
-    for (const item of items) {
-      const tipRev = live.tipBlobs === null ? null : fingerprint(item.content.files, live.tipBlobs);
-      listed.push({ id: item.row.id, chapter: item.content.chapter, title: item.content.title, freshness: await this.#freshness(project.repoPath, live, threads, item, tipRev) });
-    }
+    const listed = await this.#agentItems(id, project, live, items);
+    const rounds = row === null ? null : this.#rounds.forAuthor(review, row.n, titlesOf(items));
     const byPath = new Map(live.files.map((f) => [f.path, f]));
     const covered = new Set(items.flatMap((i) => i.content.files));
     const thread: AgentThread | null =
-      row === null ? null : { n: row.n, scope: scopeOf(row), mode: row.mode, branch: row.mode === "worktree" ? row.branch : review.tip, message: row.message, closed: row.state === "closed", settles: row.settles };
+      row === null
+        ? null
+        : {
+            n: row.n,
+            scope: scopeOf(row),
+            mode: row.mode,
+            branch: row.mode === "worktree" ? row.branch : review.tip,
+            message: row.message,
+            closed: row.state === "closed",
+            settles: row.settles,
+            roundsSent: this.#rounds.sentAny(id, row.n),
+          };
     const scope = thread?.scope ?? null;
     // A settled review takes no commit, so it has no command to run next. Neither has a thread whose item is gone. A
     // dive writes no item: one in progress asks or lands, and one that is over has nothing left to run. Its file is
@@ -1340,7 +1348,9 @@ export class Reviews {
     const next =
       review.settledAt !== null || itemGone
         ? []
-        : dive !== null
+        : rounds !== null
+          ? [`review pull ${id}`, `review commit ${id} --note "<what changed>"`, ...rounds.chains.filter((chain) => chain.reply === "owed").map((chain) => `review reply ${id} ${chain.n} -- "<what changed and why>"`)]
+          : dive !== null
           ? dive.state === "open"
             ? [`review ask ${id} "<question>" --option "<a>" --option "<b>"`, `review dive ${id} --from <temp folder>/dive-${id}-${dive.n}.json`]
             : []
@@ -1372,7 +1382,36 @@ export class Reviews {
       tipCheckout: live.tipCheckout,
       next,
       dive,
+      rounds,
     });
+  }
+
+  /** Each item with its freshness. Freshness is all an agent is told of an item's standing, so the threads are read as stored and git is asked nothing about how a branch reads. */
+  async #agentItems(id: ReviewId, project: ProjectRow, live: Live, items: readonly Loaded[]): Promise<AgentContext["items"][number][]> {
+    const threads = this.#store.threads(id);
+    const listed: AgentContext["items"][number][] = [];
+    for (const item of items) {
+      const tipRev = live.tipBlobs === null ? null : fingerprint(item.content.files, live.tipBlobs);
+      listed.push({ id: item.row.id, chapter: item.content.chapter, title: item.content.title, freshness: await this.#freshness(project.repoPath, live, threads, item, tipRev) });
+    }
+    return listed;
+  }
+
+  /**
+   * `review reply`: the author answers a chain, and learns what the round still needs. Git is read for the items behind
+   * the code only once no chain owes a reply, since until then the replies come first.
+   */
+  async reply(id: ReviewId, input: { thread: ThreadId | null; chain: ChainN; text: string }): Promise<Result<ReplyResult>> {
+    const replied = this.#rounds.reply(id, input);
+    if (!replied.ok) return replied;
+    const { review, warnings, owed } = replied.data;
+    const done = { chain: input.chain, warnings };
+    if (owed.length > 0) return ok({ ...done, left: { kind: "owed", chains: owed } });
+    const project = this.#store.project(review.projectId);
+    if (project === null) return this.#missing(id);
+    const listed = await this.#agentItems(id, project, await this.#liveUnlessSettled(review, project, true), this.#items(id));
+    const behind = listed.flatMap((item) => (item.freshness === "behind" ? [item.id] : []));
+    return ok({ ...done, left: behind.length > 0 ? { kind: "behind", items: behind } : { kind: "finished" } });
   }
 
   /** `review ask`: a dive's agent asks the user a question. It waits in no queue. */

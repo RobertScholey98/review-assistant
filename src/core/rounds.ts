@@ -6,14 +6,33 @@
  * requests in one transaction, then delivers. A round's status is derived on every read from its row, its requests'
  * replies and the poller's last reading of the author's thread, which lives in memory here.
  */
-import type { TipReading } from "./dives";
-import { authorRun, chainRound, chainState, formatRoundMessage, noTipCheckout, roundAtRest, roundRetries, roundStatus, roundWords, threadTitle, unanswered } from "./machines";
+import { WORDS_USAGE, wordsOf } from "./chains";
+import { outsideThread, type TipReading } from "./dives";
+import {
+  asksAbout,
+  authorRun,
+  chainReply,
+  chainRound,
+  chainState,
+  commentTrailer,
+  formatRoundMessage,
+  noTipCheckout,
+  roundAtRest,
+  roundRetries,
+  roundStatus,
+  roundWords,
+  threadTitle,
+  unanswered,
+} from "./machines";
 import type { ChainRow, ProjectRow, Store, ThreadRow } from "./store";
 import {
   fail,
   ok,
   reason,
   type AgentBridge,
+  type AgentRounds,
+  type ChainN,
+  type Issue,
   type ItemId,
   type Result,
   type ReviewId,
@@ -28,12 +47,14 @@ import {
   type ThreadN,
   type UserAction,
 } from "./types";
+import { replyIssues } from "./voice";
 import { T3Watch, type Watched } from "./watch";
 
 const EMPTY = "The open round has no requests to send.";
 const NOT_AT_REST = "Only a round that was not sent, or that stopped, failed or was lost, can be sent again.";
 const CLOSED_MID_SEND = "Review Assistant closed while sending this. T3 may already have it. Look in T3 before retrying.";
 const SETTLED_FIRST = "The review was settled before this round was sent.";
+const SETTLED_TO_AUTHOR = "This review is settled, so it takes no reply. Settle this T3 thread and stop.";
 const unfinished = (e: unknown): string => `Review Assistant couldn't finish sending this (${reason(e)}). T3 may already have it. Look in T3 before retrying.`;
 
 /** What the rounds need of the service they are part of. */
@@ -121,6 +142,74 @@ export class Rounds {
       open: rows(null),
       underway: [...statuses].filter(([, status]) => status.kind !== "answered").map(([n, status]) => ({ n, status, chains: rows(n) })),
     };
+  }
+
+  // ---- what the author does ----
+
+  /** The rounds a thread was sent, by number. A Retry that reaches another author makes it that author's round. */
+  #sentTo(review: ReviewId, thread: ThreadN): Set<RoundN> {
+    return new Set(this.#store.rounds(review).flatMap((round) => (round.author === thread ? [round.n] : [])));
+  }
+
+  /** Whether a round was ever sent to a thread. Its work is then on the tip, whatever mode it was started in. */
+  sentAny(review: ReviewId, thread: ThreadN): boolean {
+    return this.#sentTo(review, thread).size > 0;
+  }
+
+  /**
+   * What the rounds ask of a thread while it is the review's author: each round sent to it that still owes a reply, and
+   * every chain those rounds ask about. Null for any other thread, on a settled review, and once no round sent to it owes
+   * a reply. `titles` names the review's items by id.
+   */
+  forAuthor(review: ReviewSummary, thread: ThreadN, titles: ReadonlyMap<ItemId, string>): AgentRounds | null {
+    if (review.settledAt !== null || this.#store.author(review.id) !== thread) return null;
+    const chains = this.#store.reviewChains(review.id);
+    const facts = chains.map((chain) => chain.facts);
+    const rounds = [...this.#sentTo(review.id, thread)].filter((n) => unanswered(facts, n) > 0);
+    if (rounds.length === 0) return null;
+    const owing = new Set(rounds);
+    return {
+      rounds,
+      chains: chains
+        .filter((chain) => asksAbout(chain.facts, owing))
+        .map(({ n, anchor, goneAt, facts }) => ({
+          n,
+          about: anchor,
+          itemTitle: anchor.kind === "review" || goneAt !== null ? null : (titles.get(anchor.item) ?? null),
+          entries: facts.entries,
+          reply: chainReply(facts, owing),
+          trailer: commentTrailer(review.id, n),
+        })),
+    };
+  }
+
+  /**
+   * `review reply`: the author answers a chain a round sent it. It waits in no queue. The checks and the write happen with
+   * nothing between them, so a settle can't come between. A `style` warning never stops a reply. It answers with the
+   * chains the rounds sent to the author still owe a reply, by number.
+   */
+  reply(
+    id: ReviewId,
+    input: { readonly thread: ThreadId | null; readonly chain: ChainN; readonly text: string },
+  ): Result<{ readonly review: ReviewSummary; readonly warnings: readonly Issue[]; readonly owed: readonly ChainN[] }> {
+    if (input.thread === null) return fail("usage", outsideThread("review reply", "the review's author thread"));
+    const review = this.#store.review(id);
+    if (review === null) return fail("not_found", `there is no review ${id}`);
+    if (review.settledAt !== null) return fail("invalid_action", SETTLED_TO_AUTHOR);
+    const caller = this.#store.threadByT3(id, input.thread);
+    if (caller === null || caller.n !== this.#store.author(id)) return fail("not_found", `this thread is not the author of review ${id}`);
+    const chains = this.#store.reviewChains(id);
+    const chain = chains.find((c) => c.n === input.chain);
+    if (chain === undefined) return fail("not_found", `review ${id} has no chain ${input.chain}`);
+    const sent = this.#sentTo(id, caller.n);
+    if (!asksAbout(chain.facts, sent)) return fail("invalid_action", `No round sent to this thread asks about chain ${chain.n}, so it takes no reply from here.`);
+    const text = wordsOf(input.text);
+    if (text === null) return fail("usage", WORDS_USAGE);
+    this.#store.insertChainEntry(id, chain.n, { kind: "reply", text, thread: caller.n }, this.#at());
+    this.#host.changed(id);
+    // The reply answers every request before it, so its own chain owes nothing now.
+    const owed = chains.flatMap(({ n, facts }) => (n !== chain.n && chainReply(facts, sent) === "owed" ? [n] : []));
+    return ok({ review, warnings: replyIssues(text), owed });
   }
 
   // ---- what the user does ----

@@ -233,3 +233,11 @@ export function diveIssues(content: DiveContent, file: string): Issue[] {
   }
   return issues;
 }
+
+/**
+ * The voice warnings for an agent's reply on a comment chain. No length limit applies, and fenced and inline code are not
+ * checked. The issues name the reply as their file.
+ */
+export function replyIssues(text: string): Issue[] {
+  return styleFindings(withoutFences(text)).map((finding) => issue("style", finding.message, { file: "reply", severity: "warning" }));
+}

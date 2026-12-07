@@ -75,7 +75,9 @@ const SETTLED_TO_DIVE = "This review is settled, so its dives take nothing more.
 const DROPPED_TO_DIVE = "The user dropped this dive. Settle this T3 thread and stop.";
 const LANDED_TO_DIVE = "This dive has landed. Settle this T3 thread and stop.";
 const ITEM_GONE_TO_DIVE = "This dive's item was removed from the review, so there is nothing to write. Say so in your reply.";
-const outsideThread = (command: string): string => `${command} runs inside a dive's T3 thread. $T3CODE_THREAD_ID is not set, so pass --thread <id>`;
+/** What a command that runs inside a thread of one kind says when it is given no thread, as in `outsideThread("review ask", "a dive's T3 thread")`. */
+export const outsideThread = (command: string, thread: string): string => `${command} runs inside ${thread}. $T3CODE_THREAD_ID is not set, so pass --thread <id>`;
+const DIVE_THREAD = "a dive's T3 thread";
 
 /** Why a phase that takes no words takes none, as the user is told. */
 const NO_WORDS: Partial<Readonly<Record<DivePhase["kind"], string>>> = {
@@ -564,7 +566,7 @@ export class Dives {
    * Discard can't come between. A question the dive's log already ends with is written once.
    */
   ask(id: ReviewId, input: { readonly thread: ThreadId | null; readonly question: string; readonly options: readonly string[] }): Result<AskResult> {
-    if (input.thread === null) return fail("usage", outsideThread("review ask"));
+    if (input.thread === null) return fail("usage", outsideThread("review ask", DIVE_THREAD));
     const review = this.#store.review(id);
     if (review === null) return fail("not_found", `there is no review ${id}`);
     // The review is looked at before the dive, so a settled one takes nothing whatever state the dive is in.
@@ -596,7 +598,7 @@ export class Dives {
    */
   async land(id: ReviewId, input: { readonly thread: ThreadId | null; readonly text: string }): Promise<Result<DiveResult>> {
     const thread = input.thread;
-    if (thread === null) return fail("usage", outsideThread("review dive"));
+    if (thread === null) return fail("usage", outsideThread("review dive", DIVE_THREAD));
     const standing = (): Result<{ readonly review: ReviewSummary; readonly project: ProjectRow; readonly row: DiveRow; readonly itemFiles: readonly string[] }> => {
       const review = this.#store.review(id);
       const project = review === null ? null : this.#store.project(review.projectId);
