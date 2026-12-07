@@ -300,8 +300,9 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
   tab-size: 2;
 }
 
-/* The words a dive was started from stay painted while its chat is open, in the tint a selected row has. */
-::highlight(dive) {
+/* The words a dive was started from stay painted while its chat is open, and a comment's while its box is, in the tint a selected row has. */
+::highlight(dive),
+::highlight(comment) {
   background-color: var(--selected);
 }
 

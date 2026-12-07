@@ -587,6 +587,13 @@ export function chainState(facts: ChainFacts): ChainState {
   return facts.entries.at(-1)?.kind === "reply" ? "waiting" : "open";
 }
 
+export const CHAIN_STATE_LABEL: Readonly<Record<ChainState, string>> = {
+  open: "Open",
+  working: "Working",
+  waiting: "Waiting",
+  approved: "Approved",
+};
+
 /**
  * A text as lines with nothing after their last character, as a snippet is compared. A byte order mark at the text's
  * start is no part of its first line, so one is taken off.

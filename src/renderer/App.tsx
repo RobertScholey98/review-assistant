@@ -7,6 +7,7 @@ import type { AppUpdateState } from "../core/appUpdate";
 import { applyPrefs, NO_PREFS, type UiPrefs, type UiPrefsPatch } from "../core/prefs";
 import type { Result, ReviewId, ReviewListing, ReviewSummary } from "../core/types";
 import type { Api } from "./api";
+import { SETTLED_TITLE, takeCommentDrafts } from "./chainDrafts";
 import { ENDED_TITLE, takeDrafts } from "./diveDrafts";
 import { HomeOverview } from "./Home";
 import { useWiderThan } from "./hooks/use-mobile";
@@ -191,9 +192,12 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   // The open review reads again at once, without waiting for the server's word that it changed.
   const settled = useCallback(
     (id: ReviewId) => {
-      // The settle dropped every dive that took words, so the words the user left in their chats are quoted now.
+      // The settle dropped every dive that took words, and a settled review takes no comment, so the words the user left
+      // in their chats and boxes are quoted now.
       const words = takeDrafts(id);
-      if (words.length > 0) setNotice({ title: ENDED_TITLE, detail: words.join("\n") });
+      const comments = takeCommentDrafts(id);
+      const left = [...words, ...comments];
+      if (left.length > 0) setNotice({ title: comments.length > 0 ? SETTLED_TITLE : ENDED_TITLE, detail: left.join("\n") });
       void refreshList();
       if (id === current.current) setRevision((r) => r + 1);
     },

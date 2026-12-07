@@ -9,11 +9,7 @@ import type { Act } from "./Threads";
 /** How long the composer rests before what the user typed is kept on the server. */
 const DRAFT_MS = 900;
 
-export type VerdictHandle = {
-  /** Puts `text` in the composer, after what is there, and the caret at its end. */
-  ask(text: string): void;
-  focus(): void;
-};
+export type VerdictHandle = { focus(): void };
 
 /**
  * The bar at the foot of an item: the thread composer, then the verdict. Starting a thread is how the user says something
@@ -80,16 +76,6 @@ export function VerdictBar({
   );
 
   useImperativeHandle(ref, () => ({
-    ask(added) {
-      const next = latest.current.trim() === "" ? added : `${latest.current.replace(/\s+$/, "")}\n\n${added}`;
-      change(next);
-      requestAnimationFrame(() => {
-        const el = field.current;
-        if (el === null) return;
-        el.focus();
-        el.setSelectionRange(next.length, next.length);
-      });
-    },
     focus() {
       field.current?.focus();
     },

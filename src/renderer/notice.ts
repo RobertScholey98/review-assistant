@@ -15,7 +15,7 @@ export type Notice = {
   readonly ms?: number;
 };
 
-type Step = "list" | "load" | "item" | "diff" | "new_review" | "skill" | "repo" | "dive" | "ask_again" | "update" | "check" | "download";
+type Step = "list" | "load" | "item" | "diff" | "new_review" | "skill" | "repo" | "dive" | "comment" | "ask_again" | "update" | "check" | "download";
 
 const STEP: Record<Step, string> = {
   list: "Couldn't refresh the reviews",
@@ -26,6 +26,7 @@ const STEP: Record<Step, string> = {
   skill: "Couldn't reinstall the skill",
   repo: "Couldn't read that folder",
   dive: "Couldn't start the dive",
+  comment: "Couldn't add your comment",
   ask_again: "Couldn't ask the dive again",
   update: "Couldn't restart into the update",
   check: "Couldn't check for updates",

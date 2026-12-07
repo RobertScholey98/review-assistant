@@ -6,30 +6,36 @@ export type Draft = { readonly item: ItemId; readonly text: string };
 /** The notice that quotes words whose dive ended before the user sent them. */
 export const ENDED_TITLE = "A dive ended before your words were sent";
 
-// They live as long as the window, so their words wait through a move to another item and back.
-const DRAFTS = new Map<ReviewId, Map<DiveN, Draft>>();
+/**
+ * Words the user typed and did not send, one map for each review. They live as long as the window, so they wait through
+ * a move to another item and back. `take` empties a review's map and keeps it, since a page the user left may still
+ * write to it.
+ */
+export function reviewDrafts<K, V>(): { readonly of: (review: ReviewId) => Map<K, V>; readonly take: (review: ReviewId) => V[] } {
+  const all = new Map<ReviewId, Map<K, V>>();
+  const of = (review: ReviewId): Map<K, V> => {
+    const known = all.get(review);
+    if (known !== undefined) return known;
+    const made = new Map<K, V>();
+    all.set(review, made);
+    return made;
+  };
+  const take = (review: ReviewId): V[] => {
+    const drafts = all.get(review);
+    const taken = drafts === undefined ? [] : [...drafts.values()];
+    drafts?.clear();
+    return taken;
+  };
+  return { of, take };
+}
 
-const forReview = <T>(all: Map<ReviewId, T>, review: ReviewId, make: () => T): T => {
-  const known = all.get(review);
-  if (known !== undefined) return known;
-  const made = make();
-  all.set(review, made);
-  return made;
-};
+const DRAFTS = reviewDrafts<DiveN, Draft>();
 
 /** What the user left in each dive's chat, for one review. */
-export const draftsOf = (review: ReviewId): Map<DiveN, Draft> => forReview(DRAFTS, review, () => new Map());
+export const draftsOf = DRAFTS.of;
 
-/**
- * Takes every draft of a review. A settle drops each dive that takes words, so none has a chat left to show them. The
- * review keeps its one map, which a page the user left may still write to.
- */
-export function takeDrafts(review: ReviewId): string[] {
-  const drafts = DRAFTS.get(review);
-  const texts = drafts === undefined ? [] : [...drafts.values()].map((draft) => draft.text);
-  drafts?.clear();
-  return texts;
-}
+/** Takes every draft of a review. A settle drops each dive that takes words, so none has a chat left to show them. */
+export const takeDrafts = (review: ReviewId): string[] => DRAFTS.take(review).map((draft) => draft.text);
 
 /**
  * The drafts no dive takes now, as a page of `item` sees the review: every one in a settled review, one whose item the

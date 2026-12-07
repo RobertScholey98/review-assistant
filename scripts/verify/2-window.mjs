@@ -4,7 +4,7 @@
 // fold and finds it open on the next item and after a reload, opens a screenshot and a diff, reads a chapter, a title
 // and a screenshot whose words name code, and a shut fold's button as a screen reader hears it, starts a thread from an
 // item, commits on that thread's branch and merges it the way an agent would, and approves. It dives deeper from a
-// selection, with the steps in dives.mjs. Then it settles the review from its card, reads
+// selection, with the steps in dives.mjs, and comments, with the steps in chains.mjs. Then it settles the review from its card, reads
 // it settled, brings it back, settles it again from its overview and deletes it, and last has a card suggest settling
 // a review whose tip the base holds. Screenshots go to test-results/verify-2/.
 // It prints VERIFIED, or exits non-zero with what failed. Any error or warning the window logs fails it.
@@ -13,6 +13,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { _electron as electron } from "playwright";
 import { fakeT3 } from "../../test/fake-t3/control.mjs";
+import { chainSteps, settledChains } from "./chains.mjs";
 import { diveSteps, settledDives } from "./dives.mjs";
 import { cliJson, commitOnBranch, git, readJson, removeQuietly, requireBuilt, root, runEnv, tempDir, write } from "../lib/harness.mjs";
 
@@ -31,6 +32,12 @@ const env = runEnv(seed.home, seed.state);
 const t3 = fakeT3(seed.state);
 
 const problems = [];
+/**
+ * Errors a step expects the window to log, such as the browser's note of a refusal the server answers with a 400. Each
+ * is `{ status, route, what }`: an error whose request matches `route` and that names `status` passes, once. One that never
+ * came fails the run.
+ */
+const expectedLogs = [];
 let step = "starting the app";
 const app = await electron.launch({ args: [root], env: { ...env, REVIEW_APP: "" }, cwd: root });
 let failed = null;
@@ -39,7 +46,12 @@ try {
   // The window opens under the user's own cursor. A real move would shift the page's hover from where the script put it, so
   // the window takes no OS mouse input; the script's input comes through DevTools, not the OS.
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setIgnoreMouseEvents(true));
-  page.on("console", (m) => (m.type() === "error" || m.type() === "warning") && problems.push(`the window logged: ${m.text()}`));
+  page.on("console", (m) => {
+    if (m.type() !== "error" && m.type() !== "warning") return;
+    const known = m.type() === "error" ? expectedLogs.findIndex((want) => want.route.test(m.location().url) && m.text().includes(`status of ${want.status}`)) : -1;
+    if (known === -1) problems.push(`the window logged: ${m.text()}`);
+    else expectedLogs.splice(known, 1);
+  });
   page.on("pageerror", (e) => problems.push(`the window threw: ${String(e)}`));
   const shot = (name) => page.screenshot({ path: join(out, `${name}.png`) });
   const say = (text) => {
@@ -386,14 +398,6 @@ try {
   same(await folds(), buttonFolds, "the folds after a reload");
   say("the open fold is still open after the window reloads");
 
-  step = "Answer on a question";
-  await openItem("colour-tokens");
-  await section("needs").locator("[data-answer]").click();
-  const asked = await page.locator("[data-composer-field]").inputValue();
-  if (asked !== "> In dark, the chart bars use the lighter indigo that was meant for text. Should charts have a token of their own?\n\n") throw new Error(`Answer put ${JSON.stringify(asked)} in the composer`);
-  await page.locator("[data-composer-field]").fill("");
-  say("Answer puts the question in the composer");
-
   await openItem("card-own-header");
   await foot.locator('[data-thread][data-phase="started"]').waitFor();
   const owned = await lineText("started");
@@ -651,24 +655,18 @@ try {
   const live = '[aria-live="polite"]';
   const storefront = page.locator(`[data-review-card="${seed.review}"]`);
 
+  // From a page of either review, or from Home after a reload, into the seeded review.
+  const openReview = async () => {
+    if ((await page.locator("[data-review-panel-head] [data-back]").count()) === 1) await goHome();
+    await storefront.locator("[data-card-open]").click();
+    await page.locator("[data-chapter-label]").first().waitFor();
+  };
+
   // ---- dive deeper ----
-  const dives = await diveSteps({
-    page,
-    t3,
-    seed,
-    env,
-    shot,
-    say,
-    same,
-    openItem,
-    at: (text) => (step = text),
-    // From a page of either review, or from Home after a reload, into the seeded review.
-    openReview: async () => {
-      if ((await page.locator("[data-review-panel-head] [data-back]").count()) === 1) await goHome();
-      await storefront.locator("[data-card-open]").click();
-      await page.locator("[data-chapter-label]").first().waitFor();
-    },
-  });
+  const dives = await diveSteps({ page, t3, seed, env, shot, say, same, openItem, at: (text) => (step = text), openReview });
+
+  // ---- comment chains ----
+  const chains = await chainSteps({ page, shot, say, same, openItem, at: (text) => (step = text), openReview, expectLog: (want) => expectedLogs.push(want) });
 
   step = "a second open thread whose branch isn't merged";
   const second = startedOn("errors-say-what-failed");
@@ -811,6 +809,10 @@ try {
   await shot("21b-item-settled-dives");
   say("a settled item shows its landed dives with Open in T3, and offers no dive action, no button on a selection and nothing on D");
 
+  step = "a settled item's chains";
+  await settledChains({ page, shot, same, openItem }, chains);
+  say("a settled item shows its chains and their words, and offers no box, no Approve, no Comment and nothing on C");
+
   step = "bringing the review back";
   await page.locator("[data-review-panel-head] [data-overview]").click();
   await callout.locator("[data-bring-back-review]").click();
@@ -909,6 +911,7 @@ try {
 }
 await app.close().catch(() => {});
 
+if (failed === null) for (const want of expectedLogs) problems.push(`the window never logged ${want.what}`);
 if (failed !== null) problems.unshift(`failed at "${step}": ${failed}`);
 if (problems.length > 0) {
   console.error(problems.join("\n"));

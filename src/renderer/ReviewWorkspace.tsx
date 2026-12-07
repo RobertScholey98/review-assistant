@@ -36,7 +36,7 @@ export type Page = { readonly kind: "overview" } | { readonly kind: "item"; read
 /** Whether a key press belongs to something the user is typing in or a layer over the page, which keep their own keys. */
 function busyElsewhere(target: EventTarget | null): boolean {
   const el = target instanceof HTMLElement ? target : null;
-  if (el?.closest("input, textarea, select, [contenteditable='true'], [data-dive-chat]") != null) return true;
+  if (el?.closest("input, textarea, select, [contenteditable='true'], [data-dive-chat], [data-chain-box], [data-chain-card]") != null) return true;
   return document.querySelector("[data-slot='dialog-content'], [data-slot='select-content'], [data-slot='popover-content']") !== null;
 }
 
@@ -279,6 +279,11 @@ export function ReviewWorkspace({
         e.preventDefault();
         verdict.current?.focus();
       } else if (key === "d" && dives.current?.start() === true) e.preventDefault();
+      else if (key === "c" && shown !== null) {
+        // With no selection, C puts the caret in the box for a comment on the whole item.
+        e.preventDefault();
+        if (dives.current?.comment() !== true) scroller.current?.querySelector<HTMLElement>("[data-comments-new] textarea")?.focus();
+      }
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
@@ -404,7 +409,7 @@ export function ReviewWorkspace({
     content = (
       <>
         {scroll(
-          <ItemPage api={api} review={view} item={shown} now={now} act={act} tell={tell} refresh={refreshItem} showNotice={showNotice} dives={dives} viewer={viewer} onViewer={showView} onAllDiffs={() => setTabs({ open: itemDiffs(shown), active: 0 })} onAsk={(text) => verdict.current?.ask(text)} mode={mode} openFolds={prefs.folds} onFold={setFold} position={position} />,
+          <ItemPage api={api} review={view} item={shown} now={now} act={act} tell={tell} refresh={refreshItem} showNotice={showNotice} dives={dives} viewer={viewer} onViewer={showView} onAllDiffs={() => setTabs({ open: itemDiffs(shown), active: 0 })} mode={mode} openFolds={prefs.folds} onFold={setFold} position={position} />,
         )}
         <VerdictBar
           key={shown.id}

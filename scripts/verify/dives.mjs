@@ -175,7 +175,7 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
       focusOnIt: button.contains(document.activeElement),
     };
   });
-  same([placed.text, placed.tabIndex, placed.shortcut, placed.focusOnIt], ["Dive deeper D", -1, "D", false], "the button's words, and that it takes no focus");
+  same([placed.text, placed.tabIndex, placed.shortcut, placed.focusOnIt], ["Dive deeper D Comment C", -1, "D", false], "the buttons' words, and that Dive deeper takes no focus");
   if (placed.selected === 0) throw new Error("the drag selected nothing");
   if (placed.off > 2 || placed.gap < 4 || placed.gap > 8) throw new Error(`the button sits ${placed.off} px off the selection's centre and ${placed.gap} px under it`);
   same(await pillFor(), ["risk", null], "where a dive from the drag would land");
@@ -183,7 +183,7 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   await page.keyboard.press("Escape");
   await pill.waitFor({ state: "detached", timeout: 5000 });
   await unselect();
-  await say("a drag over a sentence under Risk puts Dive deeper under the selection, centred on it, and Escape takes it away");
+  await say("a drag over a sentence under Risk puts Dive deeper and Comment under the selection, centred on it, and Escape takes them away");
 
   // ---- 2. selections made through the selection API ----
   at("which selections get the button");
@@ -202,7 +202,7 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   let spare;
   t3.setHold(["start"]);
   try {
-    await pill.click();
+    await pill.locator("[data-pill-dive]").click();
     await chat.waitFor({ timeout: 5000 });
     same(await chat.locator("[data-chat-quote]").textContent(), question, "the chat's quote for a selection across two sections");
     await focusIs("[data-chat-box]", "the chat's text box");
@@ -235,7 +235,7 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   let n;
   t3.setHold(["start"]);
   try {
-    await pill.click();
+    await pill.locator("[data-pill-dive]").click();
     await chat.waitFor({ timeout: 5000 });
     await focusIs("[data-chat-box]", "the chat's text box");
     await reads(lineOf(chat), "Starting a thread in T3", "the chat's line while T3 is held");
@@ -497,7 +497,7 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   await select('[data-section="tests"] [data-test="0"]');
   same(await pillFor(), ["tests", null], "a selection in the Tests fold");
   const beforeTests = t3.started().length;
-  await pill.click();
+  await pill.locator("[data-pill-dive]").click();
   await chat.waitFor({ timeout: 5000 });
   const inTests = tests.locator("[data-dive-row]");
   await inTests.waitFor({ timeout: 10_000 });
@@ -582,7 +582,7 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   await select("[data-item-summary]", "[data-item-summary]", 60);
   same(await pillFor(), ["summary", null], "a selection in the summary");
   const beforeLeft = t3.started().length;
-  await pill.click();
+  await pill.locator("[data-pill-dive]").click();
   await chat.waitFor({ timeout: 5000 });
   const leftRow = section("summary").locator("[data-dive-row]");
   await leftRow.waitFor({ timeout: 10_000 });
@@ -643,7 +643,7 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   });
   await select('[data-section="risk"] li');
   await pill.waitFor({ timeout: 5000 });
-  await pill.click();
+  await pill.locator("[data-pill-dive]").click();
   await chat.waitFor({ timeout: 5000 });
   await page.waitForFunction(() => typeof window.dropDiveStart === "function", null, { timeout: 5000 });
   await chat.locator("[data-chat-box]").fill("Is the fallback line tested?");
@@ -693,7 +693,7 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   const beforeHidden = t3.started().length;
   await select(`[data-dive-body="${fourth}"] [data-dive-answer]`);
   same(await pillFor(), ["tests", String(fourth)], "a selection inside the dive in the Tests fold");
-  await pill.click();
+  await pill.locator("[data-pill-dive]").click();
   await chat.waitFor({ timeout: 5000 });
   const hiddenStart = await startedAfter(beforeHidden, "the dive nested in the Tests fold's dive");
   const hidden = Number(/· dive (\d+) ·/.exec(firstLine(hiddenStart.message))?.[1]);
