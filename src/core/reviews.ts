@@ -8,12 +8,14 @@ import { dirname, join, resolve, sep } from "node:path";
 import { Asks } from "./asks";
 import { Chains } from "./chains";
 import { Dives, SETTLED_REFUSAL } from "./dives";
-import { DISCUSS_WRITES_NOTHING, Disposables } from "./disposables";
+import { Disposables } from "./disposables";
 import { fingerprint, Git } from "./git";
 import { CLOSED_BEFORE_START, Lanes, Tells } from "./lanes";
 import {
   ALLOWED_WHEN_SETTLED,
   approvalOf,
+  callRefusal,
+  contextNext,
   formatSettledMessage,
   formatThreadMessage,
   REWRITE_MESSAGE,
@@ -30,10 +32,11 @@ import {
   threadBranch,
   threadPhase,
   threadTitle,
+  type AgentCommand,
 } from "./machines";
 import { applyPrefs, prefRows, readPrefs, type UiPrefs, type UiPrefsPatch } from "./prefs";
 import { Rounds } from "./rounds";
-import { Store, type ItemRow, type ProjectRow, type ThreadRow } from "./store";
+import { Store, type ChainRow, type DiveRow, type ItemRow, type ProjectRow, type ThreadRow } from "./store";
 import {
   fail,
   reason,
@@ -92,7 +95,6 @@ import {
   type ThreadId,
   type ThreadMode,
   type ThreadN,
-  type ThreadPurpose,
   type ThreadPhase,
   type ThreadScope,
   type ThreadView,
@@ -153,14 +155,14 @@ const NO_GIT = (reason: string): Live => ({ git: { kind: "unavailable", reason }
 const SETTLED = "settled";
 /** What an agent is told when it would change a settled review. */
 const SETTLED_TO_AGENT = "This review is settled. The user brings it back before anything more is committed to it.";
-/** What a dive's agent is told when it would write an item. */
-const DIVE_WRITES_NO_ITEM = "A dive's thread answers a question. It writes no item.";
-/** What an Ask's agent is told when it would read an item to write it, or write one. */
-const ASK_WRITES_NO_ITEM = "An Ask's thread answers a question in its chain with review reply. It changes no code and writes no item.";
 /** The review's items' titles, by id. */
 const titlesOf = (items: readonly Loaded[]): ReadonlyMap<ItemId, string> => new Map(items.map(({ row, content }) => [row.id, content.title]));
-/** What a review thread's commit note says. A thread that writes the review's items says what it wrote, and one that changes code says what changed. */
-const NOTE_SAYS: Readonly<Record<ThreadPurpose, string>> = { generate: "what you wrote", cover: "what you wrote", tighten: "what you wrote", general: "what changed", rounds: "what changed" };
+/** The thread an agent command comes from, as `Caller` names its kind, with what the review stores of it. */
+type CallerOf =
+  | { readonly kind: "author" | "thread"; readonly row: ThreadRow }
+  | { readonly kind: "dive"; readonly row: DiveRow }
+  | { readonly kind: "ask" | "disposable"; readonly chain: ChainRow }
+  | { readonly kind: "unknown" };
 
 const samePath = (a: string, b: string): boolean => {
   const norm = (p: string) => (process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p));
@@ -1369,13 +1371,11 @@ export class Reviews {
     const { review, project } = found;
     const live = await this.#liveUnlessSettled(review, project, true);
     const items = this.#items(id);
-    const row = asked.thread === null ? null : this.#store.threadByT3(id, asked.thread);
-    // A thread the review doesn't know as one of its own may be a dive's, or a chain's Ask thread. It then reads the dive's
-    // item, or the chain's.
-    const diveRow = asked.thread === null || row !== null ? null : this.#store.diveByT3(id, asked.thread);
-    const askRow = row !== null || diveRow !== null ? null : this.#asks.chainOf(id, asked.thread);
-    const discussRow = row !== null || diveRow !== null || askRow !== null ? null : this.#disposables.chainOf(id, asked.thread);
-    const chainRow = askRow ?? discussRow;
+    const caller = this.#caller(id, asked.thread);
+    // A dive's thread reads the dive's item, and a chain's Ask or disposable thread the chain's.
+    const row = caller.kind === "author" || caller.kind === "thread" ? caller.row : null;
+    const diveRow = caller.kind === "dive" ? caller.row : null;
+    const chainRow = caller.kind === "ask" || caller.kind === "disposable" ? caller.chain : null;
     const chainItem = chainRow === null || chainRow.anchor.kind === "review" ? null : chainRow.anchor.item;
     const itemId = asked.item ?? row?.item ?? diveRow?.item ?? chainItem;
     const loaded = itemId === null ? null : (items.find((i) => i.row.id === itemId) ?? null);
@@ -1386,8 +1386,8 @@ export class Reviews {
     const dive = diveRow === null ? null : this.#dives.agentDive(diveRow, live, items.find((i) => i.row.id === diveRow.item)?.content ?? null);
     const listed = await this.#agentItems(id, project, live, items);
     const rounds = row === null ? null : this.#rounds.forAuthor(review, row.n, titlesOf(items));
-    const ask = askRow === null ? null : this.#asks.agentAsk(askRow, live, titlesOf(items));
-    const discuss = discussRow === null ? null : this.#disposables.agentDiscuss(discussRow, live, titlesOf(items));
+    const ask = caller.kind === "ask" ? this.#asks.agentAsk(caller.chain, live, titlesOf(items)) : null;
+    const discuss = caller.kind === "disposable" ? this.#disposables.agentDiscuss(caller.chain, live, titlesOf(items)) : null;
     const byPath = new Map(live.files.map((f) => [f.path, f]));
     const covered = new Set(items.flatMap((i) => i.content.files));
     const thread: AgentThread | null =
@@ -1403,30 +1403,7 @@ export class Reviews {
             settles: row.settles,
             roundsSent: this.#rounds.sentAny(id, row.n),
           };
-    const scope = thread?.scope ?? null;
-    // A settled review takes no commit, so it has no command to run next. Neither has a thread whose item is gone. A
-    // dive writes no item: one in progress asks or lands, and one that is over has nothing left to run. Its file is
-    // named for the review and the dive, so two dives in progress at once never write the same one.
-    const next =
-      discuss !== null
-        ? review.settledAt !== null
-          ? []
-          : ["Answer the user in this T3 thread."]
-        : review.settledAt !== null || itemGone
-        ? []
-        : rounds !== null
-          ? [`review pull ${id}`, `review commit ${id} --note "<what changed>"`, ...rounds.chains.filter((chain) => chain.reply === "owed").map((chain) => `review reply ${id} ${chain.n} -- "<what changed and why>"`)]
-          : ask !== null
-          ? ask.questions.length === 0
-            ? []
-            : [`review reply ${id} ${ask.n} -- "<your answer>"`]
-          : dive !== null
-          ? dive.state === "open"
-            ? [`review ask ${id} "<question>" --option "<a>" --option "<b>"`, `review dive ${id} --from <temp folder>/dive-${id}-${dive.n}.json`]
-            : []
-          : loaded !== null
-            ? [`review pull ${id} --item ${loaded.row.id}`, `review commit ${id} --note "<what changed>"`]
-            : [`review pull ${id}`, `review commit ${id} --note "<${scope?.kind === "review" ? NOTE_SAYS[scope.purpose] : "what changed"}>"`];
+    const next = contextNext(id, caller.kind, { settled: review.settledAt !== null, itemGone, rounds, ask, dive, item: loaded?.row.id ?? null, scope: thread?.scope ?? null });
     return ok({
       review,
       repoPath: project.repoPath,
@@ -1458,6 +1435,25 @@ export class Reviews {
     });
   }
 
+  /** Which kind of thread an agent command comes from. A T3 thread is at most one kind, since each kind's id is its own. */
+  #caller(id: ReviewId, thread: ThreadId | null): CallerOf {
+    if (thread === null) return { kind: "unknown" };
+    const row = this.#store.threadByT3(id, thread);
+    if (row !== null) return { kind: this.#store.author(id) === row.n ? "author" : "thread", row };
+    const dive = this.#store.diveByT3(id, thread);
+    if (dive !== null) return { kind: "dive", row: dive };
+    const ask = this.#asks.chainOf(id, thread);
+    if (ask !== null) return { kind: "ask", chain: ask };
+    const discuss = this.#disposables.chainOf(id, thread);
+    return discuss === null ? { kind: "unknown" } : { kind: "disposable", chain: discuss };
+  }
+
+  /** `CALLS`' refusal of `caller` for `command` at this point, before a settled review's refusal or after it, or null. */
+  #refused(command: AgentCommand, caller: CallerOf, beforeSettled: boolean): ReturnType<typeof fail> | null {
+    const message = callRefusal(command, caller.kind, beforeSettled);
+    return message === null ? null : fail("invalid_action", message);
+  }
+
   /** Each item with its freshness. Freshness is all an agent is told of an item's standing, so the threads are read as stored and git is asked nothing about how a branch reads. */
   async #agentItems(id: ReviewId, project: ProjectRow, live: Live, items: readonly Loaded[]): Promise<AgentContext["items"][number][]> {
     const threads = this.#store.threads(id);
@@ -1474,10 +1470,11 @@ export class Reviews {
    * the code only once no chain owes a reply, since until then the replies come first.
    */
   async reply(id: ReviewId, input: { thread: ThreadId | null; chain: ChainN; text: string }): Promise<Result<ReplyResult>> {
-    if (this.#disposables.chainOf(id, input.thread) !== null) return fail("invalid_action", DISCUSS_WRITES_NOTHING);
-    const own = this.#asks.chainOf(id, input.thread);
-    if (own !== null) {
-      const answered = this.#asks.reply(id, own, input);
+    const caller = this.#caller(id, input.thread);
+    const refused = this.#refused("reply", caller, true);
+    if (refused !== null) return refused;
+    if (caller.kind === "ask") {
+      const answered = this.#asks.reply(id, caller.chain, input);
       return answered.ok ? ok({ chain: input.chain, warnings: answered.data.warnings, left: { kind: "ask" } }) : answered;
     }
     const replied = this.#rounds.reply(id, input);
@@ -1494,14 +1491,13 @@ export class Reviews {
 
   /** `review ask`: a dive's agent asks the user a question. It waits in no queue. */
   ask(id: ReviewId, input: { thread: ThreadId | null; question: string; options: readonly string[] }): Result<AskResult> {
-    if (this.#disposables.chainOf(id, input.thread) !== null) return fail("invalid_action", DISCUSS_WRITES_NOTHING);
-    return this.#dives.ask(id, input);
+    return this.#refused("ask", this.#caller(id, input.thread), true) ?? this.#dives.ask(id, input);
   }
 
   /** `review dive`: a dive's agent lands its answer. It waits in no queue. */
   landDive(id: ReviewId, input: { thread: ThreadId | null; text: string }): Promise<Result<DiveResult>> {
-    if (this.#disposables.chainOf(id, input.thread) !== null) return Promise.resolve(fail("invalid_action", DISCUSS_WRITES_NOTHING));
-    return this.#dives.land(id, input);
+    const refused = this.#refused("dive", this.#caller(id, input.thread), true);
+    return refused !== null ? Promise.resolve(refused) : this.#dives.land(id, input);
   }
 
   async pull(id: ReviewId, only: readonly ItemId[]): Promise<Result<PullResult>> {
@@ -1563,11 +1559,10 @@ export class Reviews {
     const found = this.#found(id);
     if (found === null) return this.#missing(id);
     const { review, project } = found;
-    // A disposable thread hears that it is for talk whatever state the review is in.
-    if (write && this.#disposables.chainOf(id, input.thread) !== null) return fail("invalid_action", DISCUSS_WRITES_NOTHING);
-    if (review.settledAt !== null) return fail("invalid_action", SETTLED_TO_AGENT);
-    if (write && input.thread !== null && this.#store.diveByT3(id, input.thread) !== null) return fail("invalid_action", DIVE_WRITES_NO_ITEM);
-    if (write && this.#asks.chainOf(id, input.thread) !== null) return fail("invalid_action", ASK_WRITES_NO_ITEM);
+    const caller = this.#caller(id, input.thread);
+    const command = write ? "commit" : "validate";
+    const refused = this.#refused(command, caller, true) ?? (review.settledAt !== null ? fail("invalid_action", SETTLED_TO_AGENT) : this.#refused(command, caller, false));
+    if (refused !== null) return refused;
     const parsed = parseWorkingCopy(input.files, id);
     if (!parsed.ok) return { ok: false, error: { code: "validation_failed", message: `${parsed.issues.length} problem${parsed.issues.length === 1 ? "" : "s"} in the working copy`, issues: parsed.issues } };
     const copy = parsed.value;
@@ -1702,10 +1697,9 @@ export class Reviews {
   async remove(id: ReviewId, input: { thread: ThreadId | null; items: readonly ItemId[] }): Promise<Result<{ readonly removed: readonly ItemId[] }>> {
     const found = this.#found(id);
     if (found === null) return this.#missing(id);
-    if (this.#disposables.chainOf(id, input.thread) !== null) return fail("invalid_action", DISCUSS_WRITES_NOTHING);
-    if (found.review.settledAt !== null) return fail("invalid_action", SETTLED_TO_AGENT);
-    if (input.thread !== null && this.#store.diveByT3(id, input.thread) !== null) return fail("invalid_action", DIVE_WRITES_NO_ITEM);
-    if (this.#asks.chainOf(id, input.thread) !== null) return fail("invalid_action", ASK_WRITES_NO_ITEM);
+    const caller = this.#caller(id, input.thread);
+    const refused = this.#refused("remove", caller, true) ?? (found.review.settledAt !== null ? fail("invalid_action", SETTLED_TO_AGENT) : this.#refused("remove", caller, false));
+    if (refused !== null) return refused;
     const unknown = input.items.filter((item) => this.#store.item(id, item) === null);
     if (unknown.length > 0) return fail("not_found", `review ${id} has no item ${unknown.join(", ")}`);
     const at = this.#at();

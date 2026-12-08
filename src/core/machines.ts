@@ -6,6 +6,9 @@ import {
   COMMENT_TRAILER,
   RISK_SHOWN,
   SECTION_HEADING,
+  type AgentAsk,
+  type AgentDive,
+  type AgentRounds,
   type Approval,
   type AskStatus,
   type AskThread,
@@ -1016,4 +1019,82 @@ export function snippetInFile(code: string, fileText: string): boolean {
     if (run.every((line, index) => line === want[index])) return true;
   }
   return false;
+}
+
+// ---- which thread may run which command ----
+
+/** What a disposable thread is told when it would write to the review. It names how a change is asked for. */
+export const DISCUSS_WRITES_NOTHING = "This thread is for talk, so it writes nothing to the review: the user asks for a change by writing a request in Review Assistant.";
+/** What a dive's agent is told when it would write an item. */
+export const DIVE_WRITES_NO_ITEM = "A dive's thread answers a question. It writes no item.";
+/** What an Ask's agent is told when it would read an item to write it, or write one. */
+export const ASK_WRITES_NO_ITEM = "An Ask's thread answers a question in its chain with review reply. It changes no code and writes no item.";
+
+/**
+ * The thread an agent command comes from, as the review knows it: the review's author, another of its threads, a dive's,
+ * a chain's Ask thread, a chain's disposable thread, or one it doesn't know, which a command run outside T3 is too.
+ */
+export type Caller = "author" | "thread" | "dive" | "ask" | "disposable" | "unknown";
+
+/** The agent commands that take the calling thread. */
+export type AgentCommand = "context" | "validate" | "commit" | "remove" | "reply" | "ask" | "dive";
+
+/**
+ * What a command does with a caller: lets it through to the command's own checks, or refuses it with `invalid_action`
+ * and a sentence. A refusal `beforeSettled` is said whatever state the review is in, and any other only once a settled
+ * review's own refusal is not.
+ */
+export type CallRule = { readonly kind: "through" } | { readonly kind: "refused"; readonly message: string; readonly beforeSettled: boolean };
+
+const THROUGH: CallRule = { kind: "through" };
+const TALK: CallRule = { kind: "refused", message: DISCUSS_WRITES_NOTHING, beforeSettled: true };
+const DIVE_NO_ITEM: CallRule = { kind: "refused", message: DIVE_WRITES_NO_ITEM, beforeSettled: false };
+const ASK_NO_ITEM: CallRule = { kind: "refused", message: ASK_WRITES_NO_ITEM, beforeSettled: false };
+
+/** Which thread may run which command. A thread's kind decides it, never the state of its dive, chain or round. */
+export const CALLS: { readonly [C in AgentCommand]: { readonly [K in Caller]: CallRule } } = {
+  context: { author: THROUGH, thread: THROUGH, dive: THROUGH, ask: THROUGH, disposable: THROUGH, unknown: THROUGH },
+  validate: { author: THROUGH, thread: THROUGH, dive: THROUGH, ask: THROUGH, disposable: THROUGH, unknown: THROUGH },
+  commit: { author: THROUGH, thread: THROUGH, dive: DIVE_NO_ITEM, ask: ASK_NO_ITEM, disposable: TALK, unknown: THROUGH },
+  remove: { author: THROUGH, thread: THROUGH, dive: DIVE_NO_ITEM, ask: ASK_NO_ITEM, disposable: TALK, unknown: THROUGH },
+  reply: { author: THROUGH, thread: THROUGH, dive: THROUGH, ask: THROUGH, disposable: TALK, unknown: THROUGH },
+  ask: { author: THROUGH, thread: THROUGH, dive: THROUGH, ask: THROUGH, disposable: TALK, unknown: THROUGH },
+  dive: { author: THROUGH, thread: THROUGH, dive: THROUGH, ask: THROUGH, disposable: TALK, unknown: THROUGH },
+};
+
+/** The sentence `command` refuses `caller` with at this point, before a settled review's refusal or after it, or null. */
+export function callRefusal(command: AgentCommand, caller: Caller, beforeSettled: boolean): string | null {
+  const rule = CALLS[command][caller];
+  return rule.kind === "refused" && rule.beforeSettled === beforeSettled ? rule.message : null;
+}
+
+/** What a review thread's commit note says. A thread that writes the review's items says what it wrote, and one that changes code says what changed. */
+const NOTE_SAYS: Readonly<Record<ThreadPurpose, string>> = { generate: "what you wrote", cover: "what you wrote", tighten: "what you wrote", general: "what changed", rounds: "what changed" };
+
+/**
+ * The commands `review context` tells `caller` to run next. A disposable thread answers the user. A settled review takes
+ * no commit, so it has none, and neither has a thread whose item is gone. The author answers what its rounds owe, an
+ * Ask's thread its questions, and a dive in progress asks or lands, its file named for the review and the dive so two
+ * dives at once never write the same one. Any other thread pulls and commits its item, or the review.
+ */
+export function contextNext(
+  id: ReviewId,
+  caller: Caller,
+  at: {
+    readonly settled: boolean;
+    readonly itemGone: boolean;
+    readonly rounds: AgentRounds | null;
+    readonly ask: AgentAsk | null;
+    readonly dive: AgentDive | null;
+    readonly item: ItemId | null;
+    readonly scope: ThreadScope | null;
+  },
+): readonly string[] {
+  if (caller === "disposable") return at.settled ? [] : ["Answer the user in this T3 thread."];
+  if (at.settled || at.itemGone) return [];
+  if (at.rounds !== null) return [`review pull ${id}`, `review commit ${id} --note "<what changed>"`, ...at.rounds.chains.filter((chain) => chain.reply === "owed").map((chain) => `review reply ${id} ${chain.n} -- "<what changed and why>"`)];
+  if (at.ask !== null) return at.ask.questions.length === 0 ? [] : [`review reply ${id} ${at.ask.n} -- "<your answer>"`];
+  if (at.dive !== null) return at.dive.state === "open" ? [`review ask ${id} "<question>" --option "<a>" --option "<b>"`, `review dive ${id} --from <temp folder>/dive-${id}-${at.dive.n}.json`] : [];
+  if (at.item !== null) return [`review pull ${id} --item ${at.item}`, `review commit ${id} --note "<what changed>"`];
+  return [`review pull ${id}`, `review commit ${id} --note "<${at.scope?.kind === "review" ? NOTE_SAYS[at.scope.purpose] : "what changed"}>"`];
 }

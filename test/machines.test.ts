@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   approvalOf,
+  ASK_WRITES_NO_ITEM,
+  CALLS,
+  DISCUSS_WRITES_NOTHING,
+  DIVE_WRITES_NO_ITEM,
   askDelivery,
   askRevival,
   asksOwed,
@@ -58,6 +62,7 @@ import {
   touchedItems,
   waitsOnUser,
   walkOrder,
+  type CallRule,
 } from "../src/core/machines";
 import type {
   Approval,
@@ -1361,5 +1366,29 @@ describe("a disposable thread", () => {
     expect(one[10]).toBe("1 earlier entry is left out here. `review context r_8f2k3a` prints the whole chain.");
     // Every entry that fits is quoted, and nothing is said of one left out.
     expect(message({ entries: [long(1, "a"), comment(2, "x")] }).some((line) => line.includes("left out"))).toBe(false);
+  });
+});
+
+describe("CALLS", () => {
+  it("lets each kind of thread run each command, or says why not and whether before a settled review's refusal", () => {
+    const cell = (rule: CallRule) => rule.kind === "through" ? "through" : `${rule.beforeSettled ? "first" : "after settled"}: ${rule.message}`;
+    const read = Object.fromEntries(Object.entries(CALLS).map(([command, row]) => [command, Object.fromEntries(Object.entries(row).map(([caller, rule]) => [caller, cell(rule)]))]));
+    const talk = `first: ${DISCUSS_WRITES_NOTHING}`;
+    const dive = `after settled: ${DIVE_WRITES_NO_ITEM}`;
+    const ask = `after settled: ${ASK_WRITES_NO_ITEM}`;
+    expect([talk, dive, ask]).toEqual([
+      "first: This thread is for talk, so it writes nothing to the review: the user asks for a change by writing a request in Review Assistant.",
+      "after settled: A dive's thread answers a question. It writes no item.",
+      "after settled: An Ask's thread answers a question in its chain with review reply. It changes no code and writes no item.",
+    ]);
+    expect(read).toEqual({
+      context: { author: "through", thread: "through", dive: "through", ask: "through", disposable: "through", unknown: "through" },
+      validate: { author: "through", thread: "through", dive: "through", ask: "through", disposable: "through", unknown: "through" },
+      commit: { author: "through", thread: "through", dive, ask, disposable: talk, unknown: "through" },
+      remove: { author: "through", thread: "through", dive, ask, disposable: talk, unknown: "through" },
+      reply: { author: "through", thread: "through", dive: "through", ask: "through", disposable: talk, unknown: "through" },
+      ask: { author: "through", thread: "through", dive: "through", ask: "through", disposable: talk, unknown: "through" },
+      dive: { author: "through", thread: "through", dive: "through", ask: "through", disposable: talk, unknown: "through" },
+    });
   });
 });

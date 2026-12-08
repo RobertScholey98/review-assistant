@@ -29,8 +29,6 @@ import {
   type UserAction,
 } from "./types";
 
-/** What a disposable thread is told when it would write to the review. It names how a change is asked for. */
-export const DISCUSS_WRITES_NOTHING = "This thread is for talk, so it writes nothing to the review: the user asks for a change by writing a request in Review Assistant.";
 /** Why Discuss in T3 waits while the chain's last start is out: a second start would leave the first unanswered. */
 export const DISCUSS_STARTING = "A thread is still starting in T3 for this chain. Press again once it has started or failed.";
 const SETTLED_FIRST = "The review was settled before the thread started.";
