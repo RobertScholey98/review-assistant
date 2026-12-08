@@ -8,7 +8,7 @@ import { packageRoot } from "../core/packageRoot";
 import type { OpenEditor } from "./editor";
 import { zBranded } from "../core/parse";
 import { uiPrefsPatch, type AppSettings } from "../core/prefs";
-import type { Reviews } from "../core/reviews";
+import type { Reviews, ReviewsEvent } from "../core/reviews";
 import {
   parseBlobHash,
   parseChainN,
@@ -589,6 +589,19 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
     return sameToken(token, auth === "agent" ? options.agentToken : options.uiToken);
   };
 
+  const eventData = (event: ReviewsEvent): object => {
+    switch (event.kind) {
+      case "review":
+        return { review: event.review };
+      case "worktree":
+        return { thread: event.thread };
+      case "reviews":
+        return {};
+      default:
+        return event satisfies never;
+    }
+  };
+
   const openEvents = (req: IncomingMessage, res: ServerResponse) => {
     // The window reopens its stream as soon as one ends, and one that opens during shutdown would hold the server open.
     if (closing) {
@@ -599,9 +612,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
     res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", connection: "keep-alive" });
     res.write(": connected\n\n");
     streams.add(res);
-    const unsubscribe = service.subscribe((event) =>
-      res.write(event.kind === "review" ? `event: review\ndata: ${JSON.stringify({ review: event.review })}\n\n` : "event: reviews\ndata: {}\n\n"),
-    );
+    const unsubscribe = service.subscribe((event) => res.write(`event: ${event.kind}\ndata: ${JSON.stringify(eventData(event))}\n\n`));
     const unsubscribeUpdates = updates.subscribe((state) => res.write(`event: update\ndata: ${JSON.stringify(state)}\n\n`));
     const heartbeat = setInterval(() => res.write(": heartbeat\n\n"), HEARTBEAT_MS);
     req.on("close", () => {

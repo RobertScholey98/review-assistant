@@ -300,16 +300,29 @@ export type StartInput = {
   readonly worktree: { readonly base: string; readonly branch: string } | null;
 };
 
-/** What `t3 thread show` says of a thread: its status and nothing else. `status` is T3's own word, kept as a string. */
-export type ThreadStatus = {
+/** What `t3 thread show` says of where a thread is: its page in T3, and the folder of the worktree it runs in, or null for none. */
+export type Shown = { readonly link: string | null; readonly worktreePath: string | null };
+
+/** What `t3 thread show` says of a thread: its status, and where it is. `status` is T3's own word, kept as a string. */
+export type ThreadStatus = Shown & {
   readonly status: string;
   /** The run in progress, or null when no run is running and none is queued. */
   readonly activeRunId: string | null;
   readonly latestRunId: string | null;
   /** How many requests of the agent's own, such as a permission, wait on the user in T3. */
   readonly pending: number;
-  readonly link: string | null;
 };
+
+/**
+ * Which kind of thread a `thread show` read, where the reading is checked for a worktree. `author` is an author the app
+ * started for a round, and `tip` a thread about the review or an item the app started on the tip. `worktree` is a thread
+ * the app started with a worktree, and `attached` one an agent attached with `review new --thread`.
+ */
+export type ShownThread = "ask" | "disposable" | "dive" | "author" | "tip" | "worktree" | "attached";
+/** The threads the app starts with no `--worktree`, which say so when T3 gave them one. */
+export type UnaskedThread = Exclude<ShownThread, "worktree" | "attached">;
+/** What an unasked worktree puts at risk: nothing for a thread that changes no code, and where the commits land for one on the tip. */
+export type UnaskedClass = "talk" | "tip";
 
 /** One asking for a thread's status. `gone` is a thread T3 no longer has, and `unreachable` a T3 that didn't answer. */
 export type StatusResult = { readonly kind: "ok"; readonly status: ThreadStatus } | { readonly kind: "gone" } | { readonly kind: "unreachable"; readonly error: string };
@@ -320,8 +333,8 @@ export type StatusResult = { readonly kind: "ok"; readonly status: ThreadStatus 
  */
 export interface AgentBridge {
   start(input: StartInput): Promise<StartResult>;
-  /** The page that opens the thread in T3, or null when T3 doesn't say. */
-  link(thread: ThreadId): Promise<string | null>;
+  /** Where the thread is: its page in T3 and its worktree. Null when T3 doesn't say. */
+  show(thread: ThreadId): Promise<Shown | null>;
   /** One more message to a thread, which a busy thread takes as its next turn. It says when T3 no longer has the thread. */
   send(thread: ThreadId, message: string): Promise<SendResult>;
   /** One `thread show`, read for the thread's status alone. */

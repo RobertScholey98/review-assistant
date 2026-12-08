@@ -60,6 +60,9 @@ import {
   threadTitle,
   tighteningNeeded,
   touchedItems,
+  unaskedWorktree,
+  UNASKED_CLASS,
+  reviewThreadKind,
   waitsOnUser,
   walkOrder,
   type CallRule,
@@ -85,6 +88,7 @@ import type {
   ReadingPath,
   ReviewId,
   RoundN,
+  ShownThread,
   RoundStatus,
   T3Reading,
   Tally,
@@ -95,6 +99,53 @@ import type {
   ThreadView,
   TrailedCommit,
 } from "../src/core/types";
+
+describe("unaskedWorktree", () => {
+  const WORKTREE = "/home/user/.t3/worktrees/repo/t3-1";
+  const rows: readonly (readonly [ShownThread, string | null, ShownThread | null])[] = [
+    ["ask", WORKTREE, "ask"],
+    ["disposable", WORKTREE, "disposable"],
+    ["dive", WORKTREE, "dive"],
+    ["author", WORKTREE, "author"],
+    ["tip", WORKTREE, "tip"],
+    ["worktree", WORKTREE, null],
+    ["attached", WORKTREE, null],
+    ["ask", null, null],
+    ["disposable", null, null],
+    ["dive", null, null],
+    ["author", null, null],
+    ["tip", null, null],
+    ["worktree", null, null],
+    ["attached", null, null],
+    ["dive", "", null],
+    ["tip", "  ", null],
+  ];
+
+  it.each(rows)("reads a %s thread with the worktree %j as %j", (thread, worktreePath, expected) => {
+    expect(unaskedWorktree(thread, { worktreePath })).toBe(expected);
+  });
+
+  it("puts the threads that only talk in one class, and those that work on the tip in the other", () => {
+    expect(UNASKED_CLASS).toEqual({ ask: "talk", disposable: "talk", dive: "talk", author: "tip", tip: "tip" });
+  });
+});
+
+describe("reviewThreadKind", () => {
+  type Row = Parameters<typeof reviewThreadKind>[0];
+  const rows: readonly (readonly [string, Row, ShownThread])[] = [
+    ["an attached author", { message: null, mode: "tip", branch: null, purpose: "generate" }, "attached"],
+    ["an attached thread in a worktree", { message: null, mode: "worktree", branch: "review/r_1/x-1", purpose: "generate" }, "attached"],
+    ["an item thread in a worktree", { message: "Make b 42.", mode: "worktree", branch: "review/r_1/x-1", purpose: null }, "worktree"],
+    ["an item thread on the tip", { message: "Make b 42.", mode: "tip", branch: null, purpose: null }, "tip"],
+    ["a thread that writes the review, on the tip", { message: "", mode: "tip", branch: null, purpose: "generate" }, "tip"],
+    ["a worktree thread with no branch, so started with no worktree", { message: "", mode: "worktree", branch: null, purpose: "cover" }, "tip"],
+    ["the author a round started", { message: "", mode: "tip", branch: null, purpose: "rounds" }, "author"],
+  ];
+
+  it.each(rows)("reads %s", (_, row, expected) => {
+    expect(reviewThreadKind(row)).toBe(expected);
+  });
+});
 
 describe("threadPhase", () => {
   const work = (state: BranchWork["state"]): BranchWork => ({ branch: "review/r_1/x-1", state, ahead: state === "ahead" ? 2 : 0, files: [] });
@@ -400,7 +451,7 @@ describe("a dive's phase", () => {
   const AT = "2026-01-01T00:00:00.000Z";
   const T3_ERROR = "t3 did not answer within 15 s";
   /** A reading of a thread whose run is active, with `fields` in place of its own. */
-  const read = (fields: Partial<ThreadStatus> = {}, idlePolls = 0): T3Reading => ({ kind: "ok", status: { status: "running", activeRunId: "run:1", latestRunId: "run:1", pending: 0, link: null, ...fields }, idlePolls });
+  const read = (fields: Partial<ThreadStatus> = {}, idlePolls = 0): T3Reading => ({ kind: "ok", status: { status: "running", activeRunId: "run:1", latestRunId: "run:1", pending: 0, link: null, worktreePath: null, ...fields }, idlePolls });
   /** A reading of a thread with no run, which the poller's interval has now seen `idlePolls` times in a row. */
   const idle = (idlePolls: number, word = "completed"): T3Reading => read({ status: word, activeRunId: null }, idlePolls);
   const GONE: T3Reading = { kind: "gone" };
@@ -498,7 +549,7 @@ describe("a dive's phase", () => {
   });
 
   it("reads T3's word for a run first, and the active run for a word it doesn't know", () => {
-    const of = (status: string, activeRunId: string | null) => runState({ status, activeRunId, latestRunId: "run:1", pending: 0, link: null });
+    const of = (status: string, activeRunId: string | null) => runState({ status, activeRunId, latestRunId: "run:1", pending: 0, link: null, worktreePath: null });
     expect(of("preparing", "run:1")).toBe("preparing");
     expect(of("starting", null)).toBe("preparing");
     expect(of("running", "run:1")).toBe("running");
@@ -858,7 +909,7 @@ describe("the items a chain's commits touched", () => {
 describe("a round's status", () => {
   const AT = "2026-12-07T10:00:00.000Z";
   const T3_ERROR = "t3 did not answer within 15 s";
-  const read = (fields: Partial<ThreadStatus> = {}, idlePolls = 0): T3Reading => ({ kind: "ok", status: { status: "running", activeRunId: "run:1", latestRunId: "run:1", pending: 0, link: null, ...fields }, idlePolls });
+  const read = (fields: Partial<ThreadStatus> = {}, idlePolls = 0): T3Reading => ({ kind: "ok", status: { status: "running", activeRunId: "run:1", latestRunId: "run:1", pending: 0, link: null, worktreePath: null, ...fields }, idlePolls });
   const idle = (idlePolls: number, word = "completed"): T3Reading => read({ status: word, activeRunId: null }, idlePolls);
   const SENT: Delivery = { state: "sent", at: AT };
 
@@ -967,7 +1018,7 @@ describe("an Ask", () => {
   const AT = "2026-12-07T10:00:00.000Z";
   const T3_ERROR = "t3 did not answer within 15 s";
   const SENT: Delivery = { state: "sent", at: AT };
-  const read = (fields: Partial<ThreadStatus> = {}, idlePolls = 0): T3Reading => ({ kind: "ok", status: { status: "running", activeRunId: "run:1", latestRunId: "run:1", pending: 0, link: null, ...fields }, idlePolls });
+  const read = (fields: Partial<ThreadStatus> = {}, idlePolls = 0): T3Reading => ({ kind: "ok", status: { status: "running", activeRunId: "run:1", latestRunId: "run:1", pending: 0, link: null, worktreePath: null, ...fields }, idlePolls });
   const idle = (idlePolls: number, word = "completed"): T3Reading => read({ status: word, activeRunId: null }, idlePolls);
   const ask = (seq: number, delivery: Delivery = SENT): ChainEntry => ({ kind: "ask", seq, text: "Why 20?", at: AT, delivery });
   const reply = (seq: number): ChainEntry => ({ kind: "reply", seq, text: "It matches the API's page size.", by: { kind: "ask" }, at: AT });

@@ -52,6 +52,8 @@ import {
   type Result,
   type ReviewId,
   type ReviewSummary,
+  type Shown,
+  type ShownThread,
   type UserAction,
   type SectionId,
   type SendResult,
@@ -117,6 +119,8 @@ export type DivesHost = {
   readonly track: (work: Promise<void>) => void;
   /** Tells the window a review changed. No list shows a dive, so the lists are told nothing. */
   readonly changed: (review: ReviewId) => void;
+  /** Hears where a thread T3 answered for is, so the window can say when T3 gave it a worktree it did not ask for. */
+  readonly shown: (thread: ShownThread, shown: Shown) => void;
   /** Reads git for a review now. */
   readonly tip: (review: ReviewSummary, project: ProjectRow) => Promise<TipReading>;
   /** Starts a T3 thread from the folders a thread on the tip branch starts from, in the same order. */
@@ -164,7 +168,7 @@ export class Dives {
   constructor(host: DivesHost) {
     this.#host = host;
     this.#store = host.store;
-    this.#watch = new T3Watch<DivePhase>({ bridge: host.bridge, closed: host.closed, track: host.track, log: host.log, rests: waitsOnUser, restPolls: REST_POLLS });
+    this.#watch = new T3Watch<DivePhase>({ bridge: host.bridge, closed: host.closed, track: host.track, log: host.log, rests: waitsOnUser, shown: host.shown, restPolls: REST_POLLS });
     this.#lanes = new Lanes(host.track);
     this.#tells = new Tells(host);
   }
@@ -669,6 +673,7 @@ export class Dives {
     return {
       key: keyOf(id, n),
       thread,
+      kind: "dive",
       name: `dive ${n} of review ${id}`,
       now: () => {
         const row = this.#store.dive(id, n);
@@ -711,9 +716,11 @@ export class Dives {
     for (const row of this.#store.divesWithoutLink()) {
       const thread = diveThread(row.facts);
       if (thread === null) continue;
-      const link = await this.#host.bridge.link(thread);
+      const shown = await this.#host.bridge.show(thread);
       if (this.#host.closed()) return;
-      if (link !== null && this.#store.setDiveLink(row.review, row.n, thread, link)) this.#host.changed(row.review);
+      if (shown === null) continue;
+      this.#host.shown("dive", shown);
+      if (shown.link !== null && this.#store.setDiveLink(row.review, row.n, thread, shown.link)) this.#host.changed(row.review);
     }
   }
 }

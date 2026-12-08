@@ -44,6 +44,8 @@ import {
   type RoundStatus,
   type UserAction,
   type SectionId,
+  type Shown,
+  type ShownThread,
   type T3Reading,
   type Tally,
   type ThreadId,
@@ -57,6 +59,8 @@ import {
   type ThreadStatus,
   type ThreadView,
   type TrailedCommit,
+  type UnaskedClass,
+  type UnaskedThread,
 } from "./types";
 import { plainProse } from "./voice";
 
@@ -355,6 +359,29 @@ export const UNDO_MS = 10_000;
 export function runState(status: ThreadStatus): "preparing" | "running" | "idle" {
   if (status.status === "starting" || status.status === "preparing") return "preparing";
   return status.activeRunId !== null || status.status === "running" ? "running" : "idle";
+}
+
+/** Which class each thread the app starts with no worktree is in. The window says once in a run of each class. */
+export const UNASKED_CLASS: Record<UnaskedThread, UnaskedClass> = { ask: "talk", disposable: "talk", dive: "talk", author: "tip", tip: "tip" };
+
+/**
+ * The thread that asked for no worktree and was given one, or null. Every thread the app starts with no `--worktree` is
+ * checked, so a worktree T3 names for one came from T3's own default. A thread the app started with a worktree, and one
+ * an agent attached itself, are not. An empty path is none.
+ */
+export function unaskedWorktree(thread: ShownThread, shown: Pick<Shown, "worktreePath">): UnaskedThread | null {
+  if (thread === "worktree" || thread === "attached" || shown.worktreePath === null || shown.worktreePath.trim() === "") return null;
+  return thread;
+}
+
+/**
+ * Which kind of thread a review's thread row is, for `unaskedWorktree`. A row with no message is one `review new --thread`
+ * attached. A row started with no worktree is the author a round started, or a thread on the tip.
+ */
+export function reviewThreadKind(row: { readonly message: string | null; readonly mode: ThreadMode; readonly branch: string | null; readonly purpose: ThreadPurpose | null }): ShownThread {
+  if (row.message === null) return "attached";
+  if (row.mode === "worktree" && row.branch !== null) return "worktree";
+  return row.purpose === "rounds" ? "author" : "tip";
 }
 
 const delivered = (turn: DiveTurn): boolean => turn.kind === "question" || turn.delivery.state === "sent";

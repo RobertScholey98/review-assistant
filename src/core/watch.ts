@@ -3,7 +3,7 @@
  * and rounds each keep one. What a reading means is theirs to say, and what to read and when is the same for both.
  */
 import { runState } from "./machines";
-import { reason, type AgentBridge, type StatusResult, type T3Reading, type ThreadId } from "./types";
+import { reason, type AgentBridge, type Shown, type ShownThread, type StatusResult, type T3Reading, type ThreadId } from "./types";
 
 /** How many status calls a poll makes at once. */
 const POLLS_AT_ONCE = 4;
@@ -13,6 +13,8 @@ export type Watched<P extends { readonly kind: string }> = {
   /** Names its memory. Two things one watch reads never share one. */
   readonly key: string;
   readonly thread: ThreadId;
+  /** Which kind of thread it is, for the check of a worktree T3 gave it. */
+  readonly kind: ShownThread;
   /** How the log names it. */
   readonly name: string;
   /**
@@ -36,6 +38,8 @@ export type WatchHost<Phase> = {
   readonly rests: (phase: Phase) => boolean;
   /** How many interval readings in a row in one such phase put a watched thing at rest. */
   readonly restPolls: number;
+  /** Hears where each thread T3 answered for is, whatever becomes of the reading. */
+  readonly shown: (thread: ShownThread, shown: Shown) => void;
 };
 
 /** The memory of one watched thing. Nothing in it is stored. */
@@ -97,14 +101,18 @@ export class T3Watch<Phase extends { readonly kind: string }> {
   /**
    * Asks T3 for a thread's status and takes the answer as the reading, unless the thing was written to while T3
    * answered. An answer about a thread it no longer has is thrown away too, since a poll takes its rows once. A link is
-   * stored from any answer that has one, thrown away or not, since a link says nothing about a run.
+   * stored from any answer that has one, and the host hears where the thread is, thrown away or not, since neither says
+   * anything about a run.
    */
   async #read(watched: Watched<Phase>, interval: boolean): Promise<void> {
     // A thing with no memory gets one here, so the first poll after the app starts counts.
     const epoch = (this.#memory.get(watched.key) ?? this.forget(watched.key)).epoch;
     const result = await this.#host.bridge.status(watched.thread).catch((e: unknown): StatusResult => ({ kind: "unreachable", error: reason(e) }));
     if (this.#host.closed()) return;
-    if (result.kind === "ok" && result.status.link !== null && watched.link(result.status.link)) watched.changed();
+    if (result.kind === "ok") {
+      this.#host.shown(watched.kind, result.status);
+      if (result.status.link !== null && watched.link(result.status.link)) watched.changed();
+    }
     const memory = this.#memory.get(watched.key);
     const phaseOf = watched.now();
     if (memory === undefined || memory.epoch !== epoch || phaseOf === null) return;

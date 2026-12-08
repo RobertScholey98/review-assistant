@@ -23,6 +23,8 @@ import {
   type Result,
   type ReviewId,
   type ReviewSummary,
+  type Shown,
+  type ShownThread,
   type StartInput,
   type StartResult,
   type ThreadId,
@@ -47,6 +49,8 @@ export type DisposablesHost = {
   readonly track: (work: Promise<void>) => void;
   /** Tells the window a review changed. No list shows a disposable thread, so the lists are told nothing. */
   readonly changed: (review: ReviewId) => void;
+  /** Hears where a thread T3 answered for is, so the window can say when T3 gave it a worktree it did not ask for. */
+  readonly shown: (thread: ShownThread, shown: Shown) => void;
   /** Reads git for a review, unless it is settled. A reading a moment old will do. */
   readonly tip: (review: ReviewSummary, project: ProjectRow) => Promise<TipReading>;
   /** An item's title as the review has it now, or null for an item it doesn't have. */
@@ -164,8 +168,10 @@ export class Disposables {
 
   /** One `thread show`, since `thread start` doesn't print the link. A link T3 gives is stored and the window is told. */
   async #storeLink(id: ReviewId, thread: ThreadId): Promise<void> {
-    const link = await this.#host.bridge.link(thread);
-    if (link !== null && !this.#host.closed() && this.#store.setDisposableLink(id, thread, link)) this.#host.changed(id);
+    const shown = await this.#host.bridge.show(thread);
+    if (shown === null || this.#host.closed()) return;
+    this.#host.shown("disposable", shown);
+    if (shown.link !== null && this.#store.setDisposableLink(id, thread, shown.link)) this.#host.changed(id);
   }
 
   /** As the app starts: the link of each chain's latest disposable thread that has an id and none, one at a time. */

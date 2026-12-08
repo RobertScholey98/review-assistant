@@ -18,6 +18,7 @@ import type {
   ReviewView,
   UserAction,
   ThreadN,
+  UnaskedThread,
 } from "../core/types";
 
 /**
@@ -65,11 +66,14 @@ export type Api = {
   /** Quits into the downloaded update, which reopens the app. */
   installUpdate(): Promise<Result<AppUpdateState>>;
   /**
-   * Calls `onReview` with each review that changed, `onReviews` when the list did and `onUpdate` with each update
-   * state, until `signal` aborts, reconnecting after a drop. `onOpen` runs on each connection, since changes may have
-   * been missed before it.
+   * Calls `onReview` with each review that changed, `onReviews` when the list did, `onUpdate` with each update state,
+   * and `onWorktree` once in a run of the app when T3 gave a thread a worktree it did not ask for, until `signal` aborts,
+   * reconnecting after a drop. `onOpen` runs on each connection, since changes may have been missed before it.
    */
-  events(on: { onReview: (id: ReviewId) => void; onReviews: () => void; onUpdate: (state: AppUpdateState) => void; onOpen: () => void }, signal: AbortSignal): Promise<void>;
+  events(
+    on: { onReview: (id: ReviewId) => void; onReviews: () => void; onUpdate: (state: AppUpdateState) => void; onWorktree: (thread: UnaskedThread) => void; onOpen: () => void },
+    signal: AbortSignal,
+  ): Promise<void>;
 };
 
 const RECONNECT_MS = 1000;
@@ -103,7 +107,7 @@ export function createApi(token: string): Api {
     return loading;
   }
 
-  async function events({ onReview, onReviews, onUpdate, onOpen }: Parameters<Api["events"]>[0], signal: AbortSignal): Promise<void> {
+  async function events({ onReview, onReviews, onUpdate, onWorktree, onOpen }: Parameters<Api["events"]>[0], signal: AbortSignal): Promise<void> {
     while (!signal.aborted) {
       try {
         // EventSource can't send the bearer header, so the stream is read with fetch.
@@ -126,6 +130,7 @@ export function createApi(token: string): Api {
             if (/^event: review$/m.test(event)) onReview((JSON.parse(data) as { review: ReviewId }).review);
             else if (/^event: reviews$/m.test(event)) onReviews();
             else if (/^event: update$/m.test(event)) onUpdate(JSON.parse(data) as AppUpdateState);
+            else if (/^event: worktree$/m.test(event)) onWorktree((JSON.parse(data) as { thread: UnaskedThread }).thread);
           }
         }
       } catch {

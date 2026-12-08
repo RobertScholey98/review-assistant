@@ -27,6 +27,8 @@ import {
   type Result,
   type ReviewId,
   type ReviewSummary,
+  type Shown,
+  type ShownThread,
   type SendResult,
   type StartInput,
   type StartResult,
@@ -56,6 +58,8 @@ export type AsksHost = {
   readonly track: (work: Promise<void>) => void;
   /** Tells the window a review changed. No list shows an Ask, so the lists are told nothing. */
   readonly changed: (review: ReviewId) => void;
+  /** Hears where a thread T3 answered for is, so the window can say when T3 gave it a worktree it did not ask for. */
+  readonly shown: (thread: ShownThread, shown: Shown) => void;
   /** Starts a T3 thread from the folders a thread on the tip branch starts from, in the same order. */
   readonly start: (review: ReviewSummary, project: ProjectRow, input: Omit<StartInput, "cwd">) => Promise<StartResult>;
 };
@@ -76,7 +80,7 @@ export class Asks {
   constructor(host: AsksHost) {
     this.#host = host;
     this.#store = host.store;
-    this.#watch = new T3Watch<AskStatus>({ bridge: host.bridge, closed: host.closed, track: host.track, log: host.log, rests: roundAtRest, restPolls: 1 });
+    this.#watch = new T3Watch<AskStatus>({ bridge: host.bridge, closed: host.closed, track: host.track, log: host.log, rests: roundAtRest, shown: host.shown, restPolls: 1 });
     this.#lanes = new Lanes(host.track);
   }
 
@@ -274,6 +278,7 @@ export class Asks {
     return {
       key: keyOf(id, n),
       thread,
+      kind: "ask",
       name: `the Ask thread of chain ${n} of review ${id}`,
       now: () => {
         const review = this.#store.review(id);

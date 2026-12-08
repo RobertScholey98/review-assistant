@@ -1,4 +1,4 @@
-import type { AgentBridge, SendResult, StartInput, StartResult, StatusResult, ThreadId, ThreadStatus } from "../src/core/types";
+import type { AgentBridge, SendResult, Shown, StartInput, StartResult, StatusResult, ThreadId, ThreadStatus } from "../src/core/types";
 
 /**
  * An in-memory T3 for service tests. `startMode` picks what the next starts do: deliver, fail without delivering,
@@ -15,6 +15,11 @@ export class FakeBridge implements AgentBridge {
   onStart: ((input: StartInput) => void) | null = null;
   /** The folders T3 knows as projects. Null means it knows every folder; otherwise a start from outside them is refused as T3 refuses it. */
   projects: string[] | null = null;
+  /**
+   * Whether T3 gives every thread a worktree, as a project whose default makes one does. Otherwise only a start that asks
+   * for one gets one.
+   */
+  everyThreadWorktree = false;
   /** Whether T3 says where a thread's page is. False is a `thread show` that failed. */
   linkAnswers = true;
   /** Whether an asking for a thread's page hangs until `release()`, as a slow `thread show` would. */
@@ -30,14 +35,16 @@ export class FakeBridge implements AgentBridge {
   /** Every message a thread got after its first, in order. One that failed is not here. */
   readonly sent: { readonly thread: ThreadId; readonly message: string }[] = [];
   /**
-   * What `status` answers for each thread. A start that delivers sets preparing with run 1 active, and the link `link()`
-   * gives for the thread. A thread with no entry reads gone.
+   * What `status` answers for each thread. A start that delivers sets preparing with run 1 active, and the link and the
+   * worktree `show()` gives for the thread. A thread with no entry reads gone.
    */
   readonly statuses = new Map<ThreadId, StatusResult>();
   /** Every thread whose status was asked, in order. */
   readonly asked: ThreadId[] = [];
   /** A status call made while this is true takes its answer at once and gives it at `release()`, as a slow `thread show` would. */
   statusHangs = false;
+  /** The worktree each thread runs in, or null for the project folder. */
+  readonly #worktrees = new Map<ThreadId, string | null>();
   /** How many runs each thread has had, a queued one included. */
   readonly #runs = new Map<ThreadId, number>();
   #held: (() => void)[] = [];
@@ -73,14 +80,16 @@ export class FakeBridge implements AgentBridge {
     this.started.push({ ...input, thread });
     this.#runs.set(thread, 1);
     const run = this.#runId(thread, 1);
-    this.statuses.set(thread, { kind: "ok", status: { status: "preparing", activeRunId: run, latestRunId: run, pending: 0, link: `https://app.t3.codes/threads/fake/${thread}` } });
+    const worktreePath = input.worktree !== null || this.everyThreadWorktree ? `/fake/worktrees/${thread}` : null;
+    this.#worktrees.set(thread, worktreePath);
+    this.statuses.set(thread, { kind: "ok", status: { status: "preparing", activeRunId: run, latestRunId: run, pending: 0, link: `https://app.t3.codes/threads/fake/${thread}`, worktreePath } });
     return this.startMode === "deliver_then_fail" ? { kind: "failed", error: "t3 did not answer within 15 s" } : { kind: "started", thread };
   }
 
-  async link(thread: ThreadId): Promise<string | null> {
+  async show(thread: ThreadId): Promise<Shown | null> {
     this.linked.push(thread);
     if (this.linkHangs) await new Promise<void>((resolve) => this.#held.push(resolve));
-    return this.linkAnswers ? `https://app.t3.codes/threads/fake/${thread}` : null;
+    return this.linkAnswers ? { link: `https://app.t3.codes/threads/fake/${thread}`, worktreePath: this.#worktrees.get(thread) ?? null } : null;
   }
 
   async send(thread: ThreadId, message: string): Promise<SendResult> {

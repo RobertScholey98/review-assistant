@@ -3871,7 +3871,7 @@ describe("dive deeper", () => {
       expect([await phaseOf(ctx, id), heard]).toEqual([{ kind: "working", step: "unreachable" }, [id, id]]);
       expect(rows(ctx, "SELECT * FROM dive")).toEqual(stored);
       // The link is written once. A later reading that names another page changes nothing.
-      ctx.bridge.statuses.set(FIRST, { kind: "ok", status: { status: "running", activeRunId: "run:9", latestRunId: "run:9", pending: 0, link: "https://app.t3.codes/threads/fake/elsewhere" } });
+      ctx.bridge.statuses.set(FIRST, { kind: "ok", status: { status: "running", activeRunId: "run:9", latestRunId: "run:9", pending: 0, link: "https://app.t3.codes/threads/fake/elsewhere", worktreePath: null } });
       await poll(ctx);
       expect((await diveOf(ctx, id)).link).toBe(linkOf(FIRST));
       expect(rows(ctx, "SELECT * FROM dive")).toEqual(stored);
@@ -3936,7 +3936,7 @@ describe("dive deeper", () => {
       await poll(ctx);
       expect(await phaseOf(ctx, id)).toEqual({ kind: "working", step: "between" });
       // T3 ran a second run to its end between two polls, and the app wrote nothing to the dive meanwhile.
-      ctx.bridge.statuses.set(FIRST, { kind: "ok", status: { status: "completed", activeRunId: null, latestRunId: `run:${FIRST}:ordinal:2`, pending: 0, link: linkOf(FIRST) } });
+      ctx.bridge.statuses.set(FIRST, { kind: "ok", status: { status: "completed", activeRunId: null, latestRunId: `run:${FIRST}:ordinal:2`, pending: 0, link: linkOf(FIRST), worktreePath: null } });
       await poll(ctx);
       expect(await phaseOf(ctx, id)).toEqual({ kind: "working", step: "between" });
       await poll(ctx);
@@ -4882,7 +4882,7 @@ describe("rounds", () => {
 
   /** `seeded` with the author attached, which T3 has, idle. */
   async function authored(ctx: Ctx): Promise<ReviewId> {
-    ctx.bridge.statuses.set(AUTHOR, { kind: "ok", status: { status: "completed", activeRunId: null, latestRunId: null, pending: 0, link: null } });
+    ctx.bridge.statuses.set(AUTHOR, { kind: "ok", status: { status: "completed", activeRunId: null, latestRunId: null, pending: 0, link: null, worktreePath: null } });
     return seeded(ctx, AUTHOR);
   }
   const startChain = (ctx: Ctx, id: ReviewId, about: ChainAnchor, text: string) => good(ui<{ chain: number }>(ctx, "POST", `/v1/ui/reviews/${id}/chains`, { about, text }));
@@ -5472,7 +5472,7 @@ describe("Asks", () => {
     const AUTHOR = "5a000000-0000-4000-8000-0000000000aa" as ThreadId;
     for (const first of ["author", "ask"] as const) {
       const ctx = await setup();
-      ctx.bridge.statuses.set(AUTHOR, { kind: "ok", status: { status: "completed", activeRunId: null, latestRunId: null, pending: 0, link: null } });
+      ctx.bridge.statuses.set(AUTHOR, { kind: "ok", status: { status: "completed", activeRunId: null, latestRunId: null, pending: 0, link: null, worktreePath: null } });
       const id = await seeded(ctx, AUTHOR);
       await good(ui(ctx, "POST", `/v1/ui/reviews/${id}/chains`, { about: ABOUT, text: "Name the limit." }));
       await act(ctx, id, { kind: "send_round" });
@@ -6101,5 +6101,150 @@ describe("disposable threads", () => {
       ).toEqual([TALK, TALK, TALK]);
       expect([rows(ctx, "SELECT kind FROM chain_entry"), (await view(ctx, id)).items.map((item) => item.id)]).toEqual([[{ kind: "comment" }, { kind: "comment" }], ["app-constants", "rename-helper"]]);
     });
+  });
+});
+
+describe("a thread T3 gave a worktree it did not ask for", () => {
+  const ITEM = "app-constants" as ItemId;
+  const ABOUT: ChainAnchor = { kind: "section", item: ITEM, section: "summary", quote: "What changed." };
+  /** The thread `review new --thread` attached, which is the review's author. */
+  const AUTHOR = "5a000000-0000-4000-8000-0000000000aa" as ThreadId;
+  /** Lets the service's events of this microtask reach their listeners. */
+  const flushed = () => new Promise((r) => setTimeout(r, 0));
+  /** Every worktree notice the window is told of, from now on. */
+  const heardBy = (ctx: Ctx) => {
+    const heard: string[] = [];
+    ctx.server.service.subscribe((event) => event.kind === "worktree" && heard.push(event.thread));
+    return heard;
+  };
+  const ask = (ctx: Ctx, id: ReviewId) => good(ui(ctx, "POST", `/v1/ui/reviews/${id}/asks`, { about: ABOUT, text: "Why does b grow?" }));
+  const discuss = (ctx: Ctx, id: ReviewId) => good(ui(ctx, "POST", `/v1/ui/reviews/${id}/discuss`, { about: ABOUT, text: "Is 20 the right limit?" }));
+  const dive = (ctx: Ctx, id: ReviewId) => good(ui(ctx, "POST", `/v1/ui/reviews/${id}/dives`, { kind: "section", item: ITEM, section: "summary", quote: "What changed." }));
+  const starts = { ask, disposable: discuss, dive } as const;
+
+  for (const [thread, start] of Object.entries(starts)) {
+    it(`says once that T3 gave ${thread === "ask" ? "an Ask's" : thread === "dive" ? "a dive's" : "a disposable"} thread a worktree, however many read so`, async () => {
+      const ctx = await setup();
+      ctx.bridge.everyThreadWorktree = true;
+      const id = await seeded(ctx);
+      const heard = heardBy(ctx);
+      await start(ctx, id);
+      await ctx.server.service.idle();
+      await flushed();
+      expect(heard).toEqual([thread]);
+      // A second thread of the same kind, and every reading after, say nothing more.
+      await start(ctx, id);
+      await ctx.server.service.idle();
+      await ctx.server.service.pollAsks();
+      await ctx.server.service.pollDives();
+      await flushed();
+      expect([heard, ctx.bridge.started.map((s) => s.worktree)]).toEqual([[thread], [null, null]]);
+    });
+  }
+
+  it("says nothing of an attached author's worktree or of a thread started with one, and still checks an Ask after them", async () => {
+    const ctx = await setup();
+    ctx.bridge.everyThreadWorktree = true;
+    ctx.bridge.statuses.set(AUTHOR, { kind: "ok", status: { status: "running", activeRunId: "run:1", latestRunId: "run:1", pending: 0, link: null, worktreePath: "/fake/worktrees/author" } });
+    const id = await seeded(ctx, AUTHOR);
+    const heard = heardBy(ctx);
+    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: ITEM }, message: "Make b 42.", mode: "worktree" });
+    await good(ui(ctx, "POST", `/v1/ui/reviews/${id}/chains`, { about: ABOUT, text: "Name the limit." }));
+    await act(ctx, id, { kind: "send_round" });
+    await ctx.server.service.idle();
+    await ctx.server.service.pollRounds();
+    await flushed();
+    expect([heard, ctx.bridge.asked, ctx.bridge.linked]).toEqual([[], [AUTHOR, AUTHOR], [AUTHOR, ctx.bridge.started[0]?.thread]]);
+
+    await ask(ctx, id);
+    await ctx.server.service.idle();
+    await flushed();
+    expect(heard).toEqual(["ask"]);
+  });
+
+  it("warns once that T3 gave the author a round started a worktree", async () => {
+    const ctx = await setup();
+    ctx.bridge.everyThreadWorktree = true;
+    const id = await seeded(ctx);
+    const heard = heardBy(ctx);
+    await good(ui(ctx, "POST", `/v1/ui/reviews/${id}/chains`, { about: ABOUT, text: "Name the limit." }));
+    await act(ctx, id, { kind: "send_round" });
+    await ctx.server.service.idle();
+    await ctx.server.service.pollRounds();
+    await flushed();
+    expect([heard, ctx.bridge.started.map((s) => s.worktree)]).toEqual([["author"], [null]]);
+  });
+
+  it("warns once that T3 gave a thread on the tip a worktree, and says nothing of one started with a worktree", async () => {
+    const ctx = await setup();
+    ctx.bridge.everyThreadWorktree = true;
+    const id = await seeded(ctx);
+    const heard = heardBy(ctx);
+    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: ITEM }, message: "Make b 42.", mode: "worktree" });
+    await ctx.server.service.idle();
+    await flushed();
+    expect(heard).toEqual([]);
+    await act(ctx, id, { kind: "start_thread", scope: { kind: "review", purpose: "general" }, message: "Bring it up to date.", mode: "tip" });
+    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: ITEM }, message: "Make b 43.", mode: "tip" });
+    await ctx.server.service.idle();
+    await flushed();
+    expect([heard, ctx.bridge.started.map((s) => s.worktree === null)]).toEqual([["tip"], [false, true, true]]);
+  });
+
+  it("tells one finding of each class, so a thread on the tip does not hide a thread that only talks", async () => {
+    const ctx = await setup();
+    ctx.bridge.everyThreadWorktree = true;
+    const id = await seeded(ctx);
+    const heard = heardBy(ctx);
+    await act(ctx, id, { kind: "start_thread", scope: { kind: "review", purpose: "general" }, message: "Bring it up to date.", mode: "tip" });
+    await ctx.server.service.idle();
+    await ask(ctx, id);
+    await ctx.server.service.idle();
+    await flushed();
+    expect(heard).toEqual(["tip", "ask"]);
+    await dive(ctx, id);
+    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: ITEM }, message: "Make b 43.", mode: "tip" });
+    await ctx.server.service.idle();
+    await flushed();
+    expect(heard).toEqual(["tip", "ask"]);
+  });
+
+  it("tells a window of both classes when one of each was found in the same moment", async () => {
+    const ctx = await setup();
+    ctx.bridge.everyThreadWorktree = true;
+    const id = await seeded(ctx);
+    await act(ctx, id, { kind: "start_thread", scope: { kind: "review", purpose: "general" }, message: "Bring it up to date.", mode: "tip" });
+    await discuss(ctx, id);
+    await ctx.server.service.idle();
+    await flushed();
+    const heard = heardBy(ctx);
+    await flushed();
+    expect(heard.sort()).toEqual(["disposable", "tip"]);
+  });
+
+  it("keeps a finding no window heard for the first window that listens, and tells no window after it", async () => {
+    const ctx = await setup();
+    ctx.bridge.everyThreadWorktree = true;
+    const id = await seeded(ctx);
+    await ask(ctx, id);
+    await ctx.server.service.idle();
+    await flushed();
+    const first = heardBy(ctx);
+    await flushed();
+    const second = heardBy(ctx);
+    await discuss(ctx, id);
+    await ctx.server.service.idle();
+    await flushed();
+    expect([first, second]).toEqual([["ask"], []]);
+  });
+
+  it("says nothing while T3 runs every such thread in the project folder", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const heard = heardBy(ctx);
+    for (const start of Object.values(starts)) await start(ctx, id);
+    await ctx.server.service.idle();
+    await flushed();
+    expect([heard, ctx.bridge.started.length]).toEqual([[], 3]);
   });
 });

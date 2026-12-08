@@ -32,6 +32,9 @@ import {
   threadBranch,
   threadPhase,
   threadTitle,
+  unaskedWorktree,
+  UNASKED_CLASS,
+  reviewThreadKind,
   type AgentCommand,
 } from "./machines";
 import { applyPrefs, prefRows, readPrefs, type UiPrefs, type UiPrefsPatch } from "./prefs";
@@ -98,6 +101,10 @@ import {
   type ThreadPhase,
   type ThreadScope,
   type ThreadView,
+  type Shown,
+  type ShownThread,
+  type UnaskedClass,
+  type UnaskedThread,
 } from "./types";
 import { voiceIssues } from "./voice";
 import { emitWorkingCopy, imagesOf, MANIFEST_FILE, parseWorkingCopy, type ParsedCopy, type ParsedItem } from "./workingCopy";
@@ -118,7 +125,20 @@ const NO_T3_PROJECT = /No T3 Code project matches/i;
 /** How many folders a start is tried from before giving up. */
 const START_FOLDERS_MAX = 8;
 
-export type ReviewsEvent = { readonly kind: "review"; readonly review: ReviewId } | { readonly kind: "reviews" };
+/** What changed: a review, the list, or the news that T3 gave a thread of this kind a worktree it did not ask for. */
+/** Which events of one microtask stand for each other: the last of a key is the one heard. */
+function eventKey(event: ReviewsEvent): string {
+  switch (event.kind) {
+    case "review":
+      return `review:${event.review}`;
+    case "worktree":
+      return `worktree:${UNASKED_CLASS[event.thread]}`;
+    case "reviews":
+      return "reviews";
+  }
+}
+
+export type ReviewsEvent = { readonly kind: "review"; readonly review: ReviewId } | { readonly kind: "reviews" } | { readonly kind: "worktree"; readonly thread: UnaskedThread };
 
 export type ReviewsOptions = {
   readonly dbPath: string;
@@ -233,6 +253,12 @@ export class Reviews {
   readonly #asks: Asks;
   /** The disposable threads Discuss in T3 starts on a chain, for the user to talk it through. */
   readonly #disposables: Disposables;
+  /**
+   * For each class, the first thread T3 gave a worktree it did not ask for, and whether a window has been told. The window
+   * is told once of each class in each run of the app, however many threads read so. A finding with no window to hear it
+   * waits for the next one.
+   */
+  readonly #unasked = new Map<UnaskedClass, { readonly thread: UnaskedThread; said: boolean }>();
   #ticking = false;
   #closed = false;
 
@@ -254,6 +280,7 @@ export class Reviews {
       closed: () => this.#closed,
       track: (work: Promise<void>) => this.#track(work),
       changed: (review: ReviewId) => this.#emit({ kind: "review", review }),
+      shown: (thread: ShownThread, shown: Shown) => this.#shown(thread, shown),
       start: async (review: ReviewSummary, project: ProjectRow, input: Omit<StartInput, "cwd">) => this.#startFromFolders(project, await this.#startFolders(review, project), input),
     };
     this.#dives = new Dives({
@@ -283,6 +310,7 @@ export class Reviews {
       start: async (review, project, input) => this.#startFromFolders(project, await this.#startFolders(review, project), input),
       link: (review, n, thread) => this.#storeLink(review, n, thread).catch(() => undefined),
       settled: (review, closed) => this.#tellSettled(review, [closed]),
+      shown: (thread, shown) => this.#shown(thread, shown),
     });
     this.#asks = new Asks({ ...threads, tells: this.#tells });
     this.#disposables = new Disposables({
@@ -336,12 +364,30 @@ export class Reviews {
 
   subscribe(listener: (event: ReviewsEvent) => void): () => void {
     this.#listeners.add(listener);
+    this.#sayUnasked();
     return () => this.#listeners.delete(listener);
+  }
+
+  /** Where a thread T3 answered for is. The first of each class that asked for no worktree and has one is news for the window. */
+  #shown(thread: ShownThread, shown: Shown): void {
+    const unasked = unaskedWorktree(thread, shown);
+    if (unasked === null || this.#unasked.has(UNASKED_CLASS[unasked])) return;
+    this.#unasked.set(UNASKED_CLASS[unasked], { thread: unasked, said: false });
+    this.#sayUnasked();
+  }
+
+  #sayUnasked(): void {
+    if (this.#listeners.size === 0) return;
+    for (const finding of this.#unasked.values()) {
+      if (finding.said) continue;
+      finding.said = true;
+      this.#emit({ kind: "worktree", thread: finding.thread });
+    }
   }
 
   /** Listeners hear a review once per microtask, however many writes made it change. */
   #emit(event: ReviewsEvent): void {
-    const key = event.kind === "review" ? `review:${event.review}` : "reviews";
+    const key = eventKey(event);
     if (this.#pending.size === 0) {
       queueMicrotask(() => {
         const events = [...this.#pending.values()];
@@ -989,10 +1035,17 @@ export class Reviews {
     return result;
   }
 
-  /** Asks T3 where a thread's page is. A link it gives is stored and the window is told, and none leaves the thread as it was. */
+  /**
+   * Asks T3 where a thread's page is, and its worktree. A link it gives is stored and the window is told, and none leaves
+   * the thread as it was.
+   */
   async #storeLink(id: ReviewId, n: ThreadN, thread: ThreadId): Promise<void> {
-    const link = await this.#bridge.link(thread);
-    if (link === null || this.#closed) return;
+    const shown = await this.#bridge.show(thread);
+    if (shown === null || this.#closed) return;
+    const row = this.#store.thread(id, n);
+    if (row !== null) this.#shown(reviewThreadKind(row), shown);
+    const link = shown.link;
+    if (link === null) return;
     this.#store.updateThread(id, n, { link });
     this.#changed(id);
   }
@@ -1017,8 +1070,11 @@ export class Reviews {
       .flatMap((review) => this.#store.threads(review.id));
     for (const row of rows) {
       if (row.threadId === null || row.link !== null || row.state === "closed") continue;
-      const link = await this.#bridge.link(row.threadId);
+      const shown = await this.#bridge.show(row.threadId);
       if (this.#closed) return;
+      if (shown === null) continue;
+      this.#shown(reviewThreadKind(row), shown);
+      const link = shown.link;
       if (link === null) continue;
       this.#store.updateThread(row.review, row.n, { link });
       this.#changed(row.review);

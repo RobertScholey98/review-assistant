@@ -21,6 +21,7 @@ import {
   roundRetries,
   roundStatus,
   roundWords,
+  reviewThreadKind,
   threadTitle,
   unanswered,
 } from "./machines";
@@ -39,6 +40,8 @@ import {
   type ReviewId,
   type ReviewRounds,
   type ReviewSummary,
+  type Shown,
+  type ShownThread,
   type RoundChain,
   type RoundN,
   type RoundStatus,
@@ -72,6 +75,8 @@ export type RoundsHost = {
   readonly track: (work: Promise<void>) => void;
   /** Tells the window a review changed, and its lists too, since an author a send starts is one more thread. */
   readonly changed: (review: ReviewId) => void;
+  /** Hears where a thread T3 answered for is, so the window can say when T3 gave it a worktree it did not ask for. */
+  readonly shown: (thread: ShownThread, shown: Shown) => void;
   /** Reads git for a review now. */
   readonly tip: (review: ReviewSummary, project: ProjectRow) => Promise<TipReading>;
   /** Starts a T3 thread from the folders a thread on the tip branch starts from, in the same order. */
@@ -98,7 +103,7 @@ export class Rounds {
   constructor(host: RoundsHost) {
     this.#host = host;
     this.#store = host.store;
-    this.#watch = new T3Watch<RoundStatus>({ bridge: host.bridge, closed: host.closed, track: host.track, log: host.log, rests: roundAtRest, restPolls: 1 });
+    this.#watch = new T3Watch<RoundStatus>({ bridge: host.bridge, closed: host.closed, track: host.track, log: host.log, rests: roundAtRest, shown: host.shown, restPolls: 1 });
     this.#lanes = new Lanes(host.track);
   }
 
@@ -349,9 +354,12 @@ export class Rounds {
 
   /** An author as the poller reads it. An answer about a thread the author row no longer has is thrown away. */
   #watched(id: ReviewId, author: ThreadN, thread: ThreadId): Watched<RoundStatus> {
+    const row = this.#store.thread(id, author);
     return {
       key: keyOf(id, author),
       thread,
+      // A row that is gone is never checked, as an attached thread isn't.
+      kind: row === null ? "attached" : reviewThreadKind(row),
       name: `thread ${author} of review ${id}`,
       now: () => (this.#store.thread(id, author)?.threadId === thread ? authorRun : null),
       link: (link) => {

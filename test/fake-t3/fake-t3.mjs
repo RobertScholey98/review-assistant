@@ -4,6 +4,7 @@
 //   "garble": ["show"],  commands that exit 0 having printed something that is not JSON
 //   "projects": ["C:\\repo"],  folders that are T3 projects; when absent, every folder is one
 //   "createBranches": true,  a start with --worktree makes its branch in the repo, as T3's worktree does
+//   "everyThreadWorktree": true,  a start with no --worktree gets a worktree too, as a project whose default makes one
 //   "threads": { "<threadId>": { "projectId", "title", "status", "activeRunId", "latestRunId", "pendingRequestCount",
 //                               "messages": [{ "role", "runId", "text" }], "worktreePath", "branch",
 //                               "link" } },  a thread's "link" stands in for the one the fake makes up
@@ -137,7 +138,7 @@ switch (command) {
     state.threads[id] = {
       projectId: state.projectId ?? "fake-project", title, status: "preparing", activeRunId: runId(id, 1), latestRunId: runId(id, 1), runCount: 1, pendingRequestCount: 0,
       messages: [{ role: "user", runId: runId(id, 1), text }], createdAt: new Date().toISOString(),
-      worktreePath: worktree === null ? null : join(folder, ".fake-worktrees", String(n)), branch: worktree?.branch ?? null,
+      worktreePath: worktree === null && !state.everyThreadWorktree ? null : join(folder, ".fake-worktrees", String(n)), branch: worktree?.branch ?? null,
     };
     state.started = [...(state.started ?? []), { thread: id, cwd: folder, title, message: text, worktree }];
     save(state);

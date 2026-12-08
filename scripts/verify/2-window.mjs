@@ -6,7 +6,8 @@
 // item, commits on that thread's branch and merges it the way an agent would, and approves. It dives deeper from a
 // selection, with the steps in dives.mjs, comments, with the steps in chains.mjs, and sends a round of requests to the
 // review's author, with the steps in rounds.mjs, asks in chains, with the steps in asks.mjs, and discusses chains in
-// disposable T3 threads, with the steps in discuss.mjs. Then it settles the review from its card, reads it settled,
+// disposable T3 threads, with the steps in discuss.mjs, and reads once that T3 gave a thread a worktree it did not ask
+// for, with the notice standing through a step that raises its own. Then it settles the review from its card, reads it settled,
 // brings it back, settles it again from its overview and deletes it, and last has a card suggest settling a review
 // whose tip the base holds. Screenshots go to test-results/verify-2/.
 // It prints VERIFIED, or exits non-zero with what failed. Any error or warning the window logs fails it.
@@ -17,10 +18,10 @@ import { _electron as electron } from "playwright";
 import { fakeT3 } from "../../test/fake-t3/control.mjs";
 import { askSteps, settledAsks } from "./asks.mjs";
 import { chainSteps, settledChains } from "./chains.mjs";
-import { discussSteps, settledDiscuss } from "./discuss.mjs";
+import { DISCUSS_ITEM, discussSteps, settledDiscuss } from "./discuss.mjs";
 import { diveSteps, settledDives } from "./dives.mjs";
 import { roundSteps, settledRounds } from "./rounds.mjs";
-import { cliJson, commitOnBranch, git, readJson, removeQuietly, requireBuilt, root, runEnv, tempDir, write } from "../lib/harness.mjs";
+import { cli, cliJson, commitOnBranch, git, readJson, removeQuietly, requireBuilt, root, runEnv, tempDir, write } from "../lib/harness.mjs";
 
 requireBuilt("dist/cli/main.js", "dist/server/headless.js", "dist/electron/main.cjs", "dist/renderer/index.html");
 const out = join(root, "test-results", "verify-2");
@@ -681,6 +682,78 @@ try {
 
   // ---- Discuss in T3 ----
   const discussed = await discussSteps({ app, page, t3, seed, shot, say, same, openItem, at: (text) => (step = text) });
+
+  // ---- a worktree T3 gave a thread that asked for none ----
+  step = "the notice that T3 gave a thread a worktree";
+  // From here the fake T3 gives every thread a worktree, as a T3 project whose default makes one does.
+  t3.setEveryThreadWorktree(true);
+  const worktreeNotice = page.locator('[data-slot="toast"]').filter({ hasText: "a worktree" });
+  /** Discusses the whole item from its Comments box, and waits for the new thread's Open in T3, read by the same show that reads its worktree. */
+  const discussWhole = async (words) => {
+    await openItem(DISCUSS_ITEM);
+    const itemPage = page.locator(`[data-item-page="${DISCUSS_ITEM}"]`);
+    const foot = itemPage.locator("[data-comments-new]");
+    const before = t3.started().length;
+    await foot.locator("[data-chain-words]").fill(words);
+    await foot.locator("[data-chain-discuss]").click();
+    await reads(() => t3.started().length, before + 1, "the count of threads the fake T3 started");
+    const { thread } = t3.started().at(-1);
+    await itemPage.locator(`[data-comments-list] [data-chain-discuss-open][href="https://app.t3.codes/threads/fake/${thread}"]`).waitFor({ timeout: 30_000 });
+  };
+  await discussWhole("Does describe() need a test of its own?");
+  await worktreeNotice.waitFor({ timeout: 10_000 });
+  const worktreeWords = [
+    "T3 gave a discussion thread a worktree",
+    "The app asked for no worktree, since this thread changes no code, and the thread works anyway. T3's defaultThreadEnvMode setting is worktree, so it starts every thread in a new one. Set it to local, for this project or for every project in T3's preferences, and threads like this start in the project folder.",
+  ];
+  const readNotice = async () => [await worktreeNotice.locator("[data-toast-title]").innerText(), await worktreeNotice.locator("p").nth(1).innerText()];
+  same(await readNotice(), worktreeWords, "the notice of a worktree T3 gave a thread");
+  await shot("worktree-notice");
+  say("the window says that T3 gave a thread a worktree, naming defaultThreadEnvMode, both of its levels and local");
+
+  // A step that succeeds clears the window's notice and raises its own, and the worktree notice stands through both.
+  step = "the worktree notice through a step that succeeds and raises its own notice";
+  await openItem("retry-with-backoff");
+  const retryDives = page.locator('[data-item-page="retry-with-backoff"] [data-dive]');
+  const divesBefore = await retryDives.count();
+  await retryDives.first().locator(":scope > [data-dive-head] [data-dive-remove]").click();
+  const removed = page.locator('[data-slot="toast"]').filter({ hasText: "Removed" });
+  await removed.waitFor({ timeout: 10_000 });
+  same(await readNotice(), worktreeWords, "the worktree notice beside the notice of a dive removed");
+  await removed.locator("[data-toast-action]").click();
+  await reads(() => retryDives.count(), divesBefore, "the dives once Undo put the removed one back");
+  await removed.waitFor({ state: "detached" });
+  same(await readNotice(), worktreeWords, "the worktree notice once Undo succeeded");
+  await worktreeNotice.locator("[data-toast-close]").click();
+  await worktreeNotice.waitFor({ state: "detached" });
+  say("the worktree notice stays through a removal that succeeds and raises its own notice, and through its Undo, until it is closed");
+
+  // A thread of another kind in the same class is read with a worktree, and the window says nothing more. The window
+  // keeps the words of dives a later step reads, so it is not reloaded here. A reloaded window hearing nothing more is
+  // the routes' to show.
+  step = "a second thread that only talks, read with a worktree";
+  await openItem("button-two-sizes");
+  const askFoot = page.locator('[data-item-page="button-two-sizes"] [data-comments-new]');
+  const asksBefore = t3.started().length;
+  await askFoot.locator("[data-chain-words]").fill("Is 48px the touch size the rest of the app uses?");
+  await askFoot.locator("[data-chain-ask]").click();
+  await reads(() => t3.started().length, asksBefore + 1, "the count of threads the fake T3 started");
+  const asked = t3.started().at(-1);
+  if (asked.worktree !== null) throw new Error("the Ask's thread asked T3 for a worktree");
+  // A request of the agent's own puts the answer in T3, and the window offers Open in T3 only once a reading of the
+  // thread, which reads its worktree too, has given its link.
+  t3.request(asked.thread, 1);
+  await page.locator(`[data-item-page="button-two-sizes"] a[href="https://app.t3.codes/threads/fake/${asked.thread}"]`).first().waitFor({ timeout: 30_000 });
+  same(await worktreeNotice.count(), 0, "the notices once an Ask's thread read with a worktree after a discussion thread did");
+  t3.request(asked.thread, 0);
+  t3.setEveryThreadWorktree(false);
+  // The thread answers, so the settle below owes it no message.
+  const askedChain = /· chain (\d+) · ask$/m.exec(asked.message)?.[1];
+  if (askedChain === undefined) throw new Error(`the Ask's first message is ${JSON.stringify(asked.message.slice(0, 120))}`);
+  const replied = cli({ ...env, T3CODE_THREAD_ID: asked.thread }, ["reply", seed.review, askedChain, "--", "Yes. Every touch target is 48px."]);
+  if (replied.code !== 0) throw new Error(`review reply exited ${replied.code}: ${replied.stdout}${replied.stderr}`);
+  await page.locator('[data-item-page="button-two-sizes"] [data-chain-entry="reply"]').first().waitFor({ timeout: 30_000 });
+  say("an Ask's thread read with a worktree after a discussion thread was raises no second notice of its class");
 
   step = "a second open thread whose branch isn't merged";
   const second = startedOn("errors-say-what-failed");

@@ -1,15 +1,18 @@
-import type { UserAction } from "../core/types";
+import { UNASKED_CLASS } from "../core/machines";
+import type { UnaskedClass, UnaskedThread, UserAction } from "../core/types";
 
 /**
- * A notice at the foot of the page. A failure says what the user tried, then why it didn't happen, and stays until they close
- * it. A success says what the app did, for a step whose result shows nowhere else, and news says what changed while they
- * looked elsewhere. Those two go by themselves, after `ms` when it is given. `action` is one way on from the notice,
- * such as Undo.
+ * A notice at the foot of the page. A failure says what the user tried, then why it didn't happen, and stays until they
+ * close it or the next step they take succeeds. A success says what the app did, for a step whose result shows nowhere
+ * else, and goes by itself. News says what changed while they looked elsewhere, and goes after `ms` when it is given. The
+ * window shows one such notice at a time, and the next takes its place. A standing notice, such as the news of a worktree
+ * T3 gave unasked, sits apart from that one: it stays until it is closed. `action` is one way on from the notice, such as
+ * Undo.
  */
 export type Notice = {
   readonly title: string;
   readonly detail: string;
-  readonly tone?: "success" | "info";
+  readonly tone?: "success" | "info" | "warning";
   readonly action?: { readonly label: string; readonly run: () => void };
   /** How long it shows before it goes by itself. */
   readonly ms?: number;
@@ -17,6 +20,35 @@ export type Notice = {
 
 /** How long news that offers a way on shows: a dive's question, or a chain's reply. */
 export const NEWS_MS = 8000;
+
+const UNASKED: Record<UnaskedThread, string> = {
+  ask: "an Ask's thread",
+  disposable: "a discussion thread",
+  dive: "a dive's thread",
+  author: "the thread making your requested changes",
+  tip: "a thread on the tip branch",
+};
+
+const SETTING =
+  "T3's defaultThreadEnvMode setting is worktree, so it starts every thread in a new one. Set it to local, for this project or for every project in T3's preferences, and threads like this start in the project folder.";
+
+/** What a worktree T3 gave unasked means for each class of thread: nothing lost for one that talks, and commits in the wrong place for one on the tip. */
+const UNASKED_NEWS: Record<UnaskedClass, Pick<Notice, "detail" | "tone">> = {
+  talk: { detail: `The app asked for no worktree, since this thread changes no code, and the thread works anyway. ${SETTING}`, tone: "info" },
+  tip: {
+    detail: `The app asked for no worktree, so this thread would work where the tip branch is checked out. Its commits may be on the worktree's branch and not on the tip, so look for them there. ${SETTING}`,
+    tone: "warning",
+  },
+};
+
+/**
+ * The news that T3 gave a thread a worktree the app did not ask for, which the window shows once in a run of the app for
+ * each class. It names the T3 setting that does it and the value that stops it, for someone who has never met the
+ * setting. It stands until it is closed, since it asks the user to change something.
+ */
+export function worktreeNotice(thread: UnaskedThread): Notice {
+  return { title: `T3 gave ${UNASKED[thread]} a worktree`, ...UNASKED_NEWS[UNASKED_CLASS[thread]] };
+}
 
 type Step = "list" | "load" | "item" | "diff" | "new_review" | "skill" | "repo" | "dive" | "comment" | "question" | "discussion" | "ask_again" | "update" | "check" | "download";
 

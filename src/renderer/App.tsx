@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
-import { Toast } from "@/components/ui/toast";
+import { Toast, ToastStack } from "@/components/ui/toast";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { AppAbout } from "../core/about";
 import type { AppUpdateState } from "../core/appUpdate";
@@ -13,7 +13,7 @@ import { HomeOverview } from "./Home";
 import { useWiderThan } from "./hooks/use-mobile";
 import { usePaneWidth, type PaneLimits } from "./hooks/use-pane-width";
 import { NewReviewDialog } from "./NewReview";
-import { failedTitle, type Notice } from "./notice";
+import { failedTitle, worktreeNotice, type Notice } from "./notice";
 import { alertsBetween, raise } from "./notify";
 import { ReviewWorkspace, type Page } from "./ReviewWorkspace";
 import { SettingsDialog } from "./Settings";
@@ -54,6 +54,8 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   const [nav, setNav] = useState<Nav>({ kind: "home" });
   const [revision, setRevision] = useState(0);
   const [notice, setNotice] = useState<Notice | null>(null);
+  /** The notices that stand until they are closed, apart from `notice`, so neither a success nor a later notice takes them. */
+  const [standing, setStanding] = useState<readonly Notice[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
   /** The review each confirm dialog is asking about, from a card or from the open review. */
@@ -126,6 +128,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
         },
         onReviews: () => void refreshList(),
         onUpdate: setUpdate,
+        onWorktree: (thread) => setStanding((all) => [...all, worktreeNotice(thread)]),
         onOpen: () => {
           void refreshList();
           setRevision((r) => r + 1);
@@ -232,7 +235,14 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
             action.run();
           },
         };
-  const toast = notice !== null && <Toast heading={notice.title} message={notice.detail} tone={notice.tone} action={noticeAction} onClose={clearNotice} />;
+  const toast = (standing.length > 0 || notice !== null) && (
+    <ToastStack>
+      {standing.map((n) => (
+        <Toast key={n.title} heading={n.title} message={n.detail} tone={n.tone} onClose={() => setStanding((all) => all.filter((at) => at !== n))} />
+      ))}
+      {notice !== null && <Toast heading={notice.title} message={notice.detail} tone={notice.tone} action={noticeAction} onClose={clearNotice} />}
+    </ToastStack>
+  );
   const listing = reviews?.find((r) => r.id === reviewId);
 
   return (

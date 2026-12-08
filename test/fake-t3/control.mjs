@@ -80,6 +80,8 @@ export function fakeT3(statePath) {
     setFail: (fail) => locked(() => save({ ...load(), fail })),
     /** The commands that wait until they are let go, by a call with an empty list. */
     setHold: (hold) => locked(() => save({ ...load(), hold })),
+    /** Whether a start with no worktree gets one anyway, as it does in a T3 project whose default makes one for every thread. */
+    setEveryThreadWorktree: (everyThreadWorktree) => locked(() => save({ ...load(), everyThreadWorktree })),
     /** The active run reads `running`, as a prepared run does. */
     run: (thread) => change(thread, (t) => (t.status = "running")),
     /**
