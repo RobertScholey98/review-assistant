@@ -431,7 +431,7 @@ describe("an agent writes a review and the window reads it", () => {
       ["src/app.ts", "modified", ["app-constants"]],
       ["src/new-name.ts", "renamed", ["rename-helper"]],
     ]);
-    expect(v.tally).toEqual({ total: 2, approved: 0, stale: 0, inThread: 0, none: 2 });
+    expect(v.tally).toEqual({ total: 2, approved: 0, stale: 0, inThread: 0, commented: 0, none: 2 });
     expect(v.tipCheckout?.toLowerCase()).toBe(ctx.repo.root.toLowerCase());
     // The agent's own thread comes with its id alone: the app gives it a title, and asks T3 once where its page is.
     expect(v.threads.map((t) => [t.n, t.scope, t.thread, t.title, t.link, t.phase.kind])).toEqual([
@@ -4072,7 +4072,7 @@ describe("dive deeper", () => {
         [2, "asked"],
       ]);
       // Home's list shows no dive.
-      expect((await good(ui<ReviewListing[]>(ctx, "GET", "/v1/ui/reviews")))[0]?.tally).toEqual({ total: 2, approved: 0, stale: 0, inThread: 0, none: 2 });
+      expect((await good(ui<ReviewListing[]>(ctx, "GET", "/v1/ui/reviews")))[0]?.tally).toEqual({ total: 2, approved: 0, stale: 0, inThread: 0, commented: 0, none: 2 });
     });
 
     it("keeps an item marked for a dive that asks when a later dive of the item is in trouble", async () => {
@@ -4750,9 +4750,9 @@ describe("comment chains", () => {
     expect(rows(ctx, "SELECT chain_n, seq, who, kind, text, round_n, thread_n FROM chain_entry WHERE chain_n = 4")).toEqual([
       { chain_n: 4, seq: 1, who: "user", kind: "request", text: "Order the chapters by risk.", round_n: null, thread_n: null },
     ]);
-    // A chain is no thread of the review, and changes no item's status.
+    // A chain is no thread of the review. Its item reads as commented on until the user approves the chain.
     const v = await view(ctx, id);
-    expect([ctx.bridge.started, ctx.bridge.sent, v.threads, v.items.map((i) => i.status)]).toEqual([[], [], [], ["none", "none"]]);
+    expect([ctx.bridge.started, ctx.bridge.sent, v.threads, v.items.map((i) => i.status)]).toEqual([[], [], [], ["commented", "none"]]);
   });
 
   it("refuses a start that names nothing it can hang a chain on, or has no words, and writes no row", async () => {
@@ -4905,6 +4905,53 @@ describe("comment chains", () => {
     expect((await chainsOf(ctx, id, "rename-helper")).map(([n, , state]) => [n, state])).toEqual([[2, "open"]]);
     expect(await good(startChain(ctx, id))).toEqual({ chain: 3 });
     expect(await statesOf(ctx, id)).toEqual([[3, "open"]]);
+  });
+
+  it("lists every item's chains on the review's view, a removed item's among them, and counts an item with a chain the user hasn't approved as commented on", async () => {
+    const ctx = await setup();
+    const id = await reviewed(ctx);
+    const listedOf = async () => (await view(ctx, id)).itemChains.map((c) => [c.n, c.anchor.kind, c.anchor.kind === "review" ? null : c.anchor.item, c.state, c.gone, c.entries.map((e) => e.text)]);
+    const reviewedOf = async () => {
+      const v = await view(ctx, id);
+      return [v.items.map((i) => [i.id, i.commented]), v.tally];
+    };
+    expect(await listedOf()).toEqual([]);
+    await good(startChain(ctx, id));
+    await good(startChain(ctx, id, { kind: "review" }, "Order the chapters by risk."));
+    await good(startChain(ctx, id, { kind: "item", item: "rename-helper" as ItemId }, "Keep the old name."));
+    // The chain about the whole review is the overview's, in `chains`, and the list holds the items' chains.
+    expect(await listedOf()).toEqual([
+      [1, "section", ITEM, "open", false, ["Say what b must fit."]],
+      [3, "item", "rename-helper", "open", false, ["Keep the old name."]],
+    ]);
+    expect((await view(ctx, id)).chains.map((c) => c.n)).toEqual([2]);
+    expect(await reviewedOf()).toEqual([
+      [
+        [ITEM, true],
+        ["rename-helper", true],
+      ],
+      { total: 2, approved: 0, stale: 0, inThread: 0, commented: 2, none: 0 },
+    ]);
+    // The list counts the same, so Home agrees with the open review.
+    expect((await good(ui<ReviewListing[]>(ctx, "GET", "/v1/ui/reviews")))[0]?.tally).toEqual({ total: 2, approved: 0, stale: 0, inThread: 0, commented: 2, none: 0 });
+
+    // An item whose every chain is approved waits on the user's verdict again, and the item reads its approval first.
+    await act(ctx, id, { kind: "approve_chain", chain: 3 as ChainN });
+    await act(ctx, id, { kind: "approve", item: ITEM });
+    expect(await reviewedOf()).toEqual([
+      [
+        [ITEM, true],
+        ["rename-helper", false],
+      ],
+      { total: 2, approved: 1, stale: 0, inThread: 0, commented: 0, none: 1 },
+    ]);
+
+    // A removed item's chains stay on the list, marked, and comment on no later item of the same id.
+    await good(agent(ctx, "POST", `/v1/agent/reviews/${id}/remove`, { thread: null, items: ["rename-helper"] }));
+    expect(await listedOf()).toEqual([
+      [1, "section", ITEM, "open", false, ["Say what b must fit."]],
+      [3, "item", "rename-helper", "approved", true, ["Keep the old name."]],
+    ]);
   });
 
   it("goes with its review when the review is deleted, and leaves another review's", async () => {

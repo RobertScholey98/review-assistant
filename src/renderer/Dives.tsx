@@ -10,7 +10,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { Hint, TooltipAction, TooltipLabel } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
-import { diveActions, diveSpotText } from "../core/machines";
+import { diveActions, selectedIn } from "../core/machines";
 import { FOLD_SECTIONS, SECTION_HEADING, type DiveFrom, type DiveN, type DiveSpot, type DiveView, type FoldId, type ItemView, type ReviewView, type UserAction, type SectionId } from "../core/types";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
@@ -705,7 +705,7 @@ export function FromDiff({ spot }: { spot: DiveSpot }) {
   return (
     <div className="flex min-w-0 items-center gap-2" data-no-dive data-from-diff={spot.file}>
       <p className="min-w-0 flex-1 text-xs text-fg-muted wrap-anywhere">
-        <Prose text={`Selected in ${diveSpotText(spot)}.`} />
+        <Prose text={`${selectedIn(spot)}.`} />
       </p>
       {layer.changed.has(spot.file) && (
         <Button size="xs" aria-pressed={layer.viewing === spot.file} onClick={() => layer.ops.diff(spot.file)} data-spot-open={spot.file}>

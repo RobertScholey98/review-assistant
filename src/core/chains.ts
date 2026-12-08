@@ -12,12 +12,14 @@ import {
   fail,
   ok,
   type AgentDiscuss,
+  type AskStatus,
   type ChainAnchor,
   type ChainFrom,
   type ChainN,
   type ChainView,
   type ItemContent,
   type ItemId,
+  type ListedChain,
   type Result,
   type ReviewId,
   type ReviewSummary,
@@ -42,6 +44,13 @@ export function agentChainOf(chain: ChainRow, tip: TipReading, titles: ReadonlyM
     gone,
     readIn: readInOf(tip),
   };
+}
+
+/** The sent round of a chain's latest request, and how it stands. Null while that request waits in the open round, or the chain has none. */
+function roundOf(chain: ChainRow, rounds: ReadonlyMap<RoundN, RoundStatus>): ChainView["round"] {
+  const round = chainRound(chain.facts.entries);
+  const status = round === null ? null : (rounds.get(round) ?? null);
+  return round === null || status === null ? null : { n: round, status };
 }
 
 /** What the chains need of the service they are part of. */
@@ -92,20 +101,31 @@ export class Chains {
     const shown = rows.filter(({ anchor, goneAt }) => (item === null ? anchor.kind === "review" : anchor.kind !== "review" && anchor.item === item && goneAt === null));
     return shown.map((chain): ChainView => {
       const { n, anchor, facts, createdAt } = chain;
-      const round = chainRound(facts.entries);
-      const status = round === null ? null : (rounds.get(round) ?? null);
+      const round = roundOf(chain, rounds);
       const asked = ask(chain);
       return {
         n,
         anchor,
-        state: chainState(facts, status, asked?.status ?? null),
+        state: chainState(facts, round?.status ?? null, asked?.status ?? null),
         entries: facts.entries,
-        round: round === null || status === null ? null : { n: round, status },
+        round,
         ask: asked,
         discuss: disposableThread(chain.discuss),
         createdAt,
         alsoChanged: alsoChanged(n),
       };
+    });
+  }
+
+  /**
+   * Every chain about an item as the Comments page lists it, by number, picked from `rows`, every chain of the review.
+   * A chain whose item was removed is listed too, and says so. Each state is read as `views` reads it.
+   */
+  listed(rows: readonly ChainRow[], rounds: ReadonlyMap<RoundN, RoundStatus>, ask: (chain: ChainRow) => AskStatus | null): ListedChain[] {
+    return rows.flatMap((chain): ListedChain[] => {
+      const { n, anchor, facts, goneAt } = chain;
+      if (anchor.kind === "review") return [];
+      return [{ n, anchor, state: chainState(facts, roundOf(chain, rounds)?.status ?? null, ask(chain)), entries: facts.entries, gone: goneAt !== null }];
     });
   }
 

@@ -28,8 +28,27 @@ const SIDEBAR_NARROW: PaneLimits = { ...SIDEBAR_WIDE, fallback: 248 };
 /**
  * What the window shows. An open review keeps its page while the sidebar shows the home list, so going back to pick
  * another one doesn't throw away the one on screen. There are no URLs: the window's hash carried its token and is gone.
+ * `back` is the window's own history of the review's pages, oldest first, which Back steps through.
  */
-type Nav = { readonly kind: "home" } | { readonly kind: "review"; readonly id: ReviewId; readonly panel: "review" | "home"; readonly page: Page };
+type Nav = { readonly kind: "home" } | { readonly kind: "review"; readonly id: ReviewId; readonly panel: "review" | "home"; readonly page: Page; readonly back: readonly Page[] };
+
+/** How many pages Back can step through. */
+const BACK_MAX = 50;
+const samePage = (a: Page, b: Page): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+/** The review's next page, after the one it shows in its history, or in its place with `replace`. Showing the page it shows changes no history. */
+function toPage(at: Nav, id: ReviewId, page: Page, replace: boolean): Nav {
+  if (at.kind !== "review" || at.id !== id) return at;
+  const back = replace || samePage(at.page, page) ? at.back : [...at.back, at.page].slice(-BACK_MAX);
+  return { ...at, panel: "review", page, back };
+}
+
+/** The page the review showed before, with the history up to it. */
+function backPage(at: Nav, id: ReviewId): Nav {
+  if (at.kind !== "review" || at.id !== id) return at;
+  const page = at.back.at(-1);
+  return page === undefined ? at : { ...at, panel: "review", page, back: at.back.slice(0, -1) };
+}
 
 /** The window waits for the stored layout before its first paint, so a remembered width never jumps into place. */
 export function App({ api }: { api: Api }) {
@@ -82,7 +101,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   const loaded = useRef(false);
   // Choosing the review that is already open only brings its own panel back; its page stays where the user left it.
   const openReview = useCallback(
-    (id: ReviewId) => setNav((at) => (at.kind === "review" && at.id === id ? { ...at, panel: "review" } : { kind: "review", id, panel: "review", page: { kind: "overview" } })),
+    (id: ReviewId) => setNav((at) => (at.kind === "review" && at.id === id ? { ...at, panel: "review" } : { kind: "review", id, panel: "review", page: { kind: "overview" }, back: [] })),
     [],
   );
 
@@ -276,7 +295,8 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
             title={listing?.title ?? ""}
             revision={revision}
             page={nav.page}
-            onPage={(page) => setNav({ kind: "review", id: nav.id, panel: "review", page })}
+            onPage={(page, replace = false) => setNav((at) => toPage(at, nav.id, page, replace))}
+            onBack={nav.back.length === 0 ? null : () => setNav((at) => backPage(at, nav.id))}
             sidebar={sidebar}
             homePanel={nav.panel === "home" ? homePanel : null}
             onHome={() => setNav({ ...nav, panel: "home" })}

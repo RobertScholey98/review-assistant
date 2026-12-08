@@ -722,6 +722,12 @@ export type ChainView = {
   readonly alsoChanged: readonly { readonly id: ItemId; readonly title: string }[];
 };
 
+/** A chain as the Comments page lists it, which may be about an item the review no longer has. */
+export type ListedChain = Pick<ChainView, "n" | "anchor" | "state" | "entries"> & {
+  /** True once the chain's item was removed from the review. Such a chain shows on no item's page. */
+  readonly gone: boolean;
+};
+
 /** A chain whose commits changed a file an item lists. `item` is the chain's own item, or null for a chain about the whole review. */
 export type ChangedFor = { readonly chain: ChainN; readonly item: { readonly id: ItemId; readonly title: string } | null };
 
@@ -789,7 +795,10 @@ export type Freshness = "current" | "pending" | "behind" | "unknown";
  * One item's standing, as one word, for a dot or a tag, from what the app holds and git. In order of precedence: a
  * thread that couldn't start, any other open thread, the user's verdict, then words that are behind the code.
  */
-export type ItemStatus = "failed" | "thread" | "stale" | "approved" | "behind" | "none";
+/** What a chain about an item says of it: which item, whether the item was removed, and whether the user approved the chain. */
+export type ItemChainStand = { readonly item: ItemId; readonly gone: boolean; readonly approved: boolean };
+
+export type ItemStatus = "failed" | "thread" | "stale" | "approved" | "behind" | "commented" | "none";
 
 export type ItemListing = {
   readonly id: ItemId;
@@ -802,6 +811,11 @@ export type ItemListing = {
   readonly freshness: Freshness;
   /** The item's open threads, newest first. */
   readonly threads: readonly { readonly n: ThreadN; readonly phase: OpenThreadPhase }[];
+  /**
+   * True while the item has a chain the user hasn't approved. They have looked at the item and said something, so it is
+   * not unreviewed, though it has no verdict yet. An item whose every chain is approved waits on their verdict again.
+   */
+  readonly commented: boolean;
   readonly status: ItemStatus;
   /** How many paths it lists. */
   readonly files: number;
@@ -839,7 +853,9 @@ export type Tally = {
   readonly stale: number;
   /** Not approved, with an open thread. */
   readonly inThread: number;
-  /** Not approved, no open thread. */
+  /** Not approved, no open thread, and a chain the user hasn't approved. */
+  readonly commented: number;
+  /** Not approved, no open thread, and no chain the user hasn't approved. */
   readonly none: number;
 };
 
@@ -883,6 +899,8 @@ export type ReviewView = {
   readonly rounds: ReviewRounds;
   /** The chains about the whole review, by number, which the overview draws as an item draws its chains about the whole item. */
   readonly chains: readonly ChainView[];
+  /** Every chain about an item, by number, those whose item was removed among them. The Comments page lists them after `chains`. */
+  readonly itemChains: readonly ListedChain[];
   /**
    * What Sync would send the author now: how many items read behind the code and how many changed files no item lists,
    * both 0 while git can't be read. `round` is the review's latest sync round while it is not over, with how it stands.

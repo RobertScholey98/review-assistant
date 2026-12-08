@@ -12,6 +12,8 @@ import { FOLD_SECTIONS, type ChainN, type FoldId, type ItemId, type ItemView, ty
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import type { PageShift } from "./chainPage";
+import { CommentsPage } from "./Comments";
+import type { ChainFilter } from "./commentsPage";
 import type { DiveHandle } from "./Dives";
 import { clampWidth, usePaneWidth, type PaneLimits } from "./hooks/use-pane-width";
 import { ItemPage } from "./ItemPage";
@@ -33,15 +35,30 @@ const VIEWER: PaneLimits = { fallback: 640, min: 360, max: 1600 };
 /** The least the page keeps beside the panel, so an item is still readable with a diff open. */
 const PAGE_MIN = 400;
 
-/** What the main panel shows of an open review. */
-export type Page = { readonly kind: "overview" } | { readonly kind: "item"; readonly item: ItemId };
+/** What the main panel shows of an open review. The Comments page's filter is part of its address, so Back returns to it. */
+/** A page of the review. The Comments page keeps the chain it last opened, whose row takes the focus when Back returns to it. */
+export type Page = { readonly kind: "overview" } | { readonly kind: "item"; readonly item: ItemId } | { readonly kind: "comments"; readonly filter: ChainFilter; readonly at?: ChainN };
+
+/** Whether a mouse's back button was pressed, which goes Back as Alt+Left does. */
+const BACK_BUTTON = 3;
+
+/** Whether a dialog, a select or a popover is open over the page, which keeps the window's keys. */
+const layerOpen = (): boolean => document.querySelector("[data-slot='dialog-content'], [data-slot='select-content'], [data-slot='popover-content']") !== null;
+
+/** Whether the user is typing in `target`. */
+const typing = (target: EventTarget | null): boolean => target instanceof HTMLElement && target.closest("input, textarea, select, [contenteditable='true']") !== null;
 
 /** Whether a key press belongs to something the user is typing in or a layer over the page, which keep their own keys. */
 function busyElsewhere(target: EventTarget | null): boolean {
   const el = target instanceof HTMLElement ? target : null;
-  if (el?.closest("input, textarea, select, [contenteditable='true'], [data-dive-chat], [data-chain-box], [data-chain-card]") != null) return true;
-  return document.querySelector("[data-slot='dialog-content'], [data-slot='select-content'], [data-slot='popover-content']") !== null;
+  return typing(target) || el?.closest("[data-dive-chat], [data-chain-box], [data-chain-card]") != null || layerOpen();
 }
+
+/**
+ * Whether Back is the page's to take. A text box keeps Alt+Left, which moves by a word there on a Mac, and a layer over
+ * the page keeps both. A chain's card doesn't.
+ */
+const backHeld = (target: EventTarget | null): boolean => typing(target) || layerOpen();
 
 /**
  * The classes and style that put the page, and the verdict bar's column under it, where the margin needs them. A move
@@ -79,6 +96,7 @@ export function ReviewWorkspace({
   revision,
   page,
   onPage,
+  onBack,
   sidebar,
   homePanel,
   onHome,
@@ -97,7 +115,10 @@ export function ReviewWorkspace({
   /** Bumped each time the server says this review changed. */
   revision: number;
   page: Page;
-  onPage: (page: Page) => void;
+  /** Shows a page, after the one shown in the window's own history, or in its place with `replace`. */
+  onPage: (page: Page, replace?: boolean) => void;
+  /** Goes back to the page shown before, or null when there is none. */
+  onBack: (() => void) | null;
   sidebar: (panel: ReactNode) => ReactNode;
   /** The home list in the sidebar's place, while the user picks another review with this one still open. */
   homePanel: ReactNode | null;
@@ -185,6 +206,10 @@ export function ReviewWorkspace({
     [api, reviewId, showNotice, clearNotice],
   );
   const act: Act = useCallback(async (action) => (await send(action)) !== null, [send]);
+  // An item the review no longer has, as Back can reach or a removal leaves on screen, gives way to the overview.
+  useEffect(() => {
+    if (view !== null && itemId !== null && !view.items.some((i) => i.id === itemId)) onPage({ kind: "overview" }, true);
+  }, [view, itemId, onPage]);
   // A dive's chat shows a refusal itself, beside the words it could not send, so this raises no notice. The item is read
   // again either way, since a refusal says the dive is not where the page thought.
   const tell = useCallback(
@@ -233,9 +258,10 @@ export function ReviewWorkspace({
     showNotice({ title: "This item was rewritten", detail: shown.revision.thread === null ? "Its words changed just now." : `Thread ${shown.revision.thread} changed its words just now.`, tone: "success" });
   }, [shown, showNotice]);
 
-  // Moving to another item keeps the panel open, on that item's screenshots and diffs (followItem).
+  // Moving to another item keeps the panel open, on that item's screenshots and diffs (followItem). A page of the whole
+  // review closes an item's own tabs, as the overview does.
   useEffect(() => {
-    setTabs((t) => followItem(t, shown, page.kind === "overview"));
+    setTabs((t) => followItem(t, shown, page.kind !== "item"));
   }, [shown, page.kind]);
 
   // The items in the order the user walks them: the review's own, or its reading order with In order on.
@@ -267,6 +293,27 @@ export function ReviewWorkspace({
   }, [shown, view, send, onPage, prefs.inOrder]);
   const setInOrder = useCallback((inOrder: boolean) => savePrefs({ inOrder }), [savePrefs]);
   const setFold = useCallback((fold: FoldId, open: boolean) => savePrefs({ folds: FOLD_SECTIONS.filter((id) => (id === fold ? open : prefs.folds.includes(id))) }), [savePrefs, prefs.folds]);
+
+  // Alt+Left and a mouse's back button go Back, as in a browser.
+  useEffect(() => {
+    if (onBack === null) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.key !== "ArrowLeft" || backHeld(e.target)) return;
+      e.preventDefault();
+      onBack();
+    };
+    const onMouse = (e: MouseEvent) => {
+      if (e.button !== BACK_BUTTON || backHeld(e.target)) return;
+      e.preventDefault();
+      onBack();
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("mouseup", onMouse);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("mouseup", onMouse);
+    };
+  }, [onBack]);
 
   // The page's own keys. A text box, a dialog and a menu keep theirs.
   useEffect(() => {
@@ -331,6 +378,7 @@ export function ReviewWorkspace({
       failed={loadError !== null}
       current={itemId}
       overview={page.kind === "overview"}
+      comments={page.kind === "comments"}
       tab={tab}
       onTab={setTab}
       inOrder={prefs.inOrder}
@@ -341,6 +389,7 @@ export function ReviewWorkspace({
       onFile={(path) => showView(path === null ? null : { kind: "diff", path, thread: null, item: null })}
       onHome={onHome}
       onOverview={() => onPage({ kind: "overview" })}
+      onComments={() => onPage({ kind: "comments", filter: "all" })}
       onItem={go}
       onSync={() => act({ kind: "send_sync" })}
     />
@@ -358,7 +407,7 @@ export function ReviewWorkspace({
   );
 
   let content: ReactNode;
-  const scrolls = view !== null && (page.kind === "overview" || shown !== null);
+  const scrolls = view !== null && (page.kind !== "item" || shown !== null);
   if (view === null && loadError !== null) {
     content = (
       <Empty tone="danger" data-review-error>
@@ -398,8 +447,24 @@ export function ReviewWorkspace({
         chainAsked={chainAsked?.item === null ? chainAsked.n : null}
         onChainAsked={chainAskedDone}
         onChain={(n) => openChain(null, n)}
+        onComments={(filter) => onPage({ kind: "comments", filter })}
         onSettle={() => onSettle(view.review)}
         onDelete={() => onDelete(view.review)}
+      />,
+    );
+  } else if (page.kind === "comments") {
+    content = scroll(
+      <CommentsPage
+        review={view}
+        filter={page.filter}
+        onFilter={(filter) => onPage({ kind: "comments", filter }, true)}
+        onOpen={(target, n) => {
+          onPage({ kind: "comments", filter: page.filter, at: n }, true);
+          openChain(target, n);
+        }}
+        returnTo={page.at ?? null}
+        act={act}
+        showNotice={showNotice}
       />,
     );
   } else if (shown === null && itemError !== null) {
@@ -450,7 +515,7 @@ export function ReviewWorkspace({
     );
   }
 
-  const pageTitle = shown?.content.title ?? (itemId !== null ? (items[position]?.title ?? null) : null);
+  const pageTitle = page.kind === "comments" ? "Comments" : (shown?.content.title ?? (itemId !== null ? (items[position]?.title ?? null) : null));
   return (
     <>
       {sidebar(panel)}
@@ -465,6 +530,7 @@ export function ReviewWorkspace({
               tally={view?.tally ?? null}
               page={pageTitle === null ? null : plainProse(pageTitle)}
               onOverview={() => onPage({ kind: "overview" })}
+              onBack={onBack}
               onNext={goNext}
               rounds={view === null ? null : <RoundsControls review={view} act={act} onChain={openChain} />}
             />

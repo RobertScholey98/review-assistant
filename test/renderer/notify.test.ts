@@ -11,7 +11,7 @@ const listing = (id: string, failed: number, fields: Partial<ReviewListing> = {}
   createdAt: "2026-01-01T00:00:00.000Z",
   settledAt: null,
   projectName: "shop",
-  tally: { total: 2, approved: 0, stale: 0, inThread: 1, none: 1 },
+  tally: { total: 2, approved: 0, stale: 0, inThread: 1, commented: 0, none: 1 },
   threads: { open: 1, failed },
   generating: false,
   merged: false,

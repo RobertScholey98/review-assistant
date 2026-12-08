@@ -3,6 +3,7 @@ import {
   approvalOf,
   ASK_WRITES_NO_ITEM,
   CALLS,
+  commentedItems,
   DISCUSS_WRITES_NOTHING,
   DIVE_WRITES_NO_ITEM,
   askDelivery,
@@ -74,6 +75,7 @@ import {
   tighteningNeeded,
   touchedItems,
   unaskedWorktree,
+  unreviewed,
   UNASKED_CLASS,
   reviewThreadKind,
   waitsOnUser,
@@ -235,41 +237,84 @@ describe("an item's standing", () => {
     expect(freshnessOf("a", null, ["a"])).toBe("unknown");
   });
 
-  it("ranks a failed start, then an open thread, then the verdict, then words behind the code", () => {
+  describe("an item's status", () => {
     const stale: Approval = { state: "stale", at: "t" };
     const none: Approval = { state: "none" };
-    expect(itemStatus(approved, ["started", "start_failed"], "behind")).toBe("failed");
-    expect(itemStatus(stale, ["starting"], "behind")).toBe("thread");
-    expect(itemStatus(approved, ["started"], "current")).toBe("thread");
-    expect(itemStatus(stale, [], "behind")).toBe("stale");
-    expect(itemStatus(approved, [], "behind")).toBe("approved");
-    expect(itemStatus(none, [], "behind")).toBe("behind");
-    expect(itemStatus(none, [], "pending")).toBe("none");
-    expect(itemStatus(none, [], "current")).toBe("none");
+    it.each([
+      ["a failed start outranks everything", approved, ["started", "start_failed"], "behind", true, "failed"],
+      ["an open thread outranks a stale verdict", stale, ["starting"], "behind", true, "thread"],
+      ["an open thread outranks an approval", approved, ["started"], "current", false, "thread"],
+      ["a stale verdict outranks words behind the code", stale, [], "behind", true, "stale"],
+      ["an approval outranks words behind the code and a chain", approved, [], "behind", true, "approved"],
+      ["words behind the code outrank a chain", none, [], "behind", true, "behind"],
+      ["a chain the user hasn't approved", none, [], "current", true, "commented"],
+      ["a chain the user hasn't approved, on words pending on a branch", none, [], "pending", true, "commented"],
+      ["nothing on words pending on a branch", none, [], "pending", false, "none"],
+      ["nothing at all", none, [], "current", false, "none"],
+    ] as const)("%s", (_case, approval, threads, freshness, commented, want) => {
+      expect(itemStatus(approval, threads, freshness, commented)).toBe(want);
+    });
   });
 
-  it("tallies each item once", () => {
+  describe("the items commented on", () => {
+    const a = "a" as ItemId;
+    const b = "b" as ItemId;
+    it.each([
+      ["no chain", [], []],
+      ["a chain the user hasn't approved", [{ item: a, gone: false, approved: false }], [a]],
+      ["an approved chain", [{ item: a, gone: false, approved: true }], []],
+      ["one approved chain beside one that isn't", [{ item: a, gone: false, approved: true }, { item: a, gone: false, approved: false }], [a]],
+      ["a removed item's chain", [{ item: a, gone: true, approved: false }], []],
+      ["chains on two items", [{ item: b, gone: false, approved: false }, { item: a, gone: false, approved: false }], [b, a]],
+    ] as const)("with %s", (_case, chains, want) => {
+      expect([...commentedItems(chains)]).toEqual(want);
+    });
+  });
+
+  it("tallies each item once, by its verdict, then an open thread, then a chain it waits on the user to approve", () => {
+    const none: Approval = { state: "none" };
+    const stale: Approval = { state: "stale", at: "t" };
     expect(
       tally([
-        { approval: approved, threads: [1] },
-        { approval: { state: "stale", at: "t" }, threads: [1] },
-        { approval: { state: "none" }, threads: [1] },
-        { approval: { state: "none" }, threads: [] },
+        { approval: approved, threads: [1], commented: true },
+        { approval: stale, threads: [1], commented: true },
+        { approval: none, threads: [1], commented: true },
+        { approval: none, threads: [], commented: true },
+        { approval: none, threads: [], commented: false },
+        { approval: none, threads: [], commented: true },
       ]),
-    ).toEqual({ total: 4, approved: 1, stale: 1, inThread: 1, none: 1 });
+    ).toEqual({ total: 6, approved: 1, stale: 1, inThread: 1, commented: 2, none: 1 });
   });
 
-  it("finds the next item with no verdict and no thread, wrapping round", () => {
+  describe("an unreviewed item", () => {
+    const none: Approval = { state: "none" };
+    const stale: Approval = { state: "stale", at: "t" };
+    it.each([
+      ["with no verdict, no thread and no chain", none, [], false, true],
+      ["approved", approved, [], false, false],
+      ["approved, with a chain waiting on the user", approved, [], true, false],
+      ["whose approval went stale", stale, [], false, true],
+      ["whose approval went stale, with a chain the user hasn't approved", stale, [], true, false],
+      ["in a thread", none, [1], false, false],
+      ["with a chain the user hasn't approved", none, [], true, false],
+    ] as const)("is an item %s", (_case, approval, threads, commented, want) => {
+      expect(unreviewed({ approval, threads, commented })).toBe(want);
+    });
+  });
+
+  it("finds the next unreviewed item, wrapping round, past one with a chain the user hasn't approved", () => {
     const items = [
-      { id: "a" as ItemId, approval: { state: "none" } as Approval, threads: [] },
-      { id: "b" as ItemId, approval: approved, threads: [] },
-      { id: "c" as ItemId, approval: { state: "none" } as Approval, threads: [1] },
-      { id: "d" as ItemId, approval: { state: "stale", at: "t" } as Approval, threads: [] },
+      { id: "a" as ItemId, approval: { state: "none" } as Approval, threads: [], commented: false },
+      { id: "b" as ItemId, approval: approved, threads: [], commented: false },
+      { id: "c" as ItemId, approval: { state: "none" } as Approval, threads: [1], commented: false },
+      { id: "r" as ItemId, approval: { state: "none" } as Approval, threads: [], commented: true },
+      { id: "d" as ItemId, approval: { state: "stale", at: "t" } as Approval, threads: [], commented: false },
     ];
     expect(nextUnreviewed(items, null)?.id).toBe("a");
     expect(nextUnreviewed(items, "a" as ItemId)?.id).toBe("d");
+    expect(nextUnreviewed(items, "c" as ItemId)?.id).toBe("d");
     expect(nextUnreviewed(items, "d" as ItemId)?.id).toBe("a");
-    expect(nextUnreviewed([items[1]!], null)).toBeNull();
+    expect(nextUnreviewed([items[1]!, items[3]!], null)).toBeNull();
   });
 });
 
@@ -322,7 +367,7 @@ describe("a review's reading order", () => {
 
   it("finds the next unreviewed item along the walk", () => {
     const none: Approval = { state: "none" };
-    const listed = ids("tokens", "back", "scroll", "banner").map((id) => ({ id, approval: none, threads: [] }));
+    const listed = ids("tokens", "back", "scroll", "banner").map((id) => ({ id, approval: none, threads: [], commented: false }));
     expect(nextUnreviewed(walkOrder(listed, path, true), "banner" as ItemId)?.id).toBe("scroll");
     expect(nextUnreviewed(walkOrder(listed, path, false), "banner" as ItemId)?.id).toBe("tokens");
   });
@@ -348,7 +393,7 @@ describe("a settled review", () => {
     const A = "a".repeat(40);
     const B = "b".repeat(40);
     const held: GitState = { kind: "ok", baseSha: B, tipSha: A, mergeBase: A };
-    const items = (fields: Partial<Tally>): Tally => ({ total: 2, approved: 0, stale: 0, inThread: 0, none: 0, ...fields });
+    const items = (fields: Partial<Tally>): Tally => ({ total: 2, approved: 0, stale: 0, inThread: 0, commented: 0, none: 0, ...fields });
 
     it("when the base holds the tip's commits and every item is approved", () => {
       expect(mergedIntoBase(false, held, items({ approved: 2 }))).toBe(true);

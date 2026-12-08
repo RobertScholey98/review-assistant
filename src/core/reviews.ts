@@ -22,6 +22,7 @@ import {
   freshnessOf,
   touchedItems,
   isOpen,
+  commentedItems,
   itemStatus,
   mergedIntoBase,
   readingPath,
@@ -71,6 +72,7 @@ import {
   type ImportResult,
   type Issue,
   type ItemContent,
+  type ItemChainStand,
   type ItemId,
   type ItemListing,
   type ItemRevision,
@@ -181,6 +183,8 @@ const syncOf = (items: readonly Loaded[], fresh: readonly { readonly freshness: 
   );
 
 /** The review's items' titles, by id. */
+/** What a stored chain says of its item, for `commentedItems`. A chain about the whole review says nothing. */
+const standOf = ({ anchor, goneAt, facts }: ChainRow): ItemChainStand[] => (anchor.kind === "review" ? [] : [{ item: anchor.item, gone: goneAt !== null, approved: facts.approvedAt !== null }]);
 const titlesOf = (items: readonly Loaded[]): ReadonlyMap<ItemId, string> => new Map(items.map(({ row, content }) => [row.id, content.title]));
 /** The thread an agent command comes from, as `Caller` names its kind, with what the review stores of it. */
 type CallerOf =
@@ -576,8 +580,11 @@ export class Reviews {
     return freshness === "behind" ? freshnessOf(row.describedRev, tipRev, await this.#branchRevs(repo, live, threads, row, content.files)) : freshness;
   }
 
-  /** `dives` is each item's dive mark, which a reader that shows none leaves out. A dive never changes an item's status. */
-  async #listings(id: ReviewId, repo: string, live: Live, items: readonly Loaded[], threads: readonly ThreadNow[], dives: ReadonlyMap<ItemId, "asking" | "trouble"> | null = null): Promise<ItemListing[]> {
+  /**
+   * `commented` holds the items with a chain the user hasn't approved. `dives` is each item's dive mark, which a reader
+   * that shows none leaves out. A dive changes no item's status.
+   */
+  async #listings(id: ReviewId, repo: string, live: Live, items: readonly Loaded[], threads: readonly ThreadNow[], commented: ReadonlySet<ItemId>, dives: ReadonlyMap<ItemId, "asking" | "trouble"> | null = null): Promise<ItemListing[]> {
     const verdicts = this.#store.verdicts(id);
     const rows = threads.map((t) => t.row);
     const listings: ItemListing[] = [];
@@ -600,10 +607,12 @@ export class Reviews {
         approval,
         freshness,
         threads: open,
+        commented: commented.has(row.id),
         status: itemStatus(
           approval,
           open.map((t) => t.phase),
           freshness,
+          commented.has(row.id),
         ),
         files: content.files.length,
         updatedAt: row.createdAt,
@@ -645,7 +654,7 @@ export class Reviews {
     const live = await this.#liveUnlessSettled(review, project);
     const items = this.#items(review.id);
     const threads = await this.#threads(review.id, project.repoPath, live, true);
-    const listings = await this.#listings(review.id, project.repoPath, live, items, threads);
+    const listings = await this.#listings(review.id, project.repoPath, live, items, threads, commentedItems(this.#store.itemChainStands(review.id)));
     const moments = [review.createdAt, this.#store.latestRevisionAt(review.id), ...threads.map((t) => t.row.activeAt), ...[...this.#store.verdicts(review.id).values()].map((v) => v.at)];
     const counts = tally(listings);
     return {
@@ -667,7 +676,8 @@ export class Reviews {
     const live = await this.#liveUnlessSettled(review, project);
     const items = this.#items(id);
     const threads = await this.#threads(id, project.repoPath, live);
-    const listings = await this.#listings(id, project.repoPath, live, items, threads, this.#dives.marks(review));
+    const chains = this.#store.reviewChains(id);
+    const listings = await this.#listings(id, project.repoPath, live, items, threads, commentedItems(chains.flatMap(standOf)), this.#dives.marks(review));
 
     const covers = new Map<string, ItemId[]>();
     for (const { row, content } of items) for (const path of content.files) (covers.get(path) ?? covers.set(path, []).get(path)!).push(row.id);
@@ -683,7 +693,6 @@ export class Reviews {
     }));
     const toSync = syncOf(items, listings, live);
     const titles = titlesOf(items);
-    const chains = this.#store.reviewChains(id);
     const statuses = this.#rounds.statuses(review, chains);
     // The overview's chains list the items their commits touched, which git is asked for only when the review has one.
     const whole = chains.some((chain) => chain.anchor.kind === "review") ? (await this.#touched(id, project.repoPath, live, items, chains)).touched : new Map<ChainN, readonly ItemId[]>();
@@ -710,6 +719,7 @@ export class Reviews {
         (chain) => this.#asks.view(review, chain),
         (chain) => (whole.get(chain) ?? []).map((item) => ({ id: item, title: titles.get(item) ?? item })),
       ),
+      itemChains: this.#chains.listed(chains, statuses, (chain) => this.#asks.status(review, chain)),
       sync: { behind: toSync.behind.length, uncovered: toSync.uncovered.length, round: this.#rounds.chore(review, "sync") },
       tighten: this.#rounds.chore(review, "tighten"),
     });
@@ -725,7 +735,8 @@ export class Reviews {
     const live = await this.#liveUnlessSettled(review, project);
     const content = this.#content(id, row);
     const all = await this.#threads(id, project.repoPath, live);
-    const [listing] = await this.#listings(id, project.repoPath, live, [{ row, content }], all, this.#dives.marks(review));
+    const chains = this.#store.reviewChains(id);
+    const [listing] = await this.#listings(id, project.repoPath, live, [{ row, content }], all, commentedItems(chains.flatMap(standOf)), this.#dives.marks(review));
     if (listing === undefined) return fail("internal", "the item could not be read");
     const threads = this.#threadViews(
       review,
@@ -739,7 +750,6 @@ export class Reviews {
     const items = this.#items(id);
     const titles = titlesOf(items);
     const titled = (item: ItemId) => ({ id: item, title: titles.get(item) ?? item });
-    const chains = this.#store.reviewChains(id);
     const { owners, touched } = await this.#touched(id, project.repoPath, live, items, chains);
     const changedFor: ChangedFor[] = [...touched].flatMap(([chain, hit]) => {
       const own = owners.get(chain) ?? null;

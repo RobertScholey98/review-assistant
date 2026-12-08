@@ -19,6 +19,7 @@ import type {
   DiveSpot,
   DiveTurn,
   ItemContent,
+  ItemChainStand,
   ItemId,
   PathGroup,
   ProjectId,
@@ -1080,6 +1081,14 @@ export class Store {
   /** Every chain of a review, by number, those about the whole review and those whose item was removed included. */
   reviewChains(review: ReviewId): ChainRow[] {
     return this.#chains("c.review_id = ?", review);
+  }
+  /** Each chain about an item, without its log: all a review's listing needs to know which items were commented on. */
+  itemChainStands(review: ReviewId): ItemChainStand[] {
+    return this.#all("SELECT item_id, item_gone_at IS NOT NULL AS gone, approved_at IS NOT NULL AS approved FROM chain WHERE review_id = ? AND item_id IS NOT NULL", review).map((r) => ({
+      item: str(r.item_id) as ItemId,
+      gone: num(r.gone) === 1,
+      approved: num(r.approved) === 1,
+    }));
   }
   /** The chains `where` picks, by number, each with its log. `where` names the chain table `c`. */
   #chains(where: string, ...args: string[]): ChainRow[] {

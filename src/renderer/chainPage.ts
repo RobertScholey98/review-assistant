@@ -599,6 +599,12 @@ export function roundsLook(underway: readonly Pick<RoundView, "status">[], settl
   return { kind: "idle", name: "nothing underway" };
 }
 
+/** The heading of the chains about the whole review, in the open round's list and on the Comments page. */
+export const WHOLE_REVIEW = "The whole review";
+
+/** The heading of a removed item's chains, whose title went with it. */
+export const REMOVED_ITEM = "A removed item";
+
 /** A heading of the open round's list and the rows under it: one item's chains, or those about the whole review. */
 export type RoundGroup = { readonly key: string; readonly title: string; readonly chains: readonly RoundChain[] };
 
@@ -607,7 +613,7 @@ export function roundGroups(rows: readonly RoundChain[]): readonly RoundGroup[] 
   const groups = new Map<string, { readonly title: string; readonly chains: RoundChain[] }>();
   for (const row of rows) {
     const key = row.item === null ? "review" : `item ${row.item.id}`;
-    const title = row.item === null ? "The whole review" : row.item.title === null ? "A removed item" : plainProse(row.item.title);
+    const title = row.item === null ? WHOLE_REVIEW : row.item.title === null ? REMOVED_ITEM : plainProse(row.item.title);
     const group = groups.get(key) ?? { title, chains: [] };
     group.chains.push(row);
     groups.set(key, group);

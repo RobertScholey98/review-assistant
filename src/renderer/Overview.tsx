@@ -7,17 +7,20 @@ import { Count } from "@/components/ui/count";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Code, Kbd } from "@/components/ui/kbd";
 import { PageHeader } from "@/components/ui/page-header";
-import { isOpen, tally as tallyOf } from "../core/machines";
+import { isOpen, tally as tallyOf, unreviewed } from "../core/machines";
 import type { ChainN, ItemId, ReviewView, ThreadPurpose, ThreadView, UserAction } from "../core/types";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import { tightenOffer } from "./chainPage";
 import { ReviewComments } from "./Chains";
+import { stateCounts, type ChainFilter } from "./commentsPage";
 import { EditReview } from "./EditReview";
 import { useBusy, useSay } from "./hooks";
-import { Meter } from "./Meter";
+import { Meter, tallyCounts } from "./Meter";
+import { ChainStateIcon } from "./status";
 import type { Notice } from "./notice";
 import { Prose, Section } from "./page";
+import { NEXT_UNREVIEWED } from "./TopBar";
 import { ClosedThreads, ThreadLine, type Act, type OpenBranchDiff } from "./Threads";
 import type { ViewerState } from "./Viewer";
 
@@ -26,6 +29,7 @@ const KEYS: readonly (readonly [string, string])[] = [
   ["A", "Approve the item and go to the next you haven't reviewed"],
   ["J  K", "Next and previous item"],
   ["N", "Next item you haven't reviewed"],
+  ["Alt+←", "Back to the page you were on"],
   ["C", "Comment on the words you selected, or put the caret in the Comments box"],
   ["Ctrl+Enter", "Request the change in a comment, or send your words to a dive"],
   ["Alt+Enter", "Ask in a comment"],
@@ -42,6 +46,38 @@ function Stat({ value, of, label, tone }: { value: number; of?: number; label: s
         {of !== undefined && <span className="font-normal text-fg-muted"> / {of.toLocaleString("en-GB")}</span>}
       </span>
       <span className="text-xs text-fg-muted">{label}</span>
+    </div>
+  );
+}
+
+/**
+ * How many of the review's chains are in each state. A count opens the Comments page with only that state's chains
+ * showing, and a count of none is no link.
+ */
+function CommentCounts({ review, onComments }: { review: ReviewView; onComments: (filter: ChainFilter) => void }) {
+  return (
+    <div role="group" aria-label="Comments by state" className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm" data-comment-counts>
+      <span className="text-xs text-fg-muted">Comments</span>
+      {stateCounts(review).map(({ state, count, label }) =>
+        count === 0 ? (
+          <span key={state} className="flex items-center gap-1.5 text-fg-muted tabular-nums" data-comment-count={state}>
+            <ChainStateIcon state={state} />
+            {label}
+          </span>
+        ) : (
+          <button
+            key={state}
+            type="button"
+            onClick={() => onComments(state)}
+            className="flex items-center gap-1.5 rounded-sm tabular-nums outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+            data-comment-count={state}
+            data-comment-count-link
+          >
+            <ChainStateIcon state={state} />
+            {label}
+          </button>
+        ),
+      )}
     </div>
   );
 }
@@ -69,6 +105,7 @@ export function Overview({
   chainAsked,
   onChainAsked,
   onChain,
+  onComments,
   onSettle,
   onDelete,
 }: {
@@ -92,6 +129,8 @@ export function Overview({
   onChainAsked: () => void;
   /** Asks for a chain about the whole review to open, as a notice's Show does. */
   onChain: (n: ChainN) => void;
+  /** Opens the Comments page with `filter`. */
+  onComments: (filter: ChainFilter) => void;
   /** Asks first. */
   onSettle: () => void;
   /** Asks first. */
@@ -249,18 +288,22 @@ export function Overview({
           <div className="flex flex-wrap gap-x-10 gap-y-3">
             <Stat value={t.approved} of={t.total} label="items approved" tone={t.approved === t.total ? "text-success" : undefined} />
             <Stat value={t.inThread} label="in a thread" />
+            <Stat value={t.commented} label="commented on" />
             <Stat value={t.stale} label="changed since you approved" tone={t.stale > 0 ? "text-warning" : undefined} />
             <Stat value={t.none} label="not reviewed" />
             {review.git.kind === "ok" && <Stat value={filesDone} of={covered.length} label="files with every item approved" />}
           </div>
           <Meter tally={t} className="h-2" />
+          <CommentCounts review={review} onComments={onComments} />
           {!settled && (
             <div className="flex flex-wrap items-center gap-2">
               {onNext === null ? (
-                <span className="text-sm text-fg-muted">Every item is approved or in a thread.</span>
+                <span className="text-sm text-fg-muted" data-all-reviewed>
+                  {NEXT_UNREVIEWED.none}.
+                </span>
               ) : (
                 <Button variant="accent" onClick={onNext} data-continue>
-                  {t.approved + t.stale + t.inThread > 0 ? "Continue reviewing" : "Start reviewing"}
+                  {t.none < t.total ? "Continue reviewing" : "Start reviewing"}
                   <ArrowRight data-icon="inline-end" aria-hidden />
                 </Button>
               )}
@@ -324,7 +367,7 @@ export function Overview({
             {review.chapters.map((c) => {
               const items = review.items.filter((i) => i.chapter === c.n);
               const ct = tallyOf(items);
-              const first = items.find((i) => i.approval.state !== "approved" && i.threads.length === 0) ?? items[0];
+              const first = items.find(unreviewed) ?? items[0];
               const body = (
                 <>
                   <span className="text-xs text-fg-muted">
@@ -339,9 +382,7 @@ export function Overview({
                     <span className="mt-auto grid gap-1.5 pt-2">
                       <Meter tally={ct} />
                       <span className="text-xs text-fg-muted tabular-nums" data-chapter-count>
-                        {ct.approved} of {ct.total} approved
-                        {ct.inThread > 0 ? ` · ${ct.inThread} in a thread` : ""}
-                        {ct.stale > 0 ? ` · ${ct.stale} changed` : ""}
+                        {tallyCounts(ct, "changed").join(" · ")}
                         {/* The count comes from the diff, so a review git wasn't read for, a settled one included, has none to give. */}
                         {review.git.kind === "ok" ? ` · ${c.files} file${c.files === 1 ? "" : "s"}` : ""}
                       </span>

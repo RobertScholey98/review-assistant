@@ -1,4 +1,4 @@
-import { Check, ChevronDown, CircleCheck, GitCommitHorizontal, MessageSquareMore, MessageSquarePlus, MessageSquareReply, MessageSquareText, X, type LucideIcon } from "lucide-react";
+import { Check, ChevronDown, GitCommitHorizontal, MessageSquarePlus, X } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type ComponentProps, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactElement, type ReactNode, type Ref } from "react";
 import { Button } from "@/components/ui/button";
 import { SubmitKey } from "@/components/ui/kbd";
@@ -7,7 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Hint } from "@/components/ui/tooltip";
 import { cn } from "cn";
 import { CHAIN_STATE_LABEL } from "../core/machines";
-import { type ChainAnchor, type ChainN, type ChainState, type ChainView, type DisposableThread, type ItemId, type ItemView, type ReviewView, type RoundN, type SectionId, type UserAction } from "../core/types";
+import { type ChainAnchor, type ChainN, type ChainView, type DisposableThread, type ItemId, type ItemView, type ReviewView, type RoundN, type SectionId, type UserAction } from "../core/types";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import { commentDraftsOf } from "./chainDrafts";
@@ -53,16 +53,8 @@ import { Markdown } from "./Markdown";
 import { failedTitle, NEWS_MS, type Notice } from "./notice";
 import { Section } from "./page";
 import { RetryButton } from "./Rounds";
-import { Tag, TONE_TEXT, type Tone } from "./status";
+import { CHAIN_LOOK, ChainStateTag, TONE_TEXT } from "./status";
 import type { Act } from "./Threads";
-
-/** Each state's hue and glyph, so no state is told by colour alone. */
-const CHAIN_LOOK: Record<ChainState, { readonly tone: Tone; readonly icon: LucideIcon }> = {
-  open: { tone: "accent", icon: MessageSquareText },
-  working: { tone: "info", icon: MessageSquareMore },
-  waiting: { tone: "warning", icon: MessageSquareReply },
-  approved: { tone: "success", icon: CircleCheck },
-};
 
 /** The height of a marker, an `icon-xs` button, which the strip stacks them by. */
 const MARKER = 24;
@@ -373,13 +365,9 @@ function ChainHead({ chain, heading, children }: { chain: ChainView; heading: Re
   const chains = useContext(ChainContext);
   const [approving, setApproving] = useState(false);
   if (chains === null) return null;
-  const look = CHAIN_LOOK[chain.state];
   return (
     <div className="flex min-w-0 items-center gap-2">
-      <Tag tone={look.tone} data-chain-state={chain.state}>
-        <look.icon aria-hidden className="size-3" />
-        {CHAIN_STATE_LABEL[chain.state]}
-      </Tag>
+      <ChainStateTag state={chain.state} />
       {heading}
       {!chains.settled && chain.state !== "approved" && (
         <Button
@@ -588,18 +576,23 @@ type Paints = { readonly onFocus: () => void; readonly onBlur: (e: FocusEvent<HT
 /**
  * A chain's card over the content, which its marker opens. It opens under the words it quotes, as the comment box does,
  * so they stay in sight, or under its marker when the page doesn't draw them. It is a dialog that is not modal. Esc and
- * a press outside close it, and its box's words wait.
+ * a press outside close it, and its box's words wait. Opened from its marker it puts the caret in its box. Opened to be
+ * read, from another page or a notice, or with no box, it takes the focus itself.
  */
-function ChainCard({ chain, at, paints, onClose }: { chain: ChainView; at: Place; paints: Paints; onClose: () => void }) {
+function ChainCard({ chain, at, caret, paints, onClose }: { chain: ChainView; at: Place; caret: boolean; paints: Paints; onClose: () => void }) {
   const id = useId();
   const heading = `${id}-heading`;
   const { ref: panel, left } = useLeft(at.x, 0);
   const placed = left !== null;
   const box = useRef<HTMLTextAreaElement>(null);
-  useCaret(box, placed, "[data-chain-card]");
+  useCaret(box, placed && caret, "[data-chain-card]");
   useLayoutEffect(() => {
-    if (placed && box.current === null) panel.current?.focus({ preventScroll: true });
-  }, [placed, panel]);
+    const card = panel.current;
+    if (!placed || card === null || (caret && box.current !== null)) return;
+    card.focus({ preventScroll: true });
+    // The workspace puts a page it changes to at its top after this, so the card comes into view a frame later.
+    requestAnimationFrame(() => card.scrollIntoView({ block: "nearest" }));
+  }, [placed, panel, caret]);
   return (
     <OverlayPanel
       ref={panel}
@@ -779,7 +772,8 @@ export function ReviewComments({
     const card = frame.current?.querySelector<HTMLElement>(commentsCardOf(asked));
     if (card == null) return;
     card.focus({ preventScroll: true });
-    card.scrollIntoView({ block: "center" });
+    // The workspace puts a page it changes to at its top after this, so the card comes into view a frame later.
+    requestAnimationFrame(() => card.scrollIntoView({ block: "center" }));
   }, [asked]);
   return (
     <div ref={frame} className="grid min-w-0">
@@ -925,6 +919,8 @@ export function ChainLayer({
   const marked = item.chains.flatMap((chain) => (aboutWhole(chain.anchor) ? [] : [{ chain, about: chain.anchor }]));
   const [box, setBox] = useState<Box | null>(null);
   const [card, setCard] = useState<ChainN | null>(null);
+  /** The card over the content opened to be read, which takes the focus itself and leaves the caret out of its box. */
+  const [reading, setReading] = useState<ChainN | null>(null);
   const [placed, setPlaced] = useState<Placed>({ layout: "markers", spots: new Map(), opened: null });
   const { layout, spots } = placed;
   const [say, live] = useSay("data-chain-live");
@@ -984,6 +980,7 @@ export function ChainLayer({
     setBox(null);
     paint("comment", null);
     const opening = state.current.card !== n;
+    setReading(null);
     setCard(opening ? n : null);
     // In the margin the card takes its marker's place, so the focus goes on to the card.
     if (opening && state.current.layout === "margin") focusNext.current = marginCardOf(n);
@@ -1088,7 +1085,10 @@ export function ChainLayer({
     const onSelection = now.marked.find(({ chain }) => chain.n === n)?.chain;
     setBox(null);
     paint("comment", null);
-    if (onSelection !== undefined && now.layout === "markers") return setCard(n);
+    if (onSelection !== undefined && now.layout === "markers") {
+      setReading(n);
+      return setCard(n);
+    }
     if (onSelection !== undefined && foldsInMargin(onSelection)) setCard(n);
     setShowing(n);
   };
@@ -1266,7 +1266,7 @@ export function ChainLayer({
               })}
           </ul>
         )}
-        {opened !== undefined && placed.opened !== null && <ChainCard key={opened.n} chain={opened} at={placed.opened.at} paints={paints(opened.n)} onClose={closeCard} />}
+        {opened !== undefined && placed.opened !== null && <ChainCard key={opened.n} chain={opened} at={placed.opened.at} caret={reading !== opened.n} paints={paints(opened.n)} onClose={closeCard} />}
         {box !== null && !settled && where(<CommentBox key={box.id} open={box} onConfirm={(text, as) => startFrom(box, text, as)} onTuck={tuck} />, box.surface)}
       </ChainContext.Provider>
       {live}

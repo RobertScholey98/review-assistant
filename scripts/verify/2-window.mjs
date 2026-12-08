@@ -4,15 +4,15 @@
 // fold and finds it open on the next item and after a reload, opens a screenshot and a diff, reads a chapter, a title
 // and a screenshot whose words name code, and a shut fold's button as a screen reader hears it, reads the verdict bar's
 // four buttons, commits on the branch of the thread the seed started from an item and merges it the way an agent would,
-// and approves. It dives deeper from a
-// selection, with the steps in dives.mjs, comments, with the steps in chains.mjs, and sends a round of requests to the
-// review's author, with the steps in rounds.mjs, asks in chains, with the steps in asks.mjs, and discusses chains in
-// disposable T3 threads, with the steps in discuss.mjs, comments on the whole review and sends a sync and a tighten, with
-// the steps in chores.mjs, and reads once that T3 gave a thread a worktree it did not ask for, with the notice standing
+// and approves. It dives deeper from a selection, with the steps in dives.mjs, comments, with the steps in chains.mjs,
+// and sends a round of requests to the review's author, with the steps in rounds.mjs, asks in chains, with the steps in
+// asks.mjs, and discusses chains in disposable T3 threads, with the steps in discuss.mjs, comments on the whole review
+// and sends a sync and a tighten, with the steps in chores.mjs, lists a review's comments on the Comments page, with the
+// steps in comments.mjs, and reads once that T3 gave a thread a worktree it did not ask for, with the notice standing
 // through a step that raises its own. A thread an earlier version started to cover new files still shows its line, and
-// Retry starts it. Then it settles the review from its card, reads it settled,
-// brings it back, settles it again from its overview and deletes it, and last has a card suggest settling a review
-// whose tip the base holds. Screenshots go to test-results/verify-2/.
+// Retry starts it. Then it settles the review from its card, reads it settled, brings it back, settles it again from its
+// overview and deletes it, and last has a card suggest settling a review whose tip the base holds. Screenshots go to
+// test-results/verify-2/.
 // It prints VERIFIED, or exits non-zero with what failed. Any error or warning the window logs fails it.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -21,6 +21,7 @@ import { _electron as electron } from "playwright";
 import { fakeT3 } from "../../test/fake-t3/control.mjs";
 import { askSteps, settledAsks } from "./asks.mjs";
 import { chainSteps, settledChains } from "./chains.mjs";
+import { commentSteps } from "./comments.mjs";
 import { choreSteps } from "./chores.mjs";
 import { DISCUSS_ITEM, discussSteps, settledDiscuss } from "./discuss.mjs";
 import { diveSteps, settledDives } from "./dives.mjs";
@@ -706,6 +707,10 @@ try {
   // ---- the review's other work: comments on the whole of it, Sync and Tighten ----
   await choreSteps({ page, t3, seed, env, shot, say, at: (text) => (step = text), same, openItem, openReview });
 
+  // ---- the Comments page, on a review of its own ----
+  await commentSteps({ app, page, t3, seed, env, shot, say, at: (text) => (step = text), same, openItem, expectLog: (want) => expectedLogs.push(want) });
+  await openReview();
+
   // ---- a worktree T3 gave a thread that asked for none ----
   step = "the notice that T3 gave a thread a worktree";
   // From here the fake T3 gives every thread a worktree, as a T3 project whose default makes one does.
@@ -890,7 +895,7 @@ try {
   if ((await page.locator("[data-overview] [data-settle-review]").count()) !== 0) throw new Error("a settled review still offers Settle");
   if ((await page.locator('[data-overview] [data-banner="git"]').count()) !== 0) throw new Error("a settled review says git can't read its branches");
   // Git isn't read for a settled review, so a card has no file count to give, and gives none in place of "0 files".
-  same(await chapterCounts(), ["3 of 4 approved", "0 of 4 approved"], "what a settled review's chapter cards count");
+  same(await chapterCounts(), ["3 of 4 approved · 1 commented on", "0 of 4 approved · 3 commented on"], "what a settled review's chapter cards count, an item with a chain the user hasn't approved among them");
   await shot("20-overview-settled");
   await openItem("retry-with-backoff");
   const words = await page.locator("[data-item-summary]").innerText();

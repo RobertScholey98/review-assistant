@@ -1,4 +1,4 @@
-import { ArrowRight, ChevronRight, GitCompareArrows } from "lucide-react";
+import { ArrowLeft, ArrowRight, ChevronRight, GitCompareArrows } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -29,10 +29,16 @@ export function TopBar({ children }: { children?: ReactNode }) {
   );
 }
 
+/** What Next unreviewed says it goes to, and why it is off. */
+export const NEXT_UNREVIEWED = {
+  hint: "The next item that isn't approved, has no thread and has no comment still to approve",
+  none: "Every item is approved, in a thread or has a comment still to approve",
+} as const;
+
 /**
- * One open review's header: where it is, its two branches, how far the review has got, the way to the next item, and
- * last the controls that send the user's requests. The breadcrumb gives way first when the window is narrow, and the
- * branches go under 1280 px.
+ * One open review's header: Back, where it is, its two branches, how far the review has got, the way to the next item,
+ * and last the controls that send the user's requests. The breadcrumb gives way first when the window is narrow, and
+ * the branches go under 1280 px.
  */
 export function ReviewBar({
   project,
@@ -42,6 +48,7 @@ export function ReviewBar({
   tally,
   page,
   onOverview,
+  onBack,
   onNext,
   rounds,
 }: {
@@ -54,6 +61,8 @@ export function ReviewBar({
   /** The item on the page, for the breadcrumb's last step. */
   page: string | null;
   onOverview: () => void;
+  /** Goes back to the page shown before, or null when there is none. */
+  onBack: (() => void) | null;
   /** Null when nothing is left to review. */
   onNext: (() => void) | null;
   /** Send changes and its dropdown, once the review has loaded. */
@@ -61,6 +70,19 @@ export function ReviewBar({
 }) {
   return (
     <>
+      {onBack === null ? (
+        <BlockedHint label="There is no page to go back to" side="right" className="flex shrink-0 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring" data-page-back-blocked>
+          <Button variant="ghost" size="icon-xs" aria-label="Back" disabled data-page-back>
+            <ArrowLeft aria-hidden />
+          </Button>
+        </BlockedHint>
+      ) : (
+        <Hint label="Back" shortcut="Alt+←" side="right">
+          <Button variant="ghost" size="icon-xs" aria-label="Back" aria-keyshortcuts="Alt+ArrowLeft" onClick={onBack} data-page-back>
+            <ArrowLeft aria-hidden />
+          </Button>
+        </Hint>
+      )}
       <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center gap-1.5 text-sm" data-breadcrumb>
         {project !== null && (
           <>
@@ -106,14 +128,14 @@ export function ReviewBar({
           </Hint>
         )}
         {onNext === null ? (
-          <BlockedHint label="Every item is approved or in a thread" side="left">
+          <BlockedHint label={NEXT_UNREVIEWED.none} side="left">
             <Button disabled data-next-unreviewed>
               Next unreviewed
               <ArrowRight data-icon="inline-end" aria-hidden />
             </Button>
           </BlockedHint>
         ) : (
-          <Hint label="The next item that is neither approved nor in a thread" shortcut="N" side="left">
+          <Hint label={NEXT_UNREVIEWED.hint} shortcut="N" side="left">
             <Button onClick={onNext} data-next-unreviewed>
               Next unreviewed
               <ArrowRight data-icon="inline-end" aria-hidden />

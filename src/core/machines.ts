@@ -32,6 +32,7 @@ import {
   type Freshness,
   type GitState,
   type ItemContent,
+  type ItemChainStand,
   type ItemId,
   type ItemStatus,
   type OpenDivePhase,
@@ -105,13 +106,19 @@ export function freshnessOf(describedRev: string | null, tipRev: string | null, 
   return branchRevs.includes(describedRev) ? "pending" : "behind";
 }
 
-export function itemStatus(approval: Approval, openThreads: readonly OpenThreadPhase[], freshness: Freshness): ItemStatus {
+/** `commented` is whether the item has a chain the user hasn't approved (`commentedItems`). */
+export function itemStatus(approval: Approval, openThreads: readonly OpenThreadPhase[], freshness: Freshness, commented: boolean): ItemStatus {
   if (openThreads.includes("start_failed")) return "failed";
   if (openThreads.length > 0) return "thread";
   if (approval.state !== "none") return approval.state;
-  return freshness === "behind" ? "behind" : "none";
+  if (freshness === "behind") return "behind";
+  return commented ? "commented" : "none";
 }
 
+/** The items with a chain the user hasn't approved. A removed item's chains count for nothing, since it has no listing. */
+export function commentedItems(chains: readonly ItemChainStand[]): ReadonlySet<ItemId> {
+  return new Set(chains.flatMap((chain) => (chain.gone || chain.approved ? [] : [chain.item])));
+}
 
 export const STATUS_LABEL: Readonly<Record<ItemStatus, string>> = {
   failed: "Thread couldn't start",
@@ -119,29 +126,37 @@ export const STATUS_LABEL: Readonly<Record<ItemStatus, string>> = {
   stale: "Changed since you approved",
   approved: "Approved",
   behind: "Words behind the code",
+  commented: "Commented on",
   none: "Not reviewed",
 };
 
-export function tally(items: readonly { readonly approval: Approval; readonly threads: readonly unknown[] }[]): Tally {
-  const t = { total: items.length, approved: 0, stale: 0, inThread: 0, none: 0 };
+/** What says how far the user has got with an item: their verdict, its open threads, and whether a chain of it waits on their approval. */
+type Reviewed = { readonly approval: Approval; readonly threads: readonly unknown[]; readonly commented: boolean };
+
+export function tally(items: readonly Reviewed[]): Tally {
+  const t = { total: items.length, approved: 0, stale: 0, inThread: 0, commented: 0, none: 0 };
   for (const item of items) {
     if (item.approval.state === "approved") t.approved += 1;
     else if (item.approval.state === "stale") t.stale += 1;
     else if (item.threads.length > 0) t.inThread += 1;
+    else if (item.commented) t.commented += 1;
     else t.none += 1;
   }
   return t;
 }
 
-/** The item to go to next: the first after `from`, wrapping round, that is neither approved nor in a thread. */
-export function nextUnreviewed<T extends { readonly id: ItemId; readonly approval: Approval; readonly threads: readonly unknown[] }>(
-  items: readonly T[],
-  from: ItemId | null,
-): T | null {
+/**
+ * Whether an item still waits on the user to review it: it is not approved, no thread is open on it, and no chain of
+ * it waits on their approval. An approval the code has moved under counts as none.
+ */
+export const unreviewed = (item: Reviewed): boolean => item.approval.state !== "approved" && item.threads.length === 0 && !item.commented;
+
+/** The item to go to next: the first after `from`, wrapping round, that is `unreviewed`. */
+export function nextUnreviewed<T extends Reviewed & { readonly id: ItemId }>(items: readonly T[], from: ItemId | null): T | null {
   const start = from === null ? 0 : items.findIndex((i) => i.id === from) + 1;
   for (let k = 0; k < items.length; k += 1) {
     const item = items[(start + k) % items.length];
-    if (item !== undefined && item.id !== from && item.approval.state !== "approved" && item.threads.length === 0) return item;
+    if (item !== undefined && item.id !== from && unreviewed(item)) return item;
   }
   return null;
 }
@@ -590,7 +605,8 @@ export function diveTitle(chapterTitle: string, item: ItemId, ordinal: number): 
   return `${head}${plainProse(chapterTitle).slice(0, room).trimEnd()}${tail}`;
 }
 
-const quoted = (text: string): string[] => text.split(/\r?\n/).map((line) => `> ${line}`.trimEnd());
+/** Words as Markdown's quote, one `> ` line for each of theirs. */
+export const quoted = (text: string): string[] => text.split(/\r?\n/).map((line) => `> ${line}`.trimEnd());
 const reviewCommand = (cli: string | null, home: string | null): string[] => [
   ...(cli === null ? [] : [`If \`review\` is not on your PATH, run it as \`node "${cli}"\`.`]),
   ...(home === null ? [] : [`Set REVIEW_HOME=${home} on every review command.`]),
@@ -600,6 +616,9 @@ const reviewCommand = (cli: string | null, home: string | null): string[] => [
  * Where in the review's diff a dive's words were selected, as a sentence goes on: "the diff of `src/app.ts`, lines 3 to
  * 5 as the tip has them". The path is between backticks, so the window draws it as code.
  */
+/** Where a selection in a diff was made, as a chain's card and the Comments page say it. */
+export const selectedIn = (spot: DiveSpot): string => `Selected in ${diveSpotText(spot)}`;
+
 export function diveSpotText(spot: DiveSpot): string {
   const { file, lines } = spot;
   if (lines === null) return `the diff of \`${file}\``;

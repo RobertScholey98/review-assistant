@@ -1,8 +1,7 @@
-import { ChevronLeft, ChevronRight, LayoutDashboard, RefreshCw } from "lucide-react";
+import { ChevronLeft, ChevronRight, LayoutDashboard, MessagesSquare, RefreshCw } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { cn } from "cn";
 import { arrowFocus } from "./arrowFocus";
-import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Count } from "@/components/ui/count";
 import { Segmented } from "@/components/ui/segmented";
@@ -24,10 +23,12 @@ import { followedPath, STATUS_LABEL } from "../core/machines";
 import type { ItemId, ItemListing, ItemStatus, ReviewView } from "../core/types";
 import { plainProse } from "../core/voice";
 import { syncRow } from "./chainPage";
+import { waitingCount, waitingItems, waitingWords } from "./commentsPage";
 import { contentsGroups, type ContentsGroup } from "./contents";
 import { FileTree } from "./FileTree";
+import { FilterChips } from "./FilterChips";
 import { useBusy, useSay } from "./hooks";
-import { DiveMark, firstDiveMark, StatusMark } from "./status";
+import { DiveMark, firstDiveMark, ReplyMark, StatusMark } from "./status";
 import type { TreeFilter } from "./tree";
 
 export type SidebarTab = "items" | "files";
@@ -43,39 +44,6 @@ const groupThreads = (items: readonly ItemListing[]): ItemStatus | null => THREA
  * the reading order has its own.
  */
 const hook = (group: ContentsGroup, part = ""): Record<string, string | number> => ({ [`data-${group.kind === "chapter" ? "chapter" : "path-group"}${part}`]: group.n ?? "unplaced" });
-
-/**
- * A row of chips, one pressed: the filters, shown whole so each count is in sight without opening anything. A chip
- * with nothing behind it is left out unless it is the one pressed, or `keep` names it.
- */
-function FilterChips<T extends string>({
-  label,
-  labels,
-  counts,
-  keep,
-  value,
-  onChange,
-}: {
-  label: string;
-  labels: Record<T, string>;
-  /** A filter with no count shows none. */
-  counts: Partial<Record<T, number>>;
-  keep: readonly T[];
-  value: T;
-  onChange: (value: T) => void;
-}) {
-  const shown = (Object.keys(labels) as T[]).filter((f) => f === value || keep.includes(f) || (counts[f] ?? 1) > 0);
-  return (
-    <div role="group" aria-label={label} className="flex flex-wrap gap-1" data-filter-chips>
-      {shown.map((f) => (
-        <Button key={f} size="xs" aria-pressed={f === value} onClick={() => onChange(f)} data-filter-chip={f}>
-          {labels[f]}
-          {counts[f] !== undefined && <Count>{counts[f]}</Count>}
-        </Button>
-      ))}
-    </div>
-  );
-}
 
 /**
  * The In order switch: on, the items list follows the review's reading order. A review with no reading order shows it
@@ -170,8 +138,49 @@ function SyncRow({ review, onSync }: { review: ReviewView; onSync: () => Promise
 }
 
 /**
+ * The row that opens the Comments page, after the review's groups. While replies wait on the user it counts them, and
+ * a screen reader hears the count in words alone.
+ */
+function CommentsRow({ review, active, onComments }: { review: ReviewView; active: boolean; onComments: () => void }) {
+  const waiting = waitingCount(review);
+  const words = waitingWords(waiting);
+  const button = (
+    <SidebarMenuButton isActive={active} aria-current={active ? "page" : undefined} onClick={onComments} data-comments-entry>
+      <MessagesSquare aria-hidden />
+      <span>Comments</span>
+      {waiting > 0 && (
+        <>
+          <span aria-hidden className="ml-auto">
+            <Count className="text-xs" data-comments-waiting>
+              {waiting}
+            </Count>
+          </span>
+          <span className="sr-only">{words}</span>
+        </>
+      )}
+    </SidebarMenuButton>
+  );
+  return (
+    <SidebarGroup className="py-1" data-comments-group>
+      <SidebarMenu>
+        <SidebarMenuItem>
+          {waiting > 0 ? (
+            <Hint label={words} side="right">
+              {button}
+            </Hint>
+          ) : (
+            button
+          )}
+        </SidebarMenuItem>
+      </SidebarMenu>
+    </SidebarGroup>
+  );
+}
+
+/**
  * The sidebar for one open review: the way back, Sync, the overview, then its items in groups or its changed files as
- * a tree. The tabs, the In order switch and the file filters stay put above the list, which scrolls.
+ * a tree, with Comments after the groups. The tabs, the In order switch and the file filters stay put above the list,
+ * which scrolls.
  *
  * The groups are an accordion. They are the review's chapters, or with In order on the groups of its reading order.
  * One is open at a time, the group of the item on the page, so every group and its count stay in sight and the open
@@ -182,6 +191,7 @@ export function ReviewPanel({
   failed,
   current,
   overview,
+  comments,
   tab,
   onTab,
   inOrder,
@@ -192,6 +202,7 @@ export function ReviewPanel({
   onFile,
   onHome,
   onOverview,
+  onComments,
   onItem,
   onSync,
 }: {
@@ -201,6 +212,8 @@ export function ReviewPanel({
   /** The item on the page. */
   current: ItemId | null;
   overview: boolean;
+  /** True while the Comments page is on the page. */
+  comments: boolean;
   tab: SidebarTab;
   onTab: (tab: SidebarTab) => void;
   /** The user's choice to read by the reading order, which a review with none ignores. */
@@ -213,6 +226,7 @@ export function ReviewPanel({
   onFile: (path: string | null) => void;
   onHome: () => void;
   onOverview: () => void;
+  onComments: () => void;
   onItem: (item: ItemId) => void;
   /** Sends the author a sync. True when the server took it. */
   onSync: () => Promise<boolean>;
@@ -221,6 +235,7 @@ export function ReviewPanel({
   const groups = useMemo(() => (review === null ? [] : contentsGroups(review, inOrder)), [review, inOrder]);
   const followed = followedPath(review?.path ?? null, inOrder) !== null;
   const currentGroup = current === null ? null : (groups.find((group) => group.items.some((i) => i.id === current))?.key ?? null);
+  const replies = useMemo(() => (review === null ? new Set<ItemId>() : waitingItems(review)), [review]);
 
   // The one open group, or null with every group shut, as on the overview: there the list is the review's groups and
   // their counts and nothing else. Arriving at an item opens its group.
@@ -282,7 +297,7 @@ export function ReviewPanel({
       <SidebarContent
         className="animate-in pb-8 duration-200 fade-in-0 slide-in-from-right-3"
         data-sidebar-panel="review"
-        onKeyDown={(e) => arrowFocus(e, "[data-item-row], [data-tree-file], [data-tree-dir], [data-chapter-label], [data-path-group-label]")}
+        onKeyDown={(e) => arrowFocus(e, "[data-item-row], [data-tree-file], [data-tree-dir], [data-chapter-label], [data-path-group-label], [data-comments-entry]")}
       >
         {review === null && failed ? (
           <p className="px-4 py-3 text-sm/relaxed text-fg-muted">The review didn't load. Use Try again on the right.</p>
@@ -307,81 +322,90 @@ export function ReviewPanel({
             )}
           </SidebarGroup>
         ) : review.chapters.length === 0 ? (
-          <p className="px-4 py-3 text-sm/relaxed text-fg-muted" data-no-chapters>
-            No chapters yet. They appear here as the agent writes them.
-          </p>
+          <>
+            <p className="px-4 py-3 text-sm/relaxed text-fg-muted" data-no-chapters>
+              No chapters yet. They appear here as the agent writes them.
+            </p>
+            <CommentsRow review={review} active={comments} onComments={onComments} />
+          </>
         ) : (
-          <SidebarGroup className="py-1">
-            <SidebarMenu {...(followed ? { "data-path-groups": "" } : { "data-chapters": "" })}>
-              {groups.map((group) => {
-                const all = group.items;
-                if (all.length === 0) {
+          <>
+            <SidebarGroup className="py-1">
+              <SidebarMenu {...(followed ? { "data-path-groups": "" } : { "data-chapters": "" })}>
+                {groups.map((group) => {
+                  const all = group.items;
+                  if (all.length === 0) {
+                    return (
+                      <SidebarMenuItem key={group.key} {...hook(group)} data-ready="false">
+                        <SidebarMenuButton tone="quiet" aria-disabled>
+                          <span className="w-4 shrink-0 text-right tabular-nums">{group.n}</span>
+                          <Truncate>{plainProse(group.title)}</Truncate>
+                          <Count className="ml-auto text-xs">to come</Count>
+                        </SidebarMenuButton>
+                      </SidebarMenuItem>
+                    );
+                  }
+                  const approved = all.filter((i) => i.approval.state === "approved").length;
+                  const threads = groupThreads(all);
+                  const diving = firstDiveMark(all.map((i) => i.dive));
+                  const replied = all.some((i) => replies.has(i.id));
+                  const expanded = open === group.key;
                   return (
-                    <SidebarMenuItem key={group.key} {...hook(group)} data-ready="false">
-                      <SidebarMenuButton tone="quiet" aria-disabled>
-                        <span className="w-4 shrink-0 text-right tabular-nums">{group.n}</span>
-                        <Truncate>{plainProse(group.title)}</Truncate>
-                        <Count className="ml-auto text-xs">to come</Count>
-                      </SidebarMenuButton>
-                    </SidebarMenuItem>
+                    <Collapsible key={group.key} open={expanded} onOpenChange={(next) => setOpen(next ? group.key : null)} render={<SidebarMenuItem {...hook(group)} />}>
+                      {/* The open group's row stays at the top while its items scroll under it, so the group the user is in is always named. */}
+                      <div className={cn(expanded && "sticky top-0 z-sticky bg-app")} {...hook(group, "-head")}>
+                        <SidebarMenuButton render={<CollapsibleTrigger />} {...hook(group, "-label")}>
+                          <span className="w-4 shrink-0 text-right text-fg-muted tabular-nums">{group.n}</span>
+                          <Truncate className="font-medium" data-group-title>
+                            {plainProse(group.title)}
+                          </Truncate>
+                          <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                            {threads !== null && (
+                              <>
+                                <StatusMark status={threads} />
+                                <span className="sr-only">{STATUS_LABEL[threads]}</span>
+                              </>
+                            )}
+                            {diving !== null && <DiveMark mark={diving} />}
+                            {replied && <ReplyMark />}
+                            <Count className={cn("text-xs", approved === all.length && "text-success")}>{`${approved}/${all.length}`}</Count>
+                          </span>
+                          <ChevronRight aria-hidden className="text-fg-muted transition-transform group-data-[panel-open]/menu-button:rotate-90" />
+                        </SidebarMenuButton>
+                      </div>
+                      <CollapsibleContent>
+                        <SidebarMenuSub className="mr-0 pr-0" {...hook(group, "-items")}>
+                          {all.map((item) => (
+                            <SidebarMenuSubItem key={item.id}>
+                              <SidebarMenuSubButton
+                                render={<button type="button" />}
+                                size="tall"
+                                isActive={item.id === current}
+                                aria-current={item.id === current ? "true" : undefined}
+                                className="w-full"
+                                onClick={() => onItem(item.id)}
+                                data-item-row={item.id}
+                                data-status={item.status}
+                              >
+                                <span className="mt-0.5 grid size-4 shrink-0 place-items-center">
+                                  <StatusMark status={item.status} />
+                                </span>
+                                <span className="line-clamp-2 min-w-0 flex-1 text-pretty">{plainProse(item.title)}</span>
+                                {item.dive !== null && <DiveMark mark={item.dive} className="mt-0.5" />}
+                                {replies.has(item.id) && <ReplyMark className="mt-0.5" />}
+                                <span className="sr-only">{STATUS_LABEL[item.status]}</span>
+                              </SidebarMenuSubButton>
+                            </SidebarMenuSubItem>
+                          ))}
+                        </SidebarMenuSub>
+                      </CollapsibleContent>
+                    </Collapsible>
                   );
-                }
-                const approved = all.filter((i) => i.approval.state === "approved").length;
-                const threads = groupThreads(all);
-                const diving = firstDiveMark(all.map((i) => i.dive));
-                const expanded = open === group.key;
-                return (
-                  <Collapsible key={group.key} open={expanded} onOpenChange={(next) => setOpen(next ? group.key : null)} render={<SidebarMenuItem {...hook(group)} />}>
-                    {/* The open group's row stays at the top while its items scroll under it, so the group the user is in is always named. */}
-                    <div className={cn(expanded && "sticky top-0 z-sticky bg-app")} {...hook(group, "-head")}>
-                      <SidebarMenuButton render={<CollapsibleTrigger />} {...hook(group, "-label")}>
-                        <span className="w-4 shrink-0 text-right text-fg-muted tabular-nums">{group.n}</span>
-                        <Truncate className="font-medium" data-group-title>
-                          {plainProse(group.title)}
-                        </Truncate>
-                        <span className="ml-auto flex shrink-0 items-center gap-1.5">
-                          {threads !== null && (
-                            <>
-                              <StatusMark status={threads} />
-                              <span className="sr-only">{STATUS_LABEL[threads]}</span>
-                            </>
-                          )}
-                          {diving !== null && <DiveMark mark={diving} />}
-                          <Count className={cn("text-xs", approved === all.length && "text-success")}>{`${approved}/${all.length}`}</Count>
-                        </span>
-                        <ChevronRight aria-hidden className="text-fg-muted transition-transform group-data-[panel-open]/menu-button:rotate-90" />
-                      </SidebarMenuButton>
-                    </div>
-                    <CollapsibleContent>
-                      <SidebarMenuSub className="mr-0 pr-0" {...hook(group, "-items")}>
-                        {all.map((item) => (
-                          <SidebarMenuSubItem key={item.id}>
-                            <SidebarMenuSubButton
-                              render={<button type="button" />}
-                              size="tall"
-                              isActive={item.id === current}
-                              aria-current={item.id === current ? "true" : undefined}
-                              className="w-full"
-                              onClick={() => onItem(item.id)}
-                              data-item-row={item.id}
-                              data-status={item.status}
-                            >
-                              <span className="mt-0.5 grid size-4 shrink-0 place-items-center">
-                                <StatusMark status={item.status} />
-                              </span>
-                              <span className="line-clamp-2 min-w-0 flex-1 text-pretty">{plainProse(item.title)}</span>
-                              {item.dive !== null && <DiveMark mark={item.dive} className="mt-0.5" />}
-                              <span className="sr-only">{STATUS_LABEL[item.status]}</span>
-                            </SidebarMenuSubButton>
-                          </SidebarMenuSubItem>
-                        ))}
-                      </SidebarMenuSub>
-                    </CollapsibleContent>
-                  </Collapsible>
-                );
-              })}
-            </SidebarMenu>
-          </SidebarGroup>
+                })}
+              </SidebarMenu>
+            </SidebarGroup>
+            <CommentsRow review={review} active={comments} onComments={onComments} />
+          </>
         )}
       </SidebarContent>
     </>
