@@ -251,6 +251,7 @@ const chainOf = (n: number, entries: readonly ChainEntry[], state: ChainView["st
   entries,
   round,
   createdAt: T0,
+  alsoChanged: [],
 });
 
 describe("foldsInMargin", () => {

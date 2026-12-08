@@ -1,4 +1,4 @@
-import { Check, ChevronDown, CircleCheck, MessageSquareMore, MessageSquarePlus, MessageSquareReply, MessageSquareText, X, type LucideIcon } from "lucide-react";
+import { Check, ChevronDown, CircleCheck, GitCommitHorizontal, MessageSquareMore, MessageSquarePlus, MessageSquareReply, MessageSquareText, X, type LucideIcon } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type ComponentProps, type FocusEvent, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { Button } from "@/components/ui/button";
 import { SubmitKey } from "@/components/ui/kbd";
@@ -7,7 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Hint } from "@/components/ui/tooltip";
 import { cn } from "cn";
 import { CHAIN_STATE_LABEL } from "../core/machines";
-import { SECTION_HEADING, type ChainAnchor, type ChainN, type ChainState, type ChainView, type ItemView, type ReviewView, type RoundN, type SectionId, type UserAction } from "../core/types";
+import { SECTION_HEADING, type ChainAnchor, type ChainN, type ChainState, type ChainView, type ItemId, type ItemView, type ReviewView, type RoundN, type SectionId, type UserAction } from "../core/types";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import { commentDraftsOf } from "./chainDrafts";
@@ -75,6 +75,7 @@ type Chains = {
   readonly retryBlocked: string | null;
   /** Opens the comment box at a question of Needs you, quoting it. */
   readonly answer: (question: string, from: HTMLElement) => void;
+  readonly openItem: (item: ItemId) => void;
 };
 
 const ChainContext = createContext<Chains | null>(null);
@@ -302,7 +303,29 @@ function ChainWords({ chain }: { chain: ChainView }) {
           </li>
         ))}
       </ol>
+      <AlsoChanged chain={chain} />
     </>
+  );
+}
+
+/** The other items the author's commits for a chain changed a file of, each of which opens its item. */
+function AlsoChanged({ chain }: { chain: ChainView }) {
+  const chains = useContext(ChainContext);
+  if (chains === null || chain.alsoChanged.length === 0) return null;
+  return (
+    <div className="grid min-w-0 gap-1" data-chain-also>
+      <p className="text-xs text-fg-muted">Also changed for this comment</p>
+      <ul className="grid min-w-0 gap-0.5">
+        {chain.alsoChanged.map((other) => (
+          <li key={other.id} className="flex min-w-0 items-baseline gap-1.5">
+            <GitCommitHorizontal aria-hidden className="size-3.5 shrink-0 self-center text-fg-muted" />
+            <button type="button" onClick={() => chains.openItem(other.id)} className="min-w-0 rounded-sm text-left text-sm font-medium wrap-anywhere outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring" data-chain-also-item={other.id}>
+              {plainProse(other.title)}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
@@ -544,6 +567,7 @@ export function ChainLayer({
   asked,
   onAsked,
   onShow,
+  onItem,
   onShift,
   ref,
   children,
@@ -561,6 +585,8 @@ export function ChainLayer({
   onAsked: () => void;
   /** Asks for a chain of this item to open, wherever the page is by then. */
   onShow: (n: ChainN) => void;
+  /** Goes to another item, which a chain's list of the items its changes touched does. */
+  onItem: (item: ItemId) => void;
   /**
    * Moves the page and the verdict bar left of centre, for the margin. A size can call it with no render, so it is a
    * setter that stays the same.
@@ -701,6 +727,7 @@ export function ChainLayer({
       const row = from.closest("[data-question]") ?? from;
       openBox({ kind: "section", item: item.id, section: "needs", quote: plainProse(question) }, row.getBoundingClientRect(), null, null, from);
     },
+    openItem: onItem,
   };
 
   useImperativeHandle(ref, () => ({

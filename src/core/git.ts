@@ -6,7 +6,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { basename, dirname, resolve } from "node:path";
-import { REF_PATTERN, type FileChange, type FileStatus, type GitState, type RepoInfo } from "./types";
+import { COMMENT_TRAILER, REF_PATTERN, type FileChange, type FileStatus, type GitState, type RepoInfo, type TrailedCommit } from "./types";
 
 const TIMEOUT_MS = 30_000;
 const MAX_BUFFER = 256 * 1024 * 1024;
@@ -116,8 +116,28 @@ function parseNameStatus(out: string): Map<string, FileStatus> {
   return statuses;
 }
 
+/**
+ * `git log -z --name-only` in the format `trailedCommits` asks for: each commit is `\x1e<sha>\x1f<trailer>\x1f…\x1d`,
+ * then `\0\n` and its paths, each ending `\0`. A commit with no trailer has no `\x1f`, and one that changed no file no paths.
+ * A message or a path may hold those bytes too, so a record counts only when it starts with a full commit id.
+ */
+function parseTrailedLog(out: string): TrailedCommit[] {
+  const commits: TrailedCommit[] = [];
+  for (const record of out.split("\x1e")) {
+    const end = record.indexOf("\x1d");
+    if (end < 0) continue;
+    const [sha = "", ...trailers] = record.slice(0, end).split("\x1f");
+    const values = trailers.map((t) => t.trim()).filter((t) => t !== "");
+    if (!/^[0-9a-f]{40,64}$/.test(sha) || values.length === 0) continue;
+    const files = record.slice(end + 1).replace(/^\0\n?/, "").split("\0").filter((f) => f !== "");
+    commits.push({ trailers: values, files });
+  }
+  return commits;
+}
+
 export class Git {
   readonly #mergeBases = new Cache<Promise<string | null>>();
+  readonly #trailed = new Cache<Promise<readonly TrailedCommit[]>>();
   readonly #changes = new Cache<Promise<readonly FileChange[]>>();
   readonly #blobs = new Cache<Promise<ReadonlyMap<string, string>>>();
   readonly #ahead = new Cache<Promise<number>>();
@@ -204,6 +224,22 @@ export class Git {
       return [...parseNumstat(numstat.stdout)]
         .map(([path, s]): FileChange => ({ path, added: s.added, removed: s.removed, status: statuses.get(path) ?? "modified", binary: s.binary, from: s.from }))
         .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    });
+  }
+
+  /**
+   * Every commit `to` has that `from` lacks and that carries a `Review-Comment` trailer, newest first, with each
+   * trailer's value and the paths the commit changed. Git finds the trailers, so the words only count in the message's
+   * last paragraph. The grep only spares git the files of commits that never name the key. A rename gives both its
+   * paths, since an item may list either. A `git log` that fails gives none, and that answer is kept for those commits
+   * like any other, so a read that timed out isn't waited on again for each item.
+   */
+  trailedCommits(repo: string, from: string, to: string): Promise<readonly TrailedCommit[]> {
+    const key = `${repo}\0${from}\0${to}`;
+    return memo(this.#trailed, key, async () => {
+      const format = `--format=%x1e%H%x1f%(trailers:key=${COMMENT_TRAILER},valueonly,unfold,separator=%x1f)%x1d`;
+      const out = await run(repo, ["log", "-z", "--name-only", "--no-renames", "--regexp-ignore-case", `--grep=${COMMENT_TRAILER}`, format, `${from}..${to}`, "--"]);
+      return out.code === 0 ? parseTrailedLog(out.stdout) : [];
     });
   }
 

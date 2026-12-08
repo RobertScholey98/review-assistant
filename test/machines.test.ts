@@ -40,6 +40,7 @@ import {
   threadsToSettle,
   threadTitle,
   tighteningNeeded,
+  touchedItems,
   waitsOnUser,
   walkOrder,
 } from "../src/core/machines";
@@ -48,6 +49,7 @@ import type {
   BranchWork,
   ChainEntry,
   ChainFacts,
+  ChainN,
   ChapterN,
   Delivery,
   DiveFacts,
@@ -70,6 +72,7 @@ import type {
   ThreadPhase,
   ThreadStatus,
   ThreadView,
+  TrailedCommit,
 } from "../src/core/types";
 
 describe("threadPhase", () => {
@@ -788,6 +791,46 @@ describe("a comment chain's state", () => {
     expect([chainState({ approvedAt: null, entries }, null), chainRound(entries)]).toEqual(["open", null]);
     expect(chainState({ approvedAt: null, entries: [sentIn(1, 1), reply(2)] }, { kind: "working" })).toBe("waiting");
     expect(chainState({ approvedAt: AT, entries: [sentIn(1, 1)] }, { kind: "working" })).toBe("approved");
+  });
+});
+
+describe("the items a chain's commits touched", () => {
+  const REVIEW = "r_abc" as ReviewId;
+  const banner = "order-save-banner" as ItemId;
+  const retry = "order-save-retry" as ItemId;
+  const toast = "order-toast" as ItemId;
+  const tokens = "colour-tokens" as ItemId;
+  const items = new Map<ItemId, readonly string[]>([
+    [banner, ["src/banner.ts", "src/save.ts"]],
+    [retry, ["src/retry.ts", "src/save.ts"]],
+    [toast, ["src/toast.ts"]],
+    [tokens, ["src/tokens.css"]],
+  ]);
+  const commit = (trailers: readonly string[], files: readonly string[]): TrailedCommit => ({ trailers, files });
+  const chains = (entries: readonly (readonly [number, ItemId | null])[]) => new Map(entries.map(([n, item]) => [n as ChainN, item]));
+  const touched = (commits: readonly TrailedCommit[], owners: ReadonlyMap<ChainN, ItemId | null>, list = items) => Object.fromEntries(touchedItems(commits, REVIEW, owners, list));
+
+  it("lists every other item that lists a file the chain's commit changed, in the review's order", () => {
+    expect(touched([commit(["r_abc/1"], ["src/save.ts", "src/banner.ts", "src/toast.ts"])], chains([[1, banner]]))).toEqual({ 1: [retry, toast] });
+  });
+
+  it("puts one item under each chain whose commits touched it, and gathers a chain's files across its commits", () => {
+    const commits = [commit(["r_abc/1", "r_abc/2"], ["src/save.ts"]), commit(["r_abc/2"], ["src/tokens.css"])];
+    expect(touched(commits, chains([[1, banner], [2, toast]]))).toEqual({ 1: [retry], 2: [banner, retry, tokens] });
+  });
+
+  it("leaves out no item for a chain about the whole review", () => {
+    expect(touched([commit(["r_abc/3"], ["src/save.ts"])], chains([[3, null]]))).toEqual({ 3: [banner, retry] });
+  });
+
+  it("ignores a trailer for a chain the review doesn't have, another review's, and one whose chain is no number", () => {
+    const commits = [commit(["r_abc/7", "r_other/1", "r_abc/first", "r_abc/01", "r_abc"], ["src/save.ts"]), commit(["r_abc/1"], ["src/toast.ts"])];
+    expect(touched(commits, chains([[1, banner]]))).toEqual({ 1: [toast] });
+  });
+
+  it("touches no item the review no longer has, and leaves out a chain that touched nothing", () => {
+    const without = new Map([...items].filter(([item]) => item !== retry));
+    expect(touched([commit(["r_abc/1"], ["src/retry.ts"]), commit(["r_abc/2"], ["src/save.ts"])], chains([[1, banner], [2, toast]]), without)).toEqual({ 2: [banner] });
   });
 });
 

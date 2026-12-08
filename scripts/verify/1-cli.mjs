@@ -665,6 +665,26 @@ try {
     JSON.stringify([view.rounds, await chainOf(aboutWords), await chainOf(aboutLine)]),
   );
 
+  // ---- the author's change for one chain touches a file another item lists, and git says so ----
+  const helperCopy = join(work, "helper-copy");
+  cli(env, ["pull", id, "--out", helperCopy]);
+  writeFileSync(join(helperCopy, "review.json"), JSON.stringify({ ...readJson(join(helperCopy, "review.json")), items: ["app-constants", "helper"] }, null, 2));
+  write(helperCopy, "items/helper/item.json", JSON.stringify({ chapter: 1, title: "The helper says help", summary: "A helper returns its word.", files: ["src/helper.ts"] }));
+  const helperAdded = cli(env, ["commit", id, "--from", helperCopy]);
+  check("an item that lists the helper joins the review", helperAdded.code === 0 && helperAdded.stdout.includes("created helper"), said(helperAdded));
+  write(repo, "src/helper.ts", "export const help = (limit: number) => `help up to ${limit}`;\n");
+  commit(repo, `Name the limit b must fit\n\nThe helper now takes the limit.\n\nReview-Comment: ${id}/${aboutLine}`);
+  await ui.act(id, { kind: "check" });
+  const helperItem = await ui.item(id, "helper");
+  const touchedChain = await chainOf(aboutLine);
+  check(
+    "the user's view of the other item names the chain's item, and the chain lists the other item, from git alone",
+    JSON.stringify(helperItem.changedFor) === JSON.stringify([{ chain: aboutLine, item: { id: "app-constants", title } }]) &&
+      JSON.stringify(touchedChain?.alsoChanged) === JSON.stringify([{ id: "helper", title: "The helper says help" }]) &&
+      JSON.stringify((await ui.item(id, "app-constants")).changedFor) === "[]",
+    JSON.stringify([helperItem.changedFor, touchedChain?.alsoChanged]),
+  );
+
   // ---- the user settles the review: its threads close, the T3 thread that was open is told, and git is left alone ----
   await ui.act(id, { kind: "start_thread", scope: { kind: "review", purpose: "tighten" }, message: "Anything left to tighten?", mode: "tip" });
   view = await ui.until(id, (v) => v.threads[0].phase.kind === "started", "the last thread to start");
@@ -694,6 +714,11 @@ try {
     "a settled review takes no new comment, and still shows its chains",
     commentRefused === `POST /v1/ui/reviews/${id}/chains: invalid_action: This review is settled. Bring it back first.` && (await chainOf(comment))?.state === "approved",
     commentRefused,
+  );
+  check(
+    "a settled review reads no git, so no item names a chain whose commits changed it",
+    JSON.stringify((await ui.item(id, "helper")).changedFor) === "[]" && JSON.stringify((await chainOf(aboutLine))?.alsoChanged) === "[]",
+    JSON.stringify((await ui.item(id, "helper")).changedFor),
   );
   // Four threads were open. The fake T3 never started the agent's own, and forgot the first author, so those two messages
   // fail and are dropped, and the settle stands all the same.
@@ -727,7 +752,7 @@ try {
   const settledList = cli(env, ["list", "--project", repo]);
   check(
     "review list marks the review as settled, with no open threads",
-    settledList.code === 0 && settledList.stdout.includes(`${id}  "Feature work"  feature against main  1 of 1 item approved  (settled)`),
+    settledList.code === 0 && settledList.stdout.includes(`${id}  "Feature work"  feature against main  1 of 2 items approved  (settled)`),
     said(settledList),
   );
   // The agent of thread 2 is still at work. It finds the review settled when it asks, and when it commits.

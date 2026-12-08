@@ -35,6 +35,7 @@ import type {
   RoundN,
   UserAction,
   ThreadId,
+  TrailedCommit,
   WireFile,
 } from "../src/core/types";
 import { REWRITE_MESSAGE, SETTLES_MESSAGE } from "../src/core/machines";
@@ -192,6 +193,13 @@ class TestGit extends Git {
     this.shown.push(blob);
     return super.text(repo, blob);
   }
+  override trailedCommits(repo: string, from: string, to: string): Promise<readonly TrailedCommit[]> {
+    this.asked += 1;
+    this.trailed += 1;
+    return super.trailedCommits(repo, from, to);
+  }
+  /** How many times the commits' trailers were asked for. */
+  trailed = 0;
 }
 
 async function setup(reader?: Git): Promise<Ctx> {
@@ -4784,6 +4792,33 @@ describe("comment chains", () => {
     await act(ctx, id, { kind: "approve_chain", chain: 1 as ChainN });
     expect(await good(startChain(ctx, id, { kind: "review" }))).toEqual({ chain: 2 });
     expect(await statesOf(ctx, id)).toEqual([[1, "approved"]]);
+  });
+
+  it("names on an item each chain whose commits changed its files, lists those items on the chain, and shows neither on a settled review or asks git with no chain", async () => {
+    const reader = new TestGit();
+    const ctx = await setup(reader);
+    const id = await reviewed(ctx);
+    expect([(await itemView(ctx, id, ITEM)).changedFor, reader.trailed]).toEqual([[], 0]);
+    await good(startChain(ctx, id));
+    await good(startChain(ctx, id, { kind: "review" }, "Order the chapters by risk."));
+    ctx.repo.write("src/app.ts", "export const a = 1;\nexport const b = 21;\nexport const c = 3;\nexport const d = 4;\n");
+    ctx.repo.write("src/new-name.ts", "export function helper() {\n  return 'helped';\n}\n");
+    ctx.repo.commit(`Say what b must fit\n\nReview-Comment: ${id}/1`);
+    ctx.repo.write("src/added.ts", "export const added = false;\n");
+    ctx.repo.commit(`Order the chapters by risk\n\nReview-Comment: ${id}/2\nReview-Comment: ${id}/9`);
+    await refresh(ctx, id);
+    const lines = async () => {
+      const [constants, helper] = [await itemView(ctx, id, ITEM), await itemView(ctx, id, "rename-helper")];
+      return [constants.changedFor, helper.changedFor, constants.chains.map((c) => [c.n, c.alsoChanged])];
+    };
+    expect(await lines()).toEqual([
+      [{ chain: 2, item: null }],
+      [{ chain: 1, item: { id: ITEM, title: "Constants grow a fourth" } }],
+      [[1, [{ id: "rename-helper", title: "The helper's file is renamed" }]]],
+    ]);
+
+    await act(ctx, id, { kind: "settle", settled: true });
+    expect(await lines()).toEqual([[], [], [[1, []]]]);
   });
 
   it("keeps a removed item's chains, stamped, and shows none of them on a later item of the same id", async () => {

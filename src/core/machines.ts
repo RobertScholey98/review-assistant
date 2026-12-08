@@ -3,6 +3,7 @@
  * status and tally from the same facts. Nothing here reads a clock, a disk or the network.
  */
 import {
+  COMMENT_TRAILER,
   RISK_SHOWN,
   type Approval,
   type BranchWork,
@@ -44,6 +45,7 @@ import {
   type ThreadState,
   type ThreadStatus,
   type ThreadView,
+  type TrailedCommit,
 } from "./types";
 import { plainProse } from "./voice";
 
@@ -648,7 +650,40 @@ export const chainReply = (facts: ChainFacts, rounds: ReadonlySet<RoundN>): Chai
   facts.approvedAt !== null ? "approved" : owedRequests(facts, rounds) > 0 ? "owed" : "replied";
 
 /** The trailer a commit that answers a chain carries. It names the review too, since one repo can hold several reviews. */
-export const commentTrailer = (review: ReviewId, chain: ChainN): string => `Review-Comment: ${review}/${chain}`;
+export const commentTrailer = (review: ReviewId, chain: ChainN): string => `${COMMENT_TRAILER}: ${review}/${chain}`;
+
+/**
+ * The items each chain's commits touched: every item that lists a file a commit trailed with the chain changed, in the
+ * order `items` gives, without the chain's own item. `chains` maps each chain to its item, or to null for one about the
+ * whole review. A trailer counts only when it names `review` and one of `chains`, and a chain that touched nothing is
+ * left out.
+ */
+export function touchedItems(
+  commits: readonly TrailedCommit[],
+  review: ReviewId,
+  chains: ReadonlyMap<ChainN, ItemId | null>,
+  items: ReadonlyMap<ItemId, readonly string[]>,
+): ReadonlyMap<ChainN, readonly ItemId[]> {
+  const changed = new Map<ChainN, Set<string>>();
+  for (const commit of commits) {
+    for (const value of commit.trailers) {
+      const slash = value.lastIndexOf("/");
+      const n = value.slice(slash + 1);
+      if (slash < 0 || value.slice(0, slash) !== review || !/^[1-9]\d*$/.test(n)) continue;
+      const chain = Number(n) as ChainN;
+      if (!chains.has(chain)) continue;
+      const files = changed.get(chain) ?? changed.set(chain, new Set()).get(chain)!;
+      for (const file of commit.files) files.add(file);
+    }
+  }
+  const touched = new Map<ChainN, ItemId[]>();
+  for (const [chain, files] of [...changed].sort(([a], [b]) => a - b)) {
+    const own = chains.get(chain);
+    const hit = [...items].flatMap(([item, listed]) => (item !== own && listed.some((f) => files.has(f)) ? [item] : []));
+    if (hit.length > 0) touched.set(chain, hit);
+  }
+  return touched;
+}
 
 /**
  * How the author's run stands for a round it owes replies to, from the poller's last reading of its thread. A run has

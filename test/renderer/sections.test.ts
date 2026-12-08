@@ -41,6 +41,7 @@ const view = (content: Partial<ItemContent<StoredImage>> = {}, fields: Partial<I
   dives: [],
   lastDive: null,
   chains: [],
+  changedFor: [],
   ...fields,
 });
 

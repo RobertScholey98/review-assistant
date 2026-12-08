@@ -17,6 +17,7 @@ import {
   rewritable,
   SETTLES_MESSAGE,
   freshnessOf,
+  touchedItems,
   isOpen,
   itemStatus,
   mergedIntoBase,
@@ -46,6 +47,7 @@ import {
   type BranchWork,
   type ChainFrom,
   type ChainN,
+  type ChangedFor,
   type Chapter,
   type ChapterView,
   type CommitInput,
@@ -644,6 +646,14 @@ export class Reviews {
       byPath.set(change.path, change);
       if (change.from !== null && !byPath.has(change.from)) byPath.set(change.from, change);
     }
+    const items = this.#items(id);
+    const titles = titlesOf(items);
+    const titled = (item: ItemId) => ({ id: item, title: titles.get(item) ?? item });
+    const { owners, touched } = await this.#touched(id, project.repoPath, live, items);
+    const changedFor: ChangedFor[] = [...touched].flatMap(([chain, hit]) => {
+      const own = owners.get(chain) ?? null;
+      return hit.includes(itemId) ? [{ chain, item: own === null ? null : titled(own) }] : [];
+    });
     const history: ItemRevision[] = this.#store.revisions(id, itemId).map((r) => ({ n: r.n, at: r.at, thread: r.threadN, note: r.note }));
     const revision = history.find((r) => r.n === row.revision) ?? { n: row.revision, at: row.createdAt, thread: row.threadN, note: row.note };
     return ok({
@@ -659,8 +669,22 @@ export class Reviews {
       draft: this.#store.draft(id, itemId),
       dives: this.#dives.views(review, itemId, live),
       lastDive: this.#store.lastDiveN(id),
-      chains: this.#chains.views(id, itemId, this.#rounds.statuses(review)),
+      chains: this.#chains.views(id, itemId, this.#rounds.statuses(review), (chain) => (touched.get(chain) ?? []).map(titled)),
+      changedFor,
     });
+  }
+
+  /**
+   * The items each chain's commits touched, with the item each chain is about, from the commits on the tip that the
+   * base lacks. Git reads those once for each pair of commits, however many items and chains are read against them.
+   * Nothing is touched while git isn't read, as on a settled review, or while the review has no chain, and git is then
+   * not asked. A chain whose item was removed touches nothing.
+   */
+  async #touched(id: ReviewId, repo: string, live: Live, items: readonly Loaded[]) {
+    const owners = new Map(this.#store.reviewChains(id).flatMap((c) => (c.goneAt === null ? [[c.n, c.anchor.kind === "review" ? null : c.anchor.item] as const] : [])));
+    if (live.git.kind !== "ok" || owners.size === 0) return { owners, touched: new Map<ChainN, readonly ItemId[]>() };
+    const commits = await this.#git.trailedCommits(repo, live.git.baseSha, live.git.tipSha);
+    return { owners, touched: touchedItems(commits, id, owners, new Map(items.map(({ row, content }) => [row.id, content.files]))) };
   }
 
   /**

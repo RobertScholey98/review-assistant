@@ -62,15 +62,15 @@ export class Chains {
   }
 
   /**
-   * An item's chains as its page draws them, by number, read against how the review's rounds stand. A chain whose item
-   * was removed shows on no later item of the same id.
+   * An item's chains as its page draws them, by number, read against how the review's rounds stand and the items each
+   * chain's commits touched. A chain whose item was removed shows on no later item of the same id.
    */
-  views(review: ReviewId, item: ItemId, rounds: ReadonlyMap<RoundN, RoundStatus>): ChainView[] {
+  views(review: ReviewId, item: ItemId, rounds: ReadonlyMap<RoundN, RoundStatus>, alsoChanged: (chain: ChainN) => ChainView["alsoChanged"]): ChainView[] {
     return this.#store.itemChains(review, item).flatMap(({ n, anchor, facts, createdAt }): ChainView[] => {
       if (anchor.kind === "review") return [];
       const round = chainRound(facts.entries);
       const status = round === null ? null : (rounds.get(round) ?? null);
-      return [{ n, anchor, state: chainState(facts, status), entries: facts.entries, round: round === null || status === null ? null : { n: round, status }, createdAt }];
+      return [{ n, anchor, state: chainState(facts, status), entries: facts.entries, round: round === null || status === null ? null : { n: round, status }, createdAt, alsoChanged: alsoChanged(n) }];
     });
   }
 

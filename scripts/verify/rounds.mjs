@@ -2,8 +2,10 @@
 // starts two chains on one item, reads them in the header's dropdown under the item's title, opens one from there, takes
 // one out and requests it again, and sends the round. They read it at work in Underway and on both chains, folded to
 // markers in a wide window. The author's run ends with no reply, and they read the round stopped, Retry from a chain, and
-// the author's replies land, the first a list, with the notice that shows it. A settled review's Send changes is off.
-import { cli } from "../lib/harness.mjs";
+// the author's replies land, the first a list, with the notice that shows it. A commit trailed with the first chain
+// names it on the item it touched, which opens the chain, and the chain lists that item. A settled review's Send
+// changes is off.
+import { cli, commit, git, write } from "../lib/harness.mjs";
 import { CHAIN_ITEM } from "./chains.mjs";
 
 /** The item the round's chains are on. Its summary's first and last sentences are what the user comments on. */
@@ -16,6 +18,9 @@ const firstAgain = "Hold the skeleton for 300 ms, and say so in the summary.";
 const secondAsk = "Give the blank page something to do next.";
 const listReply = "- Held the skeleton for 300 ms in `Dashboard.tsx`.\n- The summary now says so.";
 const plainReply = "The failure now says what to do next, and the page keeps its card.";
+/** The item the author's change for the first chain touches, and its title as one plain line. */
+const TOUCHED_ITEM = "toast-becomes-notice";
+const touchedTitle = "Toast is renamed Notice, and nothing about it changes";
 const EMPTY = "Nothing is requested yet. Select words on an item, press Comment, and confirm with Request change. Each request waits here until you send it.";
 const MARGIN_WIDTH = 2000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -269,6 +274,36 @@ export async function roundSteps({ app, page, t3, seed, env, shot, say, at, same
   await noHint();
   await page.locator('[data-slot="toast"] [data-toast-close]').click();
   await say("Retry sends the round again, a reply lands with a notice whose Show opens the chain, Waiting, with its list drawn as a list, and Underway empties once both chains have replies");
+
+  at("an item the author's change for a chain touched");
+  const tipBefore = git(seed.repo, "rev-parse", "HEAD");
+  write(seed.repo, "src/components/Notice.tsx", "export function Notice({ children }: { children: string }) {\n  return <div className=\"toast\" data-hold-ms={300}>{children}</div>;\n}\n");
+  commit(seed.repo, `Hold the skeleton for 300 ms\n\nThe notice holds as long, so the two never flash apart.\n\nReview-Comment: ${seed.review}/${first}`);
+  const touchedPage = page.locator(`[data-item-page="${TOUCHED_ITEM}"]`);
+  const changedFor = touchedPage.locator(`[data-changed-for="${first}"]`);
+  await openItem(TOUCHED_ITEM);
+  await changedFor.waitFor({ timeout: 30_000 });
+  same(
+    [await changedFor.innerText(), await touchedPage.evaluate((el) => [...el.querySelectorAll("[data-banner], [data-changed-for], [data-item-head]")].map((one) => one.dataset.banner ?? (one.hasAttribute("data-item-head") ? "head" : "changed for")))],
+    [`Changed for a comment on ${itemTitle}`, ["behind", "changed for", "head"]],
+    "the line on the touched item, under its banners and above its title",
+  );
+  await shot("chain-touched-line");
+  await changedFor.locator("[data-changed-for-item]").click();
+  await card(first).waitFor({ timeout: 10_000 });
+  const also = card(first).locator("[data-chain-also]");
+  same(
+    [await also.locator("p").innerText(), await also.locator("[data-chain-also-item]").allInnerTexts(), await card(first).evaluate((el) => [...el.querySelectorAll("[data-chain-entry], [data-chain-also]")].map((one) => one.dataset.chainEntry ?? "also").slice(-2))],
+    ["Also changed for this comment", [touchedTitle], ["reply", "also"]],
+    "the chain open on its item, listing the touched item under the author's reply",
+  );
+  await card(first).scrollIntoViewIfNeeded();
+  await shot("chain-touched-list");
+  await also.locator(`[data-chain-also-item="${TOUCHED_ITEM}"]`).click();
+  await touchedPage.waitFor({ timeout: 10_000 });
+  git(seed.repo, "reset", "-q", "--hard", tipBefore);
+  await changedFor.waitFor({ state: "detached", timeout: 30_000 });
+  await say("a commit trailed with a chain names the chain's item on the item it touched, under its banners, that line opens the chain on its own item, and the chain lists the touched item, which opens it");
 
   at("the header at the window's smallest width");
   await resizeWindow(app, 1100);

@@ -343,6 +343,12 @@ export type FileChange = {
   readonly from: string | null;
 };
 
+/** The key of the trailer an author's commit names each chain it answers with, `Review-Comment: <review>/<chain>`. */
+export const COMMENT_TRAILER = "Review-Comment";
+
+/** A commit on the tip that the base lacks, as the value of each of its `Review-Comment` trailers and every path it changed. */
+export type TrailedCommit = { readonly trailers: readonly string[]; readonly files: readonly string[] };
+
 /** What the review's two refs resolve to now. The diff the review shows is `mergeBase..tipSha`. */
 export type GitState =
   | { readonly kind: "ok"; readonly baseSha: string; readonly tipSha: string; readonly mergeBase: string }
@@ -640,7 +646,12 @@ export type ChainView = {
    */
   readonly round: { readonly n: RoundN; readonly status: RoundStatus } | null;
   readonly createdAt: string;
+  /** The other items the author's commits for this chain changed a file of, in the review's order. */
+  readonly alsoChanged: readonly { readonly id: ItemId; readonly title: string }[];
 };
+
+/** A chain whose commits changed a file an item lists. `item` is the chain's own item, or null for a chain about the whole review. */
+export type ChangedFor = { readonly chain: ChainN; readonly item: { readonly id: ItemId; readonly title: string } | null };
 
 /** The user's first words in a new chain, and what the chain is about. */
 export type ChainFrom = { readonly about: ChainAnchor; readonly text: string };
@@ -814,6 +825,8 @@ export type ItemView = {
   readonly lastDive: DiveN | null;
   /** The item's comment chains, by number. A chain whose item was removed never shows on a later item of the same id. */
   readonly chains: readonly ChainView[];
+  /** The chains of other items, and of the whole review, whose commits changed one of this item's files, by number. */
+  readonly changedFor: readonly ChangedFor[];
 };
 
 // ---- what the user does ----
