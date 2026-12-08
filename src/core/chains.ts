@@ -2,15 +2,16 @@
  * Comment chains: the user's words about a selection, an item or the whole review, and every reply to them. This is the
  * part of the `Reviews` service that knows chains. `Reviews` owns the queue, the events and the reading of git, and
  * hands them in. Nothing here talks to T3: a request goes in a round (`rounds.ts`), and an Ask to the chain's own thread
- * (`asks.ts`). A chain's rows store facts only, and `chainState` derives its state on each read.
+ * (`asks.ts`), and Discuss in T3 starts a disposable thread (`disposables.ts`). A chain's rows store facts only, and `chainState` derives its state on each read.
  */
-import { SETTLED_REFUSAL, WORDS_MAX, type TipReading } from "./dives";
-import { chainRound, chainState } from "./machines";
+import { readInOf, SETTLED_REFUSAL, WORDS_MAX, type TipReading } from "./dives";
+import { chainRound, chainState, disposableThread } from "./machines";
 import type { ChainRow, ProjectRow, Store } from "./store";
 import {
   DIVE_QUOTE_MAX,
   fail,
   ok,
+  type AgentDiscuss,
   type ChainAnchor,
   type ChainFrom,
   type ChainN,
@@ -28,6 +29,20 @@ import {
 /** What a chain's words that are empty or too long are refused with, the user's and the author's alike. */
 export const WORDS_USAGE = `words in a chain are 1 to ${WORDS_MAX.toLocaleString("en-GB")} characters`;
 export const ITEM_GONE = "This chain's item was removed from the review, so the chain takes no more words.";
+
+/** What `review context` tells a chain's own thread of its chain, an Ask's or a disposable one. `titles` names the review's items by id. */
+export function agentChainOf(chain: ChainRow, tip: TipReading, titles: ReadonlyMap<ItemId, string>): AgentDiscuss {
+  const { anchor } = chain;
+  const gone = chain.goneAt !== null;
+  return {
+    n: chain.n,
+    about: anchor,
+    itemTitle: anchor.kind === "review" || gone ? null : (titles.get(anchor.item) ?? null),
+    entries: chain.facts.entries,
+    gone,
+    readIn: readInOf(tip),
+  };
+}
 
 /** What the chains need of the service they are part of. */
 export type ChainsHost = {
@@ -88,6 +103,7 @@ export class Chains {
           entries: facts.entries,
           round: round === null || status === null ? null : { n: round, status },
           ask: asked,
+          discuss: disposableThread(chain.discuss),
           createdAt,
           alsoChanged: alsoChanged(n),
         },
@@ -96,10 +112,11 @@ export class Chains {
   }
 
   /**
-   * The user's start of a chain, with their first words as a request in the open round, or as an Ask that `Asks` then
-   * sends. `Reviews` runs it in the review's queue. A start posted twice makes two chains.
+   * The user's start of a chain, with their first words as a request in the open round, as an Ask that `Asks` then
+   * sends, or as a plain comment that a disposable thread then discusses. `Reviews` runs it in the review's queue. A
+   * start posted twice makes two chains.
    */
-  async start(review: ReviewSummary, project: ProjectRow, from: ChainFrom, kind: "request" | "ask"): Promise<Result<{ readonly chain: ChainN }>> {
+  async start(review: ReviewSummary, project: ProjectRow, from: ChainFrom, kind: "request" | "ask" | "comment"): Promise<Result<{ readonly chain: ChainN }>> {
     const id = review.id;
     if (review.settledAt !== null) return fail("invalid_action", SETTLED_REFUSAL);
     const text = wordsOf(from.text);

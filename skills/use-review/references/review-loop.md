@@ -75,6 +75,14 @@ A comment chain's Ask thread has two first lines of its own. Each names the chai
 
 **An Ask** below says what it asks of you.
 
+A comment chain's disposable thread has one first line of its own, as in `[review] review r_8f2k3a · chain 4 · discuss`.
+
+| The first line ends | The turn is |
+|---|---|
+| `· chain <n> · discuss` | The start. The user wants to talk the chain through. What the chain is about, the chain so far with who wrote each entry, where to read the code and the thread's rules follow. |
+
+**A disposable thread** below says what it asks of you.
+
 ## Modes
 
 The user picks a mode when they start a thread. `context` says which this thread has.
@@ -213,9 +221,20 @@ What the app refuses an Ask's thread:
 - `review reply` on any chain but its own exits 1 with `invalid_action`, and so does a reply once the review is settled or the chain's item was removed. A reply takes the limits and gets the `style` warnings **A round** gives.
 - An Ask's thread writes no item. `review commit` and `review remove` from it exit 1 with `invalid_action` and "An Ask's thread answers a question in its chain with review reply. It changes no code and writes no item."
 
+## A disposable thread
+
+The user presses Discuss in T3 in a comment chain to talk the chain through before they decide what to ask for. The app starts a T3 thread for it, with no worktree, titled `DISP - ` and the start of the chain's first words. The user's words, when they wrote any, go into the chain as a comment first. The skill's **Discuss a chain** has the steps. Pressing Discuss in T3 again starts another thread, and the earlier one stays in T3. The app keeps knowing every one of them as the chain's, so all that follows holds for each. The app sends a disposable thread nothing after its first message, not even when the review is settled. Every later turn is the user writing.
+
+The first message quotes the newest entries of a long chain and says how many earlier ones it leaves out. `review context` from the thread prints the whole chain, where to read the code, the chain's item and the thread's rules, and its `next` is "Answer the user in this T3 thread." With `--json` the chain is `discuss`.
+
+What the app refuses a disposable thread:
+
+- Every command that writes: `review reply`, `review commit`, `review remove`, `review ask` and `review dive` exit 1 with `invalid_action` and "This thread is for talk, so it writes nothing to the review: the user asks for a change by writing a request in Review Assistant." That holds on a settled review too.
+- `review pull` serves it as any thread.
+
 ## A settled review
 
-The user settles a review when its work is done. A settled review is frozen. The app reads no git for it and takes no change to it until the user brings it back. Settling closes every thread of the review, and sends each one T3 has the `settled` message. It drops every dive still in progress too, and sends each one's thread the `dropped` message. Each chain's Ask thread that still owes an answer gets the chain's `settled` message.
+The user settles a review when its work is done. A settled review is frozen. The app reads no git for it and takes no change to it until the user brings it back. Settling closes every thread of the review, and sends each one T3 has the `settled` message. It drops every dive still in progress too, and sends each one's thread the `dropped` message. Each chain's Ask thread that still owes an answer gets the chain's `settled` message. A disposable thread gets nothing, and stays open for the user to settle.
 
 That message arrives as your next turn, so a turn already under way can find the review settled first, and so can a round that arrives after the settle. Four answers say so:
 
@@ -228,7 +247,7 @@ On any of them:
 
 - Stop committing. Don't run `review validate`, `review commit` or `review remove` again, and change no more code. In a dive's thread, don't run `review ask` or `review dive` again, and in the author's thread or an Ask's don't run `review reply` again.
 - Settle this T3 thread and reply in one line, as the skill's **Settle the thread** says in its steps 2 and 3.
-- When `context` says this thread is not one the review knows, the thread is not the review's to settle. `context` then says not to settle it. Leave it as it is, and tell the user in one line that the review is settled. A dive's thread and an Ask's are ones the review knows, so settle them.
+- When `context` says this thread is not one the review knows, the thread is not the review's to settle. `context` then says not to settle it. Leave it as it is, and tell the user in one line that the review is settled. A dive's thread and an Ask's are ones the review knows, so settle them. A disposable thread is the user's to settle: `context` says so, so keep answering the user and leave it open.
 
 `review pull` and `review list` still answer on a settled review, and `list` marks it `(settled)`.
 

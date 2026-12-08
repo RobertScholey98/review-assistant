@@ -5,9 +5,10 @@
 // and a screenshot whose words name code, and a shut fold's button as a screen reader hears it, starts a thread from an
 // item, commits on that thread's branch and merges it the way an agent would, and approves. It dives deeper from a
 // selection, with the steps in dives.mjs, comments, with the steps in chains.mjs, and sends a round of requests to the
-// review's author, with the steps in rounds.mjs, and asks in chains, with the steps in asks.mjs. Then it settles the
-// review from its card, reads it settled, brings it back, settles it again from its overview and deletes it, and last
-// has a card suggest settling a review whose tip the base holds. Screenshots go to test-results/verify-2/.
+// review's author, with the steps in rounds.mjs, asks in chains, with the steps in asks.mjs, and discusses chains in
+// disposable T3 threads, with the steps in discuss.mjs. Then it settles the review from its card, reads it settled,
+// brings it back, settles it again from its overview and deletes it, and last has a card suggest settling a review
+// whose tip the base holds. Screenshots go to test-results/verify-2/.
 // It prints VERIFIED, or exits non-zero with what failed. Any error or warning the window logs fails it.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -16,6 +17,7 @@ import { _electron as electron } from "playwright";
 import { fakeT3 } from "../../test/fake-t3/control.mjs";
 import { askSteps, settledAsks } from "./asks.mjs";
 import { chainSteps, settledChains } from "./chains.mjs";
+import { discussSteps, settledDiscuss } from "./discuss.mjs";
 import { diveSteps, settledDives } from "./dives.mjs";
 import { roundSteps, settledRounds } from "./rounds.mjs";
 import { cliJson, commitOnBranch, git, readJson, removeQuietly, requireBuilt, root, runEnv, tempDir, write } from "../lib/harness.mjs";
@@ -677,6 +679,9 @@ try {
   // ---- Asks ----
   await askSteps({ app, page, t3, seed, env, shot, say, same, openItem, at: (text) => (step = text), expectLog: (want) => expectedLogs.push(want) });
 
+  // ---- Discuss in T3 ----
+  const discussed = await discussSteps({ app, page, t3, seed, shot, say, same, openItem, at: (text) => (step = text) });
+
   step = "a second open thread whose branch isn't merged";
   const second = startedOn("errors-say-what-failed");
   if (second === undefined) throw new Error("the fake T3 started no worktree thread for errors-say-what-failed");
@@ -825,6 +830,10 @@ try {
   step = "a settled item offers no Ask";
   await settledAsks({ page, same, openItem });
   say("a settled item's chains and its foot offer no Ask");
+
+  step = "a settled chain's disposable thread";
+  await settledDiscuss({ page, t3, same, openItem }, discussed);
+  say("a settled chain keeps its disposable thread's line and Open in T3, with no Discuss in T3 and no Retry, and the settle sent the threads nothing");
 
   step = "Send changes on a settled review";
   await settledRounds({ page, same });

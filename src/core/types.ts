@@ -655,6 +655,28 @@ export type AskThread =
  */
 export type AskStatus = RoundStatus | { readonly kind: "blocked" };
 
+/**
+ * What a chain's row stores of its disposable thread: the T3 thread Discuss in T3 started for the user to talk the
+ * chain through, which writes nothing and which the user settles in T3. A chain stores one, the latest. `at` is when
+ * the user last pressed Discuss in T3, `thread` and `link` what T3 answered, and `error` why the start failed.
+ */
+export type DiscussFacts = {
+  readonly at: string | null;
+  readonly thread: ThreadId | null;
+  readonly link: string | null;
+  readonly error: string | null;
+};
+
+/** Where a chain's disposable thread stands, from `DiscussFacts` alone. `disposableThread` in `machines.ts` derives it, and nothing stores it. */
+export type DisposableThread =
+  | { readonly kind: "none" }
+  /** The start is on its way to T3. */
+  | { readonly kind: "starting" }
+  /** `link` is the thread's page in T3, null until T3 gives one. */
+  | { readonly kind: "started"; readonly link: string | null }
+  /** T3 refused the start, or the app closed before T3 answered it. */
+  | { readonly kind: "failed"; readonly error: string };
+
 /** A chain as the window draws it on its item. */
 export type ChainView = {
   readonly n: ChainN;
@@ -671,6 +693,8 @@ export type ChainView = {
    * sent, stopped, failed or was lost is open again, and this says why.
    */
   readonly ask: { readonly status: AskStatus; readonly link: string | null } | null;
+  /** The chain's disposable thread, which Discuss in T3 started for the user to talk the chain through. */
+  readonly discuss: DisposableThread;
   readonly createdAt: string;
   /** The other items the author's commits for this chain changed a file of, in the review's order. */
   readonly alsoChanged: readonly { readonly id: ItemId; readonly title: string }[];
@@ -899,6 +923,11 @@ export type UserAction =
   | { readonly kind: "ask_chain"; readonly chain: ChainN; readonly text: string }
   /** Sends a chain's latest Ask again when it was not sent, stopped, failed or was lost. A lost thread or a failed start gets a new thread. */
   | { readonly kind: "retry_ask"; readonly chain: ChainN }
+  /**
+   * Starts a disposable thread on a chain, to talk it through. Words go in first as a plain comment and clear the
+   * chain's approval. Empty words start it on the chain so far. A new start takes the place of the chain's last one.
+   */
+  | { readonly kind: "discuss_chain"; readonly chain: ChainN; readonly text: string }
   /** Sends the open round to the review's author as one message, or starts an author with it. */
   | { readonly kind: "send_round" }
   /** Sends a round that is unsent, stopped, failed or lost again. */
@@ -994,13 +1023,17 @@ export type AgentChain = {
   readonly trailer: string;
 };
 
-/** The chain the calling thread answers Asks in, when it is a chain's Ask thread. */
-export type AgentAsk = Pick<AgentChain, "n" | "about" | "itemTitle" | "entries"> & {
-  /** Every Ask since the Ask thread's last reply, oldest first. One reply answers them all. */
-  readonly questions: readonly string[];
-  /** Whether the chain's item was removed from the review, which leaves nothing to answer. */
+/** The chain the calling thread discusses, when it is a chain's disposable thread. It talks and writes nothing. */
+export type AgentDiscuss = Pick<AgentChain, "n" | "about" | "itemTitle" | "entries"> & {
+  /** Whether the chain's item was removed from the review, which leaves an Ask's thread nothing to answer. */
   readonly gone: boolean;
   readonly readIn: DiveReadIn;
+};
+
+/** The chain the calling thread answers Asks in, when it is a chain's Ask thread. */
+export type AgentAsk = AgentDiscuss & {
+  /** Every Ask since the Ask thread's last reply, oldest first. One reply answers them all. */
+  readonly questions: readonly string[];
 };
 
 /** The rounds sent to the calling thread that still owe a reply, and the chains they ask about. */
@@ -1026,6 +1059,8 @@ export type AgentContext = {
   readonly rounds: AgentRounds | null;
   /** The chain whose Asks the calling thread answers. Null for a thread that is no chain's Ask thread. */
   readonly ask: AgentAsk | null;
+  /** The chain the calling thread discusses. Null for a thread that is no chain's disposable thread. */
+  readonly discuss: AgentDiscuss | null;
   /** The item `--item` named, or the calling thread's own, or its dive's. Null too for a thread whose own item was removed since it started. */
   readonly item: AgentItem | null;
   /** Changed files no item covers. */

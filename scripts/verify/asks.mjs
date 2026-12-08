@@ -209,6 +209,10 @@ export async function askSteps({ app, page, t3, seed, env, shot, say, at, same, 
     [0, 1, ["Alt+Enter", "Control+Enter Meta+Enter"]],
     "the margin card's buttons: no chips, one row, each naming its chord to a screen reader",
   );
+  const marginClock = () => margin.locator(`[data-margin-chain="${asked}"] [data-chain-ask-clock]`).textContent();
+  const marginClockBefore = await marginClock();
+  await sleep(1100);
+  same((await marginClock()) !== marginClockBefore, true, `the margin card's clock moves on from "${marginClockBefore}"`);
   await shot("ask-margin");
   // A button that is off opens no hint, so the box holds words while the hints are read.
   const marginWords = card(asked).locator("[data-chain-words]");

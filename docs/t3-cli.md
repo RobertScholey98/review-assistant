@@ -12,11 +12,11 @@ A second run of 2026-11-21, against the same `t3 v0.1.12-nightly.20261120.5009`,
 
 The bridge runs three commands:
 
-1. `t3 thread start`, when the user starts a thread or a dive, and when a round finds the review with no author or with one T3 no longer has. It starts the thread and prints its id.
-2. `t3 thread show`, for two things. One is a thread's link. For a review thread it runs right after a start that succeeded, when an agent attaches its own thread with `review new --thread`, and again each time the app starts for a thread that still has no link. The other is the status of a dive's thread while the dive is in progress, which also gives the dive its link, and of the review's author while a round it was sent owes replies.
+1. `t3 thread start`, when the user starts a thread or a dive, presses Discuss in T3 in a comment chain, and when a round finds the review with no author or with one T3 no longer has. It starts the thread and prints its id.
+2. `t3 thread show`, for two things. One is a thread's link. For a review thread and a chain's disposable thread it runs right after a start that succeeded, when an agent attaches its own thread with `review new --thread`, and again each time the app starts for a thread that still has no link. The other is the status of a dive's thread while the dive is in progress, which also gives the dive its link, and of the review's author while a round it was sent owes replies.
 3. `t3 thread send`, for every message a thread gets after its first. Settling a review sends one to each T3 thread the settle closes. A dive's thread is sent the user's answers and words, a retry, and the message that says the dive was dropped. The review's author is sent each round.
 
-For a review thread the app asks T3 for the link and nothing else, except the author, whose status it also reads while a round owes replies. It follows the thread's branch in git, and the user follows the thread in T3. For a dive's thread it also asks for the status, and only the status. It never reads a message from T3. A dive's question reaches the app through `review ask`, and its answer through `review dive`.
+For a review thread the app asks T3 for the link and nothing else, except the author, whose status it also reads while a round owes replies. It follows the thread's branch in git, and the user follows the thread in T3. For a chain's disposable thread it asks for the link and nothing else, and sends it nothing after its first message. For a dive's thread it also asks for the status, and only the status. It never reads a message from T3. A dive's question reaches the app through `review ask`, and its answer through `review dive`.
 
 Everything else on this page is not used by the app. Those facts stay because they were observed, and each is marked.
 
@@ -46,6 +46,7 @@ t3 thread start --title "<safe title>" [--worktree <tip> --branch review/<review
 - The bridge reads only `threadId` from the answer. Its pattern for a thread id takes a prefix such as `mcp:`.
 - It allows 15 s for a start in the project folder and 120 s for one that makes a worktree, since T3 checks the repo out first.
 - A dive's thread always starts with no `--worktree`, under the title `DEEP_DIVE_<chapter title> - <item id>`. M8: a thread started with `.` from a T3 worktree folder of the project ran in the project's own folder, and not in that worktree. So `review context` tells a dive's agent where the tip is checked out. M8 is inferred. The agents were asked for `git log -1` and named the commit the project folder had out, while the worktree had another.
+- A chain's disposable thread starts with no `--worktree` too, from the folders a dive's thread starts from, under the title `DISP - ` and the start of the chain's first words. Its first message's first line ends `· chain <n> · discuss`. The message carries the chain so far, but it quotes no more than 8,000 characters of the chain's words, newest first, and leaves the rest to `review context`, so a long chain doesn't make the start too big.
 
 The starts of 2026-11-21 passed no `--worktree`. Not yet observed against a real T3: `--worktree` together with `--branch`, a branch name with slashes in it, and what a start prints when the branch already exists. `npm run verify:1` covers those against the fake T3 only.
 
@@ -67,7 +68,7 @@ For a review thread the bridge reads one field, `thread.link`. The link opens th
 
 - The call gets 15 s.
 - The link counts only when it is an `http://` or `https://` address. A call that fails, times out, or prints anything other than JSON with such a `thread.link` gives the thread no link. The start still counts, and the thread's line has no Open in T3.
-- The app asks again each time it starts. It takes each thread that has a T3 id and no link, one at a time, and leaves out settled reviews and threads it stores as closed. It doesn't ask again while it runs. A dive that has a thread and no link is asked the same way, unless it was dropped.
+- The app asks again each time it starts. It takes each thread that has a T3 id and no link, one at a time, and leaves out settled reviews and threads it stores as closed. It doesn't ask again while it runs. A dive that has a thread and no link is asked the same way, unless it was dropped, and so is each chain's latest disposable thread, unless its review is settled. A disposable thread's link is read once that way and never again, since the app reads nothing else of the thread.
 - `thread start` doesn't print the link, which is why this call exists.
 
 ### Used for a dive in progress, and for a round's author
@@ -136,6 +137,7 @@ The app sends five kinds of message. Each has a first line the skill reads, and 
 - A send the app was making when it stopped reads as not sent when it starts again. T3 may have that message already, so Retry can deliver it twice. The skill has the agent end a turn that repeats the one before it.
 - `server.log` is in the app's home. A failed send is written there however the app was started.
 - The settled and dropped messages have the agent settle its own T3 thread. The CLI has no command that settles one.
+- A chain's disposable thread is sent nothing after its first message. A settle sends it nothing and Bring back changes nothing, so the user settles it in T3.
 
 Observed on 2026-11-21: all three agents, the Codex one included, found T3's thread-organize tool and called its settle action on their own thread. `thread show` then read `settled: true` with a `settledAt` time, and `archived` stayed `false`.
 

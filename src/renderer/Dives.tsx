@@ -1,4 +1,4 @@
-import { Check, ChevronDown, ChevronRight, CircleAlert, ExternalLink, MessageCircleQuestionMark, RotateCcw, Trash2, TriangleAlert, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, CircleAlert, ExternalLink, MessageCircleQuestionMark, MessagesSquare, RotateCcw, Trash2, TriangleAlert, X } from "lucide-react";
 import { createContext, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type Ref, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "cn";
@@ -309,6 +309,7 @@ export const TONE: Record<PhaseLine["tone"], string> = { muted: "text-fg-muted",
 /** The glyph before a dive's line, so no state is said by colour alone. */
 export function LineIcon({ line }: { line: PhaseLine }) {
   if (line.spins) return <Spinner aria-hidden className="mt-0.5 size-3.5 shrink-0 text-fg-muted" />;
+  if (line.icon === "talk") return <MessagesSquare aria-hidden className="mt-0.5 size-3.5 shrink-0 text-fg-muted" />;
   if (line.tone === "accent") return <MessageCircleQuestionMark aria-hidden className="mt-0.5 size-3.5 shrink-0 text-accent" />;
   if (line.tone === "danger") return <CircleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0 text-danger" />;
   return <TriangleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0 text-warning" />;

@@ -109,6 +109,8 @@ export function uiClient(server) {
     startChain: (id, from) => call("POST", `/v1/ui/reviews/${id}/chains`, from),
     /** The user's start of a comment chain with an Ask, which answers `{ chain }`, the new chain's number. */
     startAsk: (id, from) => call("POST", `/v1/ui/reviews/${id}/asks`, from),
+    /** The user's Discuss in T3 with words and no chain yet, which answers `{ chain }`, the new chain's number. */
+    startDiscuss: (id, from) => call("POST", `/v1/ui/reviews/${id}/discuss`, from),
     /** Asks git now, then polls until `check(view)` holds. */
     async until(id, check, what, timeoutMs = 20_000) {
       const deadline = Date.now() + timeoutMs;

@@ -7,8 +7,8 @@
  * next turn, one at a time and in order. An Ask's status is derived on every read from the chain's rows and the poller's
  * last reading of its thread, which lives in memory here.
  */
-import { ITEM_GONE, WORDS_USAGE, wordsOf } from "./chains";
-import { outsideThread, readInOf, type TipReading } from "./dives";
+import { agentChainOf, ITEM_GONE, WORDS_USAGE, wordsOf } from "./chains";
+import { outsideThread, type TipReading } from "./dives";
 import { CLOSED_BEFORE_START, CLOSED_MID_SEND, Lanes, unfinished, type Tells } from "./lanes";
 import { askRevival, asksOwed, askStatus, askTitle, formatAskMessage, formatAskSettledMessage, roundAtRest, roundRetries } from "./machines";
 import { SETTLED_TO_AUTHOR } from "./rounds";
@@ -113,17 +113,7 @@ export class Asks {
 
   /** What `review context` tells a chain's Ask thread. `titles` names the review's items by id. */
   agentAsk(chain: ChainRow, tip: TipReading, titles: ReadonlyMap<ItemId, string>): AgentAsk {
-    const { anchor } = chain;
-    const gone = chain.goneAt !== null;
-    return {
-      n: chain.n,
-      about: anchor,
-      itemTitle: anchor.kind === "review" || gone ? null : (titles.get(anchor.item) ?? null),
-      entries: chain.facts.entries,
-      questions: asksOwed(chain.facts.entries).map((ask) => ask.text),
-      gone,
-      readIn: readInOf(tip),
-    };
+    return { ...agentChainOf(chain, tip, titles), questions: asksOwed(chain.facts.entries).map((ask) => ask.text) };
   }
 
   // ---- what the user does ----

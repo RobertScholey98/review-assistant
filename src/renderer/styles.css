@@ -46,6 +46,8 @@
   --spacing-inspector: 280px;
   --spacing-popover-sm: 320px;
   --spacing-popover-md: 380px;
+  /* A box of words over the page: Discuss in T3 and both confirms with their chords share one row. */
+  --spacing-popover-lg: 456px;
   --spacing-menu: 144px;
   --spacing-picker: 220px;
   /* A page's reading width, for a table read row by row. */

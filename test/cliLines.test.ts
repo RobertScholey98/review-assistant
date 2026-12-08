@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { contextLines, replyLines } from "../src/cli/lines";
-import type { AgentAsk, AgentChain, AgentContext, AgentThread, ChainN, ChapterN, ItemId, ProjectId, ReplyResult, ReviewId, RoundN, ThreadN } from "../src/core/types";
+import type { AgentAsk, AgentChain, AgentDiscuss, AgentContext, AgentThread, ChainN, ChapterN, ItemId, ProjectId, ReplyResult, ReviewId, RoundN, ThreadN } from "../src/core/types";
 
 const ID = "r_8f2k3a" as ReviewId;
 const ITEM = "app-constants" as ItemId;
@@ -21,6 +21,7 @@ const AUTHORED: AgentContext = {
   thread: { n: 3 as ThreadN, scope: { kind: "review", purpose: "rounds" }, mode: "tip", branch: "feature", message: "", closed: false, settles: false, roundsSent: true },
   dive: null,
   ask: null,
+  discuss: null,
   item: null,
   uncovered: [],
   tipCheckout: "C:\\repo",
@@ -296,6 +297,66 @@ describe("what review reply prints", () => {
       "replied on chain 1",
       "The reply is saved as it is. Write the next one without what the warning names.",
       "The round is finished: every chain has a reply and no item reads behind the code.",
+    ]);
+  });
+});
+
+describe("what review context prints for a disposable thread", () => {
+  const discuss: AgentDiscuss = {
+    n: 4 as ChainN,
+    about: { kind: "section", item: ITEM, section: "summary", quote: "b is 20 now" },
+    itemTitle: "Constants grow a fourth",
+    entries: [
+      { kind: "request", seq: 1, text: "Name the limit.", round: null, at: AT },
+      { kind: "comment", seq: 2, text: "Is 20 right?", at: AT },
+    ],
+    gone: false,
+    readIn: { kind: "checkout", path: "C:\\repo" },
+  };
+  const item = { id: ITEM, title: "Constants grow a fourth", chapter: 1 as ChapterN, freshness: "current", files: [] } as const;
+  const DISCUSSED: AgentContext = { ...AUTHORED, thread: null, rounds: null, item, discuss, next: ["Answer the user in this T3 thread."] };
+  const RULES = [
+    "This thread is for talk. Change no code, and write nothing to the review.",
+    "What the user decides reaches the code through a request they write in Review Assistant.",
+    "The user settles this thread themselves, so leave it open.",
+    "`review context r_8f2k3a` reads the chain again.",
+  ];
+
+  it("gives the chain, where to read the code, the item and the thread's rules, and says to answer the user", () => {
+    expect(contextLines(DISCUSSED)).toEqual([
+      'review r_8f2k3a "Feature work" · base main (aaaaaaaa) · tip feature (bbbbbbbb)',
+      "repo: C:\\repo",
+      'chain 4 · discuss · item app-constants "Constants grow a fourth" · under Summary',
+      "  Read in C:\\repo, which has feature out. Change no file.",
+      "  user selected:",
+      "    > b is 20 now",
+      '  user requested, for a round not sent yet: "Name the limit."',
+      '  user commented: "Is 20 right?"',
+      'item app-constants "Constants grow a fourth" · chapter 1 · its words match the code',
+      "",
+      ...RULES,
+      "next:",
+      "  Answer the user in this T3 thread.",
+    ]);
+  });
+
+  it("says when the chain's item was removed", () => {
+    expect(contextLines({ ...DISCUSSED, discuss: { ...discuss, gone: true, itemTitle: null }, item: null }).slice(2, 5)).toEqual([
+      "chain 4 · discuss · item app-constants, since removed from the review · under Summary",
+      "  Read in C:\\repo, which has feature out. Change no file.",
+      "  This chain's item was removed from the review.",
+    ]);
+  });
+
+  it("leaves the thread open when the review is settled, for the user to settle", () => {
+    const settled: AgentContext = { ...DISCUSSED, review: { ...DISCUSSED.review, settledAt: AT }, git: { kind: "unavailable", reason: "settled" }, next: [] };
+    expect(contextLines(settled)).toEqual([
+      'review r_8f2k3a "Feature work" · base main · tip feature · settled',
+      "repo: C:\\repo",
+      'chain 4 · discuss · item app-constants "Constants grow a fourth" · under Summary',
+      "",
+      "The user settled this review. The app reads no git for it, and it takes no commit until the user brings it back.",
+      "This thread is for talk, and the user settles it themselves. Answer them here, and change nothing.",
     ]);
   });
 });

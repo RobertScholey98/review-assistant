@@ -152,6 +152,7 @@ const ACTIONS: { readonly [K in UserAction["kind"]]: z.ZodType<Extract<UserActio
   retry_round: z.strictObject({ kind: z.literal("retry_round"), round: roundN }),
   ask_chain: z.strictObject({ kind: z.literal("ask_chain"), chain: chainN, text: z.string() }),
   retry_ask: z.strictObject({ kind: z.literal("retry_ask"), chain: chainN }),
+  discuss_chain: z.strictObject({ kind: z.literal("discuss_chain"), chain: chainN, text: z.string() }),
 };
 
 const isActionKind = (k: unknown): k is UserAction["kind"] => typeof k === "string" && Object.hasOwn(ACTIONS, k);
@@ -453,6 +454,15 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       handle: withReview(async (id, { body }) => {
         const from = parseBody(chainFrom, body);
         return from.ok ? service.startChain(id, from.data, "ask") : from;
+      }),
+    },
+    {
+      method: "POST",
+      path: /^\/v1\/ui\/reviews\/([^/]+)\/discuss$/,
+      auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const from = parseBody(chainFrom, body);
+        return from.ok ? service.startChain(id, from.data, "discuss") : from;
       }),
     },
     { method: "GET", path: /^\/v1\/ui\/blobs\/([^/]+)$/, auth: "ui", handle: readBlob },

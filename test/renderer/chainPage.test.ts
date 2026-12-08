@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { AskStatus, ChainEntry, ChainN, ChainView, ItemId, RoundChain, RoundN, RoundStatus, RoundView, ThreadN } from "../../src/core/types";
+import type { AskStatus, ChainEntry, DisposableThread, ChainN, ChainView, ItemId, RoundChain, RoundN, RoundStatus, RoundView, ThreadN } from "../../src/core/types";
 import {
+  addedLine,
   anchorOf,
   askLine,
   askNote,
@@ -10,6 +11,10 @@ import {
   chainSection,
   chordOf,
   CONFIRM,
+  DISCUSS,
+  discussButton,
+  discussLine,
+  discussOn,
   draftKey,
   entryWho,
   findQuote,
@@ -258,6 +263,7 @@ const chainOf = (n: number, entries: readonly ChainEntry[], state: ChainView["st
   entries,
   round,
   ask: null,
+  discuss: { kind: "none" },
   createdAt: T0,
   alsoChanged: [],
 });
@@ -602,5 +608,89 @@ describe("roundGroups", () => {
 
   it("gives no groups for an empty round", () => {
     expect(roundGroups([])).toEqual([]);
+  });
+});
+
+describe("Discuss in T3", () => {
+  it("names its button, the step a refused start names, and what is said once the server has it", () => {
+    expect([
+      DISCUSS.label,
+      failedTitle(DISCUSS.start),
+      failedTitle({ kind: DISCUSS.action, chain: 1 as ChainN, text: "" }),
+      startedLine("discuss", "risk", "margin"),
+      startedLine("discuss", "risk", "markers"),
+      startedLine("discuss", null, "margin"),
+      addedLine("discuss", "Why 20?"),
+      addedLine("discuss", ""),
+      addedLine("ask", "Why 20?"),
+      addedLine("request", "Name it."),
+    ]).toEqual([
+      "Discuss in T3",
+      "Couldn't start a thread to discuss your comment",
+      "Couldn't start a thread to discuss the comment",
+      "Comment added. Its card sits by Risk. A thread is starting in T3 to discuss it.",
+      "Comment added. Its marker sits by Risk. A thread is starting in T3 to discuss it.",
+      "Comment added under Comments. A thread is starting in T3 to discuss it.",
+      "Your words were added to the comment, and a thread is starting in T3 to discuss it.",
+      "A thread is starting in T3 to discuss the comment so far.",
+      "Your question was added to the comment.",
+      "Your words were added to the comment.",
+    ]);
+  });
+
+  it("is on with words, or on a chain's empty box, off on an empty box with no chain, and off while the chain's thread starts", () => {
+    const pairs: readonly [string, DisposableThread["kind"] | null][] = [
+      ["Why?", null],
+      ["  \n", null],
+      ["Why?", "none"],
+      ["  \n", "none"],
+      ["", "started"],
+      ["", "failed"],
+      ["Why?", "starting"],
+      ["", "starting"],
+    ];
+    expect(pairs.map(([words, thread]) => discussOn(words, thread))).toEqual([true, false, true, true, true, true, false, false]);
+  });
+
+  it("reads New discussion once the chain's thread has started, with a hint that the earlier one stays, and Discuss in T3 otherwise", () => {
+    const threads: readonly (DisposableThread["kind"] | null)[] = [null, "none", "starting", "started", "failed"];
+    expect(threads.map((thread) => [thread, discussButton(thread)])).toEqual([
+      [null, { label: "Discuss in T3", hint: null }],
+      ["none", { label: "Discuss in T3", hint: null }],
+      ["starting", { label: "Discuss in T3", hint: null }],
+      ["started", { label: "New discussion", hint: "Starts another T3 thread. The earlier one stays in T3." }],
+      ["failed", { label: "Discuss in T3", hint: null }],
+    ]);
+  });
+});
+
+describe("discussLine", () => {
+  const said = (discuss: DisposableThread, settled = false) => {
+    const got = discussLine(discuss, settled);
+    return got === null ? null : [got.text, got.tone, got.spins, got.link, got.retry, got.icon ?? null];
+  };
+  const LINK = "https://t3.example/thread/9";
+
+  it("says nothing of a chain with no disposable thread", () => {
+    expect([said({ kind: "none" }), said({ kind: "none" }, true)]).toEqual([null, null]);
+  });
+
+  it("spins while the thread starts, then says a T3 thread discusses the chain, with Open in T3 once its link is read", () => {
+    expect([said({ kind: "starting" }), said({ kind: "started", link: null }), said({ kind: "started", link: LINK })]).toEqual([
+      ["Starting a thread in T3", "muted", true, null, false, null],
+      ["Discussion started in T3", "muted", false, null, false, "talk"],
+      ["Discussion started in T3", "muted", false, LINK, false, "talk"],
+    ]);
+  });
+
+  it("says why a start failed, with Retry, which a settled review leaves out", () => {
+    expect([said({ kind: "failed", error: "t3 did not answer within 15 s" }), said({ kind: "failed", error: "t3 did not answer within 15 s" }, true)]).toEqual([
+      ["The thread couldn't start: t3 did not answer within 15 s", "danger", false, null, true, null],
+      ["The thread couldn't start: t3 did not answer within 15 s", "danger", false, null, false, null],
+    ]);
+  });
+
+  it("keeps the line and Open in T3 on a settled review", () => {
+    expect(said({ kind: "started", link: LINK }, true)).toEqual(["Discussion started in T3", "muted", false, LINK, false, "talk"]);
   });
 });

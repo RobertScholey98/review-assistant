@@ -130,6 +130,8 @@ export type PhaseLine = {
   readonly clock: string | null;
   /** A quieter line under it, in the chat. */
   readonly hint: string | null;
+  /** The glyph before a line that is neither at work nor a warning, in place of the one its tone draws. */
+  readonly icon?: "talk";
 };
 
 /** How long a first question usually takes, from the click. T3 prepares a run for about 6 s first. */

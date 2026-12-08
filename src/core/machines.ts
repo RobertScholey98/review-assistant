@@ -21,6 +21,9 @@ import {
   type DiveN,
   type DivePhase,
   type DiveQuestion,
+  type DiscussFacts,
+  type DisposableThread,
+  type DiveReadIn,
   type DiveSpot,
   type DiveTurn,
   type Freshness,
@@ -220,6 +223,7 @@ export const ALLOWED_WHEN_SETTLED: Readonly<Record<UserAction["kind"], boolean>>
   retry_round: false,
   ask_chain: false,
   retry_ask: false,
+  discuss_chain: false,
 };
 
 /**
@@ -818,11 +822,21 @@ export function askRevival(status: AskStatus, entries: readonly ChainEntry[], ag
   return { dropThread: status.kind === "lost", resend: again && latest?.delivery.state === "sent" ? latest.seq : null };
 }
 
-/** An Ask thread's title in T3: `COMM - ` and the start of the user's words, on one line. */
-export function askTitle(words: string): string {
-  const title = `COMM - ${words.replace(/\s+/g, " ").trim()}`;
+/** A chain's thread's title in T3: `head` and the start of the user's words, on one line. */
+function chainThreadTitle(head: string, words: string): string {
+  const title = `${head}${words.replace(/\s+/g, " ").trim()}`;
   return title.length > TITLE_MAX ? `${title.slice(0, TITLE_MAX - 1).trimEnd()}…` : title;
 }
+
+/** An Ask thread's title in T3: `COMM - ` and the start of the user's words, on one line. */
+export const askTitle = (words: string): string => chainThreadTitle("COMM - ", words);
+
+/** A selection as a chain's own thread is told of it: where the user made it, then their words, quoted. */
+const selectionLines = (about: Extract<ChainAnchor, { kind: "section" | "diff" }>): string[] => [
+  about.kind === "section" ? `The user selected this under "${SECTION_HEADING[about.section]}" in item ${about.item}:` : `The user selected this in ${diveSpotText(about.diff)}, in item ${about.item}:`,
+  "",
+  ...quoted(about.quote),
+];
 
 /**
  * The message an Ask sends the chain's thread: the first message of a thread it starts, and each later Ask's turn. Its
@@ -843,13 +857,7 @@ export function formatAskMessage(input: {
       ? ["The user asks about the review as a whole:"]
       : about.kind === "item"
         ? [`The user asks about item ${about.item} as a whole:`]
-        : [
-            about.kind === "section" ? `The user selected this under "${SECTION_HEADING[about.section]}" in item ${about.item}:` : `The user selected this in ${diveSpotText(about.diff)}, in item ${about.item}:`,
-            "",
-            ...quoted(about.quote),
-            "",
-            "They ask:",
-          ];
+        : [...selectionLines(about), "", "They ask:"];
   return [
     `[review] review ${input.review} · chain ${input.chain} · ask`,
     ...where,
@@ -857,6 +865,112 @@ export function formatAskMessage(input: {
     ...quoted(input.question),
     "",
     `Handle with the use-review skill: run \`review context ${input.review}\`.`,
+    ...reviewCommand(input.cli, input.home),
+  ].join("\n");
+}
+
+// ---- a disposable thread ----
+
+/**
+ * Where a chain's disposable thread stands: none before Discuss in T3 was pressed, then starting until T3 answers, and
+ * started or failed after. A start the app never heard back from was stored as failed when it opened again.
+ */
+export function disposableThread(facts: DiscussFacts): DisposableThread {
+  if (facts.thread !== null) return { kind: "started", link: facts.link };
+  if (facts.error !== null) return { kind: "failed", error: facts.error };
+  return facts.at === null ? { kind: "none" } : { kind: "starting" };
+}
+
+/** A disposable thread's title in T3: `DISP - ` and the start of the chain's first words, on one line. */
+export const discussTitle = (words: string): string => chainThreadTitle("DISP - ", words);
+
+/** Where an agent that changes nothing reads the tip's code. T3 runs its thread in the project's folder, which may have another branch out. */
+export function readInText(readIn: DiveReadIn, tip: string): string {
+  switch (readIn.kind) {
+    case "checkout":
+      return `Read in ${readIn.path}, which has ${tip} out. Change no file.`;
+    case "git":
+      return `No checkout has ${tip} out. Read files as the tip has them with \`git show ${readIn.tipSha}:<path>\` and \`git grep <pattern> ${readIn.tipSha}\`. Change no file.`;
+    case "unknown":
+      // A reason is a sentence of its own, so the full stop it ends with is not written twice.
+      return `Git can't read the repository now: ${readIn.reason.replace(/\.$/, "")}. Run review context again before you read code. Change no file.`;
+  }
+}
+
+/** What a disposable thread is told of what it may do, in its first message and in `review context`. */
+export const discussRules = (review: ReviewId): readonly string[] => [
+  "This thread is for talk. Change no code, and write nothing to the review.",
+  "What the user decides reaches the code through a request they write in Review Assistant.",
+  "The user settles this thread themselves, so leave it open.",
+  `\`review context ${review}\` reads the chain again.`,
+];
+
+/** How much of a chain's words a disposable thread's first message quotes. `review context` prints the rest. */
+export const DISCUSS_QUOTE_MAX = 8000;
+
+/** Who wrote an entry of a chain, as a disposable thread's first message says it over the entry's words. */
+function writtenBy(entry: ChainEntry): string {
+  switch (entry.kind) {
+    case "comment":
+      return "The user commented:";
+    case "ask":
+      return "The user asked:";
+    case "request":
+      return "The user asked for a change:";
+    case "reply":
+      return entry.by.kind === "author" ? `Thread ${entry.by.thread}, the review's author, replied:` : "The chain's Ask thread answered:";
+  }
+}
+
+/**
+ * The first message of a chain's disposable thread. Its first line ends `· chain <n> · discuss`, which the skill
+ * triggers on. It names the item, quotes the selection as an Ask's message does, gives the chain so far with who wrote
+ * each entry, says where to read the code, and states the thread's rules. It quotes the newest entries whose words
+ * fit in `DISCUSS_QUOTE_MAX` characters, always the newest, and says how many earlier ones `review context` prints,
+ * so the first message of a long chain stays a size the agent reads whole.
+ */
+export function formatDiscussMessage(input: {
+  readonly review: ReviewId;
+  readonly chain: ChainN;
+  readonly about: ChainAnchor;
+  /** The title of the chain's item, or null for a chain about the whole review or one whose item was removed. */
+  readonly itemTitle: string | null;
+  readonly entries: readonly ChainEntry[];
+  readonly readIn: string;
+  readonly cli: string | null;
+  readonly home: string | null;
+}): string {
+  const { about, entries } = input;
+  const item = about.kind === "review" ? null : `item ${about.item}${input.itemTitle === null ? "" : `, "${plainProse(input.itemTitle)}"`}`;
+  const where =
+    about.kind === "review"
+      ? ["The chain is about the review as a whole."]
+      : about.kind === "item"
+        ? [`The chain is about ${item} as a whole.`]
+        : [`The chain is about ${item}.`, ...selectionLines(about)];
+  let room = DISCUSS_QUOTE_MAX;
+  let from = entries.length;
+  // The newest entry is always quoted. No entry is longer than a chain's words may be, which is half the room.
+  while (from > 0 && (from === entries.length || (entries[from - 1]?.text.length ?? 0) <= room)) {
+    from -= 1;
+    room -= entries[from]?.text.length ?? 0;
+  }
+  const left = from;
+  return [
+    `[review] review ${input.review} · chain ${input.chain} · discuss`,
+    "The user wants to talk this chain through with you before they decide what to ask for.",
+    "",
+    ...where,
+    "",
+    "The chain so far, oldest first:",
+    ...(left === 0 ? [] : ["", `${left} earlier ${left === 1 ? "entry is" : "entries are"} left out here. \`review context ${input.review}\` prints the whole chain.`]),
+    ...entries.slice(left).flatMap((entry) => ["", writtenBy(entry), "", ...quoted(entry.text)]),
+    "",
+    input.readIn,
+    "",
+    ...discussRules(input.review),
+    "",
+    "Handle with the use-review skill: talk with the user in this thread.",
     ...reviewCommand(input.cli, input.home),
   ].join("\n");
 }

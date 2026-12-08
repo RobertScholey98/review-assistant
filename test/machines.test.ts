@@ -10,6 +10,12 @@ import {
   chainReply,
   chainRound,
   chainState,
+  DISCUSS_QUOTE_MAX,
+  discussRules,
+  discussTitle,
+  disposableThread,
+  formatDiscussMessage,
+  readInText,
   formatRoundMessage,
   roundAtRest,
   roundRetries,
@@ -1217,5 +1223,143 @@ describe("snippetInFile", () => {
     // No loop of the file goes on this way, and none closes straight after it opens.
     expect(snippetInFile("for (const row of rows) {\n  drop(row);\n}", file)).toBe(false);
     expect(snippetInFile("for (const row of rows) {\n}", file)).toBe(false);
+  });
+});
+
+describe("a disposable thread", () => {
+  const AT = "2026-12-07T10:00:00.000Z";
+  const THREAD = "f0000000-0000-4000-8000-000000000001" as ThreadId;
+  const LINK = `https://app.t3.codes/threads/fake/${THREAD}`;
+  const review = "r_8f2k3a" as ReviewId;
+  const item = "app-constants" as ItemId;
+  const comment = (seq: number, text = "Is 20 right?"): ChainEntry => ({ kind: "comment", seq, text, at: AT });
+
+  it("is none before Discuss in T3, starting until T3 answers, then started with its link once read, or failed with the reason", () => {
+    expect([
+      disposableThread({ at: null, thread: null, link: null, error: null }),
+      disposableThread({ at: AT, thread: null, link: null, error: null }),
+      disposableThread({ at: AT, thread: THREAD, link: null, error: null }),
+      disposableThread({ at: AT, thread: THREAD, link: LINK, error: null }),
+      disposableThread({ at: AT, thread: null, link: null, error: "t3 did not answer within 15 s" }),
+    ]).toEqual([
+      { kind: "none" },
+      { kind: "starting" },
+      { kind: "started", link: null },
+      { kind: "started", link: LINK },
+      { kind: "failed", error: "t3 did not answer within 15 s" },
+    ]);
+  });
+
+  it("titles its thread DISP - and the start of the chain's first words, cut as an Ask's title is", () => {
+    expect([discussTitle("Is 20\n\n  right? "), discussTitle("w".repeat(73)), discussTitle("w".repeat(74))]).toEqual(["DISP - Is 20 right?", `DISP - ${"w".repeat(73)}`, `DISP - ${"w".repeat(72)}…`]);
+  });
+
+  it("is told where to read the tip's code, from a checkout, from git, or that git can't read the repository now", () => {
+    expect([
+      readInText({ kind: "checkout", path: "C:\\repo" }, "feature"),
+      readInText({ kind: "git", tipSha: "a1b2c3d" }, "feature"),
+      readInText({ kind: "unknown", reason: "The folder is gone." }, "feature"),
+    ]).toEqual([
+      "Read in C:\\repo, which has feature out. Change no file.",
+      "No checkout has feature out. Read files as the tip has them with `git show a1b2c3d:<path>` and `git grep <pattern> a1b2c3d`. Change no file.",
+      "Git can't read the repository now: The folder is gone. Run review context again before you read code. Change no file.",
+    ]);
+  });
+
+  const message = (fields: Partial<Parameters<typeof formatDiscussMessage>[0]> = {}) =>
+    formatDiscussMessage({
+      review,
+      chain: 4 as ChainN,
+      about: { kind: "section", item, section: "summary", quote: "b is 20 now" },
+      itemTitle: "Constants grow a fourth",
+      entries: [comment(1)],
+      readIn: "Read in C:\\repo, which has feature out. Change no file.",
+      cli: "C:\\Apps\\review\\cli.js",
+      home: "D:\\review-home",
+      ...fields,
+    }).split("\n");
+
+  it("marks a discussion on its first line, quotes the selection and the chain with who wrote each entry, and gives the rules", () => {
+    const entries: ChainEntry[] = [
+      { kind: "request", seq: 1, text: "Name the limit.", round: 1 as RoundN, at: AT },
+      { kind: "reply", seq: 2, text: "Named it PAGE_SIZE.", by: { kind: "author", thread: 2 as ThreadN }, at: AT },
+      { kind: "ask", seq: 3, text: "Why 20?\nNot 25?", at: AT, delivery: { state: "sent", at: AT } },
+      { kind: "reply", seq: 4, text: "It matches the API.", by: { kind: "ask" }, at: AT },
+      comment(5, "Let's talk."),
+    ];
+    expect(message({ entries })).toEqual([
+      "[review] review r_8f2k3a · chain 4 · discuss",
+      "The user wants to talk this chain through with you before they decide what to ask for.",
+      "",
+      'The chain is about item app-constants, "Constants grow a fourth".',
+      'The user selected this under "Summary" in item app-constants:',
+      "",
+      "> b is 20 now",
+      "",
+      "The chain so far, oldest first:",
+      "",
+      "The user asked for a change:",
+      "",
+      "> Name the limit.",
+      "",
+      "Thread 2, the review's author, replied:",
+      "",
+      "> Named it PAGE_SIZE.",
+      "",
+      "The user asked:",
+      "",
+      "> Why 20?",
+      "> Not 25?",
+      "",
+      "The chain's Ask thread answered:",
+      "",
+      "> It matches the API.",
+      "",
+      "The user commented:",
+      "",
+      "> Let's talk.",
+      "",
+      "Read in C:\\repo, which has feature out. Change no file.",
+      "",
+      ...discussRules(review),
+      "",
+      "Handle with the use-review skill: talk with the user in this thread.",
+      'If `review` is not on your PATH, run it as `node "C:\\Apps\\review\\cli.js"`.',
+      "Set REVIEW_HOME=D:\\review-home on every review command.",
+    ]);
+    expect(discussRules(review)).toEqual([
+      "This thread is for talk. Change no code, and write nothing to the review.",
+      "What the user decides reaches the code through a request they write in Review Assistant.",
+      "The user settles this thread themselves, so leave it open.",
+      "`review context r_8f2k3a` reads the chain again.",
+    ]);
+  });
+
+  it("says what a chain about a diff, an item, an item that was removed or the review is about", () => {
+    const diff = { kind: "diff", item, diff: { file: "src/app.ts", lines: { side: "after", from: 2, to: 3 } }, quote: "export const b = 20;" } as const;
+    expect(message({ about: diff }).slice(3, 8)).toEqual([
+      'The chain is about item app-constants, "Constants grow a fourth".',
+      "The user selected this in the diff of `src/app.ts`, lines 2 to 3 as the tip has them, in item app-constants:",
+      "",
+      "> export const b = 20;",
+      "",
+    ]);
+    expect([
+      message({ about: { kind: "item", item } })[3],
+      message({ about: { kind: "item", item }, itemTitle: null })[3],
+      message({ about: { kind: "review" }, itemTitle: null })[3],
+    ]).toEqual(['The chain is about item app-constants, "Constants grow a fourth" as a whole.', "The chain is about item app-constants as a whole.", "The chain is about the review as a whole."]);
+  });
+
+  it("quotes the newest entries that fit, always the newest, and says how many earlier ones are left out", () => {
+    const long = (seq: number, letter: string) => comment(seq, letter.repeat(DISCUSS_QUOTE_MAX / 2));
+    const two = message({ entries: [long(1, "a"), long(2, "b"), long(3, "c"), comment(4, "Short.")] });
+    expect(two.slice(8, 12)).toEqual(["The chain so far, oldest first:", "", "2 earlier entries are left out here. `review context r_8f2k3a` prints the whole chain.", ""]);
+    // The selection, then the two newest.
+    expect(two.filter((line) => line.startsWith(">")).map((line) => line.slice(0, 4))).toEqual(["> b ", "> cc", "> Sh"]);
+    const one = message({ entries: [comment(1, "x"), long(2, "a"), long(3, "b")] });
+    expect(one[10]).toBe("1 earlier entry is left out here. `review context r_8f2k3a` prints the whole chain.");
+    // Every entry that fits is quoted, and nothing is said of one left out.
+    expect(message({ entries: [long(1, "a"), comment(2, "x")] }).some((line) => line.includes("left out"))).toBe(false);
   });
 });

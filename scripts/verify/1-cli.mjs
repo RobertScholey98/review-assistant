@@ -1,6 +1,7 @@
 // npm run verify:1 — the built CLI and the headless server against a temp repo and the fake T3, end to end: an agent
 // writes a review, the user starts a thread from an item, the agent commits on its branch, the review follows git alone, the user
-// dives deeper into an item and an agent answers them, and the user settles the review and brings it back. Prints VERIFIED or
+// dives deeper into an item and an agent answers them, the user talks a comment chain through in a disposable thread, and
+// the user settles the review and brings it back. Prints VERIFIED or
 // exits non-zero with what failed.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -783,6 +784,90 @@ try {
   await askUntil(quietChain, "working", "the retried Ask to read working");
   cli({ ...env, T3CODE_THREAD_ID: quietThread }, ["reply", id, String(quietChain), "--", "c is 3 so the list has three entries."]);
 
+  // ---- the user discusses a chain: a disposable T3 thread talks it through, and writes nothing to the review ----
+  const talkOnly = "This thread is for talk, so it writes nothing to the review: the user asks for a change by writing a request in Review Assistant.";
+  const discussRules = [
+    "This thread is for talk. Change no code, and write nothing to the review.",
+    "What the user decides reaches the code through a request they write in Review Assistant.",
+    "The user settles this thread themselves, so leave it open.",
+    `\`review context ${id}\` reads the chain again.`,
+  ].join("\n");
+  const startsBeforeDiscuss = t3.started().length;
+  const { chain: discussChain } = await ui.startDiscuss(id, { about: onWords, text: "Is 42 the right answer?" });
+  const discussedChain = await (async () => {
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      const chain = await chainOf(discussChain);
+      if (chain?.discuss.kind === "started" && chain.discuss.link !== null) return chain;
+      if (Date.now() > deadline) throw new Error(`timed out waiting for the disposable thread to start; chain ${discussChain} reads ${JSON.stringify(chain?.discuss)}`);
+      await sleep(150);
+    }
+  })();
+  const discussStart = t3.started().at(-1);
+  check(
+    "Discuss in T3 starts a chain with the words as a comment, and a thread titled DISP with no worktree whose first message carries the chain and its rules",
+    t3.started().length === startsBeforeDiscuss + 1 &&
+      discussStart.title === "DISP - Is 42 the right answer?" &&
+      discussStart.worktree === null &&
+      discussStart.message.startsWith(
+        [
+          `[review] review ${id} · chain ${discussChain} · discuss`,
+          "The user wants to talk this chain through with you before they decide what to ask for.",
+          "",
+          `The chain is about item app-constants, "${askTitleNow}".`,
+          'The user selected this under "Summary" in item app-constants:',
+          "",
+          "> the answer now",
+          "",
+          "The chain so far, oldest first:",
+          "",
+          "The user commented:",
+          "",
+          "> Is 42 the right answer?",
+          "",
+          `Read in ${projectFolder}, which has feature out. Change no file.`,
+          "",
+          discussRules,
+          "",
+          "Handle with the use-review skill: talk with the user in this thread.",
+        ].join("\n"),
+      ) &&
+      discussedChain.state === "open" &&
+      discussedChain.entries.map((e) => e.kind).join() === "comment" &&
+      discussedChain.discuss.link === `https://app.t3.codes/threads/fake/${discussStart.thread}`,
+    JSON.stringify([discussStart, discussedChain]),
+  );
+  const asDiscuss = { ...env, T3CODE_THREAD_ID: discussStart.thread };
+  const discussContext = cli(asDiscuss, ["context", id]);
+  check(
+    "review context gives the disposable thread its chain, where to read the code and its rules, and says to answer the user in the thread",
+    discussContext.code === 0 &&
+      discussContext.stdout.startsWith(`review ${id} "Feature work"`) &&
+      discussContext.stdout.includes(
+        [
+          `chain ${discussChain} · discuss · item app-constants "${askTitleNow}" · under Summary`,
+          `  Read in ${projectFolder}, which has feature out. Change no file.`,
+          "  user selected:",
+          "    > the answer now",
+          '  user commented: "Is 42 the right answer?"',
+          `item app-constants "${askTitleNow}"`,
+        ].join("\n"),
+      ) &&
+      discussContext.stdout.endsWith(["", discussRules, "next:", "  Answer the user in this T3 thread.", ""].join("\n")) &&
+      !discussContext.stdout.includes("chapters:"),
+    said(discussContext),
+  );
+  const discussPull = cli(asDiscuss, ["pull", id, "--out", join(work, "discuss-copy")]);
+  check("review pull serves the disposable thread as any thread", discussPull.code === 0 && existsSync(join(work, "discuss-copy", "review.json")), said(discussPull));
+  const discussReply = cli(asDiscuss, ["reply", id, String(discussChain), "--", "Yes, 42 is right."]);
+  const discussCommit = cli(asDiscuss, ["commit", id, "--from", copy]);
+  check(
+    "review reply and review commit from the disposable thread are refused, exit 1, with the sentence that says how a change is asked for",
+    [discussReply, discussCommit].every((out) => out.code === 1 && out.stdout === "" && out.stderr.includes(`error invalid_action: ${talkOnly}`)) &&
+      (await chainOf(discussChain))?.entries.map((e) => e.kind).join() === "comment",
+    `${said(discussReply)}\n${said(discussCommit)}`,
+  );
+
   // ---- the user settles the review: its threads close, the T3 thread that was open is told, and git is left alone ----
   await ui.act(id, { kind: "start_thread", scope: { kind: "review", purpose: "tighten" }, message: "Anything left to tighten?", mode: "tip" });
   view = await ui.until(id, (v) => v.threads[0].phase.kind === "started", "the last thread to start");
@@ -846,6 +931,18 @@ try {
       (await ui.item(id, "app-constants")).dives.map((d) => `${d.n} ${d.state}`).join() === "1 landed",
     JSON.stringify(droppedBySettle),
   );
+
+  const settledDiscuss = cli(asDiscuss, ["context", id]);
+  check(
+    "settling sends the disposable thread nothing, and its review context says to keep talking with the user and leave the thread open",
+    t3.sent(discussStart.thread).length === 0 &&
+      (await chainOf(discussChain))?.discuss.link === `https://app.t3.codes/threads/fake/${discussStart.thread}` &&
+      settledDiscuss.code === 0 &&
+      settledDiscuss.stdout.endsWith(`\nchain ${discussChain} · discuss · item app-constants "${askTitleNow}" · under Summary\n\nThe user settled this review. The app reads no git for it, and it takes no commit until the user brings it back.\nThis thread is for talk, and the user settles it themselves. Answer them here, and change nothing.\n`),
+    `${JSON.stringify(t3.sent(discussStart.thread))}\n${said(settledDiscuss)}`,
+  );
+  const settledDiscussReply = cli(asDiscuss, ["reply", id, String(discussChain), "--", "Still yes."]);
+  check("review reply from the disposable thread is refused on the settled review with the same sentence", settledDiscussReply.code === 1 && settledDiscussReply.stderr.includes(`error invalid_action: ${talkOnly}`), said(settledDiscussReply));
 
   const settledList = cli(env, ["list", "--project", repo]);
   check(
@@ -931,6 +1028,7 @@ try {
   );
   const broughtBack = cli(env, ["list", "--project", repo]);
   check("review list no longer marks it, and nothing more was sent to T3", broughtBack.code === 0 && !broughtBack.stdout.includes("(settled)") && t3.sent().length === sentWhileSettled, `${said(broughtBack)}\n${JSON.stringify(t3.sent())}`);
+  check("bringing it back sends the disposable thread nothing either, and leaves its chain's line", t3.sent(discussStart.thread).length === 0 && (await chainOf(discussChain))?.discuss.kind === "started", JSON.stringify((await chainOf(discussChain))?.discuss));
   const replaced = cli(diveEnv, ["dive", id, "--from", diveFile]);
   check(
     "once the review is back, the corrected file replaces the dive and leaves no warning",

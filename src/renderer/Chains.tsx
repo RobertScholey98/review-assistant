@@ -1,5 +1,5 @@
 import { Check, ChevronDown, CircleCheck, GitCommitHorizontal, MessageSquareMore, MessageSquarePlus, MessageSquareReply, MessageSquareText, X, type LucideIcon } from "lucide-react";
-import { createContext, useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type ComponentProps, type FocusEvent, type KeyboardEvent, type ReactElement, type ReactNode, type Ref } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type ComponentProps, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactElement, type ReactNode, type Ref } from "react";
 import { Button } from "@/components/ui/button";
 import { SubmitKey } from "@/components/ui/kbd";
 import { OverlayPanel, PopoverFooter } from "@/components/ui/popover";
@@ -7,17 +7,22 @@ import { Textarea } from "@/components/ui/textarea";
 import { Hint } from "@/components/ui/tooltip";
 import { cn } from "cn";
 import { CHAIN_STATE_LABEL } from "../core/machines";
-import { SECTION_HEADING, type ChainAnchor, type ChainN, type ChainState, type ChainView, type ItemId, type ItemView, type ReviewView, type RoundN, type SectionId, type UserAction } from "../core/types";
+import { SECTION_HEADING, type ChainAnchor, type ChainN, type ChainState, type ChainView, type DisposableThread, type ItemId, type ItemView, type ReviewView, type RoundN, type SectionId, type UserAction } from "../core/types";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import { commentDraftsOf } from "./chainDrafts";
 import {
+  addedLine,
   anchorOf,
   askLine,
   askNote,
   chainLayout,
   chordOf,
   CONFIRM,
+  discussButton,
+  discussLine,
+  discussOn,
+  pressWords,
   startedLine,
   chainName,
   chainRoundLine,
@@ -35,12 +40,13 @@ import {
   type ChainLayout,
   type ChainPlace,
   type Commenting,
-  type Confirm,
   type DraftFor,
   type PageShift,
+  type Press,
   type SelectionAnchor,
 } from "./chainPage";
 import { FromDiff, inView, LineIcon, NO_WORDS, OpenInT3, paint, placeUnder, TONE, useCaret, useLeft, useSeconds, where, type Place } from "./Dives";
+import type { PhaseLine } from "./divePage";
 import { useSay } from "./hooks";
 import { Markdown } from "./Markdown";
 import { failedTitle, NEWS_MS, type Notice } from "./notice";
@@ -73,8 +79,8 @@ type Chains = {
   /** The words left in each box of the review, by `draftKey`. */
   readonly drafts: Map<string, string>;
   /** Each of these answers why the server refused the words, or null once it has them. */
-  readonly start: (about: ChainAnchor, text: string, as: Confirm) => Promise<string | null>;
-  readonly add: (n: ChainN, text: string, as: Confirm) => Promise<string | null>;
+  readonly start: (about: ChainAnchor, text: string, as: Press) => Promise<string | null>;
+  readonly add: (n: ChainN, text: string, as: Press) => Promise<string | null>;
   readonly approve: (n: ChainN) => Promise<boolean>;
   /**
    * Sends a round that was not sent, stopped, failed or was lost again, unless `retryBlocked` says why it can't go, from
@@ -84,6 +90,8 @@ type Chains = {
   readonly retryBlocked: string | null;
   /** Sends a chain's Ask that was not sent, stopped, failed or was lost again. */
   readonly retryAsk: (n: ChainN) => Promise<boolean>;
+  /** Starts a chain's disposable thread again on the chain so far, after a start that failed. */
+  readonly retryDiscuss: (n: ChainN) => Promise<boolean>;
   /** Opens the comment box at a question of Needs you, quoting it. */
   readonly answer: (question: string, from: HTMLElement) => void;
   readonly openItem: (item: ItemId) => void;
@@ -94,10 +102,11 @@ const ChainContext = createContext<Chains | null>(null);
 // ---- the user's words ----
 
 /**
- * A box for the user's words and its two confirm buttons, Ask and Request change. The words are kept for the review as
- * the user types, so a box tucked away or left on another item opens with them again. A confirm the server refuses
- * leaves them in the box under the reason. Both buttons and the box are off while either confirm is on its way, since
- * two posts make two chains.
+ * A box for the user's words and its two confirm buttons, Ask and Request change, with Discuss in T3 at the left, a
+ * quieter button with no chord. The words are kept for the review as the user types, so a box tucked away or left on
+ * another item opens with them again. A press the server refuses leaves them in the box under the reason. All three
+ * buttons and the box are off while any press is on its way, since two posts make two chains. Discuss in T3 works on
+ * a chain's empty box too, and starts its thread on the chain so far.
  */
 function WordsBox({
   draft,
@@ -108,9 +117,10 @@ function WordsBox({
   chips = true,
   boxRef,
   grows = false,
+  thread = null,
 }: {
   draft: DraftFor;
-  confirm: (text: string, as: Confirm) => Promise<string | null>;
+  confirm: (text: string, as: Press) => Promise<string | null>;
   label: string;
   placeholder: string;
   /** A box over the page has its buttons in a footer. Its tuck or close button names Esc, so the footer has no hint beside the two chords. */
@@ -123,6 +133,8 @@ function WordsBox({
   boxRef?: Ref<HTMLTextAreaElement>;
   /** A chain's box for next words starts one line tall, and grows once it has the focus or holds words. */
   grows?: boolean;
+  /** The chain's disposable thread, which Discuss in T3 reads and waits on, or null for a box that starts a chain. */
+  thread?: DisposableThread["kind"] | null;
 }) {
   const chains = useContext(ChainContext);
   const key = draftKey(draft);
@@ -131,7 +143,8 @@ function WordsBox({
   const [sending, setSending] = useState(false);
   const words = useRef<HTMLTextAreaElement | null>(null);
   if (chains === null) return null;
-  const canSend = !sending && text.trim() !== "";
+  const said = !sending && text.trim() !== "";
+  const can: Record<Press, boolean> = { ask: said, request: said, discuss: !sending && discussOn(text, thread) };
   const write = (next: string) => {
     setText(next);
     if (next === "") chains.drafts.delete(key);
@@ -142,8 +155,8 @@ function WordsBox({
     if (typeof boxRef === "function") boxRef(el);
     else if (boxRef != null) boxRef.current = el;
   };
-  const send = async (as: Confirm) => {
-    if (!canSend) return;
+  const send = async (as: Press) => {
+    if (!can[as]) return;
     // The button is about to switch off, so the caret goes to the box rather than fall to the page, where Esc would miss it.
     words.current?.focus({ preventScroll: true });
     setSending(true);
@@ -153,9 +166,9 @@ function WordsBox({
     if (why === null) write("");
     else setRefused(why);
   };
-  const keyed = (as: Confirm, label: string, button: ReactElement) =>
+  const keyed = (as: "ask" | "request", label: string, button: ReactElement) =>
     chips ? (
-      <SubmitKey shortcut={CONFIRM[as].chord} disabled={!canSend}>
+      <SubmitKey shortcut={CONFIRM[as].chord} disabled={!can[as]}>
         {button}
       </SubmitKey>
     ) : (
@@ -163,19 +176,35 @@ function WordsBox({
         {button}
       </Hint>
     );
+  const { label: discussLabel, hint } = discussButton(thread);
+  // The one button a chain's empty box leaves on. A press that took the focus from the box would shrink it to one line
+  // and move the button out from under the pointer before the click, so the focus stays in the box.
+  const discussing = (
+    <Button variant="ghost" disabled={!can.discuss} onMouseDown={(e: MouseEvent) => e.preventDefault()} onClick={() => void send("discuss")} className={cn(!footer && "mr-auto")} data-chain-discuss>
+      {discussLabel}
+    </Button>
+  );
+  const discuss =
+    hint === null ? (
+      discussing
+    ) : (
+      <Hint label={hint} side="top">
+        {discussing}
+      </Hint>
+    );
   const buttons = (
     <>
       {keyed(
         "ask",
         "Ask",
-        <Button variant="outline" disabled={!canSend} aria-keyshortcuts={CONFIRM.ask.keys} onClick={() => void send("ask")} data-chain-ask>
+        <Button variant="outline" disabled={!can.ask} aria-keyshortcuts={CONFIRM.ask.keys} onClick={() => void send("ask")} data-chain-ask>
           Ask
         </Button>,
       )}
       {keyed(
         "request",
         "Request change",
-        <Button disabled={!canSend} aria-keyshortcuts={CONFIRM.request.keys} onClick={() => void send("request")} data-chain-confirm>
+        <Button disabled={!can.request} aria-keyshortcuts={CONFIRM.request.keys} onClick={() => void send("request")} data-chain-confirm>
           Request change
         </Button>,
       )}
@@ -207,7 +236,14 @@ function WordsBox({
           data-chain-words
         />
       </div>
-      {footer ? <PopoverFooter>{buttons}</PopoverFooter> : <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">{buttons}</div>}
+      {footer ? (
+        <PopoverFooter lead={discuss}>{buttons}</PopoverFooter>
+      ) : (
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+          {discuss}
+          {buttons}
+        </div>
+      )}
     </>
   );
 }
@@ -226,7 +262,7 @@ type Box = { readonly id: number; readonly about: SelectionAnchor; readonly at: 
  * The box a comment starts in, at the selection or the question it quotes. It is a dialog that is not modal, named
  * Comment and described by the quote. Esc, the tuck button and a press outside tuck it away, and its words wait.
  */
-function CommentBox({ open, onConfirm, onTuck }: { open: Box; onConfirm: (text: string, as: Confirm) => Promise<string | null>; onTuck: () => void }) {
+function CommentBox({ open, onConfirm, onTuck }: { open: Box; onConfirm: (text: string, as: Press) => Promise<string | null>; onTuck: () => void }) {
   const id = useId();
   const [heading, quote] = [`${id}-heading`, `${id}-quote`];
   const { ref: panel, left } = useLeft(open.at.x, 0);
@@ -235,7 +271,7 @@ function CommentBox({ open, onConfirm, onTuck }: { open: Box; onConfirm: (text: 
   return (
     <OverlayPanel
       ref={panel}
-      size="md"
+      size="lg"
       role="dialog"
       aria-modal="false"
       aria-labelledby={heading}
@@ -336,36 +372,73 @@ function RoundLine({ chain }: { chain: ChainView }) {
  */
 function AskLine({ chain }: { chain: ChainView }) {
   const chains = useContext(ChainContext);
-  const row = useRef<HTMLDivElement>(null);
   const now = useSeconds(chain.ask?.status.kind === "working");
   const line = chains === null ? null : askLine(chain, now, chains.settled);
   if (chains === null || chain.ask === null || line === null) return null;
-  const name = `question in the ${chainName(chain)}`;
   return (
-    <div ref={row} className="flex min-w-0 items-start gap-2" data-chain-ask-status={chain.ask.status.kind}>
+    <StatusLine
+      of="ask"
+      status={chain.ask.status.kind}
+      line={line}
+      name={`question in the ${chainName(chain)}`}
+      link={line.open ? chain.ask.link : null}
+      retry={line.retry ? () => chains.retryAsk(chain.n) : null}
+    />
+  );
+}
+
+/**
+ * What a chain's disposable thread is doing: starting, started with Open in T3 once T3 gave its link, or failed with
+ * the reason and Retry, which a settled review leaves out. Nothing for a chain with none.
+ */
+function DiscussLine({ chain }: { chain: ChainView }) {
+  const chains = useContext(ChainContext);
+  const line = chains === null ? null : discussLine(chain.discuss, chains.settled);
+  if (chains === null || line === null) return null;
+  return (
+    <StatusLine
+      of="discuss"
+      status={chain.discuss.kind}
+      line={line}
+      name={`thread discussing the ${chainName(chain)}`}
+      link={line.link}
+      retry={line.retry ? () => chains.retryDiscuss(chain.n) : null}
+    />
+  );
+}
+
+/**
+ * One line under a chain's header for its Ask or its disposable thread, as a dive's row words its phase: the line and
+ * its clock, Open in T3 for a `link`, and Retry, which moves the caret to the chain's box first.
+ */
+function StatusLine({ of, status, line, name, link, retry }: { of: "ask" | "discuss"; status: string; line: PhaseLine; name: string; link: string | null; retry: (() => Promise<boolean>) | null }) {
+  const row = useRef<HTMLDivElement>(null);
+  const data = (part: string) => ({ [`data-chain-${of}-${part}`]: true });
+  return (
+    <div ref={row} className="flex min-w-0 items-start gap-2" {...{ [`data-chain-${of}-status`]: status }}>
       <p className="flex min-w-0 flex-1 items-start gap-2 text-xs">
         <LineIcon line={line} />
         <span className="min-w-0 wrap-anywhere">
-          <span className={TONE[line.tone]} data-chain-ask-line>
+          <span className={TONE[line.tone]} {...data("line")}>
             {line.text}
           </span>
           {line.clock !== null && (
-            <span className="text-fg-muted tabular-nums" data-chain-ask-clock>
+            <span className="text-fg-muted tabular-nums" {...data("clock")}>
               {" · "}
               {line.clock}
             </span>
           )}
         </span>
       </p>
-      {line.open && chain.ask.link !== null && <OpenInT3 link={chain.ask.link} name={name} data-chain-ask-open />}
-      {line.retry && (
+      {link !== null && <OpenInT3 link={link} name={name} {...data("open")} />}
+      {retry !== null && (
         <RetryButton
           name={name}
           retry={() => {
             focusChainBox(row.current);
-            return chains.retryAsk(chain.n);
+            return retry();
           }}
-          data-chain-ask-retry
+          {...data("retry")}
         />
       )}
     </div>
@@ -433,7 +506,7 @@ function AlsoChanged({ chain }: { chain: ChainView }) {
 function NextWords({ chain, footer, chips, boxRef }: { chain: ChainView; footer?: boolean; chips?: boolean; boxRef?: Ref<HTMLTextAreaElement> }) {
   const chains = useContext(ChainContext);
   if (chains === null || chains.settled) return null;
-  return <WordsBox draft={{ kind: "chain", n: chain.n }} confirm={(text, as) => chains.add(chain.n, text, as)} label={`Your next words on the ${chainName(chain)}`} placeholder="Say more, or answer the reply" footer={footer} chips={chips} boxRef={boxRef} grows />;
+  return <WordsBox draft={{ kind: "chain", n: chain.n }} confirm={(text, as) => chains.add(chain.n, text, as)} label={`Your next words on the ${chainName(chain)}`} placeholder="Say more, or answer the reply" footer={footer} chips={chips} boxRef={boxRef} thread={chain.discuss.kind} grows />;
 }
 
 function CloseButton({ onClose }: { onClose: () => void }) {
@@ -467,7 +540,7 @@ function ChainCard({ chain, at, paints, onClose }: { chain: ChainView; at: Place
   return (
     <OverlayPanel
       ref={panel}
-      size="md"
+      size="lg"
       role="dialog"
       aria-modal="false"
       aria-labelledby={heading}
@@ -490,6 +563,7 @@ function ChainCard({ chain, at, paints, onClose }: { chain: ChainView; at: Place
       </ChainHead>
       <RoundLine chain={chain} />
       <AskLine chain={chain} />
+      <DiscussLine chain={chain} />
       <ChainWords chain={chain} />
       <NextWords chain={chain} footer boxRef={box} />
     </OverlayPanel>
@@ -536,6 +610,7 @@ function ChainItem({ chain, onClose, chips, className, ...props }: { chain: Chai
       </ChainHead>
       <RoundLine chain={chain} />
       <AskLine chain={chain} />
+      <DiscussLine chain={chain} />
       <ChainWords chain={chain} />
       <NextWords chain={chain} chips={chips} />
     </li>
@@ -739,16 +814,16 @@ export function ChainLayer({
     if (inside) open.back?.focus({ preventScroll: true });
   };
   /** Starts a chain with a comment or an Ask, and answers the server's reason when it refuses, or the chain's number. */
-  const begin = async (about: ChainAnchor, text: string, as: Confirm): Promise<{ readonly refused: string } | { readonly chain: ChainN }> => {
-    const result = await (as === "ask" ? api.startAsk : api.startChain)(reviewId, { about, text });
+  const begin = async (about: ChainAnchor, text: string, as: Press): Promise<{ readonly refused: string } | { readonly chain: ChainN }> => {
+    const result = await api[pressWords(as).starts](reviewId, { about, text });
     if (!result.ok) return { refused: result.error.message };
     say(startedLine(as, about.kind === "section" || about.kind === "diff" ? chainSection(about) : null, state.current.layout));
     refresh();
     return { chain: result.data.chain };
   };
-  const startTitle = (as: Confirm) => failedTitle(CONFIRM[as].start);
+  const startTitle = (as: Press) => failedTitle(pressWords(as).start);
   /** The comment box's start: the box goes once its chain starts, and the focus to the chain or back to the diff. */
-  const startFrom = async (open: Box, text: string, as: Confirm): Promise<string | null> => {
+  const startFrom = async (open: Box, text: string, as: Press): Promise<string | null> => {
     const done = await begin(open.about, text, as);
     const still = state.current.box?.id === open.id;
     if ("refused" in done) {
@@ -806,10 +881,10 @@ export function ChainLayer({
       return "refused" in done ? `${startTitle(as)}. ${done.refused}` : null;
     },
     add: async (n, text, as) => {
-      const action: UserAction = { kind: CONFIRM[as].action, chain: n, text };
+      const action: UserAction = { kind: pressWords(as).action, chain: n, text };
       const why = await tell(action);
       if (why !== null) return `${failedTitle(action)}. ${why}`;
-      say(CONFIRM[as].addedTo);
+      say(addedLine(as, text));
       return null;
     },
     approve: async (n) => {
@@ -834,6 +909,11 @@ export function ChainLayer({
     },
     retryBlocked: roundBlocked(review.review.tip, review.tipCheckout),
     retryAsk: (n) => act({ kind: "retry_ask", chain: n }),
+    retryDiscuss: async (n) => {
+      const done = await act({ kind: "discuss_chain", chain: n, text: "" });
+      if (done) say(addedLine("discuss", ""));
+      return done;
+    },
     answer: (question, from) => {
       const row = from.closest("[data-question]") ?? from;
       openBox({ kind: "section", item: item.id, section: "needs", quote: plainProse(question) }, row.getBoundingClientRect(), null, null, from);

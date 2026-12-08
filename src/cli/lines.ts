@@ -1,5 +1,5 @@
 /** What the `review` command prints for each answer. The commands live in main.ts, and these are the words. */
-import { diveSpotText, MODE_LABEL } from "../core/machines";
+import { discussRules, diveSpotText, MODE_LABEL, readInText } from "../core/machines";
 import {
   SECTION_HEADING,
   type AgentChain,
@@ -12,7 +12,7 @@ import {
   type ChainEntry,
   type ChainReply,
   type CommitResult,
-  type DiveReadIn,
+  type AgentDiscuss,
   type DiveResult,
   type Failure,
   type FileChange,
@@ -86,19 +86,6 @@ const itemLines = (item: AgentItem): string[] => [
   ...item.files.map((f) => `  ${f.path}  ${changeText(f.change)}`),
 ];
 
-/** Where a dive's agent reads the tip. T3 runs its thread in the project's folder, which may have another branch out. */
-function readInLine(readIn: DiveReadIn, tip: string): string {
-  switch (readIn.kind) {
-    case "checkout":
-      return `Read in ${readIn.path}, which has ${tip} out. Change no file.`;
-    case "git":
-      return `No checkout has ${tip} out. Read files as the tip has them with \`git show ${readIn.tipSha}:<path>\` and \`git grep <pattern> ${readIn.tipSha}\`. Change no file.`;
-    case "unknown":
-      // A reason is a sentence of its own, so the full stop it ends with is not written twice.
-      return `Git can't read the repository now: ${readIn.reason.replace(/\.$/, "")}. Run review context again before you read code. Change no file.`;
-  }
-}
-
 /** What an open dive's agent does next. It depends on what the dive holds already, and the first case that fits decides. */
 function diveClosing(dive: AgentDive): string[] {
   if (dive.question !== null) return [`Question ${dive.question.number} is waiting on the user, so end your turn. Their answer is your next message.`];
@@ -116,7 +103,7 @@ function diveBlock(c: AgentContext, dive: AgentDive): string[] {
   const question = dive.question;
   return [
     `dive ${dive.n} · item ${dive.item} · under ${dive.sectionHeading}`,
-    `  ${readInLine(dive.readIn, c.review.tip)}`,
+    `  ${readInText(dive.readIn, c.review.tip)}`,
     dive.diff === null ? "  user selected:" : `  user selected, in ${diveSpotText(dive.diff)}:`,
     ...dive.quote.split(/\r?\n/).map((line) => `    > ${line}`),
     ...(dive.chain.length === 0 ? [] : ["  nested in:", ...dive.chain.map((above) => `    dive ${above.n} "${above.content.topic}": ${above.content.answer}`)]),
@@ -196,13 +183,27 @@ const selectionLines = (about: AgentChain["about"]): string[] =>
 /** The line that names an Ask's chain, where a thread's line stands. */
 const askHead = (ask: AgentAsk): string => `chain ${ask.n} · ask · ${chainAbout(ask)}`;
 
+/** The line that names a disposable thread's chain, where a thread's line stands. */
+const discussHead = (discuss: AgentDiscuss): string => `chain ${discuss.n} · discuss · ${chainAbout(discuss)}`;
+
+/** A disposable thread's chain: where to read the code, the selection and every entry, oldest first. */
+function discussBlock(c: AgentContext, discuss: AgentDiscuss): string[] {
+  return [
+    discussHead(discuss),
+    `  ${readInText(discuss.readIn, c.review.tip)}`,
+    ...(discuss.gone ? ["  This chain's item was removed from the review."] : []),
+    ...selectionLines(discuss.about),
+    ...discuss.entries.map((entry) => `  ${entryLine(entry)}`),
+  ];
+}
+
 /** A chain's Ask, with every question its thread owes, oldest first. A chain that owes none, or whose item is gone, is its first line and what to do. */
 function askBlock(c: AgentContext, ask: AgentAsk): string[] {
   if (ask.gone) return [askHead(ask), "  This chain's item was removed from the review, so there is nothing to answer.", "  Settle this T3 thread and say so in your reply."];
   if (ask.questions.length === 0) return [askHead(ask), "  Every Ask in this chain has an answer. Settle this T3 thread and stop."];
   return [
     askHead(ask),
-    `  ${readInLine(ask.readIn, c.review.tip)}`,
+    `  ${readInText(ask.readIn, c.review.tip)}`,
     ...selectionLines(ask.about),
     ...ask.entries.map((entry) => `  ${entryLine(entry)}`),
     ...(ask.questions.length === 1
@@ -236,7 +237,7 @@ export function replyLines(r: ReplyResult, review: ReviewId): string[] {
 }
 
 export function contextLines(c: AgentContext): string[] {
-  const { review, thread, item, dive, rounds, ask } = c;
+  const { review, thread, item, dive, rounds, ask, discuss } = c;
   const git = c.git.kind === "ok" ? `base ${review.base} (${c.git.baseSha.slice(0, 8)}) · tip ${review.tip} (${c.git.tipSha.slice(0, 8)})` : `base ${review.base} · tip ${review.tip}`;
   const scope = thread === null ? null : thread.scope.kind === "item" ? `item ${thread.scope.item}` : thread.scope.purpose === "general" ? "the whole review" : thread.scope.purpose;
   const threadLine = thread === null ? "thread: this thread is not one the review knows" : `thread ${thread.n} · ${scope}${thread.settles ? " · settles itself" : ""}${thread.closed ? " · closed" : ""}`;
@@ -245,14 +246,29 @@ export function contextLines(c: AgentContext): string[] {
     return [
       `review ${review.id} "${review.title}" · base ${review.base} · tip ${review.tip} · settled`,
       `repo: ${c.repoPath}`,
-      ...(ask !== null ? [askHead(ask)] : dive === null ? [threadLine] : diveBlock(c, dive)),
+      ...(ask !== null ? [askHead(ask)] : discuss !== null ? [discussHead(discuss)] : dive === null ? [threadLine] : diveBlock(c, dive)),
       "",
       "The user settled this review. The app reads no git for it, and it takes no commit until the user brings it back.",
       // A caller the review has no thread for may be the user's own long-running thread, which a settle must not put away.
-      // A dive's thread and an Ask's are the review's own.
-      thread === null && dive === null && ask === null
-        ? "There is nothing to do in it. Tell the user it is settled, and stop. Don't settle this T3 thread, which is not the review's to settle."
-        : "There is nothing to do but settle this T3 thread and stop.",
+      // A dive's thread and an Ask's are the review's own. A disposable thread is the user's to settle.
+      discuss !== null
+        ? "This thread is for talk, and the user settles it themselves. Answer them here, and change nothing."
+        : thread === null && dive === null && ask === null
+          ? "There is nothing to do in it. Tell the user it is settled, and stop. Don't settle this T3 thread, which is not the review's to settle."
+          : "There is nothing to do but settle this T3 thread and stop.",
+    ];
+  }
+  // A disposable thread talks and writes nothing, so it is shown its chain, the chain's item and its rules.
+  if (discuss !== null) {
+    return [
+      `review ${review.id} "${review.title}" · ${git}`,
+      `repo: ${c.repoPath}`,
+      ...discussBlock(c, discuss),
+      ...(item === null ? [] : itemLines(item)),
+      "",
+      ...discussRules(review.id),
+      "next:",
+      ...c.next.map((n) => `  ${n}`),
     ];
   }
   // An Ask's thread changes nothing, so it is shown its chain and the chain's item and none of the review's lists.

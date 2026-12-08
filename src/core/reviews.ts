@@ -8,6 +8,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { Asks } from "./asks";
 import { Chains } from "./chains";
 import { Dives, SETTLED_REFUSAL } from "./dives";
+import { DISCUSS_WRITES_NOTHING, Disposables } from "./disposables";
 import { fingerprint, Git } from "./git";
 import { CLOSED_BEFORE_START, Lanes, Tells } from "./lanes";
 import {
@@ -228,6 +229,8 @@ export class Reviews {
   readonly #rounds: Rounds;
   /** The Asks a chain's own thread answers, and the poller that reads those threads. */
   readonly #asks: Asks;
+  /** The disposable threads Discuss in T3 starts on a chain, for the user to talk it through. */
+  readonly #disposables: Disposables;
   #ticking = false;
   #closed = false;
 
@@ -238,19 +241,23 @@ export class Reviews {
     this.#blobsDir = options.blobsDir;
     this.#tells = new Tells({ bridge: this.#bridge, closed: () => this.#closed, log: (line) => this.#log(line) });
     this.#settling = new Lanes((work) => this.#track(work));
-    this.#dives = new Dives({
+    // What every part that starts T3 threads for the review's chains and dives is handed.
+    const threads = {
       store: this.#store,
-      git: this.#git,
       bridge: this.#bridge,
       cli: options.cli ?? null,
       agentHome: options.agentHome ?? null,
       now: () => this.#now(),
-      log: (line) => this.#log(line),
+      log: (line: string) => this.#log(line),
       closed: () => this.#closed,
-      track: (work) => this.#track(work),
-      changed: (review) => this.#emit({ kind: "review", review }),
+      track: (work: Promise<void>) => this.#track(work),
+      changed: (review: ReviewId) => this.#emit({ kind: "review", review }),
+      start: async (review: ReviewSummary, project: ProjectRow, input: Omit<StartInput, "cwd">) => this.#startFromFolders(project, await this.#startFolders(review, project), input),
+    };
+    this.#dives = new Dives({
+      ...threads,
+      git: this.#git,
       tip: (review, project) => this.#liveOf(review, project, true),
-      start: async (review, project, input) => this.#startFromFolders(project, await this.#startFolders(review, project), input),
       item: (review, item) => this.#itemContent(review, item),
     });
     this.#chains = new Chains({
@@ -275,18 +282,11 @@ export class Reviews {
       link: (review, n, thread) => this.#storeLink(review, n, thread).catch(() => undefined),
       settled: (review, closed) => this.#tellSettled(review, [closed]),
     });
-    this.#asks = new Asks({
-      store: this.#store,
-      bridge: this.#bridge,
-      tells: this.#tells,
-      cli: options.cli ?? null,
-      agentHome: options.agentHome ?? null,
-      now: () => this.#now(),
-      log: (line) => this.#log(line),
-      closed: () => this.#closed,
-      track: (work) => this.#track(work),
-      changed: (review) => this.#emit({ kind: "review", review }),
-      start: async (review, project, input) => this.#startFromFolders(project, await this.#startFolders(review, project), input),
+    this.#asks = new Asks({ ...threads, tells: this.#tells });
+    this.#disposables = new Disposables({
+      ...threads,
+      tip: (review, project) => this.#liveUnlessSettled(review, project),
+      itemTitle: (review, item) => this.#itemContent(review, item)?.title ?? null,
     });
     this.#cli = options.cli ?? null;
     this.#agentHome = options.agentHome ?? null;
@@ -306,6 +306,7 @@ export class Reviews {
     service.#dives.reopen();
     service.#rounds.reopen();
     service.#asks.reopen();
+    service.#disposables.reopen();
     service.#askForLinks();
     return service;
   }
@@ -1021,6 +1022,7 @@ export class Reviews {
       this.#changed(row.review);
     }
     await this.#dives.askMissingLinks();
+    await this.#disposables.askMissingLinks();
   }
 
   /**
@@ -1285,19 +1287,23 @@ export class Reviews {
       case "ask_chain":
       case "retry_ask":
         return this.#asks.act(review, action);
+      case "discuss_chain":
+        return this.#disposables.act(review, action);
     }
   }
 
   /**
-   * The user's start of a comment chain, with a request or with an Ask, which the chain's own thread answers. It waits
-   * its turn with their actions on the review.
+   * The user's start of a comment chain, with a request, with an Ask, which the chain's own thread answers, or with
+   * Discuss in T3, which puts the words in as a plain comment and starts a disposable thread on them. It waits its turn
+   * with their actions on the review.
    */
-  startChain(id: ReviewId, from: ChainFrom, kind: "request" | "ask"): Promise<Result<{ readonly chain: ChainN }>> {
+  startChain(id: ReviewId, from: ChainFrom, kind: "request" | "ask" | "discuss"): Promise<Result<{ readonly chain: ChainN }>> {
     return this.#inTurn(id, async () => {
       const found = this.#found(id);
       if (found === null) return this.#missing(id);
-      const started = await this.#chains.start(found.review, found.project, from, kind);
+      const started = await this.#chains.start(found.review, found.project, from, kind === "discuss" ? "comment" : kind);
       if (started.ok && kind === "ask") this.#asks.deliver(id, started.data.chain);
+      if (started.ok && kind === "discuss") this.#disposables.begin(id, started.data.chain);
       return started;
     });
   }
@@ -1368,8 +1374,10 @@ export class Reviews {
     // item, or the chain's.
     const diveRow = asked.thread === null || row !== null ? null : this.#store.diveByT3(id, asked.thread);
     const askRow = row !== null || diveRow !== null ? null : this.#asks.chainOf(id, asked.thread);
-    const askItem = askRow === null || askRow.anchor.kind === "review" ? null : askRow.anchor.item;
-    const itemId = asked.item ?? row?.item ?? diveRow?.item ?? askItem;
+    const discussRow = row !== null || diveRow !== null || askRow !== null ? null : this.#disposables.chainOf(id, asked.thread);
+    const chainRow = askRow ?? discussRow;
+    const chainItem = chainRow === null || chainRow.anchor.kind === "review" ? null : chainRow.anchor.item;
+    const itemId = asked.item ?? row?.item ?? diveRow?.item ?? chainItem;
     const loaded = itemId === null ? null : (items.find((i) => i.row.id === itemId) ?? null);
     if (asked.item !== null && loaded === null) return fail("not_found", `review ${id} has no item ${asked.item}`);
     // The calling thread's own item may have been removed since it started. The thread still gets its context, so its
@@ -1379,6 +1387,7 @@ export class Reviews {
     const listed = await this.#agentItems(id, project, live, items);
     const rounds = row === null ? null : this.#rounds.forAuthor(review, row.n, titlesOf(items));
     const ask = askRow === null ? null : this.#asks.agentAsk(askRow, live, titlesOf(items));
+    const discuss = discussRow === null ? null : this.#disposables.agentDiscuss(discussRow, live, titlesOf(items));
     const byPath = new Map(live.files.map((f) => [f.path, f]));
     const covered = new Set(items.flatMap((i) => i.content.files));
     const thread: AgentThread | null =
@@ -1399,7 +1408,11 @@ export class Reviews {
     // dive writes no item: one in progress asks or lands, and one that is over has nothing left to run. Its file is
     // named for the review and the dive, so two dives in progress at once never write the same one.
     const next =
-      review.settledAt !== null || itemGone
+      discuss !== null
+        ? review.settledAt !== null
+          ? []
+          : ["Answer the user in this T3 thread."]
+        : review.settledAt !== null || itemGone
         ? []
         : rounds !== null
           ? [`review pull ${id}`, `review commit ${id} --note "<what changed>"`, ...rounds.chains.filter((chain) => chain.reply === "owed").map((chain) => `review reply ${id} ${chain.n} -- "<what changed and why>"`)]
@@ -1441,6 +1454,7 @@ export class Reviews {
       dive,
       rounds,
       ask,
+      discuss,
     });
   }
 
@@ -1460,6 +1474,7 @@ export class Reviews {
    * the code only once no chain owes a reply, since until then the replies come first.
    */
   async reply(id: ReviewId, input: { thread: ThreadId | null; chain: ChainN; text: string }): Promise<Result<ReplyResult>> {
+    if (this.#disposables.chainOf(id, input.thread) !== null) return fail("invalid_action", DISCUSS_WRITES_NOTHING);
     const own = this.#asks.chainOf(id, input.thread);
     if (own !== null) {
       const answered = this.#asks.reply(id, own, input);
@@ -1479,11 +1494,13 @@ export class Reviews {
 
   /** `review ask`: a dive's agent asks the user a question. It waits in no queue. */
   ask(id: ReviewId, input: { thread: ThreadId | null; question: string; options: readonly string[] }): Result<AskResult> {
+    if (this.#disposables.chainOf(id, input.thread) !== null) return fail("invalid_action", DISCUSS_WRITES_NOTHING);
     return this.#dives.ask(id, input);
   }
 
   /** `review dive`: a dive's agent lands its answer. It waits in no queue. */
   landDive(id: ReviewId, input: { thread: ThreadId | null; text: string }): Promise<Result<DiveResult>> {
+    if (this.#disposables.chainOf(id, input.thread) !== null) return Promise.resolve(fail("invalid_action", DISCUSS_WRITES_NOTHING));
     return this.#dives.land(id, input);
   }
 
@@ -1546,6 +1563,8 @@ export class Reviews {
     const found = this.#found(id);
     if (found === null) return this.#missing(id);
     const { review, project } = found;
+    // A disposable thread hears that it is for talk whatever state the review is in.
+    if (write && this.#disposables.chainOf(id, input.thread) !== null) return fail("invalid_action", DISCUSS_WRITES_NOTHING);
     if (review.settledAt !== null) return fail("invalid_action", SETTLED_TO_AGENT);
     if (write && input.thread !== null && this.#store.diveByT3(id, input.thread) !== null) return fail("invalid_action", DIVE_WRITES_NO_ITEM);
     if (write && this.#asks.chainOf(id, input.thread) !== null) return fail("invalid_action", ASK_WRITES_NO_ITEM);
@@ -1683,6 +1702,7 @@ export class Reviews {
   async remove(id: ReviewId, input: { thread: ThreadId | null; items: readonly ItemId[] }): Promise<Result<{ readonly removed: readonly ItemId[] }>> {
     const found = this.#found(id);
     if (found === null) return this.#missing(id);
+    if (this.#disposables.chainOf(id, input.thread) !== null) return fail("invalid_action", DISCUSS_WRITES_NOTHING);
     if (found.review.settledAt !== null) return fail("invalid_action", SETTLED_TO_AGENT);
     if (input.thread !== null && this.#store.diveByT3(id, input.thread) !== null) return fail("invalid_action", DIVE_WRITES_NO_ITEM);
     if (this.#asks.chainOf(id, input.thread) !== null) return fail("invalid_action", ASK_WRITES_NO_ITEM);

@@ -5814,3 +5814,292 @@ describe("Asks", () => {
     });
   });
 });
+
+describe("disposable threads", () => {
+  const ITEM = "app-constants" as ItemId;
+  /** The threads the fake T3 starts, in order. */
+  const STARTED = "f0000000-0000-4000-8000-000000000001" as ThreadId;
+  const SECOND = "f0000000-0000-4000-8000-000000000002" as ThreadId;
+  const LINK = (thread: ThreadId) => `https://app.t3.codes/threads/fake/${thread}`;
+  const ABOUT: ChainAnchor = { kind: "section", item: ITEM, section: "summary", quote: "What changed." };
+  const SETTLED = { status: 409, code: "invalid_action", message: "This review is settled. Bring it back first." };
+  const TALK = { status: 409, code: "invalid_action", message: "This thread is for talk, so it writes nothing to the review: the user asks for a change by writing a request in Review Assistant." };
+  const CLOSED = "Review Assistant closed before T3 answered. Look in T3 before retrying, in case the thread did start.";
+  const STARTING = { status: 409, code: "invalid_action", message: "A thread is still starting in T3 for this chain. Press again once it has started or failed." };
+
+  const startDiscuss = (ctx: Ctx, id: ReviewId, text = "Is 20 the right limit?", about: ChainAnchor = ABOUT) => ui<{ chain: number }>(ctx, "POST", `/v1/ui/reviews/${id}/discuss`, { about, text });
+  /** The user's Discuss in T3 in a new chain, once T3 has answered. */
+  const discussed = async (ctx: Ctx, id: ReviewId, text?: string, about?: ChainAnchor) => {
+    const started = await good(startDiscuss(ctx, id, text, about));
+    await ctx.server.service.idle();
+    return started;
+  };
+  const discuss = async (ctx: Ctx, id: ReviewId, chain: number, text = "") => {
+    await act(ctx, id, { kind: "discuss_chain", chain: chain as ChainN, text });
+    await ctx.server.service.idle();
+  };
+  /** A chain's state, its disposable thread and its entries' kinds, as the item's page draws them. */
+  const chainOf = async (ctx: Ctx, id: ReviewId, chain = 1) => {
+    const c = (await itemView(ctx, id, ITEM)).chains.find((one) => one.n === chain);
+    return [c?.state, c?.discuss, c?.entries.map((entry) => entry.kind)];
+  };
+  const ending = (ctx: Ctx) => `\nIf \`review\` is not on your PATH, run it as \`node "${cliPath()}"\`.\nSet REVIEW_HOME=${resolve(ctx.home)} on every review command.`;
+  const rules = (id: ReviewId) =>
+    [
+      "This thread is for talk. Change no code, and write nothing to the review.",
+      "What the user decides reaches the code through a request they write in Review Assistant.",
+      "The user settles this thread themselves, so leave it open.",
+      `\`review context ${id}\` reads the chain again.`,
+    ].join("\n");
+
+  it("starts a new chain with the words as a comment, and a thread titled DISP with no worktree whose first message carries the chain", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    expect(await discussed(ctx, id, "  Is 20 the right\nlimit?  ")).toEqual({ chain: 1 });
+
+    const tip = (await view(ctx, id)).tipCheckout;
+    expect(ctx.bridge.started.map((s) => [s.title, s.worktree])).toEqual([["DISP - Is 20 the right limit?", null]]);
+    expect(ctx.bridge.started[0]?.message).toBe(
+      [
+        `[review] review ${id} · chain 1 · discuss`,
+        "The user wants to talk this chain through with you before they decide what to ask for.",
+        "",
+        'The chain is about item app-constants, "Constants grow a fourth".',
+        'The user selected this under "Summary" in item app-constants:',
+        "",
+        "> What changed.",
+        "",
+        "The chain so far, oldest first:",
+        "",
+        "The user commented:",
+        "",
+        "> Is 20 the right",
+        "> limit?",
+        "",
+        `Read in ${tip}, which has feature out. Change no file.`,
+        "",
+        rules(id),
+        "",
+        "Handle with the use-review skill: talk with the user in this thread.",
+      ].join("\n") + ending(ctx),
+    );
+    // A chain started by Discuss reads Open. Its thread is no thread of the review, its chain is in no round, and T3 is
+    // asked for its link and nothing else, now or on a poll.
+    expect(await chainOf(ctx, id)).toEqual(["open", { kind: "started", link: LINK(STARTED) }, ["comment"]]);
+    await ctx.server.service.pollAsks();
+    await ctx.server.service.pollRounds();
+    const v = await view(ctx, id);
+    expect([ctx.bridge.linked, ctx.bridge.asked, ctx.bridge.sent, v.threads, v.rounds]).toEqual([[STARTED], [], [], [], { open: [], underway: [] }]);
+    expect(rows(ctx, "SELECT chain_n, n, thread_id, link, error FROM disposable")).toEqual([{ chain_n: 1, n: 1, thread_id: STARTED, link: LINK(STARTED), error: null }]);
+  });
+
+  it("says what a chain about the whole item or the review is about, and who wrote each entry", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    await good(ui(ctx, "POST", `/v1/ui/reviews/${id}/chains`, { about: { kind: "item", item: ITEM }, text: "Name the limit." }));
+    await discussed(ctx, id, "Talk about the review.", { kind: "review" });
+    await discuss(ctx, id, 1);
+    const [review, item] = ctx.bridge.started.map((s) => s.message.split("\n"));
+    expect(review?.slice(3, 9)).toEqual(["The chain is about the review as a whole.", "", "The chain so far, oldest first:", "", "The user commented:", ""]);
+    expect(item?.slice(3, 9)).toEqual(['The chain is about item app-constants, "Constants grow a fourth" as a whole.', "", "The chain so far, oldest first:", "", "The user asked for a change:", ""]);
+    expect(ctx.bridge.started.map((s) => s.title)).toEqual(["DISP - Talk about the review.", "DISP - Name the limit."]);
+  });
+
+  it("starts one on the chain so far with no words, keeping its approval, and one with words that go in as a comment and clear it, which the chain shows", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    await good(ui(ctx, "POST", `/v1/ui/reviews/${id}/chains`, { about: ABOUT, text: "Name the limit." }));
+    await act(ctx, id, { kind: "approve_chain", chain: 1 as ChainN });
+    await discuss(ctx, id, 1, "  ");
+    expect(await chainOf(ctx, id)).toEqual(["approved", { kind: "started", link: LINK(STARTED) }, ["request"]]);
+    expect(ctx.bridge.started[0]?.message).toContain("The chain so far, oldest first:\n\nThe user asked for a change:\n\n> Name the limit.\n");
+
+    await discuss(ctx, id, 1, "Why 20?");
+    // The request stays in the open round. Starting a thread moves no chain's state.
+    expect(await chainOf(ctx, id)).toEqual(["open", { kind: "started", link: LINK(SECOND) }, ["request", "comment"]]);
+    expect(ctx.bridge.started[1]?.message).toContain("The user asked for a change:\n\n> Name the limit.\n\nThe user commented:\n\n> Why 20?\n");
+    expect((await view(ctx, id)).rounds.open.map((row) => row.chain)).toEqual([1]);
+    // The earlier thread stays in T3, and the app still knows it as the chain's.
+    expect([(await contextOf(ctx, id, STARTED)).discuss?.n, (await contextOf(ctx, id, SECOND)).discuss?.n]).toEqual([1, 1]);
+    expect(rows(ctx, "SELECT n, thread_id FROM disposable ORDER BY n")).toEqual([
+      { n: 1, thread_id: STARTED },
+      { n: 2, thread_id: SECOND },
+    ]);
+  });
+
+  it("quotes the newest entries that fit in its first message, and says how many earlier ones review context has", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    await good(ui(ctx, "POST", `/v1/ui/reviews/${id}/chains`, { about: ABOUT, text: "a".repeat(4000) }));
+    await act(ctx, id, { kind: "request_chain", chain: 1 as ChainN, text: "b".repeat(4000) });
+    await act(ctx, id, { kind: "request_chain", chain: 1 as ChainN, text: "c".repeat(4000) });
+    await discuss(ctx, id, 1, "Short.");
+    const message = ctx.bridge.started[0]?.message ?? "";
+    expect([message.includes("a".repeat(4000)), message.includes("b".repeat(4000)), message.includes("c".repeat(4000)), message.includes("> Short.")]).toEqual([false, false, true, true]);
+    expect(message).toContain(`The chain so far, oldest first:\n\n2 earlier entries are left out here. \`review context ${id}\` prints the whole chain.\n\nThe user asked for a change:\n\n> ccc`);
+  });
+
+  it("reads starting while T3 answers, refusing another press, failed with T3's reason, and starts again on Retry with the chain so far", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    ctx.bridge.startMode = "hang";
+    await good(startDiscuss(ctx, id));
+    await vi.waitFor(() => expect(ctx.bridge.held).toBe(1), 10_000);
+    expect(await chainOf(ctx, id)).toEqual(["open", { kind: "starting" }, ["comment"]]);
+    // A second start would leave the first with no row to answer, so the press waits, and its words go nowhere.
+    expect([await refused(ctx, id, { kind: "discuss_chain", chain: 1, text: "" }), await refused(ctx, id, { kind: "discuss_chain", chain: 1, text: "And?" })]).toEqual([STARTING, STARTING]);
+    expect(rows(ctx, "SELECT count(*) AS n FROM chain_entry")).toEqual([{ n: 1 }]);
+    ctx.bridge.startMode = "fail";
+    ctx.bridge.release();
+    await ctx.server.service.idle();
+    expect(await chainOf(ctx, id)).toEqual(["open", { kind: "failed", error: "t3 did not answer within 15 s" }, ["comment"]]);
+
+    ctx.bridge.startMode = "deliver";
+    await discuss(ctx, id, 1);
+    expect(await chainOf(ctx, id)).toEqual(["open", { kind: "started", link: LINK(STARTED) }, ["comment"]]);
+    expect(ctx.bridge.started.map((s) => s.title)).toEqual(["DISP - Is 20 the right limit?"]);
+  });
+
+  it("reads a start the app closed during as failed, with a note to look in T3 first, and asks T3 for a missing link as the app starts", async () => {
+    let ctx = await setup();
+    const id = await seeded(ctx);
+    ctx.bridge.linkAnswers = false;
+    await discussed(ctx, id);
+    expect(await chainOf(ctx, id)).toEqual(["open", { kind: "started", link: null }, ["comment"]]);
+    ctx.bridge.startMode = "hang";
+    await good(startDiscuss(ctx, id, "Another one."));
+    await vi.waitFor(() => expect(ctx.bridge.held).toBe(1), 10_000);
+
+    ctx.bridge.linkAnswers = true;
+    ctx = await restarted(ctx);
+    ctx.bridge.startMode = "deliver";
+    ctx.bridge.release();
+    await ctx.server.service.idle();
+    expect([await chainOf(ctx, id, 1), await chainOf(ctx, id, 2)]).toEqual([
+      ["open", { kind: "started", link: LINK(STARTED) }, ["comment"]],
+      ["open", { kind: "failed", error: CLOSED }, ["comment"]],
+    ]);
+    // T3 did start the second. The app that asked is gone, and the one running now stores nothing of it.
+    expect(rows(ctx, "SELECT chain_n, thread_id, error FROM disposable ORDER BY chain_n")).toEqual([
+      { chain_n: 1, thread_id: STARTED, error: null },
+      { chain_n: 2, thread_id: null, error: CLOSED },
+    ]);
+  });
+
+  it("starts no thread for a review settled while git was read for it, and says so", async () => {
+    const slow = new TestGit();
+    const ctx = await setup(slow);
+    const id = await seeded(ctx);
+    await good(ui(ctx, "POST", `/v1/ui/reviews/${id}/chains`, { about: ABOUT, text: "Name the limit." }));
+    // Only the clock is faked, so the press takes a reading of its own rather than the one the chain's start left.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    vi.setSystemTime(Date.now() + 2000);
+    const held = slow.holdNext();
+    const pressing = ctx.server.service.act(id, { kind: "discuss_chain", chain: 1 as ChainN, text: "" });
+    await held.asked;
+    vi.setSystemTime(Date.now() + 2000);
+    await act(ctx, id, { kind: "settle", settled: true });
+    held.letGo();
+    await pressing;
+    await ctx.server.service.idle();
+    expect([ctx.bridge.started, await chainOf(ctx, id)]).toEqual([[], ["open", { kind: "failed", error: "The review was settled before the thread started." }, ["request"]]]);
+  });
+
+  it("refuses Discuss on a chain the review lacks, on a removed item's chain, with words too long or a new chain with none, and on a settled review", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    await discussed(ctx, id);
+    const usage = { status: 400, code: "usage", message: "words in a chain are 1 to 4,000 characters" };
+    expect([
+      await refused(ctx, id, { kind: "discuss_chain", chain: 9, text: "" }),
+      await refused(ctx, id, { kind: "discuss_chain", chain: 1, text: "x".repeat(4001) }),
+      await bad(startDiscuss(ctx, id, " ")),
+    ]).toEqual([{ status: 404, code: "not_found", message: `review ${id} has no chain 9` }, usage, usage]);
+
+    await act(ctx, id, { kind: "settle", settled: true });
+    expect([await refused(ctx, id, { kind: "discuss_chain", chain: 1, text: "" }), await bad(startDiscuss(ctx, id))]).toEqual([SETTLED, SETTLED]);
+    await act(ctx, id, { kind: "settle", settled: false });
+
+    await good(agent(ctx, "POST", `/v1/agent/reviews/${id}/remove`, { thread: null, items: [ITEM] }));
+    const gone = { status: 409, code: "invalid_action", message: "This chain's item was removed from the review, so the chain takes no more words." };
+    expect([await refused(ctx, id, { kind: "discuss_chain", chain: 1, text: "" }), await refused(ctx, id, { kind: "discuss_chain", chain: 1, text: "Still?" })]).toEqual([gone, gone]);
+    expect(ctx.bridge.started.length).toBe(1);
+  });
+
+  it("sends a disposable thread nothing when the review is settled or brought back, and keeps its line and link", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    await discussed(ctx, id);
+    await act(ctx, id, { kind: "settle", settled: true });
+    await ctx.server.service.idle();
+    expect(await chainOf(ctx, id)).toEqual(["open", { kind: "started", link: LINK(STARTED) }, ["comment"]]);
+    await act(ctx, id, { kind: "settle", settled: false });
+    await ctx.server.service.idle();
+    expect([ctx.bridge.sent, ctx.logged, await chainOf(ctx, id)]).toEqual([[], [], ["open", { kind: "started", link: LINK(STARTED) }, ["comment"]]]);
+  });
+
+  describe("a disposable thread", () => {
+    it("is given its chain by review context, with a next that says to answer the user in the thread", async () => {
+      const ctx = await setup();
+      const id = await seeded(ctx);
+      await discussed(ctx, id);
+      const context = await contextOf(ctx, id, STARTED);
+      expect([context.thread, context.dive, context.rounds, context.ask, context.item?.id, context.next]).toEqual([null, null, null, null, ITEM, ["Answer the user in this T3 thread."]]);
+      expect(context.discuss).toEqual({
+        n: 1,
+        about: ABOUT,
+        itemTitle: "Constants grow a fourth",
+        entries: [{ kind: "comment", seq: 1, text: "Is 20 the right limit?", at: expect.any(String) }],
+        gone: false,
+        readIn: { kind: "checkout", path: context.tipCheckout },
+      });
+      await act(ctx, id, { kind: "settle", settled: true });
+      const settled = await contextOf(ctx, id, STARTED);
+      expect([settled.discuss?.n, settled.next]).toEqual([1, []]);
+    });
+
+    it("is refused every command that writes, settled or not, and pulls as any thread does", async () => {
+      const ctx = await setup();
+      const id = await seeded(ctx);
+      await discussed(ctx, id);
+      const writes = () =>
+        Promise.all([
+          bad(agent(ctx, "POST", `/v1/agent/reviews/${id}/reply`, { thread: STARTED, chain: 1, text: "Done." })),
+          bad(agent(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread: STARTED, files: { "review.json": manifest(id, undefined, ["app-constants", "rename-helper"]) } })),
+          bad(agent(ctx, "POST", `/v1/agent/reviews/${id}/remove`, { thread: STARTED, items: ["rename-helper"] })),
+          bad(agent(ctx, "POST", `/v1/agent/reviews/${id}/ask`, { thread: STARTED, question: "Which?", options: [] })),
+          bad(agent(ctx, "POST", `/v1/agent/reviews/${id}/dive`, { thread: STARTED, text: "{}" })),
+        ]);
+      expect(await writes()).toEqual([TALK, TALK, TALK, TALK, TALK]);
+      expect((await good(agent<PullResult>(ctx, "GET", `/v1/agent/reviews/${id}/pull`))).items).toEqual(["app-constants", "rename-helper"]);
+      await act(ctx, id, { kind: "settle", settled: true });
+      expect(await writes()).toEqual([TALK, TALK, TALK, TALK, TALK]);
+      expect(rows(ctx, "SELECT kind FROM chain_entry")).toEqual([{ kind: "comment" }]);
+    });
+
+    it("is still one after a later press starts another: context serves it its chain, and reply, commit and remove refuse it", async () => {
+      const ctx = await setup();
+      const id = await seeded(ctx);
+      await discussed(ctx, id);
+      await discuss(ctx, id, 1, "Why 20?");
+      const replaced = await contextOf(ctx, id, STARTED);
+      expect([replaced.thread, replaced.discuss?.n, replaced.discuss?.entries.map((entry) => entry.text), replaced.next]).toEqual([
+        null,
+        1,
+        ["Is 20 the right limit?", "Why 20?"],
+        ["Answer the user in this T3 thread."],
+      ]);
+      expect(
+        await Promise.all([
+          bad(agent(ctx, "POST", `/v1/agent/reviews/${id}/reply`, { thread: STARTED, chain: 1, text: "Done." })),
+          bad(agent(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread: STARTED, files: { "review.json": manifest(id, undefined, ["app-constants", "rename-helper"]) } })),
+          bad(agent(ctx, "POST", `/v1/agent/reviews/${id}/remove`, { thread: STARTED, items: ["rename-helper"] })),
+        ]),
+      ).toEqual([TALK, TALK, TALK]);
+      expect([rows(ctx, "SELECT kind FROM chain_entry"), (await view(ctx, id)).items.map((item) => item.id)]).toEqual([[{ kind: "comment" }, { kind: "comment" }], ["app-constants", "rename-helper"]]);
+    });
+  });
+});

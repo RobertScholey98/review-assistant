@@ -21,10 +21,12 @@ Pick the branch that matches the turn:
 - For one that ends `· dive <n> · dropped`, settle this T3 thread with T3's thread-organize tool, run no `review` command, and reply in one line.
 - A turn in a dive's thread with no `[review]` line is the user writing in T3. Treat it as `· words`.
 - For a turn whose first line ends `· chain <n> · ask`, follow **Answer an Ask**. This thread is the comment chain's own, and the user asked it a question.
+- For a turn whose first line ends `· chain <n> · discuss`, follow **Discuss a chain**. This thread is for talk, and the user wants to talk the chain through.
+- A turn in a disposable thread with no `[review]` line is the user writing in T3: follow **Discuss a chain** for a later turn.
 - For "write a review of <branch>" or "make a review guide", with no `[review]` line, follow **Start a review**.
 - For "pick up the review thread on <item>", with no `[review]` line, follow **Take over a thread**.
 
-Every other branch runs `review` commands. Read [the review loop](references/review-loop.md) before the first one. It holds the command reference, the working copy, what each thread mode allows, and what to do with each error and warning. **Answer a dive** and **Answer an Ask** are the exceptions. The user is waiting on them, so their steps give each command in full, and the loop reference is for a command that fails.
+Every other branch runs `review` commands. Read [the review loop](references/review-loop.md) before the first one. It holds the command reference, the working copy, what each thread mode allows, and what to do with each error and warning. **Answer a dive** and **Answer an Ask** are the exceptions. The user is waiting on them, so their steps give each command in full, and the loop reference is for a command that fails. **Discuss a chain** writes nothing, and its one command, `review context`, is given there.
 
 ## Working contract
 
@@ -132,6 +134,19 @@ The user asked a question in a comment chain, and the app sent it to this thread
 5. Settle this T3 thread with T3's thread-organize tool. Call `t3_thread_organize` with the action `settle`. Reply in one line, "Answered on chain `<n>`." If the tool is not available, say so in that line.
 
 A later Ask in the same chain arrives as a new turn in this thread, with the same first line, and the thread may be settled by then. The turn opens it again. Go back to step 2. If `review reply` answers `invalid_action`, the chain takes nothing more from this thread. Do what its message says, then settle this T3 thread and stop. The loop reference's **An Ask** lists what the app refuses this thread.
+
+## Discuss a chain
+
+The user pressed Discuss in T3 on a comment chain, and the app started this thread to talk it through with them before they decide what to ask for. The first message carries the chain so far. This thread is for talk: it reads code, changes none, and writes nothing to the review.
+
+1. If the message gives a `node "<path>"` form of the command or names `REVIEW_HOME`, use them on every `review` command. This step is done when you have the command you will run.
+2. Read the code where the message says. When it names a checkout, cd there and read. When no checkout has the tip out, read with the `git show` and `git grep` commands it gives. Leave every file as it is and commit nothing.
+3. Answer the user in this thread, outright, in a few sentences, with Markdown where it helps, and write it to [the voice rules](references/voice.md#voice). Give them what they need to decide. The decision is theirs.
+4. Leave this T3 thread open. The user settles it themselves.
+
+Each later turn in this thread is the user writing, with no `[review]` line. Answer it as step 3 does. Run `review context <id>` when the chain may have moved on since the first message, or when the message said earlier entries were left out. It prints the chain, where to read the code, and this thread's rules.
+
+When the user decides on a change, tell them to write it as a request in the chain in Review Assistant. A change reaches the code only that way. Every `review` command that writes (`reply`, `commit`, `remove`, `ask` and `dive`) exits 1 with `invalid_action` from this thread, so run none. When the review is settled, `review context` says so. Keep answering the user, and leave the thread open.
 
 ## Start a review
 

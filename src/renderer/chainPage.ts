@@ -5,7 +5,7 @@
  * `Rounds.tsx` measure and draw from these.
  */
 import { noTipCheckout, roundRetries, roundWords } from "../core/machines";
-import { SECTION_HEADING, type AskStatus, type ChainEntry, type ChainN, type ChainView, type DiveSpot, type ItemAnchor, type ItemId, type RoundChain, type RoundView, type SectionId } from "../core/types";
+import { SECTION_HEADING, type AskStatus, type ChainEntry, type DisposableThread, type ChainN, type ChainView, type DiveSpot, type ItemAnchor, type ItemId, type RoundChain, type RoundView, type SectionId } from "../core/types";
 import { plainProse } from "../core/voice";
 import { line, quoteLine, waitClock, type PhaseLine } from "./divePage";
 
@@ -123,13 +123,56 @@ export type Confirm = "ask" | "request";
 
 /**
  * What each confirm takes and says: its chord as the window shows it and as `aria-keyshortcuts` names it, the step a
- * refused start names, the action that adds it to a chain, and what a screen reader is told once the server has it.
+ * refused start names, the call that starts a chain with it, the action that adds it to a chain, and what a screen
+ * reader is told once the server has it.
  * Ctrl+Enter sends a request, as a box everywhere else sends.
  */
 export const CONFIRM = {
-  ask: { chord: "Alt+Enter", keys: "Alt+Enter", start: "question", action: "ask_chain", added: "Question asked", addedTo: "Your question was added to the comment." },
-  request: { chord: "Ctrl+Enter", keys: "Control+Enter Meta+Enter", start: "comment", action: "request_chain", added: "Comment added", addedTo: "Your words were added to the comment." },
-} as const satisfies Record<Confirm, { readonly chord: string; readonly keys: string; readonly start: string; readonly action: string; readonly added: string; readonly addedTo: string }>;
+  ask: { chord: "Alt+Enter", keys: "Alt+Enter", start: "question", starts: "startAsk", action: "ask_chain", added: "Question asked", addedTo: "Your question was added to the comment." },
+  request: { chord: "Ctrl+Enter", keys: "Control+Enter Meta+Enter", start: "comment", starts: "startChain", action: "request_chain", added: "Comment added", addedTo: "Your words were added to the comment." },
+} as const satisfies Record<Confirm, { readonly chord: string; readonly keys: string; readonly start: string; readonly starts: StartCall; readonly action: string; readonly added: string; readonly addedTo: string }>;
+
+/** The `Api` call that starts a chain with a press. */
+type StartCall = "startAsk" | "startChain" | "startDiscuss";
+
+/**
+ * What Discuss in T3 says, as `CONFIRM` holds what the two confirms say: its button, the step a refused start names, the
+ * calls that start it in a new chain and on a chain, and what a screen reader is told once the server has it. `addedTo`
+ * follows words added to a chain, and `soFar` a press on a chain's empty box. It has no chord. Once a chain's thread has
+ * started, the button reads `again` with the hint `againHint`.
+ */
+export const DISCUSS = {
+  label: "Discuss in T3",
+  again: "New discussion",
+  againHint: "Starts another T3 thread. The earlier one stays in T3.",
+  start: "discussion",
+  starts: "startDiscuss",
+  action: "discuss_chain",
+  added: "Comment added",
+  starting: "A thread is starting in T3 to discuss it.",
+  addedTo: "Your words were added to the comment, and a thread is starting in T3 to discuss it.",
+  soFar: "A thread is starting in T3 to discuss the comment so far.",
+} as const;
+
+/** What the user pressed in a box: one of the two confirms, or Discuss in T3. */
+export type Press = Confirm | "discuss";
+
+/** What a press starts a chain with or adds to one, and what it says, from `CONFIRM` or `DISCUSS`. */
+export const pressWords = (as: Press) => (as === "discuss" ? DISCUSS : CONFIRM[as]);
+
+/** What a screen reader is told once words are added to a chain, or once Discuss in T3 on its empty box is taken. */
+export const addedLine = (as: Press, text: string): string => (as === "discuss" && text === "" ? DISCUSS.soFar : pressWords(as).addedTo);
+
+/**
+ * Whether Discuss in T3 is on in a box, from its words and its chain's disposable thread, or null for a box that would
+ * start a new chain. It is on with words, or with the box empty on a chain, which starts the thread on the chain so far.
+ * It is off while the chain's thread starts, since the server refuses a second start then.
+ */
+export const discussOn = (words: string, thread: DisposableThread["kind"] | null): boolean => thread !== "starting" && (words.trim() !== "" || thread !== null);
+
+/** What Discuss in T3 reads in a box, and its hint, from the box's chain's disposable thread, or null for a new chain. */
+export const discussButton = (thread: DisposableThread["kind"] | null): { readonly label: string; readonly hint: string | null } =>
+  thread === "started" ? { label: DISCUSS.again, hint: DISCUSS.againHint } : { label: DISCUSS.label, hint: null };
 
 /** The confirm a key press in a box asks for, or null. AltGr reads as Ctrl and Alt together, so it asks for neither. */
 export function chordOf(keys: Pick<KeyboardEvent, "key" | "shiftKey" | "altKey" | "ctrlKey" | "metaKey">): Confirm | null {
@@ -140,9 +183,10 @@ export function chordOf(keys: Pick<KeyboardEvent, "key" | "shiftKey" | "altKey" 
 }
 
 /** What a screen reader is told once a chain starts: where its card or marker sits, or that it sits under Comments. */
-export function startedLine(as: Confirm, section: SectionId | null, layout: ChainLayout): string {
-  const { added } = CONFIRM[as];
-  return section === null ? `${added} under Comments.` : `${added}. Its ${layout === "margin" ? "card" : "marker"} sits by ${SECTION_HEADING[section]}.`;
+export function startedLine(as: Press, section: SectionId | null, layout: ChainLayout): string {
+  const { added } = pressWords(as);
+  const placed = section === null ? `${added} under Comments.` : `${added}. Its ${layout === "margin" ? "card" : "marker"} sits by ${SECTION_HEADING[section]}.`;
+  return as === "discuss" ? `${placed} ${DISCUSS.starting}` : placed;
 }
 
 /** Who wrote an entry of a chain, and what kind of words it is. */
@@ -303,6 +347,27 @@ export function askLine(chain: Pick<ChainView, "ask" | "entries">, now: number, 
       return shown("The thread's run failed before it answered", "danger", {}, atRest);
     case "lost":
       return shown("T3 no longer has this question's thread. Retry starts a new one.", "danger", {}, atRest);
+  }
+}
+
+/** The line a chain's disposable thread shows, and what it offers: the thread's page in T3, and Retry. */
+export type DiscussLine = PhaseLine & { readonly link: string | null; readonly retry: boolean };
+
+/**
+ * What a chain's disposable thread is doing, as an Ask's line says it, or null for a chain with none. A started thread
+ * offers Open in T3 once T3 gave its link, and a settled review keeps it. A failed start gives T3's reason, and offers
+ * Retry, which starts again on the chain so far, except on a settled review.
+ */
+export function discussLine(discuss: DisposableThread, settled: boolean): DiscussLine | null {
+  switch (discuss.kind) {
+    case "none":
+      return null;
+    case "starting":
+      return { ...line("Starting a thread in T3", "muted", { spins: true }), link: null, retry: false };
+    case "started":
+      return { ...line("Discussion started in T3", "muted", { icon: "talk" }), link: discuss.link, retry: false };
+    case "failed":
+      return { ...line(`The thread couldn't start: ${discuss.error}`, "danger"), link: null, retry: !settled };
   }
 }
 

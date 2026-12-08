@@ -12,6 +12,7 @@ import type {
   Chapter,
   ChapterN,
   Delivery,
+  DiscussFacts,
   DiveContent,
   DiveFacts,
   DiveN,
@@ -213,6 +214,24 @@ const MIGRATIONS: readonly Migration[] = [
   ALTER TABLE chain_entry ADD COLUMN sent_at TEXT CHECK(sent_at IS NULL OR kind = 'ask');
   ALTER TABLE chain_entry ADD COLUMN send_error TEXT CHECK(send_error IS NULL OR (kind = 'ask' AND sent_at IS NULL));
   `,
+  // A disposable thread: one row for each press of Discuss in T3 on a chain, kept after a later press, so every thread
+  // the app ever started for talk is known as one. A row with neither an id nor an error is a start on its way, which the
+  // next open fails if the app closed first.
+  `
+  CREATE TABLE disposable(
+    review_id TEXT NOT NULL,
+    chain_n INTEGER NOT NULL,
+    n INTEGER NOT NULL,
+    thread_id TEXT UNIQUE,
+    link TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(review_id, chain_n, n),
+    FOREIGN KEY(review_id, chain_n) REFERENCES chain(review_id, n),
+    CHECK(thread_id IS NULL OR error IS NULL),
+    CHECK(link IS NULL OR thread_id IS NOT NULL)
+  );
+  `,
 ];
 
 type Row = Record<string, unknown>;
@@ -373,6 +392,8 @@ export type ChainRow = {
   readonly facts: ChainFacts;
   /** The T3 thread that answers the chain's Asks. */
   readonly ask: AskThread;
+  /** The chain's latest disposable thread, as its row stores it. */
+  readonly discuss: DiscussFacts;
 };
 
 export type NewChain = Pick<ChainRow, "review" | "n" | "anchor" | "createdAt">;
@@ -392,7 +413,7 @@ const roundOf = (r: Row): RoundRow => ({
 const SENDING = "sent_at IS NULL AND send_error IS NULL";
 
 /** An entry to add to the end of a chain's log. Each of the user's requests starts in the open round, and an agent's reply names its thread. */
-export type NewChainEntry = { readonly kind: "request" | "ask"; readonly text: string } | { readonly kind: "reply"; readonly text: string; readonly by: ReplyBy };
+export type NewChainEntry = { readonly kind: "comment" | "request" | "ask"; readonly text: string } | { readonly kind: "reply"; readonly text: string; readonly by: ReplyBy };
 
 /** A guard on a write to an Ask's delivery: its chain's Ask thread is still the one named. */
 const SAME_ASK_THREAD = "EXISTS (SELECT 1 FROM chain c WHERE c.review_id = chain_entry.review_id AND c.n = chain_entry.chain_n AND c.ask_thread_id = ?)";
@@ -445,8 +466,20 @@ const askThreadOf = (r: Row): AskThread => {
   return thread === null ? { kind: "none", error: strOrNull(r.ask_start_error) } : { kind: "started", thread, link: strOrNull(r.ask_link) };
 };
 
-/** A chain from its row and its log's rows in `seq` order. */
-const chainOf = (r: Row, entries: readonly Row[]): ChainRow => ({
+/** A chain's latest disposable thread, or none before Discuss in T3 is pressed. */
+const discussOf = (d: Row | undefined): DiscussFacts =>
+  d === undefined
+    ? { at: null, thread: null, link: null, error: null }
+    : { at: str(d.created_at), thread: strOrNull(d.thread_id) as ThreadId | null, link: strOrNull(d.link), error: strOrNull(d.error) };
+
+/** Picks each chain's latest disposable thread from the table named `d`. */
+const LATEST_DISPOSABLE = "d.n = (SELECT MAX(x.n) FROM disposable x WHERE x.review_id = d.review_id AND x.chain_n = d.chain_n)";
+
+/** A guard on a write to a disposable thread: T3 has not answered its start. */
+const UNANSWERED = "thread_id IS NULL AND error IS NULL";
+
+/** A chain from its row, its log's rows in `seq` order, and its latest disposable thread's row. */
+const chainOf = (r: Row, entries: readonly Row[], disposable: Row | undefined): ChainRow => ({
   review: str(r.review_id) as ReviewId,
   n: num(r.n) as ChainN,
   anchor: anchorOf(r),
@@ -454,6 +487,7 @@ const chainOf = (r: Row, entries: readonly Row[]): ChainRow => ({
   createdAt: str(r.created_at),
   facts: { approvedAt: strOrNull(r.approved_at), entries: entries.map(entryOf) },
   ask: askThreadOf(r),
+  discuss: discussOf(disposable),
 });
 
 const ITEM_COLUMNS = `i.id, i.position, i.revision, r.hash, r.described_rev, r.thread_n, r.note, r.created_at`;
@@ -612,7 +646,7 @@ export class Store {
   /** Every row the review has, in each table that holds any. Its project stays, and so do the images. */
   deleteReview(id: ReviewId): void {
     // A log's rows go before what they belong to, and those before the review, as their foreign keys ask.
-    for (const table of ["round", "chain_entry", "chain", "dive_turn", "dive", "thread", "draft", "verdict", "item_revision", "item", "chapter"]) this.#run(`DELETE FROM ${table} WHERE review_id = ?`, id);
+    for (const table of ["round", "chain_entry", "disposable", "chain", "dive_turn", "dive", "thread", "draft", "verdict", "item_revision", "item", "chapter"]) this.#run(`DELETE FROM ${table} WHERE review_id = ?`, id);
     this.#run("DELETE FROM review WHERE id = ?", id);
   }
 
@@ -1000,7 +1034,9 @@ export class Store {
   }
   chain(review: ReviewId, n: ChainN): ChainRow | null {
     const r = this.#get("SELECT * FROM chain WHERE review_id = ? AND n = ?", review, n);
-    return r === undefined ? null : chainOf(r, this.#all("SELECT * FROM chain_entry WHERE review_id = ? AND chain_n = ? ORDER BY seq", review, n));
+    if (r === undefined) return null;
+    const entries = this.#all("SELECT * FROM chain_entry WHERE review_id = ? AND chain_n = ? ORDER BY seq", review, n);
+    return chainOf(r, entries, this.#get(`SELECT d.* FROM disposable d WHERE d.review_id = ? AND d.chain_n = ? AND ${LATEST_DISPOSABLE}`, review, n));
   }
   /** An item's chains, by number, without those of an earlier item of the same id that was removed. */
   itemChains(review: ReviewId, item: ItemId): ChainRow[] {
@@ -1018,7 +1054,11 @@ export class Store {
       log.push(r);
       entries.set(num(r.chain_n), log);
     }
-    return this.#all(`SELECT c.* FROM chain c WHERE ${where} ORDER BY c.n`, ...args).map((r) => chainOf(r, entries.get(num(r.n)) ?? []));
+    const latest = new Map<number, Row>();
+    for (const d of this.#all(`SELECT d.* FROM disposable d JOIN chain c ON c.review_id = d.review_id AND c.n = d.chain_n WHERE (${where}) AND ${LATEST_DISPOSABLE}`, ...args)) {
+      latest.set(num(d.chain_n), d);
+    }
+    return this.#all(`SELECT c.* FROM chain c WHERE ${where} ORDER BY c.n`, ...args).map((r) => chainOf(r, entries.get(num(r.n)) ?? [], latest.get(num(r.n))));
   }
   /** Adds an entry to the end of a chain's log. */
   insertChainEntry(review: ReviewId, n: ChainN, entry: NewChainEntry, at: string): void {
@@ -1120,6 +1160,42 @@ export class Store {
       unsent,
       ...args,
     );
+  }
+
+  // ---- disposable threads ----
+
+  /** The review's chain this disposable thread discusses, whichever press of Discuss in T3 started it. */
+  chainByDisposable(review: ReviewId, thread: ThreadId): ChainRow | null {
+    const r = this.#get("SELECT chain_n FROM disposable WHERE review_id = ? AND thread_id = ?", review, thread);
+    return r === undefined ? null : this.chain(review, num(r.chain_n) as ChainN);
+  }
+  /** The user pressed Discuss in T3: the chain's next disposable thread, with its start on the way. Answers its number. */
+  insertDisposable(review: ReviewId, chain: ChainN, at: string): number {
+    const n = (numOrNull(this.#get("SELECT MAX(n) AS n FROM disposable WHERE review_id = ? AND chain_n = ?", review, chain)?.n) ?? 0) + 1;
+    this.#run("INSERT INTO disposable(review_id, chain_n, n, created_at) VALUES (?, ?, ?, ?)", review, chain, n, at);
+    return n;
+  }
+  /** What T3 answered a disposable thread's start, while nothing has answered it. */
+  setDisposableThread(review: ReviewId, chain: ChainN, n: number, thread: ThreadId): boolean {
+    return this.#wrote(`UPDATE disposable SET thread_id = ? WHERE review_id = ? AND chain_n = ? AND n = ? AND ${UNANSWERED}`, thread, review, chain, n);
+  }
+  setDisposableError(review: ReviewId, chain: ChainN, n: number, error: string): boolean {
+    return this.#wrote(`UPDATE disposable SET error = ? WHERE review_id = ? AND chain_n = ? AND n = ? AND ${UNANSWERED}`, error, review, chain, n);
+  }
+  /** Stores a disposable thread's link, when it has none. */
+  setDisposableLink(review: ReviewId, thread: ThreadId, link: string): boolean {
+    return this.#wrote("UPDATE disposable SET link = ? WHERE review_id = ? AND thread_id = ? AND link IS NULL", link, review, thread);
+  }
+  /** Each chain's latest disposable thread that has an id and no link, in reviews not settled. The window shows no other. */
+  disposablesWithoutLink(): { readonly review: ReviewId; readonly thread: ThreadId }[] {
+    return this.#all(
+      `SELECT d.review_id, d.thread_id FROM disposable d WHERE d.thread_id IS NOT NULL AND d.link IS NULL AND ${LATEST_DISPOSABLE}
+       AND d.review_id IN (SELECT id FROM review WHERE settled_at IS NULL) ORDER BY d.review_id, d.chain_n`,
+    ).map((r) => ({ review: str(r.review_id) as ReviewId, thread: str(r.thread_id) as ThreadId }));
+  }
+  /** Gives every start on its way the note `error`, for an app that closed before T3 answered. */
+  failUnansweredDisposables(error: string): void {
+    this.#run(`UPDATE disposable SET error = ? WHERE ${UNANSWERED}`, error);
   }
 
   // ---- rounds ----
