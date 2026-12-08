@@ -597,11 +597,18 @@ export type ItemAnchor = Exclude<ChainAnchor, { readonly kind: "review" }>;
 
 /** One entry of a chain's log. The user writes comments, Asks and requests, and an agent writes replies. */
 export type ChainEntry =
-  | { readonly kind: "comment" | "ask"; readonly seq: number; readonly text: string; readonly at: string }
+  | { readonly kind: "comment"; readonly seq: number; readonly text: string; readonly at: string }
+  /** `delivery` is where the Ask stands with the chain's Ask thread. */
+  | { readonly kind: "ask"; readonly seq: number; readonly text: string; readonly at: string; readonly delivery: Delivery }
   /** `round` is the round that sent it, or null while it waits in the open round. */
   | { readonly kind: "request"; readonly seq: number; readonly text: string; readonly round: RoundN | null; readonly at: string }
-  /** `thread` is the review's thread that wrote it, or null for one written by no thread of the review. */
-  | { readonly kind: "reply"; readonly seq: number; readonly text: string; readonly thread: ThreadN | null; readonly at: string };
+  | { readonly kind: "reply"; readonly seq: number; readonly text: string; readonly by: ReplyBy; readonly at: string };
+
+/**
+ * Who wrote a reply, which says what it answers: the author, a thread of the review, answers the chain's requests, and
+ * the chain's Ask thread answers its Asks.
+ */
+export type ReplyBy = { readonly kind: "author"; readonly thread: ThreadN } | { readonly kind: "ask" };
 
 /** What a chain's rows store. The store builds it, and nothing else reads the columns. `chainState` in `machines.ts` derives the state. */
 export type ChainFacts = {
@@ -634,6 +641,20 @@ export type RoundStatus =
   /** Every request in it has a reply. */
   | { readonly kind: "answered" };
 
+/** What a chain's rows store of the T3 thread that answers its Asks. The store builds it with the chain's facts. */
+export type AskThread =
+  /** No thread. `error` is why its start failed, and null before one started or while one is on its way. */
+  | { readonly kind: "none"; readonly error: string | null }
+  /** `link` is the thread's page in T3, null until T3 gives one. */
+  | { readonly kind: "started"; readonly thread: ThreadId; readonly link: string | null };
+
+/**
+ * Where a chain's Asks stand, from their delivery, whether the Ask thread still owes any an answer, and the poller's
+ * last reading of its thread. `askStatus` in `machines.ts` derives it, and nothing stores it. It reads as a round does,
+ * and `blocked` is an agent that waits on the user in T3.
+ */
+export type AskStatus = RoundStatus | { readonly kind: "blocked" };
+
 /** A chain as the window draws it on its item. */
 export type ChainView = {
   readonly n: ChainN;
@@ -645,6 +666,11 @@ export type ChainView = {
    * or the chain has none. A chain whose round is unsent, stopped, failed or lost is open again, and this says why.
    */
   readonly round: { readonly n: RoundN; readonly status: RoundStatus } | null;
+  /**
+   * How the chain's Asks stand, and its thread's page in T3. Null for a chain with no Ask. A chain whose Ask was not
+   * sent, stopped, failed or was lost is open again, and this says why.
+   */
+  readonly ask: { readonly status: AskStatus; readonly link: string | null } | null;
   readonly createdAt: string;
   /** The other items the author's commits for this chain changed a file of, in the review's order. */
   readonly alsoChanged: readonly { readonly id: ItemId; readonly title: string }[];
@@ -665,7 +691,10 @@ export type RoundChain = {
   readonly item: { readonly id: ItemId; readonly title: string | null } | null;
   /** The start of the chain's latest request in the round, on one line. */
   readonly words: string;
+  /** The chain's state as the user reads it, which an answered Ask can make `waiting` while the round still owes it. */
   readonly state: ChainState;
+  /** Whether the round still owes the chain the author's reply. Always false in the open round, which asks nobody yet. */
+  readonly owed: boolean;
 };
 
 /** A sent round that is underway: a request in it has no reply yet. */
@@ -866,6 +895,10 @@ export type UserAction =
   | { readonly kind: "approve_chain"; readonly chain: ChainN }
   /** Takes a chain out of the open round. Its requests there become plain comments, and the chain stays. */
   | { readonly kind: "withdraw_chain"; readonly chain: ChainN }
+  /** The user's question in a chain, which the chain's Ask thread answers. Words in an approved chain clear the approval. */
+  | { readonly kind: "ask_chain"; readonly chain: ChainN; readonly text: string }
+  /** Sends a chain's latest Ask again when it was not sent, stopped, failed or was lost. A lost thread or a failed start gets a new thread. */
+  | { readonly kind: "retry_ask"; readonly chain: ChainN }
   /** Sends the open round to the review's author as one message, or starts an author with it. */
   | { readonly kind: "send_round" }
   /** Sends a round that is unsent, stopped, failed or lost again. */
@@ -961,6 +994,15 @@ export type AgentChain = {
   readonly trailer: string;
 };
 
+/** The chain the calling thread answers Asks in, when it is a chain's Ask thread. */
+export type AgentAsk = Pick<AgentChain, "n" | "about" | "itemTitle" | "entries"> & {
+  /** Every Ask since the Ask thread's last reply, oldest first. One reply answers them all. */
+  readonly questions: readonly string[];
+  /** Whether the chain's item was removed from the review, which leaves nothing to answer. */
+  readonly gone: boolean;
+  readonly readIn: DiveReadIn;
+};
+
 /** The rounds sent to the calling thread that still owe a reply, and the chains they ask about. */
 export type AgentRounds = {
   /** Oldest first. */
@@ -982,6 +1024,8 @@ export type AgentContext = {
   readonly dive: AgentDive | null;
   /** What the review's rounds ask of the calling thread, while it is the author and a round sent to it owes a reply. Null otherwise, and on a settled review. */
   readonly rounds: AgentRounds | null;
+  /** The chain whose Asks the calling thread answers. Null for a thread that is no chain's Ask thread. */
+  readonly ask: AgentAsk | null;
   /** The item `--item` named, or the calling thread's own, or its dive's. Null too for a thread whose own item was removed since it started. */
   readonly item: AgentItem | null;
   /** Changed files no item covers. */
@@ -1037,11 +1081,14 @@ export type RoundLeft =
   | { readonly kind: "behind"; readonly items: readonly ItemId[] }
   | { readonly kind: "finished" };
 
-/** What `review reply` answers: the reply was written, its `style` warnings, and what the rounds sent to the thread still need. */
+/**
+ * What `review reply` answers: the reply was written, its `style` warnings, and what the rounds sent to the thread still
+ * need. An Ask thread's reply answers its chain's Ask and leaves it nothing but to settle, which `ask` says.
+ */
 export type ReplyResult = {
   readonly chain: ChainN;
   readonly warnings: readonly Issue[];
-  readonly left: RoundLeft;
+  readonly left: RoundLeft | { readonly kind: "ask" };
 };
 
 /**

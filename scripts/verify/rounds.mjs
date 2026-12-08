@@ -139,7 +139,7 @@ export async function roundSteps({ app, page, t3, seed, env, shot, say, at, same
   }
   same([await popup.locator("[data-rounds-empty]").innerText(), await popup.locator("[data-underway]").count()], [EMPTY, 0], "the dropdown with nothing in it");
   await closeMenu();
-  same([await count.innerText(), await send.isDisabled()], ["0", true], "Send changes with an empty round");
+  await reads(async () => [await count.innerText(), await send.isDisabled()], ["0", true], "Send changes with an empty round");
   same(await blockedHint(), "Nothing to send. Comment on the item's words and press Request change", "Send changes' hint with an empty round");
   await say("taking every chain out of the open round empties the dropdown, which says how to make a request, and Send changes is off with a hint that says why");
 
@@ -147,7 +147,7 @@ export async function roundSteps({ app, page, t3, seed, env, shot, say, at, same
   const first = await comment(firstWords, firstAsk);
   const second = await comment(secondWords, secondAsk);
   await reads(() => count.innerText(), "2", "the count on Send changes");
-  same(await send.isDisabled(), false, "Send changes with two requests");
+  await reads(() => send.isDisabled(), false, "Send changes with two requests");
   await openMenu();
   same(await groups(), [[itemTitle, [firstAsk, secondAsk]]], "the dropdown's rows under their item's title");
   await shot("round-dropdown");
@@ -178,14 +178,15 @@ export async function roundSteps({ app, page, t3, seed, env, shot, say, at, same
   await popup.locator(`[data-round-row="${first}"] [data-round-take-out]`).click();
   await reads(groups, [[itemTitle, [secondAsk]]], "the dropdown once the first chain is out");
   await closeMenu();
-  same(await count.innerText(), "1", "the count once a chain is out of the round");
+  await reads(() => count.innerText(), "1", "the count once a chain is out of the round");
   await itemPage.locator(`[data-chain-marker="${first}"]`).click();
   await card(first).waitFor();
-  same(await cardWords(first), ["Open", [["You commented", firstAsk]]], "the chain taken out, its words a comment");
+  await reads(() => cardWords(first), ["Open", [["You commented", firstAsk]]], "the chain taken out, its words a comment");
   await page.keyboard.type(firstAgain);
   await page.keyboard.press("Control+Enter");
   await reads(() => count.innerText(), "2", "the count once the chain is requested again");
-  same(await cardWords(first), ["Open", [["You commented", firstAsk], ["You asked for a change", firstAgain]]], "the chain requested again");
+  // The count is in the header and the card draws the chain's own view, so the card can draw its new entry a moment later.
+  await reads(() => cardWords(first), ["Open", [["You commented", firstAsk], ["You asked for a change", firstAgain]]], "the chain requested again");
   await page.keyboard.press("Escape");
   await card(first).waitFor({ state: "detached" });
   await say("Take out drops a chain from the round and leaves its words as a comment, and new words in it request it again");

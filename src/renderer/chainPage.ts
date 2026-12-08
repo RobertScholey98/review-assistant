@@ -128,7 +128,7 @@ export function entryWho(entry: ChainEntry): string {
     case "request":
       return "You asked for a change";
     case "reply":
-      return "The author replied";
+      return entry.by.kind === "author" ? "The author replied" : "The Ask thread answered";
   }
 }
 
@@ -214,7 +214,8 @@ export function chainRoundLine(chain: Pick<ChainView, "state" | "round">): strin
 
 /** What a round underway is doing, as the header's Underway says it. A round that was not sent shows T3's reason under it. */
 export function underwayLine(round: RoundView): string {
-  const owed = round.chains.filter((chain) => chain.state === "open" || chain.state === "working").length;
+  // A chain whose Ask was answered reads waiting while the round still owes it, so the count is what the round owes.
+  const owed = round.chains.filter((chain) => chain.owed).length;
   const unanswered = `${owed} comment${owed === 1 ? "" : "s"} unanswered`;
   switch (round.status.kind) {
     case "sending":

@@ -7,7 +7,7 @@
 //   - it gives a reading-order group's why the validator's word limit
 //   - its dive limits and its table of sections are the validator's, and its worked dive lands with no warning
 //   - the limits it gives `review ask` and `review reply` and the caps it gives dive.json are the server's
-//   - it names every first line the app sends a dive's thread, and the first line of a round
+//   - it names every first line the app sends a dive's thread or a chain's Ask thread, and the first line of a round
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -143,7 +143,7 @@ const bundled = (name) => import(`${pathToFileURL(join(bundles, `${name}.mjs`)).
 const { parseWorkingCopy, parseDive, DIVE_MAX } = await bundled("workingCopy");
 const { BANNED_WORDS, LIMITS, WHY_WORDS, DIVE_LIMITS, styleFindings, diveIssues } = await bundled("voice");
 const { SECTION_HEADING } = await bundled("types");
-const { formatDiveMessage, formatDiveReply, formatDroppedMessage, formatRoundMessage } = await bundled("machines");
+const { formatAskMessage, formatAskSettledMessage, formatDiveMessage, formatDiveReply, formatDroppedMessage, formatRoundMessage } = await bundled("machines");
 const { QUESTION_MAX, OPTIONS_MAX, OPTION_MAX, WORDS_MAX } = await bundled("dives");
 
 // ---- the voice reference ----
@@ -313,12 +313,12 @@ if (DIVE_MAX !== undefined) {
   console.log(`dive.json's caps: ${Object.entries(DIVE_MAX).map(([key, cap]) => `${key} ${written(cap)}`).join(", ")}`);
 }
 
-const turnFormatters = [formatRoundMessage, formatDiveMessage, formatDiveReply, formatDroppedMessage];
-expect(turnFormatters.every((format) => typeof format === "function"), "src/core/machines.ts exports formatRoundMessage, formatDiveMessage, formatDiveReply and formatDroppedMessage");
+const turnFormatters = [formatRoundMessage, formatDiveMessage, formatDiveReply, formatDroppedMessage, formatAskMessage, formatAskSettledMessage];
+expect(turnFormatters.every((format) => typeof format === "function"), "src/core/machines.ts exports formatRoundMessage, formatDiveMessage, formatDiveReply, formatDroppedMessage, formatAskMessage and formatAskSettledMessage");
 if (turnFormatters.every((format) => typeof format === "function")) {
   // The app's own formatters build each message, from the placeholders the skill writes for a review's id, a round's or
   // a dive's number, an item's id and a question's number. So a first line the app starts to send can't go untaught, and
-  // review-loop.md's tables can't keep one that is gone. The round's first line has a table of its own, before the dives'.
+  // review-loop.md's tables can't keep one that is gone. The round's first line has a table of its own, then the dives', then the Asks'.
   const to = { review: "<id>", dive: "<n>" };
   const first = { ...to, item: "<item>", sectionHeading: "Summary", quote: "words", diff: null, parentTopic: null, previous: null, cli: null, home: null };
   const roundMessages = [formatRoundMessage({ review: to.review, round: "<n>", chains: 2, cli: null, home: null })];
@@ -332,19 +332,28 @@ if (turnFormatters.every((format) => typeof format === "function")) {
     formatDiveReply({ ...to, turn: { kind: "retry" } }),
     formatDroppedMessage(to.review, to.dive),
   ];
+  const asked = { review: to.review, chain: "<n>", question: "words", cli: null, home: null };
+  const askMessages = [
+    formatAskMessage({ ...asked, about: { kind: "section", item: "<item>", section: "summary", quote: "words" } }),
+    formatAskMessage({ ...asked, about: { kind: "diff", item: "<item>", diff: { file: "src/app.ts", lines: null }, quote: "words" } }),
+    formatAskMessage({ ...asked, about: { kind: "item", item: "<item>" } }),
+    formatAskMessage({ ...asked, about: { kind: "review" } }),
+    formatAskSettledMessage(to.review, "<n>"),
+  ];
   const head = `[review] review ${to.review} `;
   const firstLines = (messages) => messages.map((message) => message.split("\n")[0]);
-  expect(firstLines([...roundMessages, ...diveMessages]).every((line) => line.startsWith(head)), `every message of a round or to a dive's thread starts ${head}`);
+  expect(firstLines([...roundMessages, ...diveMessages, ...askMessages]).every((line) => line.startsWith(head)), `every message of a round, or to a dive's or an Ask's thread, starts ${head}`);
   const endingsOf = (messages) => [...new Set(firstLines(messages).map((line) => line.slice(head.length)))];
-  const endings = endingsOf([...roundMessages, ...diveMessages]);
+  const endings = endingsOf([...roundMessages, ...diveMessages, ...askMessages]);
 
   // The ending comes first in a row, in backticks. The check of codes above reads only a cell of lower-case letters,
   // so it takes none of these for a code.
   const tables = [...loop.matchAll(/^\| The first line ends \| The turn is \|\n\|[-|]+\|\n((?:\|.*\n)*)/gm)];
-  expect(tables.length === 2, `review-loop.md has two tables headed | The first line ends | The turn is |, the round's and then the dives', and it has ${tables.length}`);
+  expect(tables.length === 3, `review-loop.md has three tables headed | The first line ends | The turn is |, the round's, the dives' and then the Asks', and it has ${tables.length}`);
   const tabled = [
     ["the round's", roundMessages],
     ["the dives'", diveMessages],
+    ["the Asks'", askMessages],
   ];
   for (const [i, [whose, messages]] of tabled.entries()) {
     const rows = (tables[i]?.[1] ?? "").split("\n").filter(Boolean).map((row) => row.replace(/^(\| [^|]+ \|).*$/, "$1"));

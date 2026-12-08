@@ -31,6 +31,7 @@ import {
   reason,
   type AgentBridge,
   type AgentRounds,
+  type AskStatus,
   type ChainN,
   type Issue,
   type ItemId,
@@ -47,15 +48,15 @@ import {
   type ThreadN,
   type UserAction,
 } from "./types";
+import { CLOSED_MID_SEND, Lanes, unfinished } from "./lanes";
 import { replyIssues } from "./voice";
 import { T3Watch, type Watched } from "./watch";
 
 const EMPTY = "The open round has no requests to send.";
 const NOT_AT_REST = "Only a round that was not sent, or that stopped, failed or was lost, can be sent again.";
-const CLOSED_MID_SEND = "Review Assistant closed while sending this. T3 may already have it. Look in T3 before retrying.";
 const SETTLED_FIRST = "The review was settled before this round was sent.";
-const SETTLED_TO_AUTHOR = "This review is settled, so it takes no reply. Settle this T3 thread and stop.";
-const unfinished = (e: unknown): string => `Review Assistant couldn't finish sending this (${reason(e)}). T3 may already have it. Look in T3 before retrying.`;
+/** What `review reply` is told on a settled review, from the author or an Ask's thread. */
+export const SETTLED_TO_AUTHOR = "This review is settled, so it takes no reply. Settle this T3 thread and stop.";
 
 /** What the rounds need of the service they are part of. */
 export type RoundsHost = {
@@ -91,13 +92,14 @@ export class Rounds {
   readonly #store: Store;
   /** The poller's last reading of each author a sent round owes replies. A round at rest is read no more until it is sent again. */
   readonly #watch: T3Watch<RoundStatus>;
-  /** The last delivery on its way for each review, which the next one waits behind, so rounds reach T3 in order. */
-  readonly #sending = new Map<ReviewId, Promise<void>>();
+  /** The deliveries on their way, one lane for each review, so its rounds reach T3 in order. */
+  readonly #lanes: Lanes;
 
   constructor(host: RoundsHost) {
     this.#host = host;
     this.#store = host.store;
     this.#watch = new T3Watch<RoundStatus>({ bridge: host.bridge, closed: host.closed, track: host.track, log: host.log, rests: roundAtRest, restPolls: 1 });
+    this.#lanes = new Lanes(host.track);
   }
 
   /** A round the app never heard back about reads as not sent, with a note to look in T3 first. The app never sends twice by itself. */
@@ -125,8 +127,11 @@ export class Rounds {
     );
   }
 
-  /** The open round and each round underway, as the window lists them. `titles` names the review's items by id. */
-  view(review: ReviewSummary, titles: ReadonlyMap<ItemId, string>): ReviewRounds {
+  /**
+   * The open round and each round underway, as the window lists them. `titles` names the review's items by id, and `ask`
+   * gives how a chain's Asks stand, which its state reads too.
+   */
+  view(review: ReviewSummary, titles: ReadonlyMap<ItemId, string>, ask: (chain: ChainRow) => AskStatus | null): ReviewRounds {
     const chains = this.#store.reviewChains(review.id);
     const statuses = this.statuses(review, chains);
     const rows = (round: RoundN | null): RoundChain[] =>
@@ -136,7 +141,8 @@ export class Rounds {
         const { anchor } = chain;
         const latest = chainRound(chain.facts.entries);
         const item = anchor.kind === "review" ? null : { id: anchor.item, title: chain.goneAt === null ? (titles.get(anchor.item) ?? null) : null };
-        return [{ chain: chain.n, item, words: roundWords(request.text), state: chainState(chain.facts, latest === null ? null : (statuses.get(latest) ?? null)) }];
+        const state = chainState(chain.facts, latest === null ? null : (statuses.get(latest) ?? null), ask(chain));
+        return [{ chain: chain.n, item, words: roundWords(request.text), state, owed: round !== null && chainReply(chain.facts, new Set([round])) === "owed" }];
       });
     return {
       open: rows(null),
@@ -205,7 +211,7 @@ export class Rounds {
     if (!asksAbout(chain.facts, sent)) return fail("invalid_action", `No round sent to this thread asks about chain ${chain.n}, so it takes no reply from here.`);
     const text = wordsOf(input.text);
     if (text === null) return fail("usage", WORDS_USAGE);
-    this.#store.insertChainEntry(id, chain.n, { kind: "reply", text, thread: caller.n }, this.#at());
+    this.#store.insertChainEntry(id, chain.n, { kind: "reply", text, by: { kind: "author", thread: caller.n } }, this.#at());
     this.#host.changed(id);
     // The reply answers every request before it, so its own chain owes nothing now.
     const owed = chains.flatMap(({ n, facts }) => (n !== chain.n && chainReply(facts, sent) === "owed" ? [n] : []));
@@ -241,12 +247,7 @@ export class Rounds {
   // ---- delivery ----
 
   #deliver(id: ReviewId): void {
-    const next = (this.#sending.get(id) ?? Promise.resolve()).then(() => this.#sendWaiting(id)).catch((e: unknown) => this.#host.log(`a round of review ${id} was not sent: ${reason(e)}`));
-    this.#sending.set(id, next);
-    void next.then(() => {
-      if (this.#sending.get(id) === next) this.#sending.delete(id);
-    });
-    this.#host.track(next);
+    this.#lanes.add(id, () => this.#sendWaiting(id), (e: unknown) => this.#host.log(`a round of review ${id} was not sent: ${reason(e)}`));
   }
 
   /**

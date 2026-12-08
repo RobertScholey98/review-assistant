@@ -4,6 +4,7 @@ import {
   SECTION_HEADING,
   type AgentChain,
   type AgentContext,
+  type AgentAsk,
   type AgentDive,
   type AgentItem,
   type AgentRounds,
@@ -131,7 +132,7 @@ function diveBlock(c: AgentContext, dive: AgentDive): string[] {
 const inWords = (ns: readonly number[]): string => (ns.length < 2 ? ns.join("") : `${ns.slice(0, -1).join(", ")} and ${ns.at(-1)}`);
 
 /** What a chain is about, as its first line says after its number. */
-function chainAbout(chain: AgentChain): string {
+function chainAbout(chain: Pick<AgentChain, "about" | "itemTitle">): string {
   const { about } = chain;
   if (about.kind === "review") return "the whole review";
   const item = chain.itemTitle === null ? `item ${about.item}, since removed from the review` : `item ${about.item} "${chain.itemTitle}"`;
@@ -156,7 +157,7 @@ function entryLine(entry: ChainEntry): string {
     case "request":
       return `user requested${entry.round === null ? ", for a round not sent yet" : ` in round ${entry.round}`}: ${words}`;
     case "reply":
-      return `${entry.thread === null ? "an agent" : `thread ${entry.thread}`} replied: ${words}`;
+      return `${entry.by.kind === "author" ? `thread ${entry.by.thread}` : "the Ask thread"} replied: ${words}`;
   }
 }
 
@@ -169,7 +170,7 @@ function roundLines(rounds: AgentRounds): string[] {
     `${n === 1 ? "round" : "rounds"} ${inWords(rounds.rounds)} ${n === 1 ? "asks" : "ask"} about ${plural(rounds.chains.length, "comment chain")}:`,
     ...rounds.chains.flatMap((chain) => [
       `chain ${chain.n} · ${chainAbout(chain)} · ${REPLY_TEXT[chain.reply]}`,
-      ...(chain.about.kind === "section" || chain.about.kind === "diff" ? ["  user selected:", ...chain.about.quote.split(/\r?\n/).map((line) => `    > ${line}`)] : []),
+      ...selectionLines(chain.about),
       ...chain.entries.map((entry) => `  ${entryLine(entry)}`),
       `  trailer: ${chain.trailer}`,
     ]),
@@ -188,9 +189,33 @@ function roundClosing(tip: string, rounds: AgentRounds, behind: readonly ItemId[
   ];
 }
 
-/** What is left of the rounds sent to the author after a reply. */
+/** The words a chain's selection quotes, under the line that names the chain. */
+const selectionLines = (about: AgentChain["about"]): string[] =>
+  about.kind === "section" || about.kind === "diff" ? ["  user selected:", ...about.quote.split(/\r?\n/).map((line) => `    > ${line}`)] : [];
+
+/** The line that names an Ask's chain, where a thread's line stands. */
+const askHead = (ask: AgentAsk): string => `chain ${ask.n} · ask · ${chainAbout(ask)}`;
+
+/** A chain's Ask, with every question its thread owes, oldest first. A chain that owes none, or whose item is gone, is its first line and what to do. */
+function askBlock(c: AgentContext, ask: AgentAsk): string[] {
+  if (ask.gone) return [askHead(ask), "  This chain's item was removed from the review, so there is nothing to answer.", "  Settle this T3 thread and say so in your reply."];
+  if (ask.questions.length === 0) return [askHead(ask), "  Every Ask in this chain has an answer. Settle this T3 thread and stop."];
+  return [
+    askHead(ask),
+    `  ${readInLine(ask.readIn, c.review.tip)}`,
+    ...selectionLines(ask.about),
+    ...ask.entries.map((entry) => `  ${entryLine(entry)}`),
+    ...(ask.questions.length === 1
+      ? [`  question to answer: ${JSON.stringify(ask.questions[0])}`]
+      : ["  questions to answer, oldest first:", ...ask.questions.map((question, i) => `    ${i + 1}. ${JSON.stringify(question)}`)]),
+  ];
+}
+
+/** What is left of the rounds sent to the author after a reply. An Ask thread's reply leaves it nothing but to settle. */
 function leftLines(left: ReplyResult["left"], review: ReviewId): string[] {
   switch (left.kind) {
+    case "ask":
+      return ["Every Ask in this chain is answered. Settle this T3 thread now with T3's thread-organize tool, then reply in one line."];
     case "owed":
       return [`still owed a reply: ${left.chains.map((n) => `chain ${n}`).join(", ")}`, "next:", ...left.chains.map((n) => `  review reply ${review} ${n} -- "<what changed and why>"`)];
     case "behind":
@@ -211,7 +236,7 @@ export function replyLines(r: ReplyResult, review: ReviewId): string[] {
 }
 
 export function contextLines(c: AgentContext): string[] {
-  const { review, thread, item, dive, rounds } = c;
+  const { review, thread, item, dive, rounds, ask } = c;
   const git = c.git.kind === "ok" ? `base ${review.base} (${c.git.baseSha.slice(0, 8)}) · tip ${review.tip} (${c.git.tipSha.slice(0, 8)})` : `base ${review.base} · tip ${review.tip}`;
   const scope = thread === null ? null : thread.scope.kind === "item" ? `item ${thread.scope.item}` : thread.scope.purpose === "general" ? "the whole review" : thread.scope.purpose;
   const threadLine = thread === null ? "thread: this thread is not one the review knows" : `thread ${thread.n} · ${scope}${thread.settles ? " · settles itself" : ""}${thread.closed ? " · closed" : ""}`;
@@ -220,14 +245,32 @@ export function contextLines(c: AgentContext): string[] {
     return [
       `review ${review.id} "${review.title}" · base ${review.base} · tip ${review.tip} · settled`,
       `repo: ${c.repoPath}`,
-      ...(dive === null ? [threadLine] : diveBlock(c, dive)),
+      ...(ask !== null ? [askHead(ask)] : dive === null ? [threadLine] : diveBlock(c, dive)),
       "",
       "The user settled this review. The app reads no git for it, and it takes no commit until the user brings it back.",
       // A caller the review has no thread for may be the user's own long-running thread, which a settle must not put away.
-      // A dive's thread is the review's own.
-      thread === null && dive === null
+      // A dive's thread and an Ask's are the review's own.
+      thread === null && dive === null && ask === null
         ? "There is nothing to do in it. Tell the user it is settled, and stop. Don't settle this T3 thread, which is not the review's to settle."
         : "There is nothing to do but settle this T3 thread and stop.",
+    ];
+  }
+  // An Ask's thread changes nothing, so it is shown its chain and the chain's item and none of the review's lists.
+  if (ask !== null) {
+    return [
+      `review ${review.id} "${review.title}" · ${git}`,
+      `repo: ${c.repoPath}`,
+      ...askBlock(c, ask),
+      ...(ask.questions.length === 0 || ask.gone
+        ? []
+        : [
+            ...(item === null ? [] : itemLines(item)),
+            "",
+            `Answer ${ask.questions.length === 1 ? "the question" : "every question in one reply,"} from the code, outright, in a few sentences, with Markdown where it helps. Change no code and no item.`,
+            "next:",
+            ...c.next.map((n) => `  ${n}`),
+            "Then settle this T3 thread with T3's thread-organize tool, and reply in one line.",
+          ]),
     ];
   }
   // A dive's thread writes no item, so it is shown its dive and its item and none of the review's lists.

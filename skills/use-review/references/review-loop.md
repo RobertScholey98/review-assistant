@@ -14,7 +14,7 @@ review commit   <review> [--from <dir>] [--note <text>]
 review remove   <review> <item>...
 review ask      <review> <question> [--option <text>]...   # a dive's question for the user, from the dive's own thread
 review dive     <review> --from <dive.json>               # land a dive's answer, from the dive's own thread
-review reply    <review> <chain> -- <text>                # answer a comment chain, from the review's author thread
+review reply    <review> <chain> -- <text>                # answer a comment chain, from the review's author thread or the chain's Ask thread
 ```
 
 - `--thread` defaults to `$T3CODE_THREAD_ID` and `--project` to the current folder. Leave both off.
@@ -65,6 +65,15 @@ A dive's thread has five first lines of its own. Each names the dive's number wh
 | `· dive <n> · dropped` | The end. The user dropped the dive, so settle this T3 thread and stop. |
 
 **A dive** below says what each one asks of you.
+
+A comment chain's Ask thread has two first lines of its own. Each names the chain's number, as in `[review] review r_8f2k3a · chain 4 · ask`.
+
+| The first line ends | The turn is |
+|---|---|
+| `· chain <n> · ask` | The user's question in the chain. What the chain is about and the question follow as quotes. Every later Ask in the chain comes the same way. |
+| `· chain <n> · settled` | The end. The user settled the review, so settle this T3 thread and stop. |
+
+**An Ask** below says what it asks of you.
 
 ## Modes
 
@@ -195,9 +204,18 @@ A dive lands under one section of the item's page. `context` and `review dive` n
 | Files | `files` | `files` |
 | How it got here | `history` | `history` |
 
+## An Ask
+
+The user asks a question in a comment chain, about a selection in an item's words or its diff, a whole item, or the review as a whole. The chain's first Ask starts one T3 thread for the chain, with no worktree, titled `COMM - ` and the start of the question. Each later Ask in the chain goes to that thread as its next turn. The skill's **Answer an Ask** has the steps. With `--json`, `context` gives the chain as `ask`, whose `questions` lists every Ask the thread owes an answer, oldest first, and is empty once a reply answers them.
+
+What the app refuses an Ask's thread:
+
+- `review reply` on any chain but its own exits 1 with `invalid_action`, and so does a reply once the review is settled or the chain's item was removed. A reply takes the limits and gets the `style` warnings **A round** gives.
+- An Ask's thread writes no item. `review commit` and `review remove` from it exit 1 with `invalid_action` and "An Ask's thread answers a question in its chain with review reply. It changes no code and writes no item."
+
 ## A settled review
 
-The user settles a review when its work is done. A settled review is frozen. The app reads no git for it and takes no change to it until the user brings it back. Settling closes every thread of the review, and sends each one T3 has the `settled` message. It drops every dive still in progress too, and sends each one's thread the `dropped` message.
+The user settles a review when its work is done. A settled review is frozen. The app reads no git for it and takes no change to it until the user brings it back. Settling closes every thread of the review, and sends each one T3 has the `settled` message. It drops every dive still in progress too, and sends each one's thread the `dropped` message. Each chain's Ask thread that still owes an answer gets the chain's `settled` message.
 
 That message arrives as your next turn, so a turn already under way can find the review settled first, and so can a round that arrives after the settle. Four answers say so:
 
@@ -208,9 +226,9 @@ That message arrives as your next turn, so a turn already under way can find the
 
 On any of them:
 
-- Stop committing. Don't run `review validate`, `review commit` or `review remove` again, and change no more code. In a dive's thread, don't run `review ask` or `review dive` again, and in the author's thread don't run `review reply` again.
+- Stop committing. Don't run `review validate`, `review commit` or `review remove` again, and change no more code. In a dive's thread, don't run `review ask` or `review dive` again, and in the author's thread or an Ask's don't run `review reply` again.
 - Settle this T3 thread and reply in one line, as the skill's **Settle the thread** says in its steps 2 and 3.
-- When `context` says this thread is not one the review knows, the thread is not the review's to settle. `context` then says not to settle it. Leave it as it is, and tell the user in one line that the review is settled. A dive's thread is one the review knows, so settle it.
+- When `context` says this thread is not one the review knows, the thread is not the review's to settle. `context` then says not to settle it. Leave it as it is, and tell the user in one line that the review is settled. A dive's thread and an Ask's are ones the review knows, so settle them.
 
 `review pull` and `review list` still answer on a settled review, and `list` marks it `(settled)`.
 
@@ -223,8 +241,8 @@ Errors mean nothing was saved:
 | `validation_failed` | Fix every listed issue, then commit again. |
 | `not_found` | The review or item id is wrong. Run `review list` for reviews, or `review context <review>` for its items. From `review ask` or `review dive`, the thread you ran it in is no dive of that review. From `review reply`, it is not the review's author, or the review has no chain of that number. |
 | `git_unavailable` | Git couldn't read the repo or one of the review's refs. Tell the user which in one line and stop. From `review dive`, run it again, since nothing landed. |
-| `invalid_action` | The message says which. The user settled the review, so follow **A settled review** above. Or the dive is dropped or landed, or a dive's thread tried to write an item, so follow **A dive** above. Or `review reply` named a chain no round sent this thread, so reply only on the chains `context` lists. |
-| `usage` | Fix the command. `review ask` and `review dive` run only in a dive's own thread, and `review reply` only in the author's. |
+| `invalid_action` | The message says which. The user settled the review, so follow **A settled review** above. Or the dive is dropped or landed, or a dive's thread tried to write an item, so follow **A dive** above. Or `review reply` named a chain no round sent this thread, so reply only on the chains `context` lists. Or an Ask's thread tried to write an item or reply on another chain, so follow **An Ask** above. |
+| `usage` | Fix the command. `review ask` and `review dive` run only in a dive's own thread, and `review reply` only in the author's or a chain's Ask thread. |
 
 Each issue names its file, and a JSON pointer when it is about one field:
 

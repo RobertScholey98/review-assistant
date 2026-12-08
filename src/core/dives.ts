@@ -7,6 +7,7 @@
  * T3, which lives in memory here and is never written down.
  */
 import { fingerprint, type Git } from "./git";
+import { CLOSED_BEFORE_START, CLOSED_MID_SEND, Lanes, Tells } from "./lanes";
 import {
   diveActions,
   diveBucket,
@@ -38,6 +39,7 @@ import {
   type DiveFrom,
   type DiveN,
   type DivePhase,
+  type DiveReadIn,
   type DiveResult,
   type DiveSpot,
   type DiveTurn,
@@ -96,6 +98,10 @@ export type TipReading = {
   readonly tipCheckout: string | null;
 };
 
+/** Where a thread with no worktree reads the tip's code: the checkout that has the tip out, else git by the tip's commit. */
+export const readInOf = (tip: TipReading): DiveReadIn =>
+  tip.tipCheckout !== null ? { kind: "checkout", path: tip.tipCheckout } : tip.git.kind === "ok" ? { kind: "git", tipSha: tip.git.tipSha } : { kind: "unknown", reason: tip.git.reason };
+
 /** What the dives need of the service they are part of. */
 export type DivesHost = {
   readonly store: Store;
@@ -132,9 +138,6 @@ type DiveNow = {
 };
 
 
-/** A dropped dive whose thread is still to be told. */
-type Untold = { readonly review: ReviewId; readonly n: DiveN };
-
 /** A dive whose start T3 has yet to answer. */
 type Starting = { readonly review: ReviewId; readonly n: DiveN };
 
@@ -151,9 +154,10 @@ export class Dives {
   readonly #store: Store;
   /** The poller's last reading of each dive's thread. A dive rests once `REST_POLLS` readings in a row give it one phase that waits on the user. */
   readonly #watch: T3Watch<DivePhase>;
-  /** The last message on its way to each dive's thread, which the next one waits behind. */
-  readonly #chains = new Map<string, Promise<void>>();
-  readonly #untold = new Set<Untold>();
+  /** The messages on their way to each dive's thread, one lane for each dive. */
+  readonly #lanes: Lanes;
+  /** The dropped dives whose threads are still to be told. */
+  readonly #tells: Tells;
   /** The starts in flight. `#launch` alone adds one and takes it out. */
   readonly #starting = new Set<Starting>();
 
@@ -161,6 +165,8 @@ export class Dives {
     this.#host = host;
     this.#store = host.store;
     this.#watch = new T3Watch<DivePhase>({ bridge: host.bridge, closed: host.closed, track: host.track, log: host.log, rests: waitsOnUser, restPolls: REST_POLLS });
+    this.#lanes = new Lanes(host.track);
+    this.#tells = new Tells(host);
   }
 
   /**
@@ -168,8 +174,8 @@ export class Dives {
    * heard back from reads as not sent, each with a note to look in T3 first. The app never sends twice by itself.
    */
   reopen(): void {
-    this.#store.failUnansweredDiveStarts("Review Assistant closed before T3 answered. Look in T3 before retrying, in case the thread did start.");
-    this.#store.failWaitingDiveTurns("Review Assistant closed while sending this. T3 may already have it. Look in T3 before retrying.");
+    this.#store.failUnansweredDiveStarts(CLOSED_BEFORE_START);
+    this.#store.failWaitingDiveTurns(CLOSED_MID_SEND);
   }
 
   /**
@@ -178,8 +184,7 @@ export class Dives {
    * note to look in T3. One that was dropped, or went with its review, shows nowhere, so the log is its one record.
    */
   close(): void {
-    for (const { review, n } of this.#untold) this.#host.log(`couldn't tell dive ${n} of review ${review} that it was dropped: Review Assistant closed first`);
-    this.#untold.clear();
+    this.#tells.close();
     for (const { review, n } of this.#starting) {
       const row = this.#store.dive(review, n);
       if (row !== null && row.facts.kind !== "dropped") continue;
@@ -266,7 +271,7 @@ export class Dives {
       question: openQuestion(turnsOf(row)),
       heard: turnsOf(row).some((turn) => turn.kind === "words"),
       topic: row.facts.kind === "landed" ? row.facts.content.topic : null,
-      readIn: tip.tipCheckout !== null ? { kind: "checkout", path: tip.tipCheckout } : tip.git.kind === "ok" ? { kind: "git", tipSha: tip.git.tipSha } : { kind: "unknown", reason: tip.git.reason },
+      readIn: readInOf(tip),
     };
   }
 
@@ -395,13 +400,7 @@ export class Dives {
    * reach T3 in the order they were written, and a slow T3 keeps no other dive and none of the user's actions waiting.
    */
   #chain(id: ReviewId, n: DiveN, step: () => Promise<void>): void {
-    const key = keyOf(id, n);
-    const next = (this.#chains.get(key) ?? Promise.resolve()).then(step).catch((e: unknown) => this.#host.log(`a message to dive ${n} of review ${id} was not sent: ${reason(e)}`));
-    this.#chains.set(key, next);
-    void next.then(() => {
-      if (this.#chains.get(key) === next) this.#chains.delete(key);
-    });
-    this.#host.track(next);
+    this.#lanes.add(keyOf(id, n), step, (e: unknown) => this.#host.log(`a message to dive ${n} of review ${id} was not sent: ${reason(e)}`));
   }
 
   /** Sends the dive's undelivered turns, in order. A call with nothing it may send does nothing, so calling it twice is harmless. */
@@ -440,20 +439,9 @@ export class Dives {
     }
   }
 
-  /**
-   * Tells a dropped dive's thread, behind any message already on its way to it. The send starts once the action that
-   * dropped the dive has answered. One that fails is logged and dropped, and `close` logs the ones it never started.
-   */
+  /** Tells a dropped dive's thread, behind any message already on its way to it. */
   #tell(id: ReviewId, n: DiveN, thread: ThreadId): void {
-    const one: Untold = { review: id, n };
-    this.#untold.add(one);
-    this.#chain(id, n, async () => {
-      await new Promise<void>((answered) => setImmediate(answered));
-      if (this.#host.closed()) return;
-      this.#untold.delete(one);
-      const sent = await this.#host.bridge.send(thread, formatDroppedMessage(id, n)).catch((e: unknown): SendResult => ({ kind: "failed", error: reason(e) }));
-      if (sent.kind !== "sent") this.#host.log(`couldn't tell dive ${n} of review ${id} that it was dropped: ${sent.error}`);
-    });
+    this.#chain(id, n, this.#tells.step({ review: id, to: `dive ${n} of review ${id}`, news: "that it was dropped" }, thread, formatDroppedMessage(id, n), () => true));
   }
 
   /**

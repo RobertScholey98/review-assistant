@@ -1,11 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
   approvalOf,
+  askDelivery,
+  askRevival,
+  asksOwed,
+  askStatus,
+  askTitle,
   asksAbout,
   chainReply,
   chainRound,
   chainState,
   formatRoundMessage,
+  roundAtRest,
+  roundRetries,
   roundStatus,
   roundWords,
   unanswered,
@@ -20,6 +27,8 @@ import {
   followedPath,
   formatDiveMessage,
   formatDiveReply,
+  formatAskMessage,
+  formatAskSettledMessage,
   formatDroppedMessage,
   formatSettledMessage,
   formatThreadMessage,
@@ -46,6 +55,7 @@ import {
 } from "../src/core/machines";
 import type {
   Approval,
+  AskStatus,
   BranchWork,
   ChainEntry,
   ChainFacts,
@@ -756,29 +766,29 @@ describe("sectionText", () => {
 describe("a comment chain's state", () => {
   const AT = "2026-12-07T10:00:00.000Z";
   const request = (seq: number): ChainEntry => ({ kind: "request", seq, text: "Name the reason in the banner.", round: null, at: AT });
-  const reply = (seq: number): ChainEntry => ({ kind: "reply", seq, text: "Done in a1b2c3d.", thread: 1 as ThreadN, at: AT });
+  const reply = (seq: number): ChainEntry => ({ kind: "reply", seq, text: "Done in a1b2c3d.", by: { kind: "author", thread: 1 as ThreadN }, at: AT });
 
   it("is open while the user's words wait, waiting once a reply lands, and approved until the user writes again", () => {
-    expect(chainState({ approvedAt: null, entries: [request(1)] }, null)).toBe("open");
-    expect(chainState({ approvedAt: null, entries: [request(1), reply(2)] }, null)).toBe("waiting");
-    expect(chainState({ approvedAt: null, entries: [request(1), reply(2), request(3)] }, null)).toBe("open");
-    expect(chainState({ approvedAt: AT, entries: [request(1), reply(2)] }, null)).toBe("approved");
-    expect(chainState({ approvedAt: AT, entries: [request(1)] }, null)).toBe("approved");
+    expect(chainState({ approvedAt: null, entries: [request(1)] }, null, null)).toBe("open");
+    expect(chainState({ approvedAt: null, entries: [request(1), reply(2)] }, null, null)).toBe("waiting");
+    expect(chainState({ approvedAt: null, entries: [request(1), reply(2), request(3)] }, null, null)).toBe("open");
+    expect(chainState({ approvedAt: AT, entries: [request(1), reply(2)] }, null, null)).toBe("approved");
+    expect(chainState({ approvedAt: AT, entries: [request(1)] }, null, null)).toBe("approved");
   });
 
   const sentIn = (seq: number, round: number): ChainEntry => ({ kind: "request", seq, text: "Name the reason in the banner.", round: round as RoundN, at: AT });
 
   it("is working while the round of its latest request is being sent or worked on", () => {
-    expect(chainState({ approvedAt: null, entries: [sentIn(1, 1)] }, { kind: "sending" })).toBe("working");
-    expect(chainState({ approvedAt: null, entries: [sentIn(1, 1)] }, { kind: "working" })).toBe("working");
+    expect(chainState({ approvedAt: null, entries: [sentIn(1, 1)] }, { kind: "sending" }, null)).toBe("working");
+    expect(chainState({ approvedAt: null, entries: [sentIn(1, 1)] }, { kind: "working" }, null)).toBe("working");
     // A comment after the request leaves the author owing the reply.
-    expect(chainState({ approvedAt: null, entries: [sentIn(1, 1), { kind: "comment", seq: 2, text: "Also the toast.", at: AT }] }, { kind: "working" })).toBe("working");
+    expect(chainState({ approvedAt: null, entries: [sentIn(1, 1), { kind: "comment", seq: 2, text: "Also the toast.", at: AT }] }, { kind: "working" }, null)).toBe("working");
   });
 
   it("is open again when its round was not sent, stopped, failed or was lost, and its round says which", () => {
     const entries = [sentIn(1, 1)];
     const reasons: RoundStatus[] = [{ kind: "unsent", error: "t3 did not answer within 15 s" }, { kind: "stopped" }, { kind: "failed" }, { kind: "lost" }];
-    expect(reasons.map((status) => [chainState({ approvedAt: null, entries }, status), chainRound(entries)])).toEqual([
+    expect(reasons.map((status) => [chainState({ approvedAt: null, entries }, status, null), chainRound(entries)])).toEqual([
       ["open", 1],
       ["open", 1],
       ["open", 1],
@@ -788,9 +798,9 @@ describe("a comment chain's state", () => {
 
   it("goes by its latest request: one in the open round is open, whatever the round before is doing", () => {
     const entries = [sentIn(1, 1), reply(2), request(3)];
-    expect([chainState({ approvedAt: null, entries }, null), chainRound(entries)]).toEqual(["open", null]);
-    expect(chainState({ approvedAt: null, entries: [sentIn(1, 1), reply(2)] }, { kind: "working" })).toBe("waiting");
-    expect(chainState({ approvedAt: AT, entries: [sentIn(1, 1)] }, { kind: "working" })).toBe("approved");
+    expect([chainState({ approvedAt: null, entries }, null, null), chainRound(entries)]).toEqual(["open", null]);
+    expect(chainState({ approvedAt: null, entries: [sentIn(1, 1), reply(2)] }, { kind: "working" }, null)).toBe("waiting");
+    expect(chainState({ approvedAt: AT, entries: [sentIn(1, 1)] }, { kind: "working" }, null)).toBe("approved");
   });
 });
 
@@ -883,7 +893,7 @@ describe("a round's status", () => {
 
   it("counts the requests in a round that no reply follows, and none in an approved chain", () => {
     const request = (seq: number, round: number | null): ChainEntry => ({ kind: "request", seq, text: "Rename it.", round: round as RoundN | null, at: AT });
-    const reply = (seq: number): ChainEntry => ({ kind: "reply", seq, text: "Done.", thread: 2 as ThreadN, at: AT });
+    const reply = (seq: number): ChainEntry => ({ kind: "reply", seq, text: "Done.", by: { kind: "author", thread: 2 as ThreadN }, at: AT });
     const open = (...entries: ChainEntry[]): ChainFacts => ({ approvedAt: null, entries });
     const chains = [open(request(1, 1), reply(2)), open(request(1, 1), request(2, 1)), open(request(1, 1), reply(2), request(3, 2)), open(request(1, null))];
     expect([unanswered(chains, 1 as RoundN), unanswered(chains, 2 as RoundN), unanswered(chains, 3 as RoundN)]).toEqual([2, 1, 0]);
@@ -893,7 +903,7 @@ describe("a round's status", () => {
 
   it("reads which rounds ask about a chain, and whether the chain owes their thread a reply, has one, or was approved", () => {
     const request = (seq: number, round: number | null): ChainEntry => ({ kind: "request", seq, text: "Rename it.", round: round as RoundN | null, at: AT });
-    const reply = (seq: number): ChainEntry => ({ kind: "reply", seq, text: "Done.", thread: 2 as ThreadN, at: AT });
+    const reply = (seq: number): ChainEntry => ({ kind: "reply", seq, text: "Done.", by: { kind: "author", thread: 2 as ThreadN }, at: AT });
     const comment: ChainEntry = { kind: "comment", seq: 1, text: "Odd name.", at: AT };
     const rounds = (...ns: number[]) => new Set(ns as RoundN[]);
     const replied: ChainFacts = { approvedAt: null, entries: [request(1, 1), reply(2)] };
@@ -939,6 +949,210 @@ describe("a round's message", () => {
       `${"w".repeat(79)}…`,
       `${"w".repeat(78)}…`,
     ]);
+  });
+});
+
+describe("an Ask", () => {
+  const AT = "2026-12-07T10:00:00.000Z";
+  const T3_ERROR = "t3 did not answer within 15 s";
+  const SENT: Delivery = { state: "sent", at: AT };
+  const read = (fields: Partial<ThreadStatus> = {}, idlePolls = 0): T3Reading => ({ kind: "ok", status: { status: "running", activeRunId: "run:1", latestRunId: "run:1", pending: 0, link: null, ...fields }, idlePolls });
+  const idle = (idlePolls: number, word = "completed"): T3Reading => read({ status: word, activeRunId: null }, idlePolls);
+  const ask = (seq: number, delivery: Delivery = SENT): ChainEntry => ({ kind: "ask", seq, text: "Why 20?", at: AT, delivery });
+  const reply = (seq: number): ChainEntry => ({ kind: "reply", seq, text: "It matches the API's page size.", by: { kind: "ask" }, at: AT });
+  const authorReply = (seq: number): ChainEntry => ({ kind: "reply", seq, text: "Named it PAGE_SIZE.", by: { kind: "author", thread: 1 as ThreadN }, at: AT });
+  const request = (seq: number, round: number | null): ChainEntry => ({ kind: "request", seq, text: "Name the limit.", round: round as RoundN | null, at: AT });
+  const STARTED = { kind: "started", thread: "f0000000-0000-4000-8000-000000000001" as ThreadId, link: null } as const;
+  const NONE = { kind: "none", error: null } as const;
+
+  it("names each status from the delivery, the answer and the thread's run, with blocked for a thread that waits on the user", () => {
+    const owed = [ask(1)];
+    const answered = [ask(1), reply(2)];
+    expect([
+      askStatus(NONE, [request(1, null)], null, false),
+      askStatus(NONE, [ask(1, { state: "waiting" })], null, false),
+      askStatus(STARTED, [ask(1, { state: "failed", error: T3_ERROR })], null, false),
+      askStatus(STARTED, owed, null, false),
+      askStatus(STARTED, owed, read(), false),
+      askStatus(STARTED, owed, { kind: "unreachable" }, false),
+      askStatus(STARTED, owed, read({ status: "completed", activeRunId: null, pending: 1 }, 2), false),
+      askStatus(STARTED, owed, idle(1), false),
+      askStatus(STARTED, owed, idle(2), false),
+      askStatus(STARTED, owed, idle(2, "failed"), false),
+      askStatus(STARTED, owed, { kind: "gone" }, false),
+      askStatus(STARTED, answered, idle(2, "failed"), false),
+      askStatus(STARTED, owed, read(), true),
+      askStatus(STARTED, answered, read(), true),
+      // The author's reply answers no Ask.
+      askStatus(STARTED, [ask(1), authorReply(2)], idle(2), false),
+    ]).toEqual([
+      null,
+      { kind: "sending" },
+      { kind: "unsent", error: T3_ERROR },
+      { kind: "working" },
+      { kind: "working" },
+      { kind: "working" },
+      { kind: "blocked" },
+      { kind: "working" },
+      { kind: "stopped" },
+      { kind: "failed" },
+      { kind: "lost" },
+      { kind: "answered" },
+      { kind: "stopped" },
+      { kind: "answered" },
+      { kind: "stopped" },
+    ]);
+  });
+
+  it("is retried when unsent, stopped, failed or lost, and not while it is sent, at work, blocked or answered", () => {
+    const all: AskStatus[] = [
+      { kind: "sending" },
+      { kind: "unsent", error: T3_ERROR },
+      { kind: "working" },
+      { kind: "blocked" },
+      { kind: "stopped" },
+      { kind: "failed" },
+      { kind: "lost" },
+      { kind: "answered" },
+    ];
+    expect(all.map((status) => [status.kind, roundRetries(status), roundAtRest(status)])).toEqual([
+      ["sending", false, false],
+      ["unsent", true, false],
+      ["working", false, false],
+      ["blocked", false, false],
+      ["stopped", true, true],
+      ["failed", true, true],
+      ["lost", true, true],
+      ["answered", false, false],
+    ]);
+  });
+
+  it("is taken up again by letting a lost thread go, and by sending the latest Ask once more on Retry when T3 took it", () => {
+    const refused: Delivery = { state: "failed", error: T3_ERROR };
+    expect([
+      askRevival({ kind: "stopped" }, [ask(1)], false),
+      askRevival({ kind: "lost" }, [ask(1)], false),
+      askRevival({ kind: "stopped" }, [ask(1)], true),
+      askRevival({ kind: "lost" }, [ask(1), ask(2)], true),
+      askRevival({ kind: "unsent", error: T3_ERROR }, [ask(1), ask(2, refused)], true),
+      askRevival({ kind: "unsent", error: "t3 refused the start" }, [ask(1, { state: "waiting" })], true),
+    ]).toEqual([
+      { dropThread: false, resend: null },
+      { dropThread: true, resend: null },
+      { dropThread: false, resend: 1 },
+      { dropThread: true, resend: 2 },
+      { dropThread: false, resend: null },
+      { dropThread: false, resend: null },
+    ]);
+  });
+
+  it("stands with T3 as its first refused Ask, else a failed start, else its first waiting Ask, else its latest", () => {
+    const refused: Delivery = { state: "failed", error: T3_ERROR };
+    const later: Delivery = { state: "sent", at: "2026-12-07T11:00:00.000Z" };
+    expect([
+      askDelivery(NONE, [request(1, null)]),
+      askDelivery(NONE, [ask(1, { state: "waiting" })]),
+      askDelivery({ kind: "none", error: "t3 refused the start" }, [ask(1, { state: "waiting" })]),
+      askDelivery(STARTED, [ask(1, refused), ask(2, { state: "waiting" })]),
+      askDelivery(STARTED, [ask(1), reply(2), ask(3, { state: "waiting" }), ask(4, { state: "waiting" })]),
+      askDelivery(STARTED, [ask(1), reply(2), ask(3, later)]),
+    ]).toEqual([null, { state: "waiting" }, { state: "failed", error: "t3 refused the start" }, refused, { state: "waiting" }, later]);
+  });
+
+  it("owes an answer to every Ask since the Ask thread's last reply, oldest first, and the author's reply answers none", () => {
+    const seqs = (entries: ChainEntry[]): number[] => asksOwed(entries).map((owed) => owed.seq);
+    expect([
+      seqs([request(1, null)]),
+      seqs([ask(1)]),
+      seqs([ask(1), reply(2)]),
+      seqs([ask(1), reply(2), ask(3), ask(4)]),
+      seqs([ask(1), ask(2), reply(3)]),
+      seqs([ask(1), authorReply(2)]),
+      seqs([ask(1), request(2, null)]),
+    ]).toEqual([[], [1], [], [3, 4], [], [1], [1]]);
+  });
+
+  it("leaves its chain working while it is sent, at work or blocked, and open when unsent, stopped, failed or lost", () => {
+    const entries = [ask(1)];
+    const all: AskStatus[] = [
+      { kind: "sending" },
+      { kind: "working" },
+      { kind: "blocked" },
+      { kind: "unsent", error: T3_ERROR },
+      { kind: "stopped" },
+      { kind: "failed" },
+      { kind: "lost" },
+    ];
+    expect(all.map((status) => chainState({ approvedAt: null, entries }, null, status))).toEqual(["working", "working", "working", "open", "open", "open", "open"]);
+    expect(chainState({ approvedAt: null, entries: [ask(1), reply(2)] }, null, { kind: "answered" })).toBe("waiting");
+    expect(chainState({ approvedAt: AT, entries }, null, { kind: "working" })).toBe("approved");
+  });
+
+  it("waits on the user once a reply is last, whoever wrote it, and otherwise goes by the user's latest request or Ask", () => {
+    const facts = (...entries: ChainEntry[]): ChainFacts => ({ approvedAt: null, entries });
+    const withdrawn: ChainEntry = { kind: "comment", seq: 2, text: "Name the limit.", at: AT };
+    expect([
+      // An unsent request, then an Ask the Ask thread answered.
+      chainState(facts(request(1, null), ask(2), reply(3)), null, { kind: "answered" }),
+      // A request at work in a round, then an Ask the Ask thread answered.
+      chainState(facts(request(1, 1), ask(2), reply(3)), { kind: "working" }, { kind: "answered" }),
+      // An answered Ask, then a new request not sent yet.
+      chainState(facts(ask(1), reply(2), request(3, null)), null, { kind: "answered" }),
+      // A request at work, then one taken out of the open round, which is a comment now.
+      chainState(facts(request(1, 1), withdrawn), { kind: "working" }, null),
+      // The author's reply, then an Ask after it.
+      chainState(facts(request(1, 1), authorReply(2)), { kind: "answered" }, null),
+      chainState(facts(request(1, 1), authorReply(2), ask(3)), { kind: "answered" }, { kind: "working" }),
+      // The latest of a request and an Ask decides.
+      chainState(facts(request(1, 1), ask(2)), { kind: "working" }, { kind: "stopped" }),
+      chainState(facts(ask(1), request(2, 1)), { kind: "working" }, { kind: "stopped" }),
+      chainState(facts(ask(1), request(2, null)), null, { kind: "working" }),
+    ]).toEqual(["waiting", "waiting", "open", "working", "waiting", "working", "open", "working", "open"]);
+  });
+
+  it("titles its thread COMM - and the start of the user's words, on one line", () => {
+    expect([askTitle("Why is\n\n  b 20? "), askTitle("w".repeat(73)), askTitle("w".repeat(74))]).toEqual(["COMM - Why is b 20?", `COMM - ${"w".repeat(73)}`, `COMM - ${"w".repeat(72)}…`]);
+  });
+
+  const review = "r_8f2k3a" as ReviewId;
+  const item = "app-constants" as ItemId;
+
+  it("marks an Ask on a chain on its first line, quotes the selection and the question, and closes like the other messages", () => {
+    const about = { kind: "section", item, section: "summary", quote: "b is 20 now" } as const;
+    expect(formatAskMessage({ review, chain: 4 as ChainN, about, question: "Why 20?\nNot 25?", cli: "C:\\Apps\\review\\cli.js", home: "D:\\review-home" }).split("\n")).toEqual([
+      "[review] review r_8f2k3a · chain 4 · ask",
+      'The user selected this under "Summary" in item app-constants:',
+      "",
+      "> b is 20 now",
+      "",
+      "They ask:",
+      "",
+      "> Why 20?",
+      "> Not 25?",
+      "",
+      "Handle with the use-review skill: run `review context r_8f2k3a`.",
+      'If `review` is not on your PATH, run it as `node "C:\\Apps\\review\\cli.js"`.',
+      "Set REVIEW_HOME=D:\\review-home on every review command.",
+    ]);
+  });
+
+  it("says where a diff's selection is, or that the Ask is about an item or the review as a whole", () => {
+    const diff = { kind: "diff", item, diff: { file: "src/app.ts", lines: { side: "after", from: 2, to: 3 } }, quote: "export const b = 20;" } as const;
+    expect(formatAskMessage({ review, chain: 1 as ChainN, about: diff, question: "Why?", cli: null, home: null })).toBe(
+      "[review] review r_8f2k3a · chain 1 · ask\nThe user selected this in the diff of `src/app.ts`, lines 2 to 3 as the tip has them, in item app-constants:\n\n> export const b = 20;\n\nThey ask:\n\n> Why?\n\nHandle with the use-review skill: run `review context r_8f2k3a`.",
+    );
+    expect(formatAskMessage({ review, chain: 2 as ChainN, about: { kind: "item", item }, question: "Why?", cli: null, home: null })).toBe(
+      "[review] review r_8f2k3a · chain 2 · ask\nThe user asks about item app-constants as a whole:\n\n> Why?\n\nHandle with the use-review skill: run `review context r_8f2k3a`.",
+    );
+    expect(formatAskMessage({ review, chain: 3 as ChainN, about: { kind: "review" }, question: "Why?", cli: null, home: null })).toBe(
+      "[review] review r_8f2k3a · chain 3 · ask\nThe user asks about the review as a whole:\n\n> Why?\n\nHandle with the use-review skill: run `review context r_8f2k3a`.",
+    );
+  });
+
+  it("tells a thread its review was settled on a line that names the chain", () => {
+    expect(formatAskSettledMessage(review, 4 as ChainN)).toBe(
+      "[review] review r_8f2k3a · chain 4 · settled\nThe user settled this review. Nothing more is needed in this thread.\n\nHandle with the use-review skill: settle this T3 thread, then stop.",
+    );
   });
 });
 

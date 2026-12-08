@@ -84,5 +84,9 @@ export function failedTitle(action: UserAction | Step): string {
       return "Couldn't send the round";
     case "retry_round":
       return "Couldn't send the round again";
+    case "ask_chain":
+      return "Couldn't send your question";
+    case "retry_ask":
+      return "Couldn't send your question again";
   }
 }

@@ -216,12 +216,12 @@ describe("entryWho", () => {
     expect(
       [
         entryWho({ kind: "comment", ...at }),
-        entryWho({ kind: "ask", ...at }),
+        entryWho({ kind: "ask", ...at, delivery: { state: "waiting" } }),
         entryWho({ kind: "request", ...at, round: 2 as RoundN }),
-        entryWho({ kind: "reply", ...at, thread: 3 as ThreadN }),
-        entryWho({ kind: "reply", ...at, thread: null }),
+        entryWho({ kind: "reply", ...at, by: { kind: "author", thread: 3 as ThreadN } }),
+        entryWho({ kind: "reply", ...at, by: { kind: "ask" } }),
       ],
-    ).toEqual(["You commented", "You asked", "You asked for a change", "The author replied", "The author replied"]);
+    ).toEqual(["You commented", "You asked", "You asked for a change", "The author replied", "The Ask thread answered"]);
   });
 });
 
@@ -243,13 +243,14 @@ describe("draftKey", () => {
 });
 
 const request = (seq: number, round: number | null): ChainEntry => ({ kind: "request", seq, text: "Say why.", round: round as RoundN | null, at: T0 });
-const reply = (seq: number): ChainEntry => ({ kind: "reply", seq, text: "- one\n- two", thread: 1 as ThreadN, at: T0 });
+const reply = (seq: number): ChainEntry => ({ kind: "reply", seq, text: "- one\n- two", by: { kind: "author", thread: 1 as ThreadN }, at: T0 });
 const chainOf = (n: number, entries: readonly ChainEntry[], state: ChainView["state"] = "open", round: ChainView["round"] = null): ChainView => ({
   n: n as ChainN,
   anchor: { kind: "item", item },
   state,
   entries,
   round,
+  ask: null,
   createdAt: T0,
   alsoChanged: [],
 });
@@ -339,8 +340,8 @@ describe("chainRoundLine", () => {
 });
 
 describe("underwayLine", () => {
-  const row = (chain: number, state: RoundChain["state"]): RoundChain => ({ chain: chain as ChainN, item: { id: item, title: "Colour tokens" }, words: "Say why.", state });
-  const chains = [row(1, "open"), row(2, "waiting"), row(3, "approved"), row(4, "open")];
+  const row = (chain: number, state: RoundChain["state"], owed: boolean): RoundChain => ({ chain: chain as ChainN, item: { id: item, title: "Colour tokens" }, words: "Say why.", state, owed });
+  const chains = [row(1, "open", true), row(2, "waiting", false), row(3, "approved", false), row(4, "open", true)];
   const line = (status: RoundStatus, rows = chains) => underwayLine({ n: 1 as RoundN, status, chains: rows });
 
   it("says what a round is doing for each status, counting the comments with no reply", () => {
@@ -364,7 +365,15 @@ describe("underwayLine", () => {
   });
 
   it("counts one comment as one", () => {
-    expect(line({ kind: "stopped" }, [row(1, "open"), row(2, "waiting")])).toBe("The author stopped with 1 comment unanswered");
+    expect(line({ kind: "stopped" }, [row(1, "open", true), row(2, "waiting", false)])).toBe("The author stopped with 1 comment unanswered");
+  });
+
+  it("counts what the round still owes, not the state a chain shows", () => {
+    // Chain 1's Ask was answered, so it reads waiting, and the author still owes its request.
+    expect([line({ kind: "stopped" }, [row(1, "waiting", true), row(2, "waiting", false)]), line({ kind: "failed" }, [row(1, "waiting", true)])]).toEqual([
+      "The author stopped with 1 comment unanswered",
+      "The author's run failed with 1 comment unanswered",
+    ]);
   });
 });
 
@@ -412,10 +421,10 @@ describe("roundsLook", () => {
 describe("roundGroups", () => {
   it("puts each row under its item's title in the order the items first come, with the whole review and a removed item named", () => {
     const rows: RoundChain[] = [
-      { chain: 1 as ChainN, item: { id: item, title: "Colour `--accent` tokens" }, words: "a", state: "open" },
-      { chain: 2 as ChainN, item: null, words: "b", state: "open" },
-      { chain: 3 as ChainN, item: { id: item, title: "Colour `--accent` tokens" }, words: "c", state: "open" },
-      { chain: 4 as ChainN, item: { id: "gone" as ItemId, title: null }, words: "d", state: "open" },
+      { chain: 1 as ChainN, item: { id: item, title: "Colour `--accent` tokens" }, words: "a", state: "open", owed: false },
+      { chain: 2 as ChainN, item: null, words: "b", state: "open", owed: false },
+      { chain: 3 as ChainN, item: { id: item, title: "Colour `--accent` tokens" }, words: "c", state: "open", owed: false },
+      { chain: 4 as ChainN, item: { id: "gone" as ItemId, title: null }, words: "d", state: "open", owed: false },
     ];
     expect(roundGroups(rows).map((group) => [group.key, group.title, group.chains.map((row) => row.chain)])).toEqual([
       ["item colour-tokens", "Colour --accent tokens", [1, 3]],

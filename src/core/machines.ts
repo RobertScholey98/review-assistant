@@ -5,8 +5,12 @@
 import {
   COMMENT_TRAILER,
   RISK_SHOWN,
+  SECTION_HEADING,
   type Approval,
+  type AskStatus,
+  type AskThread,
   type BranchWork,
+  type ChainAnchor,
   type ChainEntry,
   type ChainFacts,
   type ChainN,
@@ -28,6 +32,7 @@ import {
   type OpenThreadPhase,
   type PathGroup,
   type ReadingPath,
+  type ReplyBy,
   type ReviewId,
   type RoundN,
   type RoundStatus,
@@ -213,6 +218,8 @@ export const ALLOWED_WHEN_SETTLED: Readonly<Record<UserAction["kind"], boolean>>
   withdraw_chain: false,
   send_round: false,
   retry_round: false,
+  ask_chain: false,
+  retry_ask: false,
 };
 
 /**
@@ -283,13 +290,16 @@ export function formatThreadMessage(input: {
  * settle its own T3 thread, which the app can't do, and to run no `review` command.
  */
 export function formatSettledMessage(input: { readonly review: ReviewId; readonly thread: ThreadN }): string {
-  return [
-    `[review] review ${input.review} · thread ${input.thread} · settled`,
-    "The user settled this review. Nothing more is needed in this thread.",
-    "",
-    "Handle with the use-review skill: settle this T3 thread, then stop.",
-  ].join("\n");
+  return settledMessage(`[review] review ${input.review} · thread ${input.thread} · settled`);
 }
+
+/** What a settle tells a chain's Ask thread that still owes an answer. */
+export function formatAskSettledMessage(review: ReviewId, chain: ChainN): string {
+  return settledMessage(`[review] review ${review} · chain ${chain} · settled`);
+}
+
+const settledMessage = (head: string): string =>
+  [head, "The user settled this review. Nothing more is needed in this thread.", "", "Handle with the use-review skill: settle this T3 thread, then stop."].join("\n");
 
 /** A worktree thread's branch. The review's id keeps two reviews of one repo apart. */
 export function threadBranch(review: ReviewId, scope: ThreadScope, n: ThreadN): string {
@@ -599,16 +609,24 @@ export function chainRound(entries: readonly ChainEntry[]): RoundN | null {
   return request?.kind === "request" ? request.round : null;
 }
 
+/** Where in a chain's log the last reply from `by` is, or -1 for none. */
+const lastReplyBy = (entries: readonly ChainEntry[], by: ReplyBy["kind"]): number => entries.findLastIndex((entry) => entry.kind === "reply" && entry.by.kind === by);
+
 /**
- * A chain's state from what its rows store and how the round of its latest request stands, null while that request
- * waits in the open round. Approval wins, since nothing but the user's next words clears it. A reply last waits on the
- * user. A chain whose round is still being sent or worked on waits on the author. Anything else is open, and so is a
- * chain whose round was not sent, stopped, failed or was lost.
+ * A chain's state as the user reads it, from what its rows store, how the round of its latest request stands, null
+ * while that request waits in the open round, and how its Asks stand, null for a chain with none. Approval wins, since
+ * nothing but the user's next words clears it. A reply last waits on the user, whoever wrote it. Otherwise the user's
+ * latest request or Ask decides, past any plain comment: a round or an Ask still being sent, worked on or blocked waits
+ * on an agent, and anything else is open, a request still in the open round among them. What each agent still owes is
+ * `owedRequests` and `asksOwed`, and a round counts from those, not from this.
  */
-export function chainState(facts: ChainFacts, round: RoundStatus | null): ChainState {
+export function chainState(facts: ChainFacts, round: RoundStatus | null, ask: AskStatus | null): ChainState {
   if (facts.approvedAt !== null) return "approved";
   if (facts.entries.at(-1)?.kind === "reply") return "waiting";
-  return round?.kind === "sending" || round?.kind === "working" ? "working" : "open";
+  const latest = facts.entries.findLast((entry) => entry.kind === "request" || entry.kind === "ask");
+  if (latest === undefined) return "open";
+  const standing = latest.kind === "ask" ? ask : round;
+  return standing?.kind === "sending" || standing?.kind === "working" || standing?.kind === "blocked" ? "working" : "open";
 }
 
 export const CHAIN_STATE_LABEL: Readonly<Record<ChainState, string>> = {
@@ -624,12 +642,12 @@ export const CHAIN_STATE_LABEL: Readonly<Record<ChainState, string>> = {
 const sentIn = (entry: ChainEntry, rounds: ReadonlySet<RoundN>): boolean => entry.kind === "request" && entry.round !== null && rounds.has(entry.round);
 
 /**
- * How many of a chain's requests that `rounds` sent no reply follows. One reply answers every request before it, and a
- * request in an approved chain waits on nobody.
+ * How many of a chain's requests that `rounds` sent no reply from the author follows. One reply answers every request
+ * before it, and a request in an approved chain waits on nobody.
  */
 function owedRequests({ approvedAt, entries }: ChainFacts, rounds: ReadonlySet<RoundN>): number {
   if (approvedAt !== null) return 0;
-  const lastReply = entries.findLastIndex((entry) => entry.kind === "reply");
+  const lastReply = lastReplyBy(entries, "author");
   return entries.filter((entry, i) => i > lastReply && sentIn(entry, rounds)).length;
 }
 
@@ -686,15 +704,23 @@ export function touchedItems(
 }
 
 /**
- * How the author's run stands for a round it owes replies to, from the poller's last reading of its thread. A run has
- * ended once `SETTLED_POLLS` idle readings in a row agree. T3's word `failed` makes it failed, and any other end
- * stopped. No reading yet, a T3 that didn't answer, or a request the author waits on in T3 all read as at work.
+ * How a thread's run stands for words it owes a reply to, from the poller's last reading of it. A run has ended once
+ * `SETTLED_POLLS` idle readings in a row agree. T3's word `failed` makes it failed, and any other end stopped. No
+ * reading yet, or a T3 that didn't answer, reads as at work, and a request of the agent's own that waits on the user in
+ * T3 as blocked.
  */
+function threadRun(t3: T3Reading | null): "working" | "blocked" | "stopped" | "failed" | "lost" {
+  if (t3 === null || t3.kind === "unreachable") return "working";
+  if (t3.kind === "gone") return "lost";
+  if (t3.status.pending > 0) return "blocked";
+  if (runState(t3.status) !== "idle" || t3.idlePolls < SETTLED_POLLS) return "working";
+  return t3.status.status === "failed" ? "failed" : "stopped";
+}
+
+/** How the author's run stands for a round it owes replies to. A request the author waits on in T3 reads as at work. */
 export function authorRun(t3: T3Reading | null): RoundStatus {
-  if (t3 === null || t3.kind === "unreachable") return { kind: "working" };
-  if (t3.kind === "gone") return { kind: "lost" };
-  if (runState(t3.status) !== "idle" || t3.status.pending > 0 || t3.idlePolls < SETTLED_POLLS) return { kind: "working" };
-  return t3.status.status === "failed" ? { kind: "failed" } : { kind: "stopped" };
+  const run = threadRun(t3);
+  return { kind: run === "blocked" ? "working" : run };
 }
 
 /**
@@ -708,11 +734,11 @@ export function roundStatus(delivery: Delivery, unansweredRequests: number, t3: 
   return settled ? { kind: "stopped" } : authorRun(t3);
 }
 
-/** A round at rest takes no more readings until it is sent again. */
-export const roundAtRest = (status: RoundStatus): boolean => status.kind === "stopped" || status.kind === "failed" || status.kind === "lost";
+/** A round or an Ask at rest takes no more readings until it is sent again. */
+export const roundAtRest = (status: AskStatus): boolean => status.kind === "stopped" || status.kind === "failed" || status.kind === "lost";
 
-/** Whether Retry sends a round again: T3 never took it, or the author is no longer working on it. */
-export const roundRetries = (status: RoundStatus): boolean => status.kind === "unsent" || roundAtRest(status);
+/** Whether Retry sends a round or an Ask again: T3 never took it, or its thread is no longer working on it. */
+export const roundRetries = (status: AskStatus): boolean => status.kind === "unsent" || roundAtRest(status);
 
 /** How much of a request a round's row shows. */
 const ROUND_WORDS = 80;
@@ -738,6 +764,97 @@ export function formatRoundMessage(input: {
   return [
     `[review] review ${input.review} · round ${input.round}`,
     `The user asks for changes in ${input.chains} comment chain${input.chains === 1 ? "" : "s"}.`,
+    "",
+    `Handle with the use-review skill: run \`review context ${input.review}\`.`,
+    ...reviewCommand(input.cli, input.home),
+  ].join("\n");
+}
+
+// ---- an Ask ----
+
+type AskEntry = Extract<ChainEntry, { readonly kind: "ask" }>;
+
+/**
+ * Where a chain's Asks stand with T3, as one delivery: the first Ask T3 refused, else a start of the chain's thread that
+ * failed, else an Ask still on its way, else the latest, which T3 took. Nothing is sent past an Ask T3 refused. Null for
+ * a chain with no Ask.
+ */
+export function askDelivery(thread: AskThread, entries: readonly ChainEntry[]): Delivery | null {
+  const asks = entries.filter((entry): entry is AskEntry => entry.kind === "ask");
+  const latest = asks.at(-1);
+  if (latest === undefined) return null;
+  const refused = asks.find((ask) => ask.delivery.state === "failed");
+  if (refused !== undefined) return refused.delivery;
+  if (thread.kind === "none" && thread.error !== null) return { state: "failed", error: thread.error };
+  return asks.find((ask) => ask.delivery.state === "waiting")?.delivery ?? latest.delivery;
+}
+
+/** The chain's Asks since the Ask thread's last reply, oldest first: every question it owes an answer. One reply answers them all. */
+export function asksOwed(entries: readonly ChainEntry[]): readonly AskEntry[] {
+  const lastReply = lastReplyBy(entries, "ask");
+  return entries.filter((entry, i): entry is AskEntry => i > lastReply && entry.kind === "ask");
+}
+
+/**
+ * Where a chain's Asks stand, or null for a chain with none: their delivery first, then whether any is still owed an
+ * answer, then its thread's run. A settled review's Ask thread is read no more, so an Ask of it still owed has stopped.
+ */
+export function askStatus(thread: AskThread, entries: readonly ChainEntry[], t3: T3Reading | null, settled: boolean): AskStatus | null {
+  const delivery = askDelivery(thread, entries);
+  if (delivery === null) return null;
+  if (delivery.state === "waiting") return { kind: "sending" };
+  if (delivery.state === "failed") return { kind: "unsent", error: delivery.error };
+  if (asksOwed(entries).length === 0) return { kind: "answered" };
+  return settled ? { kind: "stopped" } : { kind: threadRun(t3) };
+}
+
+/**
+ * What taking a chain's Asks up again after they came to rest does, beyond making each refused Ask and a failed start
+ * wait to be sent again. A thread T3 lost is let go, so the next send starts another. `again` sends the latest Ask once
+ * more when T3 took it, for Retry on a run that ended with no reply or on a lost thread; `resend` is its seq.
+ */
+export function askRevival(status: AskStatus, entries: readonly ChainEntry[], again: boolean): { readonly dropThread: boolean; readonly resend: number | null } {
+  const latest = entries.findLast((entry): entry is AskEntry => entry.kind === "ask");
+  return { dropThread: status.kind === "lost", resend: again && latest?.delivery.state === "sent" ? latest.seq : null };
+}
+
+/** An Ask thread's title in T3: `COMM - ` and the start of the user's words, on one line. */
+export function askTitle(words: string): string {
+  const title = `COMM - ${words.replace(/\s+/g, " ").trim()}`;
+  return title.length > TITLE_MAX ? `${title.slice(0, TITLE_MAX - 1).trimEnd()}…` : title;
+}
+
+/**
+ * The message an Ask sends the chain's thread: the first message of a thread it starts, and each later Ask's turn. Its
+ * first line ends `· chain <n> · ask`, which the skill triggers on. It quotes what the chain is about and the user's
+ * question. The chain's log is in `review context`.
+ */
+export function formatAskMessage(input: {
+  readonly review: ReviewId;
+  readonly chain: ChainN;
+  readonly about: ChainAnchor;
+  readonly question: string;
+  readonly cli: string | null;
+  readonly home: string | null;
+}): string {
+  const { about } = input;
+  const where =
+    about.kind === "review"
+      ? ["The user asks about the review as a whole:"]
+      : about.kind === "item"
+        ? [`The user asks about item ${about.item} as a whole:`]
+        : [
+            about.kind === "section" ? `The user selected this under "${SECTION_HEADING[about.section]}" in item ${about.item}:` : `The user selected this in ${diveSpotText(about.diff)}, in item ${about.item}:`,
+            "",
+            ...quoted(about.quote),
+            "",
+            "They ask:",
+          ];
+  return [
+    `[review] review ${input.review} · chain ${input.chain} · ask`,
+    ...where,
+    "",
+    ...quoted(input.question),
     "",
     `Handle with the use-review skill: run \`review context ${input.review}\`.`,
     ...reviewCommand(input.cli, input.home),

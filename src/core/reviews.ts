@@ -5,9 +5,11 @@
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
+import { Asks } from "./asks";
 import { Chains } from "./chains";
 import { Dives, SETTLED_REFUSAL } from "./dives";
 import { fingerprint, Git } from "./git";
+import { CLOSED_BEFORE_START, Lanes, Tells } from "./lanes";
 import {
   ALLOWED_WHEN_SETTLED,
   approvalOf,
@@ -145,9 +147,6 @@ type Loaded = { readonly row: ItemRow; readonly content: ItemContent<StoredImage
 /** A thread as it reads now: its row, what git says of its branch, and the phase that follows from both. */
 type ThreadNow = { readonly row: ThreadRow; readonly work: BranchWork | null; readonly phase: ThreadPhase };
 
-/** A thread T3 has that a settle closed, and is to tell. */
-type Untold = { readonly review: ReviewId; readonly n: ThreadN; readonly thread: ThreadId };
-
 const NO_GIT = (reason: string): Live => ({ git: { kind: "unavailable", reason }, files: [], tipBlobs: null, heads: new Map(), tipCheckout: null });
 /** Why a settled review has no git reading, as its `GitState` says it. */
 const SETTLED = "settled";
@@ -155,6 +154,8 @@ const SETTLED = "settled";
 const SETTLED_TO_AGENT = "This review is settled. The user brings it back before anything more is committed to it.";
 /** What a dive's agent is told when it would write an item. */
 const DIVE_WRITES_NO_ITEM = "A dive's thread answers a question. It writes no item.";
+/** What an Ask's agent is told when it would read an item to write it, or write one. */
+const ASK_WRITES_NO_ITEM = "An Ask's thread answers a question in its chain with review reply. It changes no code and writes no item.";
 /** The review's items' titles, by id. */
 const titlesOf = (items: readonly Loaded[]): ReadonlyMap<ItemId, string> => new Map(items.map(({ row, content }) => [row.id, content.title]));
 /** What a review thread's commit note says. A thread that writes the review's items says what it wrote, and one that changes code says what changed. */
@@ -215,14 +216,18 @@ export class Reviews {
   readonly #acting = new Map<ReviewId, Promise<unknown>>();
   /** The folder T3 last took a start from, by project, so the next start goes there first. */
   readonly #t3Folders = new Map<ProjectId, string>();
-  /** The threads a settle closed whose settled message it has yet to start sending. */
-  readonly #untold = new Set<Untold>();
+  /** The news of a settle still to send to the threads it closed and to its Ask threads, which bring back cancels. */
+  readonly #tells: Tells;
+  /** The settled messages on their way to a review's threads, oldest thread first and one at a time. */
+  readonly #settling: Lanes;
   /** Dive deeper: the dives, their threads and the poller that reads them. */
   readonly #dives: Dives;
   /** The user's comment chains. */
   readonly #chains: Chains;
   /** The rounds that take the chains' requests to the review's author, and the poller that reads the author. */
   readonly #rounds: Rounds;
+  /** The Asks a chain's own thread answers, and the poller that reads those threads. */
+  readonly #asks: Asks;
   #ticking = false;
   #closed = false;
 
@@ -231,6 +236,8 @@ export class Reviews {
     this.#git = options.git ?? new Git();
     this.#bridge = options.bridge;
     this.#blobsDir = options.blobsDir;
+    this.#tells = new Tells({ bridge: this.#bridge, closed: () => this.#closed, log: (line) => this.#log(line) });
+    this.#settling = new Lanes((work) => this.#track(work));
     this.#dives = new Dives({
       store: this.#store,
       git: this.#git,
@@ -268,6 +275,19 @@ export class Reviews {
       link: (review, n, thread) => this.#storeLink(review, n, thread).catch(() => undefined),
       settled: (review, closed) => this.#tellSettled(review, [closed]),
     });
+    this.#asks = new Asks({
+      store: this.#store,
+      bridge: this.#bridge,
+      tells: this.#tells,
+      cli: options.cli ?? null,
+      agentHome: options.agentHome ?? null,
+      now: () => this.#now(),
+      log: (line) => this.#log(line),
+      closed: () => this.#closed,
+      track: (work) => this.#track(work),
+      changed: (review) => this.#emit({ kind: "review", review }),
+      start: async (review, project, input) => this.#startFromFolders(project, await this.#startFolders(review, project), input),
+    });
     this.#cli = options.cli ?? null;
     this.#agentHome = options.agentHome ?? null;
     this.#now = options.now ?? (() => new Date());
@@ -277,25 +297,22 @@ export class Reviews {
   static open(options: ReviewsOptions): Reviews {
     mkdirSync(options.blobsDir, { recursive: true });
     const service = new Reviews(options);
-    // A start the last run never heard back from. T3 may or may not have made the thread, and nothing here can tell.
-    const unanswered = "Review Assistant closed before T3 answered. Look in T3 before retrying, in case the thread did start.";
-    for (const row of service.#store.threadsInState("starting")) service.#store.updateThread(row.review, row.n, { state: "start_failed", error: unanswered });
+    for (const row of service.#store.threadsInState("starting")) service.#store.updateThread(row.review, row.n, { state: "start_failed", error: CLOSED_BEFORE_START });
     // A thread closed while it was starting is such a start too. Every answer T3 gives is written down as an id or an
     // error, so a closed row with neither never had one. It stays closed, and the note shows once the user reopens it.
     for (const row of service.#store.threadsInState("closed")) {
-      if (row.threadId === null && row.error === null) service.#store.updateThread(row.review, row.n, { error: unanswered });
+      if (row.threadId === null && row.error === null) service.#store.updateThread(row.review, row.n, { error: CLOSED_BEFORE_START });
     }
     service.#dives.reopen();
     service.#rounds.reopen();
+    service.#asks.reopen();
     service.#askForLinks();
     return service;
   }
 
   close(): void {
     this.#closed = true;
-    // The app doesn't wait at quit for the settled messages still to send, so the log says which threads never got theirs.
-    for (const { review, n } of this.#untold) this.#log(`couldn't tell thread ${n} of review ${review} that the review is settled: Review Assistant closed first`);
-    this.#untold.clear();
+    this.#tells.close();
     this.#dives.close();
     this.#listeners.clear();
     this.#store.close();
@@ -621,7 +638,7 @@ export class Reviews {
       tally: tally(listings),
       tipCheckout: live.tipCheckout,
       defaultMode: this.#prefs().threadMode,
-      rounds: this.#rounds.view(review, titlesOf(items)),
+      rounds: this.#rounds.view(review, titlesOf(items), (chain) => this.#asks.status(review, chain)),
     });
   }
 
@@ -669,7 +686,13 @@ export class Reviews {
       draft: this.#store.draft(id, itemId),
       dives: this.#dives.views(review, itemId, live),
       lastDive: this.#store.lastDiveN(id),
-      chains: this.#chains.views(id, itemId, this.#rounds.statuses(review), (chain) => (touched.get(chain) ?? []).map(titled)),
+      chains: this.#chains.views(
+        id,
+        itemId,
+        this.#rounds.statuses(review),
+        (chain) => this.#asks.view(review, chain),
+        (chain) => (touched.get(chain) ?? []).map(titled),
+      ),
       changedFor,
     });
   }
@@ -1005,27 +1028,18 @@ export class Reviews {
    * settle has answered. A thread T3 never gave an id gets nothing. A send that fails is logged and dropped: nothing
    * retries it, and the review stays settled.
    *
-   * T3 can be slow, so each send looks again first. Bring back takes the threads still waiting out of `#untold` and
-   * logs them, and a thread no longer there is not told, even when the user has settled the review again by then. Neither
-   * is one no longer stored as closed. A review deleted since the settle has no rows to look at, and its threads are
-   * told all the same. Once the app closes nothing more is sent, and `close` logs the threads left.
+   * T3 can be slow, so each send looks again first. Bring back cancels the news still to send, even when the user has
+   * settled the review again by then, and a thread no longer stored as closed is not told. A review deleted since the
+   * settle has no rows to look at, and its threads are told all the same.
    */
   #tellSettled(id: ReviewId, closed: readonly ThreadRow[]): void {
-    const waiting = closed.flatMap((row): Untold[] => (row.threadId === null ? [] : [{ review: id, n: row.n, thread: row.threadId }]));
-    for (const one of waiting) this.#untold.add(one);
-    const run = async (): Promise<void> => {
-      await new Promise<void>((answered) => setImmediate(answered));
-      for (const one of waiting) {
-        if (this.#closed) return;
-        if (!this.#untold.delete(one)) continue;
-        if (this.#store.review(id) !== null && this.#store.thread(id, one.n)?.state !== "closed") continue;
-        const sent = await this.#bridge
-          .send(one.thread, formatSettledMessage({ review: id, thread: one.n }))
-          .catch((e: unknown): SendResult => ({ kind: "failed", error: reason(e) }));
-        if (sent.kind !== "sent") this.#log(`couldn't tell thread ${one.n} of review ${id} that the review is settled: ${sent.error}`);
-      }
-    };
-    this.#track(run());
+    for (const row of closed) {
+      if (row.threadId === null) continue;
+      const tell = { review: id, to: `thread ${row.n} of review ${id}`, news: "that the review is settled" };
+      const still = (): boolean => this.#store.review(id) === null || this.#store.thread(id, row.n)?.state === "closed";
+      const step = this.#tells.step(tell, row.threadId, formatSettledMessage({ review: id, thread: row.n }), still);
+      this.#settling.add(id, step, (e: unknown) => this.#log(`couldn't tell thread ${row.n} of review ${id} that the review is settled: ${reason(e)}`));
+    }
   }
 
   /**
@@ -1060,6 +1074,11 @@ export class Reviews {
   /** The rounds' poller, which reads each author a sent round still owes replies. It reads T3 alone, as the dives' poller does. */
   pollRounds(): Promise<void> {
     return this.#rounds.poll();
+  }
+
+  /** The Asks' poller, which reads each chain's Ask thread while it owes an answer. It reads T3 alone. */
+  pollAsks(): Promise<void> {
+    return this.#asks.poll();
   }
 
   async #watchGit(id: ReviewId, now: number): Promise<void> {
@@ -1228,11 +1247,7 @@ export class Reviews {
           this.#store.updateReview(id, { settledAt: null });
           // The threads a settle was still to tell are told nothing now. They stay stored as closed, so a later settle
           // tells them nothing either, and the log is the one record that they never heard.
-          for (const one of [...this.#untold]) {
-            if (one.review !== id) continue;
-            this.#untold.delete(one);
-            this.#log(`couldn't tell thread ${one.n} of review ${id} that the review is settled: the user brought the review back first`);
-          }
+          this.#tells.cancel(id, "the user brought the review back first");
           // Git is read for it again, and the tracker's first look at it says so. No thread reopens.
           this.#live.delete(id);
           this.#signatures.delete(id);
@@ -1250,6 +1265,7 @@ export class Reviews {
         });
         this.#tellSettled(id, closed);
         this.#dives.dropped(dropped);
+        this.#asks.settled(id);
         this.#changed(id);
         return ok(null);
       }
@@ -1266,14 +1282,23 @@ export class Reviews {
       case "send_round":
       case "retry_round":
         return this.#rounds.act(review, project, action);
+      case "ask_chain":
+      case "retry_ask":
+        return this.#asks.act(review, action);
     }
   }
 
-  /** The user's start of a comment chain. It waits its turn with their actions on the review. */
-  startChain(id: ReviewId, from: ChainFrom): Promise<Result<{ readonly chain: ChainN }>> {
+  /**
+   * The user's start of a comment chain, with a request or with an Ask, which the chain's own thread answers. It waits
+   * its turn with their actions on the review.
+   */
+  startChain(id: ReviewId, from: ChainFrom, kind: "request" | "ask"): Promise<Result<{ readonly chain: ChainN }>> {
     return this.#inTurn(id, async () => {
       const found = this.#found(id);
-      return found === null ? this.#missing(id) : this.#chains.start(found.review, found.project, from);
+      if (found === null) return this.#missing(id);
+      const started = await this.#chains.start(found.review, found.project, from, kind);
+      if (started.ok && kind === "ask") this.#asks.deliver(id, started.data.chain);
+      return started;
     });
   }
 
@@ -1339,9 +1364,12 @@ export class Reviews {
     const live = await this.#liveUnlessSettled(review, project, true);
     const items = this.#items(id);
     const row = asked.thread === null ? null : this.#store.threadByT3(id, asked.thread);
-    // A thread the review doesn't know as one of its own may be a dive's. It then reads the dive's item.
+    // A thread the review doesn't know as one of its own may be a dive's, or a chain's Ask thread. It then reads the dive's
+    // item, or the chain's.
     const diveRow = asked.thread === null || row !== null ? null : this.#store.diveByT3(id, asked.thread);
-    const itemId = asked.item ?? row?.item ?? diveRow?.item ?? null;
+    const askRow = row !== null || diveRow !== null ? null : this.#asks.chainOf(id, asked.thread);
+    const askItem = askRow === null || askRow.anchor.kind === "review" ? null : askRow.anchor.item;
+    const itemId = asked.item ?? row?.item ?? diveRow?.item ?? askItem;
     const loaded = itemId === null ? null : (items.find((i) => i.row.id === itemId) ?? null);
     if (asked.item !== null && loaded === null) return fail("not_found", `review ${id} has no item ${asked.item}`);
     // The calling thread's own item may have been removed since it started. The thread still gets its context, so its
@@ -1350,6 +1378,7 @@ export class Reviews {
     const dive = diveRow === null ? null : this.#dives.agentDive(diveRow, live, items.find((i) => i.row.id === diveRow.item)?.content ?? null);
     const listed = await this.#agentItems(id, project, live, items);
     const rounds = row === null ? null : this.#rounds.forAuthor(review, row.n, titlesOf(items));
+    const ask = askRow === null ? null : this.#asks.agentAsk(askRow, live, titlesOf(items));
     const byPath = new Map(live.files.map((f) => [f.path, f]));
     const covered = new Set(items.flatMap((i) => i.content.files));
     const thread: AgentThread | null =
@@ -1374,6 +1403,10 @@ export class Reviews {
         ? []
         : rounds !== null
           ? [`review pull ${id}`, `review commit ${id} --note "<what changed>"`, ...rounds.chains.filter((chain) => chain.reply === "owed").map((chain) => `review reply ${id} ${chain.n} -- "<what changed and why>"`)]
+          : ask !== null
+          ? ask.questions.length === 0
+            ? []
+            : [`review reply ${id} ${ask.n} -- "<your answer>"`]
           : dive !== null
           ? dive.state === "open"
             ? [`review ask ${id} "<question>" --option "<a>" --option "<b>"`, `review dive ${id} --from <temp folder>/dive-${id}-${dive.n}.json`]
@@ -1407,6 +1440,7 @@ export class Reviews {
       next,
       dive,
       rounds,
+      ask,
     });
   }
 
@@ -1426,6 +1460,11 @@ export class Reviews {
    * the code only once no chain owes a reply, since until then the replies come first.
    */
   async reply(id: ReviewId, input: { thread: ThreadId | null; chain: ChainN; text: string }): Promise<Result<ReplyResult>> {
+    const own = this.#asks.chainOf(id, input.thread);
+    if (own !== null) {
+      const answered = this.#asks.reply(id, own, input);
+      return answered.ok ? ok({ chain: input.chain, warnings: answered.data.warnings, left: { kind: "ask" } }) : answered;
+    }
     const replied = this.#rounds.reply(id, input);
     if (!replied.ok) return replied;
     const { review, warnings, owed } = replied.data;
@@ -1509,6 +1548,7 @@ export class Reviews {
     const { review, project } = found;
     if (review.settledAt !== null) return fail("invalid_action", SETTLED_TO_AGENT);
     if (write && input.thread !== null && this.#store.diveByT3(id, input.thread) !== null) return fail("invalid_action", DIVE_WRITES_NO_ITEM);
+    if (write && this.#asks.chainOf(id, input.thread) !== null) return fail("invalid_action", ASK_WRITES_NO_ITEM);
     const parsed = parseWorkingCopy(input.files, id);
     if (!parsed.ok) return { ok: false, error: { code: "validation_failed", message: `${parsed.issues.length} problem${parsed.issues.length === 1 ? "" : "s"} in the working copy`, issues: parsed.issues } };
     const copy = parsed.value;
@@ -1645,6 +1685,7 @@ export class Reviews {
     if (found === null) return this.#missing(id);
     if (found.review.settledAt !== null) return fail("invalid_action", SETTLED_TO_AGENT);
     if (input.thread !== null && this.#store.diveByT3(id, input.thread) !== null) return fail("invalid_action", DIVE_WRITES_NO_ITEM);
+    if (this.#asks.chainOf(id, input.thread) !== null) return fail("invalid_action", ASK_WRITES_NO_ITEM);
     const unknown = input.items.filter((item) => this.#store.item(id, item) === null);
     if (unknown.length > 0) return fail("not_found", `review ${id} has no item ${unknown.join(", ")}`);
     const at = this.#at();

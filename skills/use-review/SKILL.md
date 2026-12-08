@@ -14,16 +14,17 @@ Pick the branch that matches the turn:
 - For one that ends `· thread <n> · generate`, follow **Write the review**.
 - For one that ends `· thread <n> · cover`, follow **Cover new changes**.
 - For one that ends `· thread <n> · tighten`, follow **Tighten the review**.
-- For one that ends `· thread <n> · settled`, follow **Settle the thread**. It runs no `review` command.
+- For one that ends `· thread <n> · settled` or `· chain <n> · settled`, follow **Settle the thread**. It runs no `review` command.
 - For a turn whose first line ends `· round <n>`, follow **Answer a round**. This thread is the review's author, and the user sent it their requests.
 - For a turn whose first line ends `· dive item <item>`, follow **Answer a dive**.
 - For one that ends `· dive <n> · answer <q>`, `· words` or `· retry`, follow **Answer a dive** from step 4.
 - For one that ends `· dive <n> · dropped`, settle this T3 thread with T3's thread-organize tool, run no `review` command, and reply in one line.
 - A turn in a dive's thread with no `[review]` line is the user writing in T3. Treat it as `· words`.
+- For a turn whose first line ends `· chain <n> · ask`, follow **Answer an Ask**. This thread is the comment chain's own, and the user asked it a question.
 - For "write a review of <branch>" or "make a review guide", with no `[review]` line, follow **Start a review**.
 - For "pick up the review thread on <item>", with no `[review]` line, follow **Take over a thread**.
 
-Every other branch runs `review` commands. Read [the review loop](references/review-loop.md) before the first one. It holds the command reference, the working copy, what each thread mode allows, and what to do with each error and warning. **Answer a dive** is the exception. The user is waiting on its first question, so its steps give each command in full, and the loop reference is for a command that fails.
+Every other branch runs `review` commands. Read [the review loop](references/review-loop.md) before the first one. It holds the command reference, the working copy, what each thread mode allows, and what to do with each error and warning. **Answer a dive** and **Answer an Ask** are the exceptions. The user is waiting on them, so their steps give each command in full, and the loop reference is for a command that fails.
 
 ## Working contract
 
@@ -119,6 +120,18 @@ The user selected words on an item's page, or in a file's diff beside it, and as
 8. Run `review dive <id> --from <file>`. Fix every error. If it prints a warning, fix the file and run it again, which replaces the dive.
 9. Settle this T3 thread with T3's thread-organize tool. Call `t3_thread_organize` with the action `settle`. Reply in one line, "Landed: `<topic>`." If the tool is not available, say so in that line.
 10. If `review ask` or `review dive` answers `invalid_action` or `not_found`, the dive takes nothing more. Do what its message says, then settle this T3 thread and stop. The loop reference's **A dive** has the rest.
+
+## Answer an Ask
+
+The user asked a question in a comment chain, and the app sent it to this thread, which answers that chain alone. An Ask reads code and changes none. The answer is a reply in the chain, and the user reads it in the app.
+
+1. If the message gives a `node "<path>"` form of the command or names `REVIEW_HOME`, use them on every `review` command. T3 started this thread with its own environment. This step is done when you have the command you will run.
+2. Run `review context <id>`. It prints the chain: what it is about, where to read the code, the words the user selected, the chain's entries oldest first, and every question still to answer, oldest first. When it says the review is settled, that the chain's item was removed, or that every Ask in the chain has an answer, there is nothing to answer. Settle this T3 thread as step 5 does, reply in one line, "Nothing to answer on chain `<n>`:" and the reason `context` gave, and stop. This step is done when you have the questions `context` prints.
+3. Read the code where `context` says. When it names a checkout, cd there and read. When no checkout has the tip out, read the tip's files with the `git show <sha>:<path>` and `git grep <pattern> <sha>` commands it prints. Leave every file as it is and commit nothing.
+4. Run the `next` line of `context`: `review reply <id> <chain> -- "<answer>"`. One reply answers every question `context` printed. Answer each outright, in a few sentences, with Markdown where it helps, and write it to [the voice rules](references/voice.md#voice). This step is done when `review reply` prints "Every Ask in this chain is answered". A `style` warning leaves the reply saved, so send no second reply.
+5. Settle this T3 thread with T3's thread-organize tool. Call `t3_thread_organize` with the action `settle`. Reply in one line, "Answered on chain `<n>`." If the tool is not available, say so in that line.
+
+A later Ask in the same chain arrives as a new turn in this thread, with the same first line, and the thread may be settled by then. The turn opens it again. Go back to step 2. If `review reply` answers `invalid_action`, the chain takes nothing more from this thread. Do what its message says, then settle this T3 thread and stop. The loop reference's **An Ask** lists what the app refuses this thread.
 
 ## Start a review
 

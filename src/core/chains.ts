@@ -1,11 +1,12 @@
 /**
  * Comment chains: the user's words about a selection, an item or the whole review, and every reply to them. This is the
  * part of the `Reviews` service that knows chains. `Reviews` owns the queue, the events and the reading of git, and
- * hands them in. A chain starts nothing in T3. Its rows store facts only, and `chainState` derives its state on each read.
+ * hands them in. Nothing here talks to T3: a request goes in a round (`rounds.ts`), and an Ask to the chain's own thread
+ * (`asks.ts`). A chain's rows store facts only, and `chainState` derives its state on each read.
  */
 import { SETTLED_REFUSAL, WORDS_MAX, type TipReading } from "./dives";
 import { chainRound, chainState } from "./machines";
-import type { ProjectRow, Store } from "./store";
+import type { ChainRow, ProjectRow, Store } from "./store";
 import {
   DIVE_QUOTE_MAX,
   fail,
@@ -26,7 +27,7 @@ import {
 
 /** What a chain's words that are empty or too long are refused with, the user's and the author's alike. */
 export const WORDS_USAGE = `words in a chain are 1 to ${WORDS_MAX.toLocaleString("en-GB")} characters`;
-const ITEM_GONE = "This chain's item was removed from the review, so the chain takes no more words.";
+export const ITEM_GONE = "This chain's item was removed from the review, so the chain takes no more words.";
 
 /** What the chains need of the service they are part of. */
 export type ChainsHost = {
@@ -62,23 +63,43 @@ export class Chains {
   }
 
   /**
-   * An item's chains as its page draws them, by number, read against how the review's rounds stand and the items each
-   * chain's commits touched. A chain whose item was removed shows on no later item of the same id.
+   * An item's chains as its page draws them, by number, read against how the review's rounds stand, how each chain's
+   * Asks stand, and the items each chain's commits touched. A chain whose item was removed shows on no later item
+   * of the same id.
    */
-  views(review: ReviewId, item: ItemId, rounds: ReadonlyMap<RoundN, RoundStatus>, alsoChanged: (chain: ChainN) => ChainView["alsoChanged"]): ChainView[] {
-    return this.#store.itemChains(review, item).flatMap(({ n, anchor, facts, createdAt }): ChainView[] => {
+  views(
+    review: ReviewId,
+    item: ItemId,
+    rounds: ReadonlyMap<RoundN, RoundStatus>,
+    ask: (chain: ChainRow) => ChainView["ask"],
+    alsoChanged: (chain: ChainN) => ChainView["alsoChanged"],
+  ): ChainView[] {
+    return this.#store.itemChains(review, item).flatMap((chain): ChainView[] => {
+      const { n, anchor, facts, createdAt } = chain;
       if (anchor.kind === "review") return [];
       const round = chainRound(facts.entries);
       const status = round === null ? null : (rounds.get(round) ?? null);
-      return [{ n, anchor, state: chainState(facts, status), entries: facts.entries, round: round === null || status === null ? null : { n: round, status }, createdAt, alsoChanged: alsoChanged(n) }];
+      const asked = ask(chain);
+      return [
+        {
+          n,
+          anchor,
+          state: chainState(facts, status, asked?.status ?? null),
+          entries: facts.entries,
+          round: round === null || status === null ? null : { n: round, status },
+          ask: asked,
+          createdAt,
+          alsoChanged: alsoChanged(n),
+        },
+      ];
     });
   }
 
   /**
-   * The user's start of a chain, with their first words as a request in the open round. `Reviews` runs it in the
-   * review's queue. A start posted twice makes two chains.
+   * The user's start of a chain, with their first words as a request in the open round, or as an Ask that `Asks` then
+   * sends. `Reviews` runs it in the review's queue. A start posted twice makes two chains.
    */
-  async start(review: ReviewSummary, project: ProjectRow, from: ChainFrom): Promise<Result<{ readonly chain: ChainN }>> {
+  async start(review: ReviewSummary, project: ProjectRow, from: ChainFrom, kind: "request" | "ask"): Promise<Result<{ readonly chain: ChainN }>> {
     const id = review.id;
     if (review.settledAt !== null) return fail("invalid_action", SETTLED_REFUSAL);
     const text = wordsOf(from.text);
@@ -89,7 +110,7 @@ export class Chains {
     const n = this.#store.transaction(() => {
       const next = this.#store.nextChainN(id);
       this.#store.insertChain({ review: id, n: next, anchor: anchor.data, createdAt: at });
-      this.#store.insertChainEntry(id, next, { kind: "request", text }, at);
+      this.#store.insertChainEntry(id, next, { kind, text }, at);
       return next;
     });
     this.#host.changed(id);

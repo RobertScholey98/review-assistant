@@ -685,6 +685,104 @@ try {
     JSON.stringify([helperItem.changedFor, touchedChain?.alsoChanged]),
   );
 
+  // ---- the user asks in a chain: the chain's own T3 thread answers it there, and every later Ask goes to that thread ----
+  const askMessage = (n, question) =>
+    `[review] review ${id} · chain ${n} · ask\nThe user selected this under "Summary" in item app-constants:\n\n> the answer now\n\nThey ask:\n\n> ${question}\n\nHandle with the use-review skill: run \`review context ${id}\`.`;
+  const askUntil = async (n, kind, what) => {
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      const chain = await chainOf(n);
+      if (chain?.ask?.status.kind === kind) return chain;
+      if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}; chain ${n} reads ${JSON.stringify(chain?.ask)}`);
+      await sleep(150);
+    }
+  };
+  const startsBeforeAsk = t3.started().length;
+  const { chain: askChain } = await ui.startAsk(id, { about: onWords, text: "Why is b 42 and not 20?" });
+  const working = await askUntil(askChain, "working", "the Ask's thread to start");
+  const askStart = t3.started().at(-1);
+  check(
+    "the user's first Ask starts the chain's own thread, titled COMM and the question, with the Ask as its first message and no worktree",
+    t3.started().length === startsBeforeAsk + 1 &&
+      askStart.title === "COMM - Why is b 42 and not 20?" &&
+      askStart.worktree === null &&
+      askStart.message.startsWith(askMessage(askChain, "Why is b 42 and not 20?")) &&
+      working.state === "working",
+    JSON.stringify([askStart, working]),
+  );
+  const asAsk = { ...env, T3CODE_THREAD_ID: askStart.thread };
+  const askContext = cli(asAsk, ["context", id]);
+  const { title: askTitleNow } = (await ui.item(id, "app-constants")).content;
+  // The project folder has the tip out, so the thread reads there. The app names it in its own form of the path.
+  const projectFolder = askContext.stdout.split("\n")[1]?.replace(/^repo: /, "");
+  check(
+    "review context gives the Ask's thread its chain, the question, where to read the code, and the exact reply command",
+    askContext.code === 0 &&
+      askContext.stdout.startsWith(`review ${id} "Feature work"`) &&
+      askContext.stdout.includes(
+        [
+          `chain ${askChain} · ask · item app-constants "${askTitleNow}" · under Summary`,
+          `  Read in ${projectFolder}, which has feature out. Change no file.`,
+          "  user selected:",
+          "    > the answer now",
+          '  user asked: "Why is b 42 and not 20?"',
+          '  question to answer: "Why is b 42 and not 20?"',
+        ].join("\n"),
+      ) &&
+      askContext.stdout.endsWith(
+        [
+          "",
+          "Answer the question from the code, outright, in a few sentences, with Markdown where it helps. Change no code and no item.",
+          "next:",
+          `  review reply ${id} ${askChain} -- "<your answer>"`,
+          "Then settle this T3 thread with T3's thread-organize tool, and reply in one line.",
+          "",
+        ].join("\n"),
+      ) &&
+      !askContext.stdout.includes("chapters:"),
+    said(askContext),
+  );
+  const askCommit = cli(asAsk, ["commit", id, "--from", copy]);
+  check(
+    "review commit from an Ask's thread is refused, exit 1",
+    askCommit.code === 1 && askCommit.stderr.includes("An Ask's thread answers a question in its chain with review reply. It changes no code and writes no item."),
+    said(askCommit),
+  );
+  const askAnswer = cli(asAsk, ["reply", id, String(askChain), "--", "b is 42 because the **API's page size** is 42."]);
+  check(
+    "review reply from the Ask's thread answers its chain, and says to settle the thread",
+    askAnswer.code === 0 &&
+      askAnswer.stdout === `replied on chain ${askChain}\nEvery Ask in this chain is answered. Settle this T3 thread now with T3's thread-organize tool, then reply in one line.\n`,
+    said(askAnswer),
+  );
+  const answeredChain = await chainOf(askChain);
+  check(
+    "the user's view then shows the chain waiting on them, with the answer from an agent",
+    answeredChain?.state === "waiting" && answeredChain.ask?.status.kind === "answered" && answeredChain.entries.at(-1)?.kind === "reply" && answeredChain.entries.at(-1)?.by?.kind === "ask",
+    JSON.stringify(answeredChain),
+  );
+  await ui.act(id, { kind: "ask_chain", chain: askChain, text: "Is 42 checked anywhere?" });
+  const nextAsk = await sentTo(askStart.thread, 1);
+  check(
+    "a second Ask in the chain reaches the same thread as its next turn, and starts no other",
+    nextAsk.length === 1 && nextAsk[0].startsWith(askMessage(askChain, "Is 42 checked anywhere?")) && t3.started().length === startsBeforeAsk + 1,
+    JSON.stringify(nextAsk),
+  );
+  const secondAnswer = cli(asAsk, ["reply", id, String(askChain), "--", "Not yet. Nothing checks it."]);
+  check("the thread answers the second Ask the same way", secondAnswer.code === 0 && (await chainOf(askChain))?.state === "waiting", said(secondAnswer));
+
+  const { chain: quietChain } = await ui.startAsk(id, { about: onWords, text: "Why is c 3?" });
+  await askUntil(quietChain, "working", "the second chain's thread to start");
+  const quietThread = t3.started().at(-1).thread;
+  t3.finish(quietThread);
+  const stopped = await askUntil(quietChain, "stopped", "the Ask to read stopped");
+  check("an Ask whose thread's run ends with no reply reads stopped, and its chain open", stopped.state === "open", JSON.stringify(stopped));
+  await ui.act(id, { kind: "retry_ask", chain: quietChain });
+  const resentAsk = await sentTo(quietThread, 1);
+  check("Retry sends the Ask to the same thread again", resentAsk.length === 1 && resentAsk[0].startsWith(askMessage(quietChain, "Why is c 3?")), JSON.stringify(resentAsk));
+  await askUntil(quietChain, "working", "the retried Ask to read working");
+  cli({ ...env, T3CODE_THREAD_ID: quietThread }, ["reply", id, String(quietChain), "--", "c is 3 so the list has three entries."]);
+
   // ---- the user settles the review: its threads close, the T3 thread that was open is told, and git is left alone ----
   await ui.act(id, { kind: "start_thread", scope: { kind: "review", purpose: "tighten" }, message: "Anything left to tighten?", mode: "tip" });
   view = await ui.until(id, (v) => v.threads[0].phase.kind === "started", "the last thread to start");

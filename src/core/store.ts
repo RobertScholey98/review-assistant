@@ -3,6 +3,7 @@ import { existsSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type {
+  AskThread,
   BlobHash,
   ChainAnchor,
   ChainEntry,
@@ -20,6 +21,7 @@ import type {
   ItemId,
   PathGroup,
   ProjectId,
+  ReplyBy,
   ReviewId,
   ReviewSummary,
   RoundN,
@@ -201,6 +203,16 @@ const MIGRATIONS: readonly Migration[] = [
   UPDATE review SET author_n = (SELECT max(t.n) FROM thread t
     WHERE t.review_id = review.id AND t.purpose = 'generate' AND t.thread_id IS NOT NULL);
   `,
+  // An Ask: the T3 thread that answers a chain's Asks, and the delivery of each. ADD COLUMN takes a CHECK that names
+  // another column, and tests it against the rows already there, so no table is rebuilt.
+  `
+  ALTER TABLE chain ADD COLUMN ask_thread_id TEXT;
+  ALTER TABLE chain ADD COLUMN ask_link TEXT CHECK(ask_link IS NULL OR ask_thread_id IS NOT NULL);
+  ALTER TABLE chain ADD COLUMN ask_start_error TEXT CHECK(ask_start_error IS NULL OR ask_thread_id IS NULL);
+  CREATE INDEX chain_by_ask ON chain(ask_thread_id);
+  ALTER TABLE chain_entry ADD COLUMN sent_at TEXT CHECK(sent_at IS NULL OR kind = 'ask');
+  ALTER TABLE chain_entry ADD COLUMN send_error TEXT CHECK(send_error IS NULL OR (kind = 'ask' AND sent_at IS NULL));
+  `,
 ];
 
 type Row = Record<string, unknown>;
@@ -359,6 +371,8 @@ export type ChainRow = {
   readonly goneAt: string | null;
   readonly createdAt: string;
   readonly facts: ChainFacts;
+  /** The T3 thread that answers the chain's Asks. */
+  readonly ask: AskThread;
 };
 
 export type NewChain = Pick<ChainRow, "review" | "n" | "anchor" | "createdAt">;
@@ -366,23 +380,22 @@ export type NewChain = Pick<ChainRow, "review" | "n" | "anchor" | "createdAt">;
 /** A round a send took. `author` is the thread it went to, null until a send reached one. */
 export type RoundRow = { readonly review: ReviewId; readonly n: RoundN; readonly author: ThreadN | null; readonly delivery: Delivery; readonly createdAt: string };
 
-const roundOf = (r: Row): RoundRow => {
-  const sentAt = strOrNull(r.sent_at);
-  const error = strOrNull(r.send_error);
-  return {
-    review: str(r.review_id) as ReviewId,
-    n: num(r.n) as RoundN,
-    author: numOrNull(r.author_n) as ThreadN | null,
-    delivery: sentAt !== null ? { state: "sent", at: sentAt } : error !== null ? { state: "failed", error } : { state: "waiting" },
-    createdAt: str(r.created_at),
-  };
-};
+const roundOf = (r: Row): RoundRow => ({
+  review: str(r.review_id) as ReviewId,
+  n: num(r.n) as RoundN,
+  author: numOrNull(r.author_n) as ThreadN | null,
+  delivery: deliveryOf(r),
+  createdAt: str(r.created_at),
+});
 
 /** A guard on a write to a round: no send has answered for it since it was last sent. */
 const SENDING = "sent_at IS NULL AND send_error IS NULL";
 
 /** An entry to add to the end of a chain's log. Each of the user's requests starts in the open round, and an agent's reply names its thread. */
-export type NewChainEntry = { readonly kind: "request"; readonly text: string } | { readonly kind: "reply"; readonly text: string; readonly thread: ThreadN };
+export type NewChainEntry = { readonly kind: "request" | "ask"; readonly text: string } | { readonly kind: "reply"; readonly text: string; readonly by: ReplyBy };
+
+/** A guard on a write to an Ask's delivery: its chain's Ask thread is still the one named. */
+const SAME_ASK_THREAD = "EXISTS (SELECT 1 FROM chain c WHERE c.review_id = chain_entry.review_id AND c.n = chain_entry.chain_n AND c.ask_thread_id = ?)";
 
 /** The columns that say what a chain is about. A selection in the diff sits under the item's Files. */
 function anchorColumns(anchor: ChainAnchor): { item: ItemId | null; section: SectionId | null; quote: string | null; diff: string | null } {
@@ -411,8 +424,25 @@ const entryOf = (r: Row): ChainEntry => {
   const common = { seq: num(r.seq), text: str(r.text), at: str(r.created_at) };
   const kind = str(r.kind) as ChainEntry["kind"];
   if (kind === "request") return { ...common, kind, round: numOrNull(r.round_n) as RoundN | null };
-  if (kind === "reply") return { ...common, kind, thread: numOrNull(r.thread_n) as ThreadN | null };
-  return { ...common, kind };
+  if (kind === "reply") {
+    // An author's reply names its thread, and an Ask thread is no thread of the review, so its reply names none.
+    const thread = numOrNull(r.thread_n) as ThreadN | null;
+    return { ...common, kind, by: thread === null ? { kind: "ask" } : { kind: "author", thread } };
+  }
+  if (kind === "ask") return { ...common, kind, delivery: deliveryOf(r) };
+  return { ...common, kind: "comment" };
+};
+
+/** A send's columns as a delivery: when T3 took it, why it didn't, or neither while it waits. */
+const deliveryOf = (r: Row): Delivery => {
+  const sentAt = strOrNull(r.sent_at);
+  const error = strOrNull(r.send_error);
+  return sentAt !== null ? { state: "sent", at: sentAt } : error !== null ? { state: "failed", error } : { state: "waiting" };
+};
+
+const askThreadOf = (r: Row): AskThread => {
+  const thread = strOrNull(r.ask_thread_id) as ThreadId | null;
+  return thread === null ? { kind: "none", error: strOrNull(r.ask_start_error) } : { kind: "started", thread, link: strOrNull(r.ask_link) };
 };
 
 /** A chain from its row and its log's rows in `seq` order. */
@@ -423,6 +453,7 @@ const chainOf = (r: Row, entries: readonly Row[]): ChainRow => ({
   goneAt: strOrNull(r.item_gone_at),
   createdAt: str(r.created_at),
   facts: { approvedAt: strOrNull(r.approved_at), entries: entries.map(entryOf) },
+  ask: askThreadOf(r),
 });
 
 const ITEM_COLUMNS = `i.id, i.position, i.revision, r.hash, r.described_rev, r.thread_n, r.note, r.created_at`;
@@ -992,7 +1023,7 @@ export class Store {
   /** Adds an entry to the end of a chain's log. */
   insertChainEntry(review: ReviewId, n: ChainN, entry: NewChainEntry, at: string): void {
     const seq = (numOrNull(this.#get("SELECT MAX(seq) AS seq FROM chain_entry WHERE review_id = ? AND chain_n = ?", review, n)?.seq) ?? 0) + 1;
-    const [who, thread] = entry.kind === "reply" ? ["agent", entry.thread] : ["user", null];
+    const [who, thread] = entry.kind === "reply" ? ["agent", entry.by.kind === "author" ? entry.by.thread : null] : ["user", null];
     this.#run("INSERT INTO chain_entry(review_id, chain_n, seq, who, kind, text, thread_n, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", review, n, seq, who, entry.kind, entry.text, thread, at);
   }
   /** When the user approved a chain, or null to clear it. */
@@ -1008,6 +1039,87 @@ export class Store {
   /** An item was removed from the review. Nothing takes the stamp off its chains. */
   setChainsItemGone(review: ReviewId, item: ItemId, at: string): void {
     this.#run("UPDATE chain SET item_gone_at = ? WHERE review_id = ? AND item_id = ? AND item_gone_at IS NULL", at, review, item);
+  }
+
+  // ---- Asks ----
+
+  /** The review's chain whose Ask thread this is. */
+  chainByAsk(review: ReviewId, thread: ThreadId): ChainRow | null {
+    const r = this.#get("SELECT n FROM chain WHERE review_id = ? AND ask_thread_id = ?", review, thread);
+    return r === undefined ? null : this.chain(review, num(r.n) as ChainN);
+  }
+  /** Every chain with an Ask thread, in a review that is not settled. */
+  /**
+   * The chains whose Ask thread owes an answer, in reviews not settled: T3 took every Ask, the item is still in the review,
+   * and an Ask has no reply from the Ask thread after it.
+   */
+  chainsOwingAnswers(): ChainRow[] {
+    return this.#chains(
+      `c.ask_thread_id IS NOT NULL AND c.item_gone_at IS NULL AND c.review_id IN (SELECT id FROM review WHERE settled_at IS NULL)
+       AND NOT EXISTS (SELECT 1 FROM chain_entry a WHERE a.review_id = c.review_id AND a.chain_n = c.n AND a.kind = 'ask' AND a.sent_at IS NULL)
+       AND EXISTS (SELECT 1 FROM chain_entry a WHERE a.review_id = c.review_id AND a.chain_n = c.n AND a.kind = 'ask'
+         AND NOT EXISTS (SELECT 1 FROM chain_entry x WHERE x.review_id = a.review_id AND x.chain_n = a.chain_n AND x.kind = 'reply' AND x.thread_n IS NULL AND x.seq > a.seq))`,
+    );
+  }
+  /** T3 answered the start of a chain's Ask thread, and took the Ask it started with. A chain that already has a thread keeps it. */
+  setAskThread(review: ReviewId, n: ChainN, thread: ThreadId, seq: number, at: string): boolean {
+    return this.transaction(() => {
+      if (!this.#wrote("UPDATE chain SET ask_thread_id = ?, ask_start_error = NULL WHERE review_id = ? AND n = ? AND ask_thread_id IS NULL", thread, review, n)) return false;
+      this.#run("UPDATE chain_entry SET sent_at = ?, send_error = NULL WHERE review_id = ? AND chain_n = ? AND seq = ? AND kind = 'ask'", at, review, n, seq);
+      return true;
+    });
+  }
+  setAskStartError(review: ReviewId, n: ChainN, error: string): void {
+    this.#run("UPDATE chain SET ask_start_error = ? WHERE review_id = ? AND n = ? AND ask_thread_id IS NULL", error, review, n);
+  }
+  /** Stores a link for a chain's Ask thread that has none, while the thread is still the one the link is for. */
+  setAskLink(review: ReviewId, n: ChainN, thread: ThreadId, link: string): boolean {
+    return this.#wrote("UPDATE chain SET ask_link = ? WHERE review_id = ? AND n = ? AND ask_thread_id = ? AND ask_link IS NULL", link, review, n, thread);
+  }
+  /** Takes a chain back to no Ask thread, for one T3 no longer has. A later send starts another. */
+  dropAskThread(review: ReviewId, n: ChainN, thread: ThreadId): boolean {
+    return this.#wrote("UPDATE chain SET ask_thread_id = NULL, ask_link = NULL WHERE review_id = ? AND n = ? AND ask_thread_id = ?", review, n, thread);
+  }
+  /** T3 took an Ask, or refused it, while the chain's thread is still the one it was sent to. */
+  markAskSent(review: ReviewId, n: ChainN, seq: number, thread: ThreadId, at: string): boolean {
+    return this.#wrote(`UPDATE chain_entry SET sent_at = ?, send_error = NULL WHERE review_id = ? AND chain_n = ? AND seq = ? AND kind = 'ask' AND ${SAME_ASK_THREAD}`, at, review, n, seq, thread);
+  }
+  markAskFailed(review: ReviewId, n: ChainN, seq: number, thread: ThreadId, error: string): boolean {
+    return this.#wrote(`UPDATE chain_entry SET send_error = ? WHERE review_id = ? AND chain_n = ? AND seq = ? AND kind = 'ask' AND sent_at IS NULL AND ${SAME_ASK_THREAD}`, error, review, n, seq, thread);
+  }
+  /** Gives an Ask that waits to be sent, and that no thread is on its way for, this error, as a send refused it. */
+  failAsk(review: ReviewId, n: ChainN, seq: number, error: string): void {
+    this.#run("UPDATE chain_entry SET send_error = ? WHERE review_id = ? AND chain_n = ? AND seq = ? AND kind = 'ask' AND sent_at IS NULL", error, review, n, seq);
+  }
+  /** Makes each of a chain's Asks that was refused, and the start of its thread, wait to be sent again. */
+  clearAskErrors(review: ReviewId, n: ChainN): void {
+    this.#run("UPDATE chain SET ask_start_error = NULL WHERE review_id = ? AND n = ?", review, n);
+    this.#run("UPDATE chain_entry SET send_error = NULL WHERE review_id = ? AND chain_n = ? AND kind = 'ask'", review, n);
+  }
+  /** Puts an Ask T3 took back to waiting, so it is sent again. */
+  resendAsk(review: ReviewId, n: ChainN, seq: number): void {
+    this.#run("UPDATE chain_entry SET sent_at = NULL, send_error = NULL WHERE review_id = ? AND chain_n = ? AND seq = ? AND kind = 'ask'", review, n, seq);
+  }
+  /**
+   * Writes what a start or a send that never answered left behind, in one chain or, for null, in every chain: a chain
+   * with no thread whose Ask waits gets `unstarted` as its start's error, and each waiting Ask of a chain with a thread
+   * gets `unsent` as its send's.
+   */
+  failUnansweredAsks(chain: { readonly review: ReviewId; readonly n: ChainN } | null, unstarted: string, unsent: string): void {
+    const [inChain, inEntryChain, args] =
+      chain === null ? ["", "", []] : [" AND review_id = ? AND n = ?", " AND review_id = ? AND chain_n = ?", [chain.review, chain.n]];
+    this.#run(
+      `UPDATE chain SET ask_start_error = ? WHERE ask_thread_id IS NULL AND ask_start_error IS NULL${inChain}
+       AND EXISTS (SELECT 1 FROM chain_entry e WHERE e.review_id = chain.review_id AND e.chain_n = chain.n AND e.kind = 'ask' AND e.sent_at IS NULL AND e.send_error IS NULL)`,
+      unstarted,
+      ...args,
+    );
+    this.#run(
+      `UPDATE chain_entry SET send_error = ? WHERE kind = 'ask' AND sent_at IS NULL AND send_error IS NULL${inEntryChain}
+       AND EXISTS (SELECT 1 FROM chain c WHERE c.review_id = chain_entry.review_id AND c.n = chain_entry.chain_n AND c.ask_thread_id IS NOT NULL)`,
+      unsent,
+      ...args,
+    );
   }
 
   // ---- rounds ----

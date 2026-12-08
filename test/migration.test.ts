@@ -376,7 +376,7 @@ describe("a database from v0.1", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 9 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 10 });
     expect(db.prepare("SELECT name FROM pragma_table_info('thread') ORDER BY cid").all().map((c) => c.name)).toEqual([
       "review_id",
       "n",
@@ -476,7 +476,7 @@ describe("a database from v0.1", () => {
     copy.close();
     expect(readdirSync(home).filter((name) => name.endsWith(".tmp"))).toEqual([]);
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 9 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 10 });
     db.close();
   });
 
@@ -616,7 +616,7 @@ describe("a database from before reviews were settled", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 9 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 10 });
     expect(db.prepare(REVIEW_COLUMNS).all().map((c) => c.name)).toEqual(["id", "project_id", "title", "base", "tip", "created_at", "settled_at", "path_json", "author_n"]);
     expect(db.prepare("SELECT id, title, settled_at FROM review ORDER BY id").all()).toEqual([
       { id: SHELVED, title: "Put away in January", settled_at: LATER },
@@ -720,7 +720,7 @@ describe("a database from before reviews had a reading order", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 9 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 10 });
     expect(db.prepare(REVIEW_COLUMNS).all().map((c) => c.name)).toEqual([...V3_COLUMNS, "path_json", "author_n"]);
     expect(db.prepare("SELECT id, title, settled_at, path_json FROM review ORDER BY id").all()).toEqual([
       { id: SHELVED, title: "Settled in January", settled_at: LATER, path_json: null },
@@ -830,7 +830,7 @@ describe("a database from before dives", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 9 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 10 });
     expect(columns(db, "dive")).toEqual([
       "review_id",
       "n",
@@ -997,7 +997,7 @@ describe("a database from before dives", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 9 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 10 });
     expect(columns(db, "dive").at(-1)).toBe("diff_json");
     expect(db.prepare("SELECT n, diff_json FROM dive").all()).toEqual([{ n: 1, diff_json: null }]);
     db.close();
@@ -1024,7 +1024,7 @@ describe("a database from before Update all", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 9 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 10 });
     expect(columns(db, "thread").at(-1)).toBe("settles");
     expect(db.prepare("SELECT * FROM thread").all()).toEqual([{ ...ITEM_THREAD, link: null, settles: 0 }]);
     db.close();
@@ -1063,15 +1063,15 @@ describe("a database from before comment chains", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 9 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 10 });
     expect([db.prepare("SELECT * FROM item_revision").all(), db.prepare("SELECT * FROM verdict").all(), db.prepare("SELECT * FROM thread WHERE review_id = ?").all(REVIEW)]).toEqual([
       [REVISION],
       [VERDICT],
       [{ ...ITEM_THREAD, link: null, settles: 0 }],
     ]);
     expect([columns(db, "chain"), columns(db, "chain_entry")]).toEqual([
-      ["review_id", "n", "item_id", "section", "quote", "diff_json", "approved_at", "item_gone_at", "created_at"],
-      ["review_id", "chain_n", "seq", "who", "kind", "text", "round_n", "thread_n", "created_at"],
+      ["review_id", "n", "item_id", "section", "quote", "diff_json", "approved_at", "item_gone_at", "created_at", "ask_thread_id", "ask_link", "ask_start_error"],
+      ["review_id", "chain_n", "seq", "who", "kind", "text", "round_n", "thread_n", "created_at", "sent_at", "send_error"],
     ]);
     expect(db.prepare("SELECT count(*) AS n FROM chain").get()).toEqual({ n: 0 });
     db.close();
@@ -1126,6 +1126,10 @@ describe("a database from before comment chains", () => {
   });
 });
 
+/** Takes a database back from version 10 to 9. SQLite drops no column another's CHECK or an index names, so the order matters. */
+const UNDO_ASKS =
+  "DROP INDEX chain_by_ask; ALTER TABLE chain DROP COLUMN ask_link; ALTER TABLE chain DROP COLUMN ask_start_error; ALTER TABLE chain DROP COLUMN ask_thread_id; ALTER TABLE chain_entry DROP COLUMN send_error; ALTER TABLE chain_entry DROP COLUMN sent_at;";
+
 describe("a database from before rounds", () => {
   type Fields = Record<string, string | number | null>;
   const insert = (db: DatabaseSync, table: string, row: Fields) =>
@@ -1154,7 +1158,7 @@ describe("a database from before rounds", () => {
     open(home).close();
     // Back to version 8, as the build before rounds left it.
     const old = new DatabaseSync(dbPath);
-    old.exec("DROP TABLE round; ALTER TABLE review DROP COLUMN author_n; PRAGMA user_version = 8;");
+    old.exec(`${UNDO_ASKS} DROP TABLE round; ALTER TABLE review DROP COLUMN author_n; PRAGMA user_version = 8;`);
     insert(old, "thread", GENERATE);
     insert(old, "thread", { ...GENERATE, n: 2, thread_id: T3(2), state: "started" });
     // Newer still, but T3 never started it, so it writes nothing yet.
@@ -1166,7 +1170,7 @@ describe("a database from before rounds", () => {
     open(home).close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 9 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 10 });
     expect(db.prepare("SELECT id, author_n FROM review ORDER BY id").all()).toEqual([
       { id: SHELVED, author_n: null },
       { id: REVIEW, author_n: 2 },
@@ -1210,6 +1214,81 @@ describe("a database from before rounds", () => {
     expect(db.prepare("SELECT n, author_n, sent_at FROM round ORDER BY n").all()).toEqual([
       { n: 1, author_n: 8, sent_at: AT },
       { n: 2, author_n: null, sent_at: null },
+    ]);
+    db.close();
+  });
+});
+
+describe("a database from before Asks", () => {
+  type Fields = Record<string, string | number | null>;
+  const insert = (db: DatabaseSync, table: string, row: Fields) =>
+    db
+      .prepare(`INSERT INTO ${table}(${Object.keys(row).join(", ")}) VALUES (${Object.keys(row).map(() => "?").join(", ")})`)
+      .run(...Object.values(row));
+  const ENTRY: Fields = { review_id: REVIEW, chain_n: 1, seq: 1, who: "user", kind: "request", text: "Make b 20.", created_at: AT };
+
+  it("comes up from version 9 with every chain and entry kept, no chain with a thread, and a copy taken first", () => {
+    const { home, dbPath } = v4Home();
+    open(home).close();
+    // Back to version 9, as the build before Asks left it.
+    const old = new DatabaseSync(dbPath);
+    old.exec(`${UNDO_ASKS} PRAGMA user_version = 9;`);
+    insert(old, "chain", { review_id: REVIEW, n: 1, item_id: ITEM, created_at: AT });
+    insert(old, "chain_entry", ENTRY);
+    old.close();
+
+    open(home).close();
+
+    const db = new DatabaseSync(dbPath);
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 10 });
+    expect([
+      db.prepare("SELECT n, item_id, ask_thread_id, ask_link, ask_start_error FROM chain").all(),
+      db.prepare("SELECT seq, kind, text, sent_at, send_error FROM chain_entry ORDER BY seq").all(),
+    ]).toEqual([
+      [{ n: 1, item_id: ITEM, ask_thread_id: null, ask_link: null, ask_start_error: null }],
+      [{ seq: 1, kind: "request", text: "Make b 20.", sent_at: null, send_error: null }],
+    ]);
+    db.close();
+    const copy = new DatabaseSync(join(home, "review.v9.db"));
+    expect([
+      copy.prepare("PRAGMA user_version").get(),
+      copy.prepare("SELECT name FROM pragma_table_info('chain') ORDER BY cid").all().map((c) => c.name),
+      copy.prepare("SELECT name FROM pragma_table_info('chain_entry') ORDER BY cid").all().map((c) => c.name).includes("sent_at"),
+      copy.prepare("SELECT seq, kind FROM chain_entry ORDER BY seq").all(),
+    ]).toEqual([
+      { user_version: 9 },
+      ["review_id", "n", "item_id", "section", "quote", "diff_json", "approved_at", "item_gone_at", "created_at"],
+      false,
+      [{ seq: 1, kind: "request" }],
+    ]);
+    copy.close();
+  });
+
+  it("refuses a chain with both a thread and a start error, a link with no thread, and an entry both sent and refused or sent that is no Ask", () => {
+    const { home, dbPath } = v4Home();
+    open(home).close();
+    const db = new DatabaseSync(dbPath);
+    insert(db, "chain", { review_id: REVIEW, n: 1, item_id: ITEM, created_at: AT });
+    const ask = (fields: Fields) => db.prepare(`UPDATE chain SET ${Object.keys(fields).map((k) => `${k} = ?`).join(", ")} WHERE n = 1`).run(...Object.values(fields));
+    expect(() => ask({ ask_thread_id: T3(1), ask_start_error: "t3 did not answer" })).toThrow(/^CHECK constraint failed/);
+    expect(() => ask({ ask_link: "https://t3.example/t/1" })).toThrow(/^CHECK constraint failed/);
+    ask({ ask_start_error: "t3 did not answer" });
+    ask({ ask_start_error: null, ask_thread_id: T3(1), ask_link: "https://t3.example/t/1" });
+    const ASK: Fields = { ...ENTRY, kind: "ask", text: "Why 20?" };
+    expect(() => insert(db, "chain_entry", { ...ASK, sent_at: AT, send_error: "t3 did not answer" })).toThrow(/^CHECK constraint failed/);
+    expect(() => insert(db, "chain_entry", { ...ENTRY, sent_at: AT })).toThrow(/^CHECK constraint failed/);
+    expect(() => insert(db, "chain_entry", { ...ENTRY, send_error: "t3 did not answer" })).toThrow(/^CHECK constraint failed/);
+    insert(db, "chain_entry", { ...ASK, sent_at: AT });
+    insert(db, "chain_entry", { ...ASK, seq: 2, send_error: "t3 did not answer" });
+    expect([
+      db.prepare("SELECT ask_thread_id, ask_link, ask_start_error FROM chain").get(),
+      db.prepare("SELECT seq, sent_at, send_error FROM chain_entry ORDER BY seq").all(),
+    ]).toEqual([
+      { ask_thread_id: T3(1), ask_link: "https://t3.example/t/1", ask_start_error: null },
+      [
+        { seq: 1, sent_at: AT, send_error: null },
+        { seq: 2, sent_at: null, send_error: "t3 did not answer" },
+      ],
     ]);
     db.close();
   });
