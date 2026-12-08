@@ -1,5 +1,6 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 // The code calls the person who reviews "the user", never the owner by name. The name is spelled in pieces so this
@@ -12,14 +13,6 @@ const names = (text: string): boolean => whole.test(text) || inWord.test(text);
 
 const root = join(import.meta.dirname, "..");
 
-function* files(dir: string): Generator<string> {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) yield* files(path);
-    else yield path;
-  }
-}
-
 describe("the owner's name", () => {
   it("is caught whole in any case and inside an identifier, and words that merely hold the letters pass", () => {
     const caught = [name, name.toUpperCase(), name.toLowerCase(), `${name}'s`, `${name}Action`, `waitsOn${name}`, `"\\n${name} settled"`, `C:\\Users\\${name.toLowerCase()}`];
@@ -28,14 +21,15 @@ describe("the owner's name", () => {
     expect(passed.filter(names)).toEqual([]);
   });
 
-  it("appears in no text file under src, test, scripts or bin", () => {
-    const offenders = ["src", "test", "scripts", "bin"]
-      .flatMap((dir) => [...files(join(root, dir))])
-      .filter((path) => {
-        const bytes = readFileSync(path);
-        return !bytes.includes(0) && names(bytes.toString("utf8"));
-      })
-      .map((path) => relative(root, path).replaceAll("\\", "/"));
+  it("appears in no tracked text file", () => {
+    // npm writes package-lock.json, and one of its base64 hashes holds the name's letters by chance.
+    const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8" })
+      .split("\0")
+      .filter((path) => path !== "" && path !== "package-lock.json");
+    const offenders = tracked.filter((path) => {
+      const bytes = readFileSync(join(root, path));
+      return !bytes.includes(0) && names(bytes.toString("utf8"));
+    });
     expect(offenders).toEqual([]);
   });
 });

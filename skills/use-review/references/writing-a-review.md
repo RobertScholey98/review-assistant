@@ -1,23 +1,23 @@
 # Writing a review
 
-Rob reads a review to decide, item by item, whether the tip is what he wants. A good item lets him say yes or no without opening the diff, and tells him what the yes costs. The diff is one click away in the app, so an item never repeats it.
+The user reads a review to decide, item by item, whether the tip is what they want. A good item lets them say yes or no without opening the diff, and tells them what the yes costs. The diff is one click away in the app, so an item never repeats it.
 
 ## Read before you write
 
 `review context <review>` gives the two refs as they resolve now and their merge base. The review covers `mergeBase..tip`, which is what a pull request would show.
 
 - Read the whole range: `git diff --stat <mergeBase>..<tip>` for its shape, `git log --oneline <mergeBase>..<tip>` for its order, then the diffs themselves.
-- Read the project's decision records for that range: ADRs, briefs, design docs, commit bodies, and notes of earlier threads. Rob's rulings come from these and from nowhere else.
+- Read the project's decision records for that range: ADRs, briefs, design docs, commit bodies, and notes of earlier threads. The user's rulings come from these and from nowhere else.
 - Find the project's own way to show a screen: its Storybook, its Playwright gallery, its e2e screenshots. Screenshots come from there.
 
 ## Split the diff into chapters and items
 
 A **chapter** is an area of the product or a kind of work: "Checkout", "Search", "Build and tooling". Order the chapters so each builds on the ones before it, with the foundations first and the rules that hold the code in place last. Give each a title and a one-sentence blurb.
 
-An **item** is one behaviour or decision Rob can say yes or no to.
+An **item** is one behaviour or decision the user can say yes or no to.
 
-- Test the split with one question. Could Rob approve this and send its neighbour back? If so they are two items. If approving one forces the other, they are one.
-- Title the item with the behaviour as a fact: "Back returns to the same place in the results". An area name such as "Search fixes" tells Rob nothing to approve.
+- Test the split with one question. Could the user approve this and send its neighbour back? If so they are two items. If approving one forces the other, they are one.
+- Title the item with the behaviour as a fact: "Back returns to the same place in the results". An area name such as "Search fixes" tells the user nothing to approve.
 - Changes with no behaviour of their own, such as renames and test upkeep, share one under-the-hood item per chapter.
 - Give each id a short chapter prefix and a kebab-case name: `search-back-position`, `checkout-card-declined`. An id is permanent.
 - Cover every changed file. A file belongs in every item whose behaviour it carries, so one file can sit in several. `context` lists the files no item covers, and the review is complete when that list is empty.
@@ -32,7 +32,7 @@ Each commit only adds or changes the items in the copy, so the copy can stay in 
 
 ## A reading order
 
-Chapters sort the items by area. The reading order sorts them for reading: Rob turns on In order in the app and reads the items group by group. `path` in `review.json` holds it.
+Chapters sort the items by area. The reading order sorts them for reading: the user turns on In order in the app and reads the items group by group. `path` in `review.json` holds it.
 
 ```json
 "path": [
@@ -41,7 +41,7 @@ Chapters sort the items by area. The reading order sorts them for reading: Rob t
 ]
 ```
 
-- A group is a run of items Rob should read together, in the order to read them. Its items can come from any chapter.
+- A group is a run of items the user should read together, in the order to read them. Its items can come from any chapter.
 - `why` says in at most 5 words why the group's items belong together. It heads the group in the app, so write one plain line.
 - Put every item of the review in exactly one group. An item no group names draws an `unplaced_item` warning, and the app lists it under "Not placed yet".
 - Order the groups so each prepares the next, with what the rest depends on first.
@@ -53,7 +53,7 @@ Chapters sort the items by area. The reading order sorts them for reading: Rob t
 
 `GUIDE.md` in the working copy gives each field's type. This is what to put in it. [The worked example](example/items/order-save-banner/item.json) shows one item written this way.
 
-Write every field to [the length and voice rules](voice.md). They give the limits, the plain voice an item is written in, and the warnings `review validate` prints for a break. Rob decides from the top of the item page, which shows the summary, the first screenshot pair, the `open` questions and the first two `cons`.
+Write every field to [the length and voice rules](voice.md). They give the limits, the plain voice an item is written in, and the warnings `review validate` prints for a break. The user decides from the top of the item page, which shows the summary, the first screenshot pair, the `open` questions and the first two `cons`.
 
 **`summary`.** Say what the reviewed app did on the base and what it does on the tip, in the terms of someone using it: the words on screen, the sizes, the order things happen in. Name files only in an under-the-hood item. Stay within [the limit](voice.md#limits).
 
@@ -63,15 +63,15 @@ Write every field to [the length and voice rules](voice.md). They give the limit
 
 **`ruling`, `quotes`, `notRuled`.** These say who decided.
 
-- `ruled` needs Rob's own words. Quote them exactly in `answer`, with what he was asked in `question`, the `date`, and the `source` where the words are: a file, a document section, a thread.
-- `attributed` is for a record that says Rob decided without giving his words. Put the recorded decision in `question` and leave `answer` null.
+- `ruled` needs the user's own words. Quote them exactly in `answer`, with what they were asked in `question`, the `date`, and the `source` where the words are: a file, a document section, a thread.
+- `attributed` is for a record that says the user decided without giving their words. Put the recorded decision in `question` and leave `answer` null.
 - `not-ruled` is everything else, and it is the common case.
-- Set `partly` when his ruling covers part of the item, and list each choice it leaves open in `notRuled`.
-- `answer` holds his exact words or null. A paraphrase there is a false record.
+- Set `partly` when their ruling covers part of the item, and list each choice it leaves open in `notRuled`.
+- `answer` holds their exact words or null. A paraphrase there is a false record.
 
-**`pros` and `cons`.** Say what the change buys and what it costs. A cost is specific: the debt it leaves, the case no test pins, what a user loses, a document it makes wrong. When you find no cost, look again at what is untested and what is half-moved, and then leave `cons` empty. Put the costliest con first and the next costliest second, because the page shows Rob those two before he opens anything.
+**`pros` and `cons`.** Say what the change buys and what it costs. A cost is specific: the debt it leaves, the case no test pins, what a user loses, a document it makes wrong. When you find no cost, look again at what is untested and what is half-moved, and then leave `cons` empty. Put the costliest con first and the next costliest second, because the page shows the user those two before they open anything.
 
-**`open`.** Ask only questions that are Rob's to decide, each one answerable with a yes, a no or a choice between named options. "Is this acceptable?" is the approval itself, so leave it out. The page lists every one under Needs you, so a question Rob need not answer costs him a read.
+**`open`.** Ask only questions that are the user's to decide, each one answerable with a yes, a no or a choice between named options. "Is this acceptable?" is the approval itself, so leave it out. The page lists every one under Needs you, so a question the user need not answer costs them a read.
 
 **`excerpts`.** Show the few lines that carry the change, before and after, about fifteen lines a side at most. The caption says what to notice. `before` is null for new code, and `after` is null for code that went.
 
@@ -79,7 +79,7 @@ Write every field to [the length and voice rules](voice.md). They give the limit
 
 **`arch`.** Add a diagram only when the structure changed: what imports what, or where a thing lives. Give each side an SVG per theme, or a few lines of text with `kind: "text"`. The app shows an SVG as an image, so keep it self-contained: inline styles, system fonts and no script.
 
-**`files`.** List every repo path the item covers, with forward slashes, its tests and docs included. The app reads these files to know when the code has changed since the words were written and since Rob approved.
+**`files`.** List every repo path the item covers, with forward slashes, its tests and docs included. The app reads these files to know when the code has changed since the words were written and since the user approved.
 
 ## Screenshots
 
@@ -99,10 +99,10 @@ A `cover` thread starts when the tip has changed files that no item lists. Place
 
 - If an existing item's behaviour includes the file, add the path to that item's `files`. Bring the item's words up to date when the file changes what they say.
 - If the file carries a behaviour no item describes, write a new item in the chapter it belongs to. Add a chapter only when no existing one fits. When the review has a reading order, place the new item in it as [A reading order](#a-reading-order) says.
-- If the tip no longer changes a file an item lists, take the path out of that item. An item left with nothing to describe goes in the reply for Rob to remove.
+- If the tip no longer changes a file an item lists, take the path out of that item. An item left with nothing to describe goes in the reply for the user to remove.
 
 The job is complete when `review context <review>` lists no uncovered file.
 
 ## Finish
 
-Read the review through in order once it is whole. Each item's title should make sense on its own in the app's contents list, and no two items should claim the same behaviour. Then reply in a few lines with the counts and the open questions that most need Rob.
+Read the review through in order once it is whole. Each item's title should make sense on its own in the app's contents list, and no two items should claim the same behaviour. Then reply in a few lines with the counts and the open questions that most need the user.

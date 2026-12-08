@@ -1,10 +1,10 @@
 # Length and voice
 
-Rob reads an item from the top and stops as soon as he can decide. Write it short and plain. `review validate` checks the rules a machine can check and warns about each break.
+The user reads an item from the top and stops as soon as they can decide. Write it short and plain. `review validate` checks the rules a machine can check and warns about each break.
 
-## What Rob reads first
+## What the user reads first
 
-The item page opens on four things, in this order. Everything else is a fold that stays shut until he opens it.
+The item page opens on four things, in this order. Everything else is a fold that stays shut until they open it.
 
 1. The `summary`.
 2. The first screenshot pair in `shots`, or the `noShots` reason.
@@ -15,7 +15,7 @@ Order the item for that page:
 
 - Put the costliest con first and the next costliest second. A third con waits in a fold.
 - Put the most telling screenshot pair first.
-- Keep `open` for a question Rob must answer before he can approve. Settle every other question yourself, or leave it out.
+- Keep `open` for a question the user must answer before they can approve. Settle every other question yourself, or leave it out.
 
 ## Limits
 
@@ -26,9 +26,9 @@ Order the item for that page:
 | `open` | 3 questions |
 | `excerpts` | 3 excerpts |
 
-A title is counted as Rob reads it, without the backticks around its code.
+A title is counted as the user reads it, without the backticks around its code.
 
-Cut an item that runs over a limit. If the cut would lose something Rob needs, the item holds two decisions, so split it into two items.
+Cut an item that runs over a limit. If the cut would lose something the user needs, the item holds two decisions, so split it into two items.
 
 ## Voice
 
@@ -55,11 +55,11 @@ A chapter's `title` and `blurb` in `review.json` follow the same voice rules, wi
 
 Put code and an exact UI string in backticks, as in `describeSaveFailure` and `Couldn't save the order`. The item page draws what sits between a pair of backticks as code. The checks skip it, so a string that holds a dash or a banned word draws no warning. Keep both backticks of a pair on one line.
 
-The checks also skip Rob's own words in a quote's `answer`, which you copy exactly, and every `before` and `after`.
+The checks also skip the user's own words in a quote's `answer`, which you copy exactly, and every `before` and `after`.
 
 ## A dive
 
-A dive answers one question Rob asked about words he selected on an item's page. He reads it in a fold under those words, so write it shorter than an item.
+A dive answers one question the user asked about words they selected on an item's page. They read it in a fold under those words, so write it shorter than an item.
 
 | Part of a dive | Limit |
 |---|---|
@@ -68,8 +68,8 @@ A dive answers one question Rob asked about words he selected on an item's page.
 | `detail` | 150 words |
 | `snippets` | 2 snippets |
 
-- The `topic` is the fold's title. Name the thing Rob asked about, as in "No-reason failures".
-- The `answer` answers outright in its first sentence. Rob may read nothing else.
+- The `topic` is the fold's title. Name the thing the user asked about, as in "No-reason failures".
+- The `answer` answers outright in its first sentence. The user may read nothing else.
 - The `detail` is optional. Use it for the steps or the cases behind the answer. A code block in it counts toward no limit.
 - A snippet shows the lines the answer rests on. Copy whole lines that sit next to each other in the file, with no ellipsis, and say in the `caption` what they show.
 

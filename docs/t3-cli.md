@@ -12,11 +12,11 @@ A second run of 2026-11-21, against the same `t3 v0.1.12-nightly.20261120.5009`,
 
 The bridge runs three commands:
 
-1. `t3 thread start`, when Rob starts a thread or a dive, and when a round finds the review with no author or with one T3 no longer has. It starts the thread and prints its id.
+1. `t3 thread start`, when the user starts a thread or a dive, and when a round finds the review with no author or with one T3 no longer has. It starts the thread and prints its id.
 2. `t3 thread show`, for two things. One is a thread's link. For a review thread it runs right after a start that succeeded, when an agent attaches its own thread with `review new --thread`, and again each time the app starts for a thread that still has no link. The other is the status of a dive's thread while the dive is in progress, which also gives the dive its link, and of the review's author while a round it was sent owes replies.
-3. `t3 thread send`, for every message a thread gets after its first. Settling a review sends one to each T3 thread the settle closes. A dive's thread is sent Rob's answers and words, a retry, and the message that says the dive was dropped. The review's author is sent each round.
+3. `t3 thread send`, for every message a thread gets after its first. Settling a review sends one to each T3 thread the settle closes. A dive's thread is sent the user's answers and words, a retry, and the message that says the dive was dropped. The review's author is sent each round.
 
-For a review thread the app asks T3 for the link and nothing else, except the author, whose status it also reads while a round owes replies. It follows the thread's branch in git, and Rob follows the thread in T3. For a dive's thread it also asks for the status, and only the status. It never reads a message from T3. A dive's question reaches the app through `review ask`, and its answer through `review dive`.
+For a review thread the app asks T3 for the link and nothing else, except the author, whose status it also reads while a round owes replies. It follows the thread's branch in git, and the user follows the thread in T3. For a dive's thread it also asks for the status, and only the status. It never reads a message from T3. A dive's question reaches the app through `review ask`, and its answer through `review dive`.
 
 Everything else on this page is not used by the app. Those facts stay because they were observed, and each is marked.
 
@@ -39,7 +39,7 @@ Review Assistant runs this, with a folder of the repo as the working directory a
 t3 thread start --title "<safe title>" [--worktree <tip> --branch review/<review>/<item>-<n>] --json . -
 ```
 
-- The project is `.`, so no path reaches the command line. Rob's words travel on stdin.
+- The project is `.`, so no path reaches the command line. The user's words travel on stdin.
 - The title goes on the command line, so `safeTitle` in the bridge keeps only letters, digits, spaces and `,.'()?+=/_-`, cuts it to 80 characters and quotes it.
 - `--worktree` and `--branch` take ref names, which the bridge checks against `REF_PATTERN` in `src/core/types.ts` first.
 - It never passes `--wait`.
@@ -84,8 +84,8 @@ How the app asks:
 
 - Each call gets 5 s. `--messages 1` stays on the command, and the bridge parses no message.
 - The app asks every 3 seconds, for each dive that is in progress, has a thread, and is in a review that is not settled. At most four calls run at once. It also asks once right after a start answers and after each send that succeeds.
-- A dive that has read the same way for 20 polls in a row while it waits on Rob is left alone until something is written to it. So a dive Rob forgot costs no `t3` process.
-- The author is asked on the same interval, once for all the rounds it owes replies, while a sent round in a review that is not settled has a request with no reply. A round that reads stopped, failed or lost is left alone after that one reading, until Rob's Retry sends it again. Rounds and dives share the poller's code, and each keeps its own memory and its own limit of four calls.
+- A dive that has read the same way for 20 polls in a row while it waits on the user is left alone until something is written to it. So a dive the user forgot costs no `t3` process.
+- The author is asked on the same interval, once for all the rounds it owes replies, while a sent round in a review that is not settled has a request with no reply. A round that reads stopped, failed or lost is left alone after that one reading, until the user's Retry sends it again. Rounds and dives share the poller's code, and each keeps its own memory and its own limit of four calls.
 - M7: `show` for an id T3 does not have exits 1 with `Thread <id> is no longer available.` The bridge reads that as gone, and the dive reads as lost. Any other failure, a timeout, or an answer it can't read is unreachable, which says nothing about a run. Neither is stored.
 - A run counts as ended after two polls in a row read idle on the same `latestRunId`, 3 s apart. A reading made right after a send doesn't count toward the two.
 
@@ -125,13 +125,13 @@ The app sends five kinds of message. Each has a first line the skill reads, and 
 
 | First line ends | Sent when | A send that fails |
 |---|---|---|
-| `· thread <n> · settled` | Rob settles a review, once for each T3 thread the settle closes | Written to `server.log` and dropped |
-| `· dive <n> · answer <q>` | Rob answers a dive's question | The dive reads as not sent, and Retry sends it again |
-| `· dive <n> · words` | Rob writes to a dive with no question in front of him | The same |
-| `· dive <n> · retry` | Rob presses Retry on a dive whose run failed, or ended with no question and no dive | The same |
-| `· dive <n> · dropped` | Rob discards a dive, settles its review, or bins the dive it is nested in, or an agent removes its item | Written to `server.log` and dropped |
+| `· thread <n> · settled` | The user settles a review, once for each T3 thread the settle closes | Written to `server.log` and dropped |
+| `· dive <n> · answer <q>` | The user answers a dive's question | The dive reads as not sent, and Retry sends it again |
+| `· dive <n> · words` | The user writes to a dive with no question in front of them | The same |
+| `· dive <n> · retry` | The user presses Retry on a dive whose run failed, or ended with no question and no dive | The same |
+| `· dive <n> · dropped` | The user discards a dive, settles its review, or bins the dive it is nested in, or an agent removes its item | Written to `server.log` and dropped |
 
-- A dive's messages go one at a time, in the order Rob wrote them. Nothing is sent past one that failed.
+- A dive's messages go one at a time, in the order the user wrote them. Nothing is sent past one that failed.
 - The app doesn't read the status before it sends. After a send that succeeds it asks for one status reading at once.
 - A send the app was making when it stopped reads as not sent when it starts again. T3 may have that message already, so Retry can deliver it twice. The skill has the agent end a turn that repeats the one before it.
 - `server.log` is in the app's home. A failed send is written there however the app was started.
@@ -163,7 +163,7 @@ Taken on 2026-11-21 against `t3 v0.1.12-nightly.20261120.5009`, with four real t
 
 Not measured:
 
-- A send while the thread prepares. The app sends Rob's early words then, and either way `activeRunId` stays set.
+- A send while the thread prepares. The app sends the user's early words then, and either way `activeRunId` stays set.
 - A run that fails. The app expects the status `failed` with `activeRunId: null`. Another idle word reads as a run that stopped, with the same buttons.
 - `--messages 0`. The app keeps `--messages 1`.
 - How long T3 takes to refuse a start from a folder it doesn't know.
@@ -181,7 +181,7 @@ It is recorded because it is the only read that names a folder's T3 project with
 ## What the CLI doesn't offer
 
 - **No push.** There is no stream or watch command, so following a thread means polling `thread show`. The app follows no review thread. It polls a dive's thread for its status, and only while the dive is in progress.
-- **No list of projects.** `t3 project` has `add`, `remove` and `rename`. A review's project is therefore a folder Rob picks, and the app names it after the repo.
+- **No list of projects.** `t3 project` has `add`, `remove` and `rename`. A review's project is therefore a folder the user picks, and the app names it after the repo.
 - **No close or settle for a thread.** `t3 thread` has `list`, `start`, `send` and `show`. Closing a thread in the window changes the app's own record and never touches T3. Settling a review asks each thread's agent, through `send`, to settle its own thread. Observed on 2026-11-21: the CLI still has no settle command, and an agent asked through `send` settled its own thread with T3's thread-organize tool.
 
 ## Environment
