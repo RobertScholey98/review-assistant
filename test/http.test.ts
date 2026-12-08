@@ -38,7 +38,7 @@ import type {
   TrailedCommit,
   WireFile,
 } from "../src/core/types";
-import { REWRITE_MESSAGE, SETTLES_MESSAGE } from "../src/core/machines";
+import { NOTHING_WAITING, QUIET_POLLS, REWRITE_MESSAGE, SETTLES_MESSAGE } from "../src/core/machines";
 import type { UiPrefs } from "../src/core/prefs";
 import { FakeBridge } from "./fakeBridge";
 import { disposeTemps, git, makeReviewedRepo, png, sha256, tempDir, until, type TestRepo } from "./helpers";
@@ -423,7 +423,7 @@ describe("an agent writes a review and the window reads it", () => {
     expect(await bad(ui(ctx, "GET", `/v1/ui/reviews/${id}/diff?path=README.md`))).toMatchObject({ status: 404 });
 
     const context = await good(agent<AgentContext>(ctx, "GET", `/v1/agent/reviews/${id}/context?thread=${thread}`));
-    expect(context.thread).toEqual({ n: 1, scope: { kind: "review", purpose: "generate" }, mode: "tip", branch: "feature", message: null, closed: false, settles: false, roundsSent: false });
+    expect(context.thread).toEqual({ n: 1, scope: { kind: "review", purpose: "generate" }, mode: "tip", branch: "feature", message: null, closed: false, settles: false, roundsSent: false, author: true });
     expect(context.uncovered).toEqual(["legacy.txt"]);
     expect(context.items.map((i) => i.id)).toEqual(["rename-helper", "app-constants"]);
     expect(context.item).toBeNull();
@@ -785,7 +785,7 @@ describe("a review whose words need tightening", () => {
     expect(start?.message.split("\n").slice(0, 2)).toEqual([`[review] review ${id} · thread 1 · tighten`, "Tighten this review."]);
     expect(started.threads.map((t) => [t.n, t.scope, t.title])).toEqual([[1, { kind: "review", purpose: "tighten" }, "Tighten the review: Feature work"]]);
     const context = await good(agent<AgentContext>(ctx, "GET", `/v1/agent/reviews/${id}/context?thread=${start?.thread}`));
-    expect(context.thread).toEqual({ n: 1, scope: { kind: "review", purpose: "tighten" }, mode: "tip", branch: "feature", message: "Tighten this review.", closed: false, settles: false, roundsSent: false });
+    expect(context.thread).toEqual({ n: 1, scope: { kind: "review", purpose: "tighten" }, mode: "tip", branch: "feature", message: "Tighten this review.", closed: false, settles: false, roundsSent: false, author: false });
     expect(context.next).toEqual([`review pull ${id}`, `review commit ${id} --note "<what you wrote>"`]);
   });
 
@@ -916,7 +916,7 @@ describe("a thread from an item", () => {
     ctx.repo.commit("b is 42", tree);
 
     const context = await good(agent<AgentContext>(ctx, "GET", `/v1/agent/reviews/${id}/context?thread=${t3}`));
-    expect(context.thread).toEqual({ n: 1, scope: { kind: "item", item: "app-constants" }, mode: "worktree", branch, message: "Why is b 20? Make it 42.", closed: false, settles: false, roundsSent: false });
+    expect(context.thread).toEqual({ n: 1, scope: { kind: "item", item: "app-constants" }, mode: "worktree", branch, message: "Why is b 20? Make it 42.", closed: false, settles: false, roundsSent: false, author: false });
     expect(context.item).toMatchObject({ id: "app-constants", chapter: 1, freshness: "current" });
     expect(context.next).toEqual([`review pull ${id} --item app-constants`, `review commit ${id} --note "<what changed>"`]);
 
@@ -1296,7 +1296,7 @@ describe("a thread from an item", () => {
     expect([before.item?.id, before.next]).toEqual(["rename-helper", [`review pull ${id} --item rename-helper`, `review commit ${id} --note "<what changed>"`]]);
 
     await good(agent(ctx, "POST", `/v1/agent/reviews/${id}/remove`, { thread: null, items: ["rename-helper"] }));
-    const closed = { n: 1, scope: { kind: "item", item: "rename-helper" }, mode: "worktree", branch, message: "Say what it helps with.", closed: true, settles: false, roundsSent: false };
+    const closed = { n: 1, scope: { kind: "item", item: "rename-helper" }, mode: "worktree", branch, message: "Say what it helps with.", closed: true, settles: false, roundsSent: false, author: false };
     const gone = await context();
     expect([gone.thread, gone.item, gone.next]).toEqual([closed, null, []]);
     expect(gone.items.map((i) => i.id)).toEqual(["app-constants"]);
@@ -1662,7 +1662,7 @@ describe("a thread from an item", () => {
     const { id, branch, tree } = await ahead(ctx);
     const t3 = ctx.bridge.started[0]!.thread;
     const context = () => good(agent<AgentContext>(ctx, "GET", `/v1/agent/reviews/${id}/context?thread=${t3}`));
-    expect((await context()).thread).toEqual({ n: 1, scope: { kind: "item", item: "rename-helper" }, mode: "worktree", branch, message: "Say what it helps with.", closed: false, settles: false, roundsSent: false });
+    expect((await context()).thread).toEqual({ n: 1, scope: { kind: "item", item: "rename-helper" }, mode: "worktree", branch, message: "Say what it helps with.", closed: false, settles: false, roundsSent: false, author: false });
 
     // The user approves while the agent is still at work. It commits its code, and then the item.
     await act(ctx, id, { kind: "approve", item: "rename-helper" as never });
@@ -1672,7 +1672,7 @@ describe("a thread from an item", () => {
     await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread: t3, note: "helps more", files }));
 
     const after = await context();
-    expect(after.thread).toEqual({ n: 1, scope: { kind: "item", item: "rename-helper" }, mode: "worktree", branch, message: "Say what it helps with.", closed: true, settles: false, roundsSent: false });
+    expect(after.thread).toEqual({ n: 1, scope: { kind: "item", item: "rename-helper" }, mode: "worktree", branch, message: "Say what it helps with.", closed: true, settles: false, roundsSent: false, author: false });
     expect(after.item).toMatchObject({ id: "rename-helper", freshness: "behind" });
   });
 
@@ -2222,7 +2222,7 @@ describe("settling a review", () => {
     const context = await good(agent<AgentContext>(ctx, "GET", `/v1/agent/reviews/${id}/context?thread=${FIRST}`));
     expect(context.review.settledAt).toBe(settled.review.settledAt);
     expect(context.git).toEqual(FROZEN);
-    expect(context.thread).toEqual({ n: 1, scope: { kind: "item", item: "rename-helper" }, mode: "worktree", branch, message: "Look again.", closed: true, settles: false, roundsSent: false });
+    expect(context.thread).toEqual({ n: 1, scope: { kind: "item", item: "rename-helper" }, mode: "worktree", branch, message: "Look again.", closed: true, settles: false, roundsSent: false, author: false });
     expect(context.items.map((i) => [i.id, i.freshness])).toEqual([
       ["app-constants", "unknown"],
       ["rename-helper", "unknown"],
@@ -2243,7 +2243,7 @@ describe("settling a review", () => {
     ]);
     expect([live.uncovered, live.next]).toEqual([["legacy.txt"], [`review pull ${id} --item rename-helper`, `review commit ${id} --note "<what changed>"`]]);
     expect((await good(agent<PullResult>(ctx, "GET", `/v1/agent/reviews/${id}/pull?item=rename-helper`))).items).toEqual(["rename-helper"]);
-    const wouldChange = { created: [], changed: ["rename-helper"], unchanged: 0, chapters: false, path: false, warnings: [] };
+    const wouldChange = { created: [], changed: ["rename-helper"], unchanged: 0, chapters: false, path: false, warnings: [], sync: null };
     expect(await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/validate`, rewrite))).toEqual(wouldChange);
     expect((await itemView(ctx, id, "rename-helper")).revision.n).toBe(1);
     expect(await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, rewrite))).toEqual(wouldChange);
@@ -5199,7 +5199,7 @@ describe("rounds", () => {
     // Nothing reads a settled review's author, so a round that still owes replies has stopped, and its chains are open.
     expect([await statusOf(ctx, id), await chainStates(ctx, id)]).toEqual([[[1, { kind: "stopped" }]], [[1, "open", { n: 1, status: { kind: "stopped" } }]]]);
   });
-  it("gives the author each chain a round sent it, the chains still owed and the items behind, and reads as before once none owes a reply", async () => {
+  it("gives the author each chain a round sent it, the chains still owed and the items behind, then each item behind alone, and reads as before once none is", async () => {
     const ctx = await setup();
     const id = await authored(ctx);
     const quoted = { kind: "section", item: ITEM, section: "summary", quote: "What changed." } as const;
@@ -5264,8 +5264,18 @@ describe("rounds", () => {
         ["rename-helper", "current"],
       ],
       ctx.repo.root,
-      [`review pull ${id}`, `review commit ${id} --note "<what you wrote>"`],
+      [`review pull ${id} --item app-constants`, `review commit ${id} --note "<what changed>"`],
     ]);
+    // No round owes anything now. The context says what review reply said: bring the item behind up to date alone.
+    expect(done.todo).toEqual([
+      "1 item reads behind the code.",
+      `Work on ${done.review.tip}. One item at a time: pull it with review pull --item, read its files as the tip has them now, rewrite what no longer holds or leave it as it is, and commit it. A commit of one item says its words match the code.`,
+    ]);
+    // The author commits the item alone and unchanged, owing no round: its words match the code, and nothing is waiting.
+    const pulled = await good(agent<PullResult>(ctx, "GET", `/v1/agent/reviews/${id}/pull?item=app-constants`));
+    await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread: AUTHOR, files: pulled.files }));
+    const current = await contextOf(ctx, id, AUTHOR);
+    expect([current.items.map((i) => i.freshness), current.todo, current.next]).toEqual([["current", "current"], [NOTHING_WAITING], []]);
     // A thread no round was sent reads as it always has.
     await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: ITEM }, message: "Look at b.", mode: "worktree" });
     await ctx.server.service.idle();
@@ -5326,6 +5336,469 @@ describe("rounds", () => {
     await act(ctx, id, { kind: "settle", settled: true });
     expect(await bad(replyFrom(ctx, id, 2, "Done."))).toEqual({ status: 409, code: "invalid_action", message: "This review is settled, so it takes no reply. Settle this T3 thread and stop." });
     expect(rows(ctx, "SELECT chain_n, length(text) AS length FROM chain_entry WHERE kind = 'reply'")).toEqual([{ chain_n: 1, length: 4000 }]);
+  });
+
+  describe("a sync or a tighten", () => {
+    const NOTHING_TO_SYNC = { status: 409, code: "invalid_action", message: "Every item matches the code, and every changed file has an item, so there is nothing to sync." };
+    const NOTHING_TO_TIGHTEN = { status: 409, code: "invalid_action", message: "No item's words draw a warning, and the review has a reading order, so there is nothing to tighten." };
+    const SYNC_UNDERWAY = { status: 409, code: "invalid_action", message: "A sync round is still being sent or worked on. Send another once the author has finished." };
+    const TIGHTEN_UNDERWAY = { status: 409, code: "invalid_action", message: "A tighten round is still being sent or worked on. Send another once the author has finished." };
+    const IN_ORDER = [
+      { why: "The helper moves", items: ["rename-helper"] },
+      { why: "Constants grow", items: ["app-constants"] },
+    ];
+    const syncMessage = (ctx: Ctx, id: ReviewId, round: number, counts: string) =>
+      `[review] review ${id} · round ${round} · sync\nThe tip's code moved since the review last matched it. ${counts}\nBring each item up to date with the code, and cover each file with an item. Change no code.\n\nHandle with the use-review skill: run \`review context ${id}\`.${ending(ctx)}`;
+    const NO_ORDER = "This review has no reading order.\nTighten this review: write the reading order. Change no code.";
+    const tightenMessage = (ctx: Ctx, id: ReviewId, round: number) =>
+      `[review] review ${id} · round ${round} · tighten\n${NO_ORDER}\n\nHandle with the use-review skill: run \`review context ${id}\`.${ending(ctx)}`;
+    const ONLY_LEGACY = "No item reads behind the code, and 1 changed file has no item.";
+    const sendChore = async (ctx: Ctx, id: ReviewId, kind: "send_sync" | "send_tighten") => {
+      await act(ctx, id, { kind });
+      await ctx.server.service.idle();
+    };
+    const chores = async (ctx: Ctx, id: ReviewId) => {
+      const v = await view(ctx, id);
+      return { sync: v.sync, tighten: v.tighten };
+    };
+    /** Moves the tip on, so the first item reads behind the code. */
+    const moveTip = (ctx: Ctx) => {
+      ctx.repo.write("src/app.ts", "export const a = 1;\nexport const b = 21;\nexport const c = 3;\nexport const d = 4;\n");
+      ctx.repo.commit("b is 21 now");
+    };
+    /** Commits both items as they are, or with the renamed helper's item listing the deleted legacy.txt too, and `extra` in review.json. */
+    const commitAll = (ctx: Ctx, id: ReviewId, thread: ThreadId | null, cover: boolean, extra: Record<string, unknown> = {}) =>
+      good(
+        agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, {
+          thread,
+          files: {
+            "review.json": manifest(id, undefined, ["app-constants", "rename-helper"], extra),
+            "items/app-constants/item.json": itemJson(CONSTANTS),
+            "items/rename-helper/item.json": itemJson(cover ? { ...RENAME, files: [...RENAME.files, "legacy.txt"] } : RENAME),
+          },
+        }),
+      );
+    /** Pulls one item as `review pull --item` does and commits the copy as it came. */
+    const commitPulled = async (ctx: Ctx, id: ReviewId, thread: ThreadId, item: string) => {
+      const pulled = await good(agent<PullResult>(ctx, "GET", `/v1/agent/reviews/${id}/pull?item=${item}`));
+      return good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread, files: pulled.files }));
+    };
+    const running = (ctx: Ctx, thread: ThreadId) =>
+      ctx.bridge.statuses.set(thread, { kind: "ok", status: { status: "running", activeRunId: "run:9", latestRunId: "run:9", pending: 0, link: null, worktreePath: null } });
+
+    it("sends a sync to the author at rest, gives it the work, says what is left after each commit, and reads the round over once the author rests", async () => {
+      let ctx = await setup();
+      const id = await authored(ctx);
+      moveTip(ctx);
+      await refresh(ctx, id);
+      expect(await chores(ctx, id)).toEqual({ sync: { behind: 1, uncovered: 1, round: null }, tighten: null });
+
+      await sendChore(ctx, id, "send_sync");
+      expect(ctx.bridge.sent).toEqual([{ thread: AUTHOR, message: syncMessage(ctx, id, 1, "1 item reads behind the code, and 1 changed file has no item.") }]);
+      expect(await chores(ctx, id)).toEqual({ sync: { behind: 1, uncovered: 1, round: { n: 1, status: { kind: "working" } } }, tighten: null });
+      // A sync is no changes round, so the window's list of rounds is as it was.
+      expect(await roundsOf(ctx, id)).toEqual({ open: [], underway: [] });
+      expect(rows(ctx, "SELECT n, kind, author_n, sent_at IS NOT NULL AS sent, over_at FROM round")).toEqual([{ n: 1, kind: "sync", author_n: 1, sent: 1, over_at: null }]);
+      expect(ctx.bridge.started).toEqual([]);
+
+      const context = await contextOf(ctx, id, AUTHOR);
+      expect([context.rounds, context.thread?.author, context.next]).toEqual([
+        { rounds: [], chains: [], sync: { behind: [ITEM], uncovered: ["legacy.txt"], unread: null, rounds: [1] }, tighten: null },
+        true,
+        [`review pull ${id} --item ${ITEM}`, `review pull ${id}`, `review commit ${id} --note "<what changed>"`],
+      ]);
+
+      // Each commit from the author says what the sync still asks for. A whole copy committed unchanged says nothing of
+      // an item's words, so the item still reads behind. The item pulled alone and committed unchanged says they still
+      // hold. A commit from no thread says nothing of the sync.
+      expect((await commitAll(ctx, id, AUTHOR, false)).sync).toEqual({ behind: [ITEM], uncovered: ["legacy.txt"], unread: null });
+      expect((await commitPulled(ctx, id, AUTHOR, ITEM)).sync).toEqual({ behind: [], uncovered: ["legacy.txt"], unread: null });
+      expect((await commitAll(ctx, id, null, true)).sync).toBeNull();
+      expect((await commitAll(ctx, id, AUTHOR, true)).sync).toEqual({ behind: [], uncovered: [], unread: null });
+      expect(await refused(ctx, id, { kind: "send_sync" })).toEqual(SYNC_UNDERWAY);
+
+      // The author's run comes to rest. Two idle readings say so, and the round is over.
+      ctx.bridge.finish(AUTHOR);
+      await polls(ctx, 2);
+      expect(await chores(ctx, id)).toEqual({ sync: { behind: 0, uncovered: 0, round: null }, tighten: null });
+      const [over] = rows(ctx, "SELECT over_at FROM round WHERE n = 1");
+      expect(typeof over?.over_at).toBe("string");
+      const rested = await contextOf(ctx, id, AUTHOR);
+      expect([rested.rounds, rested.todo, rested.next]).toEqual([null, [NOTHING_WAITING], []]);
+      expect(await refused(ctx, id, { kind: "send_sync" })).toEqual(NOTHING_TO_SYNC);
+
+      // The author runs again, for the user in T3, and the app restarts. The round stays over, and nothing reads the author for it.
+      running(ctx, AUTHOR);
+      const asked = ctx.bridge.asked.length;
+      await polls(ctx, 2);
+      ctx = await restarted(ctx);
+      await polls(ctx, 2);
+      expect([await chores(ctx, id), ctx.bridge.asked.length, rows(ctx, "SELECT over_at FROM round WHERE n = 1")]).toEqual([
+        { sync: { behind: 0, uncovered: 0, round: null }, tighten: null },
+        asked,
+        [over],
+      ]);
+    });
+
+    it("starts an author with the sync as its first message when the review has none", async () => {
+      const ctx = await setup();
+      const id = await seeded(ctx);
+      await sendChore(ctx, id, "send_sync");
+      expect(ctx.bridge.started.map((s) => [s.title, s.message, s.worktree])).toEqual([["Make the requested changes: Feature work", syncMessage(ctx, id, 1, ONLY_LEGACY), null]]);
+      expect([ctx.bridge.sent, rows(ctx, `SELECT author_n FROM review WHERE id = '${id}'`), rows(ctx, "SELECT n, kind, author_n FROM round")]).toEqual([
+        [],
+        [{ author_n: 1 }],
+        [{ n: 1, kind: "sync", author_n: 1 }],
+      ]);
+      expect((await view(ctx, id)).threads.map((t) => [t.n, t.scope, t.thread])).toEqual([[1, { kind: "review", purpose: "rounds" }, STARTED]]);
+      expect((await chores(ctx, id)).sync.round).toEqual({ n: 1, status: { kind: "working" } });
+      expect((await contextOf(ctx, id, STARTED)).rounds?.sync).toEqual({ behind: [], uncovered: ["legacy.txt"], unread: null, rounds: [1] });
+      // The send started the author, so the round stores that it knew the author had no run before it.
+      expect(rows(ctx, "SELECT prior_known, prior_run FROM round")).toEqual([{ prior_known: 1, prior_run: null }]);
+    });
+
+    it("sends a sync behind a changes round to the same author, in order, and a run that ends rests the one and ends the other", async () => {
+      const ctx = await setup();
+      const id = await authored(ctx);
+      await twoChains(ctx, id);
+      await send(ctx, id);
+      await sendChore(ctx, id, "send_sync");
+      expect(ctx.bridge.sent).toEqual([
+        { thread: AUTHOR, message: message(ctx, id, 1, "2 comment chains") },
+        { thread: AUTHOR, message: syncMessage(ctx, id, 2, ONLY_LEGACY) },
+      ]);
+      expect([await statusOf(ctx, id), (await chores(ctx, id)).sync.round]).toEqual([[[1, { kind: "working" }]], { n: 2, status: { kind: "working" } }]);
+      const context = await contextOf(ctx, id, AUTHOR);
+      expect([context.rounds?.rounds, context.rounds?.sync?.rounds]).toEqual([[1], [2]]);
+
+      // The run the changes round started ends, and T3 starts the one the sync queued behind it. Both are at work.
+      ctx.bridge.finish(AUTHOR);
+      await polls(ctx, 2);
+      expect([await statusOf(ctx, id), (await chores(ctx, id)).sync.round]).toEqual([[[1, { kind: "working" }]], { n: 2, status: { kind: "working" } }]);
+      ctx.bridge.finish(AUTHOR);
+      await polls(ctx, 2);
+      // The changes round still owes replies, so it stopped. The sync waits on none, so it is over.
+      expect([await statusOf(ctx, id), (await chores(ctx, id)).sync.round, rows(ctx, "SELECT n, kind, over_at IS NOT NULL AS over FROM round ORDER BY n")]).toEqual([
+        [[1, { kind: "stopped" }]],
+        null,
+        [
+          { n: 1, kind: "changes", over: 0 },
+          { n: 2, kind: "sync", over: 1 },
+        ],
+      ]);
+    });
+
+    it("refuses a sync with nothing to sync, and a tighten with nothing to tighten, and writes no round", async () => {
+      const ctx = await setup();
+      const id = await authored(ctx);
+      await commitAll(ctx, id, null, true, { path: IN_ORDER });
+      expect(await chores(ctx, id)).toEqual({ sync: { behind: 0, uncovered: 0, round: null }, tighten: null });
+      expect([await refused(ctx, id, { kind: "send_sync" }), await refused(ctx, id, { kind: "send_tighten" })]).toEqual([NOTHING_TO_SYNC, NOTHING_TO_TIGHTEN]);
+      expect([rows(ctx, "SELECT n FROM round"), ctx.bridge.sent, ctx.bridge.started]).toEqual([[], [], []]);
+      // A review with no items has nothing to tighten either.
+      const empty = (await good(agent<NewReviewResult>(ctx, "POST", "/v1/agent/reviews", { title: "Empty", base: "main", tip: "feature", thread: null, path: ctx.repo.root }))).review.id;
+      expect(await refused(ctx, empty, { kind: "send_tighten" })).toEqual(NOTHING_TO_TIGHTEN);
+    });
+
+    it("refuses a sync while git can't be read", async () => {
+      const reader = new TestGit();
+      const ctx = await setup(reader);
+      const id = await authored(ctx);
+      reader.failNext("git broke");
+      expect(await refused(ctx, id, { kind: "send_sync" })).toMatchObject({ status: 409, code: "git_unavailable" });
+      expect(rows(ctx, "SELECT n FROM round")).toEqual([]);
+    });
+
+    it("refuses a second sync or tighten while one is underway, and both on a settled review, with the rounds still out read as stopped", async () => {
+      const ctx = await setup();
+      const id = await authored(ctx);
+      await sendChore(ctx, id, "send_sync");
+      await sendChore(ctx, id, "send_tighten");
+      expect([await refused(ctx, id, { kind: "send_sync" }), await refused(ctx, id, { kind: "send_tighten" })]).toEqual([SYNC_UNDERWAY, TIGHTEN_UNDERWAY]);
+      expect(rows(ctx, "SELECT n, kind FROM round ORDER BY n")).toEqual([
+        { n: 1, kind: "sync" },
+        { n: 2, kind: "tighten" },
+      ]);
+
+      await act(ctx, id, { kind: "settle", settled: true });
+      await ctx.server.service.idle();
+      for (const action of [{ kind: "send_sync" }, { kind: "send_tighten" }, { kind: "retry_round", round: 1 }]) expect(await refused(ctx, id, action)).toEqual(SETTLED);
+      const asked = ctx.bridge.asked.length;
+      await polls(ctx, 2);
+      // Nothing reads a settled review's author, so neither round can be over, and both stopped. Nor does it read git, so Sync counts nothing.
+      expect([await chores(ctx, id), ctx.bridge.asked.length, rows(ctx, "SELECT n, over_at FROM round ORDER BY n")]).toEqual([
+        { sync: { behind: 0, uncovered: 0, round: { n: 1, status: { kind: "stopped" } } }, tighten: { n: 2, status: { kind: "stopped" } } },
+        asked,
+        [
+          { n: 1, over_at: null },
+          { n: 2, over_at: null },
+        ],
+      ]);
+    });
+
+    it("keeps T3's words on a sync it refused, sends it on Retry, and retries a run that failed and an author T3 lost", async () => {
+      const ctx = await setup();
+      const id = await authored(ctx);
+      ctx.bridge.sendMode = "fail";
+      await sendChore(ctx, id, "send_sync");
+      expect([(await chores(ctx, id)).sync.round, rows(ctx, "SELECT n, author_n, sent_at, send_error FROM round")]).toEqual([
+        { n: 1, status: { kind: "unsent", error: T3_ERROR } },
+        [{ n: 1, author_n: null, sent_at: null, send_error: T3_ERROR }],
+      ]);
+      ctx.bridge.sendMode = "deliver";
+      await retry(ctx, id, 1);
+      const sent = { thread: AUTHOR, message: syncMessage(ctx, id, 1, ONLY_LEGACY) };
+      expect([ctx.bridge.sent, (await chores(ctx, id)).sync.round]).toEqual([[sent], { n: 1, status: { kind: "working" } }]);
+
+      ctx.bridge.finish(AUTHOR, true);
+      await polls(ctx, 2);
+      expect([(await chores(ctx, id)).sync.round, rows(ctx, "SELECT over_at FROM round")]).toEqual([{ n: 1, status: { kind: "failed" } }, [{ over_at: null }]]);
+      await retry(ctx, id, 1);
+      expect([ctx.bridge.sent, (await chores(ctx, id)).sync.round]).toEqual([[sent, sent], { n: 1, status: { kind: "working" } }]);
+
+      ctx.bridge.gone(AUTHOR);
+      await poll(ctx);
+      expect((await chores(ctx, id)).sync.round).toEqual({ n: 1, status: { kind: "lost" } });
+      await retry(ctx, id, 1);
+      expect([ctx.bridge.started.map((s) => s.message), rows(ctx, "SELECT n, author_n FROM round"), (await chores(ctx, id)).sync.round]).toEqual([
+        [sent.message],
+        [{ n: 1, author_n: 2 }],
+        { n: 1, status: { kind: "working" } },
+      ]);
+      ctx.bridge.finish(STARTED);
+      await polls(ctx, 2);
+      expect([(await chores(ctx, id)).sync.round, rows(ctx, "SELECT over_at IS NOT NULL AS over FROM round")]).toEqual([null, [{ over: 1 }]]);
+    });
+
+    it("sends a tighten to the author, gives it the work and validate, and reads the round over once the author rests, after a restart too", async () => {
+      let ctx = await setup();
+      const id = await authored(ctx);
+      await sendChore(ctx, id, "send_tighten");
+      expect(ctx.bridge.sent).toEqual([{ thread: AUTHOR, message: tightenMessage(ctx, id, 1) }]);
+      expect([(await chores(ctx, id)).tighten, await roundsOf(ctx, id), rows(ctx, "SELECT n, kind, author_n FROM round")]).toEqual([
+        { n: 1, status: { kind: "working" } },
+        { open: [], underway: [] },
+        [{ n: 1, kind: "tighten", author_n: 1 }],
+      ]);
+      const context = await contextOf(ctx, id, AUTHOR);
+      expect([context.rounds, context.next]).toEqual([
+        { rounds: [], chains: [], sync: null, tighten: { items: [], hasPath: false, rounds: [1] } },
+        [`review pull ${id}`, `review validate ${id}`, `review commit ${id} --note "<what changed>"`],
+      ]);
+
+      // The tip moves while the tighten is out. An author owing a tighten alone reads no code, so an item it rewords
+      // with the same files still reads behind the code.
+      moveTip(ctx);
+      const reworded = await good(
+        agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, {
+          thread: AUTHOR,
+          files: {
+            "review.json": manifest(id, undefined, ["app-constants", "rename-helper"]),
+            "items/app-constants/item.json": itemJson({ ...CONSTANTS, summary: "The constants grow by one." }),
+            "items/rename-helper/item.json": itemJson(RENAME),
+          },
+        }),
+      );
+      expect([reworded.changed, (await contextOf(ctx, id, AUTHOR)).items.map((i) => [i.id, i.freshness])]).toEqual([
+        ["app-constants"],
+        [
+          ["app-constants", "behind"],
+          ["rename-helper", "current"],
+        ],
+      ]);
+
+      // The author writes the reading order. Its commit says nothing of a sync, since no sync round is out.
+      expect((await commitAll(ctx, id, AUTHOR, false, { path: IN_ORDER })).sync).toBeNull();
+      expect(await refused(ctx, id, { kind: "send_tighten" })).toEqual(TIGHTEN_UNDERWAY);
+      ctx.bridge.finish(AUTHOR);
+      await polls(ctx, 2);
+      expect([(await chores(ctx, id)).tighten, (await contextOf(ctx, id, AUTHOR)).rounds]).toEqual([null, null]);
+      expect(await refused(ctx, id, { kind: "send_tighten" })).toEqual(NOTHING_TO_TIGHTEN);
+
+      running(ctx, AUTHOR);
+      const asked = ctx.bridge.asked.length;
+      ctx = await restarted(ctx);
+      await polls(ctx, 2);
+      expect([(await chores(ctx, id)).tighten, ctx.bridge.asked.length, rows(ctx, "SELECT over_at IS NOT NULL AS over FROM round")]).toEqual([null, asked, [{ over: 1 }]]);
+    });
+
+    it("stamps under a sync only an item the author's commit says it read: one it rewrote, or one it committed alone", async () => {
+      const ctx = await setup();
+      const id = await authored(ctx);
+      moveTip(ctx);
+      ctx.repo.write("src/new-name.ts", "export const renamed = 2;\n");
+      ctx.repo.commit("the helper changes");
+      await sendChore(ctx, id, "send_sync");
+      expect((await contextOf(ctx, id, AUTHOR)).rounds?.sync?.behind).toEqual(["app-constants", "rename-helper"]);
+      // A whole copy with one item rewritten: that item is stamped, and the one committed as it was still reads behind.
+      const whole = await good(
+        agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, {
+          thread: AUTHOR,
+          files: {
+            "review.json": manifest(id, undefined, ["app-constants", "rename-helper"]),
+            "items/app-constants/item.json": itemJson({ ...CONSTANTS, summary: "b is 21 now." }),
+            "items/rename-helper/item.json": itemJson(RENAME),
+          },
+        }),
+      );
+      expect([whole.changed, whole.unchanged, whole.sync?.behind]).toEqual([["app-constants"], 1, ["rename-helper"]]);
+      // That item pulled alone and committed unchanged says its words still hold.
+      const alone = await commitPulled(ctx, id, AUTHOR, "rename-helper");
+      expect([alone.changed, alone.unchanged, alone.sync?.behind]).toEqual([[], 1, []]);
+    });
+
+    it("stops a sync whose author shows no run after it, without ending it, and sends it again on Retry", async () => {
+      const ctx = await setup();
+      const id = await authored(ctx);
+      ctx.bridge.sendStartsRun = false;
+      await sendChore(ctx, id, "send_sync");
+      await polls(ctx, QUIET_POLLS - 1);
+      expect((await chores(ctx, id)).sync.round).toEqual({ n: 1, status: { kind: "working" } });
+      await poll(ctx);
+      expect([(await chores(ctx, id)).sync.round, rows(ctx, "SELECT over_at FROM round")]).toEqual([{ n: 1, status: { kind: "stopped" } }, [{ over_at: null }]]);
+      // The round is not over, so the author still owes its work.
+      expect((await contextOf(ctx, id, AUTHOR)).rounds?.sync?.rounds).toEqual([1]);
+      ctx.bridge.sendStartsRun = true;
+      await retry(ctx, id, 1);
+      expect((await chores(ctx, id)).sync.round).toEqual({ n: 1, status: { kind: "working" } });
+      ctx.bridge.finish(AUTHOR);
+      await polls(ctx, 2);
+      expect([(await chores(ctx, id)).sync.round, rows(ctx, "SELECT over_at IS NOT NULL AS over FROM round")]).toEqual([null, [{ over: 1 }]]);
+    });
+
+    it("refuses Retry of a sync a newer sync replaced, and sends the newer one again", async () => {
+      const ctx = await setup();
+      const id = await authored(ctx);
+      moveTip(ctx);
+      ctx.bridge.sendMode = "fail";
+      await sendChore(ctx, id, "send_sync");
+      ctx.bridge.sendMode = "deliver";
+      ctx.bridge.sendStartsRun = false;
+      await sendChore(ctx, id, "send_sync");
+      expect(rows(ctx, "SELECT n, kind, sent_at IS NOT NULL AS sent FROM round")).toEqual([
+        { n: 1, kind: "sync", sent: 0 },
+        { n: 2, kind: "sync", sent: 1 },
+      ]);
+      expect(await refused(ctx, id, { kind: "retry_round", round: 1 as RoundN })).toEqual({
+        status: 409,
+        code: "invalid_action",
+        message: "A newer sync round was sent after this one and asks for all it did, so only the newer one can be sent again.",
+      });
+      await polls(ctx, QUIET_POLLS);
+      expect((await chores(ctx, id)).sync.round).toEqual({ n: 2, status: { kind: "stopped" } });
+      ctx.bridge.sendStartsRun = true;
+      await retry(ctx, id, 2);
+      expect([ctx.bridge.sent.length, (await chores(ctx, id)).sync.round]).toEqual([2, { n: 2, status: { kind: "working" } }]);
+    });
+
+    describe("across a restart, from the author's runs the round stored", () => {
+      const SEEN = "SELECT prior_known, prior_run, ran_at IS NOT NULL AS ran FROM round";
+      /**
+       * A sync sent to the author, read once as the send leaves it, and the app restarted. The watch knew nothing of the
+       * author before the send, so that reading is what the round stores: the run it shows, and whether it shows one going.
+       */
+      const sentThenRestarted = async (startsRun: boolean) => {
+        let ctx = await setup();
+        const id = await authored(ctx);
+        moveTip(ctx);
+        ctx.bridge.sendStartsRun = startsRun;
+        await sendChore(ctx, id, "send_sync");
+        expect(rows(ctx, SEEN)).toEqual([startsRun ? { prior_known: 1, prior_run: `run:${AUTHOR}:ordinal:1`, ran: 1 } : { prior_known: 1, prior_run: null, ran: 0 }]);
+        ctx = await restarted(ctx);
+        return { ctx, id };
+      };
+
+      it("reads a sync over whose run ended while the app was closed", async () => {
+        const { ctx, id } = await sentThenRestarted(true);
+        ctx.bridge.finish(AUTHOR);
+        await polls(ctx, 2);
+        expect([(await chores(ctx, id)).sync.round, rows(ctx, "SELECT over_at IS NOT NULL AS over FROM round")]).toEqual([null, [{ over: 1 }]]);
+      });
+
+      it("reads a sync working whose run is still going, then over once it ends", async () => {
+        const { ctx, id } = await sentThenRestarted(true);
+        await poll(ctx);
+        expect((await chores(ctx, id)).sync.round).toEqual({ n: 1, status: { kind: "working" } });
+        ctx.bridge.finish(AUTHOR);
+        await polls(ctx, 2);
+        expect([(await chores(ctx, id)).sync.round, rows(ctx, "SELECT over_at IS NOT NULL AS over FROM round")]).toEqual([null, [{ over: 1 }]]);
+      });
+
+      it("stops a sync whose author shows no run at all, without ending it", async () => {
+        const { ctx, id } = await sentThenRestarted(false);
+        await polls(ctx, QUIET_POLLS - 1);
+        expect((await chores(ctx, id)).sync.round).toEqual({ n: 1, status: { kind: "working" } });
+        await poll(ctx);
+        expect([(await chores(ctx, id)).sync.round, rows(ctx, "SELECT over_at FROM round")]).toEqual([{ n: 1, status: { kind: "stopped" } }, [{ over_at: null }]]);
+      });
+    });
+
+    it("tells the author of a sync that git can't be read, in its context and after a commit, never that nothing is left", async () => {
+      const reader = new TestGit();
+      const ctx = await setup(reader);
+      const id = await authored(ctx);
+      moveTip(ctx);
+      await sendChore(ctx, id, "send_sync");
+      reader.failNext("git broke");
+      const sync = (await contextOf(ctx, id, AUTHOR)).rounds?.sync;
+      expect([sync?.behind, sync?.uncovered, sync?.unread]).toEqual([[], [], expect.stringContaining("git broke")]);
+      reader.failNext("git broke");
+      const committed = (await commitAll(ctx, id, AUTHOR, false)).sync;
+      expect([committed?.behind, committed?.uncovered, committed?.unread]).toEqual([[], [], expect.stringContaining("git broke")]);
+    });
+
+    it("refuses a sync, and its Retry, while no checkout has the tip out, and sends a tighten all the same", async () => {
+      const ctx = await setup();
+      const id = await authored(ctx);
+      ctx.bridge.sendMode = "fail";
+      await sendChore(ctx, id, "send_sync");
+      ctx.bridge.sendMode = "deliver";
+      git(ctx.repo.root, "branch", "feature-2", "feature");
+      await act(ctx, id, { kind: "set_refs", base: "main", tip: "feature-2" });
+      const NO_CHECKOUT = { status: 409, code: "invalid_action", message: "No checkout has feature-2 out, so a thread can't work on it directly. Check it out, then send the round again." };
+      expect([await refused(ctx, id, { kind: "send_sync" }), await refused(ctx, id, { kind: "retry_round", round: 1 })]).toEqual([NO_CHECKOUT, NO_CHECKOUT]);
+      await sendChore(ctx, id, "send_tighten");
+      expect(rows(ctx, "SELECT n, kind, sent_at IS NOT NULL AS sent FROM round ORDER BY n")).toEqual([
+        { n: 1, kind: "sync", sent: 0 },
+        { n: 2, kind: "tighten", sent: 1 },
+      ]);
+    });
+
+    it("asks only for the latest sync: one sent after the last failed takes its place, and only it ends", async () => {
+      const ctx = await setup();
+      const id = await authored(ctx);
+      await sendChore(ctx, id, "send_sync");
+      ctx.bridge.finish(AUTHOR, true);
+      await polls(ctx, 2);
+      expect((await chores(ctx, id)).sync.round).toEqual({ n: 1, status: { kind: "failed" } });
+      await sendChore(ctx, id, "send_sync");
+      expect([(await contextOf(ctx, id, AUTHOR)).rounds?.sync?.rounds, (await chores(ctx, id)).sync.round]).toEqual([[2], { n: 2, status: { kind: "working" } }]);
+      ctx.bridge.finish(AUTHOR);
+      await polls(ctx, 2);
+      expect(rows(ctx, "SELECT n, over_at IS NOT NULL AS over FROM round ORDER BY n")).toEqual([
+        { n: 1, over: 0 },
+        { n: 2, over: 1 },
+      ]);
+      // Nothing is owed now, so the author is not read again.
+      const asked = ctx.bridge.asked.length;
+      await polls(ctx, 2);
+      expect(ctx.bridge.asked.length).toBe(asked);
+    });
+
+    it("reads a tighten the app closed while sending as not sent, and sends it on Retry", async () => {
+      let ctx = await setup();
+      const id = await authored(ctx);
+      ctx.bridge.sendMode = "hang";
+      await act(ctx, id, { kind: "send_tighten" });
+      await vi.waitFor(() => expect(ctx.bridge.held).toBe(1), 10_000);
+      expect((await chores(ctx, id)).tighten).toEqual({ n: 1, status: { kind: "sending" } });
+      ctx = await restarted(ctx);
+      ctx.bridge.sendMode = "deliver";
+      ctx.bridge.release();
+      expect((await chores(ctx, id)).tighten).toEqual({ n: 1, status: { kind: "unsent", error: CLOSED_MID_SEND } });
+      await retry(ctx, id, 1);
+      expect([ctx.bridge.sent.at(-1), (await chores(ctx, id)).tighten]).toEqual([{ thread: AUTHOR, message: tightenMessage(ctx, id, 1) }, { n: 1, status: { kind: "working" } }]);
+    });
   });
 });
 
@@ -6201,6 +6674,20 @@ describe("a thread T3 gave a worktree it did not ask for", () => {
     await ctx.server.service.pollRounds();
     await flushed();
     expect([heard, ctx.bridge.started.map((s) => s.worktree)]).toEqual([["author"], [null]]);
+  });
+
+  it("warns that T3 gave the author a sync started a worktree, and one a tighten started", async () => {
+    for (const kind of ["send_sync", "send_tighten"] as const) {
+      const ctx = await setup();
+      ctx.bridge.everyThreadWorktree = true;
+      const id = await seeded(ctx);
+      const heard = heardBy(ctx);
+      await act(ctx, id, { kind });
+      await ctx.server.service.idle();
+      await ctx.server.service.pollRounds();
+      await flushed();
+      expect([heard, ctx.bridge.started.map((s) => s.worktree)]).toEqual([["author"], [null]]);
+    }
   });
 
   it("warns once that T3 gave a thread on the tip a worktree, and says nothing of one started with a worktree", async () => {

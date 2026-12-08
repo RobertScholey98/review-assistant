@@ -116,6 +116,10 @@ export function failedTitle(action: UserAction | Step): string {
       return "Couldn't send the round";
     case "retry_round":
       return "Couldn't send the round again";
+    case "send_sync":
+      return "Couldn't send the sync";
+    case "send_tighten":
+      return "Couldn't send the request to tighten";
     case "ask_chain":
       return "Couldn't send your question";
     case "retry_ask":

@@ -7,7 +7,7 @@ import { Count } from "@/components/ui/count";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Code, Kbd } from "@/components/ui/kbd";
 import { PageHeader } from "@/components/ui/page-header";
-import { isOpen, tally as tallyOf, tighteningNeeded } from "../core/machines";
+import { isOpen, tally as tallyOf, tightenAsk, tighteningNeeded } from "../core/machines";
 import type { ItemId, ReviewView, ThreadMode, ThreadPurpose, ThreadView } from "../core/types";
 import { plainProse } from "../core/voice";
 import { Composer } from "./Composer";
@@ -19,9 +19,6 @@ import type { ViewerState } from "./Viewer";
 
 const COVER = "Write items for the changed files that no item covers yet, in the chapters they belong to.";
 const GENERATE = "Write this review: read the diff, plan its chapters, and write an item for each behaviour or decision.";
-/** What the user asks a thread that tightens the review for. It keeps a reading order the review already has. */
-const tightenAsk = (hasPath: boolean): string =>
-  `Tighten this review: rewrite each item that review validate warns about, leaving its files as they are. ${hasPath ? "Keep the reading order, and place any item it leaves out." : "Then write the reading order."} Change no code.`;
 /** What the offer to tighten a review says under its heading, by what is wrong with it. */
 const TIGHTEN_WHY = {
   both: "Some items run past the length limits or use words the review bans, and nothing says what order to read them in. A thread rewrites those items and writes the order.",
@@ -302,7 +299,7 @@ export function Overview({
           tone="info"
           heading={toTighten}
           actions={
-            <Button disabled={busy} onClick={() => void start("tighten", tightenAsk(review.path !== null))} data-start-tighten>
+            <Button disabled={busy} onClick={() => void start("tighten", tightenAsk(review.needsTightening, review.path !== null))} data-start-tighten>
               Start a thread to tighten it
             </Button>
           }

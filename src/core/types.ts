@@ -514,9 +514,11 @@ export type DiveFacts =
 
 /**
  * The poller's last reading of a dive's thread or of a review's author, kept in memory. `idlePolls` counts the interval's readings in a row
- * that were idle on the same `latestRunId`.
+ * that were idle on the same `latestRunId`. `ranSince` says whether a reading since the poller last forgot the thread, as it
+ * does at each send, showed a run at work or a run newer than the one it knew then: evidence the thread worked on what
+ * it was sent.
  */
-export type T3Reading = { readonly kind: "ok"; readonly status: ThreadStatus; readonly idlePolls: number } | { readonly kind: "gone" } | { readonly kind: "unreachable" };
+export type T3Reading = { readonly kind: "ok"; readonly status: ThreadStatus; readonly idlePolls: number; readonly ranSince: boolean } | { readonly kind: "gone" } | { readonly kind: "unreachable" };
 
 /** What a dive that waits on its agent is doing, as far as the app can tell. */
 export type DiveStep = "sending" | "unread" | "unreachable" | "preparing" | "running" | "between";
@@ -635,23 +637,30 @@ export type ChainFacts = {
 export type ChainState = "open" | "working" | "waiting" | "approved";
 
 /**
- * Where a sent round stands, from its delivery, its requests' replies and the poller's last reading of the author's
- * thread. `roundStatus` in `machines.ts` derives it, and nothing stores it.
+ * What a round asks of the author. `changes` is a press of Send changes, with the requests of the open round. `sync`
+ * asks it to bring the items behind the code up to date and to cover the changed files no item lists. `tighten` asks it
+ * to tighten the review's words and reading order. A sync or tighten round carries no request and gets no reply.
+ */
+export type RoundKind = "changes" | "sync" | "tighten";
+
+/**
+ * Where a sent round stands, from its delivery, its requests' replies or whether it is over, and the poller's last
+ * reading of the author's thread. `roundStatus` in `machines.ts` derives it, and nothing stores it.
  */
 export type RoundStatus =
   /** The app is sending it to the author, or starting an author with it. */
   | { readonly kind: "sending" }
   /** T3 refused it, or the app closed while sending it. Retry sends it again. */
   | { readonly kind: "unsent"; readonly error: string }
-  /** The author has it and owes replies, as far as the app can tell. */
+  /** The author has it and owes replies, or is still at work on a sync or tighten round, as far as the app can tell. */
   | { readonly kind: "working" }
-  /** The author's run ended with requests unanswered. */
+  /** The author's run ended with requests unanswered, or the review was settled before a sync or tighten round was over. */
   | { readonly kind: "stopped" }
   /** The author's run ended, and T3 says it failed. */
   | { readonly kind: "failed" }
   /** T3 no longer has the author's thread. Retry starts a new author with the round. */
   | { readonly kind: "lost" }
-  /** Every request in it has a reply. */
+  /** Every request in it has a reply. A sync or tighten round reads so once it is over: the author's run came to rest after it. */
   | { readonly kind: "answered" };
 
 /** What a chain's rows store of the T3 thread that answers its Asks. The store builds it with the chain's facts. */
@@ -736,6 +745,23 @@ export type RoundChain = {
 
 /** A sent round that is underway: a request in it has no reply yet. */
 export type RoundView = { readonly n: RoundN; readonly status: RoundStatus; readonly chains: readonly RoundChain[] };
+
+/** A sync or tighten round that is not over, and how it stands. */
+export type ChoreRound = { readonly n: RoundN; readonly status: RoundStatus };
+
+/**
+ * What a sync round asks the author for, as the review stands now: the items whose words read behind the code, whether
+ * or not an old thread is open on them, and the changed files no item lists. `syncWork` in `machines.ts` works it out.
+ */
+export type SyncWork = {
+  readonly behind: readonly ItemId[];
+  readonly uncovered: readonly string[];
+  /** Why git couldn't be read, when it couldn't. Both lists are then empty, and say nothing of what is left. */
+  readonly unread: string | null;
+};
+
+/** What a tighten round asks the author for, as the review stands now: the items whose words draw a length or voice warning, and whether the review has a reading order. */
+export type TightenWork = { readonly items: readonly ItemId[]; readonly hasPath: boolean };
 
 export type ReviewRounds = {
   /** The open round: each chain with a request no send has taken, by chain number. */
@@ -855,7 +881,15 @@ export type ReviewView = {
   readonly tipCheckout: string | null;
   /** The mode the composer starts on: the user's last choice. */
   readonly defaultMode: ThreadMode;
+  /** The changes rounds: the open round and each one underway. */
   readonly rounds: ReviewRounds;
+  /**
+   * What Sync would send the author now: how many items read behind the code and how many changed files no item lists,
+   * both 0 while git can't be read. `round` is the review's latest sync round while it is not over, with how it stands.
+   */
+  readonly sync: { readonly behind: number; readonly uncovered: number; readonly round: ChoreRound | null };
+  /** The review's latest tighten round while it is not over, with how it stands. `needsTightening` says what one would ask for. */
+  readonly tighten: ChoreRound | null;
 };
 
 /** One writing of an item's words. */
@@ -940,8 +974,12 @@ export type UserAction =
   | { readonly kind: "discuss_chain"; readonly chain: ChainN; readonly text: string }
   /** Sends the open round to the review's author as one message, or starts an author with it. */
   | { readonly kind: "send_round" }
-  /** Sends a round that is unsent, stopped, failed or lost again. */
-  | { readonly kind: "retry_round"; readonly round: RoundN };
+  /** Sends a round of any kind that is unsent, stopped, failed or lost again. */
+  | { readonly kind: "retry_round"; readonly round: RoundN }
+  /** Sends the author a sync round: bring each item behind the code up to date, and cover each changed file no item lists. */
+  | { readonly kind: "send_sync" }
+  /** Sends the author a tighten round: rewrite each item whose words draw a warning, and write or complete the reading order. */
+  | { readonly kind: "send_tighten" };
 
 /** The New review dialog: a review the app creates empty and hands to a new T3 thread to write. */
 export type NewReviewInput = {
@@ -969,6 +1007,8 @@ export type AgentThread = {
   readonly settles: boolean;
   /** Whether a round was ever sent to the thread. Its work is then on the tip, whatever mode it was started in. */
   readonly roundsSent: boolean;
+  /** Whether the thread is the review's author, which rounds go to. */
+  readonly author: boolean;
 };
 
 export type AgentItem = {
@@ -1046,12 +1086,19 @@ export type AgentAsk = AgentDiscuss & {
   readonly questions: readonly string[];
 };
 
-/** The rounds sent to the calling thread that still owe a reply, and the chains they ask about. */
+/**
+ * What the rounds sent to the calling thread still ask of it: the changes rounds that owe a reply with the chains they
+ * ask about, and the sync and tighten rounds that are not over with what they ask for.
+ */
 export type AgentRounds = {
-  /** Oldest first. */
+  /** The changes rounds that owe a reply, oldest first. */
   readonly rounds: readonly RoundN[];
   /** By number. */
   readonly chains: readonly AgentChain[];
+  /** The sync rounds that are not over, oldest first, and what they ask for as the review stands now. Null when none is. */
+  readonly sync: (SyncWork & { readonly rounds: readonly RoundN[] }) | null;
+  /** The tighten rounds that are not over, oldest first, and what they ask for as the review stands now. Null when none is. */
+  readonly tighten: (TightenWork & { readonly rounds: readonly RoundN[] }) | null;
 };
 
 export type AgentContext = {
@@ -1077,6 +1124,8 @@ export type AgentContext = {
   readonly uncovered: readonly string[];
   /** The checkout that has the tip branch out, where a thread on the tip branch commits; null when none has. */
   readonly tipCheckout: string | null;
+  /** What to do now, for a thread of the review or of an item. Empty for a dive's, an Ask's or a disposable thread, whose own block says it. `contextTurn` in `machines.ts` decides it with `next`. */
+  readonly todo: readonly string[];
   /** The exact commands to run next. A settled review has none, and neither has a thread whose item was removed. */
   readonly next: readonly string[];
 };
@@ -1102,6 +1151,11 @@ export type CommitResult = {
   /** Whether the reading order changed. */
   readonly path: boolean;
   readonly warnings: readonly Issue[];
+  /**
+   * What a sync round sent to the committing thread still asks for once the commit is written. Null unless the thread is
+   * the review's author with a sync round that is not over, and always from `validate`.
+   */
+  readonly sync: SyncWork | null;
 };
 
 /** What `review ask` answers. `repeated` says the same question was already the dive's last turn, so nothing was written. */

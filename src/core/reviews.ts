@@ -15,7 +15,8 @@ import {
   ALLOWED_WHEN_SETTLED,
   approvalOf,
   callRefusal,
-  contextNext,
+  commitStamp,
+  contextTurn,
   formatSettledMessage,
   formatThreadMessage,
   REWRITE_MESSAGE,
@@ -28,6 +29,7 @@ import {
   mergedIntoBase,
   noTipCheckout,
   readingPath,
+  syncWork,
   tally,
   threadBranch,
   threadPhase,
@@ -95,12 +97,14 @@ import {
   type StartInput,
   type StartResult,
   type StoredImage,
+  type SyncWork,
   type ThreadId,
   type ThreadMode,
   type ThreadN,
   type ThreadPhase,
   type ThreadScope,
   type ThreadView,
+  type TightenWork,
   type Shown,
   type ShownThread,
   type UnaskedClass,
@@ -175,6 +179,14 @@ const SETTLED = "settled";
 /** What an agent is told when it would change a settled review. */
 const SETTLED_TO_AGENT = "This review is settled. The user brings it back before anything more is committed to it.";
 /** The review's items' titles, by id. */
+/** What a sync round asks for, from the review's items and their freshness in the same order. It carries why git can't be read, when it can't. */
+const syncOf = (items: readonly Loaded[], fresh: readonly { readonly freshness: Freshness }[], live: Live): SyncWork =>
+  syncWork(
+    items.map((item, i) => ({ id: item.row.id, freshness: fresh[i]?.freshness ?? "unknown", files: item.content.files })),
+    live.files,
+    live.git.kind === "ok" ? null : live.git.reason,
+  );
+
 const titlesOf = (items: readonly Loaded[]): ReadonlyMap<ItemId, string> => new Map(items.map(({ row, content }) => [row.id, content.title]));
 /** The thread an agent command comes from, as `Caller` names its kind, with what the review stores of it. */
 type CallerOf =
@@ -306,6 +318,11 @@ export class Reviews {
       track: (work) => this.#track(work),
       changed: (review) => this.#changed(review),
       tip: (review, project) => this.#liveOf(review, project, true),
+      sync: async (review, project) => {
+        const live = await this.#liveOf(review, project, true);
+        return { git: live.git, work: await this.#syncWork(review.id, project, live, this.#items(review.id)), tipCheckout: live.tipCheckout };
+      },
+      tighten: (review) => this.#tightenWork(review.id, this.#items(review.id)),
       start: async (review, project, input) => this.#startFromFolders(project, await this.#startFolders(review, project), input),
       link: (review, n, thread) => this.#storeLink(review, n, thread).catch(() => undefined),
       settled: (review, closed) => this.#tellSettled(review, [closed]),
@@ -670,6 +687,7 @@ export class Reviews {
       ready: items.some((i) => i.content.chapter === c.n),
       files: files.filter((f) => f.items.some((item) => chapterOf.get(item) === c.n)).length,
     }));
+    const toSync = syncOf(items, listings, live);
     return ok({
       review,
       project: { id: project.id, name: project.name, repoPath: project.repoPath },
@@ -687,6 +705,8 @@ export class Reviews {
       tipCheckout: live.tipCheckout,
       defaultMode: this.#prefs().threadMode,
       rounds: this.#rounds.view(review, titlesOf(items), (chain) => this.#asks.status(review, chain)),
+      sync: { behind: toSync.behind.length, uncovered: toSync.uncovered.length, round: this.#rounds.chore(review, "sync") },
+      tighten: this.#rounds.chore(review, "tighten"),
     });
   }
 
@@ -1331,6 +1351,8 @@ export class Reviews {
         return this.#chains.act(review, action);
       case "send_round":
       case "retry_round":
+      case "send_sync":
+      case "send_tighten":
         return this.#rounds.act(review, project, action);
       case "ask_chain":
       case "retry_ask":
@@ -1431,11 +1453,11 @@ export class Reviews {
     const itemGone = itemId !== null && loaded === null;
     const dive = diveRow === null ? null : this.#dives.agentDive(diveRow, live, items.find((i) => i.row.id === diveRow.item)?.content ?? null);
     const listed = await this.#agentItems(id, project, live, items);
-    const rounds = row === null ? null : this.#rounds.forAuthor(review, row.n, titlesOf(items));
+    const toSync = syncOf(items, listed, live);
+    const rounds = row === null ? null : this.#rounds.forAuthor(review, row.n, titlesOf(items), { sync: toSync, tighten: () => this.#tightenWork(id, items) ?? { items: [], hasPath: false } });
     const ask = caller.kind === "ask" ? this.#asks.agentAsk(caller.chain, live, titlesOf(items)) : null;
     const discuss = caller.kind === "disposable" ? this.#disposables.agentDiscuss(caller.chain, live, titlesOf(items)) : null;
     const byPath = new Map(live.files.map((f) => [f.path, f]));
-    const covered = new Set(items.flatMap((i) => i.content.files));
     const thread: AgentThread | null =
       row === null
         ? null
@@ -1448,8 +1470,23 @@ export class Reviews {
             closed: row.state === "closed",
             settles: row.settles,
             roundsSent: this.#rounds.sentAny(id, row.n),
+            author: caller.kind === "author",
           };
-    const next = contextNext(id, caller.kind, { settled: review.settledAt !== null, itemGone, rounds, ask, dive, item: loaded?.row.id ?? null, scope: thread?.scope ?? null });
+    const { todo, next } = contextTurn(id, caller.kind, {
+      settled: review.settledAt !== null,
+      itemGone,
+      rounds,
+      ask,
+      dive,
+      item: loaded?.row.id ?? null,
+      thread: thread === null ? null : { scope: thread.scope, roundsSent: thread.roundsSent, settles: thread.settles },
+      tip: review.tip,
+      hasPath: readingPath(
+        this.#store.path(id),
+        listed.map((i) => i.id),
+      ) !== null,
+      behind: listed.flatMap((item) => (item.freshness === "behind" ? [item.id] : [])),
+    });
     return ok({
       review,
       repoPath: project.repoPath,
@@ -1471,8 +1508,9 @@ export class Reviews {
               freshness: listed.find((l) => l.id === loaded.row.id)?.freshness ?? "unknown",
               files: loaded.content.files.map((path) => ({ path, change: byPath.get(path) ?? null })),
             },
-      uncovered: live.files.filter((f) => !covered.has(f.path) && (f.from === null || !covered.has(f.from))).map((f) => f.path),
+      uncovered: toSync.uncovered,
       tipCheckout: live.tipCheckout,
+      todo,
       next,
       dive,
       rounds,
@@ -1509,6 +1547,23 @@ export class Reviews {
       listed.push({ id: item.row.id, chapter: item.content.chapter, title: item.content.title, freshness: await this.#freshness(project.repoPath, live, threads, item, tipRev) });
     }
     return listed;
+  }
+
+  /** What a sync round asks for, from a reading of git. It says why while git can't be read, and both lists are empty. */
+  async #syncWork(id: ReviewId, project: ProjectRow, live: Live, items: readonly Loaded[]): Promise<SyncWork> {
+    return syncOf(items, await this.#agentItems(id, project, live, items), live);
+  }
+
+  /** What a tighten round asks for, from the stored words alone. Null while the review has no items. */
+  #tightenWork(id: ReviewId, items: readonly Loaded[]): TightenWork | null {
+    if (items.length === 0) return null;
+    return {
+      items: items.filter(({ row, content }) => voiceIssues(content, `items/${row.id}/item.json`).length > 0).map(({ row }) => row.id),
+      hasPath: readingPath(
+        this.#store.path(id),
+        items.map((item) => item.row.id),
+      ) !== null,
+    };
   }
 
   /**
@@ -1620,6 +1675,9 @@ export class Reviews {
 
     const live = await this.#liveOf(review, project, true);
     const thread = input.thread === null ? null : this.#store.threadByT3(id, input.thread);
+    const owes = thread === null ? null : this.#rounds.owes(review, thread.n);
+    const stampOf = (item: ItemId, changed: boolean, sameFiles: boolean) =>
+      commitStamp({ changed, sameFiles, ownItem: thread?.item === item, alone: copy.items.length === 1 }, thread === null || owes === null ? null : { purpose: thread.purpose, author: caller.kind === "author", owes });
     // The words describe the code the agent was looking at: its own branch for a worktree thread, else the tip.
     const branchSha = thread !== null && thread.mode === "worktree" && thread.branch !== null ? (live.heads.get(thread.branch) ?? null) : null;
     const describedAt = branchSha ?? (live.git.kind === "ok" ? live.git.tipSha : null);
@@ -1661,8 +1719,7 @@ export class Reviews {
       else if (before.row.hash !== item.hash) changed.push(item.id);
       else {
         unchanged += 1;
-        // An item thread that commits its own item unchanged is saying the words still hold for the code as it is now.
-        if (thread?.item === item.id && rev !== null && before.row.describedRev !== rev) restamped.push({ item: item.id, n: before.row.revision, rev });
+        if (stampOf(item.id, false, true) === "stamp" && rev !== null && before.row.describedRev !== rev) restamped.push({ item: item.id, n: before.row.revision, rev });
         continue;
       }
       if (live.git.kind === "ok") {
@@ -1690,7 +1747,7 @@ export class Reviews {
     const nextPath = given === null || JSON.stringify(given) === JSON.stringify(pulled?.groups ?? null) ? storedPath : given.length === 0 ? null : given;
     const path = JSON.stringify(nextPath) !== JSON.stringify(storedPath);
     warnings.push(...unplacedWarnings(nextPath, [...existing.map((i) => i.row.id), ...created]));
-    const result: CommitResult = { created, changed, unchanged, chapters, path, warnings };
+    const result: CommitResult = { created, changed, unchanged, chapters, path, warnings, sync: null };
     if (!write) return ok(result);
 
     // The items' own order: what review.json lists, then every other item as it was, then new ones it didn't place.
@@ -1706,11 +1763,9 @@ export class Reviews {
     const reorder = listed.length > 0 || created.length > 0;
     const at = this.#at();
     const settles = thread !== null && thread.settles && thread.state !== "closed" && thread.item !== null && copy.items.some((i) => i.id === thread.item);
-    // A tighten thread rewrites an item's words and reads no code. So an item whose files it leaves alone keeps the
-    // fingerprint its words were written against, and one that was behind the code still reads behind.
     const describedRev = (item: ParsedItem): string | null => {
       const before = byId.get(item.id);
-      if (thread?.purpose === "tighten" && before !== undefined && sameFiles(before.content.files, item.content.files)) return before.row.describedRev;
+      if (before !== undefined && stampOf(item.id, true, sameFiles(before.content.files, item.content.files)) === "keep") return before.row.describedRev;
       return blobsAt === null ? null : fingerprint(item.content.files, blobsAt);
     };
     this.#store.transaction(() => {
@@ -1737,7 +1792,9 @@ export class Reviews {
       if (settles) this.#store.updateThread(id, thread.n, { state: "closed", closedAt: at });
     });
     if (created.length > 0 || changed.length > 0 || chapters || path || restamped.length > 0 || reorder || settles) this.#changed(id);
-    return ok(result);
+    // The author of a sync round learns what is left, so it knows when to stop. The tip's reading from before the write still holds.
+    if (owes?.sync !== true) return ok(result);
+    return ok({ ...result, sync: await this.#syncWork(id, project, live, this.#items(id)) });
   }
 
   async remove(id: ReviewId, input: { thread: ThreadId | null; items: readonly ItemId[] }): Promise<Result<{ readonly removed: readonly ItemId[] }>> {

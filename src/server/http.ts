@@ -149,6 +149,8 @@ const ACTIONS: { readonly [K in UserAction["kind"]]: z.ZodType<Extract<UserActio
   withdraw_chain: z.strictObject({ kind: z.literal("withdraw_chain"), chain: chainN }),
   send_round: z.strictObject({ kind: z.literal("send_round") }),
   retry_round: z.strictObject({ kind: z.literal("retry_round"), round: roundN }),
+  send_sync: z.strictObject({ kind: z.literal("send_sync") }),
+  send_tighten: z.strictObject({ kind: z.literal("send_tighten") }),
   ask_chain: z.strictObject({ kind: z.literal("ask_chain"), chain: chainN, text: z.string() }),
   retry_ask: z.strictObject({ kind: z.literal("retry_ask"), chain: chainN }),
   discuss_chain: z.strictObject({ kind: z.literal("discuss_chain"), chain: chainN, text: z.string() }),

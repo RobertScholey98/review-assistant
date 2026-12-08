@@ -21,6 +21,20 @@ import {
   formatDiscussMessage,
   readInText,
   formatRoundMessage,
+  authorRun,
+  choreOwed,
+  commitStamp,
+  contextTurn,
+  NOTHING_WAITING,
+  QUIET_POLLS,
+  ITEM_PULLS,
+  latestOfKind,
+  readsNoCode,
+  behindTurn,
+  syncLeft,
+  syncWork,
+  tightenAsk,
+  uncoveredFiles,
   roundAtRest,
   roundRetries,
   roundStatus,
@@ -66,8 +80,12 @@ import {
   waitsOnUser,
   walkOrder,
   type CallRule,
+  type RoundFacts,
+  type TurnAt,
 } from "../src/core/machines";
+import { readingOf, sinceOf, T3Watch, type Since, type Watched, type WatchHost } from "../src/core/watch";
 import type {
+  AgentRounds,
   Approval,
   AskStatus,
   BranchWork,
@@ -87,14 +105,17 @@ import type {
   PathGroup,
   ReadingPath,
   ReviewId,
+  RoundKind,
   RoundN,
   ShownThread,
+  StatusResult,
   RoundStatus,
   T3Reading,
   Tally,
   ThreadId,
   ThreadN,
   ThreadPhase,
+  ThreadPurpose,
   ThreadStatus,
   ThreadView,
   TrailedCommit,
@@ -451,7 +472,7 @@ describe("a dive's phase", () => {
   const AT = "2026-01-01T00:00:00.000Z";
   const T3_ERROR = "t3 did not answer within 15 s";
   /** A reading of a thread whose run is active, with `fields` in place of its own. */
-  const read = (fields: Partial<ThreadStatus> = {}, idlePolls = 0): T3Reading => ({ kind: "ok", status: { status: "running", activeRunId: "run:1", latestRunId: "run:1", pending: 0, link: null, worktreePath: null, ...fields }, idlePolls });
+  const read = (fields: Partial<ThreadStatus> = {}, idlePolls = 0): T3Reading => ({ kind: "ok", status: { status: "running", activeRunId: "run:1", latestRunId: "run:1", pending: 0, link: null, worktreePath: null, ...fields }, idlePolls, ranSince: true });
   /** A reading of a thread with no run, which the poller's interval has now seen `idlePolls` times in a row. */
   const idle = (idlePolls: number, word = "completed"): T3Reading => read({ status: word, activeRunId: null }, idlePolls);
   const GONE: T3Reading = { kind: "gone" };
@@ -909,20 +930,161 @@ describe("the items a chain's commits touched", () => {
 describe("a round's status", () => {
   const AT = "2026-12-07T10:00:00.000Z";
   const T3_ERROR = "t3 did not answer within 15 s";
-  const read = (fields: Partial<ThreadStatus> = {}, idlePolls = 0): T3Reading => ({ kind: "ok", status: { status: "running", activeRunId: "run:1", latestRunId: "run:1", pending: 0, link: null, worktreePath: null, ...fields }, idlePolls });
+  const read = (fields: Partial<ThreadStatus> = {}, idlePolls = 0, ranSince = true): T3Reading => ({ kind: "ok", status: { status: "running", activeRunId: "run:1", latestRunId: "run:1", pending: 0, link: null, worktreePath: null, ...fields }, idlePolls, ranSince });
   const idle = (idlePolls: number, word = "completed"): T3Reading => read({ status: word, activeRunId: null }, idlePolls);
   const SENT: Delivery = { state: "sent", at: AT };
+  const changes = (delivery: Delivery, owed: number): RoundFacts => ({ kind: "changes", delivery, unanswered: owed });
+  const chore = (kind: "sync" | "tighten", delivery: Delivery, overAt: string | null = null): RoundFacts => ({ kind, delivery, overAt });
+
+  it("reads each kind of round by each reading of the author", () => {
+    const readings: (T3Reading | null)[] = [
+      null,
+      read(),
+      read({ status: "preparing" }),
+      idle(1),
+      idle(2),
+      idle(2, "failed"),
+      { kind: "gone" },
+      { kind: "unreachable" },
+      read({ status: "completed", activeRunId: null, pending: 1 }, 2),
+    ];
+    const table = (facts: RoundFacts, settled = false) => readings.map((t3) => roundStatus(facts, t3, settled).kind);
+    const atWork = ["working", "working", "working", "working"];
+    const after = ["failed", "lost", "working", "working"];
+    expect({
+      changesOwed: table(changes(SENT, 2)),
+      changesAnswered: table(changes(SENT, 0)),
+      changesWaiting: table(changes({ state: "waiting" }, 2)),
+      changesUnsent: table(changes({ state: "failed", error: T3_ERROR }, 2)),
+      changesSettled: table(changes(SENT, 2), true),
+      sync: table(chore("sync", SENT)),
+      syncOver: table(chore("sync", SENT, AT)),
+      syncWaiting: table(chore("sync", { state: "waiting" })),
+      syncUnsent: table(chore("sync", { state: "failed", error: T3_ERROR })),
+      syncSettled: table(chore("sync", SENT), true),
+      syncOverSettled: table(chore("sync", SENT, AT), true),
+      tighten: table(chore("tighten", SENT)),
+      tightenOver: table(chore("tighten", SENT, AT)),
+      tightenWaiting: table(chore("tighten", { state: "waiting" })),
+      tightenUnsent: table(chore("tighten", { state: "failed", error: T3_ERROR })),
+      tightenSettled: table(chore("tighten", SENT), true),
+    }).toEqual({
+      changesOwed: [...atWork, "stopped", ...after],
+      changesAnswered: Array(9).fill("answered"),
+      changesWaiting: Array(9).fill("sending"),
+      changesUnsent: Array(9).fill("unsent"),
+      changesSettled: Array(9).fill("stopped"),
+      // The author's run came to rest after the round reached it, so the round is over: a sync or tighten waits on no reply.
+      sync: [...atWork, "answered", ...after],
+      syncOver: Array(9).fill("answered"),
+      syncWaiting: Array(9).fill("sending"),
+      syncUnsent: Array(9).fill("unsent"),
+      syncSettled: Array(9).fill("stopped"),
+      syncOverSettled: Array(9).fill("answered"),
+      tighten: [...atWork, "answered", ...after],
+      tightenOver: Array(9).fill("answered"),
+      tightenWaiting: Array(9).fill("sending"),
+      tightenUnsent: Array(9).fill("unsent"),
+      tightenSettled: Array(9).fill("stopped"),
+    });
+    expect(roundStatus(chore("sync", { state: "failed", error: T3_ERROR }), null, false)).toEqual({ kind: "unsent", error: T3_ERROR });
+  });
+
+  it("ends a sync or a tighten round only on a run since the send, and stops one whose author shows none after QUIET_POLLS idle readings", () => {
+    const answer = (fields: Partial<ThreadStatus>): StatusResult => ({ kind: "ok", status: { status: "completed", activeRunId: null, latestRunId: "run:1", pending: 0, link: null, worktreePath: null, ...fields } });
+    const IDLE = answer({});
+    const RUNNING = answer({ status: "running", activeRunId: "run:1" });
+    const RUN_2 = answer({ status: "running", activeRunId: "run:2", latestRunId: "run:2" });
+    const REST_2 = answer({ latestRunId: "run:2" });
+    const FAILED_2 = answer({ status: "failed", latestRunId: "run:2" });
+    const reading = (result: StatusResult): T3Reading | null => readingOf(result, null, false, sinceOf(null, undefined, false)).reading;
+    /** What a send keeps of the reading it drops, when the watch knew nothing before it. */
+    const sent = (atSend: T3Reading | null, started = false): Since => sinceOf(atSend, undefined, started);
+    /** The round as it stands after `answers`, one interval reading each, from what the watch knew of the author's runs. */
+    const after = (since: Since, answers: readonly StatusResult[]): RoundStatus["kind"] => {
+      let last: T3Reading | null = null;
+      let now = since;
+      for (const result of answers) ({ reading: last, since: now } = readingOf(result, last, true, now));
+      return roundStatus(chore("sync", SENT), last, false).kind;
+    };
+    const quiet = (n: number): StatusResult[] => Array<StatusResult>(n).fill(IDLE);
+    // A second send before any reading of the first keeps the run the first one knew.
+    const secondSend = sinceOf(null, sent(reading(IDLE)).known, false);
+    expect({
+      idleThenRunThenRest: after(sent(reading(IDLE)), [IDLE, RUN_2, REST_2, REST_2]),
+      runningThenRest: after(sent(reading(RUNNING)), [RUNNING, IDLE, IDLE]),
+      idleThroughout: after(sent(reading(IDLE)), quiet(QUIET_POLLS)),
+      idleNotYetQuiet: after(sent(reading(IDLE)), quiet(QUIET_POLLS - 1)),
+      nothingKnownThenIdle: after(sent(null), quiet(QUIET_POLLS)),
+      startedAndAlreadyAtRest: after(sent(null, true), [REST_2, REST_2]),
+      secondSendAfterTheRunEnded: after(secondSend, [REST_2, REST_2]),
+      failed: after(sent(reading(IDLE)), [RUN_2, FAILED_2, FAILED_2]),
+      lost: after(sent(reading(IDLE)), [RUN_2, { kind: "gone" }]),
+    }).toEqual({
+      idleThenRunThenRest: "answered",
+      runningThenRest: "answered",
+      // No run since the send: the round stopped, and is not over, so the user can send it again.
+      idleThroughout: "stopped",
+      idleNotYetQuiet: "working",
+      // The watch knew nothing of the author's runs, as when T3 answered no reading between a send and a close, so its first reading is where runs count from.
+      nothingKnownThenIdle: "stopped",
+      startedAndAlreadyAtRest: "answered",
+      secondSendAfterTheRunEnded: "answered",
+      failed: "failed",
+      lost: "lost",
+    });
+    expect([secondSend, sinceOf(reading(RUN_2), "run:1", false), sinceOf(reading(IDLE), undefined, true)]).toEqual([
+      { known: "run:1", ran: false },
+      { known: "run:2", ran: false },
+      { known: null, ran: false },
+    ]);
+    // After a restart the watch starts from what the round stored: the run before it, and whether a run was seen since.
+    const stored = (known: string | null, ran = false): Since => ({ known, ran });
+    expect({
+      runEndedWhileClosed: after(stored("run:1"), [REST_2, REST_2]),
+      runSeenThenEndedWhileClosed: after(stored("run:2", true), [REST_2, REST_2]),
+      stillRunning: after(stored("run:1"), [RUN_2]),
+      stillRunningThenRest: after(stored("run:1"), [RUN_2, REST_2, REST_2]),
+      noRunAtAll: after(stored("run:1"), quiet(QUIET_POLLS)),
+    }).toEqual({ runEndedWhileClosed: "answered", runSeenThenEndedWhileClosed: "answered", stillRunning: "working", stillRunningThenRest: "answered", noRunAtAll: "stopped" });
+    // A changes round ends on its replies, but its author reads the same way.
+    expect([authorRun(read({ status: "completed", activeRunId: null }, QUIET_POLLS - 1, false)).kind, authorRun(read({ status: "completed", activeRunId: null }, QUIET_POLLS, false)).kind]).toEqual(["working", "stopped"]);
+  });
+
+  it("keeps the run a watch knew across a second send that lands before any reading of the first", async () => {
+    type Phase = { readonly kind: "any" };
+    const work: Promise<void>[] = [];
+    const host = {
+      bridge: { status: async (): Promise<StatusResult> => ({ kind: "ok", status: { status: "completed", activeRunId: null, latestRunId: "run:1", pending: 0, link: null, worktreePath: null } }) },
+      closed: () => false,
+      track: (one: Promise<void>) => void work.push(one),
+      log: () => undefined,
+      rests: () => false,
+      restPolls: 2,
+      shown: () => undefined,
+    } as unknown as WatchHost<Phase>;
+    const author: Watched<Phase> = { key: "author", thread: "t-1" as ThreadId, kind: "author", name: "the author", now: () => () => ({ kind: "any" }), link: () => false, changed: () => undefined };
+    const watch = new T3Watch(host);
+    watch.readNow(author);
+    await Promise.all(work);
+    watch.forget("author");
+    watch.forget("author");
+    expect([watch.since("author"), watch.forget("author", true).since]).toEqual([
+      { known: "run:1", ran: false },
+      { known: null, ran: false },
+    ]);
+  });
 
   it("names each status from the delivery, the replies and the author's run", () => {
     expect([
-      roundStatus({ state: "waiting" }, 2, null, false),
-      roundStatus({ state: "failed", error: T3_ERROR }, 2, null, false),
-      roundStatus(SENT, 2, null, false),
-      roundStatus(SENT, 2, read(), false),
-      roundStatus(SENT, 2, idle(2), false),
-      roundStatus(SENT, 2, idle(2, "failed"), false),
-      roundStatus(SENT, 2, { kind: "gone" }, false),
-      roundStatus(SENT, 0, idle(2, "failed"), false),
+      roundStatus(changes({ state: "waiting" }, 2), null, false),
+      roundStatus(changes({ state: "failed", error: T3_ERROR }, 2), null, false),
+      roundStatus(changes(SENT, 2), null, false),
+      roundStatus(changes(SENT, 2), read(), false),
+      roundStatus(changes(SENT, 2), idle(2), false),
+      roundStatus(changes(SENT, 2), idle(2, "failed"), false),
+      roundStatus(changes(SENT, 2), { kind: "gone" }, false),
+      roundStatus(changes(SENT, 0), idle(2, "failed"), false),
     ]).toEqual([
       { kind: "sending" },
       { kind: "unsent", error: T3_ERROR },
@@ -937,15 +1099,15 @@ describe("a round's status", () => {
 
   it("reads at work until two idle readings agree, while T3 doesn't answer, and while the author waits on the user in T3", () => {
     expect([
-      roundStatus(SENT, 1, idle(1), false),
-      roundStatus(SENT, 1, read({ status: "preparing" }), false),
-      roundStatus(SENT, 1, { kind: "unreachable" }, false),
-      roundStatus(SENT, 1, read({ status: "completed", activeRunId: null, pending: 1 }, 2), false),
+      roundStatus(changes(SENT, 1), idle(1), false),
+      roundStatus(changes(SENT, 1), read({ status: "preparing" }), false),
+      roundStatus(changes(SENT, 1), { kind: "unreachable" }, false),
+      roundStatus(changes(SENT, 1), read({ status: "completed", activeRunId: null, pending: 1 }, 2), false),
     ]).toEqual([{ kind: "working" }, { kind: "working" }, { kind: "working" }, { kind: "working" }]);
   });
 
   it("reads stopped on a settled review while replies are owed, whatever the author's run, since nothing reads it", () => {
-    expect([roundStatus(SENT, 2, read(), true), roundStatus(SENT, 2, null, true), roundStatus(SENT, 0, read(), true), roundStatus({ state: "waiting" }, 2, null, true)]).toEqual([
+    expect([roundStatus(changes(SENT, 2), read(), true), roundStatus(changes(SENT, 2), null, true), roundStatus(changes(SENT, 0), read(), true), roundStatus(changes({ state: "waiting" }, 2), null, true)]).toEqual([
       { kind: "stopped" },
       { kind: "stopped" },
       { kind: "answered" },
@@ -990,18 +1152,67 @@ describe("a round's status", () => {
 
 describe("a round's message", () => {
   const review = "r_8f2k3a" as ReviewId;
+  const common = { review, cli: null, home: null };
 
   it("names the round on its first line, counts the chains, and closes the way a thread's first message does", () => {
-    expect(formatRoundMessage({ review, round: 2 as RoundN, chains: 3, cli: null, home: null })).toBe(
+    expect(formatRoundMessage({ ...common, round: 2 as RoundN, kind: "changes", chains: 3 })).toBe(
       "[review] review r_8f2k3a · round 2\nThe user asks for changes in 3 comment chains.\n\nHandle with the use-review skill: run `review context r_8f2k3a`.",
     );
-    expect(formatRoundMessage({ review, round: 1 as RoundN, chains: 1, cli: "C:\\Apps\\review\\cli.js", home: "D:\\review-home" }).split("\n")).toEqual([
+    expect(formatRoundMessage({ review, round: 1 as RoundN, kind: "changes", chains: 1, cli: "C:\\Apps\\review\\cli.js", home: "D:\\review-home" }).split("\n")).toEqual([
       "[review] review r_8f2k3a · round 1",
       "The user asks for changes in 1 comment chain.",
       "",
       "Handle with the use-review skill: run `review context r_8f2k3a`.",
       'If `review` is not on your PATH, run it as `node "C:\\Apps\\review\\cli.js"`.',
       "Set REVIEW_HOME=D:\\review-home on every review command.",
+    ]);
+  });
+
+  it("sends a sync with its counts, and closes the way a round's message does", () => {
+    expect(formatRoundMessage({ ...common, round: 3 as RoundN, kind: "sync", behind: 2, uncovered: 1 })).toBe(
+      [
+        "[review] review r_8f2k3a · round 3 · sync",
+        "The tip's code moved since the review last matched it. 2 items read behind the code, and 1 changed file has no item.",
+        "Bring each item up to date with the code, and cover each file with an item. Change no code.",
+        "",
+        "Handle with the use-review skill: run `review context r_8f2k3a`.",
+      ].join("\n"),
+    );
+    expect(formatRoundMessage({ review, round: 1 as RoundN, kind: "sync", behind: 0, uncovered: 3, cli: "C:\\Apps\\review\\cli.js", home: "D:\\review-home" }).split("\n")).toEqual([
+      "[review] review r_8f2k3a · round 1 · sync",
+      "The tip's code moved since the review last matched it. No item reads behind the code, and 3 changed files have no item.",
+      "Bring each item up to date with the code, and cover each file with an item. Change no code.",
+      "",
+      "Handle with the use-review skill: run `review context r_8f2k3a`.",
+      'If `review` is not on your PATH, run it as `node "C:\\Apps\\review\\cli.js"`.',
+      "Set REVIEW_HOME=D:\\review-home on every review command.",
+    ]);
+    expect(formatRoundMessage({ ...common, round: 2 as RoundN, kind: "sync", behind: 1, uncovered: 0 }).split("\n")[1]).toBe(
+      "The tip's code moved since the review last matched it. 1 item reads behind the code, and every changed file has an item.",
+    );
+  });
+
+  it("sends a tighten with what is wrong and what tightening asks for", () => {
+    expect(formatRoundMessage({ ...common, round: 4 as RoundN, kind: "tighten", items: 2, hasPath: false })).toBe(
+      [
+        "[review] review r_8f2k3a · round 4 · tighten",
+        "2 items need tightening, and there is no reading order.",
+        "Tighten this review: rewrite each item that review validate warns about, leaving its files as they are. Then write the reading order. Change no code.",
+        "",
+        "Handle with the use-review skill: run `review context r_8f2k3a`.",
+      ].join("\n"),
+    );
+    expect(formatRoundMessage({ review, round: 1 as RoundN, kind: "tighten", items: 1, hasPath: true, cli: null, home: "D:\\review-home" }).split("\n")).toEqual([
+      "[review] review r_8f2k3a · round 1 · tighten",
+      "1 item needs tightening.",
+      "Tighten this review: rewrite each item that review validate warns about, leaving its files as they are. Keep the reading order, and place any item it leaves out. Change no code.",
+      "",
+      "Handle with the use-review skill: run `review context r_8f2k3a`.",
+      "Set REVIEW_HOME=D:\\review-home on every review command.",
+    ]);
+    expect(formatRoundMessage({ ...common, round: 2 as RoundN, kind: "tighten", items: 0, hasPath: false }).split("\n").slice(1, 3)).toEqual([
+      "This review has no reading order.",
+      "Tighten this review: write the reading order. Change no code.",
     ]);
   });
 
@@ -1014,11 +1225,215 @@ describe("a round's message", () => {
   });
 });
 
+describe("a sync or a tighten round", () => {
+  const review = "r_8f2k3a" as ReviewId;
+  const banner = "i_banner" as ItemId;
+  const toast = "i_toast" as ItemId;
+  const retry = "i_retry" as ItemId;
+  const GIT_DOWN = "git did not answer within 15 s";
+
+  it("counts each item behind the code, whether or not a thread is open on it, and each changed file no item lists", () => {
+    const items = [
+      { id: banner, freshness: "behind" as const, files: ["src/banner.ts"] },
+      { id: toast, freshness: "current" as const, files: ["src/toast.ts"] },
+      { id: retry, freshness: "behind" as const, files: ["src/retry.ts", "src/old-name.ts"] },
+      { id: "i_pending" as ItemId, freshness: "pending" as const, files: [] },
+      { id: "i_unknown" as ItemId, freshness: "unknown" as const, files: [] },
+    ];
+    const changed = [
+      { path: "src/banner.ts", from: null },
+      { path: "src/new-name.ts", from: "src/old-name.ts" },
+      { path: "src/save.ts", from: null },
+      { path: "README.md", from: "README.txt" },
+    ];
+    expect(syncWork(items, changed, null)).toEqual({ behind: [banner, retry], uncovered: ["src/save.ts", "README.md"], unread: null });
+    expect(syncWork([], [], null)).toEqual({ behind: [], uncovered: [], unread: null });
+    // Git can't be read: the lists say nothing, and the work carries why.
+    expect(syncWork(items, [], GIT_DOWN)).toEqual({ behind: [], uncovered: [], unread: GIT_DOWN });
+    expect(uncoveredFiles(changed, new Set(["src/new-name.ts", "README.txt"]))).toEqual(["src/banner.ts", "src/save.ts"]);
+  });
+
+  it("tells the author of a sync round what is left after each commit, that the review is up to date, or that git can't be read", () => {
+    expect([
+      syncLeft({ behind: [banner, retry], uncovered: ["src/save.ts"], unread: null }),
+      syncLeft({ behind: [banner], uncovered: [], unread: null }),
+      syncLeft({ behind: [], uncovered: ["src/save.ts", "README.md"], unread: null }),
+      syncLeft({ behind: [], uncovered: [], unread: null }),
+      syncLeft({ behind: [], uncovered: [], unread: GIT_DOWN }),
+    ]).toEqual([
+      "2 items still read behind the code. 1 changed file has no item.",
+      "1 item still reads behind the code.",
+      "2 changed files have no item.",
+      "The review is up to date: no item reads behind the code, and every changed file has an item.",
+      "Git can't be read now (git did not answer within 15 s), so what the sync still asks for is unknown. Run review context again once git answers.",
+    ]);
+  });
+
+  it("asks for what tightening needs, by what is wrong with the review", () => {
+    expect([tightenAsk(2, true), tightenAsk(1, false), tightenAsk(0, false), tightenAsk(0, true)]).toEqual([
+      "Tighten this review: rewrite each item that review validate warns about, leaving its files as they are. Keep the reading order, and place any item it leaves out. Change no code.",
+      "Tighten this review: rewrite each item that review validate warns about, leaving its files as they are. Then write the reading order. Change no code.",
+      "Tighten this review: write the reading order. Change no code.",
+      "Tighten this review: keep the reading order, and place any item it leaves out. Change no code.",
+    ]);
+  });
+
+  it("stamps an item only when the commit says its files were read", () => {
+    const owes = (changes: boolean, sync: boolean, tighten: boolean) => ({ changes, sync, tighten });
+    const NONE = owes(false, false, false);
+    const item = (changed: boolean, fields: { sameFiles?: boolean; ownItem?: boolean; alone?: boolean } = {}) => ({ changed, sameFiles: true, ownItem: false, alone: false, ...fields });
+    const other = (purpose: ThreadPurpose | null) => ({ purpose, author: false, owes: NONE });
+    const author = (o = NONE) => ({ purpose: "rounds" as const, author: true, owes: o });
+    const rows: [string, ReturnType<typeof item>, Parameters<typeof commitStamp>[1], "keep" | "stamp"][] = [
+      ["unchanged, no thread", item(false), null, "keep"],
+      ["unchanged, its own item thread", item(false, { ownItem: true }), other(null), "stamp"],
+      ["unchanged, another item's thread", item(false), other(null), "keep"],
+      ["unchanged, another item's thread, one-item copy", item(false, { alone: true }), other(null), "keep"],
+      ["unchanged, a review thread that is not the author, one-item copy", item(false, { alone: true }), other("cover"), "keep"],
+      ["unchanged, sync author, one-item copy", item(false, { alone: true }), author(owes(false, true, false)), "stamp"],
+      ["unchanged, sync author, whole copy", item(false), author(owes(false, true, false)), "keep"],
+      ["unchanged, author owing a changes round, one-item copy", item(false, { alone: true }), author(owes(true, false, false)), "stamp"],
+      ["unchanged, author owing nothing, one-item copy", item(false, { alone: true }), author(), "stamp"],
+      ["unchanged, author owing nothing, whole copy", item(false), author(), "keep"],
+      ["changed, no thread", item(true), null, "stamp"],
+      ["changed, files changed, tighten thread", item(true, { sameFiles: false }), other("tighten"), "stamp"],
+      ["changed, same files, tighten thread", item(true), other("tighten"), "keep"],
+      ["changed, same files, author owing a tighten alone", item(true), author(owes(false, false, true)), "keep"],
+      ["changed, files changed, author owing a tighten alone", item(true, { sameFiles: false }), author(owes(false, false, true)), "stamp"],
+      ["changed, same files, author owing a tighten and a sync", item(true), author(owes(false, true, true)), "stamp"],
+      ["changed, same files, author owing a tighten and a changes round", item(true), author(owes(true, false, true)), "stamp"],
+      ["changed, same files, author owing nothing", item(true), author(), "stamp"],
+      ["changed, same files, item thread", item(true, { ownItem: true }), other(null), "stamp"],
+    ];
+    expect([readsNoCode(owes(false, false, true)), readsNoCode(owes(true, false, true)), readsNoCode(owes(false, true, true)), readsNoCode(NONE)]).toEqual([true, false, false, false]);
+    expect(rows.map(([name, i, thread]) => [name, commitStamp(i, thread)])).toEqual(rows.map(([name, , , want]) => [name, want]));
+  });
+
+  it("owes a sync or a tighten round while it was sent, is not over, and is the latest of its kind", () => {
+    const AT = "2026-12-08T10:00:00.000Z";
+    const SENT: Delivery = { state: "sent", at: AT };
+    const round = (n: number, kind: RoundKind, delivery: Delivery = SENT, overAt: string | null = null) => ({ n: n as RoundN, kind, delivery, overAt });
+    const rounds = [round(1, "sync"), round(2, "tighten"), round(3, "sync"), round(4, "changes"), round(6, "sync", SENT, AT)];
+    expect(rounds.map((r) => choreOwed(r, rounds))).toEqual([false, true, false, false, false]);
+    // A newer tighten waiting to be sent asks for all the older one did.
+    expect(choreOwed(round(2, "tighten"), [...rounds, round(5, "tighten", { state: "waiting" })])).toBe(false);
+    expect([choreOwed(round(1, "sync"), [round(1, "sync")]), choreOwed(round(1, "tighten", { state: "failed", error: "t3 did not answer" }), [])]).toEqual([true, false]);
+    // Retry asks the same of a round: only the latest of its kind can be sent again.
+    expect(rounds.map((r) => latestOfKind(r, rounds))).toEqual([false, true, false, true, true]);
+  });
+
+  describe("what review context tells its author", () => {
+    const sync = (behind: readonly ItemId[], uncovered: readonly string[] = [], unread: string | null = null) => ({ behind, uncovered, unread, rounds: [3 as RoundN] });
+    const tighten = { items: [toast], hasPath: true, rounds: [4 as RoundN] };
+    const rounds = (fields: Partial<AgentRounds>): AgentRounds => ({ rounds: [], chains: [], sync: null, tighten: null, ...fields });
+    const at = (fields: Partial<TurnAt> = {}): TurnAt => ({
+      settled: false,
+      itemGone: false,
+      rounds: null,
+      ask: null,
+      dive: null,
+      item: null,
+      thread: { scope: { kind: "review", purpose: "rounds" }, roundsSent: true, settles: false },
+      tip: "feature/x",
+      hasPath: true,
+      behind: [],
+      ...fields,
+    });
+
+    it("pulls each item behind the code alone for a sync, and the whole review only to cover a file", () => {
+      expect(contextTurn(review, "author", at({ rounds: rounds({ sync: sync([banner, retry]) }) }))).toEqual({
+        todo: [
+          "Bring each item up to date with the code, and cover each file with an item. Change no code.",
+          "Work on feature/x. One item at a time: pull it with review pull --item, read its files as the tip has them now, rewrite what no longer holds or leave it as it is, and commit it. A commit of one item says its words match the code.",
+          "To cover a changed file with an item the review has, pull that item alone, read its files and the changed file, add the file to its files, and commit it. To write a new item for the file, pull the whole review, write the item, put it in a group of review.json's path, and commit.",
+          "There is no reply to write. review commit says what is left after each commit, and the round is over once you stop.",
+        ],
+        next: ["review pull r_8f2k3a --item i_banner", "review pull r_8f2k3a --item i_retry", 'review commit r_8f2k3a --note "<what changed>"'],
+      });
+      expect(contextTurn(review, "author", at({ rounds: rounds({ sync: sync([banner], ["src/save.ts"]) }) })).next).toEqual([
+        "review pull r_8f2k3a --item i_banner",
+        "review pull r_8f2k3a",
+        'review commit r_8f2k3a --note "<what changed>"',
+      ]);
+    });
+
+    it("bounds a sync's pulls and says where the rest are listed", () => {
+      const many = Array.from({ length: ITEM_PULLS + 2 }, (_, i) => `i_item${i}` as ItemId);
+      const turn = contextTurn(review, "author", at({ rounds: rounds({ sync: sync(many) }) }));
+      expect(turn.next.filter((line) => line.includes("--item"))).toEqual(many.slice(0, ITEM_PULLS).map((item) => `review pull r_8f2k3a --item ${item}`));
+      expect(turn.todo).toContain("next names the first 5 items behind the code. The rest are listed under the sync round above.");
+    });
+
+    it("says git can't be read rather than that a sync has nothing left", () => {
+      const turn = contextTurn(review, "author", at({ rounds: rounds({ sync: sync([], [], GIT_DOWN) }) }));
+      expect(turn.todo).toContain("Git can't be read now (git did not answer within 15 s), so what the sync still asks for is unknown. Run review context again once git answers.");
+      // With nothing to pull there is nothing to commit, so next is the context to read again.
+      expect(turn.next).toEqual(["review context r_8f2k3a"]);
+      expect(contextTurn(review, "author", at({ rounds: rounds({ sync: sync([], [], GIT_DOWN), tighten }) })).next).toEqual([
+        "review pull r_8f2k3a",
+        "review validate r_8f2k3a",
+        'review commit r_8f2k3a --note "<what changed>"',
+        "review context r_8f2k3a",
+      ]);
+    });
+
+    it("tells the author of a tighten alone that its rewrites keep their stamp, and beside a sync that a commit stamps", () => {
+      expect(contextTurn(review, "author", at({ rounds: rounds({ tighten }) }))).toEqual({
+        todo: [
+          "Tighten this review: rewrite each item that review validate warns about, leaving its files as they are. Keep the reading order, and place any item it leaves out. Change no code.",
+          "You read no code for this round. An item whose files you leave as they are keeps the mark of the code its words were written against, so one behind the code still reads behind after you rewrite it.",
+          "There is no reply to write. The round is over once you stop.",
+        ],
+        next: ["review pull r_8f2k3a", "review validate r_8f2k3a", 'review commit r_8f2k3a --note "<what changed>"'],
+      });
+      expect(contextTurn(review, "author", at({ rounds: rounds({ sync: sync([banner]), tighten }) })).todo).toContain(
+        "A changes or a sync round is open too, so read an item's files before you commit it: a commit says its words match the code.",
+      );
+    });
+
+    it("tells an author no round owes anything that nothing is waiting, with no command, once a round was ever sent to it", () => {
+      expect(contextTurn(review, "author", at())).toEqual({ todo: [NOTHING_WAITING], next: [] });
+      expect(NOTHING_WAITING).toBe("No round is waiting on this thread. The user sends the next one from Review Assistant, and it arrives as a message in this thread.");
+      const generate = { scope: { kind: "review", purpose: "generate" } as const, settles: false };
+      expect(contextTurn(review, "author", at({ thread: { ...generate, roundsSent: true } }))).toEqual({ todo: [NOTHING_WAITING], next: [] });
+      // Still writing the review: no round was ever sent to it, whether or not it has items yet.
+      expect(contextTurn(review, "author", at({ thread: { ...generate, roundsSent: false } }))).toEqual({
+        todo: ["Write the review: its chapters in review.json and one folder per item. Commit a chapter at a time, so the user sees it fill in."],
+        next: ["review pull r_8f2k3a", 'review commit r_8f2k3a --note "<what you wrote>"'],
+      });
+    });
+
+    it("tells an author that owes no round to bring each item behind the code up to date alone, as the last reply does", () => {
+      expect(contextTurn(review, "author", at({ behind: [banner, retry] }))).toEqual({
+        todo: [
+          "2 items read behind the code.",
+          "Work on feature/x. One item at a time: pull it with review pull --item, read its files as the tip has them now, rewrite what no longer holds or leave it as it is, and commit it. A commit of one item says its words match the code.",
+        ],
+        next: ["review pull r_8f2k3a --item i_banner", "review pull r_8f2k3a --item i_retry", 'review commit r_8f2k3a --note "<what changed>"'],
+      });
+      const many = Array.from({ length: ITEM_PULLS + 1 }, (_, i) => `i_item${i}` as ItemId);
+      const bounded = behindTurn(review, many, null);
+      expect([bounded.todo, bounded.next.length]).toEqual([
+        [
+          "6 items read behind the code.",
+          "One item at a time: pull it with review pull --item, read its files as the tip has them now, rewrite what no longer holds or leave it as it is, and commit it. A commit of one item says its words match the code.",
+          "next names the first 5 items behind the code. review context marks every one.",
+        ],
+        ITEM_PULLS + 1,
+      ]);
+    });
+
+    it("gives nothing to do on a settled review", () => {
+      expect(contextTurn(review, "author", at({ settled: true, rounds: rounds({ sync: sync([banner]), tighten }) }))).toEqual({ todo: [], next: [] });
+    });
+  });
+});
+
 describe("an Ask", () => {
   const AT = "2026-12-07T10:00:00.000Z";
   const T3_ERROR = "t3 did not answer within 15 s";
   const SENT: Delivery = { state: "sent", at: AT };
-  const read = (fields: Partial<ThreadStatus> = {}, idlePolls = 0): T3Reading => ({ kind: "ok", status: { status: "running", activeRunId: "run:1", latestRunId: "run:1", pending: 0, link: null, worktreePath: null, ...fields }, idlePolls });
+  const read = (fields: Partial<ThreadStatus> = {}, idlePolls = 0): T3Reading => ({ kind: "ok", status: { status: "running", activeRunId: "run:1", latestRunId: "run:1", pending: 0, link: null, worktreePath: null, ...fields }, idlePolls, ranSince: true });
   const idle = (idlePolls: number, word = "completed"): T3Reading => read({ status: word, activeRunId: null }, idlePolls);
   const ask = (seq: number, delivery: Delivery = SENT): ChainEntry => ({ kind: "ask", seq, text: "Why 20?", at: AT, delivery });
   const reply = (seq: number): ChainEntry => ({ kind: "reply", seq, text: "It matches the API's page size.", by: { kind: "ask" }, at: AT });

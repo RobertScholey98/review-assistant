@@ -7,7 +7,7 @@
 //   - it gives a reading-order group's why the validator's word limit
 //   - its dive limits and its table of sections are the validator's, and its worked dive lands with no warning
 //   - the limits it gives `review ask` and `review reply` and the caps it gives dive.json are the server's
-//   - it names every first line the app sends a dive's thread, a chain's Ask thread or its disposable thread, and the first line of a round
+//   - it names every first line the app sends a dive's thread, a chain's Ask thread or its disposable thread, and the first line of each kind of round
 //   - each branch its list sends a turn to is a section, and a later turn in a disposable thread has a branch of its own
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
@@ -319,10 +319,15 @@ expect(turnFormatters.every((format) => typeof format === "function"), "src/core
 if (turnFormatters.every((format) => typeof format === "function")) {
   // The app's own formatters build each message, from the placeholders the skill writes for a review's id, a round's or
   // a dive's number, an item's id and a question's number. So a first line the app starts to send can't go untaught, and
-  // review-loop.md's tables can't keep one that is gone. The round's first line has a table of its own, then the dives', the Asks' and the disposable thread's.
+  // review-loop.md's tables can't keep one that is gone. The rounds' first lines, of each kind, have a table of their own, then the dives', the Asks' and the disposable thread's.
   const to = { review: "<id>", dive: "<n>" };
   const first = { ...to, item: "<item>", sectionHeading: "Summary", quote: "words", diff: null, parentTopic: null, previous: null, cli: null, home: null };
-  const roundMessages = [formatRoundMessage({ review: to.review, round: "<n>", chains: 2, cli: null, home: null })];
+  const ordinal = { review: to.review, round: "<n>", cli: null, home: null };
+  const roundMessages = [
+    formatRoundMessage({ ...ordinal, kind: "changes", chains: 2 }),
+    formatRoundMessage({ ...ordinal, kind: "sync", behind: 1, uncovered: 1 }),
+    formatRoundMessage({ ...ordinal, kind: "tighten", items: 1, hasPath: false }),
+  ];
   const diveMessages = [
     formatDiveMessage(first),
     formatDiveMessage({ ...first, parentTopic: "a topic" }),
@@ -357,9 +362,9 @@ if (turnFormatters.every((format) => typeof format === "function")) {
   // The ending comes first in a row, in backticks. The check of codes above reads only a cell of lower-case letters,
   // so it takes none of these for a code.
   const tables = [...loop.matchAll(/^\| The first line ends \| The turn is \|\n\|[-|]+\|\n((?:\|.*\n)*)/gm)];
-  expect(tables.length === 4, `review-loop.md has four tables headed | The first line ends | The turn is |, the round's, the dives', the Asks' and then the disposable thread's, and it has ${tables.length}`);
+  expect(tables.length === 4, `review-loop.md has four tables headed | The first line ends | The turn is |, the rounds', the dives', the Asks' and then the disposable thread's, and it has ${tables.length}`);
   const tabled = [
-    ["the round's", roundMessages],
+    ["the rounds'", roundMessages],
     ["the dives'", diveMessages],
     ["the Asks'", askMessages],
     ["the disposable thread's", discussMessages],

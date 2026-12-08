@@ -39,7 +39,7 @@ The first line names the review, the thread's number in it, and the scope: `item
 
 `settled` is the one scope with nothing to read or commit. It arrives in a thread that already did its work, when the user settles the review: settle this T3 thread and stop, as the skill's **Settle the thread** says.
 
-The review's author, the thread that wrote it, also gets the user's rounds. Its first message may be a round, when Send changes started it.
+The review's author, the thread that wrote it, also gets the user's rounds. Its first message may be a round, when Send changes, Sync or Tighten started it.
 
 ```
 [review] review r_8f2k3a · round 2
@@ -51,6 +51,8 @@ Handle with the use-review skill: run `review context r_8f2k3a`.
 | The first line ends | The turn is |
 |---|---|
 | `· round <n>` | The user's requests from comment chains, sent together. Answer them as the skill's **Answer a round** says. |
+| `· round <n> · sync` | The tip's code moved. Bring each item behind the code up to date, and cover each changed file with no item. It takes no reply. |
+| `· round <n> · tighten` | Rewrite the items whose words draw a warning, and write or keep the reading order. It takes no reply. |
 
 **A round** below says what it asks of you.
 
@@ -168,8 +170,16 @@ The user comments on a selection in an item's words or in its diff, on a whole i
 - A commit that answers a chain ends with the trailer `Review-Comment: <review>/<chain>`, one line for each chain it answers. The review's id is in it because one repo can hold several reviews.
 - `review reply` takes a reply of 4,000 characters at the most, after `--`, so a reply that opens with a list is not read as an option. One reply answers every request before it in the chain. Another reply on the same chain is added beside it, so send one per chain.
 - A reply draws the `style` warnings an item's words draw.
-- `review reply` prints the chain it replied on. Then it prints the chains still owed a reply, or once none is, the items behind the code, or "The round is finished" once there are neither.
+- `review reply` prints the chain it replied on. Then it prints the chains still owed a reply. Once none is, it prints the items behind the code with what `context` then says: pull each alone, read its files, rewrite it or leave it, and commit it, with a pull of each in `next`. It prints "The round is finished" once there are neither.
 - `review reply` runs only in the review's author thread, on a chain a round sent to that thread. **Responses** below has what it refuses.
+
+Sync and Tighten send the author a round too, with no chains. `context` prints the latest of each kind while it is not over, by number and kind, with what it asks for as the review stands now: for a sync, the items behind the code and the changed files with no item, and for a tighten, the items that draw a warning and what to do with the reading order. For a sync, `next` has a `review pull <id> --item <item>` line for each of the first five items behind the code, and `review pull <id>` when a changed file has no item. For a tighten, `next` has `review validate`. With `--json`, they are `rounds.sync` and `rounds.tighten`. The skill's **Do a sync or a tighten** has the steps.
+
+- Neither takes a reply. The round is over once the author shows a run that began after the round reached it, and that run comes to rest without failing. Then `context` prints it no more. An author that shows no run for about half a minute leaves the round stopped, not over, and the user can send it again.
+- During a sync, `review commit` from the author prints what the sync still asks for, or that the review is up to date. While git can't be read, it says so, and that what is left is unknown, and `next` in `context` ends with `review context <id>`.
+- An item the review's author pulls alone and commits unchanged reads as matching the code, whatever round it owes. An item left unchanged in a commit of the whole review keeps the mark it had.
+- An item the author rewrites reads as matching the code, unless its files are as they were and a tighten is the only round it owes. Then it keeps the mark of the code its words were written against.
+- Once no round owes the author anything, `context` names how many items are behind the code and says to bring each up to date alone, and `next` has a `review pull <id> --item <item>` line for each of the first five and the commit. With no item behind, it says no round is waiting, and `next` is empty.
 
 ## A dive
 

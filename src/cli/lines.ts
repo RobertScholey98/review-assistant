@@ -1,5 +1,5 @@
 /** What the `review` command prints for each answer. The commands live in main.ts, and these are the words. */
-import { discussRules, diveSpotText, MODE_LABEL, readInText } from "../core/machines";
+import { discussRules, diveSpotText, MODE_LABEL, readInText, syncLeft, tighteningNeeded, behindTurn } from "../core/machines";
 import {
   SECTION_HEADING,
   type AgentChain,
@@ -53,7 +53,11 @@ export function commitLines(r: CommitResult, wrote: boolean): string[] {
     ...(r.unchanged > 0 ? [`${plural(r.unchanged, "item")} unchanged`] : []),
   ];
   const nothing = r.created.length === 0 && r.changed.length === 0 && !r.chapters && !r.path;
-  return [...r.warnings.map(issueLine), nothing ? `${wrote ? "nothing changed" : "ok: nothing would change"}${r.unchanged > 0 ? `; ${plural(r.unchanged, "item")} unchanged` : ""}` : `${wrote ? "" : "ok: "}${parts.join(" · ")}`];
+  return [
+    ...r.warnings.map(issueLine),
+    nothing ? `${wrote ? "nothing changed" : "ok: nothing would change"}${r.unchanged > 0 ? `; ${plural(r.unchanged, "item")} unchanged` : ""}` : `${wrote ? "" : "ok: "}${parts.join(" · ")}`,
+    ...(r.sync === null ? [] : [syncLeft(r.sync)]),
+  ];
 }
 
 /** What `review ask` says. The user reads the question in the app, so the agent's turn ends here. */
@@ -150,29 +154,46 @@ function entryLine(entry: ChainEntry): string {
 
 const REPLY_TEXT: Readonly<Record<ChainReply, string>> = { owed: "owes a reply", replied: "replied", approved: "approved by the user, so it owes no reply" };
 
-/** Each chain the rounds sent to this thread ask about, oldest entry first, with the trailer its commits carry. */
+/** `round 3` or `rounds 3 and 5`. */
+const roundsText = (ns: readonly number[]): string => `${ns.length === 1 ? "round" : "rounds"} ${inWords(ns)}`;
+
+/** What each round sent to this thread still asks: its changes rounds' chains, then a sync round's and a tighten round's work as the review stands now. */
 function roundLines(rounds: AgentRounds): string[] {
+  const { sync, tighten } = rounds;
+  return [
+    ...(rounds.rounds.length === 0 ? [] : changesLines(rounds)),
+    ...(sync === null
+      ? []
+      : [
+          `${roundsText(sync.rounds)} · sync · bring the review up to the code:`,
+          ...(sync.unread !== null
+            ? [`  git can't be read now: ${sync.unread}`]
+            : [
+                `  items behind the code: ${sync.behind.length === 0 ? "none" : sync.behind.join(", ")}`,
+                `  changed files with no item: ${sync.uncovered.length === 0 ? "none" : `${sync.uncovered.length}, listed under uncovered files above`}`,
+              ]),
+        ]),
+    ...(tighten === null
+      ? []
+      : [
+          `${roundsText(tighten.rounds)} · tighten · ${tighteningNeeded(tighten.items.length, tighten.hasPath) ?? "nothing needs tightening now"}:`,
+          `  items that draw a warning: ${tighten.items.length === 0 ? "none" : tighten.items.join(", ")}`,
+          `  reading order: ${tighten.hasPath ? "keep it, and place each item it leaves out" : "none yet, so write one"}`,
+        ]),
+  ];
+}
+
+/** Each chain the changes rounds sent to this thread ask about, oldest entry first, with the trailer its commits carry. */
+function changesLines(rounds: AgentRounds): string[] {
   const n = rounds.rounds.length;
   return [
-    `${n === 1 ? "round" : "rounds"} ${inWords(rounds.rounds)} ${n === 1 ? "asks" : "ask"} about ${plural(rounds.chains.length, "comment chain")}:`,
+    `${roundsText(rounds.rounds)} ${n === 1 ? "asks" : "ask"} about ${plural(rounds.chains.length, "comment chain")}:`,
     ...rounds.chains.flatMap((chain) => [
       `chain ${chain.n} · ${chainAbout(chain)} · ${REPLY_TEXT[chain.reply]}`,
       ...selectionLines(chain.about),
       ...chain.entries.map((entry) => `  ${entryLine(entry)}`),
       `  trailer: ${chain.trailer}`,
     ]),
-  ];
-}
-
-/** What the author does with a round, and what is left before it is finished. `behind` is the items behind the code. */
-function roundClosing(tip: string, rounds: AgentRounds, behind: readonly ItemId[]): string[] {
-  const owed = rounds.chains.filter((chain) => chain.reply === "owed").map((chain) => `chain ${chain.n}`);
-  return [
-    `Make the change each chain asks for on ${tip}, run the project's checks, and commit with git. Each commit carries the trailer of every chain it answers.`,
-    `Rewrite every item behind the code. Then reply on every chain that owes one with review reply: what changed and why, or "Not changed" and the reason.`,
-    "The round is finished when every chain has a reply and no item reads behind the code.",
-    `still owed a reply: ${owed.length === 0 ? "none" : owed.join(", ")}`,
-    `items behind the code: ${behind.length === 0 ? "none" : behind.join(", ")}`,
   ];
 }
 
@@ -219,8 +240,10 @@ function leftLines(left: ReplyResult["left"], review: ReviewId): string[] {
       return ["Every Ask in this chain is answered. Settle this T3 thread now with T3's thread-organize tool, then reply in one line."];
     case "owed":
       return [`still owed a reply: ${left.chains.map((n) => `chain ${n}`).join(", ")}`, "next:", ...left.chains.map((n) => `  review reply ${review} ${n} -- "<what changed and why>"`)];
-    case "behind":
-      return [`Every chain has a reply. Items behind the code: ${left.items.join(", ")}. Rewrite each, then run review context ${review}.`];
+    case "behind": {
+      const { todo, next } = behindTurn(review, left.items, null);
+      return ["Every chain has a reply.", `items behind the code: ${left.items.join(", ")}`, ...todo, "next:", ...next.map((line) => `  ${line}`)];
+    }
     case "finished":
       return ["The round is finished: every chain has a reply and no item reads behind the code."];
   }
@@ -332,26 +355,6 @@ export function contextLines(c: AgentContext): string[] {
           `  This thread is closed. The user closed it, or its item was approved or removed, or its review was settled.${thread.mode === "worktree" ? " An item you commit from its branch reads as behind the code. That is expected, and committing again changes nothing." : ""}`,
           "  Finish what you were asked, and say in your reply that the thread was closed.",
         ];
-  const whatToDo =
-    rounds !== null
-      ? roundClosing(review.tip, rounds, stale.map((i) => i.id))
-      : thread?.scope.kind === "review" && thread.scope.purpose === "generate"
-      ? ["Write the review: its chapters in review.json and one folder per item. Commit a chapter at a time, so the user sees it fill in."]
-      : thread?.scope.kind === "review" && thread.scope.purpose === "cover"
-        ? ["Cover the uncovered files below: add each to the item it belongs to, or write a new item for it."]
-        : thread?.scope.kind === "review" && thread.scope.purpose === "tighten"
-          ? [
-              `Tighten the review: rewrite each item review validate warns about, leaving its files as they are. ${c.path === null ? "Then write the reading order in review.json's path." : "Keep the reading order, and add each item it leaves out to a group."} Change no code.`,
-            ]
-          : item !== null && thread?.settles === true
-            ? [
-                "Update all started this thread to bring the item's words up to the tip's code. Change no code.",
-                "Pull the item, read its files as the tip has them now, rewrite what no longer holds and commit it. Commit it unchanged when its words still hold: that says so, and either commit closes this thread.",
-                "The user won't read this thread. Once the commit lands, settle this T3 thread and stop.",
-              ]
-          : item !== null
-            ? ["When your change is committed in git, pull the item, bring its words up to date with the code and commit it.", "Committing it unchanged says its words still hold for the code as it is now."]
-            : [];
   const byChapter = c.chapters.map((ch) => `  ${ch.n} ${ch.title} (${plural(c.items.filter((i) => i.chapter === ch.n).length, "item")})`);
   return [
     `review ${review.id} "${review.title}" · ${git}`,
@@ -368,6 +371,6 @@ export function contextLines(c: AgentContext): string[] {
     ...c.uncovered.slice(0, 60).map((p) => `  ${p}`),
     ...(c.uncovered.length > 60 ? [`  and ${c.uncovered.length - 60} more`] : []),
     ...(rounds === null ? [] : ["", ...roundLines(rounds)]),
-    ...(itemGone ? [] : ["", ...whatToDo, "next:", ...c.next.map((n) => `  ${n}`)]),
+    ...(itemGone ? [] : ["", ...c.todo, ...(c.next.length === 0 ? ["next: none"] : ["next:", ...c.next.map((n) => `  ${n}`)])]),
   ];
 }

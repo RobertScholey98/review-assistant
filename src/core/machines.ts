@@ -40,8 +40,10 @@ import {
   type ReadingPath,
   type ReplyBy,
   type ReviewId,
+  type RoundKind,
   type RoundN,
   type RoundStatus,
+  type SyncWork,
   type UserAction,
   type SectionId,
   type Shown,
@@ -198,6 +200,106 @@ export function tighteningNeeded(items: number, hasPath: boolean): string | null
   return hasPath ? words : `${words}, and there is no reading order`;
 }
 
+/**
+ * What tightening a review asks for, by what is wrong with it: a tighten round's words, and the first message of a
+ * thread started to tighten it. A review with a reading order keeps it, and the items its groups leave out are placed.
+ */
+export function tightenAsk(items: number, hasPath: boolean): string {
+  const order = hasPath ? "Keep the reading order, and place any item it leaves out." : "Then write the reading order.";
+  if (items === 0) return `Tighten this review: ${hasPath ? "keep the reading order, and place any item it leaves out" : "write the reading order"}. Change no code.`;
+  return `Tighten this review: rewrite each item that review validate warns about, leaving its files as they are. ${order} Change no code.`;
+}
+
+/// ---- what Sync asks for ----
+
+/** What a sync asks of the author, in its message and in `review context`. */
+export const syncAsk = (): string => "Bring each item up to date with the code, and cover each file with an item. Change no code.";
+
+/**
+ * The changed files no item lists. A renamed file counts as listed when an item lists either of its paths. `listed` is
+ * every path the review's items list.
+ */
+export function uncoveredFiles(changed: readonly { readonly path: string; readonly from: string | null }[], listed: ReadonlySet<string>): readonly string[] {
+  return changed.filter((f) => !listed.has(f.path) && (f.from === null || !listed.has(f.from))).map((f) => f.path);
+}
+
+/**
+ * What a sync round asks the author for: each item whose words read behind the code, in the order given, whether or not
+ * an old thread is open on it, and each changed file no item lists. `unread` is why git couldn't be read, when it
+ * couldn't, and then both lists are empty and say nothing.
+ */
+export function syncWork(
+  items: readonly { readonly id: ItemId; readonly freshness: Freshness; readonly files: readonly string[] }[],
+  changed: readonly { readonly path: string; readonly from: string | null }[],
+  unread: string | null,
+): SyncWork {
+  if (unread !== null) return { behind: [], uncovered: [], unread };
+  return {
+    behind: items.filter((item) => item.freshness === "behind").map((item) => item.id),
+    uncovered: uncoveredFiles(changed, new Set(items.flatMap((item) => item.files))),
+    unread: null,
+  };
+}
+
+const itemsBehind = (n: number, still: string): string => (n === 0 ? "no item reads behind the code" : `${n} item${n === 1 ? ` ${still}reads` : `s ${still}read`} behind the code`);
+const filesUncovered = (n: number): string => (n === 0 ? "every changed file has an item" : `${n} changed file${n === 1 ? " has" : "s have"} no item`);
+const sentence = (words: string): string => `${words.charAt(0).toUpperCase()}${words.slice(1)}.`;
+
+/** What the author is told while git can't be read, so it never takes empty lists for a review that is up to date. */
+export const syncUnread = (reason: string): string => `Git can't be read now (${reason}), so what the sync still asks for is unknown. Run review context again once git answers.`;
+
+/**
+ * What `review commit` tells the author of a sync round once its commit is written: what is left, or that the review is
+ * up to date, so it knows when to stop.
+ */
+export function syncLeft(work: SyncWork): string {
+  const { behind, uncovered, unread } = work;
+  if (unread !== null) return syncUnread(unread);
+  if (behind.length === 0 && uncovered.length === 0) return "The review is up to date: no item reads behind the code, and every changed file has an item.";
+  return [...(behind.length === 0 ? [] : [sentence(itemsBehind(behind.length, "still "))]), ...(uncovered.length === 0 ? [] : [sentence(filesUncovered(uncovered.length))])].join(" ");
+}
+
+/** Which kinds of round the author owes work on now. Only the review's author owes any. */
+export type Owes = { readonly changes: boolean; readonly sync: boolean; readonly tighten: boolean };
+
+/** Whether what the author owes asks it to read no code: a tighten, with no changes or sync round beside it. */
+export const readsNoCode = (owes: Owes): boolean => owes.tighten && !owes.changes && !owes.sync;
+
+/**
+ * What a commit does to the code an item's words are stamped as matching: keeps the stamp it had, or stamps them as
+ * matching the code as it is now. Only a reading of the item's files earns a stamp, and each rule here is a case where
+ * the commit says that reading happened.
+ *
+ * An item committed unchanged keeps its stamp, unless the thread says its words still hold: an item thread for its own
+ * item, or the review's author from a copy that holds that item alone. A whole copy committed after one item was edited
+ * says nothing of the rest. A changed item is stamped, unless its files are unchanged and the thread was told to read
+ * no code: a thread started to tighten the review, or an author whose only owed round is a tighten.
+ */
+export function commitStamp(
+  item: { readonly changed: boolean; readonly sameFiles: boolean; readonly ownItem: boolean; readonly alone: boolean },
+  thread: { readonly purpose: ThreadPurpose | null; readonly author: boolean; readonly owes: Owes } | null,
+): "keep" | "stamp" {
+  if (!item.changed) return item.ownItem || (thread?.author === true && item.alone) ? "stamp" : "keep";
+  if (!item.sameFiles || thread === null) return "stamp";
+  return thread.purpose === "tighten" || readsNoCode(thread.owes) ? "keep" : "stamp";
+}
+
+/** A round as the rule of what is owed reads it. */
+type ChoreFacts = { readonly kind: RoundKind; readonly n: RoundN; readonly delivery: Delivery; readonly overAt: string | null };
+
+/**
+ * Whether a sync or tighten round still asks its author for work: it was sent, it is not over, and it is the latest
+ * round of its kind, since a newer one asks for everything the older one did. `rounds` is the review's rounds.
+ */
+export function choreOwed(round: ChoreFacts, rounds: readonly ChoreFacts[]): boolean {
+  if (round.kind === "changes" || round.delivery.state !== "sent" || round.overAt !== null) return false;
+  return latestOfKind(round, rounds);
+}
+
+/** Whether no round of the review of the same kind came after this one. */
+export const latestOfKind = (round: { readonly kind: RoundKind; readonly n: RoundN }, rounds: readonly { readonly kind: RoundKind; readonly n: RoundN }[]): boolean =>
+  rounds.every((other) => other.kind !== round.kind || other.n <= round.n);
+
 // ---- a settled review ----
 
 /**
@@ -227,6 +329,8 @@ export const ALLOWED_WHEN_SETTLED: Readonly<Record<UserAction["kind"], boolean>>
   withdraw_chain: false,
   send_round: false,
   retry_round: false,
+  send_sync: false,
+  send_tighten: false,
   ask_chain: false,
   retry_ask: false,
   discuss_chain: false,
@@ -741,30 +845,62 @@ export function touchedItems(
  * `SETTLED_POLLS` idle readings in a row agree. T3's word `failed` makes it failed, and any other end stopped. No
  * reading yet, or a T3 that didn't answer, reads as at work, and a request of the agent's own that waits on the user in
  * T3 as blocked.
+ *
+ * With `quietPolls`, an idle thread that has shown no run since it was sent the words has not ended a run on them. It
+ * reads as at work until `quietPolls` idle readings in a row, and then as stopped, never failed, since T3's word is of
+ * an earlier run.
  */
-function threadRun(t3: T3Reading | null): "working" | "blocked" | "stopped" | "failed" | "lost" {
+function threadRun(t3: T3Reading | null, quietPolls: number | null = null): "working" | "blocked" | "stopped" | "failed" | "lost" {
   if (t3 === null || t3.kind === "unreachable") return "working";
   if (t3.kind === "gone") return "lost";
   if (t3.status.pending > 0) return "blocked";
-  if (runState(t3.status) !== "idle" || t3.idlePolls < SETTLED_POLLS) return "working";
+  if (runState(t3.status) !== "idle") return "working";
+  if (quietPolls !== null && !t3.ranSince) return t3.idlePolls < quietPolls ? "working" : "stopped";
+  if (t3.idlePolls < SETTLED_POLLS) return "working";
   return t3.status.status === "failed" ? "failed" : "stopped";
 }
 
-/** How the author's run stands for a round it owes replies to. A request the author waits on in T3 reads as at work. */
+/**
+ * How many idle readings in a row, with no run since the send, before a round's author reads stopped. T3 makes a run by
+ * the time a send returns, and starts a queued run as the one before it ends, so a thread that takes a message and shows
+ * no run for this long, half a minute at the tracker's 3 seconds, never started on it.
+ */
+export const QUIET_POLLS = 10;
+
+/**
+ * How the author's run stands for a round it owes work on. A request the author waits on in T3 reads as at work. A run
+ * counts only when it began after the round reached the author.
+ */
 export function authorRun(t3: T3Reading | null): RoundStatus {
-  const run = threadRun(t3);
+  const run = threadRun(t3, QUIET_POLLS);
   return { kind: run === "blocked" ? "working" : run };
 }
 
 /**
- * Where a round stands: its delivery first, then its replies, then the author's run. A settled review's author is read
- * no more, so a round of it that still owes replies has stopped.
+ * What `roundStatus` reads of a round: its kind, its delivery, and what ends it. A changes round ends once no request in
+ * it is `unanswered`. A sync or tighten round ends at `overAt`, when the app saw the author's run come to rest after the
+ * round reached it, and nothing clears that.
  */
-export function roundStatus(delivery: Delivery, unansweredRequests: number, t3: T3Reading | null, settled: boolean): RoundStatus {
-  if (delivery.state === "waiting") return { kind: "sending" };
-  if (delivery.state === "failed") return { kind: "unsent", error: delivery.error };
-  if (unansweredRequests === 0) return { kind: "answered" };
-  return settled ? { kind: "stopped" } : authorRun(t3);
+export type RoundFacts =
+  | { readonly kind: "changes"; readonly delivery: Delivery; readonly unanswered: number }
+  | { readonly kind: "sync" | "tighten"; readonly delivery: Delivery; readonly overAt: string | null };
+
+/**
+ * Where a round stands: a sync or tighten round stored as over first, then its delivery, then its replies, then the
+ * author's run. A run that began after the round reached the author and came to rest without failing ends a sync or
+ * tighten round, which reads `answered` at once and which the poller then stores as over. An author that showed no run
+ * since stops the round without ending it. A settled review's author is read no more, so a round of it that is not over
+ * has stopped.
+ */
+export function roundStatus(round: RoundFacts, t3: T3Reading | null, settled: boolean): RoundStatus {
+  if (round.kind !== "changes" && round.overAt !== null) return { kind: "answered" };
+  if (round.delivery.state === "waiting") return { kind: "sending" };
+  if (round.delivery.state === "failed") return { kind: "unsent", error: round.delivery.error };
+  if (round.kind === "changes" && round.unanswered === 0) return { kind: "answered" };
+  if (settled) return { kind: "stopped" };
+  const run = authorRun(t3);
+  const ranSince = t3?.kind === "ok" && t3.ranSince;
+  return round.kind !== "changes" && run.kind === "stopped" && ranSince ? { kind: "answered" } : run;
 }
 
 /** A round or an Ask at rest takes no more readings until it is sent again. */
@@ -782,21 +918,30 @@ export function roundWords(text: string): string {
   return line.length > ROUND_WORDS ? `${line.slice(0, ROUND_WORDS - 1).trimEnd()}…` : line;
 }
 
+/** What a round's message says between its first line and its close, by its kind. */
+export type RoundBody =
+  | { readonly kind: "changes"; readonly chains: number }
+  | { readonly kind: "sync"; readonly behind: number; readonly uncovered: number }
+  | { readonly kind: "tighten"; readonly items: number; readonly hasPath: boolean };
+
+const ROUND_BODY: { readonly [K in RoundKind]: (body: Extract<RoundBody, { readonly kind: K }>) => readonly string[] } = {
+  // The chains, since one reply answers every request of a chain. The requests themselves are in `review context`.
+  changes: ({ chains }) => [`The user asks for changes in ${chains} comment chain${chains === 1 ? "" : "s"}.`],
+  // The counts as the review stood when it was sent. `review context` lists both live.
+  sync: ({ behind, uncovered }) => [`The tip's code moved since the review last matched it. ${sentence(`${itemsBehind(behind, "")}, and ${filesUncovered(uncovered)}`)}`, syncAsk()],
+  tighten: ({ items, hasPath }) => [`${tighteningNeeded(items, hasPath) ?? "Nothing in this review needs tightening now"}.`, tightenAsk(items, hasPath)],
+};
+
 /**
  * The one message a round sends the review's author, which is also the first message of an author a send starts. Its
- * first line ends `· round <n>`, which the skill triggers on. It counts the chains the author replies in, since one
- * reply answers every request of a chain. The requests themselves are in `review context`.
+ * first line ends `· round <n>` for a changes round, and `· round <n> · sync` or `· round <n> · tighten` for the others,
+ * which the skill triggers on. It closes the way a thread's first message does.
  */
-export function formatRoundMessage(input: {
-  readonly review: ReviewId;
-  readonly round: RoundN;
-  readonly chains: number;
-  readonly cli: string | null;
-  readonly home: string | null;
-}): string {
+export function formatRoundMessage(input: { readonly review: ReviewId; readonly round: RoundN; readonly cli: string | null; readonly home: string | null } & RoundBody): string {
+  const body = (ROUND_BODY[input.kind] as (body: RoundBody) => readonly string[])(input);
   return [
-    `[review] review ${input.review} · round ${input.round}`,
-    `The user asks for changes in ${input.chains} comment chain${input.chains === 1 ? "" : "s"}.`,
+    `[review] review ${input.review} · round ${input.round}${input.kind === "changes" ? "" : ` · ${input.kind}`}`,
+    ...body,
     "",
     `Handle with the use-review skill: run \`review context ${input.review}\`.`,
     ...reviewCommand(input.cli, input.home),
@@ -1097,30 +1242,165 @@ export function callRefusal(command: AgentCommand, caller: Caller, beforeSettled
 /** What a review thread's commit note says. A thread that writes the review's items says what it wrote, and one that changes code says what changed. */
 const NOTE_SAYS: Readonly<Record<ThreadPurpose, string>> = { generate: "what you wrote", cover: "what you wrote", tighten: "what you wrote", general: "what changed", rounds: "what changed" };
 
+/** What `contextTurn` reads of the caller and the review. */
+export type TurnAt = {
+  readonly settled: boolean;
+  readonly itemGone: boolean;
+  readonly rounds: AgentRounds | null;
+  readonly ask: AgentAsk | null;
+  readonly dive: AgentDive | null;
+  readonly item: ItemId | null;
+  /** The calling thread of the review, with whether any round was ever sent to it. Null for any other caller. */
+  readonly thread: { readonly scope: ThreadScope; readonly roundsSent: boolean; readonly settles: boolean } | null;
+  readonly tip: string;
+  readonly hasPath: boolean;
+  /** The items whose words read behind the code. */
+  readonly behind: readonly ItemId[];
+};
+
+/** What an author no round owes anything is told. It has no command to run until the next round arrives. */
+export const NOTHING_WAITING = "No round is waiting on this thread. The user sends the next one from Review Assistant, and it arrives as a message in this thread.";
+
+/** How many items behind the code `next` names, one pull each. The rest are listed above it. */
+export const ITEM_PULLS = 5;
+
+/** How the author brings items behind the code up to date: alone, since only a commit of one item says its words match the code. */
+export const ONE_AT_A_TIME =
+  "One item at a time: pull it with review pull --item, read its files as the tip has them now, rewrite what no longer holds or leave it as it is, and commit it. A commit of one item says its words match the code.";
+
+/** A pull of each item behind the code, up to `ITEM_PULLS`. */
+export const itemPulls = (id: ReviewId, items: readonly ItemId[]): string[] => items.slice(0, ITEM_PULLS).map((item) => `review pull ${id} --item ${item}`);
+
 /**
- * The commands `review context` tells `caller` to run next. A disposable thread answers the user. A settled review takes
- * no commit, so it has none, and neither has a thread whose item is gone. The author answers what its rounds owe, an
- * Ask's thread its questions, and a dive in progress asks or lands, its file named for the review and the dive so two
- * dives at once never write the same one. Any other thread pulls and commits its item, or the review.
+ * What the author is told of items behind the code once no round owes anything, by `review context` and by the last
+ * reply of a round: how many, to bring each up to date alone, and a pull of each with the commit. `tip` names the
+ * branch to work on, where the words say it.
  */
-export function contextNext(
-  id: ReviewId,
-  caller: Caller,
-  at: {
-    readonly settled: boolean;
-    readonly itemGone: boolean;
-    readonly rounds: AgentRounds | null;
-    readonly ask: AgentAsk | null;
-    readonly dive: AgentDive | null;
-    readonly item: ItemId | null;
-    readonly scope: ThreadScope | null;
-  },
-): readonly string[] {
-  if (caller === "disposable") return at.settled ? [] : ["Answer the user in this T3 thread."];
-  if (at.settled || at.itemGone) return [];
-  if (at.rounds !== null) return [`review pull ${id}`, `review commit ${id} --note "<what changed>"`, ...at.rounds.chains.filter((chain) => chain.reply === "owed").map((chain) => `review reply ${id} ${chain.n} -- "<what changed and why>"`)];
-  if (at.ask !== null) return at.ask.questions.length === 0 ? [] : [`review reply ${id} ${at.ask.n} -- "<your answer>"`];
-  if (at.dive !== null) return at.dive.state === "open" ? [`review ask ${id} "<question>" --option "<a>" --option "<b>"`, `review dive ${id} --from <temp folder>/dive-${id}-${at.dive.n}.json`] : [];
-  if (at.item !== null) return [`review pull ${id} --item ${at.item}`, `review commit ${id} --note "<what changed>"`];
-  return [`review pull ${id}`, `review commit ${id} --note "<${at.scope?.kind === "review" ? NOTE_SAYS[at.scope.purpose] : "what changed"}>"`];
+export function behindTurn(id: ReviewId, behind: readonly ItemId[], tip: string | null): { readonly todo: readonly string[]; readonly next: readonly string[] } {
+  return {
+    todo: [
+      sentence(itemsBehind(behind.length, "")),
+      tip === null ? ONE_AT_A_TIME : `Work on ${tip}. ${ONE_AT_A_TIME}`,
+      ...(behind.length > ITEM_PULLS ? [`next names the first ${ITEM_PULLS} items behind the code. review context marks every one.`] : []),
+    ],
+    next: [...itemPulls(id, behind), `review commit ${id} --note "<what changed>"`],
+  };
+}
+
+/** What the author does with a changes round, and what is left before it is finished. */
+function changesTodo(tip: string, rounds: AgentRounds, behind: readonly ItemId[]): string[] {
+  const owed = rounds.chains.filter((chain) => chain.reply === "owed").map((chain) => `chain ${chain.n}`);
+  return [
+    `Make the change each chain asks for on ${tip}, run the project's checks, and commit with git. Each commit carries the trailer of every chain it answers.`,
+    `Rewrite every item behind the code. Then reply on every chain that owes one with review reply: what changed and why, or "Not changed" and the reason.`,
+    "The round is finished when every chain has a reply and no item reads behind the code.",
+    `still owed a reply: ${owed.length === 0 ? "none" : owed.join(", ")}`,
+    `items behind the code: ${behind.length === 0 ? "none" : behind.join(", ")}`,
+  ];
+}
+
+/** What the author does with a sync round: one item at a time, since only a commit of one item says its words match the code. */
+function syncTodo(tip: string, sync: NonNullable<AgentRounds["sync"]>): string[] {
+  return [
+    syncAsk(),
+    `Work on ${tip}. ${ONE_AT_A_TIME}`,
+    "To cover a changed file with an item the review has, pull that item alone, read its files and the changed file, add the file to its files, and commit it. To write a new item for the file, pull the whole review, write the item, put it in a group of review.json's path, and commit.",
+    ...(sync.behind.length > ITEM_PULLS ? [`next names the first ${ITEM_PULLS} items behind the code. The rest are listed under the sync round above.`] : []),
+    ...(sync.unread === null ? [] : [syncUnread(sync.unread)]),
+    "There is no reply to write. review commit says what is left after each commit, and the round is over once you stop.",
+  ];
+}
+
+/**
+ * What the author does with a tighten round. Alone it reads no code, so a rewrite keeps the stamp of the code its words
+ * were written against. Beside a changes or a sync round the author reads the code anyway, and a commit stamps it.
+ */
+function tightenTodo(rounds: AgentRounds, tighten: NonNullable<AgentRounds["tighten"]>): string[] {
+  return [
+    tightenAsk(tighten.items.length, tighten.hasPath),
+    readsNoCode(owesOf(rounds))
+      ? "You read no code for this round. An item whose files you leave as they are keeps the mark of the code its words were written against, so one behind the code still reads behind after you rewrite it."
+      : "A changes or a sync round is open too, so read an item's files before you commit it: a commit says its words match the code.",
+    "There is no reply to write. The round is over once you stop.",
+  ];
+}
+
+/** Which kinds of round the author owes, from the rounds `review context` gives it. */
+const owesOf = (rounds: AgentRounds): Owes => ({ changes: rounds.rounds.length > 0, sync: rounds.sync !== null, tighten: rounds.tighten !== null });
+
+/**
+ * The commands for each round the author owes work on: one pull per item behind the code for a sync, then the review's
+ * own. A commit follows only a pull. While git can't be read a sync asks for nothing but `review context` again.
+ */
+function roundsNext(id: ReviewId, rounds: AgentRounds): string[] {
+  const { sync, tighten } = rounds;
+  const wholeCopy = rounds.rounds.length > 0 || tighten !== null || (sync !== null && sync.uncovered.length > 0);
+  const pulls = [...(sync === null ? [] : itemPulls(id, sync.behind)), ...(wholeCopy ? [`review pull ${id}`] : [])];
+  return [
+    ...pulls,
+    ...(tighten === null ? [] : [`review validate ${id}`]),
+    ...(pulls.length === 0 ? [] : [`review commit ${id} --note "<what changed>"`]),
+    ...rounds.chains.filter((chain) => chain.reply === "owed").map((chain) => `review reply ${id} ${chain.n} -- "<what changed and why>"`),
+    ...(sync?.unread == null ? [] : [`review context ${id}`]),
+  ];
+}
+
+/** What a thread of the review or of an item that is not the author is told to do, by what it was started for. */
+function threadTodo(at: TurnAt): string[] {
+  const scope = at.thread?.scope ?? null;
+  if (scope?.kind === "review" && scope.purpose === "generate") return ["Write the review: its chapters in review.json and one folder per item. Commit a chapter at a time, so the user sees it fill in."];
+  if (scope?.kind === "review" && scope.purpose === "cover") return ["Cover the uncovered files below: add each to the item it belongs to, or write a new item for it."];
+  if (scope?.kind === "review" && scope.purpose === "tighten") {
+    return [`Tighten the review: rewrite each item review validate warns about, leaving its files as they are. ${at.hasPath ? "Keep the reading order, and add each item it leaves out to a group." : "Then write the reading order in review.json's path."} Change no code.`];
+  }
+  if (at.item !== null && at.thread?.settles === true) {
+    return [
+      "Update all started this thread to bring the item's words up to the tip's code. Change no code.",
+      "Pull the item, read its files as the tip has them now, rewrite what no longer holds and commit it. Commit it unchanged when its words still hold: that says so, and either commit closes this thread.",
+      "The user won't read this thread. Once the commit lands, settle this T3 thread and stop.",
+    ];
+  }
+  if (at.item !== null) return ["When your change is committed in git, pull the item, bring its words up to date with the code and commit it.", "Committing it unchanged says its words still hold for the code as it is now."];
+  return [];
+}
+
+/**
+ * What `review context` tells `caller` to do now and the commands to run, decided in one place so the two never
+ * disagree. A dive's, an Ask's and a disposable thread's words are in their own blocks, so `todo` is empty for them.
+ *
+ * The author is told what each round it owes asks. One that owes none is still writing the review while it was started
+ * to write it and no round was ever sent to it, since it commits a chapter at a time and reads its context between
+ * them. Otherwise, with items behind the code, it is told to bring each up to date alone, and with none that nothing is
+ * waiting, with no command. Any other thread pulls and commits its item, or the review.
+ */
+export function contextTurn(id: ReviewId, caller: Caller, at: TurnAt): { readonly todo: readonly string[]; readonly next: readonly string[] } {
+  if (caller === "disposable") return { todo: [], next: at.settled ? [] : ["Answer the user in this T3 thread."] };
+  if (at.settled || at.itemGone) return { todo: [], next: [] };
+  if (at.ask !== null) return { todo: [], next: at.ask.questions.length === 0 ? [] : [`review reply ${id} ${at.ask.n} -- "<your answer>"`] };
+  if (at.dive !== null) {
+    return { todo: [], next: at.dive.state === "open" ? [`review ask ${id} "<question>" --option "<a>" --option "<b>"`, `review dive ${id} --from <temp folder>/dive-${id}-${at.dive.n}.json`] : [] };
+  }
+  const { rounds } = at;
+  if (rounds !== null) {
+    return {
+      todo: [
+        ...(rounds.rounds.length === 0 ? [] : changesTodo(at.tip, rounds, at.behind)),
+        ...(rounds.sync === null ? [] : syncTodo(at.tip, rounds.sync)),
+        ...(rounds.tighten === null ? [] : tightenTodo(rounds, rounds.tighten)),
+      ],
+      next: roundsNext(id, rounds),
+    };
+  }
+  const scope = at.thread?.scope ?? null;
+  if (caller === "author") {
+    const writing = scope?.kind === "review" && scope.purpose === "generate" && at.thread?.roundsSent === false;
+    if (writing) return { todo: threadTodo(at), next: [`review pull ${id}`, `review commit ${id} --note "<${NOTE_SAYS.generate}>"`] };
+    if (at.behind.length === 0) return { todo: [NOTHING_WAITING], next: [] };
+    return behindTurn(id, at.behind, at.tip);
+  }
+  const next =
+    at.item !== null
+      ? [`review pull ${id} --item ${at.item}`, `review commit ${id} --note "<what changed>"`]
+      : [`review pull ${id}`, `review commit ${id} --note "<${scope?.kind === "review" ? NOTE_SAYS[scope.purpose] : "what changed"}>"`];
+  return { todo: threadTodo(at), next };
 }

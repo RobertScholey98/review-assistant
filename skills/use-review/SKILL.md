@@ -16,6 +16,7 @@ Pick the branch that matches the turn:
 - For one that ends `· thread <n> · tighten`, follow **Tighten the review**.
 - For one that ends `· thread <n> · settled` or `· chain <n> · settled`, follow **Settle the thread**. It runs no `review` command.
 - For a turn whose first line ends `· round <n>`, follow **Answer a round**. This thread is the review's author, and the user sent it their requests.
+- For one that ends `· round <n> · sync` or `· round <n> · tighten`, follow **Do a sync or a tighten**. The user sent the review's author work on the review itself.
 - For a turn whose first line ends `· dive item <item>`, follow **Answer a dive**.
 - For one that ends `· dive <n> · answer <q>`, `· words` or `· retry`, follow **Answer a dive** from step 4.
 - For one that ends `· dive <n> · dropped`, settle this T3 thread with T3's thread-organize tool, run no `review` command, and reply in one line.
@@ -92,11 +93,22 @@ The user commented on the review in **comment chains** and sent the comments the
 3. Work in the checkout that the thread's line in `context` names.
 4. Group the chains that owe a reply by the files their changes would touch, so chains that touch the same files share a group. Give each group to one subagent with the checkout and the chains as `context` prints them, and run at most three at once. Where you can't start subagents, work through the groups in turn. A chain that only asks a question needs no group. This step is done when every chain that owes a reply is in a group or is a question.
 5. Check each group's work yourself against what its chains ask, and run the project's checks for what changed. Commit the code with git, staging only the files the group changed. End each commit's message with the trailer from the `trailer:` line of every chain it answers, one line each. This step is done when `git log` shows the trailer of every chain you changed code for.
-6. Rewrite every item `context` names as behind the code, whether this round's commits left it there or earlier ones did. Pull, rewrite, validate and commit it as **Work a thread** steps 4 and 5 say. This step is done when `review context <id>` names no item behind the code.
+6. Bring every item `context` names as behind the code up to date, whether this round's commits left it there or earlier ones did. Take one at a time. Run `review pull <id> --item <item>`, read the item's files as the tip has them now, rewrite what no longer holds or leave it as it is, and run `review commit <id> --note "<what changed>"`. A commit of one item says its words match the code, so commit each item from its own pull. This step is done when `review context <id>` names no item behind the code.
 7. Reply on every chain that owes a reply with `review reply <id> <chain> -- "<reply>"`. Say what changed and why, as in "I've changed X so that Y." When you changed nothing, start with "Not changed" and give the reason. When the user must decide something first, ask them the question in the reply. Write it to [the voice rules](references/voice.md#voice). This step is done when the last reply prints "The round is finished". When it names items behind the code instead, rewrite them as step 6 says.
 8. Reply in the thread in a few lines: how many chains you answered, the commits, and any question you asked the user. They read the replies in the app.
 
 The loop reference's **A round** has the trailer, the reply's limits and what `review reply` refuses.
+
+## Do a sync or a tighten
+
+The user sent this thread, the review's author, work on the review itself. A round whose first line ends `· sync` asks you to bring the review up to the tip's code. One that ends `· tighten` asks you to tighten the review's words and reading order. Neither has comment chains or takes a reply, and the round is over once you stop, so finish it in this turn. Change no code.
+
+1. If the message gives a `node "<path>"` form of the command or names `REVIEW_HOME`, use them on every `review` command. Run `review context <id>`, read the round it prints, and work in the checkout its thread line names.
+2. For a sync, take each item `context` lists as behind the code, one at a time. Run `review pull <id> --item <item>`, read the item's files as the tip has them now, rewrite what no longer holds or leave it as it is, and run `review commit <id> --note "<what changed>"`. Commit each item from its own pull. A commit of one item says its words match the code, and a commit of the whole review says that of no item it leaves as it was. `next` names the first five pulls, and the sync round lists every item behind the code.
+3. For a sync, cover each changed file with no item. When the file belongs to the behaviour of an item the review has, run `review pull <id> --item <item>`, read the item's files and the changed file, add the file to the item's `files`, and run `review commit <id> --note "<what you covered>"`. When it needs a new item, run `review pull <id>`, write the item as [Cover new changes](references/writing-a-review.md#cover-new-changes) says, put it in a group of `review.json`'s `path`, as [A reading order](references/writing-a-review.md#a-reading-order) says, and commit.
+4. Each `review commit` from a sync prints what is left. The sync is done when it prints that the review is up to date. When it says git can't be read, run `review context <id>` again once git answers.
+5. For a tighten, do **Tighten the review** steps 2 to 6. When `context` prints a changes or a sync round too, read an item's files before you commit it, since a commit of a rewritten item then says its words match the code. When it prints a tighten alone, you read no code, and an item behind the code stays behind after your rewrite.
+6. Reply in the thread in a few lines: the items you rewrote, the files you covered or the groups you wrote, and anything left. Run no `review reply`.
 
 ## Settle the thread
 

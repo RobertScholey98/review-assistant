@@ -25,6 +25,7 @@ import type {
   ReplyBy,
   ReviewId,
   ReviewSummary,
+  RoundKind,
   RoundN,
   SectionId,
   StoredImage,
@@ -248,6 +249,19 @@ const MIGRATIONS: readonly Migration[] = [
   DROP TABLE draft_chain;
   DROP TABLE draft;
   `,
+  // A round's kind: a changes round takes the open round's requests, and a sync or tighten round asks the author for
+  // work with no request and no reply. Such a round is over once the app saw a run of the author's that began after the
+  // round reached it come to rest. T3 says nothing of when a run began, so the app stores what it knew: the author's
+  // latest run when the round reached it (prior_run, with prior_known, since an author the send started had none), and
+  // when it first saw a run since (ran_at). A restart then still tells a run that ended while the app was closed from
+  // one before the round. Every round before this was a changes round.
+  `
+  ALTER TABLE round ADD COLUMN kind TEXT NOT NULL DEFAULT 'changes' CHECK(kind IN ('changes', 'sync', 'tighten'));
+  ALTER TABLE round ADD COLUMN over_at TEXT CHECK(over_at IS NULL OR (kind <> 'changes' AND sent_at IS NOT NULL));
+  ALTER TABLE round ADD COLUMN prior_known INTEGER NOT NULL DEFAULT 0 CHECK(prior_known IN (0, 1) AND (prior_known = 0 OR sent_at IS NOT NULL));
+  ALTER TABLE round ADD COLUMN prior_run TEXT CHECK(prior_run IS NULL OR prior_known = 1);
+  ALTER TABLE round ADD COLUMN ran_at TEXT CHECK(ran_at IS NULL OR sent_at IS NOT NULL);
+  `,
 ];
 
 type Row = Record<string, unknown>;
@@ -413,14 +427,31 @@ export type ChainRow = {
 };
 
 
-/** A round a send took. `author` is the thread it went to, null until a send reached one. */
-export type RoundRow = { readonly review: ReviewId; readonly n: RoundN; readonly author: ThreadN | null; readonly delivery: Delivery; readonly createdAt: string };
+/**
+ * A round a send took. `author` is the thread it went to, null until a send reached one. `overAt` is when the app saw the
+ * author's run come to rest after a sync or tighten round reached it, and is null for a changes round. `seen` is what
+ * the app knew of the author's runs since the round reached it: the latest run then, undefined until a reading said,
+ * and whether it saw a run since.
+ */
+export type RoundRow = {
+  readonly review: ReviewId;
+  readonly n: RoundN;
+  readonly kind: RoundKind;
+  readonly author: ThreadN | null;
+  readonly delivery: Delivery;
+  readonly overAt: string | null;
+  readonly seen: { readonly known: string | null | undefined; readonly ran: boolean };
+  readonly createdAt: string;
+};
 
 const roundOf = (r: Row): RoundRow => ({
   review: str(r.review_id) as ReviewId,
   n: num(r.n) as RoundN,
+  kind: str(r.kind) as RoundKind,
   author: numOrNull(r.author_n) as ThreadN | null,
   delivery: deliveryOf(r),
+  overAt: strOrNull(r.over_at),
+  seen: { known: num(r.prior_known) === 1 ? strOrNull(r.prior_run) : undefined, ran: r.ran_at !== null && r.ran_at !== undefined },
   createdAt: str(r.created_at),
 });
 
@@ -1220,10 +1251,15 @@ export class Store {
   roundChains(review: ReviewId, n: RoundN): number {
     return num(this.#get("SELECT count(DISTINCT chain_n) AS n FROM chain_entry WHERE review_id = ? AND kind = 'request' AND round_n = ?", review, n)?.n);
   }
-  /** Writes the next round, waiting to be sent, and stamps every request in the open round with it. Answers its number. */
-  takeOpenRound(review: ReviewId, at: string): RoundN {
+  /** Writes the next round of a kind, waiting to be sent. Answers its number. */
+  addRound(review: ReviewId, kind: RoundKind, at: string): RoundN {
     const n = ((numOrNull(this.#get("SELECT MAX(n) AS n FROM round WHERE review_id = ?", review)?.n) ?? 0) + 1) as RoundN;
-    this.#run("INSERT INTO round(review_id, n, created_at) VALUES (?, ?, ?)", review, n, at);
+    this.#run("INSERT INTO round(review_id, n, kind, created_at) VALUES (?, ?, ?, ?)", review, n, kind, at);
+    return n;
+  }
+  /** Writes the next changes round, waiting to be sent, and stamps every request in the open round with it. Answers its number. */
+  takeOpenRound(review: ReviewId, at: string): RoundN {
+    const n = this.addRound(review, "changes", at);
     this.#run("UPDATE chain_entry SET round_n = ? WHERE review_id = ? AND kind = 'request' AND round_n IS NULL", n, review);
     return n;
   }
@@ -1232,8 +1268,9 @@ export class Store {
     return this.#all(`SELECT * FROM round WHERE review_id = ? AND ${SENDING} ORDER BY n`, review).map(roundOf);
   }
   /**
-   * Each author a sent round of a review that is not settled still owes a reply, with its T3 thread. A request is owed
-   * one while its chain is not approved and no reply follows it, as `unanswered` in `machines.ts` counts.
+   * Each author a sent round of a review that is not settled still owes work, with its T3 thread: a changes round with a
+   * request owed a reply, or a sync or tighten round that is not over. A request is owed one while its chain is not
+   * approved and no reply follows it, as `unanswered` in `machines.ts` counts.
    */
   authorsOwed(): { readonly review: ReviewId; readonly author: ThreadN; readonly thread: ThreadId }[] {
     return this.#all(
@@ -1241,11 +1278,18 @@ export class Store {
        JOIN review v ON v.id = r.review_id
        JOIN thread t ON t.review_id = r.review_id AND t.n = r.author_n
        WHERE v.settled_at IS NULL AND r.sent_at IS NOT NULL AND t.thread_id IS NOT NULL
-       AND EXISTS (SELECT 1 FROM chain_entry e JOIN chain c ON c.review_id = e.review_id AND c.n = e.chain_n
-         WHERE e.review_id = r.review_id AND e.round_n = r.n AND e.kind = 'request' AND c.approved_at IS NULL
-         AND NOT EXISTS (SELECT 1 FROM chain_entry x WHERE x.review_id = e.review_id AND x.chain_n = e.chain_n AND x.kind = 'reply' AND x.seq > e.seq))
+       AND ((r.kind <> 'changes' AND r.over_at IS NULL
+           -- choreOwed in machines.ts: only the latest round of its kind is owed.
+           AND r.n = (SELECT max(o.n) FROM round o WHERE o.review_id = r.review_id AND o.kind = r.kind))
+         OR EXISTS (SELECT 1 FROM chain_entry e JOIN chain c ON c.review_id = e.review_id AND c.n = e.chain_n
+           WHERE e.review_id = r.review_id AND e.round_n = r.n AND e.kind = 'request' AND c.approved_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM chain_entry x WHERE x.review_id = e.review_id AND x.chain_n = e.chain_n AND x.kind = 'reply' AND x.seq > e.seq)))
        ORDER BY r.review_id, r.author_n`,
     ).map((r) => ({ review: str(r.review_id) as ReviewId, author: num(r.author_n) as ThreadN, thread: str(r.thread_id) as ThreadId }));
+  }
+  /** Stores a sent sync or tighten round as over. Answers whether it wrote it. */
+  markRoundOver(review: ReviewId, n: RoundN, at: string): boolean {
+    return this.#wrote("UPDATE round SET over_at = ? WHERE review_id = ? AND n = ? AND kind <> 'changes' AND sent_at IS NOT NULL AND over_at IS NULL", at, review, n);
   }
   markRoundSent(review: ReviewId, n: RoundN, author: ThreadN, at: string): boolean {
     return this.#wrote(`UPDATE round SET sent_at = ?, author_n = ? WHERE review_id = ? AND n = ? AND ${SENDING}`, at, author, review, n);
@@ -1253,9 +1297,17 @@ export class Store {
   markRoundFailed(review: ReviewId, n: RoundN, error: string): boolean {
     return this.#wrote(`UPDATE round SET send_error = ? WHERE review_id = ? AND n = ? AND ${SENDING}`, error, review, n);
   }
+  /**
+   * Stores what the app knows of the author's runs since a sent round reached it: the latest run then, once known, and
+   * the first time it saw a run since. Neither is taken back.
+   */
+  markRoundSeen(review: ReviewId, n: RoundN, seen: { readonly known: string | null | undefined; readonly ran: boolean }, at: string): void {
+    if (seen.known !== undefined) this.#run("UPDATE round SET prior_known = 1, prior_run = ? WHERE review_id = ? AND n = ? AND sent_at IS NOT NULL AND prior_known = 0", seen.known, review, n);
+    if (seen.ran) this.#run("UPDATE round SET ran_at = ? WHERE review_id = ? AND n = ? AND sent_at IS NOT NULL AND ran_at IS NULL", at, review, n);
+  }
   /** Puts a round back to waiting, for Retry. The thread it last went to stays until a send reaches another. */
   resendRound(review: ReviewId, n: RoundN): void {
-    this.#run("UPDATE round SET sent_at = NULL, send_error = NULL WHERE review_id = ? AND n = ?", review, n);
+    this.#run("UPDATE round SET sent_at = NULL, send_error = NULL, prior_known = 0, prior_run = NULL, ran_at = NULL WHERE review_id = ? AND n = ?", review, n);
   }
   /** A round still waiting when the app last closed. */
   failSendingRounds(error: string): void {

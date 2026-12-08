@@ -868,6 +868,125 @@ try {
     `${said(discussReply)}\n${said(discussCommit)}`,
   );
 
+  // ---- the user sends a sync: the author brings the review up to the tip's code, and the round is over once it rests ----
+  /** Ends every run the author has, so it is at rest. */
+  const rest = (thread) => {
+    for (let i = 0; i < 5; i += 1) t3.finish(thread);
+  };
+  const choreClose = `\n\nHandle with the use-review skill: run \`review context ${id}\`.`;
+  rest(nextAuthor.thread);
+  write(repo, "src/helper.ts", "export const help = (limit: number) => `help, up to ${limit}`;\n");
+  commit(repo, "The helper says help, with a comma");
+  view = await ui.act(id, { kind: "check" });
+  const threadsBeforeSync = view.threads.length;
+  check("Sync counts the item the tip's code moved under and the files no item lists", JSON.stringify(view.sync) === JSON.stringify({ behind: 1, uncovered: 2, round: null }), JSON.stringify(view.sync));
+  const sentBeforeSync = t3.sent(nextAuthor.thread).length;
+  await ui.act(id, { kind: "send_sync" });
+  const synced = await sentTo(nextAuthor.thread, sentBeforeSync + 1);
+  view = await ui.view(id);
+  check(
+    "Sync sends the author one message, with the counts, and starts no thread",
+    synced.length === sentBeforeSync + 1 &&
+      synced.at(-1).startsWith(
+        `[review] review ${id} · round 4 · sync\nThe tip's code moved since the review last matched it. 1 item reads behind the code, and 2 changed files have no item.\nBring each item up to date with the code, and cover each file with an item. Change no code.${choreClose}`,
+      ) &&
+      view.threads.length === threadsBeforeSync &&
+      view.sync.round?.n === 4,
+    JSON.stringify([synced.at(-1), view.threads.length, view.sync]),
+  );
+  // The author's run is at work, so readings past the two that end a run leave the round underway.
+  await sleep(8_000);
+  view = await ui.view(id);
+  check("the sync round stays underway while the author works", view.sync.round?.n === 4 && view.sync.round?.status.kind === "working", JSON.stringify(view.sync));
+  const toSync = cli(asAuthor, ["context", id]);
+  check(
+    "review context gives the author the sync, with the item behind the code and the files no item lists",
+    toSync.code === 0 &&
+      toSync.stdout.includes(["round 4 · sync · bring the review up to the code:", "  items behind the code: helper", "  changed files with no item: 2, listed under uncovered files above"].join("\n")) &&
+      toSync.stdout.includes("\nuncovered files: 2\n  legacy.txt\n  src/added.ts\n") &&
+      toSync.stdout.includes("Work on feature. One item at a time: pull it with review pull --item,") &&
+      toSync.stdout.includes("To cover a changed file with an item the review has, pull that item alone,") &&
+      toSync.stdout.includes(`There is no reply to write. review commit says what is left after each commit, and the round is over once you stop.\nnext:\n  review pull ${id} --item helper\n  review pull ${id}\n  review commit ${id} --note "<what changed>"\n`) &&
+      !toSync.stdout.includes("review reply"),
+    said(toSync),
+  );
+  // The author pulls the item behind the code alone, finds its words still hold, and commits it unchanged.
+  const syncHelper = join(work, "sync-helper");
+  cli(asAuthor, ["pull", id, "--item", "helper", "--out", syncHelper]);
+  const helperCommit = cli(asAuthor, ["commit", id, "--from", syncHelper, "--note", "The helper's words still hold"]);
+  view = await ui.view(id);
+  check(
+    "a commit of the item alone, unchanged, says its words match the code, and review commit says what the sync still asks for",
+    helperCommit.code === 0 && helperCommit.stdout.endsWith("2 changed files have no item.\n") && view.sync.behind === 0 && view.sync.uncovered === 2,
+    [said(helperCommit), JSON.stringify(view.sync)].join("\n"),
+  );
+  // The author stops with the files still uncovered. The round is over, the window still counts what is left, and the user can send another.
+  rest(nextAuthor.thread);
+  view = await ui.until(id, (v) => v.sync.round === null, "the sync round to be over", 30_000);
+  check("an author that rests with work left ends the round, and the window still counts the work", JSON.stringify(view.sync) === JSON.stringify({ behind: 0, uncovered: 2, round: null }), JSON.stringify(view.sync));
+  const sentBeforeResync = t3.sent(nextAuthor.thread).length;
+  await ui.act(id, { kind: "send_sync" });
+  const resynced = await sentTo(nextAuthor.thread, sentBeforeResync + 1);
+  view = await ui.view(id);
+  check(
+    "a new sync is taken for what is left",
+    resynced.at(-1).startsWith(`[review] review ${id} · round 5 · sync\nThe tip's code moved since the review last matched it. No item reads behind the code, and 2 changed files have no item.`) && view.sync.round?.n === 5,
+    JSON.stringify([resynced.at(-1), view.sync]),
+  );
+  const syncCopy = join(work, "sync-copy");
+  cli(asAuthor, ["pull", id, "--out", syncCopy]);
+  write(syncCopy, "items/helper/item.json", JSON.stringify({ chapter: 1, title: "The helper says help", summary: "A helper returns its word, up to a limit.", files: ["src/helper.ts", "legacy.txt", "src/added.ts"] }));
+  const syncCommit = cli(asAuthor, ["commit", id, "--from", syncCopy, "--note", "Synced the helper"]);
+  check(
+    "review commit from the author says the review is up to date once the sync's work is done",
+    syncCommit.code === 0 && syncCommit.stdout.includes("rewrote helper") && syncCommit.stdout.endsWith("The review is up to date: no item reads behind the code, and every changed file has an item.\n"),
+    said(syncCommit),
+  );
+  rest(nextAuthor.thread);
+  view = await ui.until(id, (v) => v.sync.round === null, "the sync round to be over", 30_000);
+  const syncedContext = cli(asAuthor, ["context", id]);
+  check(
+    "once the author rests the sync round is over: the window shows nothing to sync, and the author is owed nothing",
+    JSON.stringify(view.sync) === JSON.stringify({ behind: 0, uncovered: 0, round: null }) &&
+      syncedContext.code === 0 &&
+      !syncedContext.stdout.includes("· sync ·") &&
+      syncedContext.stdout.endsWith("\nNo round is waiting on this thread. The user sends the next one from Review Assistant, and it arrives as a message in this thread.\nnext: none\n"),
+    [JSON.stringify(view.sync), said(syncedContext)].join("\n"),
+  );
+
+  // ---- the user sends a tighten: the author rewrites the words that draw a warning, and the round is over once it rests ----
+  write(syncCopy, "items/helper/item.json", JSON.stringify({ chapter: 1, title: "The helper says help", summary: "A helper returns its word, up to a limit, so callers leverage it.", files: ["src/helper.ts", "legacy.txt", "src/added.ts"] }));
+  const wordyHelper = cli(env, ["commit", id, "--from", syncCopy]);
+  view = await ui.view(id);
+  check("an item with a banned word asks for tightening", wordyHelper.code === 0 && view.needsTightening === 1 && view.path !== null && view.tighten === null, [said(wordyHelper), view.needsTightening].join("\n"));
+  const sentBeforeTighten = t3.sent(nextAuthor.thread).length;
+  await ui.act(id, { kind: "send_tighten" });
+  const tightened = await sentTo(nextAuthor.thread, sentBeforeTighten + 1);
+  view = await ui.view(id);
+  check(
+    "Tighten sends the author one message saying what is wrong and what to do, and starts no thread",
+    tightened.at(-1).startsWith(
+      `[review] review ${id} · round 6 · tighten\n1 item needs tightening.\nTighten this review: rewrite each item that review validate warns about, leaving its files as they are. Keep the reading order, and place any item it leaves out. Change no code.${choreClose}`,
+    ) &&
+      view.threads.length === threadsBeforeSync &&
+      view.tighten?.n === 6,
+    JSON.stringify([tightened.at(-1), view.threads.length, view.tighten]),
+  );
+  const toTightenRound = cli(asAuthor, ["context", id]);
+  check(
+    "review context gives the author the tighten, with the item that draws a warning, and validate in next",
+    toTightenRound.code === 0 &&
+      toTightenRound.stdout.includes(["round 6 · tighten · 1 item needs tightening:", "  items that draw a warning: helper", "  reading order: keep it, and place each item it leaves out"].join("\n")) &&
+      toTightenRound.stdout.includes(`\nnext:\n  review pull ${id}\n  review validate ${id}\n  review commit ${id} --note "<what changed>"\n`),
+    said(toTightenRound),
+  );
+  write(syncCopy, "items/helper/item.json", JSON.stringify({ chapter: 1, title: "The helper says help", summary: "A helper returns its word, up to a limit.", files: ["src/helper.ts", "legacy.txt", "src/added.ts"] }));
+  const tightCommit = cli(asAuthor, ["commit", id, "--from", syncCopy, "--note", "Tightened the helper"]);
+  check("review commit from the author during a tighten says nothing of a sync", tightCommit.code === 0 && tightCommit.stdout.endsWith("\nrewrote helper · 1 item unchanged\n"), said(tightCommit));
+  rest(nextAuthor.thread);
+  view = await ui.until(id, (v) => v.tighten === null, "the tighten round to be over", 30_000);
+  check("once the author rests the tighten round is over, and nothing needs tightening", view.needsTightening === 0 && view.tighten === null, JSON.stringify([view.needsTightening, view.tighten]));
+
   // ---- the user settles the review: its threads close, the T3 thread that was open is told, and git is left alone ----
   await ui.act(id, { kind: "start_thread", scope: { kind: "review", purpose: "tighten" }, message: "Anything left to tighten?", mode: "tip" });
   view = await ui.until(id, (v) => v.threads[0].phase.kind === "started", "the last thread to start");

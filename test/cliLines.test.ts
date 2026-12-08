@@ -1,14 +1,34 @@
 import { describe, expect, it } from "vitest";
-import { contextLines, replyLines } from "../src/cli/lines";
-import type { AgentAsk, AgentChain, AgentDiscuss, AgentContext, AgentThread, ChainN, ChapterN, ItemId, ProjectId, ReplyResult, ReviewId, RoundN, ThreadN } from "../src/core/types";
+import { commitLines, contextLines, replyLines } from "../src/cli/lines";
+import { contextTurn, NOTHING_WAITING, type Caller } from "../src/core/machines";
+import type { AgentAsk, AgentChain, AgentDiscuss, AgentContext, AgentThread, ChainN, CommitResult, ChapterN, ItemId, ProjectId, ReplyResult, ReviewId, RoundN, ThreadN } from "../src/core/types";
 
 const ID = "r_8f2k3a" as ReviewId;
 const ITEM = "app-constants" as ItemId;
 const AT = "2026-12-07T21:00:00.000Z";
 const chain = (n: number, rest: Omit<AgentChain, "n" | "trailer">): AgentChain => ({ n: n as ChainN, trailer: `Review-Comment: ${ID}/${n}`, ...rest });
 
+type Facts = Omit<AgentContext, "todo" | "next">;
+
+/** A context with what to do and the commands to run as `contextTurn` decides them, as the service builds it. */
+const turned = (c: Facts, caller: Caller = "author"): AgentContext => ({
+  ...c,
+  ...contextTurn(c.review.id, caller, {
+    settled: c.review.settledAt !== null,
+    itemGone: false,
+    rounds: c.rounds,
+    ask: c.ask,
+    dive: c.dive,
+    item: c.item?.id ?? null,
+    thread: c.thread === null ? null : { scope: c.thread.scope, roundsSent: c.thread.roundsSent, settles: c.thread.settles },
+    tip: c.review.tip,
+    hasPath: c.path !== null,
+    behind: c.items.flatMap((item) => (item.freshness === "behind" ? [item.id] : [])),
+  }),
+});
+
 /** An author's context with one round of four chains, one of each kind of anchor, and an item behind the code. */
-const AUTHORED: AgentContext = {
+const FACTS: Facts = {
   review: { id: ID, projectId: "p_1" as ProjectId, title: "Feature work", base: "main", tip: "feature", createdAt: AT, settledAt: null },
   repoPath: "C:\\repo",
   git: { kind: "ok", baseSha: "aaaaaaaa1111", tipSha: "bbbbbbbb2222", mergeBase: "aaaaaaaa1111" },
@@ -18,14 +38,13 @@ const AUTHORED: AgentContext = {
     { id: "rename-helper" as ItemId, chapter: 1 as ChapterN, title: "The helper's file is renamed", freshness: "current" },
   ],
   path: null,
-  thread: { n: 3 as ThreadN, scope: { kind: "review", purpose: "rounds" }, mode: "tip", branch: "feature", message: "", closed: false, settles: false, roundsSent: true },
+  thread: { n: 3 as ThreadN, scope: { kind: "review", purpose: "rounds" }, mode: "tip", branch: "feature", message: "", closed: false, settles: false, roundsSent: true, author: true },
   dive: null,
   ask: null,
   discuss: null,
   item: null,
   uncovered: [],
   tipCheckout: "C:\\repo",
-  next: [`review pull ${ID}`, `review commit ${ID} --note "<what changed>"`, `review reply ${ID} 1 -- "<what changed and why>"`, `review reply ${ID} 2 -- "<what changed and why>"`],
   rounds: {
     rounds: [2 as RoundN],
     chains: [
@@ -58,8 +77,11 @@ const AUTHORED: AgentContext = {
       }),
       chain(4, { about: { kind: "review" }, itemTitle: null, entries: [{ kind: "request", seq: 1, text: "Order the chapters by risk.", round: 2 as RoundN, at: AT }], reply: "approved" }),
     ],
+    sync: null,
+    tighten: null,
   },
 };
+const AUTHORED = turned(FACTS);
 
 describe("what review context prints", () => {
   it("gives an author each chain a round asks about, the trailers, the checkout on the tip, and what is left before the round is finished", () => {
@@ -115,18 +137,18 @@ describe("what review context prints", () => {
 
   it("names the items behind the code once, below the round, when the author reads an item too", () => {
     const item = { id: ITEM, title: "Constants grow a fourth", chapter: 1 as ChapterN, freshness: "behind", files: [] } as const;
-    const lines = contextLines({ ...AUTHORED, item });
+    const lines = contextLines(turned({ ...FACTS, item }));
     expect(lines.filter((line) => line.startsWith("items behind the code"))).toEqual(["items behind the code: app-constants"]);
     expect(lines.indexOf("items behind the code: app-constants")).toBeGreaterThan(lines.indexOf("still owed a reply: chain 1, chain 2"));
   });
 
   it("tells an author started in its own worktree to work on the tip while a round owes a reply, and names two rounds together", () => {
-    const worktree: AgentContext = {
-      ...AUTHORED,
-      thread: { n: 1 as ThreadN, scope: { kind: "review", purpose: "generate" }, mode: "worktree", branch: "review/r_8f2k3a/generate-1", message: null, closed: false, settles: false, roundsSent: true },
+    const worktree = turned({
+      ...FACTS,
+      thread: { n: 1 as ThreadN, scope: { kind: "review", purpose: "generate" }, mode: "worktree", branch: "review/r_8f2k3a/generate-1", message: null, closed: false, settles: false, roundsSent: true, author: true },
       tipCheckout: null,
-      rounds: { rounds: [1 as RoundN, 2 as RoundN], chains: AUTHORED.rounds?.chains.slice(3) ?? [] },
-    };
+      rounds: { rounds: [1 as RoundN, 2 as RoundN], chains: FACTS.rounds?.chains.slice(3) ?? [], sync: null, tighten: null },
+    });
     const lines = contextLines(worktree);
     expect(lines.slice(2, 4)).toEqual([
       "thread 1 · generate",
@@ -136,9 +158,8 @@ describe("what review context prints", () => {
   });
 
   it("keeps an author on the tip once every chain has a reply, while an item is behind, whatever mode it was started in", () => {
-    const next = [`review pull ${ID}`, `review commit ${ID} --note "<what you wrote>"`];
-    const replied = (thread: AgentThread): string[] => contextLines({ ...AUTHORED, thread, rounds: null, next });
-    const worktree: AgentThread = { n: 1 as ThreadN, scope: { kind: "review", purpose: "generate" }, mode: "worktree", branch: "review/r_8f2k3a/generate-1", message: null, closed: false, settles: false, roundsSent: true };
+    const replied = (thread: AgentThread): string[] => contextLines(turned({ ...FACTS, thread, rounds: null }));
+    const worktree: AgentThread = { n: 1 as ThreadN, scope: { kind: "review", purpose: "generate" }, mode: "worktree", branch: "review/r_8f2k3a/generate-1", message: null, closed: false, settles: false, roundsSent: true, author: true };
     // A thread `review new --thread` attached has no message, and gets no checkout line until a round is sent to it.
     const attached: AgentThread = { ...worktree, mode: "tip", branch: "feature" };
     const onTip = ["thread 1 · generate", "  On the tip branch: work in C:\\repo, which has feature out. Commit there."];
@@ -153,8 +174,8 @@ describe("what review context prints", () => {
     expect(replied({ ...attached, roundsSent: false }).slice(2, 4)).toEqual(["thread 1 · generate", "chapters:"]);
   });
 
-  it("reads as before for an author no round owes a reply", () => {
-    const lines = contextLines({ ...AUTHORED, rounds: null, next: [`review pull ${ID}`, `review commit ${ID} --note "<what changed>"`] });
+  it("tells an author no round owes anything to bring each item behind the code up to date alone", () => {
+    const lines = contextLines(turned({ ...FACTS, rounds: null }));
     expect(lines.slice(2)).toEqual([
       "thread 3 · rounds",
       "  On the tip branch: work in C:\\repo, which has feature out. Commit there.",
@@ -166,9 +187,128 @@ describe("what review context prints", () => {
       "reading order: none yet",
       "uncovered files: none",
       "",
+      "1 item reads behind the code.",
+      "Work on feature. One item at a time: pull it with review pull --item, read its files as the tip has them now, rewrite what no longer holds or leave it as it is, and commit it. A commit of one item says its words match the code.",
       "next:",
+      "  review pull r_8f2k3a --item app-constants",
+      '  review commit r_8f2k3a --note "<what changed>"',
+    ]);
+  });
+
+  it("tells an author no round owes anything and no item behind the code that nothing is waiting, and gives it no command", () => {
+    const current = FACTS.items.map((item) => ({ ...item, freshness: "current" as const }));
+    expect(contextLines(turned({ ...FACTS, rounds: null, items: current })).slice(-2)).toEqual([
+      "No round is waiting on this thread. The user sends the next one from Review Assistant, and it arrives as a message in this thread.",
+      "next: none",
+    ]);
+  });
+
+  it("tells the generate thread to write the review until a round is sent to it, not until it has items", () => {
+    const generate: AgentThread = { ...(FACTS.thread as AgentThread), scope: { kind: "review", purpose: "generate" } };
+    const whatToDo = (c: Facts): string | undefined => {
+      const lines = contextLines(turned(c));
+      return lines[lines.findIndex((line) => line.startsWith("next:")) - 1];
+    };
+    const writing = "Write the review: its chapters in review.json and one folder per item. Commit a chapter at a time, so the user sees it fill in.";
+    expect(whatToDo({ ...FACTS, thread: { ...generate, roundsSent: false }, rounds: null, chapters: [], items: [] })).toBe(writing);
+    // A chapter is committed and the thread reads its context again before the next: it is still writing.
+    expect(whatToDo({ ...FACTS, thread: { ...generate, roundsSent: false }, rounds: null })).toBe(writing);
+    const current = FACTS.items.map((item) => ({ ...item, freshness: "current" as const }));
+    expect(whatToDo({ ...FACTS, thread: generate, rounds: null, items: current })).toBe(NOTHING_WAITING);
+  });
+});
+
+describe("what review context prints for a sync or a tighten round", () => {
+  const uncovered = ["src/save.ts", "src/retry.ts"];
+
+  it("gives the author of a sync round each item behind the code, a pull of each, and a pull of the whole review to cover a file", () => {
+    const lines = contextLines(turned({ ...FACTS, uncovered, rounds: { rounds: [], chains: [], sync: { behind: [ITEM], uncovered, unread: null, rounds: [3 as RoundN] }, tighten: null } }));
+    expect(lines.slice(lines.indexOf("uncovered files: 2"))).toEqual([
+      "uncovered files: 2",
+      "  src/save.ts",
+      "  src/retry.ts",
+      "",
+      "round 3 · sync · bring the review up to the code:",
+      "  items behind the code: app-constants",
+      "  changed files with no item: 2, listed under uncovered files above",
+      "",
+      "Bring each item up to date with the code, and cover each file with an item. Change no code.",
+      "Work on feature. One item at a time: pull it with review pull --item, read its files as the tip has them now, rewrite what no longer holds or leave it as it is, and commit it. A commit of one item says its words match the code.",
+      "To cover a changed file with an item the review has, pull that item alone, read its files and the changed file, add the file to its files, and commit it. To write a new item for the file, pull the whole review, write the item, put it in a group of review.json's path, and commit.",
+      "There is no reply to write. review commit says what is left after each commit, and the round is over once you stop.",
+      "next:",
+      "  review pull r_8f2k3a --item app-constants",
       "  review pull r_8f2k3a",
       '  review commit r_8f2k3a --note "<what changed>"',
+    ]);
+  });
+
+  it("says git can't be read, never that a sync has nothing left", () => {
+    const reason = "git did not answer within 15 s";
+    const lines = contextLines(turned({ ...FACTS, rounds: { rounds: [], chains: [], sync: { behind: [], uncovered: [], unread: reason, rounds: [3 as RoundN] }, tighten: null } }));
+    expect(lines.slice(lines.indexOf("round 3 · sync · bring the review up to the code:"), lines.indexOf("round 3 · sync · bring the review up to the code:") + 2)).toEqual([
+      "round 3 · sync · bring the review up to the code:",
+      "  git can't be read now: git did not answer within 15 s",
+    ]);
+    expect(lines).toContain("Git can't be read now (git did not answer within 15 s), so what the sync still asks for is unknown. Run review context again once git answers.");
+    expect(lines.some((line) => line.includes("items behind the code: none"))).toBe(false);
+  });
+
+  it("gives the author of a tighten round what draws a warning and what to do with the reading order", () => {
+    const tighten = { items: [ITEM, "rename-helper" as ItemId], hasPath: false, rounds: [4 as RoundN, 5 as RoundN] };
+    const lines = contextLines(turned({ ...FACTS, rounds: { rounds: [], chains: [], sync: null, tighten } }));
+    expect(lines.slice(lines.indexOf("uncovered files: none") + 1)).toEqual([
+      "",
+      "rounds 4 and 5 · tighten · 2 items need tightening, and there is no reading order:",
+      "  items that draw a warning: app-constants, rename-helper",
+      "  reading order: none yet, so write one",
+      "",
+      "Tighten this review: rewrite each item that review validate warns about, leaving its files as they are. Then write the reading order. Change no code.",
+      "You read no code for this round. An item whose files you leave as they are keeps the mark of the code its words were written against, so one behind the code still reads behind after you rewrite it.",
+      "There is no reply to write. The round is over once you stop.",
+      "next:",
+      "  review pull r_8f2k3a",
+      "  review validate r_8f2k3a",
+      '  review commit r_8f2k3a --note "<what changed>"',
+    ]);
+    const kept = contextLines(turned({ ...FACTS, rounds: { rounds: [], chains: [], sync: null, tighten: { items: [], hasPath: true, rounds: [4 as RoundN] } } }));
+    expect(kept.filter((line) => line.startsWith("round 4") || line.startsWith("  reading order") || line.startsWith("  items that"))).toEqual([
+      "round 4 · tighten · nothing needs tightening now:",
+      "  items that draw a warning: none",
+      "  reading order: keep it, and place each item it leaves out",
+    ]);
+  });
+
+  it("lists a changes round first, then a sync round, then a tighten round", () => {
+    const rounds = { ...(FACTS.rounds as NonNullable<AgentContext["rounds"]>), sync: { behind: [], uncovered: [], unread: null, rounds: [3 as RoundN] }, tighten: { items: [ITEM], hasPath: true, rounds: [4 as RoundN] } };
+    const lines = contextLines(turned({ ...FACTS, rounds }));
+    const heads = ["round 2 asks about 4 comment chains:", "round 3 · sync · bring the review up to the code:", "round 4 · tighten · 1 item needs tightening:"].map((head) => lines.indexOf(head));
+    expect(heads.every((at, i) => at > (heads[i - 1] ?? -1))).toBe(true);
+    const closing = [
+      "The round is finished when every chain has a reply and no item reads behind the code.",
+      "There is no reply to write. review commit says what is left after each commit, and the round is over once you stop.",
+      "There is no reply to write. The round is over once you stop.",
+    ].map((line) => lines.indexOf(line));
+    expect(closing.every((at, i) => at > (closing[i - 1] ?? heads[2] ?? -1))).toBe(true);
+  });
+});
+
+describe("what review commit prints", () => {
+  const WROTE: CommitResult = { created: [], changed: [ITEM], unchanged: 1, chapters: false, path: false, warnings: [], sync: null };
+
+  it("says what a sync round still asks for once the commit is written, that the review is up to date, or that git can't be read", () => {
+    expect(commitLines(WROTE, true)).toEqual(["rewrote app-constants · 1 item unchanged"]);
+    expect(commitLines({ ...WROTE, sync: { behind: [ITEM, "rename-helper" as ItemId], uncovered: ["src/save.ts"], unread: null } }, true)).toEqual([
+      "rewrote app-constants · 1 item unchanged",
+      "2 items still read behind the code. 1 changed file has no item.",
+    ]);
+    expect(commitLines({ ...WROTE, sync: { behind: [], uncovered: [], unread: null } }, true)).toEqual([
+      "rewrote app-constants · 1 item unchanged",
+      "The review is up to date: no item reads behind the code, and every changed file has an item.",
+    ]);
+    expect(commitLines({ ...WROTE, sync: { behind: [], uncovered: [], unread: "git did not answer within 15 s" } }, true)).toEqual([
+      "rewrote app-constants · 1 item unchanged",
+      "Git can't be read now (git did not answer within 15 s), so what the sync still asks for is unknown. Run review context again once git answers.",
     ]);
   });
 });
@@ -187,7 +327,7 @@ describe("what review context prints for an Ask's thread", () => {
     readIn: { kind: "checkout", path: "C:\\repo" },
   };
   const item = { id: ITEM, title: "Constants grow a fourth", chapter: 1 as ChapterN, freshness: "current", files: [] } as const;
-  const ASKED: AgentContext = { ...AUTHORED, thread: null, rounds: null, item, ask, next: [`review reply ${ID} 4 -- "<your answer>"`] };
+  const ASKED: AgentContext = { ...AUTHORED, thread: null, rounds: null, item, ask, todo: [], next: [`review reply ${ID} 4 -- "<your answer>"`] };
 
   it("gives the chain, the question, where to read the code, the item, and the reply command, and none of the review's lists", () => {
     expect(contextLines(ASKED)).toEqual([
@@ -278,7 +418,14 @@ describe("what review reply prints", () => {
   it("names the items still behind once every chain has a reply, and says the round is finished once none is", () => {
     expect(replyLines({ ...replied, left: { kind: "behind", items: [ITEM, "rename-helper" as ItemId] } }, ID)).toEqual([
       "replied on chain 1",
-      "Every chain has a reply. Items behind the code: app-constants, rename-helper. Rewrite each, then run review context r_8f2k3a.",
+      "Every chain has a reply.",
+      "items behind the code: app-constants, rename-helper",
+      "2 items read behind the code.",
+      "One item at a time: pull it with review pull --item, read its files as the tip has them now, rewrite what no longer holds or leave it as it is, and commit it. A commit of one item says its words match the code.",
+      "next:",
+      "  review pull r_8f2k3a --item app-constants",
+      "  review pull r_8f2k3a --item rename-helper",
+      '  review commit r_8f2k3a --note "<what changed>"',
     ]);
     expect(replyLines(replied, ID)).toEqual(["replied on chain 1", "The round is finished: every chain has a reply and no item reads behind the code."]);
   });
@@ -314,7 +461,7 @@ describe("what review context prints for a disposable thread", () => {
     readIn: { kind: "checkout", path: "C:\\repo" },
   };
   const item = { id: ITEM, title: "Constants grow a fourth", chapter: 1 as ChapterN, freshness: "current", files: [] } as const;
-  const DISCUSSED: AgentContext = { ...AUTHORED, thread: null, rounds: null, item, discuss, next: ["Answer the user in this T3 thread."] };
+  const DISCUSSED: AgentContext = { ...AUTHORED, thread: null, rounds: null, item, discuss, todo: [], next: ["Answer the user in this T3 thread."] };
   const RULES = [
     "This thread is for talk. Change no code, and write nothing to the review.",
     "What the user decides reaches the code through a request they write in Review Assistant.",
