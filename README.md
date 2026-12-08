@@ -16,13 +16,13 @@ Review Assistant keeps the guide's chapters and items and replaces what was froz
 - It reads diffs, line counts and the file map from git every time it shows them.
 - An item reads top down. The summary, the first screenshot pair, the questions for you and the two costliest risks come first. The rest sits in folds that start shut, and a fold you open stays open on every item.
 - A review can have a reading order: groups of items, each with a few words on why they belong together. You turn on In order in the sidebar to read by it. A review with long items or no reading order offers a thread that tightens it.
-- The note box and Needs change are now a thread composer. Sending starts a T3 thread whose first message names the item.
+- The note box and Needs change are now the Comments box at the foot of an item. A change you request there goes to the T3 thread that wrote the review, with your other requests, when you press Send changes.
 - "Changed since you approved" and "these words are behind the code" are worked out from the files each item lists.
 - A question about an item no longer needs a new conversation. You select the words you want to know more about and press Dive deeper, and the answer is kept on the page where you asked.
 
 ## How it works with T3
 
-You start a thread from an item, or from the review as a whole, and pick where it works:
+You start a thread about the review as a whole from its overview, and an item's words that fell behind the code get a thread that rewrites them. Either way you pick where it works:
 
 - **Own worktree.** T3 makes a git worktree for the thread on a branch of its own, cut from the tip. Threads on different items can run at once, and the item shows how far the branch is ahead of the tip.
 - **On the tip branch.** The thread works in the checkout that has the tip branch out, and a commit shows in the review as soon as it lands.
@@ -112,7 +112,7 @@ review import <guide.html> --project <repo folder> [--base <ref>] [--tip <ref>] 
 
 - Save the guide's page with its `shots/` folder beside it. The importer reads each screenshot from that folder, and stops if one is missing unless you pass `--allow-missing-images`.
 - `--base` and `--tip` name the branches the review follows from now on. Without them it compares the two commits the guide named, which never move.
-- `--verdicts` takes the guide's saved verdicts as one JSON object keyed by item id, each value `{ "state": "approved" | "changes", "note": "…" }`. An approved item comes over approved, and a Needs change note becomes a draft in that item's thread composer, ready to send.
+- `--verdicts` takes the guide's saved verdicts as one JSON object keyed by item id, each value `{ "state": "approved" | "changes" | "none", "note": "…" }`. An approved item comes over approved. Every note that holds words comes over as a comment about its whole item: a Needs change note as a request, waiting in the open round for Send changes, and any other note as a plain comment, open on its item. A note longer than 4,000 characters stops the import and names the item.
 - An import always makes a new review.
 
 The guide's baked diffs, its file map and each item's `rev` fingerprint are left behind, because the app reads all three from git. The importer prints a warning for anything else it could not carry over, and the length and voice warnings an imported item draws.

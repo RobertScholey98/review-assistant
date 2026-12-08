@@ -37,7 +37,6 @@ const view = (content: Partial<ItemContent<StoredImage>> = {}, fields: Partial<I
   status: "none",
   files: [],
   threads: [],
-  draft: "",
   dives: [],
   lastDive: null,
   chains: [],

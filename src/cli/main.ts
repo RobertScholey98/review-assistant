@@ -616,7 +616,7 @@ const COMMANDS: Record<string, Command> = {
           ...(lost.length > 0 ? [`guide: warning: imported without ${plural(lost.length, "missing image")}`] : []),
           ...r.warnings.map(issueLine),
           r.review.id,
-          `imported "${r.review.title}": ${plural(r.items, "item")}, ${plural(images.size, "image")}, ${r.approved} approved, ${plural(r.drafts, "note")} kept as drafts`,
+          `imported "${r.review.title}": ${plural(r.items, "item")}, ${plural(images.size, "image")}, ${r.approved} approved, ${plural(r.requests, "request")} in the open round, ${plural(r.comments, "comment")} kept`,
         ],
       };
     },

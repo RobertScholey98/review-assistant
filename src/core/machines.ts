@@ -213,7 +213,6 @@ export const ALLOWED_WHEN_SETTLED: Readonly<Record<UserAction["kind"], boolean>>
   close_thread: false,
   reopen_thread: false,
   check: true,
-  set_draft: false,
   set_refs: false,
   rename: true,
   settle: true,

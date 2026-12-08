@@ -1,4 +1,4 @@
 interface:
   display_name: "Use Review"
   short_description: "Write and keep current a Review Assistant review of a branch"
-  default_prompt: "Use $use-review to write a review of this branch against its base, as items the user can approve or start threads from."
+  default_prompt: "Use $use-review to write a review of this branch against its base, as items the user can approve or comment on."

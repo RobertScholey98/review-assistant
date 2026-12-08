@@ -1,6 +1,6 @@
 # The review loop
 
-Review Assistant stores reviews in its own database. You edit a disposable working copy that `pull` writes and `commit` reads. The user's approvals, their drafts and their threads live in the app, never in the working copy. Diffs, line counts and the file map come from git each time the app looks, so nothing you write stores them.
+Review Assistant stores reviews in its own database. You edit a disposable working copy that `pull` writes and `commit` reads. The user's approvals, their comments and their threads live in the app, never in the working copy. Diffs, line counts and the file map come from git each time the app looks, so nothing you write stores them.
 
 ## Commands
 

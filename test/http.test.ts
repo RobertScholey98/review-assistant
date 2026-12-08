@@ -410,7 +410,6 @@ describe("an agent writes a review and the window reads it", () => {
       { path: "src/app.ts", change: { path: "src/app.ts", added: 2, removed: 1, status: "modified", binary: false, from: null } },
       { path: "src/added.ts", change: { path: "src/added.ts", added: 1, removed: 0, status: "added", binary: false, from: null } },
     ]);
-    expect(item.draft).toBe("");
 
     const image = await fetch(`${ctx.url}/v1/ui/blobs/${hash}`, { headers: { authorization: `Bearer ${ctx.server.uiToken}` } });
     expect(image.headers.get("content-type")).toBe("image/png");
@@ -864,11 +863,9 @@ describe("The user's verdicts follow the code", () => {
     expect(await bad(ui(ctx, "POST", `/v1/ui/reviews/${id}/actions`, { kind: "approve", item: "no-such-item" }))).toMatchObject({ status: 404 });
   });
 
-  it("keeps a draft, renames and re-points a review", async () => {
+  it("renames and re-points a review", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
-    await act(ctx, id, { kind: "set_draft", item: "app-constants" as never, text: "Why 20?" });
-    expect((await itemView(ctx, id, "app-constants")).draft).toBe("Why 20?");
     expect((await act(ctx, id, { kind: "rename", title: "Feature, take two" })).review.title).toBe("Feature, take two");
     expect(await bad(ui(ctx, "POST", `/v1/ui/reviews/${id}/actions`, { kind: "set_refs", base: "main", tip: "gone" }))).toMatchObject({ status: 409, code: "git_unavailable" });
     git(ctx.repo.root, "branch", "feature-2", "feature");
@@ -2069,7 +2066,6 @@ describe("settling a review", () => {
     expect((await bringBack(ctx, id)).review.settledAt).toBeNull();
     const { branch } = await worktreeThread(ctx, id, "rename-helper", 1);
     await act(ctx, id, { kind: "approve", item: "app-constants" as never });
-    await act(ctx, id, { kind: "set_draft", item: "rename-helper" as never, text: "Why the new name?" });
     await settle(ctx, id);
     await ctx.server.service.idle();
 
@@ -2081,7 +2077,6 @@ describe("settling a review", () => {
       ["app-constants", "approved", "current", "approved"],
       ["rename-helper", "none", "current", "none"],
     ]);
-    expect((await itemView(ctx, id, "rename-helper")).draft).toBe("Why the new name?");
     expect(await listing(ctx, id)).toMatchObject({ settledAt: null, threads: { open: 0, failed: 0 }, tally: { approved: 1, none: 1 } });
     await ctx.server.service.idle();
     expect(ctx.bridge.sent).toEqual([{ thread: FIRST, message: settledMessage(id, 1) }]);
@@ -2182,7 +2177,6 @@ describe("settling a review", () => {
       { kind: "retry_start", thread: 1 as never },
       { kind: "close_thread", thread: 1 as never },
       { kind: "reopen_thread", thread: 1 as never },
-      { kind: "set_draft", item: "rename-helper" as never, text: "Why the new name?" },
       { kind: "set_refs", base: "main", tip: "feature" },
     ];
     for (const action of actions) expect([action.kind, await bad(ui(ctx, "POST", `/v1/ui/reviews/${id}/actions`, action))]).toEqual([action.kind, REFUSED]);
@@ -2193,7 +2187,6 @@ describe("settling a review", () => {
       ["rename-helper", "none"],
     ]);
     expect(phases(v)).toEqual([[1, FIRST, "closed"]]);
-    expect((await itemView(ctx, id, "rename-helper")).draft).toBe("");
     expect(ctx.bridge.started).toHaveLength(1);
 
     // It can still be renamed and checked.
@@ -2342,7 +2335,7 @@ describe("deleting a review", () => {
     item: counted(ctx, "SELECT count(*) AS n FROM item WHERE review_id = ?", id),
     item_revision: counted(ctx, "SELECT count(*) AS n FROM item_revision WHERE review_id = ?", id),
     verdict: counted(ctx, "SELECT count(*) AS n FROM verdict WHERE review_id = ?", id),
-    draft: counted(ctx, "SELECT count(*) AS n FROM draft WHERE review_id = ?", id),
+    chain: counted(ctx, "SELECT count(*) AS n FROM chain WHERE review_id = ?", id),
     thread: counted(ctx, "SELECT count(*) AS n FROM thread WHERE review_id = ?", id),
   });
 
@@ -2370,9 +2363,9 @@ describe("deleting a review", () => {
     await act(ctx, doomed, { kind: "approve", item: "app-constants" as never });
     await act(ctx, doomed, { kind: "start_thread", scope: { kind: "item", item: "app-constants" as never }, message: "Why 20?", mode: "worktree" });
     await ctx.server.service.idle();
-    await act(ctx, doomed, { kind: "set_draft", item: "app-constants" as never, text: "And why not 21?" });
+    await good(ui(ctx, "POST", `/v1/ui/reviews/${doomed}/chains`, { about: { kind: "item", item: "app-constants" }, text: "And why not 21?" }));
     const branch = `review/${doomed}/app-constants-1`;
-    const before = { review: 1, chapter: 2, item: 1, item_revision: 1, verdict: 1, draft: 1, thread: 1 };
+    const before = { review: 1, chapter: 2, item: 1, item_revision: 1, verdict: 1, chain: 1, thread: 1 };
     expect(rows(ctx, doomed)).toEqual(before);
     expect(counted(ctx, "SELECT count(*) AS n FROM blob")).toBe(2);
     expect(existsSync(join(ctx.home, "blobs", ownHash))).toBe(true);
@@ -2386,8 +2379,8 @@ describe("deleting a review", () => {
     ctx.server.service.subscribe((event) => heard.push(event.kind));
     expect(await good(remove(ctx, doomed))).toEqual({ deleted: doomed });
     expect(heard).toEqual(["reviews"]);
-    expect(rows(ctx, doomed)).toEqual({ review: 0, chapter: 0, item: 0, item_revision: 0, verdict: 0, draft: 0, thread: 0 });
-    expect(rows(ctx, kept)).toEqual({ review: 1, chapter: 2, item: 1, item_revision: 1, verdict: 0, draft: 0, thread: 0 });
+    expect(rows(ctx, doomed)).toEqual({ review: 0, chapter: 0, item: 0, item_revision: 0, verdict: 0, chain: 0, thread: 0 });
+    expect(rows(ctx, kept)).toEqual({ review: 1, chapter: 2, item: 1, item_revision: 1, verdict: 0, chain: 0, thread: 0 });
     expect(counted(ctx, "SELECT count(*) AS n FROM project")).toBe(1);
     expect((await good(ui<ReviewListing[]>(ctx, "GET", "/v1/ui/reviews"))).map((r) => r.id)).toEqual([kept]);
     expect(await bad(ui(ctx, "GET", `/v1/ui/reviews/${doomed}`))).toMatchObject({ status: 404, code: "not_found" });
@@ -2412,7 +2405,7 @@ describe("deleting a review", () => {
     expect(await bad(remove(ctx, doomed))).toMatchObject({ status: 404, code: "not_found" });
   });
 
-  const GONE = { review: 0, chapter: 0, item: 0, item_revision: 0, verdict: 0, draft: 0, thread: 0 };
+  const GONE = { review: 0, chapter: 0, item: 0, item_revision: 0, verdict: 0, chain: 0, thread: 0 };
   /** How many rows an image has, then whether its file is there. A stored image reads `[1, true]`. */
   const stored = (ctx: Ctx, hash: string): [number, boolean] => [counted(ctx, "SELECT count(*) AS n FROM blob WHERE hash = ?", hash), existsSync(join(ctx.home, "blobs", hash))];
   async function settled(ctx: Ctx, id: ReviewId): Promise<void> {
@@ -2424,7 +2417,7 @@ describe("deleting a review", () => {
     const ctx = await setup();
     const id = await seeded(ctx);
     await settled(ctx, id);
-    const before = { review: 1, chapter: 2, item: 2, item_revision: 2, verdict: 0, draft: 0, thread: 0 };
+    const before = { review: 1, chapter: 2, item: 2, item_revision: 2, verdict: 0, chain: 0, thread: 0 };
     expect(rows(ctx, id)).toEqual(before);
 
     expect(await bad(call(ctx, ctx.agentToken, "DELETE", `/v1/ui/reviews/${id}`))).toMatchObject({ status: 401, code: "unauthorized" });
@@ -2483,7 +2476,7 @@ describe("deleting a review", () => {
   it("waits its turn behind a settle sent just before it and not awaited, and then deletes the review", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
-    expect(rows(ctx, id)).toEqual({ review: 1, chapter: 2, item: 2, item_revision: 2, verdict: 0, draft: 0, thread: 0 });
+    expect(rows(ctx, id)).toEqual({ review: 1, chapter: 2, item: 2, item_revision: 2, verdict: 0, chain: 0, thread: 0 });
     const settling = ctx.server.service.act(id, { kind: "settle", settled: true });
     const deleting = ctx.server.service.deleteReview(id);
     expect(await deleting).toEqual({ ok: true, data: { deleted: id } });
@@ -2582,7 +2575,7 @@ describe("deleting a review", () => {
     // The image is uploaded again, and the same guide comes in as a review.
     await uploadImage(ctx, shot);
     const imported = await good(importing());
-    expect(imported).toMatchObject({ items: 1, approved: 0, drafts: 0 });
+    expect(imported).toMatchObject({ items: 1, approved: 0, requests: 0, comments: 0 });
     expect(await reviews()).toEqual([imported.review.id]);
     expect((await itemView(ctx, imported.review.id, "app-constants")).content.shots).toEqual([{ label: "The settings page", before: null, after: { blob: hash, name: "shot.png" }, same: false, note: null }]);
     expect(stored(ctx, hash)).toEqual([1, true]);
@@ -2670,13 +2663,13 @@ describe("the window's own routes", () => {
           "items/notes/item.json": itemJson({ title: "The notes stay", summary: "The notes showcase the old layout.", open: questions, files: ["docs/notes.md"] }),
         },
         verdicts: [
-          { item: "app-constants", state: "approved", note: "" },
-          { item: "notes", state: "changes", note: "Say more here." },
-          { item: "not-in-the-guide", state: "approved", note: "" },
+          { item: "app-constants", state: "approved", note: "Keep 20 for now. " },
+          { item: "notes", state: "changes", note: "  Say more here.  " },
+          { item: "not-in-the-guide", state: "changes", note: "Gone from the guide." },
         ],
       }),
     );
-    expect(result).toMatchObject({ items: 2, approved: 1, drafts: 1 });
+    expect(result).toMatchObject({ items: 2, approved: 1, requests: 1, comments: 1 });
     // An imported item is held to the same length and voice as a committed one, and comes over all the same.
     expect(result.warnings.map((w) => [w.code, w.severity, w.file, w.pointer, w.message])).toEqual([
       ["over_limit", "warning", "items/notes/item.json", "/open", "the item asks 4 open questions, over the limit of 3; keep the ones the user must answer, or split the item"],
@@ -2689,8 +2682,43 @@ describe("the window's own routes", () => {
       // Approved in the guide, and its files have changed since the commit the guide described.
       ["app-constants", "stale", "behind"],
     ]);
-    expect((await itemView(ctx, result.review.id, "notes")).draft).toBe("Say more here.");
+    // The Needs change note is a request about the whole item, in the open round, which the header counts. The note on
+    // the approved item is a plain comment about it, outside any round, and left open.
+    expect([v.rounds.open.map((row) => [row.chain, row.item?.id]), v.rounds.underway]).toEqual([[[2, "notes"]], []]);
+    expect((await itemView(ctx, result.review.id, "notes")).chains.map((c) => [c.n, c.anchor, c.state, c.round, c.entries])).toEqual([
+      [2, { kind: "item", item: "notes" }, "open", null, [{ kind: "request", seq: 1, text: "Say more here.", round: null, at: expect.any(String) }]],
+    ]);
+    expect((await itemView(ctx, result.review.id, "app-constants")).chains.map((c) => [c.n, c.anchor, c.state, c.round, c.entries])).toEqual([
+      [1, { kind: "item", item: "app-constants" }, "open", null, [{ kind: "comment", seq: 1, text: "Keep 20 for now.", at: expect.any(String) }]],
+    ]);
     expect((await itemView(ctx, result.review.id, "app-constants")).revision).toMatchObject({ n: 1, thread: null, note: "Imported from the published guide" });
+  });
+
+  it("refuses a guide whose note is longer than a request or a comment, naming the item, and makes no review", async () => {
+    const ctx = await setup();
+    const importing = (note: string, state: "changes" | "none" = "changes") =>
+      agent<ImportResult>(ctx, "POST", "/v1/agent/import", {
+        path: ctx.repo.root,
+        title: "Feature Review Guide",
+        base: "main",
+        tip: "feature",
+        describedAt: null,
+        files: { "review.json": manifest("guide", [{ n: 1, title: "Core", blurb: "" }], ["app-constants"]), "items/app-constants/item.json": itemJson(CONSTANTS) },
+        verdicts: [{ item: "app-constants", state, note }],
+      });
+    expect(await bad(importing(` ${"x".repeat(4001)} `))).toEqual({
+      status: 400,
+      code: "usage",
+      message: "the Needs change note on item app-constants is 4,001 characters, and a request is at most 4,000",
+    });
+    expect(await bad(importing("x".repeat(4001), "none"))).toEqual({
+      status: 400,
+      code: "usage",
+      message: "the note on item app-constants is 4,001 characters, and a comment is at most 4,000",
+    });
+    expect(await good(ui<ReviewListing[]>(ctx, "GET", "/v1/ui/reviews"))).toEqual([]);
+    expect(await good(importing("x".repeat(4000)))).toMatchObject({ requests: 1, comments: 0 });
+    expect(await good(importing("x".repeat(4000), "none"))).toMatchObject({ requests: 0, comments: 1 });
   });
 
   it("remembers preferences, and the composer's mode once a thread has started", async () => {

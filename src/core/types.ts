@@ -880,8 +880,6 @@ export type ItemView = {
   readonly files: readonly { readonly path: string; readonly change: FileChange | null }[];
   /** Every thread of the item, the open ones first and then the rest, newest first within each. */
   readonly threads: readonly ThreadView[];
-  /** What the user has typed in the composer and not sent. */
-  readonly draft: string;
   /** The item's dives that show, by number. The window builds the tree from each one's `parent`. */
   readonly dives: readonly DiveView[];
   /**
@@ -912,7 +910,6 @@ export type UserAction =
   | { readonly kind: "reopen_thread"; readonly thread: ThreadN }
   /** Looks at git now rather than at the tracker's next look. */
   | { readonly kind: "check" }
-  | { readonly kind: "set_draft"; readonly item: ItemId; readonly text: string }
   | { readonly kind: "set_refs"; readonly base: string; readonly tip: string }
   | { readonly kind: "rename"; readonly title: string }
   /** `true` settles the review and closes its threads. `false` brings it back, and reopens none of them. */
@@ -1174,4 +1171,5 @@ export type ImportInput = {
   readonly verdicts: readonly ImportedVerdict[];
 };
 
-export type ImportResult = { readonly review: ReviewSummary; readonly items: number; readonly approved: number; readonly drafts: number; readonly warnings: readonly Issue[] };
+/** `requests` counts the Needs change notes that came in as requests in the open round. */
+export type ImportResult = { readonly review: ReviewSummary; readonly items: number; readonly approved: number; readonly requests: number; readonly comments: number; readonly warnings: readonly Issue[] };

@@ -227,7 +227,6 @@ export async function chainSteps({ app, page, shot, say, at, same, openItem, ope
   await answer.click();
   await box.waitFor({ timeout: 5000 });
   same([await box.getAttribute("data-chain-box"), await box.locator("[data-chain-quote]").innerText()], ["section", question], "the box Answer opens, quoting the question");
-  same(await page.locator("[data-composer-field]").inputValue(), "", "the composer after Answer");
   await page.keyboard.type("Stop turning");
   await page.keyboard.press("Escape");
   await box.waitFor({ state: "detached" });
@@ -252,7 +251,7 @@ export async function chainSteps({ app, page, shot, say, at, same, openItem, ope
     ["quote", 28, 28],
     "the answer's marker: by its question, stacked one marker and a gap under the Risk marker level with it",
   );
-  await say("Answer opens the box quoting its question and leaves the composer alone, a tucked box keeps its words, a refused start shows why with the words still in the box, and two markers that want one place stack");
+  await say("Answer opens the box quoting its question, a tucked box keeps its words, a refused start shows why with the words still in the box, and two markers that want one place stack");
 
   // ---- 6. a chain in a fold, and the fold shut ----
   at("a chain in a fold, with the fold shut");

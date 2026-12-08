@@ -90,8 +90,6 @@ export function failedTitle(action: UserAction | Step): string {
       return "Couldn't reopen the thread";
     case "check":
       return "Couldn't check git";
-    case "set_draft":
-      return "Couldn't keep the draft";
     case "set_refs":
       return "Couldn't change the branches";
     case "rename":

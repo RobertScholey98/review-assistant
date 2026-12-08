@@ -124,12 +124,7 @@ export class Chains {
     const anchor = await this.#checked(review, project, from.about);
     if (!anchor.ok) return anchor;
     const at = this.#at();
-    const n = this.#store.transaction(() => {
-      const next = this.#store.nextChainN(id);
-      this.#store.insertChain({ review: id, n: next, anchor: anchor.data, createdAt: at });
-      this.#store.insertChainEntry(id, next, { kind, text }, at);
-      return next;
-    });
+    const n = this.#store.transaction(() => this.#store.insertChain(id, anchor.data, { kind, text }, at));
     this.#host.changed(id);
     return ok({ chain: n });
   }

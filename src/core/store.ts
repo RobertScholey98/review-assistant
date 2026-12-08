@@ -232,6 +232,22 @@ const MIGRATIONS: readonly Migration[] = [
     CHECK(link IS NULL OR thread_id IS NOT NULL)
   );
   `,
+  // No window writes a draft any more. Each one that holds words becomes a chain about its whole item, with the words
+  // whole as one plain comment of the user's, numbered after the review's highest chain. The blank test is JavaScript's
+  // trim, every character it strips listed, since SQLite's plain trim strips spaces only.
+  `
+  CREATE TEMP TABLE draft_chain AS
+    SELECT d.review_id, d.item_id, trim(d.text, char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)) AS text,
+      coalesce((SELECT max(c.n) FROM chain c WHERE c.review_id = d.review_id), 0)
+        + row_number() OVER (PARTITION BY d.review_id ORDER BY i.position, d.item_id) AS n,
+      strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS at
+    FROM draft d JOIN item i ON i.review_id = d.review_id AND i.id = d.item_id
+    WHERE trim(d.text, char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)) <> '';
+  INSERT INTO chain(review_id, n, item_id, created_at) SELECT review_id, n, item_id, at FROM draft_chain;
+  INSERT INTO chain_entry(review_id, chain_n, seq, who, kind, text, created_at) SELECT review_id, n, 1, 'user', 'comment', text, at FROM draft_chain;
+  DROP TABLE draft_chain;
+  DROP TABLE draft;
+  `,
 ];
 
 type Row = Record<string, unknown>;
@@ -396,7 +412,6 @@ export type ChainRow = {
   readonly discuss: DiscussFacts;
 };
 
-export type NewChain = Pick<ChainRow, "review" | "n" | "anchor" | "createdAt">;
 
 /** A round a send took. `author` is the thread it went to, null until a send reached one. */
 export type RoundRow = { readonly review: ReviewId; readonly n: RoundN; readonly author: ThreadN | null; readonly delivery: Delivery; readonly createdAt: string };
@@ -646,7 +661,7 @@ export class Store {
   /** Every row the review has, in each table that holds any. Its project stays, and so do the images. */
   deleteReview(id: ReviewId): void {
     // A log's rows go before what they belong to, and those before the review, as their foreign keys ask.
-    for (const table of ["round", "chain_entry", "disposable", "chain", "dive_turn", "dive", "thread", "draft", "verdict", "item_revision", "item", "chapter"]) this.#run(`DELETE FROM ${table} WHERE review_id = ?`, id);
+    for (const table of ["round", "chain_entry", "disposable", "chain", "dive_turn", "dive", "thread", "verdict", "item_revision", "item", "chapter"]) this.#run(`DELETE FROM ${table} WHERE review_id = ?`, id);
     this.#run("DELETE FROM review WHERE id = ?", id);
   }
 
@@ -729,7 +744,6 @@ export class Store {
   deleteItem(review: ReviewId, item: ItemId): void {
     this.#run("DELETE FROM item WHERE review_id = ? AND id = ?", review, item);
     this.#run("DELETE FROM verdict WHERE review_id = ? AND item_id = ?", review, item);
-    this.#run("DELETE FROM draft WHERE review_id = ? AND item_id = ?", review, item);
   }
   /** What every revision says, a removed item's included: one review's, or with null every review's. */
   revisionContents(review: ReviewId | null): ItemContent<StoredImage>[] {
@@ -740,7 +754,7 @@ export class Store {
     return strOrNull(this.#get("SELECT MAX(created_at) AS at FROM item_revision WHERE review_id = ?", review)?.at);
   }
 
-  // ---- verdicts and drafts ----
+  // ---- verdicts ----
 
   verdicts(review: ReviewId): Map<ItemId, VerdictRow> {
     const rows = this.#all("SELECT item_id, rev, at FROM verdict WHERE review_id = ?", review);
@@ -751,13 +765,6 @@ export class Store {
   }
   clearVerdict(review: ReviewId, item: ItemId): void {
     this.#run("DELETE FROM verdict WHERE review_id = ? AND item_id = ?", review, item);
-  }
-  draft(review: ReviewId, item: ItemId): string {
-    return strOrNull(this.#get("SELECT text FROM draft WHERE review_id = ? AND item_id = ?", review, item)?.text) ?? "";
-  }
-  setDraft(review: ReviewId, item: ItemId, text: string): void {
-    if (text === "") this.#run("DELETE FROM draft WHERE review_id = ? AND item_id = ?", review, item);
-    else this.#run("INSERT INTO draft(review_id, item_id, text) VALUES (?, ?, ?) ON CONFLICT(review_id, item_id) DO UPDATE SET text = excluded.text", review, item, text);
   }
 
   // ---- threads ----
@@ -1025,12 +1032,13 @@ export class Store {
 
   // ---- comment chains ----
 
-  nextChainN(review: ReviewId): ChainN {
-    return ((numOrNull(this.#get("SELECT MAX(n) AS n FROM chain WHERE review_id = ?", review)?.n) ?? 0) + 1) as ChainN;
-  }
-  insertChain(c: NewChain): void {
-    const { item, section, quote, diff } = anchorColumns(c.anchor);
-    this.#run("INSERT INTO chain(review_id, n, item_id, section, quote, diff_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", c.review, c.n, item, section, quote, diff, c.createdAt);
+  /** Writes a chain with its first entry, numbered after the review's highest, and answers its number. The caller holds the transaction. */
+  insertChain(review: ReviewId, anchor: ChainAnchor, first: NewChainEntry, at: string): ChainN {
+    const n = ((numOrNull(this.#get("SELECT MAX(n) AS n FROM chain WHERE review_id = ?", review)?.n) ?? 0) + 1) as ChainN;
+    const { item, section, quote, diff } = anchorColumns(anchor);
+    this.#run("INSERT INTO chain(review_id, n, item_id, section, quote, diff_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", review, n, item, section, quote, diff, at);
+    this.insertChainEntry(review, n, first, at);
+    return n;
   }
   chain(review: ReviewId, n: ChainN): ChainRow | null {
     const r = this.#get("SELECT * FROM chain WHERE review_id = ? AND n = ?", review, n);

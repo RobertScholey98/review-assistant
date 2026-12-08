@@ -1,6 +1,6 @@
 ---
 name: use-review
-description: Write and keep current a Review Assistant review, a guide to everything on one branch that is not yet on another, as items the user approves or starts T3 threads from. Use when a turn starts with `[review]`; when asked to pick up a review thread; or when asked to write a review of a branch, or a review guide, in Review Assistant. The review is the guide the user judges the code from, and the verdicts are theirs. A request for findings on a diff or pull request is a code review, not this.
+description: Write and keep current a Review Assistant review, a guide to everything on one branch that is not yet on another, as items the user approves or comments on. Use when a turn starts with `[review]`; when asked to pick up a review thread; or when asked to write a review of a branch, or a review guide, in Review Assistant. The review is the guide the user judges the code from, and the verdicts are theirs. A request for findings on a diff or pull request is a code review, not this.
 ---
 
 # Use Review

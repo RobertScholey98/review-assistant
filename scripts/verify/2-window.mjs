@@ -2,8 +2,9 @@
 // It seeds the demo review, opens the window, takes the review's reading order away and gives it one, reads the sidebar
 // in that order, and starts the thread that tightens a review. It reads an item's skim layer and its folds, opens one
 // fold and finds it open on the next item and after a reload, opens a screenshot and a diff, reads a chapter, a title
-// and a screenshot whose words name code, and a shut fold's button as a screen reader hears it, starts a thread from an
-// item, commits on that thread's branch and merges it the way an agent would, and approves. It dives deeper from a
+// and a screenshot whose words name code, and a shut fold's button as a screen reader hears it, reads the verdict bar's
+// four buttons, commits on the branch of the thread the seed started from an item and merges it the way an agent would,
+// and approves. It dives deeper from a
 // selection, with the steps in dives.mjs, comments, with the steps in chains.mjs, and sends a round of requests to the
 // review's author, with the steps in rounds.mjs, asks in chains, with the steps in asks.mjs, and discusses chains in
 // disposable T3 threads, with the steps in discuss.mjs, and reads once that T3 gave a thread a worktree it did not ask
@@ -98,7 +99,7 @@ try {
   const card = page.locator(`[data-review-card="${seed.review}"]`);
   await card.locator("[data-card-threads]").waitFor();
   const cardThreads = `${await card.locator("[data-card-failed]").innerText()} · ${await card.locator("[data-card-threads]").innerText()}`;
-  if (cardThreads !== "1 couldn't start · 4 threads open") throw new Error(`the card says "${cardThreads}"`);
+  if (cardThreads !== "1 couldn't start · 5 threads open") throw new Error(`the card says "${cardThreads}"`);
   say("the card counts the threads that started, and the start that failed apart from them");
 
   const row = page.locator(`[data-review-row="${seed.review}"]`);
@@ -133,12 +134,12 @@ try {
   step = "what a chapter's card counts";
   /** What each chapter's card counts under its meter, in chapter order. A chapter still to come has no such line. */
   const chapterCounts = () => page.locator("[data-overview] [data-chapter-count]").allInnerTexts();
-  same(await chapterCounts(), ["1 of 4 approved · 2 in a thread · 1 changed · 6 files", "0 of 4 approved · 2 in a thread · 7 files"], "what the chapter cards count while git is read");
+  same(await chapterCounts(), ["1 of 4 approved · 2 in a thread · 1 changed · 6 files", "0 of 4 approved · 3 in a thread · 7 files"], "what the chapter cards count while git is read");
   say("a chapter's card counts its items and its files while git is read");
 
   const listed = page.locator('[data-overview] [data-section="threads"] [data-thread]');
   await listed.first().waitFor();
-  if ((await listed.count()) !== 5) throw new Error(`the overview lists ${await listed.count()} threads, not 5`);
+  if ((await listed.count()) !== 6) throw new Error(`the overview lists ${await listed.count()} threads, not 6`);
   await page.locator('[data-overview] [data-thread-purpose="generate"]').waitFor();
   const aheadLine = await listed.filter({ has: page.locator('[data-thread-item="retry-with-backoff"]') }).locator("[data-thread-line]").innerText();
   if (!/^owns changes on branch review\/r_\w+\/retry-with-backoff-\d+ · 1 commit ahead of ui\/refresh$/.test(aheadLine)) throw new Error(`the overview's line reads "${aheadLine}"`);
@@ -497,37 +498,45 @@ try {
   if (!/^Thread ".+" couldn't start: fake t3 failure: the server is not responding$/.test(refused)) throw new Error(`the failed start reads "${refused}"`);
   await foot.scrollIntoViewIfNeeded();
   await shot("9-thread-start-failed");
-  await foot.locator("[data-thread-retry]").click();
-  await foot.locator('[data-thread][data-phase="started"]').waitFor({ timeout: 15_000 });
-  say("a start that failed says why on its line, and Retry starts it");
-
-  // The thread the user starts, read through git alone: a commit on its branch, the merge, then a commit after the merge.
-  await openItem("dashboard-loading-and-failure");
-  const field = page.locator("[data-composer-field]");
-  const draft = await field.inputValue();
-  if (!draft.startsWith("The message says retry")) throw new Error(`the composer holds "${draft}", not the saved draft`);
-  say("the composer holds the draft saved earlier");
-
-  const before = t3.started().length;
   // T3 is held back while the line is read, and let go whatever the reading finds, or the app would wait on it for good.
   t3.setHold(["start"]);
   const starting = await (async () => {
-    await page.locator("[data-start-thread]").click();
+    await foot.locator("[data-thread-retry]").click();
     await foot.locator('[data-thread][data-phase="starting"]').waitFor();
     return lineText("starting");
   })().finally(() => t3.setHold([]));
   if (!/^Thread ".+" is starting in T3$/.test(starting)) throw new Error(`while T3 is starting it the line reads ${JSON.stringify(starting)}`);
   await foot.locator('[data-thread][data-phase="started"]').waitFor({ timeout: 15_000 });
-  const started = t3.started();
-  if (started.length !== before + 1) throw new Error(`T3 started ${started.length - before} threads, not 1`);
-  const mine = started.at(-1);
+  say("a start that failed says why on its line, and Retry shows it starting, then started");
+
+  // The thread the seed started on this item, read through git alone: a commit on its branch, the merge, then a commit after the merge.
+  await openItem("dashboard-loading-and-failure");
+  const mine = t3.started().find((s) => /\/dashboard-loading-and-failure-\d+$/.test(s.worktree?.branch ?? ""));
+  if (mine === undefined) throw new Error("the fake T3 started no worktree thread for dashboard-loading-and-failure");
   if (!/^\[review\] review r_\w+ · thread \d+ · item dashboard-loading-and-failure\n/.test(mine.message)) throw new Error(`the thread's first message is ${JSON.stringify(mine.message.slice(0, 120))}`);
-  if (mine.worktree === null) throw new Error("the thread started on the tip branch, not in a worktree");
   const branch = mine.worktree.branch;
+  await foot.locator('[data-thread][data-phase="started"]').waitFor();
   const fresh = await lineText("started");
-  if (!fresh.endsWith(`owns changes on branch ${branch} · no commits yet`)) throw new Error(`the new thread's line reads "${fresh}"`);
+  if (!fresh.endsWith(`owns changes on branch ${branch} · no commits yet`)) throw new Error(`the thread's line reads "${fresh}"`);
   await shot("10-thread-started");
-  say("Start thread shows the thread starting, then started with its branch");
+  say("a thread the item already has shows its line: the branch it owns, with no commits yet");
+
+  step = "the verdict bar";
+  const verdictBar = page.locator("[data-verdict-bar]");
+  same(
+    await verdictBar.locator("button").evaluateAll((buttons) => buttons.map((b) => b.textContent.trim())),
+    ["Previous", "Next", "Approve", "Approve and next"],
+    "the verdict bar's buttons",
+  );
+  same(await verdictBar.locator("textarea, input").count(), 0, "the text boxes in the verdict bar");
+  await verdictBar.scrollIntoViewIfNeeded();
+  await shot("verdict-bar");
+  await openItem("button-two-sizes");
+  await page.locator('[data-item-tags] [data-status="stale"]').waitFor();
+  same(await page.locator('[data-item-page] [data-section="threads"]').count(), 0, "the Threads sections on an item with no threads");
+  await openItem("dashboard-loading-and-failure");
+  await foot.locator('[data-thread][data-phase="started"]').waitFor();
+  say("the verdict bar holds Previous, Next, Approve and Approve and next and no text box, and an item with no threads has no Threads section");
 
   commitOnBranch(seed.repo, branch, "Add a Retry button to the failure state", (tree) => write(tree, "src/pages/Dashboard.tsx", "export function Dashboard() {\n  return <button>Retry</button>;\n}\n"));
   await foot.locator('[data-thread][data-thread-work="ahead"]').waitFor({ timeout: 30_000 });
@@ -874,12 +883,10 @@ try {
   if (!words.includes("A 4xx is the exception")) throw new Error(`the settled item's summary reads "${words}"`);
   await page.locator("[data-verdict-settled]").waitFor();
   const bar = page.locator("[data-verdict-bar]");
-  if (!(await bar.locator("[data-composer-field]").isDisabled())) throw new Error("the composer still takes words on a settled review");
-  if (!(await bar.locator("[data-start-thread]").isDisabled())) throw new Error("Start thread is still on for a settled review");
   if (!(await bar.locator("[data-approve]").isDisabled())) throw new Error("Approve is still on for a settled review");
   if ((await foot.locator("[data-thread-reopen], [data-thread-close], [data-thread-retry]").count()) !== 0) throw new Error("a settled review's thread offers Reopen, Close or Retry");
   await shot("21-item-settled");
-  say("a settled review's overview says so, offers Bring back and Delete and gives no file count on a chapter's card, and its items show their words with the verdict bar and the composer off");
+  say("a settled review's overview says so, offers Bring back and Delete and gives no file count on a chapter's card, and its items show their words with Approve off");
 
   step = "a settled item's layout";
   await openItem("spinner-busy-state");

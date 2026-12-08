@@ -378,8 +378,8 @@ t3.setFail(["start"]);
 await start("errors-say-what-failed", "Give 403 and 429 their own sentences.");
 t3.setFail(false);
 
-// Words the user typed and hasn't sent.
-await ui.act(id, { kind: "set_draft", item: "dashboard-loading-and-failure", text: "The message says retry and there's nothing to press. Add the button." });
+// In a thread that owns a branch cut from the tip as it now is, which verify:2 commits to and merges.
+await start("dashboard-loading-and-failure", "The message says retry and there's nothing to press. Add the button.");
 
 // A dive that landed. The user selected the cost under Risk, and the agent answered from the code at the tip, in the dive's
 // own thread.

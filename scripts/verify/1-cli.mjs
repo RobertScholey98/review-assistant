@@ -1133,6 +1133,47 @@ try {
     check("review import refuses a guide whose images aren't beside it, exit 2", strict.code === 2 && strict.stderr.includes("not beside it"), said(strict));
     const imported = cliJson(env, ["import", guide, "--project", repo, "--base", "main", "--tip", "feature", "--allow-missing-images"]);
     check("review import makes a new review from the guide", imported.result.ok && imported.result.data.items > 0 && imported.result.data.review.id !== id, JSON.stringify(imported.result));
+
+    // The guide's saved verdicts: a Needs change note comes in as a request about its whole item, in the open round, and
+    // the note on an approved item as a plain comment about it.
+    const [noted, approved] = (await ui.view(imported.result.data.review.id)).items.map((i) => i.id);
+    const verdictsDir = tempDir("review-verdicts-");
+    try {
+      const verdicts = join(verdictsDir, "verdicts.json");
+      const note = "Say why it tries three times.";
+      const kept = "Three is right.";
+      writeFileSync(verdicts, JSON.stringify({ [noted]: { state: "changes", note }, [approved]: { state: "approved", note: ` ${kept}\n` } }));
+      const withNotes = cli(env, ["import", guide, "--project", repo, "--base", "main", "--tip", "feature", "--allow-missing-images", "--verdicts", verdicts]);
+      const notedId = withNotes.stdout.split("\n").find((line) => /^r_\w+$/.test(line));
+      const open = notedId === undefined ? null : (await ui.view(notedId)).rounds.open.map((row) => [row.chain, row.item?.id, row.words]);
+      const chain = notedId === undefined ? null : (await ui.item(notedId, noted)).chains.map((c) => [c.anchor, c.state, c.entries.map((e) => [e.kind, e.text, e.round])]);
+      const comment = notedId === undefined ? null : (await ui.item(notedId, approved)).chains.map((c) => [c.anchor, c.state, c.entries.map((e) => [e.kind, e.text])]);
+      check(
+        "review import brings a Needs change note in as a request about the whole item, in the open round, keeps an approved item's note as a comment, and says how many of each",
+        withNotes.code === 0 &&
+          withNotes.stdout.includes(", 1 approved, 1 request in the open round, 1 comment kept\n") &&
+          JSON.stringify(open) === JSON.stringify([[1, noted, note]]) &&
+          JSON.stringify(chain) === JSON.stringify([[{ kind: "item", item: noted }, "open", [["request", note, null]]]]) &&
+          JSON.stringify(comment) === JSON.stringify([[{ kind: "item", item: approved }, "open", [["comment", kept]]]]),
+        `${said(withNotes)}\n${JSON.stringify({ open, chain, comment })}`,
+      );
+      writeFileSync(verdicts, JSON.stringify({ [noted]: { state: "changes", note: "x".repeat(4001) } }));
+      const tooLong = cli(env, ["import", guide, "--project", repo, "--base", "main", "--tip", "feature", "--allow-missing-images", "--verdicts", verdicts]);
+      check(
+        "review import refuses a Needs change note longer than a request, naming its item, exit 2",
+        tooLong.code === 2 && tooLong.stderr.includes(`the Needs change note on item ${noted} is 4,001 characters, and a request is at most 4,000`),
+        said(tooLong),
+      );
+      writeFileSync(verdicts, JSON.stringify({ [approved]: { state: "none", note: "y".repeat(4001) } }));
+      const tooLongComment = cli(env, ["import", guide, "--project", repo, "--base", "main", "--tip", "feature", "--allow-missing-images", "--verdicts", verdicts]);
+      check(
+        "review import refuses any other note longer than a comment, naming its item, exit 2",
+        tooLongComment.code === 2 && tooLongComment.stderr.includes(`the note on item ${approved} is 4,001 characters, and a comment is at most 4,000`),
+        said(tooLongComment),
+      );
+    } finally {
+      removeQuietly(verdictsDir);
+    }
   } else console.log("skip  review import (test/fixtures/guide.html is not there)");
 
   // ---- with no server running, the CLI starts one ----

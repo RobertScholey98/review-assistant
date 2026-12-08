@@ -23,7 +23,7 @@ import type { Act } from "./Threads";
 import { useNow } from "./time";
 import { ReviewBar, TopBar } from "./TopBar";
 import type { TreeFilter } from "./tree";
-import { VerdictBar, VerdictBarSkeleton, type VerdictHandle } from "./VerdictBar";
+import { VerdictBar, VerdictBarSkeleton } from "./VerdictBar";
 import { stepViewer, Viewer, type ViewerState } from "./Viewer";
 import { closeTab, dropTabs, followItem, itemDiffs, NO_TABS, openTab, replaceTab, shownTab, type ViewerTabs } from "./viewerTabs";
 
@@ -131,9 +131,7 @@ export function ReviewWorkspace({
   const settled = view !== null && view.review.settledAt !== null;
   const loaded = useRef(false);
   const scroller = useRef<HTMLDivElement>(null);
-  const verdict = useRef<VerdictHandle>(null);
   const dives = useRef<DiveHandle>(null);
-  const reveal = useRef(false);
   /** The chain asked to open, on its item, until that item's page meets the ask or drops it. */
   const [chainAsked, setChainAsked] = useState<{ readonly item: ItemId; readonly n: ChainN } | null>(null);
   const now = useNow();
@@ -198,8 +196,6 @@ export function ReviewWorkspace({
     [api, reviewId],
   );
   const refreshItem = useCallback(() => setItemTurn((n) => n + 1), []);
-  // A draft is kept without a notice or a refetch: losing one is no reason to interrupt the user mid-sentence.
-  const saveDraft = useCallback((target: ItemId, text: string) => void api.act(reviewId, { kind: "set_draft", item: target, text }), [api, reviewId]);
 
   // Git is asked for news on focus and every so often. The server tells the window of anything it finds.
   useEffect(() => {
@@ -224,13 +220,6 @@ export function ReviewWorkspace({
   useLayoutEffect(() => {
     scroller.current?.scrollTo({ top: 0 });
   }, [itemId, page.kind]);
-
-  // A thread the user just started is brought into view once the item shows it.
-  useEffect(() => {
-    if (!reveal.current || shown === null || shown.threads.length === 0) return;
-    reveal.current = false;
-    scroller.current?.querySelector("[data-section='threads']")?.scrollIntoView({ block: "start", behavior: "smooth" });
-  }, [shown]);
 
   // An item rewritten while the user is on it says so, since its words change under them without a click.
   const seen = useRef<{ readonly id: ItemId; readonly n: number } | null>(null);
@@ -304,10 +293,7 @@ export function ReviewWorkspace({
       else if (key === "n" && nextOpen !== null) go(nextOpen.id);
       else if (settled) return;
       else if (key === "a" && shown !== null) void approveNext();
-      else if (key === "t" && shown !== null) {
-        e.preventDefault();
-        verdict.current?.focus();
-      } else if (key === "d" && dives.current?.start() === true) e.preventDefault();
+      else if (key === "d" && dives.current?.start() === true) e.preventDefault();
       else if (key === "c" && shown !== null) {
         // With no selection, C puts the caret in the box for a comment on the whole item.
         e.preventDefault();
@@ -443,18 +429,12 @@ export function ReviewWorkspace({
           <ItemPage api={api} review={view} item={shown} now={now} act={act} tell={tell} refresh={refreshItem} showNotice={showNotice} dives={dives} viewer={viewer} onViewer={showView} onAllDiffs={() => setTabs({ open: itemDiffs(shown), active: 0 })} chainAsked={chainAsked?.item === shown.id ? chainAsked.n : null} onChainAsked={chainAskedDone} onChain={openChain} onItem={go} onShift={setShift} mode={mode} openFolds={prefs.folds} onFold={setFold} position={position} />,
         )}
         <VerdictBar
-          key={shown.id}
-          ref={verdict}
           review={view}
           item={shown}
           act={act}
-          saveDraft={(text) => saveDraft(shown.id, text)}
-          mode={mode}
-          onMode={setMode}
           onPrevious={before === undefined ? null : () => go(before.id)}
           onNext={after === undefined ? null : () => go(after.id)}
           onApproveNext={() => void approveNext()}
-          onStarted={() => (reveal.current = true)}
           column={moved}
         />
       </>

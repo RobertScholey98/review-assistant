@@ -12,7 +12,7 @@ A second run of 2026-11-21, against the same `t3 v0.1.12-nightly.20261120.5009`,
 
 The bridge runs three commands:
 
-1. `t3 thread start`, when the user starts a thread or a dive, presses Discuss in T3 in a comment chain, and when a round finds the review with no author or with one T3 no longer has. It starts the thread and prints its id.
+1. `t3 thread start`, when the user starts a thread from the overview or from an item whose words are behind the code, or a dive, presses Discuss in T3 in a comment chain, and when a round finds the review with no author or with one T3 no longer has. It starts the thread and prints its id.
 2. `t3 thread show`, for two things. One is a thread's link. For a review thread and a chain's disposable thread it runs right after a start that succeeded, when an agent attaches its own thread with `review new --thread`, and again each time the app starts for a thread that still has no link. The other is the status of a dive's thread while the dive is in progress, which also gives the dive its link, and of the review's author while a round it was sent owes replies.
 3. `t3 thread send`, for every message a thread gets after its first. Settling a review sends one to each T3 thread the settle closes. A dive's thread is sent the user's answers and words, a retry, and the message that says the dive was dropped. The review's author is sent each round.
 

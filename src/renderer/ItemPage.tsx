@@ -332,7 +332,7 @@ export function ItemPage({
   onChain: (item: ItemId, n: ChainN) => void;
   onItem: (item: ItemId) => void;
   onShift: (shift: PageShift) => void;
-  /** The mode the composer is on, which a thread started from a banner takes. */
+  /** The mode the overview's composer is on, which a thread started from a banner takes. */
   mode: ThreadMode;
   /** The folds the user has open, on this item and every other. */
   openFolds: readonly FoldId[];
@@ -505,7 +505,7 @@ export function ItemPage({
             }
             data-banner="stale"
           >
-            <p>Later commits touched this item's files after you approved it, {ago(item.approval.at, now)}. Look again, then approve it or start a thread.</p>
+            <p>Later commits touched this item's files after you approved it, {ago(item.approval.at, now)}. Look again, then approve it or say what should change in Comments.</p>
           </Callout>
         )}
         {item.freshness === "behind" && (

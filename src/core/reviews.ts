@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { dirname, join, resolve, sep } from "node:path";
 import { Asks } from "./asks";
 import { Chains } from "./chains";
-import { Dives, SETTLED_REFUSAL } from "./dives";
+import { Dives, SETTLED_REFUSAL, WORDS_MAX } from "./dives";
 import { Disposables } from "./disposables";
 import { fingerprint, Git } from "./git";
 import { CLOSED_BEFORE_START, Lanes, Tells } from "./lanes";
@@ -117,7 +117,6 @@ const GIT_WATCH_MS = 5000;
 const WATCHED_MS = 120_000;
 const NOTE_MAX = 500;
 const TITLE_MAX = 200;
-const DRAFT_MAX = 20_000;
 const BLOB_MAX_BYTES = 32 * 1024 * 1024;
 const IMAGE_MIMES = new Set(Object.values(IMAGE_TYPES));
 /** What the t3 CLI says of a folder that is in no project it knows. */
@@ -732,7 +731,6 @@ export class Reviews {
       status: listing.status,
       files: content.files.map((path) => ({ path, change: byPath.get(path) ?? null })),
       threads: [...threads.filter((t) => isOpen(t.phase.kind)), ...threads.filter((t) => !isOpen(t.phase.kind))],
-      draft: this.#store.draft(id, itemId),
       dives: this.#dives.views(review, itemId, live),
       lastDive: this.#store.lastDiveN(id),
       chains: this.#chains.views(
@@ -1219,10 +1217,7 @@ export class Reviews {
         const live = await this.#liveOf(review, project, true);
         const started = this.#start(review, project, live, action.scope, message, action.mode);
         if (!started.ok) return started;
-        this.#store.transaction(() => {
-          this.#store.setPref("thread.mode", action.mode);
-          if (action.scope.kind === "item") this.#store.setDraft(id, action.scope.item, "");
-        });
+        this.#store.setPref("thread.mode", action.mode);
         this.#changed(id);
         return ok(null);
       }
@@ -1275,11 +1270,6 @@ export class Reviews {
       }
       case "check": {
         if (review.settledAt === null) await this.#liveOf(review, project, true);
-        return ok(null);
-      }
-      case "set_draft": {
-        if (this.#store.item(id, action.item) === null) return fail("not_found", `review ${id} has no item ${action.item}`);
-        this.#store.setDraft(id, action.item, action.text.slice(0, DRAFT_MAX));
         return ok(null);
       }
       case "set_refs": {
@@ -1833,6 +1823,19 @@ export class Reviews {
     const ids = new Set(copy.items.map((i) => i.id));
     const issues = this.#storeIssues(copy, [], ids);
     if (issues.length > 0) return { ok: false, error: { code: "validation_failed", message: `${issues.length} problem${issues.length === 1 ? "" : "s"} in the guide`, issues } };
+    // Every note comes in as a chain about its whole item: a Needs change note as a request in the open round, and any
+    // other as a plain comment, so no words the user wrote are lost.
+    const notes: { readonly item: ItemId; readonly kind: "request" | "comment"; readonly text: string }[] = [];
+    for (const verdict of input.verdicts) {
+      const text = verdict.note.trim();
+      if (text === "" || !ids.has(verdict.item)) continue;
+      const kind = verdict.state === "changes" ? "request" : "comment";
+      if (text.length > WORDS_MAX) {
+        const what = kind === "request" ? "Needs change note" : "note";
+        return fail("usage", `the ${what} on item ${verdict.item} is ${text.length.toLocaleString("en-GB")} characters, and a ${kind} is at most ${WORDS_MAX.toLocaleString("en-GB")}`);
+      }
+      notes.push({ item: verdict.item, kind, text });
+    }
 
     const review: ReviewSummary = { id: newReviewId(), projectId: project.id, title, base: input.base, tip: input.tip, createdAt: this.#at(), settledAt: null };
     const repo = project.repoPath;
@@ -1853,7 +1856,6 @@ export class Reviews {
     const position = new Map(order.map((item, index) => [item, index]));
     const files = new Map(copy.items.map((i) => [i.id, i.content.files]));
     let approved = 0;
-    let drafts = 0;
     const at = review.createdAt;
     this.#store.transaction(() => {
       this.#store.insertReview(review);
@@ -1874,19 +1876,13 @@ export class Reviews {
       }
       for (const verdict of input.verdicts) {
         const itemFiles = files.get(verdict.item);
-        if (itemFiles === undefined) continue;
-        if (verdict.state === "approved") {
-          this.#store.setVerdict(review.id, verdict.item, blobsAt === null ? null : fingerprint(itemFiles, blobsAt), at);
-          approved += 1;
-        }
-        // What the user wrote in the guide's note box waits in the item's composer, one press from being a thread.
-        if (verdict.note.trim() !== "") {
-          this.#store.setDraft(review.id, verdict.item, verdict.note.trim().slice(0, DRAFT_MAX));
-          drafts += 1;
-        }
+        if (itemFiles === undefined || verdict.state !== "approved") continue;
+        this.#store.setVerdict(review.id, verdict.item, blobsAt === null ? null : fingerprint(itemFiles, blobsAt), at);
+        approved += 1;
       }
+      for (const note of notes) this.#store.insertChain(review.id, { kind: "item", item: note.item }, { kind: note.kind, text: note.text }, at);
     });
     this.#changed(review.id);
-    return ok({ review, items: copy.items.length, approved, drafts, warnings: [...copy.warnings, ...unplacedWarnings(path, order)] });
+    return ok({ review, items: copy.items.length, approved, requests: notes.filter((n) => n.kind === "request").length, comments: notes.filter((n) => n.kind === "comment").length, warnings: [...copy.warnings, ...unplacedWarnings(path, order)] });
   }
 }

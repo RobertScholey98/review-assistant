@@ -136,7 +136,6 @@ const ACTIONS: { readonly [K in UserAction["kind"]]: z.ZodType<Extract<UserActio
   close_thread: z.strictObject({ kind: z.literal("close_thread"), thread: threadN }),
   reopen_thread: z.strictObject({ kind: z.literal("reopen_thread"), thread: threadN }),
   check: z.strictObject({ kind: z.literal("check") }),
-  set_draft: z.strictObject({ kind: z.literal("set_draft"), item: itemId, text: z.string() }),
   set_refs: z.strictObject({ kind: z.literal("set_refs"), base: z.string(), tip: z.string() }),
   rename: z.strictObject({ kind: z.literal("rename"), title: z.string() }),
   settle: z.strictObject({ kind: z.literal("settle"), settled: z.boolean() }),
