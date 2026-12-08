@@ -366,15 +366,15 @@ describe("a database from v0.1", () => {
       [[8, "worktree", ITEM_THREAD.branch]],
     ]);
 
-    // The store still takes a new thread, with its link, and each of the user's actions on an old one.
+    // An old thread whose start failed still starts, with its link, and each of the user's actions works on an old one.
     bridge.linkAnswers = true;
-    const started = await service.act(REVIEW, { kind: "start_thread", scope: { kind: "review", purpose: "general" }, message: "Eight.", mode: "tip" });
+    const started = await service.act(REVIEW, { kind: "retry_start", thread: 4 as ThreadN });
     expect(started.ok).toBe(true);
     await service.idle();
     const closed = await service.act(REVIEW, { kind: "close_thread", thread: 1 as ThreadN });
     const NEW_LINK = "https://app.t3.codes/threads/fake/f0000000-0000-4000-8000-000000000001";
-    expect(closed.ok && closed.data.threads.map((t) => [t.n, t.phase.kind, t.link]).filter(([n]) => n === 9 || n === 1)).toEqual([
-      [9, "started", NEW_LINK],
+    expect(closed.ok && closed.data.threads.map((t) => [t.n, t.phase.kind, t.link]).filter(([n]) => n === 4 || n === 1)).toEqual([
+      [4, "started", NEW_LINK],
       [1, "closed", LINK],
     ]);
     service.close();
@@ -423,12 +423,11 @@ describe("a database from v0.1", () => {
       [1, LINK],
       [2, null],
       [3, null],
-      [4, null],
+      [4, NEW_LINK],
       [5, null],
       [6, null],
       [7, null],
       [8, null],
-      [9, NEW_LINK],
     ]);
     // What the migration had no business with is as it was, column for column.
     expect(db.prepare("SELECT * FROM thread WHERE n = 8").get()).toEqual({ ...ITEM_THREAD, link: null, settles: 0 });
@@ -446,7 +445,7 @@ describe("a database from v0.1", () => {
     service = open(home);
     const again = await service.view(REVIEW);
     expect(again.ok && again.data.threads.map((t) => [t.n, t.link]).filter(([, link]) => link !== null)).toEqual([
-      [9, NEW_LINK],
+      [4, NEW_LINK],
       [1, LINK],
     ]);
     service.close();

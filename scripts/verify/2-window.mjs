@@ -1,14 +1,16 @@
 // npm run verify:2 — the Electron app, on a temp home, against its real server, a real git repo and the fake T3.
 // It seeds the demo review, opens the window, takes the review's reading order away and gives it one, reads the sidebar
-// in that order, and starts the thread that tightens a review. It reads an item's skim layer and its folds, opens one
+// in that order, and reads the offer to tighten a review. It reads an item's skim layer and its folds, opens one
 // fold and finds it open on the next item and after a reload, opens a screenshot and a diff, reads a chapter, a title
 // and a screenshot whose words name code, and a shut fold's button as a screen reader hears it, reads the verdict bar's
 // four buttons, commits on the branch of the thread the seed started from an item and merges it the way an agent would,
 // and approves. It dives deeper from a
 // selection, with the steps in dives.mjs, comments, with the steps in chains.mjs, and sends a round of requests to the
 // review's author, with the steps in rounds.mjs, asks in chains, with the steps in asks.mjs, and discusses chains in
-// disposable T3 threads, with the steps in discuss.mjs, and reads once that T3 gave a thread a worktree it did not ask
-// for, with the notice standing through a step that raises its own. Then it settles the review from its card, reads it settled,
+// disposable T3 threads, with the steps in discuss.mjs, comments on the whole review and sends a sync and a tighten, with
+// the steps in chores.mjs, and reads once that T3 gave a thread a worktree it did not ask for, with the notice standing
+// through a step that raises its own. A thread an earlier version started to cover new files still shows its line, and
+// Retry starts it. Then it settles the review from its card, reads it settled,
 // brings it back, settles it again from its overview and deletes it, and last has a card suggest settling a review
 // whose tip the base holds. Screenshots go to test-results/verify-2/.
 // It prints VERIFIED, or exits non-zero with what failed. Any error or warning the window logs fails it.
@@ -19,10 +21,11 @@ import { _electron as electron } from "playwright";
 import { fakeT3 } from "../../test/fake-t3/control.mjs";
 import { askSteps, settledAsks } from "./asks.mjs";
 import { chainSteps, settledChains } from "./chains.mjs";
+import { choreSteps } from "./chores.mjs";
 import { DISCUSS_ITEM, discussSteps, settledDiscuss } from "./discuss.mjs";
 import { diveSteps, settledDives } from "./dives.mjs";
 import { roundSteps, settledRounds } from "./rounds.mjs";
-import { cli, cliJson, commitOnBranch, git, readJson, removeQuietly, requireBuilt, root, runEnv, tempDir, write } from "../lib/harness.mjs";
+import { cli, cliJson, commitOnBranch, git, OLD_START_ERROR, readJson, removeQuietly, requireBuilt, root, runEnv, storeOldThread, tempDir, write } from "../lib/harness.mjs";
 
 requireBuilt("dist/cli/main.js", "dist/server/headless.js", "dist/electron/main.cjs", "dist/renderer/index.html");
 const out = join(root, "test-results", "verify-2");
@@ -192,7 +195,6 @@ try {
   };
   const offer = page.locator('[data-overview] [data-banner="tighten"]');
   const offered = () => offer.locator("p[data-callout-tone]").innerText();
-  const tightening = (phase) => page.locator(`[data-overview] [data-section="threads"] [data-thread][data-phase="${phase}"]`).filter({ has: page.locator('[data-thread-purpose="tighten"]') });
 
   step = "In order on a review with no reading order";
   same([await inOrder.getAttribute("aria-checked"), await inOrder.getAttribute("aria-disabled")], ["false", null], "the switch on the seeded review, which has a reading order");
@@ -217,38 +219,31 @@ try {
   await reads(offered, "2 items need tightening, and there is no reading order", "the offer to tighten");
   same(
     await offer.locator("[data-tighten-wait]").innerText(),
-    "The thread that writes this review is still open, and it writes the reading order last. If it is still at work, let it finish first.",
+    "The author is still writing this review, and writes the reading order last. If it is still at work, let it finish before you tighten.",
     "what the offer says of the thread that writes the review",
   );
-  const startTighten = offer.locator("[data-start-tighten]");
-  if ((await startTighten.innerText()) !== "Start a thread to tighten it") throw new Error(`the offer's button reads "${await startTighten.innerText()}"`);
-  const startsBefore = t3.started().length;
-  await startTighten.click();
-  await offer.locator("[data-tighten-started]").waitFor({ timeout: 10_000 });
-  const tightenNote = await offer.locator("[data-tighten-started]").innerText();
-  if (tightenNote !== "A thread was started to tighten it.") throw new Error(`the offer's note reads "${tightenNote}"`);
-  if (!(await startTighten.isEnabled())) throw new Error("the action to tighten the review went away once a thread was started");
-  await tightening("started").waitFor({ timeout: 15_000 });
-  const purpose = await tightening("started").locator("[data-thread-purpose]").innerText();
-  if (purpose !== "To tighten the review") throw new Error(`the thread's purpose reads "${purpose}"`);
-  const closeTighten = await tightening("started").locator("[data-thread-close]").getAttribute("aria-label");
-  if (closeTighten !== 'Close thread "Tighten the review: Storefront UI refresh"') throw new Error(`the thread's Close button is named "${closeTighten}"`);
-  const tighten = t3.started().at(-1);
-  // T3 is given the title without its colon, which a command line can't carry.
-  if (t3.started().length !== startsBefore + 1 || tighten.title !== "Tighten the review Storefront UI refresh") throw new Error(`T3 started ${t3.started().length - startsBefore} threads, the last titled "${tighten.title}"`);
-  if (!/^\[review\] review r_\w+ · thread \d+ · tighten$/.test(tighten.message.split("\n")[0])) throw new Error(`the thread's first line is ${JSON.stringify(tighten.message.split("\n")[0])}`);
+  same(
+    [await offer.getAttribute("data-tighten"), await offer.locator("[data-tighten-why]").innerText(), await offer.locator("[data-send-tighten]").innerText()],
+    [
+      "offered",
+      "Some items run past the length limits or use words the review's writing rules ban, and nothing says what order to read them in. Tighten asks the author to rewrite those items and write the order.",
+      "Tighten",
+    ],
+    "the offer to tighten a review with long items and no reading order",
+  );
   await offer.scrollIntoViewIfNeeded();
-  await shot("3e-tighten-started");
-  say("the overview offers a thread to tighten a review with long items and no reading order, and starting one sends T3 a first line that ends · tighten");
+  await shot("3e-tighten-offered");
+  say("the overview's banner says what is wrong with a review with long items and no reading order, and offers Tighten");
 
   step = "In order once the review has a reading order";
-  // The thread writes the reading order, and leaves one item out of it.
+  // The author writes the reading order, and leaves one item out of it.
+  const author = writerLink.split("/").at(-1);
   const order = [
     { why: "Same failed-request path", items: ["dashboard-loading-and-failure", "retry-with-backoff", "errors-say-what-failed"] },
     { why: "Tokens the rest uses", items: ["colour-tokens", "spinner-busy-state"] },
     { why: "Components built on them", items: ["card-own-header", "button-two-sizes"] },
   ];
-  const ordered = commitPath(order, { ...env, T3CODE_THREAD_ID: tighten.thread });
+  const ordered = commitPath(order, { ...env, T3CODE_THREAD_ID: author });
   same(
     ordered.warnings.filter((w) => w.code === "unplaced_item").map((w) => w.message),
     ["no group of the reading order names toast-becomes-notice; add it to a group of review.json's path"],
@@ -296,9 +291,6 @@ try {
   await inOrder.click();
   await page.locator("[data-chapters]").waitFor();
   same([await inOrder.getAttribute("aria-checked"), await page.locator("[data-path-group]").count()], ["false", 0], "the sidebar with In order off again");
-  // The thread has done what it was started for. The user closes it, so the steps below count the threads the seed made.
-  await tightening("started").locator("[data-thread-close]").click();
-  await tightening("started").waitFor({ state: "detached" });
   say("the choice to read in order outlasts a reload, and turning it off brings the chapters back");
 
   /** The threads block at the foot of the item on the page. */
@@ -609,19 +601,36 @@ try {
   await page.locator("[data-viewer]").waitFor({ state: "detached" });
   say("the file map lists an item under its file by a title that is one plain line");
 
+  step = "the banner of changed files no item covers";
   await page.locator("[data-review-panel-head] [data-overview]").click();
   const banner = page.locator('[data-overview] [data-banner="uncovered"]');
-  await banner.locator("[data-start-cover]").click();
-  await banner.locator("[data-cover-started]").waitFor({ timeout: 10_000 });
-  const covering = await banner.locator("[data-cover-started]").innerText();
-  if (covering !== "A thread was started to cover them.") throw new Error(`the uncovered files' note reads "${covering}"`);
-  if (!(await banner.locator("[data-start-cover]").isEnabled())) throw new Error("the action to cover the files went away once a thread was started");
-  await shot("15-cover-started");
-  say("a thread started to cover new files is said as that, and the action stays");
+  await banner.waitFor();
+  const context = cliJson(env, ["context", seed.review]);
+  if (!context.result.ok) throw new Error(`review context: ${JSON.stringify(context.result)}`);
+  const uncovered = context.result.data.uncovered.length;
+  same(
+    [await banner.locator("p").allInnerTexts(), await banner.locator("button").allInnerTexts()],
+    [[`${uncovered} changed files aren't covered by any item`, "They changed on ui/refresh after the review was written, or were left out of it. Nothing here describes them yet.", "Sync in the sidebar asks the author to cover them."], ["Show them"]],
+    "the banner of uncovered files",
+  );
+  say("the banner of uncovered files sends the user to Sync in the sidebar, and offers no thread");
 
+  step = "a thread an earlier version started to cover new files";
+  // That version started a thread to cover them from this banner, in a worktree of its own by default. Its start failed
+  // as the app closed, and it is read on a fresh load.
+  storeOldThread(seed.home, seed.review, { scope: { kind: "review", purpose: "cover" }, title: "Cover new changes: Storefront UI refresh", message: "", mode: "worktree" });
+  await page.reload();
+  await page.locator(`[data-review-card="${seed.review}"] [data-card-open]`).click();
+  await page.locator("[data-overview]").first().waitFor();
   const reviewThreads = page.locator('[data-overview] [data-section="threads"]');
   const coverLine = (phase) => reviewThreads.locator(`[data-thread][data-phase="${phase}"]`).filter({ has: page.locator('[data-thread-purpose="cover"]') });
+  await coverLine("start_failed").waitFor({ timeout: 15_000 });
+  const failedLine = await coverLine("start_failed").locator("[data-thread-line]").innerText();
+  if (!failedLine.includes(OLD_START_ERROR)) throw new Error(`the old thread's line reads "${failedLine}"`);
+  await coverLine("start_failed").locator("[data-thread-retry]").click();
   await coverLine("started").waitFor({ timeout: 15_000 });
+  await shot("15-old-cover-thread");
+  say("a thread an earlier version started to cover new files still shows its line, and Retry starts it");
   const closeName = await coverLine("started").locator("[data-thread-close]").getAttribute("aria-label");
   if (closeName !== 'Close thread "Cover new changes: Storefront UI refresh"') throw new Error(`the Close button is named "${closeName}"`);
   await coverLine("started").locator("[data-thread-close]").click();
@@ -642,11 +651,13 @@ try {
   if (writing !== "A thread was started to write it") throw new Error(`the card of a review with no items reads "${writing}"`);
   await written.locator("[data-card-open]").click();
   await page.locator("[data-overview] [data-review-empty]").waitFor();
-  if (!(await page.locator("[data-review-empty] [data-start-generate]").isEnabled())) throw new Error("a review with no items lost its action once a thread was started");
+  const emptyWords = await page.locator("[data-review-empty]").innerText();
+  if (!/^This review has no items yet\nAn agent writes them from the diff: the thread the New review dialog started, or one where you run \/use-review in T3 on \S+\.$/.test(emptyWords)) throw new Error(`a review with no items reads ${JSON.stringify(emptyWords)}`);
+  same(await page.locator("[data-review-empty] button").count(), 0, "the buttons of a review with no items");
   const heading = await page.locator('[data-overview] [data-section="threads"]').getByRole("heading").first().innerText();
   if (heading !== "A thread was started to write this review") throw new Error(`the threads of a review with no items are headed "${heading}"`);
   await shot("17-no-items");
-  say("a review with no items says a thread was started to write it, and still offers to start one");
+  say("a review with no items says a thread was started to write it, and who writes its items, with no button");
 
   // ---- settling ----
   const goHome = async () => {
@@ -691,6 +702,9 @@ try {
 
   // ---- Discuss in T3 ----
   const discussed = await discussSteps({ app, page, t3, seed, shot, say, same, openItem, at: (text) => (step = text) });
+
+  // ---- the review's other work: comments on the whole of it, Sync and Tighten ----
+  await choreSteps({ page, t3, seed, env, shot, say, at: (text) => (step = text), same, openItem, openReview });
 
   // ---- a worktree T3 gave a thread that asked for none ----
   step = "the notice that T3 gave a thread a worktree";
@@ -927,15 +941,15 @@ try {
   await page.locator('[data-overview] [data-banner="uncovered"]').waitFor({ timeout: 10_000 });
   const fold = reviewThreads.locator("[data-closed-threads]");
   const foldText = (await fold.innerText()).trim();
-  if (foldText !== "3 closed threads") throw new Error(`the overview's fold reads "${foldText}"`);
+  if (foldText !== "2 closed threads") throw new Error(`the overview's fold reads "${foldText}"`);
   await fold.click();
-  for (const purpose of ["generate", "tighten", "cover"]) {
+  for (const purpose of ["generate", "cover"]) {
     await reviewThreads.locator('[data-thread][data-phase="closed"]').filter({ has: page.locator(`[data-thread-purpose="${purpose}"]`) }).locator("[data-thread-reopen]").waitFor();
   }
   if ((await reviewThreads.locator('[data-thread]:not([data-phase="closed"])').count()) !== 0) throw new Error("bringing the review back reopened a thread");
   if (t3.sent().length !== sentAfter) throw new Error(`bringing the review back sent T3 ${t3.sent().length - sentAfter} more messages`);
   await shot("22-brought-back");
-  say("Bring back reads git for the review again, leaves the review's own three threads behind the closed fold, and sends nothing");
+  say("Bring back reads git for the review again, leaves the review's own two threads behind the closed fold, and sends nothing");
 
   step = "settling the open review, and deleting it";
   await page.locator("[data-overview] [data-settle-review]").click();

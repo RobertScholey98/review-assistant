@@ -78,10 +78,6 @@ export function failedTitle(action: UserAction | Step): string {
       return "Couldn't approve the item";
     case "unapprove":
       return "Couldn't take the approval back";
-    case "start_thread":
-      return "Couldn't start the thread";
-    case "update_all":
-      return "Couldn't start the threads";
     case "retry_start":
       return "Couldn't start the thread again";
     case "close_thread":

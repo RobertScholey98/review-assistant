@@ -111,7 +111,7 @@ export async function roundSteps({ app, page, t3, seed, env, shot, say, at, same
   same([await popup.locator("[data-rounds-empty]").innerText(), await popup.locator("[data-underway]").count()], [EMPTY, 0], "the dropdown with nothing in it");
   await closeMenu();
   await reads(async () => [await count.innerText(), await send.isDisabled()], ["0", true], "Send changes with an empty round");
-  same(await blockedHint(), "Nothing to send. Comment on the item's words and press Request change", "Send changes' hint with an empty round");
+  same(await blockedHint(), "Nothing to send. Comment on the item's words and press Request change.", "Send changes' hint with an empty round");
   await say("taking every chain out of the open round empties the dropdown, which says how to make a request, and Send changes is off with a hint that says why");
 
   at("two chains on one item");

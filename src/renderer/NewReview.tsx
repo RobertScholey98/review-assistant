@@ -11,7 +11,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import type { RepoInfo, ReviewId } from "../core/types";
 import type { Api } from "./api";
-import { sendOnChord } from "./Composer";
+import { sendOnChord } from "./sendOnChord";
 
 /** How long the folder box rests before the folder is read, so each keystroke of a typed path isn't a git call. */
 const READ_MS = 400;

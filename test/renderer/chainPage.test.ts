@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { AskStatus, ChainEntry, DisposableThread, ChainN, ChainView, ItemId, RoundChain, RoundN, RoundStatus, RoundView, ThreadN } from "../../src/core/types";
+import type { AskStatus, ChainEntry, ChoreRound, DisposableThread, ChainN, ChainView, ItemId, ReviewView, RoundChain, RoundN, RoundStatus, RoundView, ThreadN } from "../../src/core/types";
 import {
+  aboutWhole,
   addedLine,
   anchorOf,
   askLine,
@@ -24,6 +25,7 @@ import {
   repliedChains,
   repliedTitle,
   replyNews,
+  retryBlocked,
   roundBlocked,
   roundGroups,
   roundsLook,
@@ -31,7 +33,12 @@ import {
   shiftReport,
   stack,
   startedLine,
+  syncCount,
+  syncRow,
+  tightenOffer,
   underwayLine,
+  underwayRounds,
+  underwayTitle,
 } from "../../src/renderer/chainPage";
 import { failedTitle } from "../../src/renderer/notice";
 
@@ -217,8 +224,22 @@ describe("chainName", () => {
     expect(chainName({ anchor: { kind: "section", item, section: "risk", quote: "Anything that still reads\n--indigo gets nothing." }, entries: [request] })).toBe('comment on "Anything that still reads --indigo gets nothing."');
   });
 
-  it("names a chain about the whole item by its first words", () => {
-    expect(chainName({ anchor: { kind: "item", item }, entries: [request] })).toBe('comment "Give the chart bars a token of their own, so dark mode stop…"');
+  it("names a chain about the whole item or the whole review by its first words", () => {
+    expect([chainName({ anchor: { kind: "item", item }, entries: [request] }), chainName({ anchor: { kind: "review" }, entries: [request] })]).toEqual([
+      'comment "Give the chart bars a token of their own, so dark mode stop…"',
+      'comment "Give the chart bars a token of their own, so dark mode stop…"',
+    ]);
+  });
+});
+
+describe("aboutWhole", () => {
+  it("is true of a chain about the whole item or review, and false of one on a selection", () => {
+    expect([
+      aboutWhole({ kind: "item", item }),
+      aboutWhole({ kind: "review" }),
+      aboutWhole({ kind: "section", item, section: "risk", quote: "x" }),
+      aboutWhole({ kind: "diff", item, diff: { file: "src/a.ts", lines: null }, quote: "x" }),
+    ]).toEqual([true, true, false, false]);
   });
 });
 
@@ -249,8 +270,8 @@ describe("draftKey", () => {
     expect(draftKey({ kind: "diff", item, diff: { file: "src/a.ts", lines: null }, quote: "x" })).toBe("diff colour-tokens src/a.ts file x");
   });
 
-  it("keeps a chain's next words by its number, and the whole item's by the item", () => {
-    expect([draftKey({ kind: "chain", n: 7 as ChainN }), draftKey({ kind: "item", item })]).toEqual(["chain 7", "item colour-tokens"]);
+  it("keeps a chain's next words by its number, the whole item's by the item, and the whole review's once", () => {
+    expect([draftKey({ kind: "chain", n: 7 as ChainN }), draftKey({ kind: "item", item }), draftKey({ kind: "review" })]).toEqual(["chain 7", "item colour-tokens", "review"]);
   });
 });
 
@@ -515,9 +536,34 @@ describe("chainRoundLine", () => {
 describe("underwayLine", () => {
   const row = (chain: number, state: RoundChain["state"], owed: boolean): RoundChain => ({ chain: chain as ChainN, item: { id: item, title: "Colour tokens" }, words: "Say why.", state, owed });
   const chains = [row(1, "open", true), row(2, "waiting", false), row(3, "approved", false), row(4, "open", true)];
-  const line = (status: RoundStatus, rows = chains) => underwayLine({ n: 1 as RoundN, status, chains: rows });
+  const line = (status: RoundStatus, rows = chains) => underwayLine({ n: 1 as RoundN, kind: "changes", status, chains: rows });
+  /** Every status a sync or tighten round can show in Underway. One the author answered is over, and has left it. */
+  const choreStatuses: readonly ChoreRound["status"][] = [{ kind: "sending" }, { kind: "unsent", error: "T3 refused it." }, { kind: "working" }, { kind: "stopped" }, { kind: "failed" }, { kind: "lost" }];
+  const chore = (kind: "sync" | "tighten") => choreStatuses.map((status) => underwayLine({ n: 1 as RoundN, kind, status, chains: [] }));
 
-  it("says what a round is doing for each status, counting the comments with no reply", () => {
+  it("says what a sync round is doing for each status", () => {
+    expect(chore("sync")).toEqual([
+      "Being sent to the author",
+      "Not sent",
+      "The author is bringing the review up to date",
+      "The author stopped before the review was up to date",
+      "The author's run failed before the review was up to date",
+      "T3 no longer has the author's thread",
+    ]);
+  });
+
+  it("says what a tighten round is doing for each status", () => {
+    expect(chore("tighten")).toEqual([
+      "Being sent to the author",
+      "Not sent",
+      "The author is tightening the review",
+      "The author stopped before the review was tightened",
+      "The author's run failed before the review was tightened",
+      "T3 no longer has the author's thread",
+    ]);
+  });
+
+  it("says what a changes round is doing for each status, counting the comments with no reply", () => {
     expect([
       line({ kind: "sending" }),
       line({ kind: "unsent", error: "T3 refused it." }),
@@ -550,6 +596,129 @@ describe("underwayLine", () => {
   });
 });
 
+describe("underwayRounds", () => {
+  const changes = (n: number): RoundView => ({ n: n as RoundN, status: { kind: "working" }, chains: [] });
+  const chore = (n: number): ChoreRound => ({ n: n as RoundN, status: { kind: "failed" } });
+  const review = (underway: readonly RoundView[], sync: ChoreRound | null, tighten: ChoreRound | null): Pick<ReviewView, "rounds" | "sync" | "tighten"> => ({
+    rounds: { open: [], underway },
+    sync: { behind: 0, uncovered: 0, round: sync },
+    tighten,
+  });
+  const kinds = (rounds: ReturnType<typeof underwayRounds>) => rounds.map((round) => `${round.kind} ${round.n}`);
+
+  it("lists every kind of round underway in the order they were sent", () => {
+    expect(kinds(underwayRounds(review([changes(1), changes(4)], chore(3), chore(2))))).toEqual(["changes 1", "tighten 2", "sync 3", "changes 4"]);
+  });
+
+  it("lists a sync or tighten round with no chains under it, and none when the author owes neither", () => {
+    expect(underwayRounds(review([], chore(2), null))).toEqual([{ n: 2, status: { kind: "failed" }, kind: "sync", chains: [] }]);
+    expect(underwayRounds(review([], null, null))).toEqual([]);
+  });
+});
+
+describe("underwayTitle", () => {
+  it("names a round by its kind and number", () => {
+    expect((["changes", "sync", "tighten"] as const).map((kind) => underwayTitle({ kind, n: 3 as RoundN }))).toEqual(["Round 3", "Sync, round 3", "Tighten, round 3"]);
+  });
+});
+
+describe("retryBlocked", () => {
+  it("needs a checkout of the tip to send a changes round or a sync again, and none for a tighten", () => {
+    expect((["changes", "sync", "tighten"] as const).flatMap((kind) => [retryBlocked(kind, "ui/refresh", "C:/work/app"), retryBlocked(kind, "ui/refresh", null)])).toEqual([
+      null,
+      "No checkout has ui/refresh out, so the author has nowhere to work on it. Check it out to send changes.",
+      null,
+      "No checkout has ui/refresh out, so the author has nowhere to work on it. Check it out to sync.",
+      null,
+      null,
+    ]);
+  });
+});
+
+describe("syncCount", () => {
+  it("says what a sync would ask for, counting one as one, and nothing when it would ask for nothing", () => {
+    expect([syncCount(2, 1), syncCount(1, 2), syncCount(1, 0), syncCount(3, 0), syncCount(0, 1), syncCount(0, 4), syncCount(0, 0)]).toEqual([
+      "2 items are behind the code and 1 changed file has no item",
+      "1 item is behind the code and 2 changed files have no item",
+      "1 item is behind the code",
+      "3 items are behind the code",
+      "1 changed file has no item",
+      "4 changed files have no item",
+      null,
+    ]);
+  });
+});
+
+describe("syncRow", () => {
+  const status = (kind: "sending" | "working" | "stopped" | "failed"): ChoreRound => ({ n: 4 as RoundN, status: { kind } });
+  const row = (patch: { settled?: boolean; items?: number; behind?: number; uncovered?: number; round?: ChoreRound | null; tipCheckout?: string | null }) =>
+    syncRow({
+      settled: patch.settled ?? false,
+      items: patch.items ?? 5,
+      sync: { behind: patch.behind ?? 2, uncovered: patch.uncovered ?? 1, round: patch.round ?? null },
+      tip: "ui/refresh",
+      tipCheckout: patch.tipCheckout === undefined ? "C:/work/app" : patch.tipCheckout,
+    });
+
+  it("counts both kinds and says what a press does while a checkout has the tip out", () => {
+    expect(row({})).toEqual({ label: "Sync", count: 3, hint: "2 items are behind the code and 1 changed file has no item. Sync asks the author to bring the review up to date.", off: null });
+  });
+
+  it("is off with the reason while no checkout has the tip out", () => {
+    expect(row({ tipCheckout: null })).toEqual({
+      label: "Sync",
+      count: 3,
+      hint: "2 items are behind the code and 1 changed file has no item. No checkout has ui/refresh out, so the author has nowhere to work on it. Check it out to sync.",
+      off: "blocked",
+    });
+  });
+
+  it("reads Syncing, is off and says the author is at work while a sync is being sent or worked on, with no count once nothing is left", () => {
+    expect([row({ round: status("sending") }), row({ round: status("working"), behind: 0, uncovered: 0 }), row({ round: status("working"), tipCheckout: null })]).toEqual([
+      { label: "Syncing", count: 3, hint: "The author is at work on a sync. 2 items are behind the code and 1 changed file has no item.", off: "working" },
+      { label: "Syncing", count: 0, hint: "The author is at work on a sync.", off: "working" },
+      { label: "Syncing", count: 3, hint: "The author is at work on a sync. 2 items are behind the code and 1 changed file has no item.", off: "working" },
+    ]);
+  });
+
+  it("shows what is left once the author rests, and goes when nothing is", () => {
+    expect([row({ round: status("stopped"), behind: 1, uncovered: 0 })?.count, row({ round: status("stopped"), behind: 0, uncovered: 0 }), row({ round: status("failed"), behind: 0, uncovered: 0 })]).toEqual([1, null, null]);
+  });
+
+  it("is gone on a settled review, and on one with no items, which is still being written", () => {
+    expect([row({ settled: true }), row({ settled: true, round: status("working") }), row({ items: 0, behind: 0, uncovered: 7 }), row({ items: 0, round: status("working") })]).toEqual([null, null, null, null]);
+  });
+});
+
+describe("tightenOffer", () => {
+  const KEEPS = "It changes no code, and an item whose files stay the same keeps your approval.";
+  const WAIT = "The author is still writing this review, and writes the reading order last. If it is still at work, let it finish before you tighten.";
+  const WORDS = "Some items run past the length limits or use words the review's writing rules ban. Tighten asks the author to rewrite them.";
+  const BOTH = "Some items run past the length limits or use words the review's writing rules ban, and nothing says what order to read them in. Tighten asks the author to rewrite those items and write the order.";
+  const ORDER = "Nothing says what order to read its items in. Tighten asks the author to write the order, and you read by it with In order in the sidebar.";
+  const AT_WORK = { heading: "The author is tightening this review", why: null, button: false, keeps: KEEPS, wait: null };
+  const round = (kind: "sending" | "working" | "stopped" | "failed"): ChoreRound => ({ n: 2 as RoundN, status: { kind } });
+  const offer = (patch: Partial<Parameters<typeof tightenOffer>[0]>) => tightenOffer({ settled: false, items: 5, needsTightening: 2, hasPath: true, round: null, writerOpen: false, ...patch });
+
+  it.each([
+    ["nothing wrong and no tighten at work", { needsTightening: 0 }, null],
+    ["nothing wrong once a tighten stopped", { needsTightening: 0, round: round("stopped") }, null],
+    ["items to tighten, idle", {}, { heading: "2 items need tightening", why: WORDS, button: true, keeps: KEEPS, wait: null }],
+    ["items to tighten and no order, idle", { hasPath: false }, { heading: "2 items need tightening, and there is no reading order", why: BOTH, button: true, keeps: KEEPS, wait: null }],
+    ["no order, idle", { needsTightening: 0, hasPath: false }, { heading: "This review has no reading order", why: ORDER, button: true, keeps: KEEPS, wait: null }],
+    ["one item to tighten after a tighten failed", { needsTightening: 1, round: round("failed") }, { heading: "1 item needs tightening", why: WORDS, button: true, keeps: KEEPS, wait: null }],
+    ["no order while the writer's thread is open", { needsTightening: 0, hasPath: false, writerOpen: true }, { heading: "This review has no reading order", why: ORDER, button: true, keeps: KEEPS, wait: WAIT }],
+    ["a tighten being sent", { round: round("sending") }, AT_WORK],
+    ["a tighten at work with items still to tighten", { round: round("working") }, AT_WORK],
+    ["a tighten at work with nothing left to tighten", { needsTightening: 0, round: round("working") }, AT_WORK],
+    ["a tighten at work while the writer's thread is open", { hasPath: false, round: round("working"), writerOpen: true }, AT_WORK],
+    ["a settled review", { settled: true, round: round("working") }, null],
+    ["a review with no items", { items: 0, hasPath: false, writerOpen: true }, null],
+  ] as const)("%s", (_, patch, want) => {
+    expect(offer(patch)).toEqual(want);
+  });
+});
+
 describe("sendBlocked", () => {
   const blocked = (patch: Partial<Parameters<typeof sendBlocked>[0]>) => sendBlocked({ settled: false, requests: 2, tip: "ui/refresh", tipCheckout: "C:/work/app", ...patch });
 
@@ -560,8 +729,8 @@ describe("sendBlocked", () => {
   it("says why it is off: settled first, then an empty round, then no checkout of the tip", () => {
     expect([blocked({ settled: true, requests: 0, tipCheckout: null }), blocked({ requests: 0, tipCheckout: null }), blocked({ tipCheckout: null })]).toEqual([
       "This review is settled, so it takes no changes",
-      "Nothing to send. Comment on the item's words and press Request change",
-      "No checkout has ui/refresh out, so a thread can't work on it directly. Check it out to send changes",
+      "Nothing to send. Comment on the item's words and press Request change.",
+      "No checkout has ui/refresh out, so the author has nowhere to work on it. Check it out to send changes.",
     ]);
   });
 });
@@ -570,7 +739,7 @@ describe("roundBlocked", () => {
   it("lets a round go while a checkout has the tip out, and says why it can't when none has", () => {
     expect([roundBlocked("ui/refresh", "C:/work/app"), roundBlocked("ui/refresh", null)]).toEqual([
       null,
-      "No checkout has ui/refresh out, so a thread can't work on it directly. Check it out to send changes",
+      "No checkout has ui/refresh out, so the author has nowhere to work on it. Check it out to send changes.",
     ]);
   });
 });

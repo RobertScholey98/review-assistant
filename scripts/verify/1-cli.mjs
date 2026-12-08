@@ -6,7 +6,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { initFakeT3 } from "../../test/fake-t3/control.mjs";
-import { cli, cliJson, commit, commitOnBranch, git, initRepo, mockPng, readJson, removeQuietly, requireBuilt, root, runEnv, startHeadless, tempDir, uiClient, write } from "../lib/harness.mjs";
+import { cli, cliJson, commit, commitOnBranch, git, initRepo, mockPng, oldThread, readJson, removeQuietly, requireBuilt, root, runEnv, startHeadless, tempDir, uiClient, write } from "../lib/harness.mjs";
 
 requireBuilt("dist/cli/main.js", "dist/server/headless.js");
 
@@ -165,8 +165,8 @@ try {
   const refused = cli(env, ["pull", id, "--out", foreign]);
   check("review pull refuses a directory that holds something else, exit 2", refused.code === 2 && readFileSync(join(foreign, "notes.md"), "utf8") === "mine\n", said(refused));
 
-  // ---- the user starts a thread from an item, and the agent works in it ----
-  view = await ui.act(id, { kind: "start_thread", scope: { kind: "item", item: "app-constants" }, message: "Why is b 20? Make it 42.", mode: "worktree" });
+  // ---- a thread an earlier version started from an item starts again, and the agent works in it ----
+  view = await oldThread(home, ui, id, { scope: { kind: "item", item: "app-constants" }, message: "Why is b 20? Make it 42.", mode: "worktree" });
   view = await ui.until(id, (v) => v.threads[0]?.link != null, "T3 to start the thread and say where it is");
   const thread = view.threads[0];
   const started = t3.started().at(-1);
@@ -236,8 +236,8 @@ try {
 
   // ---- approving an item closes every thread it has open ----
   t3.setFail(false);
-  await ui.act(id, { kind: "start_thread", scope: { kind: "item", item: "app-constants" }, message: "And c?", mode: "tip" });
-  await ui.act(id, { kind: "start_thread", scope: { kind: "item", item: "app-constants" }, message: "And a?", mode: "worktree" });
+  await oldThread(home, ui, id, { scope: { kind: "item", item: "app-constants" }, message: "And c?", mode: "tip" });
+  await oldThread(home, ui, id, { scope: { kind: "item", item: "app-constants" }, message: "And a?", mode: "worktree" });
   view = await ui.until(id, (v) => v.items[0].threads.length === 3 && v.items[0].threads.every((t) => t.phase === "started"), "the two new threads to start");
   check("the item has three threads open", view.items[0].status === "thread" && view.items[0].threads.map((t) => t.n).sort().join() === "2,3,4", JSON.stringify(view.items[0].threads));
   view = await ui.act(id, { kind: "approve", item: "app-constants" });
@@ -248,7 +248,7 @@ try {
   );
 
   // ---- an item is removed while a thread started for it is still at work ----
-  await ui.act(id, { kind: "start_thread", scope: { kind: "item", item: "added-flag" }, message: "Is the flag still used?", mode: "tip" });
+  await oldThread(home, ui, id, { scope: { kind: "item", item: "added-flag" }, message: "Is the flag still used?", mode: "tip" });
   view = await ui.until(id, (v) => v.threads[0].phase.kind === "started", "the thread on added-flag to start");
   const orphan = view.threads[0];
   const removed = cli(agentEnv, ["remove", id, "added-flag"]);
@@ -988,12 +988,12 @@ try {
   check("once the author rests the tighten round is over, and nothing needs tightening", view.needsTightening === 0 && view.tighten === null, JSON.stringify([view.needsTightening, view.tighten]));
 
   // ---- the user settles the review: its threads close, the T3 thread that was open is told, and git is left alone ----
-  await ui.act(id, { kind: "start_thread", scope: { kind: "review", purpose: "tighten" }, message: "Anything left to tighten?", mode: "tip" });
+  await oldThread(home, ui, id, { scope: { kind: "review", purpose: "tighten" }, message: "Anything left to tighten?", mode: "tip" });
   view = await ui.until(id, (v) => v.threads[0].phase.kind === "started", "the last thread to start");
   const last = view.threads[0];
   const toTighten = cli({ ...env, T3CODE_THREAD_ID: last.thread }, ["context", id]);
   check(
-    "review context tells a thread started to tighten the review what to rewrite, and to change no code",
+    "review context tells an old thread started to tighten the review what to rewrite, and to change no code",
     toTighten.code === 0 &&
       // The review has a reading order by now, so the thread is told to keep it.
       toTighten.stdout.includes("Tighten the review: rewrite each item review validate warns about, leaving its files as they are. Keep the reading order, and add each item it leaves out to a group. Change no code."),

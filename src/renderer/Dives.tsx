@@ -15,7 +15,7 @@ import { FOLD_SECTIONS, SECTION_HEADING, type DiveFrom, type DiveN, type DiveSpo
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import { arrowFocus } from "./arrowFocus";
-import { sendOnChord } from "./Composer";
+import { sendOnChord } from "./sendOnChord";
 import { draftsOf, ENDED_TITLE, stranded } from "./diveDrafts";
 import { diveNews, diveSpot, diveSteps, diveTarget, diveTree, hasClock, missedLanding, nestedIn, phaseLine, quoteLine, quoteOf, turnNote, type DiveNode, type DiveTarget, type LandedDive, type OpenDive, type PhaseLine } from "./divePage";
 import type { Commenting } from "./chainPage";

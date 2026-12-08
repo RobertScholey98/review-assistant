@@ -413,7 +413,7 @@ export type ThreadPurpose =
 
 export type ThreadScope = { readonly kind: "item"; readonly item: ItemId } | { readonly kind: "review"; readonly purpose: ThreadPurpose };
 
-/** What a thread's row stores. A start, the user, the removal of its item and an Update all thread's own commit change it. Nothing git says is ever written to it. */
+/** What a thread's row stores. A start, the user, the removal of its item and a self-settling thread's own commit change it. Nothing git says is ever written to it. */
 export type ThreadState = "starting" | "started" | "start_failed" | "closed";
 
 /**
@@ -458,7 +458,7 @@ export type ThreadView = {
   readonly mode: ThreadMode;
   /** A worktree thread's own branch, or the tip ref. */
   readonly branch: string | null;
-  /** Update all started it: the commit that rewrites its item closes it, and its agent settles its T3 thread. */
+  /** An earlier version's Update all started it: the commit that rewrites its item closes it, and its agent settles its T3 thread. */
   readonly settles: boolean;
   readonly phase: ThreadPhase;
   /** Null for a thread on the tip branch, and when git can't say. */
@@ -699,10 +699,10 @@ export type DisposableThread =
   /** T3 refused the start, or the app closed before T3 answered it. */
   | { readonly kind: "failed"; readonly error: string };
 
-/** A chain as the window draws it on its item. */
+/** A chain as the window draws it: on its item, or on the overview for a chain about the whole review. */
 export type ChainView = {
   readonly n: ChainN;
-  readonly anchor: ItemAnchor;
+  readonly anchor: ChainAnchor;
   readonly state: ChainState;
   readonly entries: readonly ChainEntry[];
   /**
@@ -746,8 +746,8 @@ export type RoundChain = {
 /** A sent round that is underway: a request in it has no reply yet. */
 export type RoundView = { readonly n: RoundN; readonly status: RoundStatus; readonly chains: readonly RoundChain[] };
 
-/** A sync or tighten round that is not over, and how it stands. */
-export type ChoreRound = { readonly n: RoundN; readonly status: RoundStatus };
+/** A sync or tighten round that is not over, and how it stands. One the author answered is over. */
+export type ChoreRound = { readonly n: RoundN; readonly status: Exclude<RoundStatus, { readonly kind: "answered" }> };
 
 /**
  * What a sync round asks the author for, as the review stands now: the items whose words read behind the code, whether
@@ -875,14 +875,14 @@ export type ReviewView = {
   readonly threads: readonly ThreadView[];
   readonly tally: Tally;
   /**
-   * The checkout that has the tip branch out, which a thread on the tip branch works in. Null when no checkout has it,
-   * and then only a worktree thread can start.
+   * The checkout that has the tip branch out, which the review's author and any thread on the tip branch work in. Null
+   * when no checkout has it, and then Send changes, Sync and Retry of a changes or sync round are off.
    */
   readonly tipCheckout: string | null;
-  /** The mode the composer starts on: the user's last choice. */
-  readonly defaultMode: ThreadMode;
   /** The changes rounds: the open round and each one underway. */
   readonly rounds: ReviewRounds;
+  /** The chains about the whole review, by number, which the overview draws as an item draws its chains about the whole item. */
+  readonly chains: readonly ChainView[];
   /**
    * What Sync would send the author now: how many items read behind the code and how many changed files no item lists,
    * both 0 while git can't be read. `round` is the review's latest sync round while it is not over, with how it stands.
@@ -932,12 +932,6 @@ export type ItemView = {
 export type UserAction =
   | { readonly kind: "approve"; readonly item: ItemId }
   | { readonly kind: "unapprove"; readonly item: ItemId }
-  | { readonly kind: "start_thread"; readonly scope: ThreadScope; readonly message: string; readonly mode: ThreadMode }
-  /**
-   * Starts a thread on each item whose words are behind the code and that has no open thread, to bring its words up to
-   * date. Nobody reads them: the commit that rewrites the item closes its thread, and the agent settles its T3 thread.
-   */
-  | { readonly kind: "update_all" }
   /** Tries a start that failed again, with the same message. */
   | { readonly kind: "retry_start"; readonly thread: ThreadN }
   | { readonly kind: "close_thread"; readonly thread: ThreadN }
@@ -1003,7 +997,7 @@ export type AgentThread = {
   readonly message: string | null;
   /** Whether the thread is stored as closed, as it is once the user closes it, its item is approved or removed, or its review is settled. A closed thread's branch never makes an item `pending`. */
   readonly closed: boolean;
-  /** Update all started it. Its agent commits the item, then settles its own T3 thread, and the commit closes it here. */
+  /** An earlier version's Update all started it. Its agent commits the item, then settles its own T3 thread, and the commit closes it here. */
   readonly settles: boolean;
   /** Whether a round was ever sent to the thread. Its work is then on the tip, whatever mode it was started in. */
   readonly roundsSent: boolean;

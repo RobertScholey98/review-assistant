@@ -35,10 +35,13 @@ import type {
   RoundN,
   UserAction,
   ThreadId,
+  ThreadMode,
+  ThreadN,
+  ThreadScope,
   TrailedCommit,
   WireFile,
 } from "../src/core/types";
-import { NOTHING_WAITING, QUIET_POLLS, REWRITE_MESSAGE, SETTLES_MESSAGE } from "../src/core/machines";
+import { NOTHING_WAITING, QUIET_POLLS, threadBranch, threadTitle } from "../src/core/machines";
 import type { UiPrefs } from "../src/core/prefs";
 import { FakeBridge } from "./fakeBridge";
 import { disposeTemps, git, makeReviewedRepo, png, sha256, tempDir, until, type TestRepo } from "./helpers";
@@ -272,6 +275,40 @@ function rows(ctx: Ctx, sql: string): Record<string, unknown>[] {
 async function refresh(ctx: Ctx, id: ReviewId): Promise<ReviewView> {
   await ctx.server.service.tick();
   return act(ctx, id, { kind: "check" });
+}
+
+/**
+ * A thread as an earlier version started it from the overview, an item or Update all, which nothing in the window
+ * starts now. It is stored as a start that failed, and Retry starts it by the path every thread takes.
+ */
+async function oldThread(ctx: Ctx, id: ReviewId, thread: { readonly scope: ThreadScope; readonly message: string; readonly mode: ThreadMode; readonly settles?: boolean }): Promise<ReviewView> {
+  const { scope, mode } = thread;
+  const before = await view(ctx, id);
+  const n = (Math.max(0, ...before.threads.map((t) => t.n)) + 1) as ThreadN;
+  const itemTitle = scope.kind === "item" ? (before.items.find((i) => i.id === scope.item)?.title ?? null) : null;
+  const at = new Date().toISOString();
+  const db = new DatabaseSync(dbFile(ctx.home));
+  try {
+    db.prepare(
+      `INSERT INTO thread(review_id, n, item_id, purpose, title, message, mode, branch, state, error, settles, created_at, active_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'start_failed', 'Review Assistant closed before T3 answered.', ?, ?, ?)`,
+    ).run(
+      id,
+      n,
+      scope.kind === "item" ? scope.item : null,
+      scope.kind === "review" ? scope.purpose : null,
+      threadTitle(scope, itemTitle, before.review.title),
+      thread.message.trim(),
+      mode,
+      mode === "worktree" ? threadBranch(id, scope, n) : null,
+      thread.settles === true ? 1 : 0,
+      at,
+      at,
+    );
+  } finally {
+    db.close();
+  }
+  return act(ctx, id, { kind: "retry_start", thread: n });
 }
 
 async function uploadImage(ctx: Ctx, bytes: Buffer, mime = "image/png"): Promise<string> {
@@ -739,7 +776,7 @@ describe("a review whose words need tightening", () => {
     expect((await view(ctx, id)).tally).toMatchObject({ total: 2, approved: 1, stale: 0 });
   });
 
-  it("leaves an item behind the code when a tighten thread rewrites its words, where any other thread's rewrite brings it up to date", async () => {
+  it("leaves an item behind the code when an old tighten thread rewrites its words, where any other thread's rewrite brings it up to date", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
     ctx.repo.write("src/app.ts", "export const a = 1;\nexport const b = 21;\nexport const c = 3;\nexport const d = 4;\n");
@@ -748,8 +785,8 @@ describe("a review whose words need tightening", () => {
       ["app-constants", "behind"],
       ["rename-helper", "current"],
     ]);
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "review", purpose: "tighten" }, message: "Tighten this review.", mode: "tip" });
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "review", purpose: "general" }, message: "Bring it up to date.", mode: "tip" });
+    await oldThread(ctx, id, { scope: { kind: "review", purpose: "tighten" }, message: "Tighten this review.", mode: "tip" });
+    await oldThread(ctx, id, { scope: { kind: "review", purpose: "general" }, message: "Bring it up to date.", mode: "tip" });
     await ctx.server.service.idle();
     const [tighten, general] = ctx.bridge.started;
     const by = (thread: string | undefined, summary: string, files = CONSTANTS.files) =>
@@ -773,13 +810,13 @@ describe("a review whose words need tightening", () => {
     expect((await itemView(ctx, id, "app-constants")).freshness).toBe("current");
   });
 
-  it("starts a thread to tighten it, with its own title and scope, which an agent then reads", async () => {
+  it("starts an old thread to tighten it again, with its own title and scope, which an agent then reads", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
-    const started = await act(ctx, id, { kind: "start_thread", scope: { kind: "review", purpose: "tighten" }, message: "Tighten this review.", mode: "tip" });
+    const started = await oldThread(ctx, id, { scope: { kind: "review", purpose: "tighten" }, message: "Tighten this review.", mode: "tip" });
     await ctx.server.service.idle();
     const [start] = ctx.bridge.started;
-    // The user chose the tip, so T3 is asked for no worktree.
+    // It was started on the tip, so T3 is asked for no worktree.
     expect(start?.worktree).toBeNull();
     expect(start?.title).toBe("Tighten the review: Feature work");
     expect(start?.message.split("\n").slice(0, 2)).toEqual([`[review] review ${id} · thread 1 · tighten`, "Tighten this review."]);
@@ -789,30 +826,21 @@ describe("a review whose words need tightening", () => {
     expect(context.next).toEqual([`review pull ${id}`, `review commit ${id} --note "<what you wrote>"`]);
   });
 
-  it("starts Update all's threads on the items behind the code with no thread on them, and closes each once its commit lands", async () => {
+  it("closes an old Update all thread once its commit lands", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
-    const updateAll = () => ui(ctx, "POST", `/v1/ui/reviews/${id}/actions`, { kind: "update_all" });
-    const refused = { status: 409, code: "invalid_action", message: "No item's words are behind the code without a thread on it already." };
-    expect(await bad(updateAll())).toEqual(refused);
     ctx.repo.write("src/app.ts", "export const a = 1;\nexport const b = 21;\nexport const c = 3;\nexport const d = 4;\n");
     ctx.repo.commit("b is 21 now");
     await refresh(ctx, id);
 
-    const started = await act(ctx, id, { kind: "update_all" });
+    const started = await oldThread(ctx, id, { scope: { kind: "item", item: "app-constants" as never }, message: "Rewrite this item's words to match the code.", mode: "tip", settles: true });
     await ctx.server.service.idle();
-    // Only the item behind the code gets a thread, on the tip, since a checkout has it out and the thread writes no code.
-    expect(ctx.bridge.started).toHaveLength(1);
     const [start] = ctx.bridge.started;
-    expect(start?.worktree).toBeNull();
-    expect(start?.message.split("\n").slice(0, 2)).toEqual([`[review] review ${id} · thread 1 · item app-constants`, `${REWRITE_MESSAGE} ${SETTLES_MESSAGE}`]);
     expect(started.threads.map((t) => [t.n, t.scope, t.mode, t.settles])).toEqual([[1, { kind: "item", item: "app-constants" }, "tip", true]]);
     expect((await view(ctx, id)).items.map((i) => [i.id, i.status])).toEqual([
       ["app-constants", "thread"],
       ["rename-helper", "none"],
     ]);
-    // The item is in a thread now, so there is nothing left for a second press.
-    expect(await bad(updateAll())).toEqual(refused);
 
     const context = () => good(agent<AgentContext>(ctx, "GET", `/v1/agent/reviews/${id}/context?thread=${start?.thread}`));
     expect((await context()).thread).toMatchObject({ n: 1, mode: "tip", closed: false, settles: true });
@@ -827,10 +855,10 @@ describe("a review whose words need tightening", () => {
     expect((await context()).thread).toMatchObject({ closed: true, settles: true });
   });
 
-  it("closes no thread the user started themselves when its agent commits the item", async () => {
+  it("closes no old thread that does not settle itself when its agent commits the item", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: "app-constants" as never }, message: REWRITE_MESSAGE, mode: "tip" });
+    await oldThread(ctx, id, { scope: { kind: "item", item: "app-constants" as never }, message: "Rewrite this item's words to match the code.", mode: "tip" });
     await ctx.server.service.idle();
     const [start] = ctx.bridge.started;
     await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread: start?.thread, files: { "review.json": manifest(id), "items/app-constants/item.json": itemJson({ ...CONSTANTS, summary: "New words." }) } }));
@@ -880,7 +908,7 @@ describe("a thread from an item", () => {
   it("runs in its own worktree from start to merge, and reads merged, and no longer open, once the tip has its branch", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
-    const starting = await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: "app-constants" as never }, message: "  Why is b 20? Make it 42.  ", mode: "worktree" });
+    const starting = await oldThread(ctx, id, { scope: { kind: "item", item: "app-constants" as never }, message: "  Why is b 20? Make it 42.  ", mode: "worktree" });
     expect(starting.threads).toHaveLength(1);
     await ctx.server.service.idle();
 
@@ -908,7 +936,6 @@ describe("a thread from an item", () => {
     expect(v.threads[0]?.work).toEqual({ branch, state: "empty", ahead: 0, files: [] });
     expect(v.items[0]).toMatchObject({ id: "app-constants", threads: [{ n: 1, phase: "started" }], status: "thread" });
     expect(v.tally).toMatchObject({ inThread: 1, none: 1 });
-    expect(v.defaultMode).toBe("worktree");
 
     // The agent changes the code on its branch, and rewrites the item's words.
     const tree = ctx.repo.worktree(branch);
@@ -959,7 +986,7 @@ describe("a thread from an item", () => {
   it("reads words as behind once the tip's code moves, though another item's branch still has the code they describe", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: "rename-helper" as never }, message: "Say what it helps with.", mode: "worktree" });
+    await oldThread(ctx, id, { scope: { kind: "item", item: "rename-helper" as never }, message: "Say what it helps with.", mode: "worktree" });
     await ctx.server.service.idle();
     ctx.repo.write("src/added.ts", "export const added = 'moved';\n");
     ctx.repo.commit("added moves on the tip");
@@ -974,7 +1001,7 @@ describe("a thread from an item", () => {
   it("reads words as behind once the tip's code moves, though the thread that wrote them changed no code on its branch", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: "app-constants" as never }, message: "Say it more plainly.", mode: "worktree" });
+    await oldThread(ctx, id, { scope: { kind: "item", item: "app-constants" as never }, message: "Say it more plainly.", mode: "worktree" });
     await ctx.server.service.idle();
     const pulled = await good(agent<PullResult>(ctx, "GET", `/v1/agent/reviews/${id}/pull?item=app-constants`));
     const files = { ...pulled.files, "items/app-constants/item.json": itemJson({ ...CONSTANTS, summary: "Four constants, where there were three." }) };
@@ -989,7 +1016,7 @@ describe("a thread from an item", () => {
   it("reads words as pending when the item's own worktree thread changed its code and committed it unchanged, and as current once that is merged", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: "rename-helper" as never }, message: "Make it say more.", mode: "worktree" });
+    await oldThread(ctx, id, { scope: { kind: "item", item: "rename-helper" as never }, message: "Make it say more.", mode: "worktree" });
     await ctx.server.service.idle();
     const branch = `review/${id}/rename-helper-1`;
     const tree = ctx.repo.worktree(branch);
@@ -1011,9 +1038,9 @@ describe("a thread from an item", () => {
   it("reads words as pending from the branch of another item's thread that wrote them, and as behind once the user closes it, though a third branch took in the same code", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: "rename-helper" as never }, message: "Change what the other item adds too.", mode: "worktree" });
+    await oldThread(ctx, id, { scope: { kind: "item", item: "rename-helper" as never }, message: "Change what the other item adds too.", mode: "worktree" });
     await ctx.server.service.idle();
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: "rename-helper" as never }, message: "Build on that.", mode: "worktree" });
+    await oldThread(ctx, id, { scope: { kind: "item", item: "rename-helper" as never }, message: "Build on that.", mode: "worktree" });
     await ctx.server.service.idle();
     const writers = `review/${id}/rename-helper-1`;
     const tree = ctx.repo.worktree(writers);
@@ -1032,7 +1059,7 @@ describe("a thread from an item", () => {
   it("keeps words pending on the branch of the thread that wrote them after a tighten thread rewrites them", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: "rename-helper" as never }, message: "Change what the other item adds too.", mode: "worktree" });
+    await oldThread(ctx, id, { scope: { kind: "item", item: "rename-helper" as never }, message: "Change what the other item adds too.", mode: "worktree" });
     await ctx.server.service.idle();
     const tree = ctx.repo.worktree(`review/${id}/rename-helper-1`);
     ctx.repo.write("src/added.ts", "export const added = 'changed';\n", tree);
@@ -1044,7 +1071,7 @@ describe("a thread from an item", () => {
 
     // Two tighten threads in turn reword the item. Neither read code, so the words still describe the first thread's branch.
     for (const summary of ["It adds a changed value.", "The value it adds changed."]) {
-      await act(ctx, id, { kind: "start_thread", scope: { kind: "review", purpose: "tighten" }, message: "Tighten this review.", mode: "tip" });
+      await oldThread(ctx, id, { scope: { kind: "review", purpose: "tighten" }, message: "Tighten this review.", mode: "tip" });
       await ctx.server.service.idle();
       expect(await reworded(ctx.bridge.started.at(-1)!.thread, summary)).toMatchObject({ changed: ["app-constants"] });
     }
@@ -1062,7 +1089,7 @@ describe("a thread from an item", () => {
     ctx.repo.write("src/app.ts", "export const a = 1;\nexport const b = 21;\nexport const c = 3;\nexport const d = 4;\n");
     ctx.repo.commit("b is 21 now");
     await refresh(ctx, id);
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "review", purpose: "tighten" }, message: "Tighten this review.", mode: "worktree" });
+    await oldThread(ctx, id, { scope: { kind: "review", purpose: "tighten" }, message: "Tighten this review.", mode: "worktree" });
     await ctx.server.service.idle();
     const [start] = ctx.bridge.started;
     expect(start?.worktree).toEqual({ base: "feature", branch: `review/${id}/tighten-1` });
@@ -1074,7 +1101,7 @@ describe("a thread from an item", () => {
   it("stops counting the writer before a tighten thread once that thread changed the item's files", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: "rename-helper" as never }, message: "Change what the other item adds too.", mode: "worktree" });
+    await oldThread(ctx, id, { scope: { kind: "item", item: "rename-helper" as never }, message: "Change what the other item adds too.", mode: "worktree" });
     await ctx.server.service.idle();
     const branch = `review/${id}/rename-helper-1`;
     const tree = ctx.repo.worktree(branch);
@@ -1090,7 +1117,7 @@ describe("a thread from an item", () => {
     ctx.repo.commit("the tip takes the same change");
     expect((await refresh(ctx, id)).items[0]).toMatchObject({ id: "app-constants", freshness: "current" });
     // A tighten thread narrows the item to the one file, so its words are stamped with the tip's code, which the branch also holds.
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "review", purpose: "tighten" }, message: "Tighten this review.", mode: "tip" });
+    await oldThread(ctx, id, { scope: { kind: "review", purpose: "tighten" }, message: "Tighten this review.", mode: "tip" });
     await ctx.server.service.idle();
     await reworded(ctx.bridge.started.at(-1)!.thread, "It adds a changed value.", ["src/added.ts"]);
     expect((await refresh(ctx, id)).items[0]).toMatchObject({ id: "app-constants", freshness: "current" });
@@ -1104,7 +1131,7 @@ describe("a thread from an item", () => {
   /** A review whose `rename-helper` item has a started worktree thread with one commit on its branch. */
   async function ahead(ctx: Ctx): Promise<{ id: ReviewId; branch: string; tree: string }> {
     const id = await seeded(ctx);
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: "rename-helper" as never }, message: "Say what it helps with.", mode: "worktree" });
+    await oldThread(ctx, id, { scope: { kind: "item", item: "rename-helper" as never }, message: "Say what it helps with.", mode: "worktree" });
     await ctx.server.service.idle();
     const branch = `review/${id}/rename-helper-1`;
     const tree = ctx.repo.worktree(branch);
@@ -1366,7 +1393,7 @@ describe("a thread from an item", () => {
       ctx.repo.commit("the tip moves");
       if (input.worktree !== null) git(input.cwd, "branch", input.worktree.branch, input.worktree.base);
     };
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: "rename-helper" as never }, message: "Say what it helps with.", mode: "worktree" });
+    await oldThread(ctx, id, { scope: { kind: "item", item: "rename-helper" as never }, message: "Say what it helps with.", mode: "worktree" });
     await ctx.server.service.idle();
     const branch = `review/${id}/rename-helper-1`;
     let v = await refresh(ctx, id);
@@ -1388,7 +1415,7 @@ describe("a thread from an item", () => {
       ctx.repo.write("src/new-name.ts", "export function helper() {\n  return 'helped';\n}\n", tree);
       ctx.repo.commit("helped", tree);
     };
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: "rename-helper" as never }, message: "Say what it helps with.", mode: "worktree" });
+    await oldThread(ctx, id, { scope: { kind: "item", item: "rename-helper" as never }, message: "Say what it helps with.", mode: "worktree" });
     await ctx.server.service.idle();
     const branch = `review/${id}/rename-helper-1`;
     let v = await refresh(ctx, id);
@@ -1403,7 +1430,7 @@ describe("a thread from an item", () => {
     const ctx = await setup();
     const id = await seeded(ctx);
     ctx.bridge.linkAnswers = false;
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: "rename-helper" as never }, message: "Say what it helps with.", mode: "worktree" });
+    await oldThread(ctx, id, { scope: { kind: "item", item: "rename-helper" as never }, message: "Say what it helps with.", mode: "worktree" });
     await ctx.server.service.idle();
     const t3 = ctx.bridge.started[0]!.thread;
     ctx.bridge.linkAnswers = true;
@@ -1427,7 +1454,7 @@ describe("a thread from an item", () => {
     // T3 answers before it has made the branch.
     ctx.bridge.onStart = null;
     const held = slow.holdNextCut();
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: "rename-helper" as never }, message: "Say what it helps with.", mode: "worktree" });
+    await oldThread(ctx, id, { scope: { kind: "item", item: "rename-helper" as never }, message: "Say what it helps with.", mode: "worktree" });
     await held.asked;
     expect(await pages(ctx, id)).toEqual([[1, FIRST, null, "started"]]);
 
@@ -1447,7 +1474,7 @@ describe("a thread from an item", () => {
     let ctx = await setup(slow);
     const id = await seeded(ctx);
     const held = slow.holdNextCut();
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: "rename-helper" as never }, message: "Say what it helps with.", mode: "worktree" });
+    await oldThread(ctx, id, { scope: { kind: "item", item: "rename-helper" as never }, message: "Say what it helps with.", mode: "worktree" });
     await held.asked;
     const quit = ctx.server.service;
     ctx = await restarted(ctx);
@@ -1469,7 +1496,7 @@ describe("a thread from an item", () => {
     let ctx = await setup();
     const id = await seeded(ctx);
     ctx.bridge.startMode = "hang";
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: "rename-helper" as never }, message: "Say what it helps with.", mode: "tip" });
+    await oldThread(ctx, id, { scope: { kind: "item", item: "rename-helper" as never }, message: "Say what it helps with.", mode: "tip" });
     await vi.waitFor(() => expect(ctx.bridge.held).toBe(1));
     await act(ctx, id, { kind: "close_thread", thread: 1 as never });
     const quit = ctx.server.service;
@@ -1494,7 +1521,7 @@ describe("a thread from an item", () => {
     const ctx = await setup();
     const id = await seeded(ctx);
     ctx.bridge.startMode = "hang";
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: "rename-helper" as never }, message: "Say what it helps with.", mode: "tip" });
+    await oldThread(ctx, id, { scope: { kind: "item", item: "rename-helper" as never }, message: "Say what it helps with.", mode: "tip" });
     await vi.waitFor(() => expect(ctx.bridge.held).toBe(1));
     await act(ctx, id, { kind: "close_thread", thread: 1 as never });
 
@@ -1524,7 +1551,7 @@ describe("a thread from an item", () => {
     ctx.bridge.onStart = () => {
       throw new Error("t3 fell over");
     };
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: "rename-helper" as never }, message: "Say what it helps with.", mode: "tip" });
+    await oldThread(ctx, id, { scope: { kind: "item", item: "rename-helper" as never }, message: "Say what it helps with.", mode: "tip" });
     await vi.waitFor(() => expect(ctx.bridge.held).toBe(1));
     await act(ctx, id, { kind: "close_thread", thread: 1 as never });
     expect((await act(ctx, id, { kind: "reopen_thread", thread: 1 as never })).threads.map((t) => [t.n, t.thread, t.phase])).toEqual([[1, null, { kind: "starting" }]]);
@@ -1584,11 +1611,11 @@ describe("a thread from an item", () => {
     let ctx = await setup();
     const { id } = await ahead(ctx);
     ctx.bridge.linkAnswers = false;
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "review", purpose: "general" }, message: "Look at the whole of it.", mode: "tip" });
+    await oldThread(ctx, id, { scope: { kind: "review", purpose: "general" }, message: "Look at the whole of it.", mode: "tip" });
     await ctx.server.service.idle();
     await good(ui(ctx, "POST", `/v1/ui/reviews/${id}/actions`, { kind: "close_thread", thread: 2 }));
     const shelved = await seeded(ctx);
-    await act(ctx, shelved, { kind: "start_thread", scope: { kind: "review", purpose: "general" }, message: "And of this one.", mode: "tip" });
+    await oldThread(ctx, shelved, { scope: { kind: "review", purpose: "general" }, message: "And of this one.", mode: "tip" });
     await ctx.server.service.idle();
     await act(ctx, shelved, { kind: "settle", settled: true });
     await ctx.server.service.idle();
@@ -1608,7 +1635,7 @@ describe("a thread from an item", () => {
   it("closes every open thread of an item when the user approves it, and leaves the other items' threads", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
-    const start = (item: string, message: string) => act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: item as never }, message, mode: "worktree" });
+    const start = (item: string, message: string) => oldThread(ctx, id, { scope: { kind: "item", item: item as never }, message, mode: "worktree" });
     await start("app-constants", "Make b 42.");
     await ctx.server.service.idle();
     ctx.bridge.startMode = "fail";
@@ -1682,7 +1709,7 @@ describe("a thread from an item", () => {
     ctx.repo.write("src/added.ts", "export const added = 'yes';\n");
     ctx.repo.commit("added says yes");
     expect((await refresh(ctx, id)).items[0]?.freshness).toBe("behind");
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: "app-constants" as never }, message: "Is this still right?", mode: "tip" });
+    await oldThread(ctx, id, { scope: { kind: "item", item: "app-constants" as never }, message: "Is this still right?", mode: "tip" });
     await ctx.server.service.idle();
     const t3 = ctx.bridge.started[0]!.thread;
     expect(ctx.bridge.started[0]?.worktree).toBeNull();
@@ -1702,10 +1729,8 @@ describe("a thread from an item", () => {
     const ctx = await setup();
     const id = await seeded(ctx);
     const item = { kind: "item", item: "rename-helper" } as const;
-    expect(await bad(ui(ctx, "POST", `/v1/ui/reviews/${id}/actions`, { kind: "start_thread", scope: item, message: "   ", mode: "worktree" }))).toMatchObject({ status: 400 });
-
     ctx.bridge.startMode = "fail";
-    await act(ctx, id, { kind: "start_thread", scope: item as never, message: "Rename it back.", mode: "worktree" });
+    await oldThread(ctx, id, { scope: item as never, message: "Rename it back.", mode: "worktree" });
     await ctx.server.service.idle();
     let v = await view(ctx, id);
     expect(v.threads[0]).toMatchObject({ thread: null, link: null, phase: { kind: "start_failed", error: "t3 did not answer within 15 s" }, work: null });
@@ -1723,16 +1748,12 @@ describe("a thread from an item", () => {
     expect(await bad(ui(ctx, "POST", `/v1/ui/reviews/${id}/actions`, { kind: "retry_start", thread: 1 }))).toMatchObject({ status: 409, code: "invalid_action" });
   });
 
-  it("offers the tip branch only when a checkout has it out", async () => {
+  it("says no checkout has the tip out, and still starts an old thread in its own worktree", async () => {
     const ctx = await setup();
     const made = await good(agent<NewReviewResult>(ctx, "POST", "/v1/agent/reviews", { title: "Backwards", base: "feature", tip: "main", thread: null, path: ctx.repo.root }));
     const v = await view(ctx, made.review.id);
     expect(v.tipCheckout).toBeNull();
-    expect(await bad(ui(ctx, "POST", `/v1/ui/reviews/${made.review.id}/actions`, { kind: "start_thread", scope: { kind: "review", purpose: "general" }, message: "Look at this.", mode: "tip" }))).toMatchObject({
-      status: 409,
-      code: "invalid_action",
-    });
-    await act(ctx, made.review.id, { kind: "start_thread", scope: { kind: "review", purpose: "cover" }, message: "", mode: "worktree" });
+    await oldThread(ctx, made.review.id, { scope: { kind: "review", purpose: "cover" }, message: "", mode: "worktree" });
     await ctx.server.service.idle();
     expect(ctx.bridge.started[0]?.worktree).toEqual({ base: "main", branch: `review/${made.review.id}/cover-1` });
     expect(ctx.bridge.started[0]?.title).toBe("Cover new changes: Backwards");
@@ -1757,21 +1778,21 @@ describe("a thread from an item", () => {
     expect(v.files.map((f) => f.path)).toContain("src/added.ts");
     expect(v.tipCheckout).toBe(join(project, "feature"));
 
-    await act(ctx, made.review.id, { kind: "start_thread", scope: { kind: "review", purpose: "general" }, message: "Look at this.", mode: "worktree" });
+    await oldThread(ctx, made.review.id, { scope: { kind: "review", purpose: "general" }, message: "Look at this.", mode: "worktree" });
     await ctx.server.service.idle();
     expect(ctx.bridge.tried).toEqual([join(project, ".bare"), join(project, "main")]);
     expect(ctx.bridge.started[0]?.cwd).toBe(join(project, "main"));
     expect((await view(ctx, made.review.id)).threads[0]?.phase.kind).toBe("started");
 
     // The next start goes straight to the folder that worked.
-    await act(ctx, made.review.id, { kind: "start_thread", scope: { kind: "review", purpose: "general" }, message: "And this.", mode: "worktree" });
+    await oldThread(ctx, made.review.id, { scope: { kind: "review", purpose: "general" }, message: "And this.", mode: "worktree" });
     await ctx.server.service.idle();
     expect(ctx.bridge.tried.slice(2)).toEqual([join(project, "main")]);
 
     // With no folder T3 knows, the start fails and says what to do.
     ctx.bridge.projects = [];
     const fresh = await good(agent<NewReviewResult>(ctx, "POST", "/v1/agent/reviews", { title: "Unknown", base: "main", tip: "feature", thread: null, path: ctx.repo.root }));
-    await act(ctx, fresh.review.id, { kind: "start_thread", scope: { kind: "review", purpose: "general" }, message: "Hello.", mode: "worktree" });
+    await oldThread(ctx, fresh.review.id, { scope: { kind: "review", purpose: "general" }, message: "Hello.", mode: "worktree" });
     await ctx.server.service.idle();
     const phase = (await view(ctx, fresh.review.id)).threads[0]?.phase;
     expect(phase?.kind).toBe("start_failed");
@@ -1799,11 +1820,11 @@ describe("settling a review", () => {
   const listing = async (ctx: Ctx, id: ReviewId) => (await good(ui<ReviewListing[]>(ctx, "GET", "/v1/ui/reviews"))).find((r) => r.id === id);
   /** Each thread with its T3 id and its phase, newest first. */
   const phases = (v: ReviewView) => v.threads.map((t) => [t.n, t.thread, t.phase.kind]);
-  const general = (message: string): UserAction => ({ kind: "start_thread", scope: { kind: "review", purpose: "general" }, message, mode: "tip" });
+  const general = (ctx: Ctx, id: ReviewId, message: string) => oldThread(ctx, id, { scope: { kind: "review", purpose: "general" }, message, mode: "tip" });
 
   /** Starts thread `n` on an item in its own worktree, and puts one commit on its branch. */
   async function worktreeThread(ctx: Ctx, id: ReviewId, item: "app-constants" | "rename-helper", n: number): Promise<{ branch: string; tree: string }> {
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: item as never }, message: "Look again.", mode: "worktree" });
+    await oldThread(ctx, id, { scope: { kind: "item", item: item as never }, message: "Look again.", mode: "worktree" });
     await ctx.server.service.idle();
     const branch = `review/${id}/${item}-${n}`;
     const tree = ctx.repo.worktree(branch);
@@ -1818,17 +1839,17 @@ describe("settling a review", () => {
     // Thread 1 is open, with a branch ahead of the tip. The user closes thread 2. Thread 3 never started. Thread 4 reads
     // merged. Thread 5 is still starting when the user settles.
     await worktreeThread(ctx, id, "rename-helper", 1);
-    await act(ctx, id, general("Look at the whole of it."));
+    await general(ctx, id, "Look at the whole of it.");
     await ctx.server.service.idle();
     await act(ctx, id, { kind: "close_thread", thread: 2 as never });
     ctx.bridge.startMode = "fail";
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: "app-constants" as never }, message: "Why 20?", mode: "tip" });
+    await oldThread(ctx, id, { scope: { kind: "item", item: "app-constants" as never }, message: "Why 20?", mode: "tip" });
     await ctx.server.service.idle();
     ctx.bridge.startMode = "deliver";
     const held = await worktreeThread(ctx, id, "app-constants", 4);
     git(ctx.repo.root, "merge", "-q", "--ff-only", held.branch);
     ctx.bridge.startMode = "hang";
-    await act(ctx, id, general("One more thing."));
+    await general(ctx, id, "One more thing.");
     expect(phases(await refresh(ctx, id))).toEqual([
       [5, null, "starting"],
       [4, THIRD, "merged"],
@@ -1874,7 +1895,7 @@ describe("settling a review", () => {
   async function twoThreads(ctx: Ctx): Promise<ReviewId> {
     const id = await seeded(ctx);
     for (const message of ["Look at the whole of it.", "And at its tests."]) {
-      await act(ctx, id, general(message));
+      await general(ctx, id, message);
       await ctx.server.service.idle();
     }
     return id;
@@ -1885,7 +1906,7 @@ describe("settling a review", () => {
     const ctx = await setup(reader);
     const id = await seeded(ctx);
     ctx.bridge.startMode = "hang";
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: "rename-helper" as never }, message: "Look again.", mode: "worktree" });
+    await oldThread(ctx, id, { scope: { kind: "item", item: "rename-helper" as never }, message: "Look again.", mode: "worktree" });
     await vi.waitFor(() => expect(ctx.bridge.held).toBe(1));
     expect(phases(await settle(ctx, id))).toEqual([[1, null, "closed"]]);
 
@@ -2010,7 +2031,7 @@ describe("settling a review", () => {
     ctx.bridge.onStart = () => {
       throw new Error("t3 fell over");
     };
-    await act(ctx, id, general("Look at the whole of it."));
+    await general(ctx, id, "Look at the whole of it.");
     await vi.waitFor(() => expect(ctx.bridge.held).toBe(1));
     expect(phases(await settle(ctx, id))).toEqual([[1, null, "closed"]]);
     ctx.bridge.release();
@@ -2026,7 +2047,7 @@ describe("settling a review", () => {
   it("settles a review though T3 takes no message, logs the one it dropped, and never sends it again", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
-    await act(ctx, id, general("Look at the whole of it."));
+    await general(ctx, id, "Look at the whole of it.");
     await ctx.server.service.idle();
     ctx.bridge.sendMode = "fail";
     const settled = await settle(ctx, id);
@@ -2051,7 +2072,7 @@ describe("settling a review", () => {
     const bridge = new FakeBridge();
     const ctx: Ctx = { repo: makeReviewedRepo(), home, bridge, logged: [], ...(await serve(home, bridge, null)) };
     const id = await seeded(ctx);
-    await act(ctx, id, general("Look at the whole of it."));
+    await general(ctx, id, "Look at the whole of it.");
     await ctx.server.service.idle();
     ctx.bridge.sendMode = "fail";
     await settle(ctx, id);
@@ -2165,7 +2186,7 @@ describe("settling a review", () => {
     const ctx = await setup();
     const id = await seeded(ctx);
     await act(ctx, id, { kind: "approve", item: "app-constants" as never });
-    await act(ctx, id, general("Look at the whole of it."));
+    await general(ctx, id, "Look at the whole of it.");
     await ctx.server.service.idle();
     await settle(ctx, id);
     await ctx.server.service.idle();
@@ -2173,7 +2194,6 @@ describe("settling a review", () => {
     const actions: UserAction[] = [
       { kind: "approve", item: "rename-helper" as never },
       { kind: "unapprove", item: "app-constants" as never },
-      general("One more thing."),
       { kind: "retry_start", thread: 1 as never },
       { kind: "close_thread", thread: 1 as never },
       { kind: "reopen_thread", thread: 1 as never },
@@ -2361,7 +2381,7 @@ describe("deleting a review", () => {
     const doomed = await pictured(ctx, { "own.png": ownHash, "shared.png": sharedHash });
     const kept = await pictured(ctx, { "shared.png": sharedHash });
     await act(ctx, doomed, { kind: "approve", item: "app-constants" as never });
-    await act(ctx, doomed, { kind: "start_thread", scope: { kind: "item", item: "app-constants" as never }, message: "Why 20?", mode: "worktree" });
+    await oldThread(ctx, doomed, { scope: { kind: "item", item: "app-constants" as never }, message: "Why 20?", mode: "worktree" });
     await ctx.server.service.idle();
     await good(ui(ctx, "POST", `/v1/ui/reviews/${doomed}/chains`, { about: { kind: "item", item: "app-constants" }, text: "And why not 21?" }));
     const branch = `review/${doomed}/app-constants-1`;
@@ -2721,17 +2741,19 @@ describe("the window's own routes", () => {
     expect(await good(importing("x".repeat(4000), "none"))).toMatchObject({ requests: 0, comments: 1 });
   });
 
-  it("remembers preferences, and the composer's mode once a thread has started", async () => {
+  it("remembers preferences, and passes over one an earlier version kept that nothing reads now", async () => {
     const ctx = await setup();
-    const id = await seeded(ctx);
-    expect(await good(ui<UiPrefs>(ctx, "GET", "/v1/ui/prefs"))).toMatchObject({ panes: { sidebar: null, viewer: null }, threadMode: "worktree", settings: { theme: "system" } });
+    // An earlier version kept the mode the user last started a thread in.
+    const db = new DatabaseSync(dbFile(ctx.home));
+    db.prepare("INSERT INTO ui_pref(key, value_json) VALUES ('thread.mode', ?)").run(JSON.stringify("tip"));
+    db.close();
+    const prefs = await good(ui<UiPrefs>(ctx, "GET", "/v1/ui/prefs"));
+    expect(prefs).toMatchObject({ panes: { sidebar: null, viewer: null }, settings: { theme: "system" } });
+    expect(prefs).not.toHaveProperty("threadMode");
     const saved = await good(ui<UiPrefs>(ctx, "POST", "/v1/ui/prefs", { panes: { viewer: 640 }, diff: { layout: "unified", wrap: true }, settings: { theme: "dark" } }));
     expect(saved).toMatchObject({ panes: { sidebar: null, viewer: 640 }, diff: { layout: "unified", wrap: true }, settings: { theme: "dark", skillUpdate: true } });
     expect(await bad(ui(ctx, "POST", "/v1/ui/prefs", { panes: { viewer: "wide" } }))).toMatchObject({ status: 400 });
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "review", purpose: "general" }, message: "A word about the whole thing.", mode: "tip" });
-    await ctx.server.service.idle();
-    expect((await good(ui<UiPrefs>(ctx, "GET", "/v1/ui/prefs"))).threadMode).toBe("tip");
-    expect((await view(ctx, id)).defaultMode).toBe("tip");
+    expect(await bad(ui(ctx, "POST", "/v1/ui/prefs", { threadMode: "tip" }))).toMatchObject({ status: 400 });
     expect((await good(ui<{ version: string; cli: string; skill: unknown }>(ctx, "GET", "/v1/ui/about"))).skill).toBeNull();
   });
 
@@ -4480,7 +4502,7 @@ describe("dive deeper", () => {
       await say(ctx, id, "The fourth constant", "k1", 1, 3);
       expect((await contextOf(ctx, id, THIRD)).dive).toMatchObject({ question: null, heard: true });
       // A thread of the review that is no dive sees none, and a thread the review doesn't know sees neither.
-      await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: "app-constants" as never }, message: "Why 20?", mode: "tip" });
+      await oldThread(ctx, id, { scope: { kind: "item", item: "app-constants" as never }, message: "Why 20?", mode: "tip" });
       await ctx.server.service.idle();
       const item = await contextOf(ctx, id, T(4));
       expect([item.thread?.n, item.dive, item.next]).toEqual([1, null, [`review pull ${id} --item app-constants`, `review commit ${id} --note "<what changed>"`]]);
@@ -4559,7 +4581,7 @@ describe("dive deeper", () => {
       const ctx = await setup();
       const id = await reviewed(ctx);
       // A thread of the review, a landed dive, a dive that asks, and a dive whose start is still out.
-      await act(ctx, id, { kind: "start_thread", scope: { kind: "review", purpose: "general" }, message: "Look at the whole of it.", mode: "tip" });
+      await oldThread(ctx, id, { scope: { kind: "review", purpose: "general" }, message: "Look at the whole of it.", mode: "tip" });
       await ctx.server.service.idle();
       await started(ctx, id);
       await good(land(ctx, id, T(2)));
@@ -4716,6 +4738,8 @@ describe("comment chains", () => {
       [3, { kind: "item", item: ITEM }, "open", [[1, "request", "Split this item in two.", null]]],
     ]);
     expect(await chainsOf(ctx, id, "rename-helper")).toEqual([]);
+    // The review's view carries the chain about the whole of it, which no item's page has.
+    expect((await view(ctx, id)).chains.map((c) => [c.n, c.anchor, c.state, c.entries.map((e) => [e.seq, e.kind, e.text])])).toEqual([[4, { kind: "review" }, "open", [[1, "request", "Order the chapters by risk."]]]]);
     // A selection in the diff is stored under Files, and a chain about the whole review names no item.
     expect(rows(ctx, "SELECT n, item_id, section, quote, diff_json FROM chain ORDER BY n")).toEqual([
       { n: 1, item_id: ITEM, section: "risk", quote: RISK, diff_json: null },
@@ -4822,7 +4846,7 @@ describe("comment chains", () => {
     expect(await statesOf(ctx, id)).toEqual([[1, "approved"]]);
   });
 
-  it("names on an item each chain whose commits changed its files, lists those items on the chain, and shows neither on a settled review or asks git with no chain", async () => {
+  it("names on an item each chain whose commits changed its files, lists those items on the chain, whole review's chains too, and shows neither on a settled review or asks git with no chain", async () => {
     const reader = new TestGit();
     const ctx = await setup(reader);
     const id = await reviewed(ctx);
@@ -4837,16 +4861,18 @@ describe("comment chains", () => {
     await refresh(ctx, id);
     const lines = async () => {
       const [constants, helper] = [await itemView(ctx, id, ITEM), await itemView(ctx, id, "rename-helper")];
-      return [constants.changedFor, helper.changedFor, constants.chains.map((c) => [c.n, c.alsoChanged])];
+      const whole = (await view(ctx, id)).chains;
+      return [constants.changedFor, helper.changedFor, constants.chains.map((c) => [c.n, c.alsoChanged]), whole.map((c) => [c.n, c.alsoChanged])];
     };
     expect(await lines()).toEqual([
       [{ chain: 2, item: null }],
       [{ chain: 1, item: { id: ITEM, title: "Constants grow a fourth" } }],
       [[1, [{ id: "rename-helper", title: "The helper's file is renamed" }]]],
+      [[2, [{ id: ITEM, title: "Constants grow a fourth" }]]],
     ]);
 
     await act(ctx, id, { kind: "settle", settled: true });
-    expect(await lines()).toEqual([[], [], [[1, []]]]);
+    expect(await lines()).toEqual([[], [], [[1, []]], [[2, []]]]);
   });
 
   it("keeps a removed item's chains, stamped, and shows none of them on a later item of the same id", async () => {
@@ -5015,7 +5041,7 @@ describe("rounds", () => {
     expect(await refused(ctx, id, { kind: "send_round" })).toEqual({
       status: 409,
       code: "invalid_action",
-      message: "No checkout has feature-2 out, so a thread can't work on it directly. Check it out, then send the round again.",
+      message: "No checkout has feature-2 out, so the author has nowhere to work on it. Check it out, then send the round again.",
     });
     expect(rows(ctx, "SELECT n FROM round")).toEqual([]);
     await act(ctx, id, { kind: "set_refs", base: "main", tip: "feature" });
@@ -5277,7 +5303,7 @@ describe("rounds", () => {
     const current = await contextOf(ctx, id, AUTHOR);
     expect([current.items.map((i) => i.freshness), current.todo, current.next]).toEqual([["current", "current"], [NOTHING_WAITING], []]);
     // A thread no round was sent reads as it always has.
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: ITEM }, message: "Look at b.", mode: "worktree" });
+    await oldThread(ctx, id, { scope: { kind: "item", item: ITEM }, message: "Look at b.", mode: "worktree" });
     await ctx.server.service.idle();
     expect((await contextOf(ctx, id, STARTED)).thread).toMatchObject({ mode: "worktree", roundsSent: false });
   });
@@ -5315,7 +5341,7 @@ describe("rounds", () => {
     await twoChains(ctx, id);
     await send(ctx, id);
     await startChain(ctx, id, { kind: "item", item: ITEM }, "Not sent yet.");
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: ITEM }, message: "Look at b.", mode: "tip" });
+    await oldThread(ctx, id, { scope: { kind: "item", item: ITEM }, message: "Look at b.", mode: "tip" });
     await ctx.server.service.idle();
 
     expect(await bad(replyFrom(ctx, id, 1, "Done.", null))).toEqual({
@@ -5488,16 +5514,22 @@ describe("rounds", () => {
       ]);
     });
 
-    it("refuses a sync with nothing to sync, and a tighten with nothing to tighten, and writes no round", async () => {
+    it("refuses a sync with nothing to sync, a tighten with nothing to tighten, and either on a review with no items, and writes no round", async () => {
       const ctx = await setup();
       const id = await authored(ctx);
       await commitAll(ctx, id, null, true, { path: IN_ORDER });
       expect(await chores(ctx, id)).toEqual({ sync: { behind: 0, uncovered: 0, round: null }, tighten: null });
       expect([await refused(ctx, id, { kind: "send_sync" }), await refused(ctx, id, { kind: "send_tighten" })]).toEqual([NOTHING_TO_SYNC, NOTHING_TO_TIGHTEN]);
       expect([rows(ctx, "SELECT n FROM round"), ctx.bridge.sent, ctx.bridge.started]).toEqual([[], [], []]);
-      // A review with no items has nothing to tighten either.
+      // A review with no items is still being written, so each changed file reads as one with no item, and the agent
+      // writing it covers them. It has nothing to sync, and nothing to tighten.
       const empty = (await good(agent<NewReviewResult>(ctx, "POST", "/v1/agent/reviews", { title: "Empty", base: "main", tip: "feature", thread: null, path: ctx.repo.root }))).review.id;
-      expect(await refused(ctx, empty, { kind: "send_tighten" })).toEqual(NOTHING_TO_TIGHTEN);
+      expect((await chores(ctx, empty)).sync.uncovered).toBeGreaterThan(0);
+      expect([await refused(ctx, empty, { kind: "send_sync" }), await refused(ctx, empty, { kind: "send_tighten" })]).toEqual([
+        { status: 409, code: "invalid_action", message: "This review has no items yet, so there is nothing to sync. The agent that writes it covers every changed file." },
+        NOTHING_TO_TIGHTEN,
+      ]);
+      expect([rows(ctx, "SELECT n FROM round"), ctx.bridge.sent, ctx.bridge.started]).toEqual([[], [], []]);
     });
 
     it("refuses a sync while git can't be read", async () => {
@@ -5755,7 +5787,7 @@ describe("rounds", () => {
       ctx.bridge.sendMode = "deliver";
       git(ctx.repo.root, "branch", "feature-2", "feature");
       await act(ctx, id, { kind: "set_refs", base: "main", tip: "feature-2" });
-      const NO_CHECKOUT = { status: 409, code: "invalid_action", message: "No checkout has feature-2 out, so a thread can't work on it directly. Check it out, then send the round again." };
+      const NO_CHECKOUT = { status: 409, code: "invalid_action", message: "No checkout has feature-2 out, so the author has nowhere to work on it. Check it out, then send the round again." };
       expect([await refused(ctx, id, { kind: "send_sync" }), await refused(ctx, id, { kind: "retry_round", round: 1 })]).toEqual([NO_CHECKOUT, NO_CHECKOUT]);
       await sendChore(ctx, id, "send_tighten");
       expect(rows(ctx, "SELECT n, kind, sent_at IS NOT NULL AS sent FROM round ORDER BY n")).toEqual([
@@ -6649,7 +6681,7 @@ describe("a thread T3 gave a worktree it did not ask for", () => {
     ctx.bridge.statuses.set(AUTHOR, { kind: "ok", status: { status: "running", activeRunId: "run:1", latestRunId: "run:1", pending: 0, link: null, worktreePath: "/fake/worktrees/author" } });
     const id = await seeded(ctx, AUTHOR);
     const heard = heardBy(ctx);
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: ITEM }, message: "Make b 42.", mode: "worktree" });
+    await oldThread(ctx, id, { scope: { kind: "item", item: ITEM }, message: "Make b 42.", mode: "worktree" });
     await good(ui(ctx, "POST", `/v1/ui/reviews/${id}/chains`, { about: ABOUT, text: "Name the limit." }));
     await act(ctx, id, { kind: "send_round" });
     await ctx.server.service.idle();
@@ -6695,12 +6727,12 @@ describe("a thread T3 gave a worktree it did not ask for", () => {
     ctx.bridge.everyThreadWorktree = true;
     const id = await seeded(ctx);
     const heard = heardBy(ctx);
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: ITEM }, message: "Make b 42.", mode: "worktree" });
+    await oldThread(ctx, id, { scope: { kind: "item", item: ITEM }, message: "Make b 42.", mode: "worktree" });
     await ctx.server.service.idle();
     await flushed();
     expect(heard).toEqual([]);
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "review", purpose: "general" }, message: "Bring it up to date.", mode: "tip" });
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: ITEM }, message: "Make b 43.", mode: "tip" });
+    await oldThread(ctx, id, { scope: { kind: "review", purpose: "general" }, message: "Bring it up to date.", mode: "tip" });
+    await oldThread(ctx, id, { scope: { kind: "item", item: ITEM }, message: "Make b 43.", mode: "tip" });
     await ctx.server.service.idle();
     await flushed();
     expect([heard, ctx.bridge.started.map((s) => s.worktree === null)]).toEqual([["tip"], [false, true, true]]);
@@ -6711,14 +6743,14 @@ describe("a thread T3 gave a worktree it did not ask for", () => {
     ctx.bridge.everyThreadWorktree = true;
     const id = await seeded(ctx);
     const heard = heardBy(ctx);
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "review", purpose: "general" }, message: "Bring it up to date.", mode: "tip" });
+    await oldThread(ctx, id, { scope: { kind: "review", purpose: "general" }, message: "Bring it up to date.", mode: "tip" });
     await ctx.server.service.idle();
     await ask(ctx, id);
     await ctx.server.service.idle();
     await flushed();
     expect(heard).toEqual(["tip", "ask"]);
     await dive(ctx, id);
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "item", item: ITEM }, message: "Make b 43.", mode: "tip" });
+    await oldThread(ctx, id, { scope: { kind: "item", item: ITEM }, message: "Make b 43.", mode: "tip" });
     await ctx.server.service.idle();
     await flushed();
     expect(heard).toEqual(["tip", "ask"]);
@@ -6728,7 +6760,7 @@ describe("a thread T3 gave a worktree it did not ask for", () => {
     const ctx = await setup();
     ctx.bridge.everyThreadWorktree = true;
     const id = await seeded(ctx);
-    await act(ctx, id, { kind: "start_thread", scope: { kind: "review", purpose: "general" }, message: "Bring it up to date.", mode: "tip" });
+    await oldThread(ctx, id, { scope: { kind: "review", purpose: "general" }, message: "Bring it up to date.", mode: "tip" });
     await discuss(ctx, id);
     await ctx.server.service.idle();
     await flushed();

@@ -95,7 +95,7 @@ A visible item shows its screen before and after.
 
 ## Cover new changes
 
-A `cover` thread starts when the tip has changed files that no item lists. Place each file `context` names:
+A `cover` thread, which an earlier version of the app started, covers the tip's changed files that no item lists, and so does a review you carry on with. Place each file `context` names:
 
 - If an existing item's behaviour includes the file, add the path to that item's `files`. Bring the item's words up to date when the file changes what they say.
 - If the file carries a behaviour no item describes, write a new item in the chapter it belongs to. Add a chapter only when no existing one fits. When the review has a reading order, place the new item in it as [A reading order](#a-reading-order) says.

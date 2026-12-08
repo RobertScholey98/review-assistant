@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { FOLD_SECTIONS, type FoldId, type ThreadMode } from "./types";
+import { FOLD_SECTIONS, type FoldId } from "./types";
 
 /**
  * How the user left the window, and what they chose in Settings. The window's origin changes with each launch's port, so its
@@ -10,8 +10,6 @@ export type UiPrefs = {
   readonly panes: { readonly sidebar: number | null; readonly viewer: number | null };
   /** How a file's diff is laid out, and whether a unified diff wraps. */
   readonly diff: DiffPrefs;
-  /** The mode the thread composer starts on: the user's last choice. */
-  readonly threadMode: ThreadMode;
   /** The folds of an item page the user has open, in page order. A fold they open on one item is open on every item. */
   readonly folds: readonly FoldId[];
   /** Whether the sidebar lists a review's items by its reading order, and J, K and Next unreviewed follow it. A review with no reading order ignores it. */
@@ -45,7 +43,6 @@ export const DEFAULT_SETTINGS: AppSettings = { theme: "system", notifications: "
 export type UiPrefsPatch = {
   readonly panes?: { readonly sidebar?: number; readonly viewer?: number };
   readonly diff?: DiffPrefs;
-  readonly threadMode?: ThreadMode;
   /** Replaces the list of open folds. */
   readonly folds?: readonly FoldId[];
   readonly inOrder?: boolean;
@@ -55,7 +52,6 @@ export type UiPrefsPatch = {
 export const NO_PREFS: UiPrefs = {
   panes: { sidebar: null, viewer: null },
   diff: DEFAULT_DIFF,
-  threadMode: "worktree",
   folds: [],
   inOrder: false,
   settings: DEFAULT_SETTINGS,
@@ -63,7 +59,6 @@ export const NO_PREFS: UiPrefs = {
 
 const width = z.number().int().min(120).max(2400);
 const diff: z.ZodType<DiffPrefs> = z.strictObject({ layout: z.enum(["split", "unified"]), wrap: z.boolean() });
-const threadMode = z.enum(["worktree", "tip"]);
 /** The folds among `ids` that the app knows, each once and in page order. */
 const knownFolds = (ids: readonly unknown[]): FoldId[] => FOLD_SECTIONS.filter((id) => ids.includes(id));
 
@@ -79,7 +74,6 @@ const isSetting = (name: string): name is keyof AppSettings => Object.hasOwn(SET
 export const uiPrefsPatch: z.ZodType<UiPrefsPatch> = z.strictObject({
   panes: z.strictObject({ sidebar: width.optional(), viewer: width.optional() }).optional(),
   diff: diff.optional(),
-  threadMode: threadMode.optional(),
   folds: z.array(z.enum(FOLD_SECTIONS)).optional(),
   inOrder: z.boolean().optional(),
   settings: z.strictObject(SETTING).partial().optional(),
@@ -95,14 +89,16 @@ export function prefRows(patch: UiPrefsPatch): [key: string, value: unknown][] {
   if (patch.panes?.sidebar !== undefined) rows.push(["pane.sidebar", patch.panes.sidebar]);
   if (patch.panes?.viewer !== undefined) rows.push(["pane.viewer", patch.panes.viewer]);
   if (patch.diff !== undefined) rows.push(["diff", patch.diff]);
-  if (patch.threadMode !== undefined) rows.push(["thread.mode", patch.threadMode]);
   if (patch.folds !== undefined) rows.push(["folds", knownFolds(patch.folds)]);
   if (patch.inOrder !== undefined) rows.push(["inOrder", patch.inOrder]);
   for (const [name, value] of namedSettings(patch.settings)) rows.push([`setting.${name}`, value]);
   return rows;
 }
 
-/** The stored rows read back. A row an older or newer build wrote in another shape is skipped, not trusted. */
+/**
+ * The stored rows read back. A row an older or newer build wrote in another shape is skipped, not trusted, and so is a
+ * key this build doesn't know, such as the thread mode an earlier one kept.
+ */
 export function readPrefs(rows: readonly { readonly key: string; readonly json: string }[]): UiPrefs {
   let prefs: UiPrefs = NO_PREFS;
   for (const { key, json } of rows) {
@@ -118,9 +114,6 @@ export function readPrefs(rows: readonly { readonly key: string; readonly json: 
     } else if (key === "diff") {
       const d = diff.safeParse(value);
       if (d.success) prefs = { ...prefs, diff: d.data };
-    } else if (key === "thread.mode") {
-      const m = threadMode.safeParse(value);
-      if (m.success) prefs = { ...prefs, threadMode: m.data };
     } else if (key === "folds") {
       // An id another build stored and this one doesn't know is dropped, and the rest of the list stands.
       if (Array.isArray(value)) prefs = { ...prefs, folds: knownFolds(value) };
@@ -140,7 +133,6 @@ export function applyPrefs(prefs: UiPrefs, patch: UiPrefsPatch): UiPrefs {
   return {
     panes: { ...prefs.panes, ...patch.panes },
     diff: patch.diff ?? prefs.diff,
-    threadMode: patch.threadMode ?? prefs.threadMode,
     folds: patch.folds === undefined ? prefs.folds : knownFolds(patch.folds),
     inOrder: patch.inOrder ?? prefs.inOrder,
     settings: { ...prefs.settings, ...Object.fromEntries(namedSettings(patch.settings)) },

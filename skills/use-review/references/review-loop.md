@@ -87,7 +87,7 @@ A comment chain's disposable thread has one first line of its own, as in `[revie
 
 ## Modes
 
-The user picks a mode when they start a thread. `context` says which this thread has.
+A thread starts in one of two modes. `context` says which this thread has.
 
 **Own worktree.** T3 made a new git worktree for this thread on a branch of its own, `review/<review>/<item>-<n>`, cut from the tip. The thread already runs there.
 
@@ -153,7 +153,7 @@ The user can close a thread while you still work in it. A thread is closed too w
 
 ## A thread that settles itself
 
-The user's Update all starts one thread on each item whose words are behind the code and that has no open thread. Its message asks for the item's words to be brought up to date. `context` prints `settles itself` on the thread's line, and `--json` gives `"settles": true` in `thread`.
+An earlier version's Update all started one thread on each item whose words were behind the code and that had no open thread. Its message asks for the item's words to be brought up to date. `context` prints `settles itself` on the thread's line, and `--json` gives `"settles": true` in `thread`.
 
 - Change no code. The thread exists to rewrite the item's words.
 - Commit the item even when its words still hold. A commit with no change says so, and the item reads `current` again.

@@ -7,7 +7,7 @@ import { BlockedHint, Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import { roundRetries } from "../core/machines";
 import type { ChainN, ItemId, ReviewView, RoundChain } from "../core/types";
-import { roundBlocked, roundGroups, roundsLook, sendBlocked, underwayLine, type RoundsLook } from "./chainPage";
+import { retryBlocked, roundGroups, roundsLook, sendBlocked, underwayLine, underwayRounds, underwayTitle, type RoundsLook } from "./chainPage";
 import { useBusy, useSay } from "./hooks";
 import { TONE_TEXT, type Tone } from "./status";
 import type { Act } from "./Threads";
@@ -66,10 +66,11 @@ function RoundRow({ row, onOpen, onTakeOut }: { row: RoundChain; onOpen: (() => 
 }
 
 /**
- * The header's way to send the user's requests: a dropdown of the open round's chains and the rounds underway, then
- * Send changes, which sends the open round to the review's author. It is the last control before the window's buttons.
+ * The header's way to send the user's requests: a dropdown of the open round's chains and the rounds underway of every
+ * kind, then Send changes, which sends the open round to the review's author. It is the last control before the
+ * window's buttons.
  */
-export function RoundsControls({ review, act, onChain }: { review: ReviewView; act: Act; onChain: (item: ItemId, chain: ChainN) => void }) {
+export function RoundsControls({ review, act, onChain }: { review: ReviewView; act: Act; onChain: (item: ItemId | null, chain: ChainN) => void }) {
   const [open, setOpen] = useState(false);
   const [sending, run] = useBusy();
   const [say, live] = useSay("data-rounds-live");
@@ -77,15 +78,16 @@ export function RoundsControls({ review, act, onChain }: { review: ReviewView; a
   const settled = review.review.settledAt !== null;
   const requests = rounds.open.length;
   const blocked = sendBlocked({ settled, requests, tip: review.review.tip, tipCheckout: review.tipCheckout });
-  const retryBlocked = roundBlocked(review.review.tip, review.tipCheckout);
-  const look = roundsLook(rounds.underway, settled);
+  const underway = underwayRounds(review);
+  const look = roundsLook(underway, settled);
   const glyph = TRIGGER_LOOK[look.kind];
+  /** A row opens its chain on its item, or on the overview for a chain about the whole review. A removed item's chain has no page. */
   const opener = (row: RoundChain) => {
     const item = row.item;
-    if (item === null || item.title === null) return null;
+    if (item !== null && item.title === null) return null;
     return () => {
       setOpen(false);
-      onChain(item.id, row.chain);
+      onChain(item?.id ?? null, row.chain);
     };
   };
   const send = () =>
@@ -115,7 +117,7 @@ export function RoundsControls({ review, act, onChain }: { review: ReviewView; a
         </Hint>
         <PopoverContent size="md" align="end" data-rounds-popup>
           <PopoverHeader heading="Requested changes" description="Send changes sends these to the review's author as one round." />
-          {requests === 0 && rounds.underway.length === 0 && (
+          {requests === 0 && underway.length === 0 && (
             <p className="text-xs text-fg-muted" data-rounds-empty>
               Nothing is requested yet. Select words on an item, press Comment, and confirm with Request change. Each request waits here until you send it.
             </p>
@@ -132,31 +134,47 @@ export function RoundsControls({ review, act, onChain }: { review: ReviewView; a
               </ul>
             </section>
           ))}
-          {rounds.underway.length > 0 && (
+          {underway.length > 0 && (
             <section className="-mx-3 grid min-w-0 gap-3 border-t border-fg/10 px-3 pt-3" data-underway>
               <h3 className="text-sm font-semibold">Underway</h3>
-              {rounds.underway.map((round) => (
-                <div key={round.n} className="grid min-w-0 gap-1" data-underway-round={round.n} data-round-status={round.status.kind}>
+              {underway.map((round) => (
+                <div key={round.n} tabIndex={-1} className="grid min-w-0 gap-1 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" data-underway-round={round.n} data-round-kind={round.kind} data-round-status={round.status.kind}>
                   <div className="flex min-w-0 items-center gap-2">
                     <p className="min-w-0 flex-1 text-sm">
-                      <span className="font-medium">Round {round.n}</span>
+                      <span className="font-medium" data-underway-title>
+                        {underwayTitle(round)}
+                      </span>
                       <span className="text-fg-muted" data-underway-line>
                         {" · "}
                         {underwayLine(round)}
                       </span>
                     </p>
-                    {!settled && roundRetries(round.status) && <RetryButton name={`round ${round.n}`} blocked={retryBlocked} retry={() => act({ kind: "retry_round", round: round.n })} data-round-retry />}
+                    {!settled && roundRetries(round.status) && (
+                      <RetryButton
+                        name={`round ${round.n}`}
+                        blocked={retryBlocked(round.kind, review.review.tip, review.tipCheckout)}
+                        retry={async () => {
+                          if (!(await act({ kind: "retry_round", round: round.n }))) return;
+                          say(`${underwayTitle(round)} was sent again.`);
+                          // Retry goes once the round is at work again, so its row keeps the focus.
+                          document.querySelector<HTMLElement>(`[data-underway-round="${round.n}"]`)?.focus();
+                        }}
+                        data-round-retry
+                      />
+                    )}
                   </div>
                   {round.status.kind === "unsent" && (
                     <p className="text-xs text-danger wrap-anywhere" data-underway-reason>
                       {round.status.error}
                     </p>
                   )}
-                  <ul className="grid min-w-0 gap-0.5">
-                    {round.chains.map((row) => (
-                      <RoundRow key={row.chain} row={row} onOpen={opener(row)} />
-                    ))}
-                  </ul>
+                  {round.chains.length > 0 && (
+                    <ul className="grid min-w-0 gap-0.5">
+                      {round.chains.map((row) => (
+                        <RoundRow key={row.chain} row={row} onOpen={opener(row)} />
+                      ))}
+                    </ul>
+                  )}
                 </div>
               ))}
             </section>

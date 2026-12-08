@@ -8,7 +8,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "cn";
 import { nextUnreviewed, walkOrder } from "../core/machines";
 import type { UiPrefs, UiPrefsPatch } from "../core/prefs";
-import { FOLD_SECTIONS, type ChainN, type FoldId, type ItemId, type ItemView, type ReviewId, type ReviewSummary, type ReviewView, type UserAction, type ThreadMode } from "../core/types";
+import { FOLD_SECTIONS, type ChainN, type FoldId, type ItemId, type ItemView, type ReviewId, type ReviewSummary, type ReviewView, type UserAction } from "../core/types";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import type { PageShift } from "./chainPage";
@@ -123,6 +123,7 @@ export function ReviewWorkspace({
   const [tab, setTab] = useState<SidebarTab>("items");
   const [treeFilter, setTreeFilter] = useState<TreeFilter>("all");
   const [attempt, setAttempt] = useState(0);
+  const [viewTurn, setViewTurn] = useState(0);
   const [itemTurn, setItemTurn] = useState(0);
   const [shift, setShift] = useState<PageShift>({ px: 0, glide: false });
   const moved = movedBy(shift);
@@ -132,8 +133,8 @@ export function ReviewWorkspace({
   const loaded = useRef(false);
   const scroller = useRef<HTMLDivElement>(null);
   const dives = useRef<DiveHandle>(null);
-  /** The chain asked to open, on its item, until that item's page meets the ask or drops it. */
-  const [chainAsked, setChainAsked] = useState<{ readonly item: ItemId; readonly n: ChainN } | null>(null);
+  /** The chain asked to open, on its item or on the overview for one about the whole review, until that page meets the ask or drops it. */
+  const [chainAsked, setChainAsked] = useState<{ readonly item: ItemId | null; readonly n: ChainN } | null>(null);
   const now = useNow();
 
   // The review, read again whenever the server says it changed.
@@ -151,7 +152,7 @@ export function ReviewWorkspace({
     return () => {
       live = false;
     };
-  }, [api, reviewId, revision, attempt, showNotice]);
+  }, [api, reviewId, revision, attempt, viewTurn, showNotice]);
 
   // The item on the page, read again with the review, and after each of the user's actions.
   useEffect(() => {
@@ -196,6 +197,7 @@ export function ReviewWorkspace({
     [api, reviewId],
   );
   const refreshItem = useCallback(() => setItemTurn((n) => n + 1), []);
+  const refreshView = useCallback(() => setViewTurn((n) => n + 1), []);
 
   // Git is asked for news on focus and every so often. The server tells the window of anything it finds.
   useEffect(() => {
@@ -242,16 +244,17 @@ export function ReviewWorkspace({
   const go = useCallback((target: ItemId) => onPage({ kind: "item", item: target }), [onPage]);
   const nextOpen = useMemo(() => nextUnreviewed(items, itemId), [items, itemId]);
   const goNext = nextOpen === null ? null : () => go(nextOpen.id);
-  // A step to the item already on the page would only put the review's panel back in the sidebar's place.
+  // A step to the page already shown would only put the review's panel back in the sidebar's place.
   const openChain = useCallback(
-    (target: ItemId, n: ChainN) => {
-      if (itemId !== target) go(target);
+    (target: ItemId | null, n: ChainN) => {
+      if (target === null && page.kind !== "overview") onPage({ kind: "overview" });
+      else if (target !== null && itemId !== target) go(target);
       setChainAsked({ item: target, n });
     },
-    [go, itemId],
+    [go, itemId, onPage, page.kind],
   );
   const chainAskedDone = useCallback(() => setChainAsked(null), []);
-  // An ask whose item the user left before it showed is dropped with it.
+  // An ask whose page the user left before it showed is dropped with it.
   useEffect(() => {
     setChainAsked((asked) => (asked !== null && asked.item !== itemId ? null : asked));
   }, [itemId]);
@@ -263,9 +266,6 @@ export function ReviewWorkspace({
     onPage(next === null ? { kind: "overview" } : { kind: "item", item: next.id });
   }, [shown, view, send, onPage, prefs.inOrder]);
   const setInOrder = useCallback((inOrder: boolean) => savePrefs({ inOrder }), [savePrefs]);
-
-  const mode: ThreadMode = view?.tipCheckout === null ? "worktree" : prefs.threadMode;
-  const setMode = useCallback((threadMode: ThreadMode) => savePrefs({ threadMode }), [savePrefs]);
   const setFold = useCallback((fold: FoldId, open: boolean) => savePrefs({ folds: FOLD_SECTIONS.filter((id) => (id === fold ? open : prefs.folds.includes(id))) }), [savePrefs, prefs.folds]);
 
   // The page's own keys. A text box, a dialog and a menu keep theirs.
@@ -294,15 +294,19 @@ export function ReviewWorkspace({
       else if (settled) return;
       else if (key === "a" && shown !== null) void approveNext();
       else if (key === "d" && dives.current?.start() === true) e.preventDefault();
-      else if (key === "c" && shown !== null) {
-        // With no selection, C puts the caret in the box for a comment on the whole item.
+      else if (key === "c" && (shown !== null || page.kind === "overview")) {
+        // With no selection, C puts the caret in the box for a comment on the whole item, or on the overview the whole
+        // review. A page with no such box, as an overview with no items, leaves the key alone.
+        if (shown !== null && dives.current?.comment() === true) return e.preventDefault();
+        const box = scroller.current?.querySelector<HTMLElement>("[data-comments-new] textarea");
+        if (box == null) return;
         e.preventDefault();
-        if (dives.current?.comment() !== true) scroller.current?.querySelector<HTMLElement>("[data-comments-new] textarea")?.focus();
+        box.focus();
       }
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [viewer, view, shown, items, position, nextOpen, go, approveNext, settled]);
+  }, [viewer, view, shown, items, position, nextOpen, go, approveNext, settled, page.kind]);
 
   // The panel never takes more than leaves the page readable, however wide the user left it in a wider window.
   const row = useRef<HTMLDivElement>(null);
@@ -338,7 +342,7 @@ export function ReviewWorkspace({
       onHome={onHome}
       onOverview={() => onPage({ kind: "overview" })}
       onItem={go}
-      onUpdateAll={() => act({ kind: "update_all" })}
+      onSync={() => act({ kind: "send_sync" })}
     />
   );
 
@@ -377,8 +381,12 @@ export function ReviewWorkspace({
   } else if (page.kind === "overview") {
     content = scroll(
       <Overview
+        api={api}
         review={view}
         act={act}
+        tell={tell}
+        refresh={refreshView}
+        showNotice={showNotice}
         viewer={viewer}
         onViewer={showView}
         onItem={go}
@@ -387,8 +395,9 @@ export function ReviewWorkspace({
           setTab("files");
           setTreeFilter("uncovered");
         }}
-        mode={mode}
-        onMode={setMode}
+        chainAsked={chainAsked?.item === null ? chainAsked.n : null}
+        onChainAsked={chainAskedDone}
+        onChain={(n) => openChain(null, n)}
         onSettle={() => onSettle(view.review)}
         onDelete={() => onDelete(view.review)}
       />,
@@ -426,7 +435,7 @@ export function ReviewWorkspace({
     content = (
       <>
         {scroll(
-          <ItemPage api={api} review={view} item={shown} now={now} act={act} tell={tell} refresh={refreshItem} showNotice={showNotice} dives={dives} viewer={viewer} onViewer={showView} onAllDiffs={() => setTabs({ open: itemDiffs(shown), active: 0 })} chainAsked={chainAsked?.item === shown.id ? chainAsked.n : null} onChainAsked={chainAskedDone} onChain={openChain} onItem={go} onShift={setShift} mode={mode} openFolds={prefs.folds} onFold={setFold} position={position} />,
+          <ItemPage api={api} review={view} item={shown} now={now} act={act} tell={tell} refresh={refreshItem} showNotice={showNotice} dives={dives} viewer={viewer} onViewer={showView} onAllDiffs={() => setTabs({ open: itemDiffs(shown), active: 0 })} chainAsked={chainAsked?.item === shown.id ? chainAsked.n : null} onChainAsked={chainAskedDone} onChain={openChain} onItem={go} onShift={setShift} openFolds={prefs.folds} onFold={setFold} position={position} />,
         )}
         <VerdictBar
           review={view}

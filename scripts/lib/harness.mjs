@@ -5,6 +5,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
 
@@ -122,6 +123,44 @@ export function uiClient(server) {
       }
     },
   };
+}
+
+// ---- threads an earlier version started ----
+
+/** What an earlier version titled a thread about the whole review, by its purpose. */
+const PURPOSE_TITLE = { generate: "Write the review", cover: "Cover new changes", tighten: "Tighten the review", general: "Review", rounds: "Make the requested changes" };
+
+/** Why an old thread's start failed: the app closed while T3 had yet to answer, as an earlier version recorded it. */
+export const OLD_START_ERROR = "Review Assistant closed before T3 answered. Look in T3 before retrying, in case the thread did start.";
+
+/**
+ * Stores a thread as an earlier version started it from the overview, an item or Update all, which nothing in the
+ * window starts now. Its row goes into the running server's database as a start that failed, which Retry starts by the
+ * path every thread takes. `title` is the title that version gave it. Answers with the thread's number.
+ */
+export function storeOldThread(home, id, { scope, title, message, mode, settles = false }) {
+  const db = new DatabaseSync(join(home, "review.db"));
+  try {
+    const n = (db.prepare("SELECT MAX(n) AS n FROM thread WHERE review_id = ?").get(id)?.n ?? 0) + 1;
+    const branch = mode === "worktree" ? `review/${id}/${scope.kind === "item" ? scope.item : scope.purpose}-${n}` : null;
+    const at = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO thread(review_id, n, item_id, purpose, title, message, mode, branch, state, error, settles, created_at, active_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'start_failed', ?, ?, ?, ?)`,
+    ).run(id, n, scope.kind === "item" ? scope.item : null, scope.kind === "review" ? scope.purpose : null, title, message.trim(), mode, branch, OLD_START_ERROR, settles ? 1 : 0, at, at);
+    return n;
+  } finally {
+    db.close();
+  }
+}
+
+/** `storeOldThread`, titled as that version titled it, then started with the window's Retry. Answers with the view once Retry is asked for. */
+export async function oldThread(home, ui, id, thread) {
+  const view = await ui.view(id);
+  const { scope } = thread;
+  const title = scope.kind === "item" ? view.items.find((i) => i.id === scope.item).title.replaceAll("`", "") : `${PURPOSE_TITLE[scope.purpose]}: ${view.review.title}`;
+  const n = storeOldThread(home, id, { ...thread, title });
+  return ui.act(id, { kind: "retry_start", thread: n });
 }
 
 // ---- git ----

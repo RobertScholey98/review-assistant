@@ -12,7 +12,7 @@ import { createRequire } from "node:module";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { initFakeT3 } from "../test/fake-t3/control.mjs";
-import { cli, cliJson, commit, commitOnBranch, git, initRepo, mockPng, readJson, requireBuilt, root, runEnv, startHeadless, tempDir, uiClient, write } from "./lib/harness.mjs";
+import { cli, cliJson, commit, commitOnBranch, git, initRepo, mockPng, oldThread, readJson, requireBuilt, root, runEnv, startHeadless, tempDir, uiClient, write } from "./lib/harness.mjs";
 
 const args = process.argv.slice(2);
 const flags = new Set(args.filter((a) => a.startsWith("--")));
@@ -319,9 +319,10 @@ writeFileSync(join(copy, "review.json"), JSON.stringify({ ...readJson(join(copy,
 must(cliJson(env, ["commit", id, "--from", copy, "--thread", WRITER, "--note", "The reading order"]), "the reading order");
 
 // ---- the user reviews: approvals, and a thread in each state the window shows ----
+// Each thread is one an earlier version started from an item. Nothing in the window starts one now, and it still shows them.
 
 const start = async (item, message, mode = "worktree") => {
-  await ui.act(id, { kind: "start_thread", scope: { kind: "item", item }, message, mode });
+  await oldThread(home, ui, id, { scope: { kind: "item", item }, message, mode });
   const view = await ui.until(id, (v) => v.threads[0].phase.kind !== "starting", `the thread on ${item} to start`);
   return view.threads[0];
 };

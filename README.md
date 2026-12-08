@@ -15,23 +15,23 @@ Review Assistant keeps the guide's chapters and items and replaces what was froz
 
 - It reads diffs, line counts and the file map from git every time it shows them.
 - An item reads top down. The summary, the first screenshot pair, the questions for you and the two costliest risks come first. The rest sits in folds that start shut, and a fold you open stays open on every item.
-- A review can have a reading order: groups of items, each with a few words on why they belong together. You turn on In order in the sidebar to read by it. A review with long items or no reading order offers a thread that tightens it.
-- The note box and Needs change are now the Comments box at the foot of an item. A change you request there goes to the T3 thread that wrote the review, with your other requests, when you press Send changes.
+- A review can have a reading order: groups of items, each with a few words on why they belong together. You turn on In order in the sidebar to read by it. A review with long items or no reading order offers Tighten, which asks the T3 thread that wrote the review to tighten it.
+- The note box and Needs change are now the Comments box at the foot of an item, and the overview has one for the whole review. A change you request there goes to the T3 thread that wrote the review, with your other requests, when you press Send changes.
 - "Changed since you approved" and "these words are behind the code" are worked out from the files each item lists.
 - A question about an item no longer needs a new conversation. You select the words you want to know more about and press Dive deeper, and the answer is kept on the page where you asked.
 
 ## How it works with T3
 
-You start a thread about the review as a whole from its overview, and an item's words that fell behind the code get a thread that rewrites them. Either way you pick where it works:
+The New review dialog starts the T3 thread that writes a review, and that thread is the review's author. Your requested changes, a sync and a tighten each go to it as one message, so a review's work stays in one thread. A thread works in one of two places:
 
-- **Own worktree.** T3 makes a git worktree for the thread on a branch of its own, cut from the tip. Threads on different items can run at once, and the item shows how far the branch is ahead of the tip.
+- **Own worktree.** T3 makes a git worktree for the thread on a branch of its own, cut from the tip, and the thread's line shows how far the branch is ahead of the tip.
 - **On the tip branch.** The thread works in the checkout that has the tip branch out, and a commit shows in the review as soon as it lands.
 
 The thread's first message looks like this:
 
 ```
-[review] review r_8f2k3a · thread 4 · item search-back-position
-Back still jumps to the top when a filter is on. Keep the place there too.
+[review] review r_8f2k3a · thread 1 · generate
+Cover the checkout flow first, then the settings pages.
 
 Handle with the use-review skill: run `review context r_8f2k3a`.
 If `review` is not on your PATH, run it as `node "C:\…\bin\review.mjs"`.
@@ -43,7 +43,7 @@ The app starts the thread and asks T3 for its link. If T3 gives none, the app as
 - A branch that is ahead lists its files, and each file opens its diff against the tip.
 - A worktree thread whose branch is merged into the tip reads merged and is no longer open. It is open again by itself once its branch has a new commit.
 - Approving an item closes every thread of it that isn't closed, a merged one too. You can reopen a thread you or an approval closed.
-- **Update all** sits above Overview in the sidebar while some items' words are behind the code, with their count. It starts one thread on each such item that has no open thread, to bring its words up to date. Nobody needs to read these threads: the commit that rewrites the item closes its thread, and the agent settles its own T3 thread.
+- **Sync** sits above Overview in the sidebar while some items' words are behind the code or some changed files have no item, with the count of both. A press sends the author one message asking it to bring the review up to date, and starts no thread. Underway in the header shows the sync at work.
 
 When the work is done, you settle the review. The window asks first, and warns when an open thread's branch isn't merged into the tip. Settling closes the review's threads, sends each of their T3 threads one message that asks its agent to settle that thread, and stops reading git for the review. It drops each dive still in progress and tells that dive's thread. An agent can no longer commit to it. A settled review can be brought back, or deleted for good. Once the base holds the tip and every item is approved, the review's card says "Merged into `<base>`" and offers Settle. The app never settles a review by itself.
 

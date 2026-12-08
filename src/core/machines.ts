@@ -112,17 +112,6 @@ export function itemStatus(approval: Approval, openThreads: readonly OpenThreadP
   return freshness === "behind" ? "behind" : "none";
 }
 
-/** What a thread is asked that brings an item's words up to the tip's code: the item page's offer, and Update all. */
-export const REWRITE_MESSAGE =
-  "The code under this item has changed since it was written. Read the files as the tip has them now and bring the item's words, excerpts and screenshots up to date.";
-
-/** What Update all adds for a thread nobody reads: the commit is the end of it, and the agent puts the thread away. */
-export const SETTLES_MESSAGE = "Change no code. Commit the item even if its words still hold. The user won't read this thread, so once the commit lands, settle this T3 thread and stop.";
-
-/** Whether Update all starts a thread on an item: its words are behind the code and no open thread is on it already. */
-export function rewritable(item: { readonly freshness: Freshness; readonly threads: readonly unknown[] }): boolean {
-  return item.freshness === "behind" && item.threads.length === 0;
-}
 
 export const STATUS_LABEL: Readonly<Record<ItemStatus, string>> = {
   failed: "Thread couldn't start",
@@ -201,8 +190,8 @@ export function tighteningNeeded(items: number, hasPath: boolean): string | null
 }
 
 /**
- * What tightening a review asks for, by what is wrong with it: a tighten round's words, and the first message of a
- * thread started to tighten it. A review with a reading order keeps it, and the items its groups leave out are placed.
+ * What tightening a review asks for, by what is wrong with it: a tighten round's words, which `review context` repeats.
+ * A review with a reading order keeps it, and the items its groups leave out are placed.
  */
 export function tightenAsk(items: number, hasPath: boolean): string {
   const order = hasPath ? "Keep the reading order, and place any item it leaves out." : "Then write the reading order.";
@@ -309,8 +298,6 @@ export const latestOfKind = (round: { readonly kind: RoundKind; readonly n: Roun
 export const ALLOWED_WHEN_SETTLED: Readonly<Record<UserAction["kind"], boolean>> = {
   approve: false,
   unapprove: false,
-  start_thread: false,
-  update_all: false,
   retry_start: false,
   close_thread: false,
   reopen_thread: false,
@@ -440,10 +427,10 @@ export function threadTitle(scope: ThreadScope, itemTitle: string | null, review
   return title.length > TITLE_MAX ? `${title.slice(0, TITLE_MAX - 1).trimEnd()}…` : title;
 }
 
-/** Why a thread can't work on the tip branch. A round's author works there, so no round can be sent either. */
-export const noTipCheckout = (tip: string): string => `No checkout has ${tip} out, so a thread can't work on it directly.`;
+/** Why the review's author can't be sent a round: it works in the checkout that has the tip out, and none has. Send changes, Sync, Retry and the server's refusals of them say it. */
+export const noTipCheckout = (tip: string): string => `No checkout has ${tip} out, so the author has nowhere to work on it.`;
 
-/** What a mode means, said the same way in the composer and to the agent. */
+/** What a mode means, as `review context` tells the agent. */
 export const MODE_LABEL: Readonly<Record<ThreadMode, string>> = { worktree: "Own worktree", tip: "On the tip branch" };
 
 // ---- a dive's phase ----

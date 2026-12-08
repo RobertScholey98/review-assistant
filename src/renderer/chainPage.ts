@@ -4,8 +4,26 @@
  * unsent words are kept, which replies are news, and what the header says of the rounds. `Chains.tsx` and
  * `Rounds.tsx` measure and draw from these.
  */
-import { noTipCheckout, roundRetries, roundWords } from "../core/machines";
-import { SECTION_HEADING, type AskStatus, type ChainEntry, type DisposableThread, type ChainN, type ChainView, type DiveSpot, type ItemAnchor, type ItemId, type RoundChain, type RoundView, type SectionId } from "../core/types";
+import { noTipCheckout, roundRetries, roundWords, tighteningNeeded } from "../core/machines";
+import {
+  SECTION_HEADING,
+  type AskStatus,
+  type ChainAnchor,
+  type ChainEntry,
+  type ChainN,
+  type ChainView,
+  type ChoreRound,
+  type DisposableThread,
+  type DiveSpot,
+  type ItemAnchor,
+  type ItemId,
+  type ReviewView,
+  type RoundChain,
+  type RoundKind,
+  type RoundStatus,
+  type RoundView,
+  type SectionId,
+} from "../core/types";
 import { plainProse } from "../core/voice";
 import { line, quoteLine, waitClock, type PhaseLine } from "./divePage";
 
@@ -113,9 +131,12 @@ export function stack<K extends number>(wants: readonly Wanted<K>[], gap: number
   return tops;
 }
 
-/** A chain as a button's name or a sentence names it: by the words it quotes, or by its first words when it is about the whole item. */
+/** Whether a chain is about a whole thing, the item or the review, and so drawn under a Comments section rather than by words it quotes. */
+export const aboutWhole = (anchor: ChainAnchor): anchor is Extract<ChainAnchor, { readonly kind: "item" | "review" }> => anchor.kind === "item" || anchor.kind === "review";
+
+/** A chain as a button's name or a sentence names it: by the words it quotes, or by its first words when it is about the whole item or review. */
 export function chainName(chain: Pick<ChainView, "anchor" | "entries">): string {
-  return chain.anchor.kind === "item" ? `comment "${quoteLine(chain.entries[0]?.text ?? "")}"` : `comment on "${quoteLine(chain.anchor.quote)}"`;
+  return aboutWhole(chain.anchor) ? `comment "${quoteLine(chain.entries[0]?.text ?? "")}"` : `comment on "${quoteLine(chain.anchor.quote)}"`;
 }
 
 /** How the user confirms their words: as a question, which a T3 thread of the chain's own answers there, or as a request for the author. */
@@ -213,7 +234,7 @@ export function askNote(entry: Extract<ChainEntry, { readonly kind: "ask" }>, st
 }
 
 /** Whose unsent words a box holds: a chain's next words, or the first words of a chain still to start. */
-export type DraftFor = { readonly kind: "chain"; readonly n: ChainN } | ItemAnchor;
+export type DraftFor = { readonly kind: "chain"; readonly n: ChainN } | ChainAnchor;
 
 /**
  * The key a box's unsent words are kept under for the review. A new chain's words are kept by what it would be about,
@@ -225,6 +246,8 @@ export function draftKey(about: DraftFor): string {
       return `chain ${about.n}`;
     case "item":
       return `item ${about.item}`;
+    case "review":
+      return "review";
     case "section":
       return `section ${about.item} ${about.section} ${about.quote}`;
     case "diff": {
@@ -262,7 +285,7 @@ export function repliedChains(before: readonly ChainView[], after: readonly Chai
   return after.filter((chain) => lastReply(chain) > (seen.get(chain.n) ?? 0));
 }
 
-/** The heading of the notice that replies landed on chains of the item on the page. Answers to the user's questions alone say so. */
+/** The heading of the notice that replies landed on chains of the page. Answers to the user's questions alone say so. */
 export function repliedTitle(chains: readonly Pick<ChainView, "entries">[]): string {
   const answers = chains.every((chain) => {
     const last = chain.entries.findLast((entry) => entry.kind === "reply");
@@ -283,7 +306,7 @@ export type ReplyNews = { readonly line: string; readonly notice: { readonly tit
 export function replyNews(before: readonly ChainView[], after: readonly ChainView[], layout: ChainLayout, shown: ReadonlySet<ChainN>): ReplyNews | null {
   const replied = repliedChains(before, after);
   if (replied.length === 0) return null;
-  const unseen = replied.filter((chain) => !shown.has(chain.n) && (chain.anchor.kind === "item" || layout === "markers"));
+  const unseen = replied.filter((chain) => !shown.has(chain.n) && (aboutWhole(chain.anchor) || layout === "markers"));
   const first = unseen[0];
   const reply = first?.entries.findLast((entry) => entry.kind === "reply")?.text ?? "";
   return {
@@ -371,44 +394,205 @@ export function discussLine(discuss: DisposableThread, settled: boolean): Discus
   }
 }
 
-/** What a round underway is doing, as the header's Underway says it. A round that was not sent shows T3's reason under it. */
-export function underwayLine(round: RoundView): string {
+/**
+ * A round underway as the header's Underway lists it: a changes round with the chains it took, or a sync or tighten
+ * round, which takes no chain.
+ */
+export type UnderwayRound = (RoundView & { readonly kind: "changes" }) | (ChoreRound & { readonly kind: Exclude<RoundKind, "changes">; readonly chains: readonly RoundChain[] });
+
+/**
+ * Every round underway, in the order they were sent: each changes round that owes a reply, and the sync and the
+ * tighten round the author still owes.
+ */
+export function underwayRounds(review: Pick<ReviewView, "rounds" | "sync" | "tighten">): readonly UnderwayRound[] {
+  const chore = (kind: "sync" | "tighten", round: ChoreRound | null): UnderwayRound[] => (round === null ? [] : [{ ...round, kind, chains: [] }]);
+  const changes = review.rounds.underway.map((round): UnderwayRound => ({ ...round, kind: "changes" }));
+  return [...changes, ...chore("sync", review.sync.round), ...chore("tighten", review.tighten)].sort((a, b) => a.n - b.n);
+}
+
+/** A round as Underway names it. */
+export function underwayTitle(round: Pick<UnderwayRound, "kind" | "n">): string {
+  switch (round.kind) {
+    case "changes":
+      return `Round ${round.n}`;
+    case "sync":
+      return `Sync, round ${round.n}`;
+    case "tighten":
+      return `Tighten, round ${round.n}`;
+  }
+}
+
+/** What a round of any kind says while it is on its way, was not sent, or lost its author. */
+const SENT_LINE = { sending: "Being sent to the author", unsent: "Not sent", lost: "T3 no longer has the author's thread" } as const;
+type SentKind = keyof typeof SENT_LINE;
+const sentKind = (kind: RoundStatus["kind"]): kind is SentKind => kind in SENT_LINE;
+
+/** What a sync or a tighten round is doing while the author works on it, or once its run ended before it was over. A round the author finished leaves Underway. */
+const CHORE_LINE: Record<Exclude<RoundKind, "changes">, Record<Exclude<ChoreRound["status"]["kind"], SentKind>, string>> = {
+  sync: {
+    working: "The author is bringing the review up to date",
+    stopped: "The author stopped before the review was up to date",
+    failed: "The author's run failed before the review was up to date",
+  },
+  tighten: {
+    working: "The author is tightening the review",
+    stopped: "The author stopped before the review was tightened",
+    failed: "The author's run failed before the review was tightened",
+  },
+};
+
+/** What a round underway is doing, as the header's Underway says it, by its kind and status. A round that was not sent shows T3's reason under it. */
+export function underwayLine(round: UnderwayRound): string {
+  if (round.kind !== "changes") {
+    const { kind } = round.status;
+    return sentKind(kind) ? SENT_LINE[kind] : CHORE_LINE[round.kind][kind];
+  }
+  const { kind } = round.status;
+  if (sentKind(kind)) return SENT_LINE[kind];
   // A chain whose Ask was answered reads waiting while the round still owes it, so the count is what the round owes.
   const owed = round.chains.filter((chain) => chain.owed).length;
   const unanswered = `${owed} comment${owed === 1 ? "" : "s"} unanswered`;
-  switch (round.status.kind) {
-    case "sending":
-      return "Being sent to the author";
-    case "unsent":
-      return "Not sent";
+  switch (kind) {
     case "working":
       return "The author is at work on it";
     case "stopped":
       return `The author stopped with ${unanswered}`;
     case "failed":
       return `The author's run failed with ${unanswered}`;
-    case "lost":
-      return "T3 no longer has the author's thread";
     case "answered":
       return "Every comment has a reply";
   }
 }
 
-/** Why no round can go to the author, or null: no checkout has the tip out for them to work in. Send changes and Retry are off for it. */
-export const roundBlocked = (tip: string, tipCheckout: string | null): string | null => (tipCheckout === null ? `${noTipCheckout(tip)} Check it out to send changes` : null);
+/** Why the author can't be sent what `then` names, or null: no checkout has the tip out for them to work in. */
+const tipBlocked = (tip: string, tipCheckout: string | null, then: string): string | null => (tipCheckout === null ? `${noTipCheckout(tip)} Check it out to ${then}.` : null);
+
+/** Why no changes round can go to the author, or null: no checkout has the tip out for them to work in. Send changes and Retry are off for it. */
+export const roundBlocked = (tip: string, tipCheckout: string | null): string | null => tipBlocked(tip, tipCheckout, "send changes");
+
+/**
+ * Why Retry can't send a round of `kind` again, or null. A changes round and a sync read the tip's code, so each needs a
+ * checkout that has it out. A tighten reads only the review's words.
+ */
+export function retryBlocked(kind: RoundKind, tip: string, tipCheckout: string | null): string | null {
+  switch (kind) {
+    case "changes":
+      return roundBlocked(tip, tipCheckout);
+    case "sync":
+      return tipBlocked(tip, tipCheckout, "sync");
+    case "tighten":
+      return null;
+  }
+}
+
+/** Whether the author is on a sync or tighten round: it is being sent, or the author works on it. A send of its kind waits until it is not. */
+const atWork = (round: ChoreRound | null): boolean => round !== null && (round.status.kind === "sending" || round.status.kind === "working");
+
+/** What a sync would ask the author for, in words: the items behind the code and the changed files with no item. Null when it would ask for nothing. */
+export function syncCount(behind: number, uncovered: number): string | null {
+  const items = behind === 1 ? "1 item is behind the code" : `${behind} items are behind the code`;
+  const files = uncovered === 1 ? "1 changed file has no item" : `${uncovered} changed files have no item`;
+  if (behind > 0 && uncovered > 0) return `${items} and ${files}`;
+  if (behind > 0) return items;
+  if (uncovered > 0) return files;
+  return null;
+}
+
+const SYNC_AT_WORK = "The author is at work on a sync.";
+
+/**
+ * The review sidebar's Sync: its label, how much a sync would ask for, its hint, and why a press sends nothing, which is
+ * `working` while a sync is being sent or the author works on one, when the label reads Syncing, and `blocked` while no
+ * checkout has the tip out. Null when the row is gone: on a settled review, on one with no items, which is still being
+ * written and so counts every changed file as one with no item, and with nothing to sync and no sync at work.
+ */
+export type SyncRow = { readonly label: "Sync" | "Syncing"; readonly count: number; readonly hint: string; readonly off: "working" | "blocked" | null };
+
+export function syncRow({
+  settled,
+  items,
+  sync,
+  tip,
+  tipCheckout,
+}: {
+  readonly settled: boolean;
+  readonly items: number;
+  readonly sync: ReviewView["sync"];
+  readonly tip: string;
+  readonly tipCheckout: string | null;
+}): SyncRow | null {
+  if (settled || items === 0) return null;
+  const count = sync.behind + sync.uncovered;
+  const made = syncCount(sync.behind, sync.uncovered);
+  if (atWork(sync.round)) return { label: "Syncing", count, hint: made === null ? SYNC_AT_WORK : `${SYNC_AT_WORK} ${made}.`, off: "working" };
+  if (made === null) return null;
+  const blocked = tipBlocked(tip, tipCheckout, "sync");
+  return { label: "Sync", count, hint: `${made}. ${blocked ?? "Sync asks the author to bring the review up to date."}`, off: blocked === null ? null : "blocked" };
+}
+
+/** What the overview's offer to tighten says under its heading, by what is wrong with the review. */
+const TIGHTEN_WHY = {
+  both: "Some items run past the length limits or use words the review's writing rules ban, and nothing says what order to read them in. Tighten asks the author to rewrite those items and write the order.",
+  words: "Some items run past the length limits or use words the review's writing rules ban. Tighten asks the author to rewrite them.",
+  order: "Nothing says what order to read its items in. Tighten asks the author to write the order, and you read by it with In order in the sidebar.",
+} as const;
+const TIGHTEN_AT_WORK = "The author is tightening this review";
+const TIGHTEN_KEEPS = "It changes no code, and an item whose files stay the same keeps your approval.";
+const TIGHTEN_WAIT = "The author is still writing this review, and writes the reading order last. If it is still at work, let it finish before you tighten.";
+
+/**
+ * The overview's banner about tightening the review. While the author tightens it, the banner says so and what a
+ * tighten keeps. Otherwise it says what is wrong and what Tighten asks for, offers Tighten, says what a tighten keeps,
+ * and while the thread that writes the review is open, says to let it finish first. Null on a settled review, on one
+ * with no items, and on one with nothing to tighten and no tighten at work.
+ */
+export type TightenOffer = {
+  readonly heading: string;
+  /** What is wrong and what Tighten asks for, or null while the author tightens. */
+  readonly why: string | null;
+  /** Whether Tighten shows. It never does while the author tightens. */
+  readonly button: boolean;
+  readonly keeps: string;
+  /** Why to wait before pressing Tighten, or null. */
+  readonly wait: string | null;
+};
+
+export function tightenOffer({
+  settled,
+  items,
+  needsTightening,
+  hasPath,
+  round,
+  writerOpen,
+}: {
+  readonly settled: boolean;
+  readonly items: number;
+  readonly needsTightening: number;
+  readonly hasPath: boolean;
+  readonly round: ChoreRound | null;
+  /** Whether the thread that writes the review is open. Whether its agent is still at work, only T3 knows. */
+  readonly writerOpen: boolean;
+}): TightenOffer | null {
+  if (settled || items === 0) return null;
+  if (atWork(round)) return { heading: TIGHTEN_AT_WORK, why: null, button: false, keeps: TIGHTEN_KEEPS, wait: null };
+  const wrong = tighteningNeeded(needsTightening, hasPath);
+  if (wrong === null) return null;
+  const why = TIGHTEN_WHY[needsTightening > 0 ? (hasPath ? "words" : "both") : "order"];
+  return { heading: wrong, why, button: true, keeps: TIGHTEN_KEEPS, wait: writerOpen ? TIGHTEN_WAIT : null };
+}
 
 /** Why Send changes is off, or null when it sends: the review is settled, the open round holds no request, or `roundBlocked`. */
 export function sendBlocked({ settled, requests, tip, tipCheckout }: { readonly settled: boolean; readonly requests: number; readonly tip: string; readonly tipCheckout: string | null }): string | null {
   if (settled) return "This review is settled, so it takes no changes";
-  if (requests === 0) return "Nothing to send. Comment on the item's words and press Request change";
+  if (requests === 0) return "Nothing to send. Comment on the item's words and press Request change.";
   return roundBlocked(tip, tipCheckout);
 }
 
 /** What the dropdown's trigger shows: a round that needs Retry, one still underway, or none, and the words that name it. */
 export type RoundsLook = { readonly kind: "retry" | "underway" | "idle"; readonly name: string };
 
-/** The trigger's look. A settled review offers no Retry, so a round that ended there reads as underway. */
-export function roundsLook(underway: readonly RoundView[], settled: boolean): RoundsLook {
+/** The trigger's look, from every round underway of any kind. A settled review offers no Retry, so a round that ended there reads as underway. */
+export function roundsLook(underway: readonly Pick<RoundView, "status">[], settled: boolean): RoundsLook {
   const count = `${underway.length} round${underway.length === 1 ? "" : "s"} underway`;
   if (!settled && underway.some((round) => roundRetries(round.status))) return { kind: "retry", name: `${count}, one needs Retry` };
   if (underway.length > 0) return { kind: "underway", name: count };

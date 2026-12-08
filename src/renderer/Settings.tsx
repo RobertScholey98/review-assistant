@@ -1,4 +1,4 @@
-import { ArrowUpRight, Bell, Bot, FolderOpen, GitBranch, Keyboard, Palette, RefreshCw, type LucideIcon } from "lucide-react";
+import { ArrowUpRight, Bell, Bot, FolderOpen, Keyboard, Palette, RefreshCw, type LucideIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader } from "@/components/ui/dialog";
@@ -13,7 +13,7 @@ import type { AppSettings, NotifyChoice, UiPrefs, UiPrefsPatch } from "../core/p
 import { useNow } from "./time";
 import { updateMove, updateStatus } from "./Update";
 
-type PageId = "general" | "appearance" | "threads" | "agent" | "files" | "updates" | "shortcuts";
+type PageId = "general" | "appearance" | "agent" | "files" | "updates" | "shortcuts";
 
 const RELEASES = "https://github.com/RobertScholey98/review-assistant/releases";
 
@@ -33,8 +33,9 @@ const SHORTCUTS: readonly { readonly keys: string; readonly title: string; reado
   { keys: "A", title: "Approve and next", description: "Approve the item on the page and go to the next you haven't reviewed." },
   { keys: "J  K", title: "Next and previous", description: "Move through the review's items, by its reading order when In order is on." },
   { keys: "N", title: "Next unreviewed", description: "Go to the next item that is neither approved nor in a thread." },
-  { keys: "C", title: "Comment", description: "Comment on the words you selected, or put the caret in the Comments box at the foot of the item." },
-  { keys: "Ctrl+Enter", title: "Send", description: "Request the change in a comment, start the thread about the whole review, or start a new review." },
+  { keys: "C", title: "Comment", description: "Comment on the words you selected, or put the caret in the Comments box at the foot of the item or the overview." },
+  { keys: "Ctrl+Enter", title: "Send", description: "Request the change in a comment, send your words to a dive, or start a new review." },
+  { keys: "Alt+Enter", title: "Ask", description: "Ask in a comment, and a T3 thread of the comment's own answers there." },
   { keys: "B", title: "Before and after", description: "Flip the screenshot in the panel between its two sides." },
   { keys: "[  ]", title: "Step the panel", description: "Move through the item's screenshots, or its files' diffs." },
   { keys: "Esc", title: "Close the panel", description: "Close the screenshot and diff panel, or a dialog." },
@@ -126,33 +127,6 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
               options={[
                 { value: "split", label: "Side by side" },
                 { value: "unified", label: "Unified" },
-              ]}
-            />
-          ),
-        },
-      ],
-    },
-    {
-      id: "threads",
-      label: "Threads",
-      icon: GitBranch,
-      heading: "Starting a thread",
-      rows: [
-        {
-          id: "threadMode",
-          title: "Where a new thread works",
-          description:
-            "Own worktree gives each thread a new git worktree branched from the review's tip, so several can run at once and each shows as pending until merged. Tip branch works on the tip itself. The composer remembers your last choice here.",
-          control: (
-            <Segmented
-              aria-label="Where a new thread works"
-              fit
-              itemData="thread-mode-default"
-              value={prefs.threadMode}
-              onValueChange={(threadMode) => save({ threadMode })}
-              options={[
-                { value: "worktree", label: "Own worktree" },
-                { value: "tip", label: "Tip branch" },
               ]}
             />
           ),

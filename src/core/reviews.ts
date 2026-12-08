@@ -19,15 +19,11 @@ import {
   contextTurn,
   formatSettledMessage,
   formatThreadMessage,
-  REWRITE_MESSAGE,
-  rewritable,
-  SETTLES_MESSAGE,
   freshnessOf,
   touchedItems,
   isOpen,
   itemStatus,
   mergedIntoBase,
-  noTipCheckout,
   readingPath,
   syncWork,
   tally,
@@ -688,6 +684,11 @@ export class Reviews {
       files: files.filter((f) => f.items.some((item) => chapterOf.get(item) === c.n)).length,
     }));
     const toSync = syncOf(items, listings, live);
+    const titles = titlesOf(items);
+    const chains = this.#store.reviewChains(id);
+    const statuses = this.#rounds.statuses(review, chains);
+    // The overview's chains list the items their commits touched, which git is asked for only when the review has one.
+    const whole = chains.some((chain) => chain.anchor.kind === "review") ? (await this.#touched(id, project.repoPath, live, items, chains)).touched : new Map<ChainN, readonly ItemId[]>();
     return ok({
       review,
       project: { id: project.id, name: project.name, repoPath: project.repoPath },
@@ -703,8 +704,14 @@ export class Reviews {
       threads: this.#threadViews(review, threads),
       tally: tally(listings),
       tipCheckout: live.tipCheckout,
-      defaultMode: this.#prefs().threadMode,
-      rounds: this.#rounds.view(review, titlesOf(items), (chain) => this.#asks.status(review, chain)),
+      rounds: this.#rounds.view(review, chains, statuses, titles, (chain) => this.#asks.status(review, chain)),
+      chains: this.#chains.views(
+        chains,
+        null,
+        statuses,
+        (chain) => this.#asks.view(review, chain),
+        (chain) => (whole.get(chain) ?? []).map((item) => ({ id: item, title: titles.get(item) ?? item })),
+      ),
       sync: { behind: toSync.behind.length, uncovered: toSync.uncovered.length, round: this.#rounds.chore(review, "sync") },
       tighten: this.#rounds.chore(review, "tighten"),
     });
@@ -734,7 +741,8 @@ export class Reviews {
     const items = this.#items(id);
     const titles = titlesOf(items);
     const titled = (item: ItemId) => ({ id: item, title: titles.get(item) ?? item });
-    const { owners, touched } = await this.#touched(id, project.repoPath, live, items);
+    const chains = this.#store.reviewChains(id);
+    const { owners, touched } = await this.#touched(id, project.repoPath, live, items, chains);
     const changedFor: ChangedFor[] = [...touched].flatMap(([chain, hit]) => {
       const own = owners.get(chain) ?? null;
       return hit.includes(itemId) ? [{ chain, item: own === null ? null : titled(own) }] : [];
@@ -754,9 +762,9 @@ export class Reviews {
       dives: this.#dives.views(review, itemId, live),
       lastDive: this.#store.lastDiveN(id),
       chains: this.#chains.views(
-        id,
+        chains,
         itemId,
-        this.#rounds.statuses(review),
+        this.#rounds.statuses(review, chains),
         (chain) => this.#asks.view(review, chain),
         (chain) => (touched.get(chain) ?? []).map(titled),
       ),
@@ -768,10 +776,10 @@ export class Reviews {
    * The items each chain's commits touched, with the item each chain is about, from the commits on the tip that the
    * base lacks. Git reads those once for each pair of commits, however many items and chains are read against them.
    * Nothing is touched while git isn't read, as on a settled review, or while the review has no chain, and git is then
-   * not asked. A chain whose item was removed touches nothing.
+   * not asked. A chain whose item was removed touches nothing. `chains` is every chain of the review.
    */
-  async #touched(id: ReviewId, repo: string, live: Live, items: readonly Loaded[]) {
-    const owners = new Map(this.#store.reviewChains(id).flatMap((c) => (c.goneAt === null ? [[c.n, c.anchor.kind === "review" ? null : c.anchor.item] as const] : [])));
+  async #touched(id: ReviewId, repo: string, live: Live, items: readonly Loaded[], chains: readonly ChainRow[]) {
+    const owners = new Map(chains.flatMap((c) => (c.goneAt === null ? [[c.n, c.anchor.kind === "review" ? null : c.anchor.item] as const] : [])));
     if (live.git.kind !== "ok" || owners.size === 0) return { owners, touched: new Map<ChainN, readonly ItemId[]>() };
     const commits = await this.#git.trailedCommits(repo, live.git.baseSha, live.git.tipSha);
     return { owners, touched: touchedItems(commits, id, owners, new Map(items.map(({ row, content }) => [row.id, content.files]))) };
@@ -918,7 +926,7 @@ export class Reviews {
     // Writing a review changes no code, so it runs in the project folder when that already has the tip out, where the
     // app's dependencies are installed for screenshots; otherwise it gets a worktree of the tip.
     const mode: ThreadMode = live.tipCheckout !== null && samePath(live.tipCheckout, project.repoPath) ? "tip" : "worktree";
-    const started = this.#start(review, project, live, { kind: "review", purpose: "generate" }, input.instructions, mode);
+    const started = this.#startWriter(review, live, input.instructions, mode);
     if (!started.ok) return started;
     this.#changed(review.id);
     return ok({ review: review.id });
@@ -926,29 +934,29 @@ export class Reviews {
 
   // ---- threads ----
 
-  /** Writes the thread's row and starts it in T3 without waiting: the window shows "Starting in T3" until T3 answers. */
-  #start(review: ReviewSummary, project: ProjectRow, live: Live, scope: ThreadScope, message: string, mode: ThreadMode, settles = false): Result<ThreadN> {
+  /**
+   * Writes the row of the thread that writes the review, and starts it in T3 without waiting: the window shows
+   * "Starting in T3" until T3 answers. It is the one thread of the review the window starts.
+   */
+  #startWriter(review: ReviewSummary, live: Live, message: string, mode: ThreadMode): Result<ThreadN> {
     if (live.git.kind !== "ok") return fail("git_unavailable", live.git.reason);
-    if (mode === "tip" && live.tipCheckout === null) {
-      return fail("invalid_action", `${noTipCheckout(review.tip)} Start it in its own worktree.`);
-    }
-    const itemTitle = scope.kind === "item" ? (this.#items(review.id).find((i) => i.row.id === scope.item)?.content.title ?? null) : null;
-    if (scope.kind === "item" && itemTitle === null) return fail("not_found", `review ${review.id} has no item ${scope.item}`);
+    const scope: ThreadScope = { kind: "review", purpose: "generate" };
+    const tipSha = live.git.tipSha;
     const n = this.#store.transaction(() => {
       const next = this.#store.nextThreadN(review.id);
       this.#store.insertThread({
         review: review.id,
         n: next,
-        item: scope.kind === "item" ? scope.item : null,
-        purpose: scope.kind === "review" ? scope.purpose : null,
+        item: null,
+        purpose: scope.purpose,
         threadId: null,
-        title: threadTitle(scope, itemTitle, review.title),
+        title: threadTitle(scope, null, review.title),
         message: message.trim(),
         mode,
         branch: mode === "worktree" ? threadBranch(review.id, scope, next) : null,
-        startSha: live.git.kind === "ok" ? live.git.tipSha : null,
+        startSha: tipSha,
         state: "starting",
-        settles,
+        settles: false,
         createdAt: this.#at(),
       });
       return next;
@@ -1227,33 +1235,6 @@ export class Reviews {
       }
       case "unapprove": {
         this.#store.clearVerdict(id, action.item);
-        this.#changed(id);
-        return ok(null);
-      }
-      case "start_thread": {
-        const message = action.message.trim();
-        const needsWords = action.scope.kind === "item" || action.scope.purpose === "general";
-        if (needsWords && message === "") return fail("usage", "say what the thread should do");
-        const live = await this.#liveOf(review, project, true);
-        const started = this.#start(review, project, live, action.scope, message, action.mode);
-        if (!started.ok) return started;
-        this.#store.setPref("thread.mode", action.mode);
-        this.#changed(id);
-        return ok(null);
-      }
-      case "update_all": {
-        const live = await this.#liveOf(review, project, true);
-        if (live.git.kind !== "ok") return fail("git_unavailable", live.git.reason);
-        const listings = await this.#listings(id, project.repoPath, live, this.#items(id), await this.#threads(id, project.repoPath, live));
-        const due = listings.filter(rewritable);
-        if (due.length === 0) return fail("invalid_action", "No item's words are behind the code without a thread on it already.");
-        // Rewriting words changes no code, so each runs where the tip is checked out when a checkout has it, as the New
-        // review dialog's thread does, and in a worktree of its own otherwise.
-        const mode: ThreadMode = live.tipCheckout === null ? "worktree" : "tip";
-        for (const item of due) {
-          const started = this.#start(review, project, live, { kind: "item", item: item.id }, `${REWRITE_MESSAGE} ${SETTLES_MESSAGE}`, mode, true);
-          if (!started.ok) return started;
-        }
         this.#changed(id);
         return ok(null);
       }
@@ -1788,7 +1769,7 @@ export class Reviews {
       for (const r of restamped) this.#store.restamp(id, r.item, r.n, r.rev);
       if (reorder) for (const i of existing) if (position.get(i.row.id) !== i.row.position) this.#store.setPosition(id, i.row.id, position.get(i.row.id) ?? i.row.position);
       if (thread !== null && (created.length > 0 || changed.length > 0 || restamped.length > 0)) this.#store.updateThread(id, thread.n, { activeAt: at });
-      // Update all's thread was started to rewrite its item, and nobody reads it, so the commit that writes the item is its end.
+      // An earlier version's Update all started such a thread to rewrite its item, and nobody reads it, so the commit that writes the item is its end.
       if (settles) this.#store.updateThread(id, thread.n, { state: "closed", closedAt: at });
     });
     if (created.length > 0 || changed.length > 0 || chapters || path || restamped.length > 0 || reorder || settles) this.#changed(id);

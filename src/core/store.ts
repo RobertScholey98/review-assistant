@@ -150,7 +150,7 @@ const MIGRATIONS: readonly Migration[] = [
   `
   ALTER TABLE dive ADD COLUMN diff_json TEXT;
   `,
-  // A thread Update all started: its agent settles its own T3 thread once its commit lands, and that commit closes it.
+  // A thread an earlier version's Update all started: its agent settles its own T3 thread once its commit lands, and that commit closes it.
   `
   ALTER TABLE thread ADD COLUMN settles INTEGER NOT NULL DEFAULT 0;
   `,
@@ -303,7 +303,7 @@ export type ThreadRow = {
   readonly error: string | null;
   /** The thread's page in T3, as T3 gave it when the app asked. */
   readonly link: string | null;
-  /** Started by Update all: nobody reads it, so the commit that rewrites its item closes it and its agent settles its T3 thread. */
+  /** Started by an earlier version's Update all: nobody reads it, so the commit that rewrites its item closes it and its agent settles its T3 thread. */
   readonly settles: boolean;
   readonly createdAt: string;
   readonly closedAt: string | null;
@@ -1076,10 +1076,6 @@ export class Store {
     if (r === undefined) return null;
     const entries = this.#all("SELECT * FROM chain_entry WHERE review_id = ? AND chain_n = ? ORDER BY seq", review, n);
     return chainOf(r, entries, this.#get(`SELECT d.* FROM disposable d WHERE d.review_id = ? AND d.chain_n = ? AND ${LATEST_DISPOSABLE}`, review, n));
-  }
-  /** An item's chains, by number, without those of an earlier item of the same id that was removed. */
-  itemChains(review: ReviewId, item: ItemId): ChainRow[] {
-    return this.#chains("c.review_id = ? AND c.item_id = ? AND c.item_gone_at IS NULL", review, item);
   }
   /** Every chain of a review, by number, those about the whole review and those whose item was removed included. */
   reviewChains(review: ReviewId): ChainRow[] {

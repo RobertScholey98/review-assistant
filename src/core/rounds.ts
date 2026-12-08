@@ -78,6 +78,8 @@ const REPLACED: Readonly<Record<Exclude<RoundKind, "changes">, string>> = {
   tighten: "A newer tighten round was sent after this one and asks for all it did, so only the newer one can be sent again.",
 };
 const NOTHING_TO_SYNC = "Every item matches the code, and every changed file has an item, so there is nothing to sync.";
+/** What Sync is told while the review is still being written: each changed file counts as one with no item until then. */
+const NO_ITEMS_TO_SYNC = "This review has no items yet, so there is nothing to sync. The agent that writes it covers every changed file.";
 const NOTHING_TO_TIGHTEN = "No item's words draw a warning, and the review has a reading order, so there is nothing to tighten.";
 /** What a second press is told while the author has the last one, by the kind of round. */
 const UNDERWAY: Readonly<Record<Exclude<RoundKind, "changes">, string>> = {
@@ -152,7 +154,7 @@ export class Rounds {
 
   // ---- reading ----
 
-  /** How each round of a review stands now, by number. A settled review's author is read no more. */
+  /** How each round of a review stands now, by number, from `chains`, every chain of the review, or read afresh when null. A settled review's author is read no more. */
   statuses(review: ReviewSummary, chains: readonly ChainRow[] | null = null): Map<RoundN, RoundStatus> {
     const rounds = this.#store.rounds(review.id);
     if (rounds.length === 0) return new Map();
@@ -171,12 +173,11 @@ export class Rounds {
   }
 
   /**
-   * The open round and each round underway, as the window lists them. `titles` names the review's items by id, and `ask`
-   * gives how a chain's Asks stand, which its state reads too.
+   * The open round and each round underway, as the window lists them, from every chain of the review and how each round
+   * stands, as `statuses` read them. `titles` names the review's items by id, and `ask` gives how a chain's Asks stand,
+   * which its state reads too.
    */
-  view(review: ReviewSummary, titles: ReadonlyMap<ItemId, string>, ask: (chain: ChainRow) => AskStatus | null): ReviewRounds {
-    const chains = this.#store.reviewChains(review.id);
-    const statuses = this.statuses(review, chains);
+  view(review: ReviewSummary, chains: readonly ChainRow[], statuses: ReadonlyMap<RoundN, RoundStatus>, titles: ReadonlyMap<ItemId, string>, ask: (chain: ChainRow) => AskStatus | null): ReviewRounds {
     const rows = (round: RoundN | null): RoundChain[] =>
       chains.flatMap((chain): RoundChain[] => {
         const request = chain.facts.entries.findLast((entry) => entry.kind === "request" && entry.round === round);
@@ -318,14 +319,15 @@ export class Rounds {
 
   /**
    * Sync or Tighten: a round of that kind, sent behind every round of the review still on its way. It is refused while
-   * the last one of its kind is still being sent or worked on, and when there is nothing for it to ask. A changes round
-   * underway refuses neither, since the lane keeps them in order.
+   * the last one of its kind is still being sent or worked on, when there is nothing for it to ask, and while the review
+   * has no items, so is still being written. A changes round underway refuses neither, since the lane keeps them in order.
    */
   async #sendChore(review: ReviewSummary, project: ProjectRow, kind: Exclude<RoundKind, "changes">): Promise<Result<null>> {
     const id = review.id;
     const last = this.chore(review, kind);
     if (last !== null && (last.status.kind === "sending" || last.status.kind === "working")) return fail("invalid_action", UNDERWAY[kind]);
     if (kind === "sync") {
+      if (this.#store.items(id).length === 0) return fail("invalid_action", NO_ITEMS_TO_SYNC);
       const { git, work, tipCheckout } = await this.#host.sync(review, project);
       if (git.kind !== "ok") return fail("git_unavailable", git.reason);
       if (tipCheckout === null) return fail("invalid_action", `${noTipCheckout(review.tip)} Check it out, then send the round again.`);

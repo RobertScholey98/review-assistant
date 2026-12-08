@@ -28,7 +28,6 @@ import {
   type Result,
   type ReviewId,
   type UserAction,
-  type ThreadScope,
 } from "../core/types";
 
 /** JSON bodies: a commit is text and hashes, and an import is a whole review's text. */
@@ -98,11 +97,6 @@ const uiNewReviewBody = z.strictObject({
   instructions: z.string().default(""),
 });
 
-const scope: z.ZodType<ThreadScope> = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("item"), item: itemId }),
-  z.strictObject({ kind: z.literal("review"), purpose: z.enum(["generate", "cover", "tighten", "general"]) }),
-]);
-const mode = z.enum(["worktree", "tip"]);
 const diveSpot = z.strictObject({
   file: z.string().min(1).max(4096),
   lines: z.strictObject({ side: z.enum(["before", "after"]), from: z.number().int().positive(), to: z.number().int().positive() }).nullable(),
@@ -130,8 +124,6 @@ const clientKey = z.string().min(1).max(100);
 const ACTIONS: { readonly [K in UserAction["kind"]]: z.ZodType<Extract<UserAction, { kind: K }>> } = {
   approve: z.strictObject({ kind: z.literal("approve"), item: itemId }),
   unapprove: z.strictObject({ kind: z.literal("unapprove"), item: itemId }),
-  start_thread: z.strictObject({ kind: z.literal("start_thread"), scope, message: z.string(), mode }),
-  update_all: z.strictObject({ kind: z.literal("update_all") }),
   retry_start: z.strictObject({ kind: z.literal("retry_start"), thread: threadN }),
   close_thread: z.strictObject({ kind: z.literal("close_thread"), thread: threadN }),
   reopen_thread: z.strictObject({ kind: z.literal("reopen_thread"), thread: threadN }),

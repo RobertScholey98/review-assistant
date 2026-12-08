@@ -8,8 +8,8 @@ import { Count } from "@/components/ui/count";
 import { PageHeader } from "@/components/ui/page-header";
 import { BlockedHint, Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
-import { isOpen, REWRITE_MESSAGE, STATUS_LABEL } from "../core/machines";
-import { SECTION_HEADING, type ChainN, type Diagram, type DiagramSide, type Excerpt, type FoldId, type ItemContent, type ItemId, type ItemView, type Quote, type ReviewView, type UserAction, type SectionId, type Shot, type StoredImage, type ThreadMode } from "../core/types";
+import { isOpen, STATUS_LABEL } from "../core/machines";
+import { SECTION_HEADING, type ChainN, type Diagram, type DiagramSide, type Excerpt, type FoldId, type ItemContent, type ItemId, type ItemView, type Quote, type ReviewView, type UserAction, type SectionId, type Shot, type StoredImage } from "../core/types";
 import type { Api } from "./api";
 import type { PageShift } from "./chainPage";
 import { AnswerButton, ChainLayer, CommentsFoot, type ChainHandle } from "./Chains";
@@ -84,8 +84,6 @@ function ItemTools({ api, review, item, showNotice, onAllDiffs }: { api: Api; re
  * key reaches it, so the ring shows only then.
  */
 const LANDING = "rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring";
-
-/** A thread started for the user from a banner, with words they didn't have to type. */
 
 function rulingTags(content: ItemContent<StoredImage>): { readonly label: string; readonly tone: Tone | "plain" }[] {
   if (content.ruling === "ruled") {
@@ -304,7 +302,6 @@ export function ItemPage({
   onChain,
   onItem,
   onShift,
-  mode,
   openFolds,
   onFold,
   position,
@@ -328,12 +325,10 @@ export function ItemPage({
   /** A chain of this item asked to open, until the chain layer meets the ask or drops it with `onChainAsked`. */
   chainAsked: ChainN | null;
   onChainAsked: () => void;
-  /** Asks for a chain to open on its item, as the header's dropdown does. */
-  onChain: (item: ItemId, n: ChainN) => void;
+  /** Asks for a chain to open on its item, or on the overview for one about the whole review, as the header's dropdown does. */
+  onChain: (item: ItemId | null, n: ChainN) => void;
   onItem: (item: ItemId) => void;
   onShift: (shift: PageShift) => void;
-  /** The mode the overview's composer is on, which a thread started from a banner takes. */
-  mode: ThreadMode;
   /** The folds the user has open, on this item and every other. */
   openFolds: readonly FoldId[];
   onFold: (fold: FoldId, open: boolean) => void;
@@ -493,7 +488,7 @@ export function ItemPage({
       onFold={onFold}
       onComment={(from) => chains.current?.comment(from)}
     >
-      <ChainLayer ref={chains} api={api} review={review} item={item} act={act} tell={tell} refresh={refresh} showNotice={showNotice} asked={chainAsked} onAsked={onChainAsked} onShow={(n) => onChain(item.id, n)} onItem={onItem} onShift={onShift}>
+      <ChainLayer ref={chains} api={api} review={review} item={item} act={act} tell={tell} refresh={refresh} showNotice={showNotice} asked={chainAsked} onAsked={onChainAsked} onShow={(n) => onChain(item.id, n)} onShowWhole={(n) => onChain(null, n)} onItem={onItem} onShift={onShift}>
         {item.approval.state === "stale" && (
           <Callout
             tone="warning"
@@ -509,16 +504,7 @@ export function ItemPage({
           </Callout>
         )}
         {item.freshness === "behind" && (
-          <Callout
-            tone="warning"
-            heading="These words are behind the code"
-            actions={
-              <Button onClick={() => void act({ kind: "start_thread", scope: { kind: "item", item: item.id }, message: REWRITE_MESSAGE, mode })} data-rewrite>
-                Start a thread to rewrite it
-              </Button>
-            }
-            data-banner="behind"
-          >
+          <Callout tone="warning" heading="These words are behind the code" data-banner="behind">
             <p>
               The code on {tip} moved after this item was written, and nobody has rewritten it. The files and diffs below are live; the summary, excerpts and screenshots may not be.
             </p>
@@ -536,13 +522,14 @@ export function ItemPage({
             <GitCommitHorizontal aria-hidden className="size-3.5 shrink-0 self-center" />
             <span className="min-w-0 wrap-anywhere">
               Changed for a comment on{" "}
-              {on === null ? (
-                "the whole review"
-              ) : (
-                <button type="button" onClick={() => onChain(on.id, chain)} className="rounded-sm text-left font-medium text-fg outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring" data-changed-for-item={on.id}>
-                  {plainProse(on.title)}
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => onChain(on?.id ?? null, chain)}
+                className="rounded-sm text-left font-medium text-fg outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                {...(on === null ? { "data-changed-for-review": "" } : { "data-changed-for-item": on.id })}
+              >
+                {on === null ? "the whole review" : plainProse(on.title)}
+              </button>
             </span>
           </p>
         ))}

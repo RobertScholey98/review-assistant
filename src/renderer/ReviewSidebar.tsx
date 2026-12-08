@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight, LayoutDashboard, RefreshCw } from "lucide-react";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { cn } from "cn";
 import { arrowFocus } from "./arrowFocus";
 import { Button } from "@/components/ui/button";
@@ -18,13 +18,15 @@ import {
   SidebarMenuSubItem,
 } from "@/components/ui/sidebar";
 import { Switch } from "@/components/ui/switch";
-import { BlockedHint } from "@/components/ui/tooltip";
+import { BlockedHint, Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
-import { followedPath, rewritable, STATUS_LABEL } from "../core/machines";
+import { followedPath, STATUS_LABEL } from "../core/machines";
 import type { ItemId, ItemListing, ItemStatus, ReviewView } from "../core/types";
 import { plainProse } from "../core/voice";
+import { syncRow } from "./chainPage";
 import { contentsGroups, type ContentsGroup } from "./contents";
 import { FileTree } from "./FileTree";
+import { useBusy, useSay } from "./hooks";
 import { DiveMark, firstDiveMark, StatusMark } from "./status";
 import type { TreeFilter } from "./tree";
 
@@ -102,8 +104,74 @@ function InOrderSwitch({ path, inOrder, onInOrder }: { path: ReviewView["path"];
 }
 
 /**
- * The sidebar for one open review: the way back, the overview, then its items in groups or its changed files as a
- * tree. The tabs, the In order switch and the file filters stay put above the list, which scrolls.
+ * Sync, above Overview: how many items are behind the code and changed files have no item, and one press that sends
+ * the author a sync. It reads Syncing and is off while a sync is being sent or worked on, and is off while no checkout
+ * has the tip out, and its hint says what the count is made of and what a press does, or why it is off. The window
+ * starts no thread for it. A row that goes while it holds the focus hands it to Overview below.
+ */
+function SyncRow({ review, onSync }: { review: ReviewView; onSync: () => Promise<boolean> }) {
+  const why = useId();
+  const [sending, run] = useBusy();
+  const [say, live] = useSay("data-sync-live");
+  const row = useRef<HTMLLIElement>(null);
+  /** The row turns off once its sync is sent, so its wrapper takes the focus the button had. */
+  const keep = useRef(false);
+  useLayoutEffect(() => {
+    if (!keep.current) return;
+    keep.current = false;
+    row.current?.querySelector<HTMLElement>("[data-sync-blocked]")?.focus();
+  });
+  const sync = syncRow({ settled: review.review.settledAt !== null, items: review.items.length, sync: review.sync, tip: review.review.tip, tipCheckout: review.tipCheckout });
+  const shown = sync !== null;
+  // React drops the focus with the element, so the row passes it on as it goes.
+  const held = useRef(false);
+  held.current = row.current?.contains(document.activeElement) ?? false;
+  useLayoutEffect(() => {
+    if (shown || !held.current) return;
+    held.current = false;
+    document.querySelector<HTMLElement>("[data-review-panel-head] [data-overview]")?.focus();
+  }, [shown]);
+  if (sync === null) return null;
+  const off = sync.off !== null || sending;
+  const press = () =>
+    void run(async () => {
+      if (!(await onSync())) return;
+      say("A sync was sent to the author.");
+      keep.current = true;
+    });
+  const button = (
+    <SidebarMenuButton disabled={off} aria-describedby={why} onClick={off ? undefined : press} data-sync={sync.off ?? "ready"}>
+      <RefreshCw aria-hidden className={cn(sync.off === "working" && "animate-spin motion-reduce:animate-none")} />
+      <span data-sync-label>{sync.label}</span>
+      {sync.count > 0 && (
+        <Count className="ml-auto text-xs" data-sync-count>
+          {sync.count}
+        </Count>
+      )}
+    </SidebarMenuButton>
+  );
+  return (
+    <SidebarMenuItem ref={row}>
+      {off ? (
+        <BlockedHint label={sync.hint} side="right" className="flex w-full rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring" data-sync-blocked>
+          {button}
+        </BlockedHint>
+      ) : (
+        <Hint label={sync.hint} side="right">
+          {button}
+        </Hint>
+      )}
+      <span id={why} className="sr-only" data-sync-hint>
+        {sync.hint}
+      </span>
+      {live}
+    </SidebarMenuItem>
+  );
+}
+
+/**
+ * The sidebar for one open review: the way back, Sync, the overview, then its items in groups or its changed files as
+ * a tree. The tabs, the In order switch and the file filters stay put above the list, which scrolls.
  *
  * The groups are an accordion. They are the review's chapters, or with In order on the groups of its reading order.
  * One is open at a time, the group of the item on the page, so every group and its count stay in sight and the open
@@ -125,7 +193,7 @@ export function ReviewPanel({
   onHome,
   onOverview,
   onItem,
-  onUpdateAll,
+  onSync,
 }: {
   /** Null while the review loads. */
   review: ReviewView | null;
@@ -146,19 +214,12 @@ export function ReviewPanel({
   onHome: () => void;
   onOverview: () => void;
   onItem: (item: ItemId) => void;
-  /** Starts a thread on each item whose words are behind the code. True when the server took it. */
-  onUpdateAll: () => Promise<boolean>;
+  /** Sends the author a sync. True when the server took it. */
+  onSync: () => Promise<boolean>;
 }) {
   const uncovered = useMemo(() => (review?.files ?? []).filter((f) => f.items.length === 0).length, [review]);
   const groups = useMemo(() => (review === null ? [] : contentsGroups(review, inOrder)), [review, inOrder]);
   const followed = followedPath(review?.path ?? null, inOrder) !== null;
-  // The items Update all would start a thread on. A settled review takes no thread, and with git unread no item reads behind.
-  const behind = review === null || review.review.settledAt !== null ? 0 : review.items.filter(rewritable).length;
-  const [updating, setUpdating] = useState(false);
-  const updateAll = () => {
-    setUpdating(true);
-    void onUpdateAll().finally(() => setUpdating(false));
-  };
   const currentGroup = current === null ? null : (groups.find((group) => group.items.some((i) => i.id === current))?.key ?? null);
 
   // The one open group, or null with every group shut, as on the overview: there the list is the review's groups and
@@ -184,17 +245,7 @@ export function ReviewPanel({
               <span>All reviews</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
-          {behind > 0 && (
-            <SidebarMenuItem>
-              {/* Each thread rewrites one item's words, and nobody reads it: its commit closes it, and its agent settles its T3 thread. */}
-              <SidebarMenuButton onClick={updateAll} disabled={updating} data-update-all>
-                <RefreshCw aria-hidden className={cn(updating && "animate-spin")} />
-                <span>Update all</span>
-                <Count className="ml-auto text-xs">{behind}</Count>
-                <span className="sr-only">{behind === 1 ? "item whose words are behind the code" : "items whose words are behind the code"}</span>
-              </SidebarMenuButton>
-            </SidebarMenuItem>
-          )}
+          {review !== null && <SyncRow review={review} onSync={onSync} />}
           <SidebarMenuItem>
             <SidebarMenuButton isActive={overview} onClick={onOverview} data-overview>
               <LayoutDashboard aria-hidden />

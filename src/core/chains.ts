@@ -78,36 +78,34 @@ export class Chains {
   }
 
   /**
-   * An item's chains as its page draws them, by number, read against how the review's rounds stand, how each chain's
-   * Asks stand, and the items each chain's commits touched. A chain whose item was removed shows on no later item
-   * of the same id.
+   * The chains of an item's page, or with `item` null those of the overview, which are about the whole review, by
+   * number, picked from `rows`, every chain of the review. Each is read against how the review's rounds stand, how its
+   * Asks stand, and the items its commits touched. A chain whose item was removed shows on no later item of the same id.
    */
   views(
-    review: ReviewId,
-    item: ItemId,
+    rows: readonly ChainRow[],
+    item: ItemId | null,
     rounds: ReadonlyMap<RoundN, RoundStatus>,
     ask: (chain: ChainRow) => ChainView["ask"],
     alsoChanged: (chain: ChainN) => ChainView["alsoChanged"],
   ): ChainView[] {
-    return this.#store.itemChains(review, item).flatMap((chain): ChainView[] => {
+    const shown = rows.filter(({ anchor, goneAt }) => (item === null ? anchor.kind === "review" : anchor.kind !== "review" && anchor.item === item && goneAt === null));
+    return shown.map((chain): ChainView => {
       const { n, anchor, facts, createdAt } = chain;
-      if (anchor.kind === "review") return [];
       const round = chainRound(facts.entries);
       const status = round === null ? null : (rounds.get(round) ?? null);
       const asked = ask(chain);
-      return [
-        {
-          n,
-          anchor,
-          state: chainState(facts, status, asked?.status ?? null),
-          entries: facts.entries,
-          round: round === null || status === null ? null : { n: round, status },
-          ask: asked,
-          discuss: disposableThread(chain.discuss),
-          createdAt,
-          alsoChanged: alsoChanged(n),
-        },
-      ];
+      return {
+        n,
+        anchor,
+        state: chainState(facts, status, asked?.status ?? null),
+        entries: facts.entries,
+        round: round === null || status === null ? null : { n: round, status },
+        ask: asked,
+        discuss: disposableThread(chain.discuss),
+        createdAt,
+        alsoChanged: alsoChanged(n),
+      };
     });
   }
 
