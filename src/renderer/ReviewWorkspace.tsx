@@ -1,15 +1,17 @@
 import { CloudOff, FileX } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { ScrollPane } from "@/components/ui/scroll-pane";
 import { SidebarInset } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
+import { cn } from "cn";
 import { nextUnreviewed, walkOrder } from "../core/machines";
 import type { UiPrefs, UiPrefsPatch } from "../core/prefs";
 import { FOLD_SECTIONS, type ChainN, type FoldId, type ItemId, type ItemView, type ReviewId, type ReviewSummary, type ReviewView, type UserAction, type ThreadMode } from "../core/types";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
+import type { PageShift } from "./chainPage";
 import type { DiveHandle } from "./Dives";
 import { clampWidth, usePaneWidth, type PaneLimits } from "./hooks/use-pane-width";
 import { ItemPage } from "./ItemPage";
@@ -40,6 +42,15 @@ function busyElsewhere(target: EventTarget | null): boolean {
   if (el?.closest("input, textarea, select, [contenteditable='true'], [data-dive-chat], [data-chain-box], [data-chain-card]") != null) return true;
   return document.querySelector("[data-slot='dialog-content'], [data-slot='select-content'], [data-slot='popover-content']") !== null;
 }
+
+/**
+ * The classes and style that put the page, and the verdict bar's column under it, where the margin needs them. A move
+ * is a translate, so nothing reflows, and every place measured inside the page moves with it.
+ */
+const movedBy = ({ px, glide }: PageShift): Pick<ComponentProps<"div">, "className" | "style"> => ({
+  className: glide ? "transition-transform duration-150 ease-out motion-reduce:transition-none" : undefined,
+  style: px === 0 ? undefined : { translate: `-${px}px 0` },
+});
 
 function PageSkeleton() {
   return (
@@ -113,6 +124,8 @@ export function ReviewWorkspace({
   const [treeFilter, setTreeFilter] = useState<TreeFilter>("all");
   const [attempt, setAttempt] = useState(0);
   const [itemTurn, setItemTurn] = useState(0);
+  const [shift, setShift] = useState<PageShift>({ px: 0, glide: false });
+  const moved = movedBy(shift);
   const itemId = page.kind === "item" ? page.item : null;
   const shown = item !== null && item.id === itemId ? item : null;
   const settled = view !== null && view.review.settledAt !== null;
@@ -346,7 +359,9 @@ export function ReviewWorkspace({
   const scroll = (children: ReactNode) => (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <ScrollPane ref={scroller} inset={6} data-page-scroll>
-        <div className="mx-auto w-full max-w-page pt-6 pb-8">{children}</div>
+        <div className={cn("mx-auto w-full max-w-page pt-6 pb-8", moved.className)} style={moved.style}>
+          {children}
+        </div>
       </ScrollPane>
       {toast}
     </div>
@@ -425,7 +440,7 @@ export function ReviewWorkspace({
     content = (
       <>
         {scroll(
-          <ItemPage api={api} review={view} item={shown} now={now} act={act} tell={tell} refresh={refreshItem} showNotice={showNotice} dives={dives} viewer={viewer} onViewer={showView} onAllDiffs={() => setTabs({ open: itemDiffs(shown), active: 0 })} chainAsked={chainAsked?.item === shown.id ? chainAsked.n : null} onChainAsked={chainAskedDone} onChain={(n) => openChain(shown.id, n)} mode={mode} openFolds={prefs.folds} onFold={setFold} position={position} />,
+          <ItemPage api={api} review={view} item={shown} now={now} act={act} tell={tell} refresh={refreshItem} showNotice={showNotice} dives={dives} viewer={viewer} onViewer={showView} onAllDiffs={() => setTabs({ open: itemDiffs(shown), active: 0 })} chainAsked={chainAsked?.item === shown.id ? chainAsked.n : null} onChainAsked={chainAskedDone} onChain={(n) => openChain(shown.id, n)} onShift={setShift} mode={mode} openFolds={prefs.folds} onFold={setFold} position={position} />,
         )}
         <VerdictBar
           key={shown.id}
@@ -440,6 +455,7 @@ export function ReviewWorkspace({
           onNext={after === undefined ? null : () => go(after.id)}
           onApproveNext={() => void approveNext()}
           onStarted={() => (reveal.current = true)}
+          column={moved}
         />
       </>
     );

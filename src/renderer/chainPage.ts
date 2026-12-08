@@ -65,12 +65,34 @@ export function findQuote(index: WordIndex, quote: string): { readonly start: Te
 /** How the item page draws its chains on selections: as cards in the margin right of the content, or as markers on its edge. */
 export type ChainLayout = "margin" | "markers";
 
+/** The layout, and how many px left of centre the page sits for it. */
+export type ChainPlace = { readonly layout: ChainLayout; readonly shift: number };
+
+/** How far left of centre the page and the verdict bar sit, and whether they glide there or jump. */
+export type PageShift = { readonly px: number; readonly glide: boolean };
+
 /**
- * The layout a column `column` px wide gives, with the page centred in it at `page` px. The margin is the gutter right
- * of the page, and it shows when that gutter holds a card `card` px wide and the `gap` before it.
+ * The layout a column `column` px wide gives a page `page` px wide. The margin shows when the column holds the page, the
+ * `gap` and a card `card` px wide side by side. The page then moves left of centre by what the gutter right of it lacks
+ * for the gap and the card, rounded up to a whole pixel, while `chains`: the item has a chain the margin places. Only
+ * its place moves, never its width.
  */
-export function chainLayout({ column, page, card, gap }: { readonly column: number; readonly page: number; readonly card: number; readonly gap: number }): ChainLayout {
-  return (column - page) / 2 >= card + gap ? "margin" : "markers";
+export function chainLayout({ column, page, card, gap, chains }: { readonly column: number; readonly page: number; readonly card: number; readonly gap: number; readonly chains: boolean }): ChainPlace {
+  if (column < page + gap + card) return { layout: "markers", shift: 0 };
+  return { layout: "margin", shift: chains ? Math.max(0, Math.ceil(card + gap - (column - page) / 2)) : 0 };
+}
+
+/** What changed the shift the layer measured: the column's or the page's width, or whether the item has a chain the margin places. */
+export type ShiftCause = "width" | "chains";
+
+/**
+ * What the layer tells the page of the shift it measured, or null when the page sits there already. `last` is the
+ * shift the layer last reported, or null before its first, when the page sits centred. The first jumps, so an item
+ * opens in its place, and so does a change of width, so the page keeps up with a drag. A change of chains glides.
+ */
+export function shiftReport(last: number | null, next: number, cause: ShiftCause): PageShift | null {
+  if (next === (last ?? 0)) return null;
+  return { px: next, glide: last !== null && cause === "chains" };
 }
 
 /** Something that stands in a strip down the page: its key, the top it wants, and its height. */

@@ -3,13 +3,18 @@
 // words again. They start a chain about the whole item, one from the viewer's diff and one from Answer, have a start
 // refused, and shut the fold a chain was made in. In a window wide enough for the margin they read chains as cards
 // beside their quotes, stacked, folded to a marker once approved, and back to markers while the viewer narrows the
-// column. A settled review shows its chains and takes nothing.
+// column. In a window where the margin fits only beside content moved left, they read the content and the verdict bar
+// move for an item's first chain and stay put after, and centred again on an item with no chain. A settled review
+// shows its chains and takes nothing.
 
 /** The item the chains are on: it has Risk, a question under Needs you, a For and against fold and a file in the review's diff. */
 export const CHAIN_ITEM = "spinner-busy-state";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** A window this wide, with the sidebar open, leaves room for the margin right of the page. */
 const MARGIN_WIDTH = 2000;
+/** Windows this wide, with the sidebar open, fit the margin only once the content moves left of centre. */
+const SHIFT_WIDTH = 1760;
+const RESIZED_WIDTH = 1700;
 const windowSize = (app) => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize());
 const resizeWindow = (app, width) => app.evaluate(({ BrowserWindow }, width) => BrowserWindow.getAllWindows()[0].setSize(width, BrowserWindow.getAllWindows()[0].getSize()[1]), width);
 
@@ -295,27 +300,33 @@ export async function chainSteps({ app, page, shot, say, at, same, openItem, ope
 const MARGIN_ITEM = "card-own-header";
 const lineOne = "A card's title now sits in a header the card draws itself";
 const lineTwo = "The title goes from 20px to 16px.";
+/** The item the content moves left for, which has no chain before the steps, and one that never has a chain. */
+const SHIFT_ITEM = "button-two-sizes";
+const BARE_ITEM = "toast-becomes-notice";
+const shiftWords = "Every button now has 6px corners and one of two heights";
+const boxWords = "A busy button shows a spinner before its label and can't be pressed again.";
+/** How far left of centre the rule moves the 920 px page for a 320 px card and its 16 px gap, in a column this wide. */
+const shiftFor = (column) => Math.max(0, Math.ceil(320 + 16 - (column - 920) / 2));
 
 /**
  * A window wide enough for the margin: each chain is its card beside its quote, cards stack, an approved chain folds to
  * a marker, the card with the focus paints its quote, and the viewer narrows the column back to markers. The content
- * keeps its place and width throughout. The window goes back to its size after.
+ * keeps its place and width throughout. A narrower window fits the margin only beside content moved left: the content
+ * and the verdict bar move once an item has a chain, and stay put while its chains fold and open. The window goes
+ * back to its size after.
  */
 async function marginSteps({ app, page, shot, say, at, same, openItem, reads, focusIn }) {
-  const itemPage = page.locator(`[data-item-page="${MARGIN_ITEM}"]`);
+  const itemPage = page.locator("[data-item-page]");
   const box = page.locator("[data-chain-box]");
   const margin = itemPage.locator("[data-chain-margin]");
   const marginCard = (n) => margin.locator(`[data-chain-card="${n}"]`);
   const layout = () => itemPage.locator("[data-chain-layer]").getAttribute("data-chain-layer");
   /** The item head's left edge and width, which no chain may move. */
   const content = () => itemPage.locator("[data-item-head]").evaluate((el) => [Math.round(el.getBoundingClientRect().left), Math.round(el.getBoundingClientRect().width)]);
-  /**
-   * Finds `words` in the summary, then selects them, or with `chain` answers how far the top of that chain in the margin
-   * sits from the top of the line the words start on.
-   */
-  const inSummary = (words, chain = null) =>
+  /** Finds `words` in the summary and selects them, or answers the top of their first line and the box round them. */
+  const inSummary = (words, select = false) =>
     page.evaluate(
-      ([words, chain]) => {
+      ([words, select]) => {
         const walker = document.createTreeWalker(document.querySelector("[data-item-page] [data-item-summary]"), NodeFilter.SHOW_TEXT);
         for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
           const at = node.data.indexOf(words);
@@ -323,18 +334,27 @@ async function marginSteps({ app, page, shot, say, at, same, openItem, reads, fo
           const range = document.createRange();
           range.setStart(node, at);
           range.setEnd(node, at + words.length);
-          if (chain !== null) return Math.round(document.querySelector(`[data-chain-margin] [data-margin-chain="${chain}"]`).getBoundingClientRect().top - range.getClientRects()[0].top);
-          getSelection().removeAllRanges();
-          getSelection().addRange(range);
-          return null;
+          if (select) {
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+            return null;
+          }
+          const box = range.getBoundingClientRect();
+          return { line: range.getClientRects()[0].top, bottom: box.bottom, centre: box.left + box.width / 2 };
         }
         throw new Error(`the summary has no "${words}"`);
       },
-      [words, chain],
+      [words, select],
     );
+  /** The box of the first element `selector` matches, in window pixels, and the box of what it is placed in. */
+  const boxOf = (selector) =>
+    page.locator(selector).first().evaluate((el) => {
+      const [box, frame] = [el.getBoundingClientRect(), el.offsetParent.getBoundingClientRect()];
+      return { top: box.top, bottom: box.bottom, left: box.left, width: box.width, frameLeft: frame.left, frameWidth: frame.width };
+    });
   /** Selects `words` inside the summary and starts a chain on them with C. */
   const comment = async (words, text) => {
-    await inSummary(words);
+    await inSummary(words, true);
     await page.locator("[data-dive-pill]").waitFor({ timeout: 5000 });
     await page.keyboard.press("c");
     await box.waitFor({ timeout: 5000 });
@@ -346,7 +366,7 @@ async function marginSteps({ app, page, shot, say, at, same, openItem, reads, fo
     return Number(await page.evaluate(() => document.activeElement?.closest("[data-chain-card]")?.getAttribute("data-chain-card")));
   };
   /** How far the top of a chain in the margin sits from the top of the summary line its quote starts on. */
-  const level = (n, words) => inSummary(words, n);
+  const level = async (n, words) => Math.round((await boxOf(`[data-chain-margin] [data-margin-chain="${n}"]`)).top - (await inSummary(words)).line);
   /** The words the chain paint covers, which a card with the focus puts on its quote. */
   const painted = () => page.evaluate(() => (CSS.highlights.has("chain") ? [...CSS.highlights.get("chain")].map((range) => range.toString()) : []));
   /** The top and foot of a chain in the margin, in window pixels. */
@@ -418,6 +438,127 @@ async function marginSteps({ app, page, shot, say, at, same, openItem, reads, fo
   await reads(layout, "margin", "the layout once the viewer shuts");
   same([await marginCard(second).count(), await margin.locator(`[data-chain-marker="${first}"]`).count(), await content()], [1, 1, bare], "the margin again once the viewer shuts, with the content where it was");
   await say("opening the viewer narrows the column so the chains fold to markers and a card open in the margin closes with the focus on its marker, and shutting the viewer brings the margin back");
+
+  /** The column the page sits in: its width and its edges in window pixels, and the window's inner width. */
+  const columnOf = () =>
+    page.locator("[data-page-scroll]").evaluate((pane) => {
+      const style = getComputedStyle(pane);
+      const frame = pane.getBoundingClientRect();
+      const column = pane.clientWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight);
+      const centre = frame.left + frame.width / 2;
+      return { column: Math.round(column), left: centre - column / 2, right: centre + column / 2, window: window.innerWidth };
+    });
+  /**
+   * How far left of the column's centre the page sits, its width, how far the verdict bar's column sits from the
+   * page's left edge, and the transitions moving the page now.
+   */
+  const place = () =>
+    page.locator("[data-page-scroll]").evaluate((pane) => {
+      const content = pane.firstElementChild;
+      const [frame, box] = [pane.getBoundingClientRect(), content.getBoundingClientRect()];
+      return {
+        moved: Math.round(frame.left + frame.width / 2 - box.width / 2 - box.left),
+        width: Math.round(box.width),
+        bar: Math.round(document.querySelector("[data-verdict-bar] > div").getBoundingClientRect().left - box.left),
+        gliding: content.getAnimations().length,
+      };
+    });
+  /** The transitions the page and the verdict bar's column started since the last call, by the property each moves. */
+  const glides = () =>
+    page.evaluate(() => {
+      const started = window.glides ?? [];
+      if (window.glides === undefined) document.addEventListener("transitionrun", (e) => e.target.matches("[data-page-scroll] > div, [data-verdict-bar] > div") && window.glides.push(e.propertyName), true);
+      window.glides = [];
+      return started;
+    });
+  /** How far a box over the content sits under the words `words` of the summary, and how far its centre is off theirs. */
+  const under = async (selector, words) => {
+    const [them, box] = [await inSummary(words), await boxOf(selector)];
+    return [Math.round(box.top - them.bottom), Math.round(box.left + box.width / 2 - them.centre)];
+  };
+
+  at("the content moving left for the margin");
+  await resizeWindow(app, SHIFT_WIDTH);
+  await openItem(SHIFT_ITEM);
+  await reads(layout, "margin", `the layout at ${SHIFT_WIDTH} px`);
+  const { column, window: inner } = await columnOf();
+  const shift = shiftFor(column);
+  if (shift <= 0) throw new Error(`a ${SHIFT_WIDTH} px window gives a ${column} px column, where the content needn't move for the margin`);
+  same(await place(), { moved: 0, width: 920, bar: 0, gliding: 0 }, `the content on an item with no chain, centred in a ${column} px column`);
+  await glides();
+  const moving = await comment(shiftWords, "Say which buttons keep 36px.");
+  await focusIn(`[data-chain-margin] [data-chain-card="${moving}"]`, "the first chain's card in the margin");
+  await reads(place, { moved: shift, width: 920, bar: 0, gliding: 0 }, "the content and the verdict bar once the item has a chain");
+  same(await glides(), ["translate", "translate"], "the content and the verdict bar glide to the place the first chain asks for");
+  const [layer, marginBox, bounds] = [await boxOf("[data-item-page] [data-chain-layer]"), await boxOf("[data-chain-margin] [data-chain-card]"), await columnOf()];
+  same([Math.round(marginBox.left - layer.left - layer.width), marginBox.left >= bounds.left && marginBox.left + marginBox.width <= bounds.right], [16, true], "the card 16 px off the moved content's edge, wholly inside the column");
+  same(await level(moving, shiftWords), 0, "the card level with its quote's line in the moved content");
+  await shot("chain-margin-shifted");
+  await say(`in a ${SHIFT_WIDTH} px window (${inner} px inside) the margin fits beside content moved ${shift} px left of centre in its ${column} px column, the verdict bar moves with it, and the content keeps its width`);
+
+  at("the moved content while its chains fold and open");
+  await marginCard(moving).locator("[data-chain-approve]").click();
+  const foldedMoving = margin.locator(`[data-chain-marker="${moving}"]`);
+  await foldedMoving.waitFor({ timeout: 10_000 });
+  await focusIn(`[data-chain-marker="${moving}"]`, "the marker the approved card folded to");
+  same(await place(), { moved: shift, width: 920, bar: 0, gliding: 0 }, "the content once its only chain folded to a marker");
+  await foldedMoving.click();
+  await marginCard(moving).waitFor();
+  await focusIn(`[data-chain-margin] [data-chain-card="${moving}"]`, "the approved chain's card, opened from its marker");
+  same(await place(), { moved: shift, width: 920, bar: 0, gliding: 0 }, "the content with the card open from its marker");
+  await page.keyboard.press("Escape");
+  await focusIn(`[data-chain-marker="${moving}"]`, "the marker, once Escape folded the card");
+  same(await place(), { moved: shift, width: 920, bar: 0, gliding: 0 }, "the content once the card folded again");
+  await say("approving the chain, opening it from its marker and folding it again leave the moved content where it is");
+
+  at("a box and a card over the moved content");
+  await inSummary(boxWords, true);
+  await page.locator("[data-dive-pill]").waitFor({ timeout: 5000 });
+  await page.keyboard.press("c");
+  await box.waitFor({ timeout: 5000 });
+  same(await under("[data-chain-box]", boxWords), [6, 0], "the comment box under its selection in the moved content, centred on it");
+  await page.keyboard.press("Escape");
+  await box.waitFor({ state: "detached" });
+  await itemPage.locator("[data-open-diffs]").evaluate((button) => button.click());
+  await page.locator("[data-viewer]").waitFor();
+  await reads(layout, "markers", "the layout with the viewer open");
+  await reads(async () => (await place()).moved, 0, "the content centred again once the viewer narrowed the column");
+  await itemPage.locator(`[data-chain-strip] [data-chain-marker="${moving}"]`).click();
+  const over = `[role="dialog"][data-chain-card="${moving}"]`;
+  await page.locator(over).waitFor();
+  // A quote at the start of a line has its centre nearer the edge than half a card, so the card stops at the layer's left edge.
+  const [quote, overBox] = [await inSummary(shiftWords), await boxOf(over)];
+  const centred = Math.max(0, Math.min(quote.centre - overBox.frameLeft - overBox.width / 2, overBox.frameWidth - overBox.width));
+  same(
+    [Math.round(overBox.top - quote.bottom), Math.round(overBox.left - overBox.frameLeft - centred)],
+    [6, 0],
+    "the card a marker opens in the narrow column, under its quote and centred on it as far as the layer's edges allow",
+  );
+  await page.keyboard.press("Escape");
+  await page.locator(over).waitFor({ state: "detached" });
+  await page.locator("[data-viewer-close]").click();
+  await page.locator("[data-viewer]").waitFor({ state: "detached" });
+  await reads(layout, "margin", "the layout once the viewer shuts");
+  await reads(place, { moved: shift, width: 920, bar: 0, gliding: 0 }, "the content moved left again once the viewer shuts");
+  await say("the comment box opens under its selection in the moved content, and a card a marker opens in the narrowed column sits under its quote");
+
+  at("a resize while the content is moved");
+  await glides();
+  await resizeWindow(app, RESIZED_WIDTH);
+  await reads(async () => (await columnOf()).column < column, true, `the column once the window is ${RESIZED_WIDTH} px`);
+  const resized = shiftFor((await columnOf()).column);
+  await reads(place, { moved: resized, width: 920, bar: 0, gliding: 0 }, `the content and the verdict bar at ${RESIZED_WIDTH} px`);
+  await resizeWindow(app, SHIFT_WIDTH);
+  await reads(place, { moved: shift, width: 920, bar: 0, gliding: 0 }, `the content and the verdict bar back at ${SHIFT_WIDTH} px`);
+  same(await glides(), [], "the transitions a resize started on the content and the verdict bar");
+  await say(`a resize moves the content and the verdict bar to ${resized} px and back to ${shift} px at once, with no glide`);
+
+  at("an item with no chain in the same window");
+  await openItem(BARE_ITEM);
+  await reads(layout, "margin", `the layout on an item with no chain at ${SHIFT_WIDTH} px`);
+  await reads(place, { moved: 0, width: 920, bar: 0, gliding: 0 }, "the content and the verdict bar centred on an item with no chain");
+  await shot("chain-margin-unshifted");
+  await say("an item with no chain keeps its content centred in the same window");
 
   await resizeWindow(app, firstWidth);
   await reads(layout, "markers", `the layout back at ${firstWidth} px`);

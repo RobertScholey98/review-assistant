@@ -1,7 +1,8 @@
 import { ArrowLeft, ArrowRight, Check } from "lucide-react";
-import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
+import { useEffect, useImperativeHandle, useRef, useState, type ComponentProps, type Ref } from "react";
 import { Button } from "@/components/ui/button";
 import { BlockedHint, Hint } from "@/components/ui/tooltip";
+import { cn } from "cn";
 import type { ItemView, ReviewView, ThreadMode } from "../core/types";
 import { Composer } from "./Composer";
 import type { Act } from "./Threads";
@@ -29,6 +30,7 @@ export function VerdictBar({
   onNext,
   onApproveNext,
   onStarted,
+  column,
 }: {
   ref: Ref<VerdictHandle>;
   review: ReviewView;
@@ -45,6 +47,8 @@ export function VerdictBar({
   onApproveNext: () => void;
   /** A thread started, so the page can bring it into view. */
   onStarted: () => void;
+  /** The classes and style that keep the bar's column level with the page while the page moves for the margin. */
+  column: Pick<ComponentProps<"div">, "className" | "style">;
 }) {
   const [text, setText] = useState(item.draft);
   const [busy, setBusy] = useState(false);
@@ -102,7 +106,7 @@ export function VerdictBar({
   return (
     <div className="shrink-0 border-t border-border bg-card px-6 py-3" data-verdict-bar>
       {/* A container, so Previous and Next give up their words when the bar is narrow, as beside an open panel. */}
-      <div className="@container mx-auto grid max-w-page min-w-0 gap-2">
+      <div className={cn("@container mx-auto grid max-w-page min-w-0 gap-2", column.className)} style={column.style}>
         <Composer
           field={field}
           value={text}

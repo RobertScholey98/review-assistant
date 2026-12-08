@@ -18,6 +18,7 @@ import {
   roundGroups,
   roundsLook,
   sendBlocked,
+  shiftReport,
   stack,
   underwayLine,
 } from "../../src/renderer/chainPage";
@@ -95,27 +96,65 @@ describe("anchorOf", () => {
   });
 });
 
+describe("shiftReport", () => {
+  it("puts the page in its place with no glide on the layer's first measure", () => {
+    expect(shiftReport(null, 92, "chains")).toEqual({ px: 92, glide: false });
+  });
+
+  it("tells the page nothing on a first measure that leaves it centred", () => {
+    expect(shiftReport(null, 0, "width")).toBeNull();
+  });
+
+  it("tells the page nothing when the shift is unchanged", () => {
+    expect(shiftReport(92, 92, "chains")).toBeNull();
+  });
+
+  it("jumps the page to a shift the column's width changed", () => {
+    expect(shiftReport(92, 122, "width")).toEqual({ px: 122, glide: false });
+  });
+
+  it("glides the page to a shift the item's first chain asked for", () => {
+    expect(shiftReport(0, 92, "chains")).toEqual({ px: 92, glide: true });
+  });
+});
+
 describe("chainLayout", () => {
-  const at = (column: number) => chainLayout({ column, page: 920, card: 320, gap: 16 });
+  const at = (column: number, chains = true) => chainLayout({ column, page: 920, card: 320, gap: 16, chains });
 
-  it("puts chains in the margin when the gutter right of the page holds a card and its gap", () => {
-    expect(at(1648)).toBe("margin");
+  it("leaves the page centred when the gutter right of it holds a card and its gap", () => {
+    expect(at(1648)).toEqual({ layout: "margin", shift: 0 });
   });
 
-  it("puts chains in the margin when the gutter holds them exactly", () => {
-    expect(at(1592)).toBe("margin");
+  it("leaves the page centred when the gutter holds them exactly", () => {
+    expect(at(1592)).toEqual({ layout: "margin", shift: 0 });
   });
 
-  it("folds chains to markers when the gutter is a pixel short", () => {
-    expect(at(1591)).toBe("markers");
+  it("moves the page a whole pixel when the gutter is half a pixel short", () => {
+    expect(at(1591)).toEqual({ layout: "margin", shift: 1 });
+  });
+
+  it("moves the page left by what the gutter lacks in the column a 1,760 px window gives with the sidebar open", () => {
+    expect(at(1408)).toEqual({ layout: "margin", shift: 92 });
+  });
+
+  it("moves the page to the column's left edge when the column holds the page, the gap and a card exactly", () => {
+    expect(at(1256)).toEqual({ layout: "margin", shift: 168 });
+  });
+
+  it("folds chains to markers and centres the page when the column is a pixel short of the page, the gap and a card", () => {
+    expect(at(1255)).toEqual({ layout: "markers", shift: 0 });
+  });
+
+  it("keeps the page centred in the margin layout while the item has no chain the margin places", () => {
+    expect(at(1408, false)).toEqual({ layout: "margin", shift: 0 });
   });
 
   it("folds chains to markers in the column a 1440 px window gives with the sidebar open", () => {
-    expect(at(1088)).toBe("markers");
+    expect(at(1088)).toEqual({ layout: "markers", shift: 0 });
   });
 
   it("folds chains to markers when the page fills its column", () => {
-    expect(chainLayout({ column: 700, page: 700, card: 320, gap: 16 })).toBe("markers");
+    expect(chainLayout({ column: 700, page: 700, card: 320, gap: 16, chains: true })).toEqual({ layout: "markers", shift: 0 });
   });
 });
 

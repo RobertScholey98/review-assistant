@@ -24,10 +24,13 @@ import {
   indexWords,
   replyNews,
   roundBlocked,
+  shiftReport,
   stack,
   type ChainLayout,
+  type ChainPlace,
   type Commenting,
   type DraftFor,
+  type PageShift,
   type SelectionAnchor,
 } from "./chainPage";
 import { sendOnChord } from "./Composer";
@@ -493,11 +496,11 @@ function wantsIn(root: HTMLElement, id: SectionId, abouts: readonly (readonly [C
   });
 }
 
-/** Whether the margin fits beside the page, from the width of the pane's column the page is centred in. */
-function layoutOf(page: HTMLElement, pane: HTMLElement | null, card: number): ChainLayout {
-  if (pane === null) return "markers";
+/** Whether the margin fits beside the page, and how far the page moves for it, from the width of the pane's column. */
+function layoutOf(page: HTMLElement, pane: HTMLElement | null, card: number, chains: boolean): ChainPlace {
+  if (pane === null) return { layout: "markers", shift: 0 };
   const column = getComputedStyle(pane);
-  return chainLayout({ column: pane.clientWidth - Number.parseFloat(column.paddingLeft) - Number.parseFloat(column.paddingRight), page: page.offsetWidth, card, gap: MARGIN_INSET });
+  return chainLayout({ column: pane.clientWidth - Number.parseFloat(column.paddingLeft) - Number.parseFloat(column.paddingRight), page: page.offsetWidth, card, gap: MARGIN_INSET, chains });
 }
 
 /** How the layer draws its chains on selections, where each sits, and where the card open over the content sits. */
@@ -541,6 +544,7 @@ export function ChainLayer({
   asked,
   onAsked,
   onShow,
+  onShift,
   ref,
   children,
 }: {
@@ -557,6 +561,11 @@ export function ChainLayer({
   onAsked: () => void;
   /** Asks for a chain of this item to open, wherever the page is by then. */
   onShow: (n: ChainN) => void;
+  /**
+   * Moves the page and the verdict bar left of centre, for the margin. A size can call it with no render, so it is a
+   * setter that stays the same.
+   */
+  onShift: (shift: PageShift) => void;
   ref?: Ref<ChainHandle>;
   children: ReactNode;
 }) {
@@ -763,13 +772,20 @@ export function ChainLayer({
   const column = useRef<{ readonly pane: HTMLElement | null; readonly card: number } | null>(null);
   /** Where the latest measure placed the chains. `placed` holds the same once the render it asked for comes. */
   const measured = useRef<Placed | null>(null);
+  /** The shift the layer last reported and whether the item had a chain in the margin then, or null before its first. */
+  const shifted = useRef<{ readonly px: number; readonly chains: boolean } | null>(null);
   const measure = () => {
     const root = frame.current;
     const { pane, card: cardWidth } = column.current ?? { pane: null, card: 0 };
     if (root === null) return;
     const origin = root.getBoundingClientRect();
-    const layout = layoutOf(root, pane, cardWidth);
     const now = state.current;
+    const chains = now.marked.length > 0;
+    const { layout, shift } = layoutOf(root, pane, cardWidth, chains);
+    const last = shifted.current;
+    const report = shiftReport(last?.px ?? null, shift, last !== null && last.chains !== chains ? "chains" : "width");
+    if (report !== null) onShift(report);
+    shifted.current = { px: shift, chains };
     // Each layout draws a chain as a different element, so a switch closes the open card, and the focus in a chain's
     // card or marker goes on to that chain as the new layout draws it.
     const moved = layout !== now.layout;
@@ -818,7 +834,11 @@ export function ChainLayer({
     sizes.current = watch;
     watch.observe(root);
     if (column.current.pane !== null) watch.observe(column.current.pane);
-    return () => watch.disconnect();
+    return () => {
+      watch.disconnect();
+      if ((shifted.current?.px ?? 0) !== 0) onShift({ px: 0, glide: false });
+      shifted.current = null;
+    };
   }, []);
   useLayoutEffect(measure);
   // A chain asked for opens once the layer has placed this item's chains, so it opens as the column draws it. One the

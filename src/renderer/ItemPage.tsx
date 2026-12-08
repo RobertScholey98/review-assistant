@@ -11,6 +11,7 @@ import { Truncate } from "@/components/ui/truncate";
 import { isOpen, REWRITE_MESSAGE, STATUS_LABEL } from "../core/machines";
 import { SECTION_HEADING, type ChainN, type Diagram, type DiagramSide, type Excerpt, type FoldId, type ItemContent, type ItemView, type Quote, type ReviewView, type UserAction, type SectionId, type Shot, type StoredImage, type ThreadMode } from "../core/types";
 import type { Api } from "./api";
+import type { PageShift } from "./chainPage";
 import { AnswerButton, ChainLayer, CommentsFoot, type ChainHandle } from "./Chains";
 import { lineDiff } from "./diff";
 import { DiveLayer, SectionDives, type DiveHandle } from "./Dives";
@@ -301,6 +302,7 @@ export function ItemPage({
   chainAsked,
   onChainAsked,
   onChain,
+  onShift,
   mode,
   openFolds,
   onFold,
@@ -327,6 +329,7 @@ export function ItemPage({
   onChainAsked: () => void;
   /** Asks for a chain of this item to open, as the header's dropdown does. */
   onChain: (n: ChainN) => void;
+  onShift: (shift: PageShift) => void;
   /** The mode the composer is on, which a thread started from a banner takes. */
   mode: ThreadMode;
   /** The folds the user has open, on this item and every other. */
@@ -488,7 +491,7 @@ export function ItemPage({
       onFold={onFold}
       onComment={(from) => chains.current?.comment(from)}
     >
-      <ChainLayer ref={chains} api={api} review={review} item={item} act={act} tell={tell} refresh={refresh} showNotice={showNotice} asked={chainAsked} onAsked={onChainAsked} onShow={onChain}>
+      <ChainLayer ref={chains} api={api} review={review} item={item} act={act} tell={tell} refresh={refresh} showNotice={showNotice} asked={chainAsked} onAsked={onChainAsked} onShow={onChain} onShift={onShift}>
         {item.approval.state === "stale" && (
           <Callout
             tone="warning"
