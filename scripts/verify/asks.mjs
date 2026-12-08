@@ -5,7 +5,7 @@
 // folds to its marker unless one of its Asks is unanswered, a card opened from its marker shuts once an Ask unfolds it,
 // and Approve sends the focus to the marker it folds to. They ask about the whole item, and ask in a chain whose request
 // waits in the open round. A settled review offers no Ask.
-import { cli } from "../lib/harness.mjs";
+import { cli, MARGIN_WIDTH, reads, resizeWindow, selectInSummary, sleep, windowSize } from "../lib/harness.mjs";
 
 /** The item the Asks are on. Its summary's sentences are what the user selects. */
 export const ASK_ITEM = "retry-with-backoff";
@@ -21,10 +21,6 @@ const markerQuestion = "Why only GET?";
 const wholeQuestion = "Is withRetry used anywhere but GET?";
 const unsentRequest = "Name the status codes this covers.";
 const unsentQuestion = "Which 4xx codes reach this?";
-const MARGIN_WIDTH = 2000;
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const windowSize = (app) => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize());
-const resizeWindow = (app, width) => app.evaluate(({ BrowserWindow }, width) => BrowserWindow.getAllWindows()[0].setSize(width, BrowserWindow.getAllWindows()[0].getSize()[1]), width);
 
 /** Runs the steps. They leave every Ask answered, so the settle tells no Ask thread anything. */
 export async function askSteps({ app, page, t3, seed, env, shot, say, at, same, openItem, expectLog }) {
@@ -36,16 +32,6 @@ export async function askSteps({ app, page, t3, seed, env, shot, say, at, same, 
   const hint = page.locator('[data-slot="tooltip-content"]');
   const askHead = (n) => `[review] review ${seed.review} · chain ${n} · ask`;
 
-  /** Waits until `read()` gives `want`, and fails with what it gave last. */
-  const reads = async (read, want, what, timeoutMs = 10_000) => {
-    const deadline = Date.now() + timeoutMs;
-    for (;;) {
-      const got = await read().catch(() => null);
-      if (JSON.stringify(got) === JSON.stringify(want)) return;
-      if (Date.now() > deadline) throw new Error(`${what}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`);
-      await sleep(100);
-    }
-  };
   /** Each marker on the item: its chain and the chain's state. */
   const markers = () => itemPage.locator("[data-chain-marker]").evaluateAll((all) => all.map((el) => [Number(el.dataset.chainMarker), el.dataset.chainState]));
   /** A card as the user reads it: its state, the line of its Asks, whether a clock runs, Retry, Open in T3's address, and its entries. */
@@ -72,24 +58,9 @@ export async function askSteps({ app, page, t3, seed, env, shot, say, at, same, 
   };
   /** Selects `words` in the item's summary and opens the comment box on them with C. */
   const select = async (words) => {
-    await page.evaluate((words) => {
-      // Words typed last in a box keep the focus there, and C would land in the box.
-      document.activeElement?.blur();
-      const walker = document.createTreeWalker(document.querySelector("[data-item-page] [data-item-summary]"), NodeFilter.SHOW_TEXT);
-      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-        const at = node.data.indexOf(words);
-        if (at === -1) continue;
-        node.parentElement.scrollIntoView({ block: "center" });
-        const range = document.createRange();
-        range.setStart(node, at);
-        range.setEnd(node, at + words.length);
-        getSelection().removeAllRanges();
-        getSelection().addRange(range);
-        return;
-      }
-      throw new Error(`the summary has no "${words}"`);
-    }, words);
-    await page.locator("[data-dive-pill]").waitFor({ timeout: 5000 });
+    // Words typed last in a box keep the focus there, and C would land in the box.
+    await page.evaluate(() => document.activeElement?.blur());
+    await selectInSummary(page, words);
     await page.keyboard.press("c");
     await box.waitFor({ timeout: 5000 });
   };

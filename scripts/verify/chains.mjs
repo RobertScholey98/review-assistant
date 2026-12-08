@@ -7,16 +7,13 @@
 // move for an item's first chain and stay put after, and centred again on an item with no chain. A settled review
 // shows its chains and takes nothing.
 
+import { MARGIN_WIDTH, reads, resizeWindow, sleep, windowSize } from "../lib/harness.mjs";
+
 /** The item the chains are on: it has Risk, a question under Needs you, a For and against fold and a file in the review's diff. */
 export const CHAIN_ITEM = "spinner-busy-state";
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-/** A window this wide, with the sidebar open, leaves room for the margin right of the page. */
-const MARGIN_WIDTH = 2000;
 /** Windows this wide, with the sidebar open, fit the margin only once the content moves left of centre. */
 const SHIFT_WIDTH = 1760;
 const RESIZED_WIDTH = 1700;
-const windowSize = (app) => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize());
-const resizeWindow = (app, width) => app.evaluate(({ BrowserWindow }, width) => BrowserWindow.getAllWindows()[0].setSize(width, BrowserWindow.getAllWindows()[0].getSize()[1]), width);
 
 const firstCost = "It has no reduced-motion variant yet.";
 const question = "Should the spinner stop turning under prefers-reduced-motion, or fade instead?";
@@ -33,16 +30,6 @@ export async function chainSteps({ app, page, shot, say, at, same, openItem, ope
   const foot = itemPage.locator("[data-comments]");
   const inItem = (selector) => `[data-item-page="${CHAIN_ITEM}"] ${selector}`;
 
-  /** Waits until `read()` gives `want`, and fails with what it gave last. */
-  const reads = async (read, want, what, timeoutMs = 10_000) => {
-    const deadline = Date.now() + timeoutMs;
-    for (;;) {
-      const got = await read().catch(() => null);
-      if (JSON.stringify(got) === JSON.stringify(want)) return;
-      if (Date.now() > deadline) throw new Error(`${what}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`);
-      await sleep(100);
-    }
-  };
   const focusIn = (selector, what) =>
     page.waitForFunction((sel) => document.activeElement?.closest(sel) != null, selector, { timeout: 5000 }).catch(() => {
       throw new Error(`${what} doesn't have the focus`);

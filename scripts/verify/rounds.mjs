@@ -5,7 +5,7 @@
 // the author's replies land, the first a list, with the notice that shows it. A commit trailed with the first chain
 // names it on the item it touched, which opens the chain, and the chain lists that item. A settled review's Send
 // changes is off.
-import { cli, commit, git, write } from "../lib/harness.mjs";
+import { cli, commit, git, MARGIN_WIDTH, reads, resizeWindow, selectInSummary, sleep, windowSize, write } from "../lib/harness.mjs";
 import { CHAIN_ITEM } from "./chains.mjs";
 
 /** The item the round's chains are on. Its summary's first and last sentences are what the user comments on. */
@@ -22,10 +22,6 @@ const plainReply = "The failure now says what to do next, and the page keeps its
 const TOUCHED_ITEM = "toast-becomes-notice";
 const touchedTitle = "Toast is renamed Notice, and nothing about it changes";
 const EMPTY = "Nothing is requested yet. Select words on an item, press Comment, and confirm with Request change. Each request waits here until you send it.";
-const MARGIN_WIDTH = 2000;
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const windowSize = (app) => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize());
-const resizeWindow = (app, width) => app.evaluate(({ BrowserWindow }, width) => BrowserWindow.getAllWindows()[0].setSize(width, BrowserWindow.getAllWindows()[0].getSize()[1]), width);
 
 /** Runs the steps. They leave the open round empty and no round underway. */
 export async function roundSteps({ app, page, t3, seed, env, shot, say, at, same, openItem, openReview }, { whole }) {
@@ -38,16 +34,6 @@ export async function roundSteps({ app, page, t3, seed, env, shot, say, at, same
   const card = (n) => itemPage.locator(`[data-chain-card="${n}"]`);
   const hint = page.locator('[data-slot="tooltip-content"]');
 
-  /** Waits until `read()` gives `want`, and fails with what it gave last. */
-  const reads = async (read, want, what, timeoutMs = 10_000) => {
-    const deadline = Date.now() + timeoutMs;
-    for (;;) {
-      const got = await read().catch(() => null);
-      if (JSON.stringify(got) === JSON.stringify(want)) return;
-      if (Date.now() > deadline) throw new Error(`${what}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`);
-      await sleep(100);
-    }
-  };
   const openMenu = async () => {
     if (!(await popup.isVisible().catch(() => false))) await menu.click();
     await popup.waitFor();
@@ -86,22 +72,7 @@ export async function roundSteps({ app, page, t3, seed, env, shot, say, at, same
   /** Selects `words` in the item's summary and starts a chain on them with C, answering the new chain's number. */
   const comment = async (words, text) => {
     const before = (await markers()).map(([n]) => n);
-    await page.evaluate((words) => {
-      const walker = document.createTreeWalker(document.querySelector("[data-item-page] [data-item-summary]"), NodeFilter.SHOW_TEXT);
-      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-        const at = node.data.indexOf(words);
-        if (at === -1) continue;
-        node.parentElement.scrollIntoView({ block: "center" });
-        const range = document.createRange();
-        range.setStart(node, at);
-        range.setEnd(node, at + words.length);
-        getSelection().removeAllRanges();
-        getSelection().addRange(range);
-        return;
-      }
-      throw new Error(`the summary has no "${words}"`);
-    }, words);
-    await page.locator("[data-dive-pill]").waitFor({ timeout: 5000 });
+    await selectInSummary(page, words);
     await page.keyboard.press("c");
     await box.waitFor({ timeout: 5000 });
     await page.keyboard.type(text);
