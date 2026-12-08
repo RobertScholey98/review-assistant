@@ -17,7 +17,6 @@ import {
   type Failure,
   type FileChange,
   type Issue,
-  type ItemId,
   type ReplyResult,
   type ReviewId,
 } from "../core/types";

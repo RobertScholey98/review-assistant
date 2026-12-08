@@ -5,7 +5,7 @@ description: Write and keep current a Review Assistant review, a guide to everyt
 
 # Use Review
 
-A review is a guide to everything on one branch (the **tip**) that is not yet on another (the **base**): chapters of **items**, each one behaviour or decision the user can say yes or no to. The user reads it in Review Assistant, approves items, and starts **threads** from them, which arrive here as `[review]` messages. The app reads every diff from git itself. Your part is the code and the item's words about it. The two move together, so a turn that changes the code rewrites the item.
+A review is a guide to everything on one branch (the **tip**) that is not yet on another (the **base**): chapters of **items**, each one behaviour or decision the user can say yes or no to. The user reads it in Review Assistant, approves items and comments on them. Their requests come to the review's author in rounds, and a question or a talk about a comment comes to a thread of its own. Each arrives here as a `[review]` message. The app reads every diff from git itself. Your part is the code and the item's words about it. The two move together, so a turn that changes the code rewrites the item.
 
 Pick the branch that matches the turn:
 
@@ -14,6 +14,7 @@ Pick the branch that matches the turn:
 - For one that ends `· thread <n> · generate`, follow **Write the review**.
 - For one that ends `· thread <n> · cover`, follow **Cover new changes**.
 - For one that ends `· thread <n> · tighten`, follow **Tighten the review**.
+- The app starts no `item`, `review`, `cover` or `tighten` thread now. Each of these four comes from an earlier version, or from Retry on a thread an earlier version started.
 - For one that ends `· thread <n> · settled` or `· chain <n> · settled`, follow **Settle the thread**. It runs no `review` command.
 - For a turn whose first line ends `· round <n>`, follow **Answer a round**. This thread is the review's author, and the user sent it their requests.
 - For one that ends `· round <n> · sync` or `· round <n> · tighten`, follow **Do a sync or a tighten**. The user sent the review's author work on the review itself.

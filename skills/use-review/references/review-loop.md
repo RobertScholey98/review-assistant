@@ -35,7 +35,7 @@ Handle with the use-review skill: run `review context r_8f2k3a`.
 If `review` is not on your PATH, run it as `node "C:\…\bin\review.mjs"`.
 ```
 
-The first line names the review, the thread's number in it, and the scope: `item <id>`, `review`, `generate`, `cover`, `tighten` or `settled`. The user's words follow. `context` repeats all of it and adds what the message can't hold: the mode, the branch, whether the thread is closed, the refs as they resolve now, the item's files as the diff has them, each item's freshness, the uncovered files, and `next`.
+The first line names the review, the thread's number in it, and the scope: `item <id>`, `review`, `generate`, `cover`, `tighten` or `settled`. Of these the app starts only `generate` threads now, and an `item`, `review`, `cover` or `tighten` thread is one an earlier version started. The user's words follow. `context` repeats all of it and adds what the message can't hold: the mode, the branch, whether the thread is closed, the refs as they resolve now, the item's files as the diff has them, each item's freshness, the uncovered files, and `next`.
 
 `settled` is the one scope with nothing to read or commit. It arrives in a thread that already did its work, when the user settles the review: settle this T3 thread and stop, as the skill's **Settle the thread** says.
 
@@ -87,7 +87,7 @@ A comment chain's disposable thread has one first line of its own, as in `[revie
 
 ## Modes
 
-A thread starts in one of two modes. `context` says which this thread has.
+A thread runs in one of two modes, and `context` says which this thread has. The thread the app starts to write the review and the author a round starts run on the tip branch. Only a thread an earlier version started, or Retry on one, can have a worktree of its own.
 
 **Own worktree.** T3 made a new git worktree for this thread on a branch of its own, `review/<review>/<item>-<n>`, cut from the tip. The thread already runs there.
 
