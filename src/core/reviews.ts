@@ -55,7 +55,6 @@ import {
   type ChainFrom,
   type ChainN,
   type ChangedFor,
-  type Chapter,
   type ChapterView,
   type CommitInput,
   type CommitResult,
@@ -89,7 +88,6 @@ import {
   type ReviewSummary,
   type ReviewView,
   type UserAction,
-  type SendResult,
   type StartInput,
   type StartResult,
   type StoredImage,
@@ -124,7 +122,6 @@ const NO_T3_PROJECT = /No T3 Code project matches/i;
 /** How many folders a start is tried from before giving up. */
 const START_FOLDERS_MAX = 8;
 
-/** What changed: a review, the list, or the news that T3 gave a thread of this kind a worktree it did not ask for. */
 /** Which events of one microtask stand for each other: the last of a key is the one heard. */
 function eventKey(event: ReviewsEvent): string {
   switch (event.kind) {
@@ -137,6 +134,7 @@ function eventKey(event: ReviewsEvent): string {
   }
 }
 
+/** What changed: a review, the list, or the news that T3 gave a thread of this kind a worktree it did not ask for. */
 export type ReviewsEvent = { readonly kind: "review"; readonly review: ReviewId } | { readonly kind: "reviews" } | { readonly kind: "worktree"; readonly thread: UnaskedThread };
 
 export type ReviewsOptions = {
@@ -174,7 +172,6 @@ const NO_GIT = (reason: string): Live => ({ git: { kind: "unavailable", reason }
 const SETTLED = "settled";
 /** What an agent is told when it would change a settled review. */
 const SETTLED_TO_AGENT = "This review is settled. The user brings it back before anything more is committed to it.";
-/** The review's items' titles, by id. */
 /** What a sync round asks for, from the review's items and their freshness in the same order. It carries why git can't be read, when it can't. */
 const syncOf = (items: readonly Loaded[], fresh: readonly { readonly freshness: Freshness }[], live: Live): SyncWork =>
   syncWork(
@@ -183,6 +180,7 @@ const syncOf = (items: readonly Loaded[], fresh: readonly { readonly freshness: 
     live.git.kind === "ok" ? null : live.git.reason,
   );
 
+/** The review's items' titles, by id. */
 const titlesOf = (items: readonly Loaded[]): ReadonlyMap<ItemId, string> => new Map(items.map(({ row, content }) => [row.id, content.title]));
 /** The thread an agent command comes from, as `Caller` names its kind, with what the review stores of it. */
 type CallerOf =

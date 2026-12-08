@@ -7,7 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Hint } from "@/components/ui/tooltip";
 import { cn } from "cn";
 import { CHAIN_STATE_LABEL } from "../core/machines";
-import { SECTION_HEADING, type ChainAnchor, type ChainN, type ChainState, type ChainView, type DisposableThread, type ItemId, type ItemView, type ReviewView, type RoundN, type SectionId, type UserAction } from "../core/types";
+import { type ChainAnchor, type ChainN, type ChainState, type ChainView, type DisposableThread, type ItemId, type ItemView, type ReviewView, type RoundN, type SectionId, type UserAction } from "../core/types";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import { commentDraftsOf } from "./chainDrafts";
