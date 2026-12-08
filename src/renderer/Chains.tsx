@@ -26,6 +26,7 @@ import {
   entryWho,
   findQuote,
   foldsInMargin,
+  foldsOnRetry,
   indexWords,
   replyNews,
   roundBlocked,
@@ -75,8 +76,11 @@ type Chains = {
   readonly start: (about: ChainAnchor, text: string, as: Confirm) => Promise<string | null>;
   readonly add: (n: ChainN, text: string, as: Confirm) => Promise<string | null>;
   readonly approve: (n: ChainN) => Promise<boolean>;
-  /** Sends a round that was not sent, stopped, failed or was lost again, unless `retryBlocked` says why it can't go. */
-  readonly retry: (round: RoundN) => Promise<boolean>;
+  /**
+   * Sends a round that was not sent, stopped, failed or was lost again, unless `retryBlocked` says why it can't go, from
+   * chain `n`'s card.
+   */
+  readonly retry: (round: RoundN, n: ChainN) => Promise<boolean>;
   readonly retryBlocked: string | null;
   /** Sends a chain's Ask that was not sent, stopped, failed or was lost again. */
   readonly retryAsk: (n: ChainN) => Promise<boolean>;
@@ -302,15 +306,26 @@ function ChainHead({ chain, heading, children }: { chain: ChainView; heading: Re
 /** Why an open chain's round ended, with Retry, which a settled review leaves out. Nothing while its round runs. */
 function RoundLine({ chain }: { chain: ChainView }) {
   const chains = useContext(ChainContext);
+  const row = useRef<HTMLDivElement>(null);
   const line = chainRoundLine(chain);
   const round = chain.round;
   if (chains === null || line === null || round === null) return null;
   return (
-    <div className="flex min-w-0 items-start gap-2" data-chain-round={round.status.kind}>
+    <div ref={row} className="flex min-w-0 items-start gap-2" data-chain-round={round.status.kind}>
       <p className="min-w-0 flex-1 text-xs text-fg-muted wrap-anywhere" data-chain-round-line>
         {line}
       </p>
-      {!chains.settled && <RetryButton name={`round ${round.n}`} blocked={chains.retryBlocked} retry={() => chains.retry(round.n)} data-chain-retry />}
+      {!chains.settled && (
+        <RetryButton
+          name={`round ${round.n}`}
+          blocked={chains.retryBlocked}
+          retry={() => {
+            focusChainBox(row.current);
+            return chains.retry(round.n, chain.n);
+          }}
+          data-chain-retry
+        />
+      )}
     </div>
   );
 }
@@ -807,7 +822,16 @@ export function ChainLayer({
       else if (folds) focusNext.current = null;
       return done;
     },
-    retry: (round) => act({ kind: "retry_round", round }),
+    retry: async (round, n) => {
+      const now = state.current;
+      const chain = now.marked.find(({ chain }) => chain.n === n)?.chain;
+      // Retry goes with the round's reason, and a card in the margin folds to its marker once the round is at work again.
+      const folds = now.layout === "margin" && now.card !== n && chain !== undefined && foldsOnRetry(chain);
+      if (folds) focusNext.current = markerOf(n);
+      const done = await act({ kind: "retry_round", round });
+      if (!done && folds) focusNext.current = null;
+      return done;
+    },
     retryBlocked: roundBlocked(review.review.tip, review.tipCheckout),
     retryAsk: (n) => act({ kind: "retry_ask", chain: n }),
     answer: (question, from) => {

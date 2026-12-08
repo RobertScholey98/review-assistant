@@ -238,13 +238,20 @@ export async function roundSteps({ app, page, t3, seed, env, shot, say, at, same
   await shot("round-stopped-chain");
   await say("once the author's run ends with no reply, Underway reads stopped with Retry, and each chain reads Open with the reason and Retry");
 
-  at("Retry, and the author's replies");
+  at("Retry from a card in the margin, and the author's replies");
+  await page.keyboard.press("Escape");
+  await resizeWindow(app, MARGIN_WIDTH);
+  await margin.waitFor({ timeout: 10_000 });
+  const marginRetry = margin.locator(`[data-margin-chain="${second}"] [data-chain-retry]`);
+  await marginRetry.waitFor({ timeout: 10_000 });
   const resentBefore = t3.sent(author).length;
-  await card(second).locator("[data-chain-retry]").click();
+  await marginRetry.click();
   await reads(() => Promise.resolve(t3.sent(author).length), resentBefore + 1, "the round sent again", 30_000);
   same(t3.sent(author).at(-1).message.split("\n").slice(0, 4), roundHead, "the message Retry sent");
   await reads(markers, [[first, "working"], [second, "working"]], "the chains once the round is sent again", 30_000);
-  await page.keyboard.press("Escape");
+  await reads(() => page.evaluate((n) => document.activeElement?.matches(`[data-chain-marker="${n}"]`) ?? false, second), true, "the focus on the marker the retried chain folds to");
+  await resizeWindow(app, firstWidth);
+  await margin.waitFor({ state: "detached", timeout: 10_000 });
   const asAuthor = { ...env, T3CODE_THREAD_ID: author };
   const replied = cli(asAuthor, ["reply", seed.review, String(first), "--", listReply]);
   if (replied.code !== 0) throw new Error(`review reply exited ${replied.code}: ${replied.stdout}${replied.stderr}`);
@@ -274,7 +281,7 @@ export async function roundSteps({ app, page, t3, seed, env, shot, say, at, same
   await closeMenu();
   await noHint();
   await page.locator('[data-slot="toast"] [data-toast-close]').click();
-  await say("Retry sends the round again, a reply lands with a notice whose Show opens the chain, Waiting, with its list drawn as a list, and Underway empties once both chains have replies");
+  await say("Retry from a card in the margin sends the round again and leaves the focus on the marker the chain folds to, a reply lands with a notice whose Show opens the chain, Waiting, with its list drawn as a list, and Underway empties once both chains have replies");
 
   at("an item the author's change for a chain touched");
   const tipBefore = git(seed.repo, "rev-parse", "HEAD");

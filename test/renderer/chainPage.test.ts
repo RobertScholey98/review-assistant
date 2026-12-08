@@ -14,6 +14,7 @@ import {
   entryWho,
   findQuote,
   foldsInMargin,
+  foldsOnRetry,
   indexWords,
   repliedChains,
   repliedTitle,
@@ -341,6 +342,20 @@ describe("foldsInMargin", () => {
 
   it("folds a chain at work on a round once its every Ask is answered, and an approved chain whatever its Asks", () => {
     expect([foldsInMargin({ state: "working", ask: asked("answered") }), foldsInMargin({ state: "approved", ask: asked("working") })]).toEqual([true, true]);
+  });
+});
+
+describe("foldsOnRetry", () => {
+  const stopped = { status: { kind: "stopped" } as AskStatus, link: null };
+  const answered = { status: { kind: "answered" } as AskStatus, link: null };
+
+  it("folds a chain whose latest words are a request, once each of its Asks is answered", () => {
+    expect([
+      foldsOnRetry({ entries: [request(1, 1)], ask: null }),
+      foldsOnRetry({ entries: [ask(1), answer(2), request(3, 1)], ask: answered }),
+      foldsOnRetry({ entries: [ask(1), request(2, 1)], ask: stopped }),
+      foldsOnRetry({ entries: [request(1, 1), ask(2)], ask: stopped }),
+    ]).toEqual([true, true, false, false]);
   });
 });
 

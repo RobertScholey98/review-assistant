@@ -200,6 +200,15 @@ export function foldsInMargin(chain: Pick<ChainView, "state" | "ask">): boolean 
 }
 
 /**
+ * Whether an open chain in the margin folds to its marker once its round is sent again. Its request goes back to work
+ * when it is the latest of the user's requests and Asks, and the chain folds unless an Ask of its is unanswered.
+ */
+export function foldsOnRetry(chain: Pick<ChainView, "entries" | "ask">): boolean {
+  const latest = chain.entries.findLast((entry) => entry.kind === "request" || entry.kind === "ask");
+  return latest?.kind === "request" && foldsInMargin({ state: "working", ask: chain.ask });
+}
+
+/**
  * The chains of an item whose newest reply came after an earlier reading of the same item. A chain the earlier reading
  * lacked counts once it has a reply.
  */
