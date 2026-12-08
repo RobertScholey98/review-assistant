@@ -5,9 +5,9 @@
  * `Rounds.tsx` measure and draw from these.
  */
 import { noTipCheckout, roundRetries, roundWords } from "../core/machines";
-import type { ChainEntry, ChainN, ChainState, ChainView, DiveSpot, ItemAnchor, ItemId, RoundChain, RoundView, SectionId } from "../core/types";
+import { SECTION_HEADING, type AskStatus, type ChainEntry, type ChainN, type ChainView, type DiveSpot, type ItemAnchor, type ItemId, type RoundChain, type RoundView, type SectionId } from "../core/types";
 import { plainProse } from "../core/voice";
-import { quoteLine } from "./divePage";
+import { line, quoteLine, waitClock, type PhaseLine } from "./divePage";
 
 /** A chain about words the user selected: in a section of the item page, or in the review's diff. */
 export type SelectionAnchor = Extract<ItemAnchor, { readonly kind: "section" | "diff" }>;
@@ -118,6 +118,33 @@ export function chainName(chain: Pick<ChainView, "anchor" | "entries">): string 
   return chain.anchor.kind === "item" ? `comment "${quoteLine(chain.entries[0]?.text ?? "")}"` : `comment on "${quoteLine(chain.anchor.quote)}"`;
 }
 
+/** How the user confirms their words: as a question, which a T3 thread of the chain's own answers there, or as a request for the author. */
+export type Confirm = "ask" | "request";
+
+/**
+ * What each confirm takes and says: its chord as the window shows it and as `aria-keyshortcuts` names it, the step a
+ * refused start names, the action that adds it to a chain, and what a screen reader is told once the server has it.
+ * Ctrl+Enter sends a request, as a box everywhere else sends.
+ */
+export const CONFIRM = {
+  ask: { chord: "Alt+Enter", keys: "Alt+Enter", start: "question", action: "ask_chain", added: "Question asked", addedTo: "Your question was added to the comment." },
+  request: { chord: "Ctrl+Enter", keys: "Control+Enter Meta+Enter", start: "comment", action: "request_chain", added: "Comment added", addedTo: "Your words were added to the comment." },
+} as const satisfies Record<Confirm, { readonly chord: string; readonly keys: string; readonly start: string; readonly action: string; readonly added: string; readonly addedTo: string }>;
+
+/** The confirm a key press in a box asks for, or null. AltGr reads as Ctrl and Alt together, so it asks for neither. */
+export function chordOf(keys: Pick<KeyboardEvent, "key" | "shiftKey" | "altKey" | "ctrlKey" | "metaKey">): Confirm | null {
+  if (keys.key !== "Enter" || keys.shiftKey) return null;
+  const ctrl = keys.ctrlKey || keys.metaKey;
+  if (keys.altKey) return ctrl ? null : "ask";
+  return ctrl ? "request" : null;
+}
+
+/** What a screen reader is told once a chain starts: where its card or marker sits, or that it sits under Comments. */
+export function startedLine(as: Confirm, section: SectionId | null, layout: ChainLayout): string {
+  const { added } = CONFIRM[as];
+  return section === null ? `${added} under Comments.` : `${added}. Its ${layout === "margin" ? "card" : "marker"} sits by ${SECTION_HEADING[section]}.`;
+}
+
 /** Who wrote an entry of a chain, and what kind of words it is. */
 export function entryWho(entry: ChainEntry): string {
   switch (entry.kind) {
@@ -128,8 +155,17 @@ export function entryWho(entry: ChainEntry): string {
     case "request":
       return "You asked for a change";
     case "reply":
-      return entry.by.kind === "author" ? "The author replied" : "The Ask thread answered";
+      return entry.by.kind === "author" ? "The author replied" : "Answer";
   }
+}
+
+/**
+ * What follows an Ask in its chain, as a dive's chat words a message's delivery, or null once T3 has it. It is "sending"
+ * only while the app is sending it. One T3 refused, and one waiting behind it, are not sent.
+ */
+export function askNote(entry: Extract<ChainEntry, { readonly kind: "ask" }>, status: AskStatus | null): "sending" | "not sent" | null {
+  if (entry.delivery.state === "sent") return null;
+  return entry.delivery.state === "failed" || status?.kind === "unsent" ? "not sent" : "sending";
 }
 
 /** Whose unsent words a box holds: a chain's next words, or the first words of a chain still to start. */
@@ -156,9 +192,12 @@ export function draftKey(about: DraftFor): string {
 
 /**
  * Whether a chain in the margin folds to its marker while its card is shut. An approved chain needs nothing more, and a
- * working one waits on the author, so the margin is kept for chains that wait on the user.
+ * working one waits on the author, so the margin is kept for chains that wait on the user. A working chain whose Ask is
+ * still unanswered stays as its card, whichever the user wrote last, since its answer, Retry and Open in T3 show there.
  */
-export const foldsInMargin = (state: ChainState): boolean => state === "approved" || state === "working";
+export function foldsInMargin(chain: Pick<ChainView, "state" | "ask">): boolean {
+  return chain.state === "approved" || (chain.state === "working" && (chain.ask === null || chain.ask.status.kind === "answered"));
+}
 
 /**
  * The chains of an item whose newest reply came after an earlier reading of the same item. A chain the earlier reading
@@ -170,8 +209,15 @@ export function repliedChains(before: readonly ChainView[], after: readonly Chai
   return after.filter((chain) => lastReply(chain) > (seen.get(chain.n) ?? 0));
 }
 
-/** The heading of the notice that replies landed on chains of the item on the page. */
-export const repliedTitle = (count: number): string => (count === 1 ? "A comment has a reply" : `${count} comments have replies`);
+/** The heading of the notice that replies landed on chains of the item on the page. Answers to the user's questions alone say so. */
+export function repliedTitle(chains: readonly Pick<ChainView, "entries">[]): string {
+  const answers = chains.every((chain) => {
+    const last = chain.entries.findLast((entry) => entry.kind === "reply");
+    return last?.kind === "reply" && last.by.kind === "ask";
+  });
+  if (answers) return chains.length === 1 ? "A question has an answer" : `${chains.length} questions have answers`;
+  return chains.length === 1 ? "A comment has a reply" : `${chains.length} comments have replies`;
+}
 
 /** What replies that landed tell the user: a line for a screen reader, and a notice of the ones out of sight, whose Show opens the first. */
 export type ReplyNews = { readonly line: string; readonly notice: { readonly title: string; readonly detail: string; readonly chain: ChainN } | null };
@@ -188,8 +234,8 @@ export function replyNews(before: readonly ChainView[], after: readonly ChainVie
   const first = unseen[0];
   const reply = first?.entries.findLast((entry) => entry.kind === "reply")?.text ?? "";
   return {
-    line: `${repliedTitle(replied.length)}.`,
-    notice: first === undefined ? null : { title: repliedTitle(unseen.length), detail: roundWords(plainProse(reply)), chain: first.n },
+    line: `${repliedTitle(replied)}.`,
+    notice: first === undefined ? null : { title: repliedTitle(unseen), detail: roundWords(plainProse(reply)), chain: first.n },
   };
 }
 
@@ -209,6 +255,45 @@ export function chainRoundLine(chain: Pick<ChainView, "state" | "round">): strin
       return `Round ${round.n} failed before the author replied to this.`;
     default:
       return `Round ${round.n} was lost: T3 no longer has the author's thread.`;
+  }
+}
+
+/** The line a chain's Ask shows under its header, as a dive's row words its phase, and what it offers: Retry, and Open in T3. */
+export type AskLine = PhaseLine & { readonly retry: boolean; readonly open: boolean };
+
+type SentAsk = Extract<ChainEntry, { readonly kind: "ask" }> & { readonly delivery: { readonly state: "sent" } };
+
+/**
+ * What a chain's Asks are doing, or null for a chain with none or whose every Ask is answered. An Ask being answered
+ * counts its clock from when T3 last took one. One blocked waits on the user in T3, and offers Open in T3 once T3 gave
+ * the thread's link. One not sent gives T3's reason, and one not sent, stopped, failed or lost offers Retry, except on
+ * a settled review, which takes nothing. `now` is the time in milliseconds.
+ */
+export function askLine(chain: Pick<ChainView, "ask" | "entries">, now: number, settled: boolean): AskLine | null {
+  const ask = chain.ask;
+  const shown = (text: string, tone: PhaseLine["tone"], more: Partial<PhaseLine> = {}, offers: Partial<Pick<AskLine, "retry" | "open">> = {}): AskLine => ({ ...line(text, tone, more), retry: false, open: false, ...offers });
+  const atRest = { retry: !settled };
+  switch (ask?.status.kind) {
+    case undefined:
+    case "answered":
+      return null;
+    case "sending":
+      return shown("Sending your question to T3", "muted", { spins: true });
+    case "working": {
+      // askStatus reads working only once T3 took the chain's latest Ask, so a sent one is always there.
+      const sent = chain.entries.findLast((entry): entry is SentAsk => entry.kind === "ask" && entry.delivery.state === "sent");
+      return shown("Your question is being answered", "muted", { spins: true, clock: sent === undefined ? null : waitClock(sent.delivery.at, now) });
+    }
+    case "blocked":
+      return shown("The answer waits on you in T3", "warning", {}, { open: ask.link !== null });
+    case "unsent":
+      return shown(`Your question didn't reach T3: ${ask.status.error}`, "danger", {}, atRest);
+    case "stopped":
+      return shown("The thread's run ended with no answer", "warning", {}, atRest);
+    case "failed":
+      return shown("The thread's run failed before it answered", "danger", {}, atRest);
+    case "lost":
+      return shown("T3 no longer has this question's thread. Retry starts a new one.", "danger", {}, atRest);
   }
 }
 

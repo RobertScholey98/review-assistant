@@ -6,7 +6,7 @@ import { Popover, PopoverContent, PopoverHeader, PopoverTrigger } from "@/compon
 import { BlockedHint, Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import { roundRetries } from "../core/machines";
-import type { ChainN, ItemId, ReviewView, RoundChain, RoundN } from "../core/types";
+import type { ChainN, ItemId, ReviewView, RoundChain } from "../core/types";
 import { roundBlocked, roundGroups, roundsLook, sendBlocked, underwayLine, type RoundsLook } from "./chainPage";
 import { useBusy, useSay } from "./hooks";
 import { TONE_TEXT, type Tone } from "./status";
@@ -19,11 +19,14 @@ const TRIGGER_LOOK: Record<RoundsLook["kind"], { readonly icon: LucideIcon; read
   idle: { icon: ListChecks, tone: null },
 };
 
-/** Retry for a round that was not sent, stopped, failed or was lost, off while its send is on its way and, with a hint, when `blocked` says why. */
-export function RetryButton({ round, blocked, retry, ...props }: { round: RoundN; blocked: string | null; retry: (round: RoundN) => Promise<unknown> } & ComponentProps<typeof Button>) {
+/**
+ * Retry for a round or a chain's Ask that was not sent, stopped, failed or was lost, named with what it sends again. It is
+ * off while its send is on its way and, with a hint, when `blocked` says why.
+ */
+export function RetryButton({ name, blocked = null, retry, ...props }: { name: string; blocked?: string | null; retry: () => Promise<unknown> } & ComponentProps<typeof Button>) {
   const [busy, run] = useBusy();
   const button = (
-    <Button size="xs" aria-label={`Retry round ${round}`} disabled={busy || blocked !== null} onClick={() => void run(() => retry(round))} {...props}>
+    <Button size="xs" aria-label={`Retry ${name}`} disabled={busy || blocked !== null} onClick={() => void run(retry)} {...props}>
       <RotateCw aria-hidden />
       Retry
     </Button>
@@ -142,7 +145,7 @@ export function RoundsControls({ review, act, onChain }: { review: ReviewView; a
                         {underwayLine(round)}
                       </span>
                     </p>
-                    {!settled && roundRetries(round.status) && <RetryButton round={round.n} blocked={retryBlocked} retry={(n) => act({ kind: "retry_round", round: n })} data-round-retry />}
+                    {!settled && roundRetries(round.status) && <RetryButton name={`round ${round.n}`} blocked={retryBlocked} retry={() => act({ kind: "retry_round", round: round.n })} data-round-retry />}
                   </div>
                   {round.status.kind === "unsent" && (
                     <p className="text-xs text-danger wrap-anywhere" data-underway-reason>

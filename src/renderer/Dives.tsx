@@ -1,5 +1,5 @@
 import { Check, ChevronDown, ChevronRight, CircleAlert, ExternalLink, MessageCircleQuestionMark, RotateCcw, Trash2, TriangleAlert, X } from "lucide-react";
-import { createContext, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
+import { createContext, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type Ref, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -304,21 +304,21 @@ type Layer = {
 
 const LayerContext = createContext<Layer | null>(null);
 
-const TONE: Record<PhaseLine["tone"], string> = { muted: "text-fg-muted", accent: "text-fg", warning: "text-warning", danger: "text-danger" };
+export const TONE: Record<PhaseLine["tone"], string> = { muted: "text-fg-muted", accent: "text-fg", warning: "text-warning", danger: "text-danger" };
 
 /** The glyph before a dive's line, so no state is said by colour alone. */
-function LineIcon({ line }: { line: PhaseLine }) {
+export function LineIcon({ line }: { line: PhaseLine }) {
   if (line.spins) return <Spinner aria-hidden className="mt-0.5 size-3.5 shrink-0 text-fg-muted" />;
   if (line.tone === "accent") return <MessageCircleQuestionMark aria-hidden className="mt-0.5 size-3.5 shrink-0 text-accent" />;
   if (line.tone === "danger") return <CircleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0 text-danger" />;
   return <TriangleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0 text-warning" />;
 }
 
-function OpenInT3({ link, name, icon = false }: { link: string; name: string; icon?: boolean }) {
+export function OpenInT3({ link, name, icon = false, ...props }: { link: string; name: string; icon?: boolean } & ComponentProps<typeof Button>) {
   const anchor = <a href={link} target="_blank" rel="noreferrer" />;
   if (!icon) {
     return (
-      <Button variant="ghost" size="xs" nativeButton={false} render={anchor} aria-label={`Open in T3, ${name}`} data-dive-open>
+      <Button variant="ghost" size="xs" nativeButton={false} render={anchor} aria-label={`Open in T3, ${name}`} {...props}>
         <ExternalLink aria-hidden />
         Open in T3
       </Button>
@@ -326,7 +326,7 @@ function OpenInT3({ link, name, icon = false }: { link: string; name: string; ic
   }
   return (
     <Hint label="Open in T3" side="top">
-      <Button variant="ghost" size="icon-xs" nativeButton={false} render={anchor} aria-label={`Open in T3, ${name}`} data-dive-open>
+      <Button variant="ghost" size="icon-xs" nativeButton={false} render={anchor} aria-label={`Open in T3, ${name}`} {...props}>
         <ExternalLink aria-hidden />
       </Button>
     </Hint>
@@ -387,7 +387,7 @@ function DiveRow({ dive }: { dive: OpenDive }) {
               Retry
             </Button>
           )}
-          {dive.link !== null && <OpenInT3 link={dive.link} name={name} />}
+          {dive.link !== null && <OpenInT3 link={dive.link} name={name} data-dive-open />}
           {actions.discard && (
             <Button variant="ghost" size="xs" aria-label={`Discard ${name}`} onClick={(e) => layer.ops.discard(dive, e.currentTarget)} data-dive-discard>
               <X aria-hidden />
@@ -574,7 +574,7 @@ function DiveChat({
         <h2 id={heading} className="min-w-0 flex-1 text-sm font-semibold">
           Dive deeper
         </h2>
-        {dive !== null && dive.link !== null && <OpenInT3 link={dive.link} name={`dive on "${quoteLine(quote)}"`} icon />}
+        {dive !== null && dive.link !== null && <OpenInT3 link={dive.link} name={`dive on "${quoteLine(quote)}"`} icon data-dive-open />}
         {dive !== null && actions?.discard === true && !stopped && (
           <Button variant="ghost" size="xs" onClick={onDiscard} data-chat-discard>
             Discard
@@ -760,7 +760,7 @@ function DiveFold({ node, depth }: { node: DiveNode & { readonly dive: LandedDiv
               )}
             </CollapsibleTrigger>
           </div>
-          {dive.link !== null && <OpenInT3 link={dive.link} name={`dive "${topic}"`} icon />}
+          {dive.link !== null && <OpenInT3 link={dive.link} name={`dive "${topic}"`} icon data-dive-open />}
           {!layer.settled && (
             <Hint label="Remove" side="top" align="end">
               <Button variant="ghost" size="icon-xs" aria-label={`Remove dive: ${topic}`} onClick={(e) => layer.ops.remove(dive, e.currentTarget)} data-dive-remove>
@@ -839,7 +839,7 @@ export function SectionDives({ section }: { section: SectionId }) {
 // ---- the layer ----
 
 /** The time in milliseconds, fresh each second while `active`. */
-function useSeconds(active: boolean): number {
+export function useSeconds(active: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!active) return;

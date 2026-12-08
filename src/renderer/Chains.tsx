@@ -1,5 +1,5 @@
 import { Check, ChevronDown, CircleCheck, GitCommitHorizontal, MessageSquareMore, MessageSquarePlus, MessageSquareReply, MessageSquareText, X, type LucideIcon } from "lucide-react";
-import { createContext, useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type ComponentProps, type FocusEvent, type KeyboardEvent, type ReactNode, type Ref } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type ComponentProps, type FocusEvent, type KeyboardEvent, type ReactElement, type ReactNode, type Ref } from "react";
 import { Button } from "@/components/ui/button";
 import { SubmitKey } from "@/components/ui/kbd";
 import { OverlayPanel, PopoverFooter } from "@/components/ui/popover";
@@ -13,7 +13,12 @@ import type { Api } from "./api";
 import { commentDraftsOf } from "./chainDrafts";
 import {
   anchorOf,
+  askLine,
+  askNote,
   chainLayout,
+  chordOf,
+  CONFIRM,
+  startedLine,
   chainName,
   chainRoundLine,
   chainSection,
@@ -29,12 +34,12 @@ import {
   type ChainLayout,
   type ChainPlace,
   type Commenting,
+  type Confirm,
   type DraftFor,
   type PageShift,
   type SelectionAnchor,
 } from "./chainPage";
-import { sendOnChord } from "./Composer";
-import { FromDiff, inView, NO_WORDS, paint, placeUnder, useCaret, useLeft, where, type Place } from "./Dives";
+import { FromDiff, inView, LineIcon, NO_WORDS, OpenInT3, paint, placeUnder, TONE, useCaret, useLeft, useSeconds, where, type Place } from "./Dives";
 import { useSay } from "./hooks";
 import { Markdown } from "./Markdown";
 import { failedTitle, NEWS_MS, type Notice } from "./notice";
@@ -67,12 +72,14 @@ type Chains = {
   /** The words left in each box of the review, by `draftKey`. */
   readonly drafts: Map<string, string>;
   /** Each of these answers why the server refused the words, or null once it has them. */
-  readonly start: (about: ChainAnchor, text: string) => Promise<string | null>;
-  readonly request: (n: ChainN, text: string) => Promise<string | null>;
+  readonly start: (about: ChainAnchor, text: string, as: Confirm) => Promise<string | null>;
+  readonly add: (n: ChainN, text: string, as: Confirm) => Promise<string | null>;
   readonly approve: (n: ChainN) => Promise<boolean>;
   /** Sends a round that was not sent, stopped, failed or was lost again, unless `retryBlocked` says why it can't go. */
   readonly retry: (round: RoundN) => Promise<boolean>;
   readonly retryBlocked: string | null;
+  /** Sends a chain's Ask that was not sent, stopped, failed or was lost again. */
+  readonly retryAsk: (n: ChainN) => Promise<boolean>;
   /** Opens the comment box at a question of Needs you, quoting it. */
   readonly answer: (question: string, from: HTMLElement) => void;
   readonly openItem: (item: ItemId) => void;
@@ -83,26 +90,32 @@ const ChainContext = createContext<Chains | null>(null);
 // ---- the user's words ----
 
 /**
- * A box for the user's words and its one confirm button, Request change. The words are kept for the review as the user
- * types, so a box tucked away or left on another item opens with them again. A confirm the server refuses leaves them
- * in the box under the reason. The button and the box are off while a confirm is on its way, since two posts make two
- * chains.
+ * A box for the user's words and its two confirm buttons, Ask and Request change. The words are kept for the review as
+ * the user types, so a box tucked away or left on another item opens with them again. A confirm the server refuses
+ * leaves them in the box under the reason. Both buttons and the box are off while either confirm is on its way, since
+ * two posts make two chains.
  */
-function RequestBox({
+function WordsBox({
   draft,
   confirm,
   label,
   placeholder,
-  hint,
+  footer = false,
+  chips = true,
   boxRef,
   grows = false,
 }: {
   draft: DraftFor;
-  confirm: (text: string) => Promise<string | null>;
+  confirm: (text: string, as: Confirm) => Promise<string | null>;
   label: string;
   placeholder: string;
-  /** The hint a box over the page shows in its footer. A box in the page has none. */
-  hint?: string;
+  /** A box over the page has its buttons in a footer. Its tuck or close button names Esc, so the footer has no hint beside the two chords. */
+  footer?: boolean;
+  /**
+   * Whether each button shows its chord in a chip before it. A card in the margin is too narrow for both chips and both
+   * buttons on one row, so it leaves them out, and each button names its chord in its hint instead.
+   */
+  chips?: boolean;
   boxRef?: Ref<HTMLTextAreaElement>;
   /** A chain's box for next words starts one line tall, and grows once it has the focus or holds words. */
   grows?: boolean;
@@ -125,23 +138,44 @@ function RequestBox({
     if (typeof boxRef === "function") boxRef(el);
     else if (boxRef != null) boxRef.current = el;
   };
-  const send = async () => {
+  const send = async (as: Confirm) => {
     if (!canSend) return;
     // The button is about to switch off, so the caret goes to the box rather than fall to the page, where Esc would miss it.
     words.current?.focus({ preventScroll: true });
     setSending(true);
     setRefused(null);
-    const why = await confirm(text.trim());
+    const why = await confirm(text.trim(), as);
     setSending(false);
     if (why === null) write("");
     else setRefused(why);
   };
-  const button = (
-    <SubmitKey disabled={!canSend}>
-      <Button disabled={!canSend} onClick={() => void send()} data-chain-confirm>
-        Request change
-      </Button>
-    </SubmitKey>
+  const keyed = (as: Confirm, label: string, button: ReactElement) =>
+    chips ? (
+      <SubmitKey shortcut={CONFIRM[as].chord} disabled={!canSend}>
+        {button}
+      </SubmitKey>
+    ) : (
+      <Hint label={label} shortcut={CONFIRM[as].chord} side="top">
+        {button}
+      </Hint>
+    );
+  const buttons = (
+    <>
+      {keyed(
+        "ask",
+        "Ask",
+        <Button variant="outline" disabled={!canSend} aria-keyshortcuts={CONFIRM.ask.keys} onClick={() => void send("ask")} data-chain-ask>
+          Ask
+        </Button>,
+      )}
+      {keyed(
+        "request",
+        "Request change",
+        <Button disabled={!canSend} aria-keyshortcuts={CONFIRM.request.keys} onClick={() => void send("request")} data-chain-confirm>
+          Request change
+        </Button>,
+      )}
+    </>
   );
   return (
     <>
@@ -155,7 +189,12 @@ function RequestBox({
           ref={hold}
           value={text}
           onChange={(e) => write(e.target.value)}
-          onKeyDown={(e) => sendOnChord(e, () => void send())}
+          onKeyDown={(e) => {
+            const as = chordOf(e);
+            if (as === null) return;
+            e.preventDefault();
+            void send(as);
+          }}
           placeholder={placeholder}
           aria-label={label}
           rows={grows ? 1 : 2}
@@ -164,8 +203,7 @@ function RequestBox({
           data-chain-words
         />
       </div>
-      {/* Ask goes beside Request change once a chain can be asked. */}
-      {hint === undefined ? <div className="flex min-w-0 items-center justify-end gap-1.5">{button}</div> : <PopoverFooter hint={hint}>{button}</PopoverFooter>}
+      {footer ? <PopoverFooter>{buttons}</PopoverFooter> : <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">{buttons}</div>}
     </>
   );
 }
@@ -184,7 +222,7 @@ type Box = { readonly id: number; readonly about: SelectionAnchor; readonly at: 
  * The box a comment starts in, at the selection or the question it quotes. It is a dialog that is not modal, named
  * Comment and described by the quote. Esc, the tuck button and a press outside tuck it away, and its words wait.
  */
-function CommentBox({ open, onConfirm, onTuck }: { open: Box; onConfirm: (text: string) => Promise<string | null>; onTuck: () => void }) {
+function CommentBox({ open, onConfirm, onTuck }: { open: Box; onConfirm: (text: string, as: Confirm) => Promise<string | null>; onTuck: () => void }) {
   const id = useId();
   const [heading, quote] = [`${id}-heading`, `${id}-quote`];
   const { ref: panel, left } = useLeft(open.at.x, 0);
@@ -217,12 +255,15 @@ function CommentBox({ open, onConfirm, onTuck }: { open: Box; onConfirm: (text: 
       <p id={quote} className="line-clamp-2 min-w-0 border-l-2 border-accent pl-2 text-xs text-fg-muted wrap-anywhere" data-chain-quote>
         {open.about.quote}
       </p>
-      <RequestBox draft={open.about} confirm={onConfirm} label="Your comment" placeholder="Say what should change" hint="Esc tucks this away" boxRef={box} />
+      <WordsBox draft={open.about} confirm={onConfirm} label="Your comment" placeholder="Ask about it, or say what should change" footer boxRef={box} />
     </OverlayPanel>
   );
 }
 
 // ---- a chain ----
+
+/** Moves the caret to the box of the chain `from` sits in, for a button that goes once it has done its work. */
+const focusChainBox = (from: Element | null) => from?.closest("[data-chain-card]")?.querySelector<HTMLElement>("[data-chain-words]")?.focus({ preventScroll: true });
 
 /** A chain's state, its heading and Approve, which resolves it. A settled review offers no Approve. */
 function ChainHead({ chain, heading, children }: { chain: ChainView; heading: ReactNode; children?: ReactNode }) {
@@ -243,8 +284,7 @@ function ChainHead({ chain, heading, children }: { chain: ChainView; heading: Re
           disabled={approving}
           aria-label={`Approve ${chainName(chain)}`}
           onClick={(e) => {
-            // Approve goes once the chain is approved, so the caret moves to the chain's box first.
-            e.currentTarget.closest("[data-chain-card]")?.querySelector<HTMLElement>("[data-chain-words]")?.focus({ preventScroll: true });
+            focusChainBox(e.currentTarget);
             setApproving(true);
             void chains.approve(chain.n).then(() => setApproving(false));
           }}
@@ -270,7 +310,49 @@ function RoundLine({ chain }: { chain: ChainView }) {
       <p className="min-w-0 flex-1 text-xs text-fg-muted wrap-anywhere" data-chain-round-line>
         {line}
       </p>
-      {!chains.settled && <RetryButton round={round.n} blocked={chains.retryBlocked} retry={chains.retry} data-chain-retry />}
+      {!chains.settled && <RetryButton name={`round ${round.n}`} blocked={chains.retryBlocked} retry={() => chains.retry(round.n)} data-chain-retry />}
+    </div>
+  );
+}
+
+/**
+ * What a chain's Asks are doing, as a dive's row says it: being answered with a clock, waiting on the user in T3 with
+ * Open in T3, or at rest with the reason and Retry, which a settled review leaves out. Nothing once every Ask is answered.
+ */
+function AskLine({ chain }: { chain: ChainView }) {
+  const chains = useContext(ChainContext);
+  const row = useRef<HTMLDivElement>(null);
+  const now = useSeconds(chain.ask?.status.kind === "working");
+  const line = chains === null ? null : askLine(chain, now, chains.settled);
+  if (chains === null || chain.ask === null || line === null) return null;
+  const name = `question in the ${chainName(chain)}`;
+  return (
+    <div ref={row} className="flex min-w-0 items-start gap-2" data-chain-ask-status={chain.ask.status.kind}>
+      <p className="flex min-w-0 flex-1 items-start gap-2 text-xs">
+        <LineIcon line={line} />
+        <span className="min-w-0 wrap-anywhere">
+          <span className={TONE[line.tone]} data-chain-ask-line>
+            {line.text}
+          </span>
+          {line.clock !== null && (
+            <span className="text-fg-muted tabular-nums" data-chain-ask-clock>
+              {" · "}
+              {line.clock}
+            </span>
+          )}
+        </span>
+      </p>
+      {line.open && chain.ask.link !== null && <OpenInT3 link={chain.ask.link} name={name} data-chain-ask-open />}
+      {line.retry && (
+        <RetryButton
+          name={name}
+          retry={() => {
+            focusChainBox(row.current);
+            return chains.retryAsk(chain.n);
+          }}
+          data-chain-ask-retry
+        />
+      )}
     </div>
   );
 }
@@ -290,6 +372,7 @@ function ChainWords({ chain }: { chain: ChainView }) {
           <li key={entry.seq} className="grid min-w-0 gap-0.5" data-chain-entry={entry.kind}>
             <span className="text-xs text-fg-muted" data-chain-who>
               {entryWho(entry)}
+              {entry.kind === "ask" && <AskNote note={askNote(entry, chain.ask?.status ?? null)} />}
             </span>
             {entry.kind === "reply" ? (
               <div className="min-w-0" data-chain-text>
@@ -307,6 +390,8 @@ function ChainWords({ chain }: { chain: ChainView }) {
     </>
   );
 }
+
+const AskNote = ({ note }: { note: string | null }) => (note === null ? null : <span data-chain-ask-note={note}> · {note}</span>);
 
 /** The other items the author's commits for a chain changed a file of, each of which opens its item. */
 function AlsoChanged({ chain }: { chain: ChainView }) {
@@ -330,10 +415,10 @@ function AlsoChanged({ chain }: { chain: ChainView }) {
 }
 
 /** The box for the user's next words in a chain. A settled review has none. */
-function NextWords({ chain, hint, boxRef }: { chain: ChainView; hint?: string; boxRef?: Ref<HTMLTextAreaElement> }) {
+function NextWords({ chain, footer, chips, boxRef }: { chain: ChainView; footer?: boolean; chips?: boolean; boxRef?: Ref<HTMLTextAreaElement> }) {
   const chains = useContext(ChainContext);
   if (chains === null || chains.settled) return null;
-  return <RequestBox draft={{ kind: "chain", n: chain.n }} confirm={(text) => chains.request(chain.n, text)} label={`Your next words on the ${chainName(chain)}`} placeholder="Say more, or answer the reply" hint={hint} boxRef={boxRef} grows />;
+  return <WordsBox draft={{ kind: "chain", n: chain.n }} confirm={(text, as) => chains.add(chain.n, text, as)} label={`Your next words on the ${chainName(chain)}`} placeholder="Say more, or answer the reply" footer={footer} chips={chips} boxRef={boxRef} grows />;
 }
 
 function CloseButton({ onClose }: { onClose: () => void }) {
@@ -389,8 +474,9 @@ function ChainCard({ chain, at, paints, onClose }: { chain: ChainView; at: Place
         <CloseButton onClose={onClose} />
       </ChainHead>
       <RoundLine chain={chain} />
+      <AskLine chain={chain} />
       <ChainWords chain={chain} />
-      <NextWords chain={chain} hint="Esc closes this" boxRef={box} />
+      <NextWords chain={chain} footer boxRef={box} />
     </OverlayPanel>
   );
 }
@@ -417,7 +503,7 @@ function ChainMarker({ chain, at, open, dialog, onToggle }: { chain: ChainView; 
  * A chain as a card in the page: under Comments for one about the whole item, and in the margin for one on a selection.
  * An approved chain's card in the margin, which its marker opened, closes with Esc and its close button.
  */
-function ChainItem({ chain, onClose, className, ...props }: { chain: ChainView; onClose?: () => void } & ComponentProps<"li">) {
+function ChainItem({ chain, onClose, chips, className, ...props }: { chain: ChainView; onClose?: () => void; chips?: boolean } & ComponentProps<"li">) {
   return (
     <li
       tabIndex={-1}
@@ -434,8 +520,9 @@ function ChainItem({ chain, onClose, className, ...props }: { chain: ChainView; 
         )}
       </ChainHead>
       <RoundLine chain={chain} />
+      <AskLine chain={chain} />
       <ChainWords chain={chain} />
-      <NextWords chain={chain} />
+      <NextWords chain={chain} chips={chips} />
     </li>
   );
 }
@@ -463,7 +550,7 @@ export function CommentsFoot({ item }: { item: ItemView }) {
       )}
       {!chains.settled && (
         <div className="grid min-w-0 gap-2" data-comments-new>
-          <RequestBox draft={about} confirm={(text) => chains.start(about, text)} label="A comment on the whole item" placeholder="Comment on the whole item" />
+          <WordsBox draft={about} confirm={(text, as) => chains.start(about, text, as)} label="A comment on the whole item" placeholder="Ask or comment about the whole item" />
         </div>
       )}
     </Section>
@@ -636,24 +723,23 @@ export function ChainLayer({
     setBox(null);
     if (inside) open.back?.focus({ preventScroll: true });
   };
-  /** Starts a chain, and answers the server's reason when it refuses, or the chain's number. */
-  const begin = async (about: ChainAnchor, text: string): Promise<{ readonly refused: string } | { readonly chain: ChainN }> => {
-    const result = await api.startChain(reviewId, { about, text });
+  /** Starts a chain with a comment or an Ask, and answers the server's reason when it refuses, or the chain's number. */
+  const begin = async (about: ChainAnchor, text: string, as: Confirm): Promise<{ readonly refused: string } | { readonly chain: ChainN }> => {
+    const result = await (as === "ask" ? api.startAsk : api.startChain)(reviewId, { about, text });
     if (!result.ok) return { refused: result.error.message };
-    const sits = state.current.layout === "margin" ? "card" : "marker";
-    say(about.kind === "section" || about.kind === "diff" ? `Comment added. Its ${sits} sits by ${SECTION_HEADING[chainSection(about)]}.` : "Comment added under Comments.");
+    say(startedLine(as, about.kind === "section" || about.kind === "diff" ? chainSection(about) : null, state.current.layout));
     refresh();
     return { chain: result.data.chain };
   };
-  const refusal = (why: string) => `${failedTitle("comment")}. ${why}`;
+  const startTitle = (as: Confirm) => failedTitle(CONFIRM[as].start);
   /** The comment box's start: the box goes once its chain starts, and the focus to the chain or back to the diff. */
-  const startFrom = async (open: Box, text: string): Promise<string | null> => {
-    const done = await begin(open.about, text);
+  const startFrom = async (open: Box, text: string, as: Confirm): Promise<string | null> => {
+    const done = await begin(open.about, text, as);
     const still = state.current.box?.id === open.id;
     if ("refused" in done) {
       // A box tucked away while its start was on the way can't show the reason, so a notice quotes the words it kept.
-      if (!still) showNotice({ title: failedTitle("comment"), detail: `${done.refused}\n${text}` });
-      return refusal(done.refused);
+      if (!still) showNotice({ title: startTitle(as), detail: `${done.refused}\n${text}` });
+      return `${startTitle(as)}. ${done.refused}`;
     }
     if (still) {
       paint("comment", null);
@@ -700,15 +786,15 @@ export function ChainLayer({
   const chains: Chains = {
     settled,
     drafts,
-    start: async (about, text) => {
-      const done = await begin(about, text);
-      return "refused" in done ? refusal(done.refused) : null;
+    start: async (about, text, as) => {
+      const done = await begin(about, text, as);
+      return "refused" in done ? `${startTitle(as)}. ${done.refused}` : null;
     },
-    request: async (n, text) => {
-      const action: UserAction = { kind: "request_chain", chain: n, text };
+    add: async (n, text, as) => {
+      const action: UserAction = { kind: CONFIRM[as].action, chain: n, text };
       const why = await tell(action);
       if (why !== null) return `${failedTitle(action)}. ${why}`;
-      say("Your words were added to the comment.");
+      say(CONFIRM[as].addedTo);
       return null;
     },
     approve: async (n) => {
@@ -723,6 +809,7 @@ export function ChainLayer({
     },
     retry: (round) => act({ kind: "retry_round", round }),
     retryBlocked: roundBlocked(review.review.tip, review.tipCheckout),
+    retryAsk: (n) => act({ kind: "retry_ask", chain: n }),
     answer: (question, from) => {
       const row = from.closest("[data-question]") ?? from;
       openBox({ kind: "section", item: item.id, section: "needs", quote: plainProse(question) }, row.getBoundingClientRect(), null, null, from);
@@ -755,6 +842,11 @@ export function ChainLayer({
   useEffect(() => {
     if (settled) tuck();
   }, [settled]);
+  // In the margin a card is open only while its chain folds, so one opened from its marker shuts when an Ask unfolds it,
+  // and the chain folds to its marker again once it may.
+  useEffect(() => {
+    if (layout === "margin" && marked.some(({ chain }) => chain.n === card && !foldsInMargin(chain))) setCard(null);
+  }, [layout, card, item.chains]);
   useEffect(
     () => () => {
       paint("comment", null);
@@ -775,7 +867,7 @@ export function ChainLayer({
     setBox(null);
     paint("comment", null);
     if (onSelection !== undefined && now.layout === "markers") return setCard(n);
-    if (onSelection !== undefined && foldsInMargin(onSelection.state)) setCard(n);
+    if (onSelection !== undefined && foldsInMargin(onSelection)) setCard(n);
     setShowing(n);
   };
 
@@ -914,8 +1006,8 @@ export function ChainLayer({
     if (target.contains(document.activeElement)) focusNext.current = null;
   });
 
-  /** A chain in the margin is its card, folded to a marker while it is approved or working and its card is shut. */
-  const folded = (chain: ChainView) => foldsInMargin(chain.state) && card !== chain.n;
+  /** A chain in the margin is its card, folded to a marker while it is approved or working on a request and its card is shut. */
+  const folded = (chain: ChainView) => foldsInMargin(chain) && card !== chain.n;
   const top = (n: ChainN) => spots.get(n)?.top ?? 0;
   const opened = placed.opened !== null && placed.opened.n === card ? marked.find(({ chain }) => chain.n === card)?.chain : undefined;
   return (
@@ -949,7 +1041,8 @@ export function ChainLayer({
                     key={chain.n}
                     ref={watchChain}
                     chain={chain}
-                    onClose={card === chain.n && foldsInMargin(chain.state) ? closeCard : undefined}
+                    onClose={card === chain.n && foldsInMargin(chain) ? closeCard : undefined}
+                    chips={false}
                     className="absolute inset-x-0"
                     style={at}
                     {...paints(chain.n)}
@@ -960,7 +1053,7 @@ export function ChainLayer({
           </ul>
         )}
         {opened !== undefined && placed.opened !== null && <ChainCard key={opened.n} chain={opened} at={placed.opened.at} paints={paints(opened.n)} onClose={closeCard} />}
-        {box !== null && !settled && where(<CommentBox key={box.id} open={box} onConfirm={(text) => startFrom(box, text)} onTuck={tuck} />, box.surface)}
+        {box !== null && !settled && where(<CommentBox key={box.id} open={box} onConfirm={(text, as) => startFrom(box, text, as)} onTuck={tuck} />, box.surface)}
       </ChainContext.Provider>
       {live}
     </div>

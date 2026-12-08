@@ -140,7 +140,8 @@ const LONG_WAIT_S = 40;
 const delivered = (turn: DiveTurn): boolean => turn.kind !== "question" && turn.delivery.state === "sent";
 const secondsSince = (since: string, now: number): number => Math.max(0, Math.floor((now - Date.parse(since)) / 1000));
 const clockOf = (seconds: number): string => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-const line = (text: string, tone: PhaseLine["tone"], more: Partial<PhaseLine> = {}): PhaseLine => ({ text, tone, spins: false, clock: null, hint: null, ...more });
+export const waitClock = (since: string, now: number): string => clockOf(secondsSince(since, now));
+export const line = (text: string, tone: PhaseLine["tone"], more: Partial<PhaseLine> = {}): PhaseLine => ({ text, tone, spins: false, clock: null, hint: null, ...more });
 
 /**
  * What a dive in progress says of itself, which its row shows alone and its chat shows under the steps that are done.

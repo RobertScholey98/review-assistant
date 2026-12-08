@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
-import type { ChainEntry, ChainN, ChainView, ItemId, RoundChain, RoundN, RoundStatus, RoundView, ThreadN } from "../../src/core/types";
+import type { AskStatus, ChainEntry, ChainN, ChainView, ItemId, RoundChain, RoundN, RoundStatus, RoundView, ThreadN } from "../../src/core/types";
 import {
   anchorOf,
+  askLine,
+  askNote,
   chainLayout,
   chainName,
   chainRoundLine,
   chainSection,
+  chordOf,
+  CONFIRM,
   draftKey,
   entryWho,
   findQuote,
@@ -20,8 +24,10 @@ import {
   sendBlocked,
   shiftReport,
   stack,
+  startedLine,
   underwayLine,
 } from "../../src/renderer/chainPage";
+import { failedTitle } from "../../src/renderer/notice";
 
 const item = "colour-tokens" as ItemId;
 const T0 = "2026-01-01T00:00:00.000Z";
@@ -221,7 +227,7 @@ describe("entryWho", () => {
         entryWho({ kind: "reply", ...at, by: { kind: "author", thread: 3 as ThreadN } }),
         entryWho({ kind: "reply", ...at, by: { kind: "ask" } }),
       ],
-    ).toEqual(["You commented", "You asked", "You asked for a change", "The author replied", "The Ask thread answered"]);
+    ).toEqual(["You commented", "You asked", "You asked for a change", "The author replied", "Answer"]);
   });
 });
 
@@ -255,9 +261,139 @@ const chainOf = (n: number, entries: readonly ChainEntry[], state: ChainView["st
   alsoChanged: [],
 });
 
+const ask = (seq: number, delivery: Extract<ChainEntry, { kind: "ask" }>["delivery"] = { state: "sent", at: T0 }): ChainEntry => ({ kind: "ask", seq, text: "Why 20?", at: T0, delivery });
+const answer = (seq: number): ChainEntry => ({ kind: "reply", seq, text: "- one\n- two", by: { kind: "ask" }, at: T0 });
+
+describe("CONFIRM", () => {
+  it("names each confirm's chord, the step a refused start names, and what is said once the server has it", () => {
+    const words = (as: keyof typeof CONFIRM) => {
+      const c = CONFIRM[as];
+      return [
+        c.chord,
+        c.keys,
+        failedTitle(c.start),
+        failedTitle({ kind: c.action, chain: 1 as ChainN, text: "Why 20?" }),
+        startedLine(as, "risk", "margin"),
+        startedLine(as, "risk", "markers"),
+        startedLine(as, null, "margin"),
+        c.addedTo,
+      ];
+    };
+    expect([words("ask"), words("request")]).toEqual([
+      [
+        "Alt+Enter",
+        "Alt+Enter",
+        "Couldn't ask your question",
+        "Couldn't send your question",
+        "Question asked. Its card sits by Risk.",
+        "Question asked. Its marker sits by Risk.",
+        "Question asked under Comments.",
+        "Your question was added to the comment.",
+      ],
+      [
+        "Ctrl+Enter",
+        "Control+Enter Meta+Enter",
+        "Couldn't add your comment",
+        "Couldn't add your request",
+        "Comment added. Its card sits by Risk.",
+        "Comment added. Its marker sits by Risk.",
+        "Comment added under Comments.",
+        "Your words were added to the comment.",
+      ],
+    ]);
+  });
+
+  it("says an Ask's Retry failed in its own words", () => {
+    expect(failedTitle({ kind: "retry_ask", chain: 1 as ChainN })).toBe("Couldn't send your question again");
+  });
+});
+
+describe("chordOf", () => {
+  it("reads Ctrl or Cmd with Enter as a request and Alt with Enter as an Ask, and nothing else", () => {
+    const keys = { key: "Enter", shiftKey: false, altKey: false, ctrlKey: false, metaKey: false };
+    expect([
+      chordOf({ ...keys, ctrlKey: true }),
+      chordOf({ ...keys, metaKey: true }),
+      chordOf({ ...keys, altKey: true }),
+      chordOf({ ...keys, ctrlKey: true, altKey: true }),
+      chordOf({ ...keys, ctrlKey: true, shiftKey: true }),
+      chordOf({ ...keys, altKey: true, shiftKey: true }),
+      chordOf({ ...keys, altKey: true, metaKey: true }),
+      chordOf(keys),
+      chordOf({ ...keys, key: "a", ctrlKey: true }),
+    ]).toEqual(["request", "request", "ask", null, null, null, null, null, null]);
+  });
+});
+
 describe("foldsInMargin", () => {
-  it("folds an approved chain and a working one, and keeps an open or waiting one as its card", () => {
-    expect((["open", "working", "waiting", "approved"] as const).map(foldsInMargin)).toEqual([false, true, false, true]);
+  const LINK = "https://t3.example/thread/9";
+  const asked = (kind: AskStatus["kind"]) => ({ status: { kind, error: "T3 refused the message." } as AskStatus, link: LINK });
+
+  it("folds an approved chain and one working on a request, and keeps an open or waiting one as its card", () => {
+    const fold = (state: ChainView["state"]) => foldsInMargin({ state, ask: null });
+    expect((["open", "working", "waiting", "approved"] as const).map(fold)).toEqual([false, true, false, true]);
+  });
+
+  it("keeps a chain whose Ask is not yet answered as its card, whichever the user wrote last, so its line shows", () => {
+    const fold = (kind: AskStatus["kind"]) => foldsInMargin({ state: "working", ask: asked(kind) });
+    expect((["sending", "working", "unsent", "stopped", "failed", "lost", "blocked"] as const).map(fold)).toEqual([false, false, false, false, false, false, false]);
+  });
+
+  it("folds a chain at work on a round once its every Ask is answered, and an approved chain whatever its Asks", () => {
+    expect([foldsInMargin({ state: "working", ask: asked("answered") }), foldsInMargin({ state: "approved", ask: asked("working") })]).toEqual([true, true]);
+  });
+});
+
+describe("askNote", () => {
+  it("says sending while the app sends an Ask, not sent once T3 refused it or one before it, and nothing once T3 has it", () => {
+    const waiting = ask(1, { state: "waiting" }) as Extract<ChainEntry, { kind: "ask" }>;
+    expect([
+      askNote(waiting, { kind: "sending" }),
+      askNote(waiting, { kind: "unsent", error: "T3 refused the message." }),
+      askNote(ask(1, { state: "failed", error: "T3 refused the message." }) as Extract<ChainEntry, { kind: "ask" }>, { kind: "unsent", error: "T3 refused the message." }),
+      askNote(ask(1) as Extract<ChainEntry, { kind: "ask" }>, { kind: "working" }),
+    ]).toEqual(["sending", "not sent", "not sent", null]);
+  });
+});
+
+describe("askLine", () => {
+  const SENT = "2026-01-01T00:01:00.000Z";
+  const NOW = Date.parse("2026-01-01T00:02:05.000Z");
+  const line = (status: AskStatus | null, entries: readonly ChainEntry[] = [ask(1, { state: "sent", at: SENT })]) => askLine({ ask: status === null ? null : { status, link: "https://t3.example/thread/9" }, entries }, NOW, false);
+  const said = (status: AskStatus) => {
+    const got = line(status);
+    return got === null ? null : [got.text, got.tone, got.spins, got.clock, got.retry, got.open];
+  };
+
+  it("says an Ask is being sent, and being answered with a clock from when T3 last took one", () => {
+    expect([said({ kind: "sending" }), said({ kind: "working" })]).toEqual([
+      ["Sending your question to T3", "muted", true, null, false, false],
+      ["Your question is being answered", "muted", true, "1:05", false, false],
+    ]);
+    expect(line({ kind: "working" }, [ask(1, { state: "sent", at: T0 }), answer(2), ask(3, { state: "sent", at: SENT })])?.clock).toBe("1:05");
+  });
+
+  it("says the answer waits on the user in T3, with Open in T3 when the thread has a link, and no Retry", () => {
+    expect(said({ kind: "blocked" })).toEqual(["The answer waits on you in T3", "warning", false, null, false, true]);
+    expect(askLine({ ask: { status: { kind: "blocked" }, link: null }, entries: [] }, NOW, false)?.open).toBe(false);
+  });
+
+  it("says which way an Ask came to rest, with T3's reason for one not sent, and offers Retry for each", () => {
+    expect([said({ kind: "unsent", error: "T3 refused the message." }), said({ kind: "stopped" }), said({ kind: "failed" }), said({ kind: "lost" })]).toEqual([
+      ["Your question didn't reach T3: T3 refused the message.", "danger", false, null, true, false],
+      ["The thread's run ended with no answer", "warning", false, null, true, false],
+      ["The thread's run failed before it answered", "danger", false, null, true, false],
+      ["T3 no longer has this question's thread. Retry starts a new one.", "danger", false, null, true, false],
+    ]);
+  });
+
+  it("offers no Retry on a settled review, and says the same words", () => {
+    const settled = askLine({ ask: { status: { kind: "stopped" }, link: null }, entries: [] }, NOW, true);
+    expect([settled?.text, settled?.retry]).toEqual(["The thread's run ended with no answer", false]);
+  });
+
+  it("says nothing of a chain with no Ask, or whose every Ask is answered", () => {
+    expect([line(null), line({ kind: "answered" })]).toEqual([null, null]);
   });
 });
 
@@ -282,7 +418,14 @@ describe("repliedChains", () => {
 
 describe("repliedTitle", () => {
   it("says one reply and several", () => {
-    expect([repliedTitle(1), repliedTitle(2)]).toEqual(["A comment has a reply", "2 comments have replies"]);
+    const replied = chainOf(1, [request(1, 1), reply(2)]);
+    expect([repliedTitle([replied]), repliedTitle([replied, replied])]).toEqual(["A comment has a reply", "2 comments have replies"]);
+  });
+
+  it("says an answer when every chain's newest reply answers the user's question, and a reply when any is the author's", () => {
+    const answered = chainOf(1, [request(1, 1), reply(2), ask(3), answer(4)]);
+    const replied = chainOf(2, [ask(1), answer(2), request(3, 1), reply(4)]);
+    expect([repliedTitle([answered]), repliedTitle([answered, answered]), repliedTitle([answered, replied])]).toEqual(["A question has an answer", "2 questions have answers", "2 comments have replies"]);
   });
 });
 
@@ -313,6 +456,15 @@ describe("replyNews", () => {
   it("leaves out a chain whose card is open or in sight, and raises nothing when every one is", () => {
     expect(replyNews(before, after, "markers", new Set([1 as ChainN]))?.notice).toEqual({ title: "A comment has a reply", detail: "- one - two", chain: 2 });
     expect(replyNews(before, after, "margin", new Set([1 as ChainN]))).toEqual({ line: "2 comments have replies.", notice: null });
+  });
+
+  it("says questions have answers when every new reply is an Ask thread's", () => {
+    const asked = [chainOf(1, [ask(1)]), chainOf(2, [request(1, 1), ask(2)])];
+    const answered = [chainOf(1, [ask(1), answer(2)]), chainOf(2, [request(1, 1), ask(2), answer(3)])];
+    expect(replyNews(asked, answered, "markers", none)).toEqual({
+      line: "2 questions have answers.",
+      notice: { title: "2 questions have answers", detail: "- one - two", chain: 1 },
+    });
   });
 });
 

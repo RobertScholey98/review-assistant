@@ -18,7 +18,7 @@ export type Notice = {
 /** How long news that offers a way on shows: a dive's question, or a chain's reply. */
 export const NEWS_MS = 8000;
 
-type Step = "list" | "load" | "item" | "diff" | "new_review" | "skill" | "repo" | "dive" | "comment" | "ask_again" | "update" | "check" | "download";
+type Step = "list" | "load" | "item" | "diff" | "new_review" | "skill" | "repo" | "dive" | "comment" | "question" | "ask_again" | "update" | "check" | "download";
 
 const STEP: Record<Step, string> = {
   list: "Couldn't refresh the reviews",
@@ -30,6 +30,7 @@ const STEP: Record<Step, string> = {
   repo: "Couldn't read that folder",
   dive: "Couldn't start the dive",
   comment: "Couldn't add your comment",
+  question: "Couldn't ask your question",
   ask_again: "Couldn't ask the dive again",
   update: "Couldn't restart into the update",
   check: "Couldn't check for updates",
