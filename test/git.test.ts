@@ -141,6 +141,51 @@ describe("Git", () => {
     expect(await git.mergeBase(repo.root, main, orphan)).toBeNull();
   });
 
+  it("reads the Review-Comment trailers of the tip's commits the base lacks, with the files each changed", async () => {
+    const trailed = makeRepo();
+    trailed.write("src/app.ts", "export const a = 1;\n");
+    trailed.write("src/old.ts", "export const old = 1;\n");
+    const base = trailed.commit("base\n\nReview-Comment: r_abc/9");
+    run(trailed.root, "checkout", "-q", "-b", "tip");
+    trailed.write("src/app.ts", "export const a = 2;\n");
+    trailed.commit("Name the reason in the banner\n\nReview-Comment: r_abc/1");
+    trailed.write("src/app.ts", "export const a = 3;\n");
+    trailed.write("docs/notes.md", "# Notes\n");
+    trailed.commit("Answer two chains at once\n\nReview-Comment: r_abc/2\nReview-Comment: r_abc/3");
+    trailed.write("README.md", "# Readme\n");
+    trailed.commit("No trailer here");
+    trailed.write("src/app.ts", "export const a = 4;\n");
+    trailed.commit("Another review's chain\n\nReview-Comment: r_other/1");
+    run(trailed.root, "mv", "src/old.ts", "src/new.ts");
+    trailed.commit("A chain that is no number\n\nReview-Comment: r_abc/first");
+    trailed.write("docs/notes.md", "# Notes\n\nMore.\n");
+    trailed.commit("Mention the words in the body\n\nReview-Comment: r_abc/4 is what the skill writes.\n\nSigned-off-by: Test <test@example.invalid>");
+    trailed.write("README.md", "# Readme\n\nLower case.\n");
+    trailed.commit("Git reads a trailer's key in any case\n\nreview-comment: r_abc/5");
+    trailed.write("src/forged.ts", "export const forged = 1;\n");
+    trailed.commit(`A value that holds the separators\n\nReview-Comment: r_abc/6\x1e${"f".repeat(40)}x\x1fr_abc/7\x1d`);
+    expect(await git.trailedCommits(trailed.root, base, trailed.sha("tip"))).toEqual([
+      { trailers: ["r_abc/5"], files: ["README.md"] },
+      { trailers: ["r_abc/first"], files: ["src/new.ts", "src/old.ts"] },
+      { trailers: ["r_other/1"], files: ["src/app.ts"] },
+      { trailers: ["r_abc/2", "r_abc/3"], files: ["docs/notes.md", "src/app.ts"] },
+      { trailers: ["r_abc/1"], files: ["src/app.ts"] },
+    ]);
+  });
+
+  it("keeps a trailers read git couldn't answer for those commits, so it isn't asked again", async () => {
+    const elsewhere = makeRepo();
+    run(elsewhere.root, "fetch", "-q", repo.root, "main");
+    run(elsewhere.root, "reset", "-q", "--hard", "FETCH_HEAD");
+    elsewhere.write("docs/notes.md", "# Notes\n\nTrailed.\n");
+    const far = elsewhere.commit("Trailed elsewhere\n\nReview-Comment: r_abc/1");
+    const main = repo.sha("main");
+    expect(await git.trailedCommits(repo.root, main, far)).toEqual([]);
+    run(repo.root, "fetch", "-q", elsewhere.root, "main");
+    expect(await git.trailedCommits(repo.root, main, far)).toEqual([]);
+    expect(await new Git().trailedCommits(repo.root, main, far)).toEqual([{ trailers: ["r_abc/1"], files: ["docs/notes.md"] }]);
+  });
+
   it("describes a folder for the New review dialog", async () => {
     const info = await git.info(repo.root);
     expect(info?.current).toBe("feature");

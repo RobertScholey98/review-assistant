@@ -7,7 +7,7 @@ export type SkillInstall =
 export type SkillHost = {
   /** ~/.claude/skills/use-review */
   readonly target: string;
-  /** ~/.claude/skill-backups, where a copy Rob changed goes before an install replaces it. */
+  /** ~/.claude/skill-backups, where a copy the user changed goes before an install replaces it. */
   readonly backups: string;
   install(): SkillInstall;
 };

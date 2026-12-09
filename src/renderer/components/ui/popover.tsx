@@ -13,7 +13,7 @@ function PopoverTrigger({ ...props }: PopoverPrimitive.Trigger.Props) {
   return <PopoverPrimitive.Trigger data-slot="popover-trigger" {...props} />
 }
 
-const WIDTH = { sm: "w-popover-sm", md: "w-popover-md" } as const
+const WIDTH = { sm: "w-popover-sm", md: "w-popover-md", lg: "w-popover-lg" } as const
 
 /** Every popover is one of two widths, with 12 px padding and a 12 px gap between its parts. */
 function PopoverContent({
@@ -75,7 +75,7 @@ function PopoverHeader({ heading, description, icon }: { heading: React.ReactNod
 }
 
 /**
- * A popover placed by its caller rather than a Popover's positioner, such as the pin composer at the element Rob
+ * A popover placed by its caller rather than a Popover's positioner, such as the pin composer at the element the user
  * picked: the same surface, widths, padding and gap. It is a flex column like PopoverContent, so a long row truncates
  * inside it; a grid's track would widen to the row and run its controls past the box's edge.
  *
@@ -104,11 +104,13 @@ function OverlayHeader({ id, heading, description }: { id: string; heading: Reac
 
 /**
  * A hint on the left, then the actions: the dismiss before the primary. The hint stands 16 px off them, well over the
- * 6 px inside the group, so its last words never read as one phrase with the Ctrl+Enter key.
+ * 6 px inside the group, so its last words never read as one phrase with the Ctrl+Enter key. `lead` is a quieter
+ * action that stands at the far left, apart from the group.
  */
-function PopoverFooter({ hint, children }: { hint?: React.ReactNode; children: React.ReactNode }) {
+function PopoverFooter({ hint, lead, children }: { hint?: React.ReactNode; lead?: React.ReactNode; children: React.ReactNode }) {
   return (
     <div data-slot="popover-footer" className="-mx-3 -mb-3 flex items-center gap-4 border-t border-fg/10 px-3 py-2">
+      {lead}
       {hint !== undefined && <span className="min-w-0 truncate text-xs text-fg-muted">{hint}</span>}
       <span className="ml-auto flex shrink-0 items-center gap-1.5">{children}</span>
     </div>

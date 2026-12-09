@@ -37,9 +37,10 @@ const view = (content: Partial<ItemContent<StoredImage>> = {}, fields: Partial<I
   status: "none",
   files: [],
   threads: [],
-  draft: "",
   dives: [],
   lastDive: null,
+  chains: [],
+  changedFor: [],
   ...fields,
 });
 
@@ -152,7 +153,7 @@ describe("foldsOf with dives", () => {
     expect(foldsOf(view({}, { dives: [landed(1, "tests")] }))).toEqual([{ id: "tests", heading: "Tests", preview: "1 dive", empty: true, asking: false }]);
   });
 
-  it("counts the dives nested in a dive, and says how many wait on Rob", () => {
+  it("counts the dives nested in a dive, and says how many wait on the user", () => {
     const dives = [landed(1, "tests"), landed(2, "tests", 1), asking(3, "tests", 2), working(4, "tests"), asking(5, "weigh")];
     expect(foldsOf(view({ tests: [test] }, { dives }))).toEqual([
       { id: "weigh", heading: "For and against", preview: "1 dive · 1 waiting on you", empty: true, asking: true },

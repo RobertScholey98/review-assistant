@@ -8,7 +8,7 @@ export const clampWidth = (v: number, { min, max }: PaneLimits) => Math.round(Ma
 const SAVE_MS = 300;
 
 /**
- * A pane width Rob drags, starting from the one the server kept. Until he drags it, it follows `limits.fallback`, which
+ * A pane width the user drags, starting from the one the server kept. Until they drag it, it follows `limits.fallback`, which
  * changes with the window's width. `save` hears each width once the drag rests, and a pending one on unmount.
  */
 export function usePaneWidth(stored: number | null, limits: PaneLimits, save: (width: number) => void): [number, (width: number) => void] {

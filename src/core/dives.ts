@@ -1,5 +1,5 @@
 /**
- * Dive deeper: a question Rob asks from a selection on an item page, answered in a T3 thread of its own. This is the
+ * Dive deeper: a question the user asks from a selection on an item page, answered in a T3 thread of its own. This is the
  * part of the `Reviews` service that knows dives. `Reviews` owns the queue, the events and the reading of git, and
  * hands them in. The rules that need no store are in `machines.ts`.
  *
@@ -7,6 +7,7 @@
  * T3, which lives in memory here and is never written down.
  */
 import { fingerprint, type Git } from "./git";
+import { CLOSED_BEFORE_START, CLOSED_MID_SEND, Lanes, Tells } from "./lanes";
 import {
   diveActions,
   diveBucket,
@@ -19,11 +20,10 @@ import {
   isDiveOpen,
   openQuestion,
   REST_POLLS,
-  runState,
   sectionText,
   snippetInFile,
   UNDO_MS,
-  waitsOnRob,
+  waitsOnUser,
 } from "./machines";
 import type { DiveRow, ProjectRow, Store } from "./store";
 import {
@@ -31,6 +31,7 @@ import {
   fail,
   issue,
   ok,
+  reason,
   SECTION_HEADING,
   type AgentBridge,
   type AgentDive,
@@ -38,6 +39,7 @@ import {
   type DiveFrom,
   type DiveN,
   type DivePhase,
+  type DiveReadIn,
   type DiveResult,
   type DiveSpot,
   type DiveTurn,
@@ -50,35 +52,38 @@ import {
   type Result,
   type ReviewId,
   type ReviewSummary,
-  type RobAction,
+  type Shown,
+  type ShownThread,
+  type UserAction,
   type SectionId,
   type SendResult,
   type StartInput,
   type StartResult,
-  type StatusResult,
-  type T3Reading,
   type ThreadId,
 } from "./types";
 import { diveIssues } from "./voice";
+import { T3Watch, type Watched } from "./watch";
 import { DIVE_FILE, diveHash, parseDive } from "./workingCopy";
 
-/** How many status calls a poll makes at once. */
-const POLLS_AT_ONCE = 4;
-const WORDS_MAX = 4000;
+/** The most characters of the user's words that a dive or a chain takes at once. */
+export const WORDS_MAX = 4000;
 // The limits of `review ask`. The skill's loop reference states them, so its lint reads them here.
 export const QUESTION_MAX = 300;
 export const OPTIONS_MAX = 4;
 export const OPTION_MAX = 80;
 
-const SETTLED_REFUSAL = "This review is settled. Bring it back first.";
+/** What the user is told when they would change a settled review. */
+export const SETTLED_REFUSAL = "This review is settled. Bring it back first.";
 /** What a dive's agent is told on a settled review, whatever state its dive is in. */
 const SETTLED_TO_DIVE = "This review is settled, so its dives take nothing more. Settle this T3 thread and stop.";
-const DROPPED_TO_DIVE = "Rob dropped this dive. Settle this T3 thread and stop.";
+const DROPPED_TO_DIVE = "The user dropped this dive. Settle this T3 thread and stop.";
 const LANDED_TO_DIVE = "This dive has landed. Settle this T3 thread and stop.";
 const ITEM_GONE_TO_DIVE = "This dive's item was removed from the review, so there is nothing to write. Say so in your reply.";
-const outsideThread = (command: string): string => `${command} runs inside a dive's T3 thread. $T3CODE_THREAD_ID is not set, so pass --thread <id>`;
+/** What a command that runs inside a thread of one kind says when it is given no thread, as in `outsideThread("review ask", "a dive's T3 thread")`. */
+export const outsideThread = (command: string, thread: string): string => `${command} runs inside ${thread}. $T3CODE_THREAD_ID is not set, so pass --thread <id>`;
+const DIVE_THREAD = "a dive's T3 thread";
 
-/** Why a phase that takes no words takes none, as Rob is told. */
+/** Why a phase that takes no words takes none, as the user is told. */
 const NO_WORDS: Partial<Readonly<Record<DivePhase["kind"], string>>> = {
   landed: "This dive landed before your words were sent.",
   dropped: "This dive was dropped.",
@@ -95,6 +100,10 @@ export type TipReading = {
   readonly tipCheckout: string | null;
 };
 
+/** Where a thread with no worktree reads the tip's code: the checkout that has the tip out, else git by the tip's commit. */
+export const readInOf = (tip: TipReading): DiveReadIn =>
+  tip.tipCheckout !== null ? { kind: "checkout", path: tip.tipCheckout } : tip.git.kind === "ok" ? { kind: "git", tipSha: tip.git.tipSha } : { kind: "unknown", reason: tip.git.reason };
+
 /** What the dives need of the service they are part of. */
 export type DivesHost = {
   readonly store: Store;
@@ -110,6 +119,8 @@ export type DivesHost = {
   readonly track: (work: Promise<void>) => void;
   /** Tells the window a review changed. No list shows a dive, so the lists are told nothing. */
   readonly changed: (review: ReviewId) => void;
+  /** Hears where a thread T3 answered for is, so the window can say when T3 gave it a worktree it did not ask for. */
+  readonly shown: (thread: ShownThread, shown: Shown) => void;
   /** Reads git for a review now. */
   readonly tip: (review: ReviewSummary, project: ProjectRow) => Promise<TipReading>;
   /** Starts a T3 thread from the folders a thread on the tip branch starts from, in the same order. */
@@ -118,7 +129,7 @@ export type DivesHost = {
   readonly item: (review: ReviewId, item: ItemId) => ItemContent<unknown> | null;
 };
 
-type DiveAction = Extract<RobAction, { readonly kind: "answer_dive" | "retry_dive" | "drop_dive" | "remove_dive" | "restore_dive" }>;
+type DiveAction = Extract<UserAction, { readonly kind: "answer_dive" | "retry_dive" | "drop_dive" | "remove_dive" | "restore_dive" }>;
 
 /** A dive as it reads now: its row, the phase that follows from it and the last reading of T3, and how it shows. */
 type DiveNow = {
@@ -130,55 +141,36 @@ type DiveNow = {
   readonly visible: boolean;
 };
 
-/** The poller's memory of one dive. Nothing in it is stored. */
-type DiveWatch = {
-  /** Taken from one counter for the whole service, so no two memories ever share one. A reading made under another epoch is thrown away. */
-  epoch: number;
-  reading: T3Reading | null;
-  /** The interval readings in a row that gave this phase kind while it waits on Rob. */
-  rest: { readonly kind: DivePhase["kind"]; readonly polls: number } | null;
-};
-
-/** A dropped dive whose thread is still to be told. */
-type Untold = { readonly review: ReviewId; readonly n: DiveN };
 
 /** A dive whose start T3 has yet to answer. */
 type Starting = { readonly review: ReviewId; readonly n: DiveN };
 
 const keyOf = (review: ReviewId, n: DiveN): string => `${review}:${n}`;
-const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
 const turnsOf = (row: DiveRow): readonly DiveTurn[] => (row.facts.kind === "unstarted" || row.facts.kind === "talking" ? row.facts.turns : []);
 const invalid = (issues: readonly Issue[]): { readonly ok: false; readonly error: { readonly code: "validation_failed"; readonly message: string; readonly issues: readonly Issue[] } } => ({
   ok: false,
   error: { code: "validation_failed", message: `${issues.length} problem${issues.length === 1 ? "" : "s"} in ${DIVE_FILE}`, issues },
 });
 
-/**
- * What a status call's answer makes the dive's reading. An interval reading that is idle counts one more than the
- * reading before when both are idle on the same run, and 1 otherwise. A reading at once never adds to the count.
- */
-function readingOf(result: StatusResult, before: T3Reading | null, interval: boolean): T3Reading {
-  if (result.kind !== "ok") return { kind: result.kind };
-  if (runState(result.status) !== "idle") return { kind: "ok", status: result.status, idlePolls: 0 };
-  const sofar = before?.kind === "ok" && runState(before.status) === "idle" && before.status.latestRunId === result.status.latestRunId ? before.idlePolls : 0;
-  return { kind: "ok", status: result.status, idlePolls: interval ? sofar + 1 : sofar };
-}
-
 export class Dives {
   readonly #host: DivesHost;
   readonly #store: Store;
-  readonly #watch = new Map<string, DiveWatch>();
-  /** The last message on its way to each dive's thread, which the next one waits behind. */
-  readonly #chains = new Map<string, Promise<void>>();
-  readonly #untold = new Set<Untold>();
+  /** The poller's last reading of each dive's thread. A dive rests once `REST_POLLS` readings in a row give it one phase that waits on the user. */
+  readonly #watch: T3Watch<DivePhase>;
+  /** The messages on their way to each dive's thread, one lane for each dive. */
+  readonly #lanes: Lanes;
+  /** The dropped dives whose threads are still to be told. */
+  readonly #tells: Tells;
   /** The starts in flight. `#launch` alone adds one and takes it out. */
   readonly #starting = new Set<Starting>();
-  #epochs = 0;
-  #polling = false;
 
   constructor(host: DivesHost) {
     this.#host = host;
     this.#store = host.store;
+    this.#watch = new T3Watch<DivePhase>({ bridge: host.bridge, closed: host.closed, track: host.track, log: host.log, rests: waitsOnUser, shown: host.shown, restPolls: REST_POLLS });
+    this.#lanes = new Lanes(host.track);
+    this.#tells = new Tells(host);
   }
 
   /**
@@ -186,8 +178,8 @@ export class Dives {
    * heard back from reads as not sent, each with a note to look in T3 first. The app never sends twice by itself.
    */
   reopen(): void {
-    this.#store.failUnansweredDiveStarts("Review Assistant closed before T3 answered. Look in T3 before retrying, in case the thread did start.");
-    this.#store.failWaitingDiveTurns("Review Assistant closed while sending this. T3 may already have it. Look in T3 before retrying.");
+    this.#store.failUnansweredDiveStarts(CLOSED_BEFORE_START);
+    this.#store.failWaitingDiveTurns(CLOSED_MID_SEND);
   }
 
   /**
@@ -196,8 +188,7 @@ export class Dives {
    * note to look in T3. One that was dropped, or went with its review, shows nowhere, so the log is its one record.
    */
   close(): void {
-    for (const { review, n } of this.#untold) this.#host.log(`couldn't tell dive ${n} of review ${review} that it was dropped: Review Assistant closed first`);
-    this.#untold.clear();
+    this.#tells.close();
     for (const { review, n } of this.#starting) {
       const row = this.#store.dive(review, n);
       if (row !== null && row.facts.kind !== "dropped") continue;
@@ -212,7 +203,7 @@ export class Dives {
   // ---- reading ----
 
   #phase(row: DiveRow): DivePhase {
-    return divePhase(row.facts, this.#watch.get(keyOf(row.review, row.n))?.reading ?? null);
+    return divePhase(row.facts, this.#watch.reading(keyOf(row.review, row.n)));
   }
 
   /** Every dive of a review as it reads now, by number. Every reader takes a dive's phase from here. `tip` null gives `stale` false. */
@@ -243,13 +234,13 @@ export class Dives {
       const turns = turnsOf(row);
       const sent = turns.findLast((turn) => turn.kind !== "question" && turn.delivery.state === "sent");
       const sentAt = sent !== undefined && sent.kind !== "question" && sent.delivery.state === "sent" ? sent.delivery.at : null;
-      // The clock runs from whatever last set the agent going: the start, Rob's Retry of it, or a send T3 took.
+      // The clock runs from whatever last set the agent going: the start, the user's Retry of it, or a send T3 took.
       const since = [row.createdAt, row.restartedAt, sentAt].reduce<string>((latest, at) => (at !== null && at > latest ? at : latest), row.createdAt);
       return [{ ...common, state: "open", phase, turns, since }];
     });
   }
 
-  /** Each item's most pressing visible dive: one that asks Rob, else one in trouble. An item with neither is not in the map. */
+  /** Each item's most pressing visible dive: one that asks the user, else one in trouble. An item with neither is not in the map. */
   marks(review: ReviewSummary): Map<ItemId, "asking" | "trouble"> {
     const marks = new Map<ItemId, "asking" | "trouble">();
     for (const { row, phase, visible } of this.#all(review, null)) {
@@ -284,14 +275,14 @@ export class Dives {
       question: openQuestion(turnsOf(row)),
       heard: turnsOf(row).some((turn) => turn.kind === "words"),
       topic: row.facts.kind === "landed" ? row.facts.content.topic : null,
-      readIn: tip.tipCheckout !== null ? { kind: "checkout", path: tip.tipCheckout } : tip.git.kind === "ok" ? { kind: "git", tipSha: tip.git.tipSha } : { kind: "unknown", reason: tip.git.reason },
+      readIn: readInOf(tip),
     };
   }
 
-  // ---- Rob starts a dive ----
+  // ---- the user starts a dive ----
 
   /**
-   * Rob's start. It writes the dive and starts its thread without waiting for T3, so the window has a row to show at
+   * The user's start. It writes the dive and starts its thread without waiting for T3, so the window has a row to show at
    * once. `Reviews` runs it in the review's queue. A repeated call makes a second dive, except for Ask again, which
    * answers the dive already asking.
    */
@@ -341,7 +332,7 @@ export class Dives {
 
   /**
    * Starts a dive's thread in T3, off the queue. A dive never gets a worktree: T3 runs the thread in the project's
-   * folder, and `review context` tells the agent where to read. The row is read again when T3 answers, since Rob may
+   * folder, and `review context` tells the agent where to read. The row is read again when T3 answers, since the user may
    * have discarded the dive meanwhile. Until then the start is in `#starting`, where `close` finds it.
    */
   #launch(id: ReviewId, n: DiveN): void {
@@ -371,7 +362,7 @@ export class Dives {
       this.#forget(id, n);
       this.#host.changed(id);
       if (result.kind === "failed") return;
-      // Words Rob typed while the dive was starting go now, and wait for no reading of T3.
+      // Words the user typed while the dive was starting go now, and wait for no reading of T3.
       this.#deliver(id, n);
       this.#readNow(id, n);
     };
@@ -410,16 +401,10 @@ export class Dives {
 
   /**
    * Puts `step` behind every message already on its way to the dive's thread. Each dive has one chain, so its messages
-   * reach T3 in the order they were written, and a slow T3 keeps no other dive and none of Rob's actions waiting.
+   * reach T3 in the order they were written, and a slow T3 keeps no other dive and none of the user's actions waiting.
    */
   #chain(id: ReviewId, n: DiveN, step: () => Promise<void>): void {
-    const key = keyOf(id, n);
-    const next = (this.#chains.get(key) ?? Promise.resolve()).then(step).catch((e: unknown) => this.#host.log(`a message to dive ${n} of review ${id} was not sent: ${reason(e)}`));
-    this.#chains.set(key, next);
-    void next.then(() => {
-      if (this.#chains.get(key) === next) this.#chains.delete(key);
-    });
-    this.#host.track(next);
+    this.#lanes.add(keyOf(id, n), step, (e: unknown) => this.#host.log(`a message to dive ${n} of review ${id} was not sent: ${reason(e)}`));
   }
 
   /** Sends the dive's undelivered turns, in order. A call with nothing it may send does nothing, so calling it twice is harmless. */
@@ -429,7 +414,7 @@ export class Dives {
 
   /**
    * Sends each waiting turn in `seq` order, and stops at one that failed: nothing is ever sent past a failed turn, and
-   * only Rob's Retry sends one again. It reads no status before it sends. The dive is read again before each send,
+   * only the user's Retry sends one again. It reads no status before it sends. The dive is read again before each send,
    * since a landing or a drop ends the conversation.
    */
   async #sendWaiting(id: ReviewId, n: DiveN): Promise<void> {
@@ -453,25 +438,14 @@ export class Dives {
       if (!wrote) return;
       this.#forget(id, n);
       this.#host.changed(id);
-      if (sent.kind === "failed") return;
+      if (sent.kind !== "sent") return;
       this.#readNow(id, n);
     }
   }
 
-  /**
-   * Tells a dropped dive's thread, behind any message already on its way to it. The send starts once the action that
-   * dropped the dive has answered. One that fails is logged and dropped, and `close` logs the ones it never started.
-   */
+  /** Tells a dropped dive's thread, behind any message already on its way to it. */
   #tell(id: ReviewId, n: DiveN, thread: ThreadId): void {
-    const one: Untold = { review: id, n };
-    this.#untold.add(one);
-    this.#chain(id, n, async () => {
-      await new Promise<void>((answered) => setImmediate(answered));
-      if (this.#host.closed()) return;
-      this.#untold.delete(one);
-      const sent = await this.#host.bridge.send(thread, formatDroppedMessage(id, n)).catch((e: unknown): SendResult => ({ kind: "failed", error: reason(e) }));
-      if (sent.kind === "failed") this.#host.log(`couldn't tell dive ${n} of review ${id} that it was dropped: ${sent.error}`);
-    });
+    this.#chain(id, n, this.#tells.step({ review: id, to: `dive ${n} of review ${id}`, news: "that it was dropped" }, thread, formatDroppedMessage(id, n), () => true));
   }
 
   /**
@@ -480,16 +454,16 @@ export class Dives {
    */
   dropped(rows: readonly DiveRow[]): void {
     for (const row of rows) {
-      this.#watch.delete(keyOf(row.review, row.n));
+      this.#watch.drop(keyOf(row.review, row.n));
       const thread = diveThread(row.facts);
       if (thread !== null) this.#tell(row.review, row.n, thread);
       this.#host.changed(row.review);
     }
   }
 
-  // ---- what Rob does to a dive ----
+  // ---- what the user does to a dive ----
 
-  /** One of Rob's five actions on a dive. `Reviews` runs it in the review's queue, and has refused a settled review. It never waits for T3. */
+  /** One of the user's five actions on a dive. `Reviews` runs it in the review's queue, and has refused a settled review. It never waits for T3. */
   act(review: ReviewSummary, action: DiveAction): Result<null> {
     const id = review.id;
     const row = this.#store.dive(id, action.dive);
@@ -517,7 +491,7 @@ export class Dives {
           this.#store.restartDive(id, n, this.#at());
           this.#launch(id, n);
         } else if (phase.kind === "lost") {
-          // A new thread for the same selection. Rob's words go to it again, in the order he wrote them.
+          // A new thread for the same selection. The user's words go to it again, in the order they wrote them.
           this.#store.transaction(() => this.#store.resetDiveThread(id, n, this.#at()));
           this.#launch(id, n);
         } else if (phase.kind === "unsent") {
@@ -580,11 +554,11 @@ export class Dives {
   // ---- what a dive's agent does ----
 
   /**
-   * `review ask`: the agent asks Rob. The checks and the write happen with nothing between them, so a settle or a
+   * `review ask`: the agent asks the user. The checks and the write happen with nothing between them, so a settle or a
    * Discard can't come between. A question the dive's log already ends with is written once.
    */
   ask(id: ReviewId, input: { readonly thread: ThreadId | null; readonly question: string; readonly options: readonly string[] }): Result<AskResult> {
-    if (input.thread === null) return fail("usage", outsideThread("review ask"));
+    if (input.thread === null) return fail("usage", outsideThread("review ask", DIVE_THREAD));
     const review = this.#store.review(id);
     if (review === null) return fail("not_found", `there is no review ${id}`);
     // The review is looked at before the dive, so a settled one takes nothing whatever state the dive is in.
@@ -611,12 +585,12 @@ export class Dives {
 
   /**
    * `review dive`: the agent lands the dive. Git is read first, and each snippet is checked against the tip once, here
-   * and never again. Then the checks run again in the write's transaction, since Rob may have settled or discarded
+   * and never again. Then the checks run again in the write's transaction, since the user may have settled or discarded
    * while git answered. The same words landed twice are written once.
    */
   async land(id: ReviewId, input: { readonly thread: ThreadId | null; readonly text: string }): Promise<Result<DiveResult>> {
     const thread = input.thread;
-    if (thread === null) return fail("usage", outsideThread("review dive"));
+    if (thread === null) return fail("usage", outsideThread("review dive", DIVE_THREAD));
     const standing = (): Result<{ readonly review: ReviewSummary; readonly project: ProjectRow; readonly row: DiveRow; readonly itemFiles: readonly string[] }> => {
       const review = this.#store.review(id);
       const project = review === null ? null : this.#store.project(review.projectId);
@@ -678,75 +652,52 @@ export class Dives {
 
   // ---- the poller ----
 
-  /**
-   * Drops the poller's reading of a dive and gives it a new epoch, so a status call still in flight for it is thrown
-   * away, and a dive at rest is polled again. Every write to a dive's rows but a link calls it.
-   */
-  #forget(id: ReviewId, n: DiveN): DiveWatch {
-    const watch: DiveWatch = { epoch: (this.#epochs += 1), reading: null, rest: null };
-    this.#watch.set(keyOf(id, n), watch);
-    return watch;
+  /** Drops the poller's reading of a dive, so a status call in flight for it is thrown away and a dive at rest is polled again. Every write to a dive's rows but a link calls it. */
+  #forget(id: ReviewId, n: DiveN): void {
+    this.#watch.forget(keyOf(id, n));
   }
 
-  /** One status call at once, after a start answers and after each send T3 took. Nothing waits for it, and it never counts toward a run's end or toward rest. */
+  /** One status call at once, after a start answers and after each send T3 took. */
   #readNow(id: ReviewId, n: DiveN): void {
     const row = this.#store.dive(id, n);
     if (row === null || row.facts.kind !== "talking") return;
-    this.#host.track(this.#read(id, n, row.facts.thread, false).catch((e: unknown) => this.#host.log(`a reading of dive ${n} of review ${id} was lost: ${reason(e)}`)));
+    this.#watch.readNow(this.#watched(row.review, row.n, row.facts.thread));
   }
 
   /**
-   * Asks T3 for a dive's status and takes the answer as its reading, unless the dive was written to while T3 answered.
-   * An answer about a thread the dive no longer has is thrown away too, since a poll takes its rows once and can reach
-   * a dive after Retry gave it a new thread. A link is stored from any answer that has one, thrown away or not, since a
-   * link says nothing about a run. The store's check on the thread keeps a lost thread's link off the thread Retry
-   * started in its place.
+   * A dive as the poller reads it. An answer about a thread the dive no longer has is thrown away, since a poll takes
+   * its rows once and can reach a dive after Retry gave it a new thread. The store's check on the thread keeps a lost
+   * thread's link off the thread Retry started in its place.
    */
-  async #read(id: ReviewId, n: DiveN, thread: ThreadId, interval: boolean): Promise<void> {
-    const key = keyOf(id, n);
-    // A dive with no memory gets one here, so the first poll after the app starts counts.
-    const epoch = (this.#watch.get(key) ?? this.#forget(id, n)).epoch;
-    const result = await this.#host.bridge.status(thread).catch((e: unknown): StatusResult => ({ kind: "unreachable", error: reason(e) }));
-    if (this.#host.closed()) return;
-    if (result.kind === "ok" && result.status.link !== null && this.#store.setDiveLink(id, n, thread, result.status.link)) this.#host.changed(id);
-    const watch = this.#watch.get(key);
-    const row = this.#store.dive(id, n);
-    if (watch === undefined || watch.epoch !== epoch || row === null || diveThread(row.facts) !== thread) return;
-    const before = divePhase(row.facts, watch.reading);
-    watch.reading = readingOf(result, watch.reading, interval);
-    const after = divePhase(row.facts, watch.reading);
-    if (interval) watch.rest = !waitsOnRob(after) ? null : { kind: after.kind, polls: watch.rest?.kind === after.kind ? watch.rest.polls + 1 : 1 };
-    if (JSON.stringify(before) !== JSON.stringify(after)) this.#host.changed(id);
+  #watched(id: ReviewId, n: DiveN, thread: ThreadId): Watched<DivePhase> {
+    return {
+      key: keyOf(id, n),
+      thread,
+      kind: "dive",
+      name: `dive ${n} of review ${id}`,
+      now: () => {
+        const row = this.#store.dive(id, n);
+        return row === null || diveThread(row.facts) !== thread ? null : (reading) => divePhase(row.facts, reading);
+      },
+      link: (link) => this.#store.setDiveLink(id, n, thread, link),
+      changed: () => this.#host.changed(id),
+    };
   }
 
   /**
    * The poller's tick. The sweep comes first and needs no dive to be polled. Then T3 is asked for the status of each
-   * dive that is in progress, has a thread, is in a review that is not settled, and is not at rest. A dive is at rest
-   * once `REST_POLLS` readings in a row gave it the same phase that waits on Rob, and stays so until it is written to.
-   * A tick that finds the last one still asking does only the sweep.
+   * dive that is in progress, has a thread, is in a review that is not settled, and is not at rest. A dive that landed,
+   * was dropped or whose review was settled has left the set, and its memory goes with it.
    */
   async poll(): Promise<void> {
     if (this.#host.closed()) return;
     this.#sweep();
-    if (this.#polling) return;
-    this.#polling = true;
-    try {
-      const rows = this.#store.divesToPoll();
-      const polled = new Set(rows.map((row) => keyOf(row.review, row.n)));
-      // A dive that landed, was dropped or whose review was settled has left the set, and its memory goes with it.
-      for (const key of [...this.#watch.keys()]) if (!polled.has(key)) this.#watch.delete(key);
-      const due = rows.filter((row) => (this.#watch.get(keyOf(row.review, row.n))?.rest?.polls ?? 0) < REST_POLLS);
-      let next = 0;
-      const asker = async (): Promise<void> => {
-        for (let row = due[next++]; row !== undefined; row = due[next++]) {
-          const thread = diveThread(row.facts);
-          if (thread !== null) await this.#read(row.review, row.n, thread, true).catch((e: unknown) => this.#host.log(`a reading of dive ${row?.n} of review ${row?.review} was lost: ${reason(e)}`));
-        }
-      };
-      await Promise.all(Array.from({ length: Math.min(POLLS_AT_ONCE, due.length) }, asker));
-    } finally {
-      this.#polling = false;
-    }
+    await this.#watch.poll(() =>
+      this.#store.divesToPoll().flatMap((row) => {
+        const thread = diveThread(row.facts);
+        return thread === null ? [] : [this.#watched(row.review, row.n, thread)];
+      }),
+    );
   }
 
   /** Drops each dive in progress nested in a dive binned over `UNDO_MS` ago, and tells its thread. Until then Undo brings it back whole. */
@@ -765,9 +716,11 @@ export class Dives {
     for (const row of this.#store.divesWithoutLink()) {
       const thread = diveThread(row.facts);
       if (thread === null) continue;
-      const link = await this.#host.bridge.link(thread);
+      const shown = await this.#host.bridge.show(thread);
       if (this.#host.closed()) return;
-      if (link !== null && this.#store.setDiveLink(row.review, row.n, thread, link)) this.#host.changed(row.review);
+      if (shown === null) continue;
+      this.#host.shown("dive", shown);
+      if (shown.link !== null && this.#store.setDiveLink(row.review, row.n, thread, shown.link)) this.#host.changed(row.review);
     }
   }
 }

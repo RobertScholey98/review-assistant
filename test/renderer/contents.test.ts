@@ -15,6 +15,7 @@ const listing = (id: string, chapter: number): ItemListing => ({
   threads: [],
   files: 1,
   updatedAt: "2026-01-01T00:00:00.000Z",
+  commented: false,
   dive: null,
 });
 

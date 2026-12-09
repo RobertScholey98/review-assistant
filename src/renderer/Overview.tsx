@@ -1,42 +1,38 @@
 import { ArrowRight, CircleCheck, FileSearch } from "lucide-react";
-import { Fragment, useState } from "react";
+import { Fragment, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Count } from "@/components/ui/count";
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Code, Kbd } from "@/components/ui/kbd";
 import { PageHeader } from "@/components/ui/page-header";
-import { isOpen, tally as tallyOf, tighteningNeeded } from "../core/machines";
-import type { ItemId, ReviewView, ThreadMode, ThreadPurpose, ThreadView } from "../core/types";
+import { isOpen, tally as tallyOf, unreviewed } from "../core/machines";
+import type { ChainN, ItemId, ReviewView, ThreadPurpose, ThreadView, UserAction } from "../core/types";
 import { plainProse } from "../core/voice";
-import { Composer } from "./Composer";
+import type { Api } from "./api";
+import { tightenOffer } from "./chainPage";
+import { ReviewComments } from "./Chains";
+import { stateCounts, type ChainFilter } from "./commentsPage";
 import { EditReview } from "./EditReview";
-import { Meter } from "./Meter";
+import { useBusy, useSay } from "./hooks";
+import { Meter, tallyCounts } from "./Meter";
+import { ChainStateIcon } from "./status";
+import type { Notice } from "./notice";
 import { Prose, Section } from "./page";
+import { NEXT_UNREVIEWED } from "./TopBar";
 import { ClosedThreads, ThreadLine, type Act, type OpenBranchDiff } from "./Threads";
 import type { ViewerState } from "./Viewer";
 
-const COVER = "Write items for the changed files that no item covers yet, in the chapters they belong to.";
-const GENERATE = "Write this review: read the diff, plan its chapters, and write an item for each behaviour or decision.";
-/** What Rob asks a thread that tightens the review for. It keeps a reading order the review already has. */
-const tightenAsk = (hasPath: boolean): string =>
-  `Tighten this review: rewrite each item that review validate warns about, leaving its files as they are. ${hasPath ? "Keep the reading order, and place any item it leaves out." : "Then write the reading order."} Change no code.`;
-/** What the offer to tighten a review says under its heading, by what is wrong with it. */
-const TIGHTEN_WHY = {
-  both: "Some items run past the length limits or use words the review bans, and nothing says what order to read them in. A thread rewrites those items and writes the order.",
-  words: "Some items run past the length limits or use words the review bans. A thread rewrites them.",
-  order: "Nothing says what order to read its items in. A thread writes the order, and you read by it with In order in the sidebar.",
-} as const;
-const TIGHTEN_KEEPS = "It changes no code, and an item whose files stay the same keeps your approval.";
-const TIGHTEN_WAIT = "The thread that writes this review is still open, and it writes the reading order last. If it is still at work, let it finish first.";
 
 const KEYS: readonly (readonly [string, string])[] = [
   ["A", "Approve the item and go to the next you haven't reviewed"],
   ["J  K", "Next and previous item"],
   ["N", "Next item you haven't reviewed"],
-  ["T", "Put the caret in the thread composer"],
-  ["Ctrl+Enter", "Start the thread"],
+  ["Alt+←", "Back to the page you were on"],
+  ["C", "Comment on the words you selected, or put the caret in the Comments box"],
+  ["Ctrl+Enter", "Request the change in a comment, or send your words to a dive"],
+  ["Alt+Enter", "Ask in a comment"],
   ["B", "Flip a screenshot between before and after"],
   ["[  ]", "Step through the item's screenshots or files in the panel"],
   ["Esc", "Close the panel"],
@@ -54,29 +50,73 @@ function Stat({ value, of, label, tone }: { value: number; of?: number; label: s
   );
 }
 
+/**
+ * How many of the review's chains are in each state. A count opens the Comments page with only that state's chains
+ * showing, and a count of none is no link.
+ */
+function CommentCounts({ review, onComments }: { review: ReviewView; onComments: (filter: ChainFilter) => void }) {
+  return (
+    <div role="group" aria-label="Comments by state" className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm" data-comment-counts>
+      <span className="text-xs text-fg-muted">Comments</span>
+      {stateCounts(review).map(({ state, count, label }) =>
+        count === 0 ? (
+          <span key={state} className="flex items-center gap-1.5 text-fg-muted tabular-nums" data-comment-count={state}>
+            <ChainStateIcon state={state} />
+            {label}
+          </span>
+        ) : (
+          <button
+            key={state}
+            type="button"
+            onClick={() => onComments(state)}
+            className="flex items-center gap-1.5 rounded-sm tabular-nums outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+            data-comment-count={state}
+            data-comment-count-link
+          >
+            <ChainStateIcon state={state} />
+            {label}
+          </button>
+        ),
+      )}
+    </div>
+  );
+}
+
 /** What a thread about the review as a whole is for. */
-const PURPOSE: Record<ThreadPurpose, string> = { generate: "To write the review", cover: "To cover new files", tighten: "To tighten the review", general: "About the whole review" };
+const PURPOSE: Record<ThreadPurpose, string> = { generate: "To write the review", cover: "To cover new files", tighten: "To tighten the review", general: "About the whole review", rounds: "To make the changes you asked for" };
 
 /**
- * One review at a glance: how far it has got, which threads are open, what nothing covers yet, and its chapters.
- * It is also where a thread about the review as a whole starts, and where Rob settles it. A settled review says so in
- * place of everything git would tell, and offers the two ways on: Bring back and Delete.
+ * One review at a glance: how far it has got, which threads are open, what nothing covers yet, and its chapters. It is
+ * also where the user comments on the review as a whole, asks the author to tighten it, and settles it. A settled
+ * review says so in place of everything git would tell, and offers the two ways on: Bring back and Delete.
  */
 export function Overview({
+  api,
   review,
   act,
+  tell,
+  refresh,
+  showNotice,
   viewer,
   onViewer,
   onItem,
   onNext,
   onUncovered,
-  mode,
-  onMode,
+  chainAsked,
+  onChainAsked,
+  onChain,
+  onComments,
   onSettle,
   onDelete,
 }: {
+  api: Api;
   review: ReviewView;
   act: Act;
+  /** Sends an action and answers why the server refused it, or null, with no notice. */
+  tell: (action: UserAction) => Promise<string | null>;
+  /** Reads the review again. */
+  refresh: () => void;
+  showNotice: (notice: Notice) => void;
   viewer: ViewerState | null;
   onViewer: (state: ViewerState | null) => void;
   onItem: (item: ItemId) => void;
@@ -84,8 +124,13 @@ export function Overview({
   onNext: (() => void) | null;
   /** Shows the files nothing covers, in the sidebar's tree. */
   onUncovered: () => void;
-  mode: ThreadMode;
-  onMode: (mode: ThreadMode) => void;
+  /** A chain about the whole review asked to open, until the overview's Comments meets the ask or drops it with `onChainAsked`. */
+  chainAsked: ChainN | null;
+  onChainAsked: () => void;
+  /** Asks for a chain about the whole review to open, as a notice's Show does. */
+  onChain: (n: ChainN) => void;
+  /** Opens the Comments page with `filter`. */
+  onComments: (filter: ChainFilter) => void;
   /** Asks first. */
   onSettle: () => void;
   /** Asks first. */
@@ -94,9 +139,17 @@ export function Overview({
   const { base, tip } = review.review;
   const settled = review.review.settledAt !== null;
   const t = review.tally;
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [tightening, runTighten] = useBusy();
+  const [say, live] = useSay("data-overview-live");
+  const tightenBanner = useRef<HTMLDivElement>(null);
+  /** Tighten goes once the author has the round, so the banner takes the focus the button had. */
+  const keepTighten = useRef(false);
+  useLayoutEffect(() => {
+    if (!keepTighten.current) return;
+    keepTighten.current = false;
+    tightenBanner.current?.focus();
+  });
   const open = review.threads.filter((th) => isOpen(th.phase.kind));
   /** The review's own threads that are no longer open. An item's are on the item's page. */
   const past = review.threads.filter((th) => th.scope.kind === "review" && !isOpen(th.phase.kind));
@@ -106,18 +159,16 @@ export function Overview({
   /** Whether a thread with this purpose was started and is still open. Whether its agent is still at work, only T3 knows. */
   const startedFor = (purpose: ThreadPurpose) => open.some((th) => th.phase.kind !== "start_failed" && th.scope.kind === "review" && th.scope.purpose === purpose);
   const writerStarted = review.items.length === 0 && startedFor("generate");
-  const coverStarted = startedFor("cover");
-  /** What a thread to tighten the review would have to do, or null when it has nothing to do or the review can't take one. */
-  const toTighten = settled || review.items.length === 0 ? null : tighteningNeeded(review.needsTightening, review.path !== null);
+  const tighten = tightenOffer({ settled, items: review.items.length, needsTightening: review.needsTightening, hasPath: review.path !== null, round: review.tighten, writerOpen: startedFor("generate") });
+  const sendTighten = () =>
+    void runTighten(async () => {
+      if (!(await act({ kind: "send_tighten" }))) return;
+      say("A request to tighten the review was sent to the author.");
+      keepTighten.current = true;
+    });
   const titles = new Map(review.items.map((i) => [i.id, plainProse(i.title)]));
   const openBranch: OpenBranchDiff = (path, thread) =>
     onViewer(viewer?.kind === "diff" && viewer.thread === thread && viewer.path === path ? null : { kind: "diff", path, thread, item: null });
-  const start = async (purpose: ThreadPurpose, message: string) => {
-    setBusy(true);
-    const started = await act({ kind: "start_thread", scope: { kind: "review", purpose }, message, mode });
-    setBusy(false);
-    return started;
-  };
   const line = (th: ThreadView) => {
     const { scope } = th;
     return (
@@ -224,38 +275,35 @@ export function Overview({
             </EmptyMedia>
             <EmptyTitle>This review has no items yet</EmptyTitle>
             {settled ? (
-              <EmptyDescription>It was settled before an agent wrote any. Bring it back to start a thread that writes them.</EmptyDescription>
+              <EmptyDescription>It was settled before an agent wrote any. Bring it back to have an agent write them.</EmptyDescription>
             ) : (
               <EmptyDescription>
-                An agent writes them from the diff. Start a thread here, or run <Code>/use-review</Code> in a T3 thread on {review.project.name}.
+                An agent writes them from the diff: the thread the New review dialog started, or one where you run <Code>/use-review</Code> in T3 on {review.project.name}.
               </EmptyDescription>
             )}
           </EmptyHeader>
-          {!settled && (
-            <EmptyContent>
-              <Button variant="accent" disabled={busy} onClick={() => void start("generate", GENERATE)} data-start-generate>
-                Start a thread to write it
-              </Button>
-            </EmptyContent>
-          )}
         </Empty>
       ) : (
         <section className="grid min-w-0 gap-4 rounded-lg bg-card p-4 shadow-xs ring-1 ring-border" data-section="progress">
           <div className="flex flex-wrap gap-x-10 gap-y-3">
             <Stat value={t.approved} of={t.total} label="items approved" tone={t.approved === t.total ? "text-success" : undefined} />
             <Stat value={t.inThread} label="in a thread" />
+            <Stat value={t.commented} label="commented on" />
             <Stat value={t.stale} label="changed since you approved" tone={t.stale > 0 ? "text-warning" : undefined} />
             <Stat value={t.none} label="not reviewed" />
             {review.git.kind === "ok" && <Stat value={filesDone} of={covered.length} label="files with every item approved" />}
           </div>
           <Meter tally={t} className="h-2" />
+          <CommentCounts review={review} onComments={onComments} />
           {!settled && (
             <div className="flex flex-wrap items-center gap-2">
               {onNext === null ? (
-                <span className="text-sm text-fg-muted">Every item is approved or in a thread.</span>
+                <span className="text-sm text-fg-muted" data-all-reviewed>
+                  {NEXT_UNREVIEWED.none}.
+                </span>
               ) : (
                 <Button variant="accent" onClick={onNext} data-continue>
-                  {t.approved + t.stale + t.inThread > 0 ? "Continue reviewing" : "Start reviewing"}
+                  {t.none < t.total ? "Continue reviewing" : "Start reviewing"}
                   <ArrowRight data-icon="inline-end" aria-hidden />
                 </Button>
               )}
@@ -281,38 +329,35 @@ export function Overview({
           tone="warning"
           heading={`${uncovered.length} changed file${uncovered.length === 1 ? " isn't" : "s aren't"} covered by any item`}
           actions={
-            <>
-              <Button disabled={busy} onClick={() => void start("cover", COVER)} data-start-cover>
-                Start a thread to cover them
-              </Button>
-              <Button variant="ghost" onClick={onUncovered} data-show-uncovered>
-                Show them
-              </Button>
-            </>
+            <Button variant="ghost" onClick={onUncovered} data-show-uncovered>
+              Show them
+            </Button>
           }
           data-banner="uncovered"
         >
           <p>They changed on {tip} after the review was written, or were left out of it. Nothing here describes them yet.</p>
-          {coverStarted && <p data-cover-started>A thread was started to cover them.</p>}
+          {!settled && <p>Sync in the sidebar asks the author to cover them.</p>}
         </Callout>
       )}
 
-      {toTighten !== null && (
-        <Callout
-          tone="info"
-          heading={toTighten}
-          actions={
-            <Button disabled={busy} onClick={() => void start("tighten", tightenAsk(review.path !== null))} data-start-tighten>
-              Start a thread to tighten it
-            </Button>
-          }
-          data-banner="tighten"
-        >
-          <p>{TIGHTEN_WHY[review.needsTightening > 0 ? (review.path === null ? "both" : "words") : "order"]}</p>
-          <p>{TIGHTEN_KEEPS}</p>
-          {startedFor("generate") && <p data-tighten-wait>{TIGHTEN_WAIT}</p>}
-          {startedFor("tighten") && <p data-tighten-started>A thread was started to tighten it.</p>}
-        </Callout>
+      {tighten !== null && (
+        <div ref={tightenBanner} tabIndex={-1} className="rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring" data-banner="tighten" data-tighten={tighten.button ? "offered" : "working"}>
+          <Callout
+            tone="info"
+            heading={tighten.heading}
+            actions={
+              tighten.button && (
+                <Button disabled={tightening} onClick={sendTighten} data-send-tighten>
+                  Tighten
+                </Button>
+              )
+            }
+          >
+            {tighten.why !== null && <p data-tighten-why>{tighten.why}</p>}
+            <p data-tighten-keeps>{tighten.keeps}</p>
+            {tighten.wait !== null && <p data-tighten-wait>{tighten.wait}</p>}
+          </Callout>
+        </div>
       )}
 
       {review.chapters.length > 0 && (
@@ -322,7 +367,7 @@ export function Overview({
             {review.chapters.map((c) => {
               const items = review.items.filter((i) => i.chapter === c.n);
               const ct = tallyOf(items);
-              const first = items.find((i) => i.approval.state !== "approved" && i.threads.length === 0) ?? items[0];
+              const first = items.find(unreviewed) ?? items[0];
               const body = (
                 <>
                   <span className="text-xs text-fg-muted">
@@ -337,9 +382,7 @@ export function Overview({
                     <span className="mt-auto grid gap-1.5 pt-2">
                       <Meter tally={ct} />
                       <span className="text-xs text-fg-muted tabular-nums" data-chapter-count>
-                        {ct.approved} of {ct.total} approved
-                        {ct.inThread > 0 ? ` · ${ct.inThread} in a thread` : ""}
-                        {ct.stale > 0 ? ` · ${ct.stale} changed` : ""}
+                        {tallyCounts(ct, "changed").join(" · ")}
                         {/* The count comes from the diff, so a review git wasn't read for, a settled one included, has none to give. */}
                         {review.git.kind === "ok" ? ` · ${c.files} file${c.files === 1 ? "" : "s"}` : ""}
                       </span>
@@ -367,22 +410,7 @@ export function Overview({
         </section>
       )}
 
-      {review.items.length > 0 && (
-        <Section heading="Start a thread about the whole review" note="For something no single item holds: a question across chapters, or a change to how the review is cut." data-section="review-composer">
-          <Composer
-            value={text}
-            onChange={setText}
-            placeholder="What should the agent do, or tell you?"
-            mode={mode}
-            onMode={onMode}
-            tip={tip}
-            tipCheckout={review.tipCheckout}
-            busy={busy}
-            onSend={() => void start("general", text.trim()).then((started) => started && setText(""))}
-            settled={settled}
-          />
-        </Section>
-      )}
+      {review.items.length > 0 && <ReviewComments api={api} review={review} act={act} tell={tell} refresh={refresh} showNotice={showNotice} onItem={onItem} asked={chainAsked} onAsked={onChainAsked} onShow={onChain} />}
 
       <Section heading="Keys" data-section="keys">
         <dl className="grid-keys grid items-baseline gap-x-4 gap-y-1.5 text-sm">
@@ -396,6 +424,7 @@ export function Overview({
           ))}
         </dl>
       </Section>
+      {live}
     </div>
   );
 }

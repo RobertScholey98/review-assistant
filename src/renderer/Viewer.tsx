@@ -25,12 +25,12 @@ export type ViewerState =
 
 export type Side = "before" | "after" | "both";
 
-/** Two columns of code need this much; under it a diff is unified whatever Rob chose. */
+/** Two columns of code need this much; under it a diff is unified whatever the user chose. */
 const SPLIT_MIN = 620;
 
 type Loaded = { readonly key: string; readonly result: { readonly ok: true; readonly diff: FileDiff } | { readonly ok: false; readonly message: string } };
 
-/** How many diffs the panel keeps once read, so a tab Rob comes back to shows at once. */
+/** How many diffs the panel keeps once read, so a tab the user comes back to shows at once. */
 const KEPT_DIFFS = 40;
 
 /** A tab's name: the file's own name, or the screenshot's place. */
@@ -148,7 +148,7 @@ export function Viewer({
     void api.diff(id, path, threadN ?? undefined).then((r) => {
       if (!live) return;
       const result: Loaded["result"] = r.ok ? { ok: true, diff: r.data } : { ok: false, message: r.error.message };
-      // Only a diff that loaded is kept; one that failed is read again when Rob comes back to its tab.
+      // Only a diff that loaded is kept; one that failed is read again when the user comes back to its tab.
       if (result.ok) {
         kept.current.set(key, result);
         for (const old of kept.current.keys()) if (kept.current.size > KEPT_DIFFS) kept.current.delete(old);

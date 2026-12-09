@@ -5,11 +5,11 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Spinner } from "@/components/ui/spinner";
 import { Hint } from "@/components/ui/tooltip";
 import { isOpen } from "../core/machines";
-import type { BranchWork, RobAction, ThreadN, ThreadView } from "../core/types";
+import type { BranchWork, UserAction, ThreadN, ThreadView } from "../core/types";
 import { Lines, PathText } from "./page";
 
-/** Sends one of Rob's actions and resolves to whether the server took it. */
-export type Act = (action: RobAction) => Promise<boolean>;
+/** Sends one of the user's actions and resolves to whether the server took it. */
+export type Act = (action: UserAction) => Promise<boolean>;
 
 /** The file diff a thread's branch asks the viewer for. */
 export type OpenBranchDiff = (path: string, thread: ThreadN) => void;

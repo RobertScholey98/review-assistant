@@ -18,13 +18,13 @@ describe("stranded", () => {
     expect(stranded(drafts([1, HERE, "Mostly the second paragraph."]), { ...page, dives: [talking(1)], last: last(1) })).toEqual([]);
   });
 
-  it("strands a draft whose dive landed or went from the page while Rob was away", () => {
+  it("strands a draft whose dive landed or went from the page while the user was away", () => {
     const left = drafts([1, HERE, "Mostly the second paragraph."], [2, HERE, "And the dark theme?"]);
     expect(stranded(left, { ...page, dives: [landed(1)], last: last(2) })).toEqual([1, 2]);
   });
 
   it("strands a draft whose dive the page was read after, though no page ever showed it", () => {
-    // Rob binned the dive it is nested in before the page was read again, so the page hides it.
+    // The user binned the dive it is nested in before the page was read again, so the page hides it.
     expect(stranded(drafts([3, HERE, "Only the light theme."]), { ...page, dives: [landed(1)], last: last(3) })).toEqual([3]);
   });
 
@@ -59,7 +59,7 @@ describe("takeDrafts", () => {
     expect([...draftsOf(other).values()].map((draft) => draft.text)).toEqual(["And the dark theme?"]);
   });
 
-  it("keeps one map for a review, so words a page Rob left writes after a settle are there for the next take", () => {
+  it("keeps one map for a review, so words a page the user left writes after a settle are there for the next take", () => {
     const review = "r_drafts_late" as ReviewId;
     const held = draftsOf(review);
     held.set(1 as DiveN, { item: HERE, text: "Mostly the second paragraph." });

@@ -6,7 +6,7 @@ import { BlockedHint, Hint } from "@/components/ui/tooltip";
 import { canCheck, installable, type AppUpdateState } from "../core/appUpdate";
 import { age, useNow } from "./time";
 
-/** What Rob can do about the update now, which the sidebar's update button and Settings both offer. */
+/** What the user can do about the update now, which the sidebar's update button and Settings both offer. */
 export type UpdateMove = "check" | "download" | "install" | null;
 
 export function updateMove(state: AppUpdateState | null): UpdateMove {

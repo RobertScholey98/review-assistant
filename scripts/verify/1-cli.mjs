@@ -1,11 +1,12 @@
 // npm run verify:1 — the built CLI and the headless server against a temp repo and the fake T3, end to end: an agent
-// writes a review, Rob starts a thread from an item, the agent commits on its branch, the review follows git alone, Rob
-// dives deeper into an item and an agent answers him, and Rob settles the review and brings it back. Prints VERIFIED or
+// writes a review, the user starts a thread from an item, the agent commits on its branch, the review follows git alone, the user
+// dives deeper into an item and an agent answers them, the user talks a comment chain through in a disposable thread, and
+// the user settles the review and brings it back. Prints VERIFIED or
 // exits non-zero with what failed.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { initFakeT3 } from "../../test/fake-t3/control.mjs";
-import { cli, cliJson, commit, commitOnBranch, git, initRepo, mockPng, readJson, removeQuietly, requireBuilt, root, runEnv, startHeadless, tempDir, uiClient, write } from "../lib/harness.mjs";
+import { cli, cliJson, commit, commitOnBranch, git, initRepo, mockPng, oldThread, readJson, removeQuietly, requireBuilt, root, runEnv, startHeadless, tempDir, uiClient, write } from "../lib/harness.mjs";
 
 requireBuilt("dist/cli/main.js", "dist/server/headless.js");
 
@@ -164,14 +165,14 @@ try {
   const refused = cli(env, ["pull", id, "--out", foreign]);
   check("review pull refuses a directory that holds something else, exit 2", refused.code === 2 && readFileSync(join(foreign, "notes.md"), "utf8") === "mine\n", said(refused));
 
-  // ---- Rob starts a thread from an item, and the agent works in it ----
-  view = await ui.act(id, { kind: "start_thread", scope: { kind: "item", item: "app-constants" }, message: "Why is b 20? Make it 42.", mode: "worktree" });
+  // ---- a thread an earlier version started from an item starts again, and the agent works in it ----
+  view = await oldThread(home, ui, id, { scope: { kind: "item", item: "app-constants" }, message: "Why is b 20? Make it 42.", mode: "worktree" });
   view = await ui.until(id, (v) => v.threads[0]?.link != null, "T3 to start the thread and say where it is");
   const thread = view.threads[0];
   const started = t3.started().at(-1);
   const branch = `review/${id}/app-constants-2`;
   check("the thread starts in the repo, in a worktree of the tip", started.cwd.toLowerCase() === repo.toLowerCase() && started.worktree?.base === "feature" && started.worktree?.branch === branch, JSON.stringify(started));
-  check("its first message is the marker, Rob's words and how to begin", started.message.startsWith(`[review] review ${id} · thread 2 · item app-constants\nWhy is b 20? Make it 42.\n\nHandle with the use-review skill: run \`review context ${id}\`.`), started.message);
+  check("its first message is the marker, the user's words and how to begin", started.message.startsWith(`[review] review ${id} · thread 2 · item app-constants\nWhy is b 20? Make it 42.\n\nHandle with the use-review skill: run \`review context ${id}\`.`), started.message);
   check("the message names this run's home, since it isn't the default", started.message.includes(`Set REVIEW_HOME=${home}`), started.message);
   check(
     "the item is in a thread that owns a branch with no commits yet",
@@ -235,8 +236,8 @@ try {
 
   // ---- approving an item closes every thread it has open ----
   t3.setFail(false);
-  await ui.act(id, { kind: "start_thread", scope: { kind: "item", item: "app-constants" }, message: "And c?", mode: "tip" });
-  await ui.act(id, { kind: "start_thread", scope: { kind: "item", item: "app-constants" }, message: "And a?", mode: "worktree" });
+  await oldThread(home, ui, id, { scope: { kind: "item", item: "app-constants" }, message: "And c?", mode: "tip" });
+  await oldThread(home, ui, id, { scope: { kind: "item", item: "app-constants" }, message: "And a?", mode: "worktree" });
   view = await ui.until(id, (v) => v.items[0].threads.length === 3 && v.items[0].threads.every((t) => t.phase === "started"), "the two new threads to start");
   check("the item has three threads open", view.items[0].status === "thread" && view.items[0].threads.map((t) => t.n).sort().join() === "2,3,4", JSON.stringify(view.items[0].threads));
   view = await ui.act(id, { kind: "approve", item: "app-constants" });
@@ -247,7 +248,7 @@ try {
   );
 
   // ---- an item is removed while a thread started for it is still at work ----
-  await ui.act(id, { kind: "start_thread", scope: { kind: "item", item: "added-flag" }, message: "Is the flag still used?", mode: "tip" });
+  await oldThread(home, ui, id, { scope: { kind: "item", item: "added-flag" }, message: "Is the flag still used?", mode: "tip" });
   view = await ui.until(id, (v) => v.threads[0].phase.kind === "started", "the thread on added-flag to start");
   const orphan = view.threads[0];
   const removed = cli(agentEnv, ["remove", id, "added-flag"]);
@@ -257,14 +258,14 @@ try {
     "review context tells a thread whose item was removed that there is nothing to rewrite, and gives it no next command",
     orphaned.code === 0 &&
       orphaned.stdout.includes(
-        '\nthread 5 · item added-flag · closed\n  rob: "Is the flag still used?"\n  The item this thread was started for is no longer in the review, so there is nothing to rewrite.\n  Say so in your reply.\n',
+        '\nthread 5 · item added-flag · closed\n  user: "Is the flag still used?"\n  The item this thread was started for is no longer in the review, so there is nothing to rewrite.\n  Say so in your reply.\n',
       ) &&
       !orphaned.stdout.includes("next:") &&
       !orphaned.stdout.includes("review commit"),
     said(orphaned),
   );
 
-  // ---- Rob dives deeper: a thread with no worktree asks him a question, and lands an answer under the words he selected ----
+  // ---- the user dives deeper: a thread with no worktree asks them a question, and lands an answer under the words they selected ----
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const diveOf = async (n) => (await ui.item(id, "app-constants")).dives.find((d) => d.n === n) ?? null;
   /** A dive as one phrase. A dropped dive is not on the item's page, so it reads as gone. */
@@ -291,7 +292,7 @@ try {
     await diveUntil(dive, (d) => d.phase.kind !== "starting", `dive ${dive} to start`);
     return { n: dive, start: t3.started().at(-1) };
   };
-  const droppedMessage = (n) => `[review] review ${id} · dive ${n} · dropped\nRob dropped this dive. Nothing more is needed in this thread.\n\nHandle with the use-review skill: settle this T3 thread, then stop.`;
+  const droppedMessage = (n) => `[review] review ${id} · dive ${n} · dropped\nThe user dropped this dive. Nothing more is needed in this thread.\n\nHandle with the use-review skill: settle this T3 thread, then stop.`;
   /** The two commands review context gives an open dive. The file is named for the review and the dive, so no two dives share one. */
   const diveNext = (review, n) => `next:\n  review ask ${review} "<question>" --option "<a>" --option "<b>"\n  review dive ${review} --from <temp folder>/dive-${review}-${n}.json\n`;
 
@@ -304,9 +305,9 @@ try {
     JSON.stringify(first),
   );
   check(
-    "its first line ends with the dive's scope, and the message quotes Rob's selection and says how to begin",
+    "its first line ends with the dive's scope, and the message quotes the user's selection and says how to begin",
     first.start.message.startsWith(
-      `[review] review ${id} · dive 1 · dive item app-constants\nRob selected this under "Summary" and wants to dive deeper:\n\n> b is the answer now.\n\nHandle with the use-review skill: run \`review context ${id}\`.`,
+      `[review] review ${id} · dive 1 · dive item app-constants\nThe user selected this under "Summary" and wants to dive deeper:\n\n> b is the answer now.\n\nHandle with the use-review skill: run \`review context ${id}\`.`,
     ) && first.start.message.includes(`Set REVIEW_HOME=${home}`),
     first.start.message,
   );
@@ -322,9 +323,9 @@ try {
       diveContext.stdout.includes("\ndive 1 · item app-constants · under Summary\n  Read in ") &&
       readIn !== null &&
       resolve(readIn[1]).toLowerCase() === repo.toLowerCase() &&
-      diveContext.stdout.includes('\n  rob selected:\n    > b is the answer now.\n  the section says:\n    - b is the answer now.\n  no question is waiting on Rob\nitem app-constants "b is 42, and c arrives" · chapter 1 · ') &&
+      diveContext.stdout.includes('\n  user selected:\n    > b is the answer now.\n  the section says:\n    - b is the answer now.\n  no question is waiting on the user\nitem app-constants "b is 42, and c arrives" · chapter 1 · ') &&
       diveContext.stdout.endsWith(
-        `\n\nAsk Rob what he wants to know before you read code, then end your turn. His answer is your next message.\nWhen you can answer, write the dive's file, land it, and settle this T3 thread.\n${diveNext(id, 1)}`,
+        `\n\nAsk the user what they want to know before you read code, then end your turn. Their answer is your next message.\nWhen you can answer, write the dive's file, land it, and settle this T3 thread.\n${diveNext(id, 1)}`,
       ) &&
       !diveContext.stdout.includes("thread:") &&
       !diveContext.stdout.includes("chapters:") &&
@@ -336,13 +337,13 @@ try {
   const asked = cli(diveEnv, question);
   check(
     "review ask takes a question with three options, and tells the agent to end its turn",
-    asked.code === 0 && asked.stdout === "asked question 1 with 3 options\nRob sees it in Review Assistant. End your turn now. His answer is your next message.\n",
+    asked.code === 0 && asked.stdout === "asked question 1 with 3 options\nThe user sees it in Review Assistant. End your turn now. Their answer is your next message.\n",
     said(asked),
   );
   const askedTwice = cli(diveEnv, question);
   check(
     "the same question asked twice is written once",
-    askedTwice.code === 0 && askedTwice.stdout === "question 1 is already waiting on Rob\nRob sees it in Review Assistant. End your turn now. His answer is your next message.\n",
+    askedTwice.code === 0 && askedTwice.stdout === "question 1 is already waiting on the user\nThe user sees it in Review Assistant. End your turn now. Their answer is your next message.\n",
     said(askedTwice),
   );
   const asking = await diveOf(1);
@@ -357,32 +358,32 @@ try {
   );
   const waiting = cli(diveEnv, ["context", id]);
   check(
-    "review context prints the question that waits on Rob",
-    waiting.code === 0 && waiting.stdout.includes('\n  question 1 is waiting on Rob: "Which constant do you mean?" (Why b is 42 | Why c arrived | Who reads a)\n'),
+    "review context prints the question that waits on the user",
+    waiting.code === 0 && waiting.stdout.includes('\n  question 1 is waiting on the user: "Which constant do you mean?" (Why b is 42 | Why c arrived | Who reads a)\n'),
     said(waiting),
   );
   check(
     "and while it waits, review context tells the agent to end its turn, and not to ask first",
-    waiting.stdout.endsWith(`\n\nQuestion 1 is waiting on Rob, so end your turn. His answer is your next message.\n${diveNext(id, 1)}`) && !waiting.stdout.includes("Ask Rob what he wants to know"),
+    waiting.stdout.endsWith(`\n\nQuestion 1 is waiting on the user, so end your turn. Their answer is your next message.\n${diveNext(id, 1)}`) && !waiting.stdout.includes("Ask the user what they want to know"),
     said(waiting),
   );
 
   await ui.act(id, { kind: "answer_dive", dive: 1, key: "verify-answer-1", text: "Why b is 42", replyTo: asking.phase.question.seq });
   const answered = await sentTo(diveThread, 1);
   check(
-    "Rob's answer reaches the dive's thread as the answer to question 1",
+    "The user's answer reaches the dive's thread as the answer to question 1",
     answered.length === 1 && answered[0] === `[review] review ${id} · dive 1 · answer 1\nWhy b is 42\n\nHandle with the use-review skill: ask again with \`review ask\`, or land the dive with \`review dive\`.`,
     JSON.stringify(answered),
   );
   const heard = cli(diveEnv, ["context", id]);
   check(
-    "once Rob has answered, review context says so, and to ask again only if his words leave two readings",
+    "once the user has answered, review context says so, and to ask again only if their words leave two readings",
     heard.code === 0 &&
-      heard.stdout.includes("\n  no question is waiting on Rob\n") &&
+      heard.stdout.includes("\n  no question is waiting on the user\n") &&
       heard.stdout.endsWith(
-        `\n\nRob has answered. Ask again only if his words still leave two readings. Then read the code, write the dive's file, land it, and settle this T3 thread.\n${diveNext(id, 1)}`,
+        `\n\nThe user has answered. Ask again only if their words still leave two readings. Then read the code, write the dive's file, land it, and settle this T3 thread.\n${diveNext(id, 1)}`,
       ) &&
-      !heard.stdout.includes("Ask Rob what he wants to know"),
+      !heard.stdout.includes("Ask the user what they want to know"),
     said(heard),
   );
   const queued = readJson(statePath).threads[diveThread];
@@ -396,14 +397,14 @@ try {
     [...read].join(" · "),
   );
 
-  // An option is drawn from Rob's selection, which may be about a flag. So the argument after --option is its text,
+  // An option is drawn from the user's selection, which may be about a flag. So the argument after --option is its text,
   // even one that starts with a dash or is a flag of the command itself.
   const dashed = cli(diveEnv, ["ask", id, "Which flag do you mean?", "--option", "--json output", "--option", "--json", "--option", "-q"]);
   const asksFlags = await diveOf(1);
   check(
     "review ask takes an option that starts with a dash as it is written, and reads none as a flag of its own",
     dashed.code === 0 &&
-      dashed.stdout === "asked question 2 with 3 options\nRob sees it in Review Assistant. End your turn now. His answer is your next message.\n" &&
+      dashed.stdout === "asked question 2 with 3 options\nThe user sees it in Review Assistant. End your turn now. Their answer is your next message.\n" &&
       asksFlags?.phase.kind === "asked" &&
       JSON.stringify(asksFlags.phase.question.options) === JSON.stringify(["--json output", "--json", "-q"]),
     `${said(dashed)}\n${JSON.stringify(asksFlags?.phase)}`,
@@ -411,7 +412,7 @@ try {
 
   const diveFile = join(work, `dive-${id}-1.json`);
   const snippet = { file: "src/app.ts", caption: "The constants as the tip has them", code: "  export const b = 42;\n  export const c = 3;" };
-  const words = { topic: "Why b is 42", answer: "Rob asked for it. The thread's commit changed it. Nothing else reads it.", snippets: [snippet] };
+  const words = { topic: "Why b is 42", answer: "The user asked for it. The thread's commit changed it. Nothing else reads it.", snippets: [snippet] };
   writeFileSync(diveFile, JSON.stringify(words, null, 2));
   const landed = cli(diveEnv, ["dive", id, "--from", diveFile]);
   check(
@@ -455,11 +456,11 @@ try {
   check("the item's second dive carries its number in the thread's title", two.n === 2 && two.start.title === "DEEP_DIVE_Core - app-constants 2", JSON.stringify(two.start));
   await ui.act(id, { kind: "drop_dive", dive: 2 });
   const dropped = await sentTo(two.start.thread, 1);
-  check("discarding a dive tells its thread that Rob dropped it, and takes it off the page", dropped.length === 1 && dropped[0] === droppedMessage(2) && (await diveOf(2)) === null, JSON.stringify(dropped));
+  check("discarding a dive tells its thread that the user dropped it, and takes it off the page", dropped.length === 1 && dropped[0] === droppedMessage(2) && (await diveOf(2)) === null, JSON.stringify(dropped));
   const askDropped = cli(twoEnv, ["ask", id, "Still there?"]);
   check(
     "review ask from a dropped dive's thread is refused, exit 1",
-    askDropped.code === 1 && askDropped.stdout === "" && askDropped.stderr.includes("error invalid_action: Rob dropped this dive. Settle this T3 thread and stop."),
+    askDropped.code === 1 && askDropped.stdout === "" && askDropped.stderr.includes("error invalid_action: The user dropped this dive. Settle this T3 thread and stop."),
     said(askDropped),
   );
   const droppedContext = cli(twoEnv, ["context", id]);
@@ -508,13 +509,491 @@ try {
     git(repo, "checkout", "-q", "feature");
   }
 
-  // ---- Rob settles the review: its threads close, the T3 thread that was open is told, and git is left alone ----
-  await ui.act(id, { kind: "start_thread", scope: { kind: "review", purpose: "tighten" }, message: "Anything left to tighten?", mode: "tip" });
+  // ---- the user comments on an item: a chain beside its words, which starts nothing in T3 ----
+  const startsBefore = t3.started().length;
+  const commentOn = { kind: "section", item: "app-constants", section: "summary", quote: "the answer now" };
+  const { chain: comment } = await ui.startChain(id, { about: commentOn, text: "Say why b changed." });
+  const chainOf = async (n) => (await ui.item(id, "app-constants")).chains.find((c) => c.n === n) ?? null;
+  const commented = await chainOf(comment);
+  check(
+    "a comment on a selection starts an open chain on its item, with the user's words as a request in the open round",
+    commented?.state === "open" &&
+      JSON.stringify(commented.anchor) === JSON.stringify(commentOn) &&
+      JSON.stringify(commented.entries.map((e) => [e.seq, e.kind, e.text, e.round])) === JSON.stringify([[1, "request", "Say why b changed.", null]]),
+    JSON.stringify(commented),
+  );
+  check("and starts nothing in T3", t3.started().length === startsBefore, JSON.stringify(t3.started().slice(startsBefore)));
+  await ui.act(id, { kind: "approve_chain", chain: comment });
+  check("approving the chain resolves it", (await chainOf(comment))?.state === "approved", JSON.stringify(await chainOf(comment)));
+
+  // ---- the user sends a round: their requests go to the review's author as one message ----
+  await ui.act(id, { kind: "withdraw_chain", chain: comment });
+  const { chain: onItem } = await ui.startChain(id, { about: { kind: "item", item: "app-constants" }, text: "Name the limit b must fit." });
+  await ui.startChain(id, { about: { kind: "review" }, text: "Say in the summary why b changed." });
+  view = await ui.view(id);
+  check(
+    "taking a chain out of the open round leaves its words as a comment, and the open round lists the two chains left",
+    JSON.stringify(view.rounds.open.map((r) => [r.chain, r.item?.id ?? null, r.words, r.state])) ===
+      JSON.stringify([
+        [onItem, "app-constants", "Name the limit b must fit.", "open"],
+        [onItem + 1, null, "Say in the summary why b changed.", "open"],
+      ]) && (await chainOf(comment))?.entries[0]?.kind === "comment",
+    JSON.stringify([view.rounds, await chainOf(comment)]),
+  );
+  const threadsBefore = view.threads.length;
+  const roundMessage = (n, chains) => `[review] review ${id} · round ${n}\nThe user asks for changes in ${chains}.\n\nHandle with the use-review skill: run \`review context ${id}\`.`;
+  await ui.act(id, { kind: "send_round" });
+  view = await ui.until(id, (v) => v.threads.length === threadsBefore + 1 && v.rounds.underway[0]?.status.kind === "working", "the round's author to start", 30_000);
+  const author = view.threads[0];
+  const startedRound = t3.started().at(-1);
+  // T3 never started the review's own thread, so the send finds it gone and starts an author with the round.
+  check(
+    "the send starts an author when T3 lost the review's own thread, with the round as its first message and no worktree",
+    author.scope.kind === "review" &&
+      author.scope.purpose === "rounds" &&
+      startedRound.thread === author.thread &&
+      startedRound.worktree === null &&
+      // T3 is given the title with its colon out.
+      startedRound.title === "Make the requested changes Feature work" &&
+      startedRound.message.startsWith(roundMessage(1, "2 comment chains")),
+    JSON.stringify([author, startedRound]),
+  );
+  const authorContext = cli({ ...env, T3CODE_THREAD_ID: author.thread }, ["context", id]);
+  check(
+    "review context tells an author the app started where the tip is checked out",
+    authorContext.code === 0 && /On the tip branch: work in .+, which has feature out\. Commit there\./.test(authorContext.stdout),
+    said(authorContext),
+  );
+  check("the chains the round took read working", (await chainOf(onItem))?.state === "working", JSON.stringify(await chainOf(onItem)));
+  t3.finish(author.thread);
+  view = await ui.until(id, (v) => v.rounds.underway[0]?.status.kind === "stopped", "the round to read stopped", 30_000);
+  check(
+    "once the author's run ends with requests unanswered, the round reads stopped and its chains open again",
+    view.rounds.underway.length === 1 && (await chainOf(onItem))?.state === "open" && (await chainOf(onItem))?.round?.status.kind === "stopped",
+    JSON.stringify([view.rounds, await chainOf(onItem)]),
+  );
+  await ui.act(id, { kind: "retry_round", round: 1 });
+  const resent = await sentTo(author.thread, 1);
+  check("Retry sends the round to the author again", resent.length === 1 && resent[0].startsWith(roundMessage(1, "2 comment chains")), JSON.stringify(resent));
+  await ui.until(id, (v) => v.rounds.underway[0]?.status.kind === "working", "the round to read working again", 30_000);
+  t3.forget(author.thread);
+  await ui.act(id, { kind: "request_chain", chain: onItem, text: "And name it in the error." });
+  await ui.act(id, { kind: "send_round" });
+  view = await ui.until(id, (v) => v.threads.length === threadsBefore + 2 && v.rounds.underway.some((r) => r.n === 2 && r.status.kind === "working"), "a new author for round 2", 30_000);
+  const nextAuthor = view.threads[0];
+  check(
+    "once T3 forgets the author, the next send starts a new one with that round",
+    nextAuthor.scope.kind === "review" &&
+      nextAuthor.scope.purpose === "rounds" &&
+      nextAuthor.thread !== author.thread &&
+      t3.started().at(-1).thread === nextAuthor.thread &&
+      t3.started().at(-1).message.startsWith(roundMessage(2, "1 comment chain")) &&
+      t3.sent(author.thread).length === 1,
+    JSON.stringify([nextAuthor, t3.started().at(-1)]),
+  );
+
+// ---- the author answers a round: it reads the chains in review context and replies on each ----
+  await ui.act(id, { kind: "approve_chain", chain: onItem });
+  await ui.act(id, { kind: "approve_chain", chain: onItem + 1 });
+  const onWords = { kind: "section", item: "app-constants", section: "summary", quote: "the answer now" };
+  const onDiff = { kind: "diff", item: "app-constants", diff: { file: "src/app.ts", lines: { side: "after", from: 2, to: 2 } }, quote: "export const b = 42;" };
+  const { chain: aboutWords } = await ui.startChain(id, { about: onWords, text: "Say why b changed." });
+  const { chain: aboutLine } = await ui.startChain(id, { about: onDiff, text: "Name the limit b must fit." });
+  await ui.act(id, { kind: "send_round" });
+  const round3 = await sentTo(nextAuthor.thread, 1);
+  check("the round goes to the author as one message", round3.length === 1 && round3[0].startsWith(roundMessage(3, "2 comment chains")), JSON.stringify(round3));
+  const { title } = (await ui.item(id, "app-constants")).content;
+  const asAuthor = { ...env, T3CODE_THREAD_ID: nextAuthor.thread };
+  const toAnswer = cli(asAuthor, ["context", id]);
+  check(
+    "review context gives the author both chains, what each is about and the trailer each commit carries",
+    toAnswer.code === 0 &&
+      toAnswer.stdout.includes(
+        [
+          "round 3 asks about 2 comment chains:",
+          `chain ${aboutWords} · item app-constants "${title}" · under Summary · owes a reply`,
+          "  user selected:",
+          "    > the answer now",
+          '  user requested in round 3: "Say why b changed."',
+          `  trailer: Review-Comment: ${id}/${aboutWords}`,
+          `chain ${aboutLine} · item app-constants "${title}" · in the diff of \`src/app.ts\`, line 2 as the tip has it · owes a reply`,
+          "  user selected:",
+          "    > export const b = 42;",
+          '  user requested in round 3: "Name the limit b must fit."',
+          `  trailer: Review-Comment: ${id}/${aboutLine}`,
+        ].join("\n"),
+      ) &&
+      toAnswer.stdout.includes(`\nstill owed a reply: chain ${aboutWords}, chain ${aboutLine}\n`) &&
+      toAnswer.stdout.includes(`\n  review reply ${id} ${aboutWords} -- "<what changed and why>"\n  review reply ${id} ${aboutLine} -- "<what changed and why>"\n`),
+    said(toAnswer),
+  );
+  const firstReply = cli(asAuthor, ["reply", id, String(aboutWords), "--", "I've said why in the summary, so b reads as a choice."]);
+  check(
+    "review reply answers one chain and names the other still owed",
+    firstReply.code === 0 && firstReply.stdout === `replied on chain ${aboutWords}\nstill owed a reply: chain ${aboutLine}\nnext:\n  review reply ${id} ${aboutLine} -- "<what changed and why>"\n`,
+    said(firstReply),
+  );
+  const stillOwed = cli(asAuthor, ["context", id]);
+  check(
+    "review context then reads the first chain replied and the second still owed",
+    stillOwed.code === 0 && stillOwed.stdout.includes(`\nchain ${aboutWords} · item app-constants "${title}" · under Summary · replied\n`) && stillOwed.stdout.includes(`\nstill owed a reply: chain ${aboutLine}\n`),
+    said(stillOwed),
+  );
+  const noThread = cli(env, ["reply", id, String(aboutLine), "--", "Done."]);
+  check("review reply outside a thread is a usage error, exit 2", noThread.code === 2 && noThread.stderr.includes("error usage: review reply runs inside the review's author thread."), said(noThread));
+  // A reply often opens with a list. Without `--` the parser reads its first line as an option.
+  const listReply = "- Not changed. The limit is named in the error already.\n- The test covers it.";
+  const asOption = cli(asAuthor, ["reply", id, String(aboutLine), listReply]);
+  check(
+    "review reply refuses a reply that starts with a dash before --, and says to put -- first, exit 2",
+    asOption.code === 2 &&
+      asOption.stderr.startsWith("error usage: review reply reads a reply that starts with a dash as an option. Put -- before the reply: review reply <review> <chain> [--thread <id>] -- <text>\n"),
+    said(asOption),
+  );
+  const lastReply = cli(asAuthor, ["reply", id, String(aboutLine), "--", listReply]);
+  const lastChain = await chainOf(aboutLine);
+  check(
+    "review reply takes the same reply after --, and on the last chain says the round is finished",
+    lastReply.code === 0 &&
+      lastReply.stdout === `replied on chain ${aboutLine}\nThe round is finished: every chain has a reply and no item reads behind the code.\n` &&
+      lastChain?.entries.at(-1)?.text === listReply,
+    [said(lastReply), JSON.stringify(lastChain)].join("\n"),
+  );
+  view = await ui.view(id);
+  check(
+    "the user's view shows both chains waiting on them, and the round no longer underway",
+    (await chainOf(aboutWords))?.state === "waiting" && (await chainOf(aboutLine))?.state === "waiting" && !view.rounds.underway.some((r) => r.n === 3),
+    JSON.stringify([view.rounds, await chainOf(aboutWords), await chainOf(aboutLine)]),
+  );
+
+  // ---- the author's change for one chain touches a file another item lists, and git says so ----
+  const helperCopy = join(work, "helper-copy");
+  cli(env, ["pull", id, "--out", helperCopy]);
+  writeFileSync(join(helperCopy, "review.json"), JSON.stringify({ ...readJson(join(helperCopy, "review.json")), items: ["app-constants", "helper"] }, null, 2));
+  write(helperCopy, "items/helper/item.json", JSON.stringify({ chapter: 1, title: "The helper says help", summary: "A helper returns its word.", files: ["src/helper.ts"] }));
+  const helperAdded = cli(env, ["commit", id, "--from", helperCopy]);
+  check("an item that lists the helper joins the review", helperAdded.code === 0 && helperAdded.stdout.includes("created helper"), said(helperAdded));
+  write(repo, "src/helper.ts", "export const help = (limit: number) => `help up to ${limit}`;\n");
+  commit(repo, `Name the limit b must fit\n\nThe helper now takes the limit.\n\nReview-Comment: ${id}/${aboutLine}`);
+  await ui.act(id, { kind: "check" });
+  const helperItem = await ui.item(id, "helper");
+  const touchedChain = await chainOf(aboutLine);
+  check(
+    "the user's view of the other item names the chain's item, and the chain lists the other item, from git alone",
+    JSON.stringify(helperItem.changedFor) === JSON.stringify([{ chain: aboutLine, item: { id: "app-constants", title } }]) &&
+      JSON.stringify(touchedChain?.alsoChanged) === JSON.stringify([{ id: "helper", title: "The helper says help" }]) &&
+      JSON.stringify((await ui.item(id, "app-constants")).changedFor) === "[]",
+    JSON.stringify([helperItem.changedFor, touchedChain?.alsoChanged]),
+  );
+
+  // ---- the user asks in a chain: the chain's own T3 thread answers it there, and every later Ask goes to that thread ----
+  const askMessage = (n, question) =>
+    `[review] review ${id} · chain ${n} · ask\nThe user selected this under "Summary" in item app-constants:\n\n> the answer now\n\nThey ask:\n\n> ${question}\n\nHandle with the use-review skill: run \`review context ${id}\`.`;
+  const askUntil = async (n, kind, what) => {
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      const chain = await chainOf(n);
+      if (chain?.ask?.status.kind === kind) return chain;
+      if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}; chain ${n} reads ${JSON.stringify(chain?.ask)}`);
+      await sleep(150);
+    }
+  };
+  const startsBeforeAsk = t3.started().length;
+  const { chain: askChain } = await ui.startAsk(id, { about: onWords, text: "Why is b 42 and not 20?" });
+  const working = await askUntil(askChain, "working", "the Ask's thread to start");
+  const askStart = t3.started().at(-1);
+  check(
+    "the user's first Ask starts the chain's own thread, titled COMM and the question, with the Ask as its first message and no worktree",
+    t3.started().length === startsBeforeAsk + 1 &&
+      askStart.title === "COMM - Why is b 42 and not 20?" &&
+      askStart.worktree === null &&
+      askStart.message.startsWith(askMessage(askChain, "Why is b 42 and not 20?")) &&
+      working.state === "working",
+    JSON.stringify([askStart, working]),
+  );
+  const asAsk = { ...env, T3CODE_THREAD_ID: askStart.thread };
+  const askContext = cli(asAsk, ["context", id]);
+  const { title: askTitleNow } = (await ui.item(id, "app-constants")).content;
+  // The project folder has the tip out, so the thread reads there. The app names it in its own form of the path.
+  const projectFolder = askContext.stdout.split("\n")[1]?.replace(/^repo: /, "");
+  check(
+    "review context gives the Ask's thread its chain, the question, where to read the code, and the exact reply command",
+    askContext.code === 0 &&
+      askContext.stdout.startsWith(`review ${id} "Feature work"`) &&
+      askContext.stdout.includes(
+        [
+          `chain ${askChain} · ask · item app-constants "${askTitleNow}" · under Summary`,
+          `  Read in ${projectFolder}, which has feature out. Change no file.`,
+          "  user selected:",
+          "    > the answer now",
+          '  user asked: "Why is b 42 and not 20?"',
+          '  question to answer: "Why is b 42 and not 20?"',
+        ].join("\n"),
+      ) &&
+      askContext.stdout.endsWith(
+        [
+          "",
+          "Answer the question from the code, outright, in a few sentences, with Markdown where it helps. Change no code and no item.",
+          "next:",
+          `  review reply ${id} ${askChain} -- "<your answer>"`,
+          "Then settle this T3 thread with T3's thread-organize tool, and reply in one line.",
+          "",
+        ].join("\n"),
+      ) &&
+      !askContext.stdout.includes("chapters:"),
+    said(askContext),
+  );
+  const askCommit = cli(asAsk, ["commit", id, "--from", copy]);
+  check(
+    "review commit from an Ask's thread is refused, exit 1",
+    askCommit.code === 1 && askCommit.stderr.includes("An Ask's thread answers a question in its chain with review reply. It changes no code and writes no item."),
+    said(askCommit),
+  );
+  const askAnswer = cli(asAsk, ["reply", id, String(askChain), "--", "b is 42 because the **API's page size** is 42."]);
+  check(
+    "review reply from the Ask's thread answers its chain, and says to settle the thread",
+    askAnswer.code === 0 &&
+      askAnswer.stdout === `replied on chain ${askChain}\nEvery Ask in this chain is answered. Settle this T3 thread now with T3's thread-organize tool, then reply in one line.\n`,
+    said(askAnswer),
+  );
+  const answeredChain = await chainOf(askChain);
+  check(
+    "the user's view then shows the chain waiting on them, with the answer from an agent",
+    answeredChain?.state === "waiting" && answeredChain.ask?.status.kind === "answered" && answeredChain.entries.at(-1)?.kind === "reply" && answeredChain.entries.at(-1)?.by?.kind === "ask",
+    JSON.stringify(answeredChain),
+  );
+  await ui.act(id, { kind: "ask_chain", chain: askChain, text: "Is 42 checked anywhere?" });
+  const nextAsk = await sentTo(askStart.thread, 1);
+  check(
+    "a second Ask in the chain reaches the same thread as its next turn, and starts no other",
+    nextAsk.length === 1 && nextAsk[0].startsWith(askMessage(askChain, "Is 42 checked anywhere?")) && t3.started().length === startsBeforeAsk + 1,
+    JSON.stringify(nextAsk),
+  );
+  const secondAnswer = cli(asAsk, ["reply", id, String(askChain), "--", "Not yet. Nothing checks it."]);
+  check("the thread answers the second Ask the same way", secondAnswer.code === 0 && (await chainOf(askChain))?.state === "waiting", said(secondAnswer));
+
+  const { chain: quietChain } = await ui.startAsk(id, { about: onWords, text: "Why is c 3?" });
+  await askUntil(quietChain, "working", "the second chain's thread to start");
+  const quietThread = t3.started().at(-1).thread;
+  t3.finish(quietThread);
+  const stopped = await askUntil(quietChain, "stopped", "the Ask to read stopped");
+  check("an Ask whose thread's run ends with no reply reads stopped, and its chain open", stopped.state === "open", JSON.stringify(stopped));
+  await ui.act(id, { kind: "retry_ask", chain: quietChain });
+  const resentAsk = await sentTo(quietThread, 1);
+  check("Retry sends the Ask to the same thread again", resentAsk.length === 1 && resentAsk[0].startsWith(askMessage(quietChain, "Why is c 3?")), JSON.stringify(resentAsk));
+  await askUntil(quietChain, "working", "the retried Ask to read working");
+  cli({ ...env, T3CODE_THREAD_ID: quietThread }, ["reply", id, String(quietChain), "--", "c is 3 so the list has three entries."]);
+
+  // ---- the user discusses a chain: a disposable T3 thread talks it through, and writes nothing to the review ----
+  const talkOnly = "This thread is for talk, so it writes nothing to the review: the user asks for a change by writing a request in Review Assistant.";
+  const discussRules = [
+    "This thread is for talk. Change no code, and write nothing to the review.",
+    "What the user decides reaches the code through a request they write in Review Assistant.",
+    "The user settles this thread themselves, so leave it open.",
+    `\`review context ${id}\` reads the chain again.`,
+  ].join("\n");
+  const startsBeforeDiscuss = t3.started().length;
+  const { chain: discussChain } = await ui.startDiscuss(id, { about: onWords, text: "Is 42 the right answer?" });
+  const discussedChain = await (async () => {
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      const chain = await chainOf(discussChain);
+      if (chain?.discuss.kind === "started" && chain.discuss.link !== null) return chain;
+      if (Date.now() > deadline) throw new Error(`timed out waiting for the disposable thread to start; chain ${discussChain} reads ${JSON.stringify(chain?.discuss)}`);
+      await sleep(150);
+    }
+  })();
+  const discussStart = t3.started().at(-1);
+  check(
+    "Discuss in T3 starts a chain with the words as a comment, and a thread titled DISP with no worktree whose first message carries the chain and its rules",
+    t3.started().length === startsBeforeDiscuss + 1 &&
+      discussStart.title === "DISP - Is 42 the right answer?" &&
+      discussStart.worktree === null &&
+      discussStart.message.startsWith(
+        [
+          `[review] review ${id} · chain ${discussChain} · discuss`,
+          "The user wants to talk this chain through with you before they decide what to ask for.",
+          "",
+          `The chain is about item app-constants, "${askTitleNow}".`,
+          'The user selected this under "Summary" in item app-constants:',
+          "",
+          "> the answer now",
+          "",
+          "The chain so far, oldest first:",
+          "",
+          "The user commented:",
+          "",
+          "> Is 42 the right answer?",
+          "",
+          `Read in ${projectFolder}, which has feature out. Change no file.`,
+          "",
+          discussRules,
+          "",
+          "Handle with the use-review skill: talk with the user in this thread.",
+        ].join("\n"),
+      ) &&
+      discussedChain.state === "open" &&
+      discussedChain.entries.map((e) => e.kind).join() === "comment" &&
+      discussedChain.discuss.link === `https://app.t3.codes/threads/fake/${discussStart.thread}`,
+    JSON.stringify([discussStart, discussedChain]),
+  );
+  const asDiscuss = { ...env, T3CODE_THREAD_ID: discussStart.thread };
+  const discussContext = cli(asDiscuss, ["context", id]);
+  check(
+    "review context gives the disposable thread its chain, where to read the code and its rules, and says to answer the user in the thread",
+    discussContext.code === 0 &&
+      discussContext.stdout.startsWith(`review ${id} "Feature work"`) &&
+      discussContext.stdout.includes(
+        [
+          `chain ${discussChain} · discuss · item app-constants "${askTitleNow}" · under Summary`,
+          `  Read in ${projectFolder}, which has feature out. Change no file.`,
+          "  user selected:",
+          "    > the answer now",
+          '  user commented: "Is 42 the right answer?"',
+          `item app-constants "${askTitleNow}"`,
+        ].join("\n"),
+      ) &&
+      discussContext.stdout.endsWith(["", discussRules, "next:", "  Answer the user in this T3 thread.", ""].join("\n")) &&
+      !discussContext.stdout.includes("chapters:"),
+    said(discussContext),
+  );
+  const discussPull = cli(asDiscuss, ["pull", id, "--out", join(work, "discuss-copy")]);
+  check("review pull serves the disposable thread as any thread", discussPull.code === 0 && existsSync(join(work, "discuss-copy", "review.json")), said(discussPull));
+  const discussReply = cli(asDiscuss, ["reply", id, String(discussChain), "--", "Yes, 42 is right."]);
+  const discussCommit = cli(asDiscuss, ["commit", id, "--from", copy]);
+  check(
+    "review reply and review commit from the disposable thread are refused, exit 1, with the sentence that says how a change is asked for",
+    [discussReply, discussCommit].every((out) => out.code === 1 && out.stdout === "" && out.stderr.includes(`error invalid_action: ${talkOnly}`)) &&
+      (await chainOf(discussChain))?.entries.map((e) => e.kind).join() === "comment",
+    `${said(discussReply)}\n${said(discussCommit)}`,
+  );
+
+  // ---- the user sends a sync: the author brings the review up to the tip's code, and the round is over once it rests ----
+  /** Ends every run the author has, so it is at rest. */
+  const rest = (thread) => {
+    for (let i = 0; i < 5; i += 1) t3.finish(thread);
+  };
+  const choreClose = `\n\nHandle with the use-review skill: run \`review context ${id}\`.`;
+  rest(nextAuthor.thread);
+  write(repo, "src/helper.ts", "export const help = (limit: number) => `help, up to ${limit}`;\n");
+  commit(repo, "The helper says help, with a comma");
+  view = await ui.act(id, { kind: "check" });
+  const threadsBeforeSync = view.threads.length;
+  check("Sync counts the item the tip's code moved under and the files no item lists", JSON.stringify(view.sync) === JSON.stringify({ behind: 1, uncovered: 2, round: null }), JSON.stringify(view.sync));
+  const sentBeforeSync = t3.sent(nextAuthor.thread).length;
+  await ui.act(id, { kind: "send_sync" });
+  const synced = await sentTo(nextAuthor.thread, sentBeforeSync + 1);
+  view = await ui.view(id);
+  check(
+    "Sync sends the author one message, with the counts, and starts no thread",
+    synced.length === sentBeforeSync + 1 &&
+      synced.at(-1).startsWith(
+        `[review] review ${id} · round 4 · sync\nThe tip's code moved since the review last matched it. 1 item reads behind the code, and 2 changed files have no item.\nBring each item up to date with the code, and cover each file with an item. Change no code.${choreClose}`,
+      ) &&
+      view.threads.length === threadsBeforeSync &&
+      view.sync.round?.n === 4,
+    JSON.stringify([synced.at(-1), view.threads.length, view.sync]),
+  );
+  // The author's run is at work, so readings past the two that end a run leave the round underway.
+  await sleep(8_000);
+  view = await ui.view(id);
+  check("the sync round stays underway while the author works", view.sync.round?.n === 4 && view.sync.round?.status.kind === "working", JSON.stringify(view.sync));
+  const toSync = cli(asAuthor, ["context", id]);
+  check(
+    "review context gives the author the sync, with the item behind the code and the files no item lists",
+    toSync.code === 0 &&
+      toSync.stdout.includes(["round 4 · sync · bring the review up to the code:", "  items behind the code: helper", "  changed files with no item: 2, listed under uncovered files above"].join("\n")) &&
+      toSync.stdout.includes("\nuncovered files: 2\n  legacy.txt\n  src/added.ts\n") &&
+      toSync.stdout.includes("Work on feature. One item at a time: pull it with review pull --item,") &&
+      toSync.stdout.includes("To cover a changed file with an item the review has, pull that item alone,") &&
+      toSync.stdout.includes(`There is no reply to write. review commit says what is left after each commit, and the round is over once you stop.\nnext:\n  review pull ${id} --item helper\n  review pull ${id}\n  review commit ${id} --note "<what changed>"\n`) &&
+      !toSync.stdout.includes("review reply"),
+    said(toSync),
+  );
+  // The author pulls the item behind the code alone, finds its words still hold, and commits it unchanged.
+  const syncHelper = join(work, "sync-helper");
+  cli(asAuthor, ["pull", id, "--item", "helper", "--out", syncHelper]);
+  const helperCommit = cli(asAuthor, ["commit", id, "--from", syncHelper, "--note", "The helper's words still hold"]);
+  view = await ui.view(id);
+  check(
+    "a commit of the item alone, unchanged, says its words match the code, and review commit says what the sync still asks for",
+    helperCommit.code === 0 && helperCommit.stdout.endsWith("2 changed files have no item.\n") && view.sync.behind === 0 && view.sync.uncovered === 2,
+    [said(helperCommit), JSON.stringify(view.sync)].join("\n"),
+  );
+  // The author stops with the files still uncovered. The round is over, the window still counts what is left, and the user can send another.
+  rest(nextAuthor.thread);
+  view = await ui.until(id, (v) => v.sync.round === null, "the sync round to be over", 30_000);
+  check("an author that rests with work left ends the round, and the window still counts the work", JSON.stringify(view.sync) === JSON.stringify({ behind: 0, uncovered: 2, round: null }), JSON.stringify(view.sync));
+  const sentBeforeResync = t3.sent(nextAuthor.thread).length;
+  await ui.act(id, { kind: "send_sync" });
+  const resynced = await sentTo(nextAuthor.thread, sentBeforeResync + 1);
+  view = await ui.view(id);
+  check(
+    "a new sync is taken for what is left",
+    resynced.at(-1).startsWith(`[review] review ${id} · round 5 · sync\nThe tip's code moved since the review last matched it. No item reads behind the code, and 2 changed files have no item.`) && view.sync.round?.n === 5,
+    JSON.stringify([resynced.at(-1), view.sync]),
+  );
+  const syncCopy = join(work, "sync-copy");
+  cli(asAuthor, ["pull", id, "--out", syncCopy]);
+  write(syncCopy, "items/helper/item.json", JSON.stringify({ chapter: 1, title: "The helper says help", summary: "A helper returns its word, up to a limit.", files: ["src/helper.ts", "legacy.txt", "src/added.ts"] }));
+  const syncCommit = cli(asAuthor, ["commit", id, "--from", syncCopy, "--note", "Synced the helper"]);
+  check(
+    "review commit from the author says the review is up to date once the sync's work is done",
+    syncCommit.code === 0 && syncCommit.stdout.includes("rewrote helper") && syncCommit.stdout.endsWith("The review is up to date: no item reads behind the code, and every changed file has an item.\n"),
+    said(syncCommit),
+  );
+  rest(nextAuthor.thread);
+  view = await ui.until(id, (v) => v.sync.round === null, "the sync round to be over", 30_000);
+  const syncedContext = cli(asAuthor, ["context", id]);
+  check(
+    "once the author rests the sync round is over: the window shows nothing to sync, and the author is owed nothing",
+    JSON.stringify(view.sync) === JSON.stringify({ behind: 0, uncovered: 0, round: null }) &&
+      syncedContext.code === 0 &&
+      !syncedContext.stdout.includes("· sync ·") &&
+      syncedContext.stdout.endsWith("\nNo round is waiting on this thread. The user sends the next one from Review Assistant, and it arrives as a message in this thread.\nnext: none\n"),
+    [JSON.stringify(view.sync), said(syncedContext)].join("\n"),
+  );
+
+  // ---- the user sends a tighten: the author rewrites the words that draw a warning, and the round is over once it rests ----
+  write(syncCopy, "items/helper/item.json", JSON.stringify({ chapter: 1, title: "The helper says help", summary: "A helper returns its word, up to a limit, so callers leverage it.", files: ["src/helper.ts", "legacy.txt", "src/added.ts"] }));
+  const wordyHelper = cli(env, ["commit", id, "--from", syncCopy]);
+  view = await ui.view(id);
+  check("an item with a banned word asks for tightening", wordyHelper.code === 0 && view.needsTightening === 1 && view.path !== null && view.tighten === null, [said(wordyHelper), view.needsTightening].join("\n"));
+  const sentBeforeTighten = t3.sent(nextAuthor.thread).length;
+  await ui.act(id, { kind: "send_tighten" });
+  const tightened = await sentTo(nextAuthor.thread, sentBeforeTighten + 1);
+  view = await ui.view(id);
+  check(
+    "Tighten sends the author one message saying what is wrong and what to do, and starts no thread",
+    tightened.at(-1).startsWith(
+      `[review] review ${id} · round 6 · tighten\n1 item needs tightening.\nTighten this review: rewrite each item that review validate warns about, leaving its files as they are. Keep the reading order, and place any item it leaves out. Change no code.${choreClose}`,
+    ) &&
+      view.threads.length === threadsBeforeSync &&
+      view.tighten?.n === 6,
+    JSON.stringify([tightened.at(-1), view.threads.length, view.tighten]),
+  );
+  const toTightenRound = cli(asAuthor, ["context", id]);
+  check(
+    "review context gives the author the tighten, with the item that draws a warning, and validate in next",
+    toTightenRound.code === 0 &&
+      toTightenRound.stdout.includes(["round 6 · tighten · 1 item needs tightening:", "  items that draw a warning: helper", "  reading order: keep it, and place each item it leaves out"].join("\n")) &&
+      toTightenRound.stdout.includes(`\nnext:\n  review pull ${id}\n  review validate ${id}\n  review commit ${id} --note "<what changed>"\n`),
+    said(toTightenRound),
+  );
+  write(syncCopy, "items/helper/item.json", JSON.stringify({ chapter: 1, title: "The helper says help", summary: "A helper returns its word, up to a limit.", files: ["src/helper.ts", "legacy.txt", "src/added.ts"] }));
+  const tightCommit = cli(asAuthor, ["commit", id, "--from", syncCopy, "--note", "Tightened the helper"]);
+  check("review commit from the author during a tighten says nothing of a sync", tightCommit.code === 0 && tightCommit.stdout.endsWith("\nrewrote helper · 1 item unchanged\n"), said(tightCommit));
+  rest(nextAuthor.thread);
+  view = await ui.until(id, (v) => v.tighten === null, "the tighten round to be over", 30_000);
+  check("once the author rests the tighten round is over, and nothing needs tightening", view.needsTightening === 0 && view.tighten === null, JSON.stringify([view.needsTightening, view.tighten]));
+
+  // ---- the user settles the review: its threads close, the T3 thread that was open is told, and git is left alone ----
+  await oldThread(home, ui, id, { scope: { kind: "review", purpose: "tighten" }, message: "Anything left to tighten?", mode: "tip" });
   view = await ui.until(id, (v) => v.threads[0].phase.kind === "started", "the last thread to start");
   const last = view.threads[0];
   const toTighten = cli({ ...env, T3CODE_THREAD_ID: last.thread }, ["context", id]);
   check(
-    "review context tells a thread started to tighten the review what to rewrite, and to change no code",
+    "review context tells an old thread started to tighten the review what to rewrite, and to change no code",
     toTighten.code === 0 &&
       // The review has a reading order by now, so the thread is told to keep it.
       toTighten.stdout.includes("Tighten the review: rewrite each item review validate warns about, leaving its files as they are. Keep the reading order, and add each item it leaves out to a group. Change no code."),
@@ -526,11 +1005,25 @@ try {
   view = await ui.act(id, { kind: "settle", settled: true });
   check(
     "settling closes every thread and stops reading git for the window",
-    view.review.settledAt !== null && view.threads.length === 6 && view.threads.every((t) => t.phase.kind === "closed") && view.git.kind === "unavailable" && view.git.reason === "settled",
+    view.review.settledAt !== null && view.threads.length === 8 && view.threads.every((t) => t.phase.kind === "closed") && view.git.kind === "unavailable" && view.git.reason === "settled",
     JSON.stringify([view.review, view.threads.map((t) => t.phase.kind), view.git]),
   );
-  // Two threads were open. The fake T3 never started the agent's own, so that message fails and is dropped, and the
-  // settle stands all the same.
+  const commentRefused = await ui.startChain(id, { about: commentOn, text: "One more thing." }).then(
+    () => "taken",
+    (e) => e.message,
+  );
+  check(
+    "a settled review takes no new comment, and still shows its chains",
+    commentRefused === `POST /v1/ui/reviews/${id}/chains: invalid_action: This review is settled. Bring it back first.` && (await chainOf(comment))?.state === "approved",
+    commentRefused,
+  );
+  check(
+    "a settled review reads no git, so no item names a chain whose commits changed it",
+    JSON.stringify((await ui.item(id, "helper")).changedFor) === "[]" && JSON.stringify((await chainOf(aboutLine))?.alsoChanged) === "[]",
+    JSON.stringify((await ui.item(id, "helper")).changedFor),
+  );
+  // Four threads were open. The fake T3 never started the agent's own, and forgot the first author, so those two messages
+  // fail and are dropped, and the settle stands all the same.
   /** What T3 was sent whose first line ends with `scope`, once there are `count` of them. A dive's messages are sent the same way. */
   const told = async (scope, count) => {
     const ends = (m) => m.message.split("\n")[0].endsWith(` · ${scope}`);
@@ -538,9 +1031,15 @@ try {
     while (t3.sent().filter(ends).length < count && Date.now() < deadline) await sleep(250);
     return t3.sent().filter(ends);
   };
-  const settledMessage = `[review] review ${id} · thread 6 · settled\nRob settled this review. Nothing more is needed in this thread.\n\nHandle with the use-review skill: settle this T3 thread, then stop.`;
-  const sent = await told("settled", 1);
-  check("the T3 thread that was open is sent the settled message, once", sent.length === 1 && sent[0].thread === last.thread && sent[0].message === settledMessage, JSON.stringify(sent));
+  const settledMessage = (n) => `[review] review ${id} · thread ${n} · settled\nThe user settled this review. Nothing more is needed in this thread.\n\nHandle with the use-review skill: settle this T3 thread, then stop.`;
+  const sent = await told("settled", 2);
+  check(
+    "each T3 thread that was open and T3 still has is sent the settled message, once",
+    sent.length === 2 &&
+      sent.some((m) => m.thread === nextAuthor.thread && m.message === settledMessage(7)) &&
+      sent.some((m) => m.thread === last.thread && m.message === settledMessage(8)),
+    JSON.stringify(sent),
+  );
   // A settled review asks nothing more. Dives 3 and 4 were still in progress, so each is dropped and its thread told so.
   const droppedBySettle = (await told("dropped", 3)).filter((m) => m.thread !== two.start.thread);
   check(
@@ -552,10 +1051,22 @@ try {
     JSON.stringify(droppedBySettle),
   );
 
+  const settledDiscuss = cli(asDiscuss, ["context", id]);
+  check(
+    "settling sends the disposable thread nothing, and its review context says to keep talking with the user and leave the thread open",
+    t3.sent(discussStart.thread).length === 0 &&
+      (await chainOf(discussChain))?.discuss.link === `https://app.t3.codes/threads/fake/${discussStart.thread}` &&
+      settledDiscuss.code === 0 &&
+      settledDiscuss.stdout.endsWith(`\nchain ${discussChain} · discuss · item app-constants "${askTitleNow}" · under Summary\n\nThe user settled this review. The app reads no git for it, and it takes no commit until the user brings it back.\nThis thread is for talk, and the user settles it themselves. Answer them here, and change nothing.\n`),
+    `${JSON.stringify(t3.sent(discussStart.thread))}\n${said(settledDiscuss)}`,
+  );
+  const settledDiscussReply = cli(asDiscuss, ["reply", id, String(discussChain), "--", "Still yes."]);
+  check("review reply from the disposable thread is refused on the settled review with the same sentence", settledDiscussReply.code === 1 && settledDiscussReply.stderr.includes(`error invalid_action: ${talkOnly}`), said(settledDiscussReply));
+
   const settledList = cli(env, ["list", "--project", repo]);
   check(
     "review list marks the review as settled, with no open threads",
-    settledList.code === 0 && settledList.stdout.includes(`${id}  "Feature work"  feature against main  1 of 1 item approved  (settled)`),
+    settledList.code === 0 && settledList.stdout.includes(`${id}  "Feature work"  feature against main  1 of 2 items approved  (settled)`),
     said(settledList),
   );
   // The agent of thread 2 is still at work. It finds the review settled when it asks, and when it commits.
@@ -565,26 +1076,26 @@ try {
     settledContext.code === 0 &&
       settledContext.stdout.startsWith(`review ${id} "Feature work" · base main · tip feature · settled\n`) &&
       settledContext.stdout.includes("\nthread 2 · item app-constants · closed\n") &&
-      settledContext.stdout.endsWith("\nRob settled this review. The app reads no git for it, and it takes no commit until Rob brings it back.\nThere is nothing to do but settle this T3 thread and stop.\n") &&
+      settledContext.stdout.endsWith("\nThe user settled this review. The app reads no git for it, and it takes no commit until the user brings it back.\nThere is nothing to do but settle this T3 thread and stop.\n") &&
       !settledContext.stdout.includes("next:"),
     said(settledContext),
   );
-  // A caller the review has no thread for, such as Rob's own thread, is told to leave its thread as it is.
+  // A caller the review has no thread for, such as the user's own thread, is told to leave its thread as it is.
   const stranger = cli(env, ["context", id]);
   check(
-    "review context tells a thread the review doesn't know to tell Rob, and not to settle its T3 thread",
+    "review context tells a thread the review doesn't know to tell the user, and not to settle its T3 thread",
     stranger.code === 0 &&
       stranger.stdout.includes("\nthread: this thread is not one the review knows\n") &&
       stranger.stdout.endsWith(
-        "\nRob settled this review. The app reads no git for it, and it takes no commit until Rob brings it back.\nThere is nothing to do in it. Tell Rob it is settled, and stop. Don't settle this T3 thread, which is not the review's to settle.\n",
+        "\nThe user settled this review. The app reads no git for it, and it takes no commit until the user brings it back.\nThere is nothing to do in it. Tell the user it is settled, and stop. Don't settle this T3 thread, which is not the review's to settle.\n",
       ),
     said(stranger),
   );
   writeFileSync(itemFile, JSON.stringify({ ...readJson(itemFile), summary: "Written after the settle." }, null, 2));
   const settledCommit = cli(agentEnv, ["commit", id, "--from", mine, "--note", "After the settle"]);
   check(
-    "review commit is refused on a settled review, exit 1, and says Rob brings it back first",
-    settledCommit.code === 1 && settledCommit.stdout === "" && settledCommit.stderr.includes("error invalid_action: This review is settled. Rob brings it back before anything more is committed to it."),
+    "review commit is refused on a settled review, exit 1, and says the user brings it back first",
+    settledCommit.code === 1 && settledCommit.stdout === "" && settledCommit.stderr.includes("error invalid_action: This review is settled. The user brings it back before anything more is committed to it."),
     said(settledCommit),
   );
   const unwritten = await ui.item(id, "app-constants");
@@ -597,7 +1108,7 @@ try {
   const refusal = await frozen.json();
   check("a settled review refuses a change to a verdict until it is brought back", frozen.status === 409 && refusal.error?.code === "invalid_action" && refusal.error.message === "This review is settled. Bring it back first.", JSON.stringify(refusal));
   // A dive's agent finds the review settled too, whatever state its dive is in. Its landed dive keeps the words it has.
-  const twoSentences = { ...words, answer: "Rob asked for it. The thread's commit changed it." };
+  const twoSentences = { ...words, answer: "The user asked for it. The thread's commit changed it." };
   writeFileSync(diveFile, JSON.stringify(twoSentences, null, 2));
   const settledDive = cli(diveEnv, ["dive", id, "--from", diveFile]);
   check(
@@ -619,7 +1130,7 @@ try {
     settledDiveContext.code === 0 &&
       settledDiveContext.stdout.startsWith(`review ${id} "Feature work" · base main · tip feature · settled\n`) &&
       settledDiveContext.stdout.endsWith(
-        '\ndive 1 · landed as "Why b is 42". Settle this T3 thread and stop.\n\nRob settled this review. The app reads no git for it, and it takes no commit until Rob brings it back.\nThere is nothing to do but settle this T3 thread and stop.\n',
+        '\ndive 1 · landed as "Why b is 42". Settle this T3 thread and stop.\n\nThe user settled this review. The app reads no git for it, and it takes no commit until the user brings it back.\nThere is nothing to do but settle this T3 thread and stop.\n',
       ) &&
       !settledDiveContext.stdout.includes("next:") &&
       !settledDiveContext.stdout.includes("Read in") &&
@@ -636,6 +1147,7 @@ try {
   );
   const broughtBack = cli(env, ["list", "--project", repo]);
   check("review list no longer marks it, and nothing more was sent to T3", broughtBack.code === 0 && !broughtBack.stdout.includes("(settled)") && t3.sent().length === sentWhileSettled, `${said(broughtBack)}\n${JSON.stringify(t3.sent())}`);
+  check("bringing it back sends the disposable thread nothing either, and leaves its chain's line", t3.sent(discussStart.thread).length === 0 && (await chainOf(discussChain))?.discuss.kind === "started", JSON.stringify((await chainOf(discussChain))?.discuss));
   const replaced = cli(diveEnv, ["dive", id, "--from", diveFile]);
   check(
     "once the review is back, the corrected file replaces the dive and leaves no warning",
@@ -647,7 +1159,7 @@ try {
     "review context names the settle among the reasons a thread is closed, once the review is back",
     closedContext.code === 0 &&
       closedContext.stdout.includes(
-        "\nthread 2 · item app-constants · closed\n  rob: \"Why is b 20? Make it 42.\"\n  This thread is closed. Rob closed it, or its item was approved or removed, or its review was settled. An item you commit from its branch reads as behind the code. That is expected, and committing again changes nothing.\n  Finish what you were asked, and say in your reply that the thread was closed.\n",
+        "\nthread 2 · item app-constants · closed\n  user: \"Why is b 20? Make it 42.\"\n  This thread is closed. The user closed it, or its item was approved or removed, or its review was settled. An item you commit from its branch reads as behind the code. That is expected, and committing again changes nothing.\n  Finish what you were asked, and say in your reply that the thread was closed.\n",
       ) &&
       closedContext.stdout.includes("\nnext:\n"),
     said(closedContext),
@@ -696,7 +1208,7 @@ try {
     nestedContext.code === 0 &&
       nestedContext.stdout.includes("\ndive 3 · item added-flag · under Summary\n") &&
       nestedContext.stdout.includes(
-        `\n  rob selected:\n    > of the tip\n  nested in:\n    dive 1 "${flag.topic}": ${flag.answer}\n    dive 2 "${readers.topic}": ${readers.answer}\n  the section says:\n    - A new file exports a flag.\n  no question is waiting on Rob\n`,
+        `\n  user selected:\n    > of the tip\n  nested in:\n    dive 1 "${flag.topic}": ${flag.answer}\n    dive 2 "${readers.topic}": ${readers.answer}\n  the section says:\n    - A new file exports a flag.\n  no question is waiting on the user\n`,
       ) &&
       !nestedContext.stdout.includes("asked before") &&
       nestedContext.stdout.endsWith(`\nWhen you can answer, write the dive's file, land it, and settle this T3 thread.\n${diveNext(aside, 3)}`),
@@ -710,11 +1222,11 @@ try {
     againContext.code === 0 &&
       againContext.stdout.includes("\ndive 4 · item added-flag · under Summary\n") &&
       againContext.stdout.includes(
-        `\n  rob selected:\n    > exports a flag\n  asked before as dive 1 "${flag.topic}": ${flag.answer}\n  the section says:\n    - A new file exports a flag.\n  no question is waiting on Rob\n`,
+        `\n  user selected:\n    > exports a flag\n  asked before as dive 1 "${flag.topic}": ${flag.answer}\n  the section says:\n    - A new file exports a flag.\n  no question is waiting on the user\n`,
       ) &&
       !againContext.stdout.includes("nested in:") &&
-      againContext.stdout.endsWith(`\n\nRob asked for this dive again, so ask nothing first. Read the code, write the dive's file, land it, and settle this T3 thread.\n${diveNext(aside, 4)}`) &&
-      !againContext.stdout.includes("Ask Rob what he wants to know"),
+      againContext.stdout.endsWith(`\n\nThe user asked for this dive again, so ask nothing first. Read the code, write the dive's file, land it, and settle this T3 thread.\n${diveNext(aside, 4)}`) &&
+      !againContext.stdout.includes("Ask the user what they want to know"),
     said(againContext),
   );
 
@@ -740,13 +1252,55 @@ try {
     check("review import refuses a guide whose images aren't beside it, exit 2", strict.code === 2 && strict.stderr.includes("not beside it"), said(strict));
     const imported = cliJson(env, ["import", guide, "--project", repo, "--base", "main", "--tip", "feature", "--allow-missing-images"]);
     check("review import makes a new review from the guide", imported.result.ok && imported.result.data.items > 0 && imported.result.data.review.id !== id, JSON.stringify(imported.result));
+
+    // The guide's saved verdicts: a Needs change note comes in as a request about its whole item, in the open round, and
+    // the note on an approved item as a plain comment about it.
+    const [noted, approved] = (await ui.view(imported.result.data.review.id)).items.map((i) => i.id);
+    const verdictsDir = tempDir("review-verdicts-");
+    try {
+      const verdicts = join(verdictsDir, "verdicts.json");
+      const note = "Say why it tries three times.";
+      const kept = "Three is right.";
+      writeFileSync(verdicts, JSON.stringify({ [noted]: { state: "changes", note }, [approved]: { state: "approved", note: ` ${kept}\n` } }));
+      const withNotes = cli(env, ["import", guide, "--project", repo, "--base", "main", "--tip", "feature", "--allow-missing-images", "--verdicts", verdicts]);
+      const notedId = withNotes.stdout.split("\n").find((line) => /^r_\w+$/.test(line));
+      const open = notedId === undefined ? null : (await ui.view(notedId)).rounds.open.map((row) => [row.chain, row.item?.id, row.words]);
+      const chain = notedId === undefined ? null : (await ui.item(notedId, noted)).chains.map((c) => [c.anchor, c.state, c.entries.map((e) => [e.kind, e.text, e.round])]);
+      const comment = notedId === undefined ? null : (await ui.item(notedId, approved)).chains.map((c) => [c.anchor, c.state, c.entries.map((e) => [e.kind, e.text])]);
+      check(
+        "review import brings a Needs change note in as a request about the whole item, in the open round, keeps an approved item's note as a comment, and says how many of each",
+        withNotes.code === 0 &&
+          withNotes.stdout.includes(", 1 approved, 1 request in the open round, 1 comment kept\n") &&
+          JSON.stringify(open) === JSON.stringify([[1, noted, note]]) &&
+          JSON.stringify(chain) === JSON.stringify([[{ kind: "item", item: noted }, "open", [["request", note, null]]]]) &&
+          JSON.stringify(comment) === JSON.stringify([[{ kind: "item", item: approved }, "open", [["comment", kept]]]]),
+        `${said(withNotes)}\n${JSON.stringify({ open, chain, comment })}`,
+      );
+      writeFileSync(verdicts, JSON.stringify({ [noted]: { state: "changes", note: "x".repeat(4001) } }));
+      const tooLong = cli(env, ["import", guide, "--project", repo, "--base", "main", "--tip", "feature", "--allow-missing-images", "--verdicts", verdicts]);
+      check(
+        "review import refuses a Needs change note longer than a request, naming its item, exit 2",
+        tooLong.code === 2 && tooLong.stderr.includes(`the Needs change note on item ${noted} is 4,001 characters, and a request is at most 4,000`),
+        said(tooLong),
+      );
+      writeFileSync(verdicts, JSON.stringify({ [approved]: { state: "none", note: "y".repeat(4001) } }));
+      const tooLongComment = cli(env, ["import", guide, "--project", repo, "--base", "main", "--tip", "feature", "--allow-missing-images", "--verdicts", verdicts]);
+      check(
+        "review import refuses any other note longer than a comment, naming its item, exit 2",
+        tooLongComment.code === 2 && tooLongComment.stderr.includes(`the note on item ${approved} is 4,001 characters, and a comment is at most 4,000`),
+        said(tooLongComment),
+      );
+    } finally {
+      removeQuietly(verdictsDir);
+    }
   } else console.log("skip  review import (test/fixtures/guide.html is not there)");
 
   // ---- with no server running, the CLI starts one ----
   await server.stop();
   server = null;
-  const again = cliJson(env, ["list", "--project", repo]);
-  check("the CLI starts the app when none is running, on the same data", again.result.ok && again.result.data.some((r) => r.id === id && r.tally.approved === 1), JSON.stringify(again.result));
+  const noElectron = { ...env, NODE_OPTIONS: `--require ${JSON.stringify(join(root, "scripts", "lib", "no-electron.cjs"))}` };
+  const again = cliJson(noElectron, ["list", "--project", repo]);
+  check("the CLI starts the app when none is running, on the same data, without loading electron", again.result.ok && again.result.data.some((r) => r.id === id && r.tally.approved === 1), JSON.stringify(again.result));
   stray = readJson(join(home, "api.json")).pid;
 } catch (e) {
   failures += 1;

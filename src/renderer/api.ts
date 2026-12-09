@@ -3,6 +3,8 @@ import type { AppUpdateState } from "../core/appUpdate";
 import type { UiPrefs, UiPrefsPatch } from "../core/prefs";
 import type {
   BlobHash,
+  ChainFrom,
+  ChainN,
   DiveFrom,
   DiveN,
   FileDiff,
@@ -14,8 +16,9 @@ import type {
   ReviewId,
   ReviewListing,
   ReviewView,
-  RobAction,
+  UserAction,
   ThreadN,
+  UnaskedThread,
 } from "../core/types";
 
 /**
@@ -32,16 +35,22 @@ export type Api = {
   diff(id: ReviewId, path: string, thread?: ThreadN): Promise<Result<FileDiff>>;
   /** Opens the item's files in VS Code, from the checkout that has the tip out. */
   openEditor(id: ReviewId, item: ItemId): Promise<Result<null>>;
-  act(id: ReviewId, action: RobAction): Promise<Result<ReviewView>>;
+  act(id: ReviewId, action: UserAction): Promise<Result<ReviewView>>;
   /** Starts a dive from a selection, or asks a stale one again. The window sends one for each click and never retries it. */
   startDive(id: ReviewId, from: DiveFrom): Promise<Result<{ readonly dive: DiveN }>>;
+  /** Starts a comment chain with the user's first words as a request. The window sends one for each click and never retries it. */
+  startChain(id: ReviewId, from: ChainFrom): Promise<Result<{ readonly chain: ChainN }>>;
+  /** A new chain whose first words are an Ask, which the chain's own T3 thread answers. */
+  startAsk(id: ReviewId, from: ChainFrom): Promise<Result<{ readonly chain: ChainN }>>;
+  /** A new chain whose first words are a plain comment, which a disposable T3 thread then discusses with the user. */
+  startDiscuss(id: ReviewId, from: ChainFrom): Promise<Result<{ readonly chain: ChainN }>>;
   /** Deletes a settled review for good. */
   deleteReview(id: ReviewId): Promise<Result<{ readonly deleted: ReviewId }>>;
   /** An image as an object URL, cached by hash for the life of the window. Null when it can't be fetched. */
   blobUrl(hash: BlobHash): Promise<string | null>;
   /** What the New review dialog needs to know about a folder. */
   repo(path: string): Promise<Result<RepoInfo>>;
-  /** Opens the app's native folder dialog; `path` is null when Rob cancels it. */
+  /** Opens the app's native folder dialog; `path` is null when the user cancels it. */
   pickFolder(): Promise<Result<{ readonly path: string | null }>>;
   prefs(): Promise<Result<UiPrefs>>;
   setPrefs(patch: UiPrefsPatch): Promise<Result<UiPrefs>>;
@@ -57,11 +66,14 @@ export type Api = {
   /** Quits into the downloaded update, which reopens the app. */
   installUpdate(): Promise<Result<AppUpdateState>>;
   /**
-   * Calls `onReview` with each review that changed, `onReviews` when the list did and `onUpdate` with each update
-   * state, until `signal` aborts, reconnecting after a drop. `onOpen` runs on each connection, since changes may have
-   * been missed before it.
+   * Calls `onReview` with each review that changed, `onReviews` when the list did, `onUpdate` with each update state,
+   * and `onWorktree` once in a run of the app when T3 gave a thread a worktree it did not ask for, until `signal` aborts,
+   * reconnecting after a drop. `onOpen` runs on each connection, since changes may have been missed before it.
    */
-  events(on: { onReview: (id: ReviewId) => void; onReviews: () => void; onUpdate: (state: AppUpdateState) => void; onOpen: () => void }, signal: AbortSignal): Promise<void>;
+  events(
+    on: { onReview: (id: ReviewId) => void; onReviews: () => void; onUpdate: (state: AppUpdateState) => void; onWorktree: (thread: UnaskedThread) => void; onOpen: () => void },
+    signal: AbortSignal,
+  ): Promise<void>;
 };
 
 const RECONNECT_MS = 1000;
@@ -95,7 +107,7 @@ export function createApi(token: string): Api {
     return loading;
   }
 
-  async function events({ onReview, onReviews, onUpdate, onOpen }: Parameters<Api["events"]>[0], signal: AbortSignal): Promise<void> {
+  async function events({ onReview, onReviews, onUpdate, onWorktree, onOpen }: Parameters<Api["events"]>[0], signal: AbortSignal): Promise<void> {
     while (!signal.aborted) {
       try {
         // EventSource can't send the bearer header, so the stream is read with fetch.
@@ -118,6 +130,7 @@ export function createApi(token: string): Api {
             if (/^event: review$/m.test(event)) onReview((JSON.parse(data) as { review: ReviewId }).review);
             else if (/^event: reviews$/m.test(event)) onReviews();
             else if (/^event: update$/m.test(event)) onUpdate(JSON.parse(data) as AppUpdateState);
+            else if (/^event: worktree$/m.test(event)) onWorktree((JSON.parse(data) as { thread: UnaskedThread }).thread);
           }
         }
       } catch {
@@ -140,6 +153,9 @@ export function createApi(token: string): Api {
     openEditor: (id, item) => call("POST", `/v1/ui/reviews/${id}/items/${item}/open-editor`),
     act: (id, action) => call("POST", `/v1/ui/reviews/${id}/actions`, action),
     startDive: (id, from) => call("POST", `/v1/ui/reviews/${id}/dives`, from),
+    startChain: (id, from) => call("POST", `/v1/ui/reviews/${id}/chains`, from),
+    startAsk: (id, from) => call("POST", `/v1/ui/reviews/${id}/asks`, from),
+    startDiscuss: (id, from) => call("POST", `/v1/ui/reviews/${id}/discuss`, from),
     deleteReview: (id) => call("DELETE", `/v1/ui/reviews/${id}`),
     blobUrl,
     repo: (path) => call("GET", `/v1/ui/repo?${new URLSearchParams({ path }).toString()}`),

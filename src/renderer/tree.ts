@@ -4,7 +4,7 @@ import type { FileView, ItemId, ItemStatus } from "../core/types";
  * Where a changed file stands, from the items that cover it. A file no item lists is `uncovered`; one with an item in a
  * thread is `thread`; `approved` needs every item approved, and `partial` only some.
  */
-export type FileState = "approved" | "partial" | "thread" | "stale" | "uncovered" | "none";
+export type FileState = "approved" | "partial" | "thread" | "stale" | "commented" | "uncovered" | "none";
 
 export type TreeFile = { readonly name: string; readonly file: FileView; readonly state: FileState };
 
@@ -31,6 +31,7 @@ export function fileState(items: readonly ItemId[], statusOf: (item: ItemId) => 
   if (statuses.some((s) => IN_THREAD.has(s))) return "thread";
   if (statuses.every((s) => s === "approved")) return "approved";
   if (statuses.includes("stale")) return "stale";
+  if (statuses.includes("commented")) return "commented";
   return statuses.includes("approved") ? "partial" : "none";
 }
 

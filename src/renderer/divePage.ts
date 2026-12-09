@@ -34,7 +34,7 @@ export function diveTree(dives: readonly DiveView[]): ReadonlyMap<SectionId, rea
   return tree;
 }
 
-/** How many dives a section holds at any depth, and how many of them ask Rob a question. */
+/** How many dives a section holds at any depth, and how many of them ask the user a question. */
 export function diveCounts(dives: readonly DiveView[], section: SectionId): { readonly total: number; readonly asking: number } {
   const here = dives.filter((dive) => dive.section === section);
   return { total: here.length, asking: here.filter((dive) => dive.state === "open" && diveBucket(dive.phase) === "you").length };
@@ -130,6 +130,8 @@ export type PhaseLine = {
   readonly clock: string | null;
   /** A quieter line under it, in the chat. */
   readonly hint: string | null;
+  /** The glyph before a line that is neither at work nor a warning, in place of the one its tone draws. */
+  readonly icon?: "talk";
 };
 
 /** How long a first question usually takes, from the click. T3 prepares a run for about 6 s first. */
@@ -140,11 +142,12 @@ const LONG_WAIT_S = 40;
 const delivered = (turn: DiveTurn): boolean => turn.kind !== "question" && turn.delivery.state === "sent";
 const secondsSince = (since: string, now: number): number => Math.max(0, Math.floor((now - Date.parse(since)) / 1000));
 const clockOf = (seconds: number): string => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-const line = (text: string, tone: PhaseLine["tone"], more: Partial<PhaseLine> = {}): PhaseLine => ({ text, tone, spins: false, clock: null, hint: null, ...more });
+export const waitClock = (since: string, now: number): string => clockOf(secondsSince(since, now));
+export const line = (text: string, tone: PhaseLine["tone"], more: Partial<PhaseLine> = {}): PhaseLine => ({ text, tone, spins: false, clock: null, hint: null, ...more });
 
 /**
  * What a dive in progress says of itself, which its row shows alone and its chat shows under the steps that are done.
- * `dive` is null for the instant between Rob's click and the server's answer. `now` is the time in milliseconds.
+ * `dive` is null for the instant between the user's click and the server's answer. `now` is the time in milliseconds.
  */
 export function phaseLine(dive: Pick<OpenDive, "phase" | "turns" | "since"> | null, now: number): PhaseLine {
   if (dive === null) return line("Starting a thread in T3", "muted", { spins: true, clock: clockOf(0) });
@@ -206,7 +209,7 @@ export function diveSteps(dive: Pick<OpenDive, "phase" | "turns"> | null): reado
 }
 
 /**
- * What follows one of Rob's messages in a chat's log, or null once T3 has it. A message is "sending" only while the
+ * What follows one of the user's messages in a chat's log, or null once T3 has it. A message is "sending" only while the
  * app is sending it. Behind a failed one, or to a thread T3 lost, it is not sent. Before the thread exists it waits for
  * the thread.
  */
@@ -216,7 +219,7 @@ export function turnNote(turn: Exclude<DiveTurn, { readonly kind: "question" }>,
   return phase.kind === "starting" || phase.kind === "start_failed" ? "waiting for the thread" : "sending";
 }
 
-/** How a landing tells of Rob's messages that missed it: refused or never sent, being sent, or not known. */
+/** How a landing tells of the user's messages that missed it: refused or never sent, being sent, or not known. */
 const MISSED = {
   unsent: { line: " Your words were not sent.", title: "A dive landed before your words were sent" },
   sending: { line: " Your words were still on their way to T3.", title: "A dive landed while your words were on their way to T3" },
@@ -224,7 +227,7 @@ const MISSED = {
 } as const;
 
 /**
- * What a landing tells Rob of his words that never reached its agent, or null when none missed it: the live region's
+ * What a landing tells the user of their words that never reached its agent, or null when none missed it: the live region's
  * line, and a notice that quotes them. `waiting` are the turns the last view showed as not sent, `unseen` the messages
  * the server took that no view showed, and `draft` the words left in the tucked chat. Behind a message T3 refused,
  * nothing is sent. A message no view showed may have reached the agent or not, and the window claims neither. A draft
@@ -246,12 +249,12 @@ export function missedLanding(
 
 // ---- what changed between two readings ----
 
-/** Something about a dive that Rob should hear of, since it changed under him without a click. */
+/** Something about a dive that the user should hear of, since it changed under them without a click. */
 export type DiveNews =
   /** The agent asked a question, or another one. */
   | { readonly kind: "asked"; readonly dive: OpenDive }
   | { readonly kind: "landed"; readonly dive: LandedDive }
-  /** The dive now waits on Rob to look at what went wrong. */
+  /** The dive now waits on the user to look at what went wrong. */
   | { readonly kind: "trouble"; readonly dive: OpenDive };
 
 /** What changed between two readings of one item's dives, in the order of the later reading. A dive first seen landed is no news. */

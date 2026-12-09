@@ -1,6 +1,6 @@
 import type { KeyboardEvent } from "react";
 
-/** Up and down move between the rows `selector` matches, for lists Rob scans with the keyboard. */
+/** Up and down move between the rows `selector` matches, for lists the user scans with the keyboard. */
 export function arrowFocus(e: KeyboardEvent<HTMLElement>, selector: string): HTMLElement | null {
   if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return null;
   const rows = [...e.currentTarget.querySelectorAll<HTMLElement>(selector)];

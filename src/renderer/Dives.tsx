@@ -1,5 +1,5 @@
-import { Check, ChevronDown, ChevronRight, CircleAlert, ExternalLink, MessageCircleQuestionMark, RotateCcw, Trash2, TriangleAlert, X } from "lucide-react";
-import { createContext, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { Check, ChevronDown, ChevronRight, CircleAlert, ExternalLink, MessageCircleQuestionMark, MessagesSquare, RotateCcw, Trash2, TriangleAlert, X } from "lucide-react";
+import { createContext, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type Ref, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -10,16 +10,18 @@ import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { Hint, TooltipAction, TooltipLabel } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
-import { diveActions, diveSpotText } from "../core/machines";
-import { FOLD_SECTIONS, SECTION_HEADING, type DiveFrom, type DiveN, type DiveSpot, type DiveView, type FoldId, type ItemView, type ReviewView, type RobAction, type SectionId } from "../core/types";
+import { diveActions, selectedIn } from "../core/machines";
+import { FOLD_SECTIONS, SECTION_HEADING, type DiveFrom, type DiveN, type DiveSpot, type DiveView, type FoldId, type ItemView, type ReviewView, type UserAction, type SectionId } from "../core/types";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import { arrowFocus } from "./arrowFocus";
-import { sendOnChord } from "./Composer";
+import { sendOnChord } from "./sendOnChord";
 import { draftsOf, ENDED_TITLE, stranded } from "./diveDrafts";
 import { diveNews, diveSpot, diveSteps, diveTarget, diveTree, hasClock, missedLanding, nestedIn, phaseLine, quoteLine, quoteOf, turnNote, type DiveNode, type DiveTarget, type LandedDive, type OpenDive, type PhaseLine } from "./divePage";
+import type { Commenting } from "./chainPage";
+import { useSay } from "./hooks";
 import { Markdown } from "./Markdown";
-import { failedTitle, type Notice } from "./notice";
+import { failedTitle, NEWS_MS, type Notice } from "./notice";
 import { CodeBox, PathText, Prose } from "./page";
 import { Tag } from "./status";
 import type { Act } from "./Threads";
@@ -42,7 +44,7 @@ type Picked = {
 };
 
 /** What holds no words of the item or of a dive, wherever it sits in a section. */
-const NO_WORDS = "button, [data-no-dive], .sr-only";
+export const NO_WORDS = "button, [data-no-dive], .sr-only";
 
 const elementOf = (node: Node): Element | null => (node instanceof Element ? node : node.parentElement);
 
@@ -155,7 +157,7 @@ function readDiffSelection(range: Range, start: Element): Picked | null {
 // ---- where the pill and the chat sit ----
 
 /** A place on the item page or in the viewer's diff, in pixels from the frame it sits in: a top edge, and the x the thing is centred on. */
-type Place = { readonly top: number; readonly x: number };
+export type Place = { readonly top: number; readonly x: number };
 
 /** The gap between a selection or a row and what opens off it. */
 const GAP = 6;
@@ -164,7 +166,7 @@ const EDGE = 8;
 /** The room under a selection that the pill needs, or it goes above. */
 const ROOM = 40;
 
-function placeUnder(box: DOMRect, root: HTMLElement): Place {
+export function placeUnder(box: DOMRect, root: HTMLElement): Place {
   const frame = root.getBoundingClientRect();
   return { top: box.bottom - frame.top + GAP, x: box.left + box.width / 2 - frame.left };
 }
@@ -189,11 +191,34 @@ function pillPlace(box: DOMRect, root: HTMLElement): Place & { readonly above: b
   return { ...placeUnder(box, root), top: above ? box.top - frame.top - GAP : box.bottom - frame.top + GAP, above };
 }
 
+/** Whether any of an element shows in the page's scroller, so news of it needs no notice. */
+export function inView(el: Element | null | undefined): boolean {
+  const box = el?.getBoundingClientRect();
+  const view = el?.closest("[data-page-scroll]")?.getBoundingClientRect();
+  return box !== undefined && view !== undefined && box.bottom > view.top && box.top < view.bottom;
+}
+
+/** Paints the words a dive's chat or a comment's box is about, or takes the paint away. */
+export function paint(layer: "dive" | "comment" | "chain", words: readonly Range[] | null): void {
+  if (!("highlights" in CSS)) return;
+  if (words === null) CSS.highlights.delete(layer);
+  else CSS.highlights.set(layer, new Highlight(...words));
+}
+
+/** Puts the caret in a box once it has its place, and moves the scroller just enough to show what holds the box whole. */
+export function useCaret(box: RefObject<HTMLTextAreaElement | null>, placed: boolean, holder: string): void {
+  useLayoutEffect(() => {
+    if (!placed) return;
+    box.current?.focus({ preventScroll: true });
+    box.current?.closest(holder)?.scrollIntoView({ block: "nearest" });
+  }, [box, placed, holder]);
+}
+
 /** Draws what belongs where the selection was: in place on the item page, or in the viewer through a portal. */
-const where = (node: ReactNode, surface: HTMLElement | null): ReactNode => (surface === null ? node : createPortal(node, surface));
+export const where = (node: ReactNode, surface: HTMLElement | null): ReactNode => (surface === null ? node : createPortal(node, surface));
 
 /** Keeps something `width` wide and centred on `x` inside the page's sides, and answers its left edge. */
-function useLeft(x: number, pad: number): { readonly ref: Ref<HTMLDivElement>; readonly left: number | null } {
+export function useLeft(x: number, pad: number): { readonly ref: RefObject<HTMLDivElement | null>; readonly left: number | null } {
   const el = useRef<HTMLDivElement>(null);
   const [left, setLeft] = useState<number | null>(null);
   useLayoutEffect(() => {
@@ -205,11 +230,14 @@ function useLeft(x: number, pad: number): { readonly ref: Ref<HTMLDivElement>; r
   return { ref: el, left };
 }
 
+/** A press on the pill keeps the selection painted, so the button takes neither the focus nor the selection. */
+const keepSelection = { onPointerDown: (e: { preventDefault(): void }) => e.preventDefault(), onMouseDown: (e: { preventDefault(): void }) => e.preventDefault() };
+
 /**
- * The button a selection gets, in a tooltip's look, beside the words and never over them. It takes no focus, so the
- * selection stays painted while Rob reaches for it.
+ * The two buttons a selection gets, Dive deeper and Comment, in a tooltip's look, beside the words and never over them.
+ * They take no focus, so the selection stays painted while the user reaches for them.
  */
-function DivePill({ at, target, onStart }: { at: Place & { readonly above: boolean }; target: DiveTarget; onStart: () => void }) {
+function SelectionPill({ at, target, onStart, onComment }: { at: Place & { readonly above: boolean }; target: DiveTarget; onStart: () => void; onComment: () => void }) {
   const { ref, left } = useLeft(at.x, EDGE);
   return (
     <div
@@ -222,9 +250,13 @@ function DivePill({ at, target, onStart }: { at: Place & { readonly above: boole
       data-pill-parent={target.parent ?? undefined}
     >
       <TooltipLabel>
-        <TooltipAction alone tabIndex={-1} aria-keyshortcuts="D" onPointerDown={(e) => e.preventDefault()} onMouseDown={(e) => e.preventDefault()} onClick={onStart}>
+        <TooltipAction first tabIndex={-1} aria-keyshortcuts="D" {...keepSelection} onClick={onStart} data-pill-dive>
           Dive deeper
           <Kbd tone="inverse">D</Kbd>
+        </TooltipAction>
+        <TooltipAction tabIndex={-1} aria-keyshortcuts="C" {...keepSelection} onClick={onComment} data-pill-comment>
+          Comment
+          <Kbd tone="inverse">C</Kbd>
         </TooltipAction>
       </TooltipLabel>
     </div>
@@ -233,8 +265,11 @@ function DivePill({ at, target, onStart }: { at: Place & { readonly above: boole
 
 // ---- what the layer gives the page ----
 
-/** What the item page asks of the dive layer from outside it: `D` starts a dive from the selection, if there is one. */
-export type DiveHandle = { start(): boolean };
+/**
+ * What the item page asks of the dive layer from outside it: `D` starts a dive from the selection, and `C` a comment.
+ * Each answers false when there is no selection to start from.
+ */
+export type DiveHandle = { start(): boolean; comment(): boolean };
 
 type Ops = {
   /** Opens the dive's chat under its row, or tucks it away when it is the one open. */
@@ -256,7 +291,7 @@ type Layer = {
   readonly now: number;
   /** The dive whose chat is open. */
   readonly chatOn: DiveN | null;
-  /** The folds Rob opened or shut on this visit. */
+  /** The folds the user opened or shut on this visit. */
   readonly folds: ReadonlyMap<DiveN, boolean>;
   /** The dives that landed a moment ago. */
   readonly fresh: ReadonlySet<DiveN>;
@@ -269,21 +304,22 @@ type Layer = {
 
 const LayerContext = createContext<Layer | null>(null);
 
-const TONE: Record<PhaseLine["tone"], string> = { muted: "text-fg-muted", accent: "text-fg", warning: "text-warning", danger: "text-danger" };
+export const TONE: Record<PhaseLine["tone"], string> = { muted: "text-fg-muted", accent: "text-fg", warning: "text-warning", danger: "text-danger" };
 
 /** The glyph before a dive's line, so no state is said by colour alone. */
-function LineIcon({ line }: { line: PhaseLine }) {
+export function LineIcon({ line }: { line: PhaseLine }) {
   if (line.spins) return <Spinner aria-hidden className="mt-0.5 size-3.5 shrink-0 text-fg-muted" />;
+  if (line.icon === "talk") return <MessagesSquare aria-hidden className="mt-0.5 size-3.5 shrink-0 text-fg-muted" />;
   if (line.tone === "accent") return <MessageCircleQuestionMark aria-hidden className="mt-0.5 size-3.5 shrink-0 text-accent" />;
   if (line.tone === "danger") return <CircleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0 text-danger" />;
   return <TriangleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0 text-warning" />;
 }
 
-function OpenInT3({ link, name, icon = false }: { link: string; name: string; icon?: boolean }) {
+export function OpenInT3({ link, name, icon = false, ...props }: { link: string; name: string; icon?: boolean } & ComponentProps<typeof Button>) {
   const anchor = <a href={link} target="_blank" rel="noreferrer" />;
   if (!icon) {
     return (
-      <Button variant="ghost" size="xs" nativeButton={false} render={anchor} aria-label={`Open in T3, ${name}`} data-dive-open>
+      <Button variant="ghost" size="xs" nativeButton={false} render={anchor} aria-label={`Open in T3, ${name}`} {...props}>
         <ExternalLink aria-hidden />
         Open in T3
       </Button>
@@ -291,7 +327,7 @@ function OpenInT3({ link, name, icon = false }: { link: string; name: string; ic
   }
   return (
     <Hint label="Open in T3" side="top">
-      <Button variant="ghost" size="icon-xs" nativeButton={false} render={anchor} aria-label={`Open in T3, ${name}`} data-dive-open>
+      <Button variant="ghost" size="icon-xs" nativeButton={false} render={anchor} aria-label={`Open in T3, ${name}`} {...props}>
         <ExternalLink aria-hidden />
       </Button>
     </Hint>
@@ -352,7 +388,7 @@ function DiveRow({ dive }: { dive: OpenDive }) {
               Retry
             </Button>
           )}
-          {dive.link !== null && <OpenInT3 link={dive.link} name={name} />}
+          {dive.link !== null && <OpenInT3 link={dive.link} name={name} data-dive-open />}
           {actions.discard && (
             <Button variant="ghost" size="xs" aria-label={`Discard ${name}`} onClick={(e) => layer.ops.discard(dive, e.currentTarget)} data-dive-discard>
               <X aria-hidden />
@@ -400,13 +436,13 @@ function DiveProgress({ dive, now }: { dive: OpenDive | null; now: number }) {
   );
 }
 
-/** Why a chat closed: Rob tucked it away, his answer was taken, its dive is over, or he threw its words away. */
+/** Why a chat closed: the user tucked it away, their answer was taken, its dive is over, or they threw its words away. */
 type Closed = "tuck" | "answered" | "over" | "discard";
 
 /**
- * The conversation with a dive's agent, open in the page where Rob asked. It shows what the dive is doing, then the
- * agent's question with its choices as buttons, and takes his words. It never throws his words away: when its dive
- * can take no more, the words stay in the box with the reason above them until he closes it.
+ * The conversation with a dive's agent, open in the page where the user asked. It shows what the dive is doing, then the
+ * agent's question with its choices as buttons, and takes their words. It never throws their words away: when its dive
+ * can take no more, the words stay in the box with the reason above them until they close it.
  */
 function DiveChat({
   dive,
@@ -429,7 +465,7 @@ function DiveChat({
   quote: string;
   at: Place;
   now: number;
-  /** The words Rob left in this dive's box earlier in the visit. */
+  /** The words the user left in this dive's box earlier in the visit. */
   draft: string;
   /** The chat is on its way out and takes nothing more. */
   closing: boolean;
@@ -452,7 +488,7 @@ function DiveChat({
   const [sending, setSending] = useState(0);
   /** The question a send has started for, whose choices are off until the item is read again. */
   const [answering, setAnswering] = useState<number | null>(null);
-  /** Rob answered the open question and the server took it, so the chat closes once nothing else is in it. */
+  /** The user answered the open question and the server took it, so the chat closes once nothing else is in it. */
   const [answered, setAnswered] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
   const { ref: panel, left } = useLeft(at.x, 0);
@@ -472,11 +508,7 @@ function DiveChat({
 
   // Once it has its place, the caret starts in the box and the scroller moves just enough to show the chat whole.
   const placed = left !== null;
-  useLayoutEffect(() => {
-    if (!placed) return;
-    box.current?.focus({ preventScroll: true });
-    box.current?.closest("[data-dive-chat]")?.scrollIntoView({ block: "nearest" });
-  }, [placed]);
+  useCaret(box, placed, "[data-dive-chat]");
   // With no thread the box is off, so Retry keeps the focus until the dive starts again and Retry goes. The box takes
   // it then, or it would fall to the page.
   const lacked = useRef(noThread);
@@ -498,7 +530,7 @@ function DiveChat({
     onDraft(next);
     if (next !== "") setAnswered(false);
   };
-  /** The caret goes back to the box when the control Rob pressed is about to switch off, or the focus falls to the page. */
+  /** The caret goes back to the box when the control the user pressed is about to switch off, or the focus falls to the page. */
   const holdFocus = () => box.current?.focus({ preventScroll: true });
   const send = async (words: string, replyTo: number | null) => {
     const body = words.trim();
@@ -543,7 +575,7 @@ function DiveChat({
         <h2 id={heading} className="min-w-0 flex-1 text-sm font-semibold">
           Dive deeper
         </h2>
-        {dive !== null && dive.link !== null && <OpenInT3 link={dive.link} name={`dive on "${quoteLine(quote)}"`} icon />}
+        {dive !== null && dive.link !== null && <OpenInT3 link={dive.link} name={`dive on "${quoteLine(quote)}"`} icon data-dive-open />}
         {dive !== null && actions?.discard === true && !stopped && (
           <Button variant="ghost" size="xs" onClick={onDiscard} data-chat-discard>
             Discard
@@ -663,17 +695,20 @@ function DiveChat({
 
 // ---- a landed dive ----
 
-/** Where in the review's diff a dive's words were selected, with the file's diff a click away while the diff changes it. */
-function FromDiff({ spot }: { spot: DiveSpot }) {
+/**
+ * Where in the review's diff a dive's or a chain's words were selected, with the file's diff a click away while the
+ * diff changes it.
+ */
+export function FromDiff({ spot }: { spot: DiveSpot }) {
   const layer = useContext(LayerContext);
   if (layer === null) return null;
   return (
-    <div className="flex min-w-0 items-center gap-2" data-no-dive data-dive-from-diff={spot.file}>
+    <div className="flex min-w-0 items-center gap-2" data-no-dive data-from-diff={spot.file}>
       <p className="min-w-0 flex-1 text-xs text-fg-muted wrap-anywhere">
-        <Prose text={`Selected in ${diveSpotText(spot)}.`} />
+        <Prose text={`${selectedIn(spot)}.`} />
       </p>
       {layer.changed.has(spot.file) && (
-        <Button size="xs" aria-pressed={layer.viewing === spot.file} onClick={() => layer.ops.diff(spot.file)} data-dive-spot-open={spot.file}>
+        <Button size="xs" aria-pressed={layer.viewing === spot.file} onClick={() => layer.ops.diff(spot.file)} data-spot-open={spot.file}>
           Full diff
         </Button>
       )}
@@ -685,7 +720,7 @@ function FromDiff({ spot }: { spot: DiveSpot }) {
 const holdsOpen = (nodes: readonly DiveNode[]): boolean => nodes.some((node) => node.dive.state === "open" || holdsOpen(node.nested));
 
 /**
- * A landed dive: one row while shut, with its topic and the start of its answer. Open, it shows the words Rob selected,
+ * A landed dive: one row while shut, with its topic and the start of its answer. Open, it shows the words the user selected,
  * the answer, the detail and the code it points at, and then the dives nested in it. A selection inside its body starts
  * a dive nested in this one.
  */
@@ -726,7 +761,7 @@ function DiveFold({ node, depth }: { node: DiveNode & { readonly dive: LandedDiv
               )}
             </CollapsibleTrigger>
           </div>
-          {dive.link !== null && <OpenInT3 link={dive.link} name={`dive "${topic}"`} icon />}
+          {dive.link !== null && <OpenInT3 link={dive.link} name={`dive "${topic}"`} icon data-dive-open />}
           {!layer.settled && (
             <Hint label="Remove" side="top" align="end">
               <Button variant="ghost" size="icon-xs" aria-label={`Remove dive: ${topic}`} onClick={(e) => layer.ops.remove(dive, e.currentTarget)} data-dive-remove>
@@ -805,7 +840,7 @@ export function SectionDives({ section }: { section: SectionId }) {
 // ---- the layer ----
 
 /** The time in milliseconds, fresh each second while `active`. */
-function useSeconds(active: boolean): number {
+export function useSeconds(active: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!active) return;
@@ -832,12 +867,11 @@ type Chat = {
   readonly closing: boolean;
 };
 
-/** How long a chat takes to shrink into its row once Rob has answered. */
+/** How long a chat takes to shrink into its row once the user has answered. */
 const SHRINK_MS = 150;
 /** How long a fold that just landed keeps its ring. */
 const FRESH_MS = 2400;
-/** How long the notices that offer a way on stay: the one about a question, and the one that offers Undo. */
-const ASKED_MS = 8000;
+/** How long the notice that offers Undo stays. */
 const UNDO_NOTICE_MS = 6000;
 
 const foldOf = (section: SectionId): FoldId | null => FOLD_SECTIONS.find((fold) => fold === section) ?? null;
@@ -860,6 +894,7 @@ export function DiveLayer({
   onDiff,
   openFolds,
   onFold,
+  onComment,
   ref,
   children,
 }: {
@@ -868,7 +903,7 @@ export function DiveLayer({
   item: ItemView;
   act: Act;
   /** Sends an action and answers why the server refused it, or null. It raises no notice, since the chat shows the reason. */
-  tell: (action: RobAction) => Promise<string | null>;
+  tell: (action: UserAction) => Promise<string | null>;
   /** Reads the item again. */
   refresh: () => void;
   showNotice: (notice: Notice) => void;
@@ -877,6 +912,8 @@ export function DiveLayer({
   onDiff: (path: string) => void;
   openFolds: readonly FoldId[];
   onFold: (fold: FoldId, open: boolean) => void;
+  /** Opens a comment's box at the selection. */
+  onComment: (from: Commenting) => void;
   ref?: Ref<DiveHandle>;
   children: ReactNode;
 }) {
@@ -891,14 +928,14 @@ export function DiveLayer({
   const [chat, setChat] = useState<Chat | null>(null);
   const [folds, setFolds] = useState<ReadonlyMap<DiveN, boolean>>(new Map());
   const [fresh, setFresh] = useState<ReadonlySet<DiveN>>(new Set());
-  const [said, setSaid] = useState({ text: "", turn: 0 });
+  const [say, live] = useSay("data-dive-live");
   /** The dive a notice's Show is on its way to. */
   const [showing, setShowing] = useState<DiveN | null>(null);
 
   const chatDive = chat === null || chat.n === null ? undefined : dives.find((dive) => dive.n === chat.n);
   const now = useSeconds((chat !== null && chat.n === null && chat.failed === null) || dives.some((dive) => dive.state === "open" && hasClock(dive.phase)));
   /**
-   * Why the open chat's dive takes no more words. The chat keeps what Rob typed and says this above it. A dive the page
+   * Why the open chat's dive takes no more words. The chat keeps what the user typed and says this above it. A dive the page
    * leaves out reads as dropped once the page was read after it started, and as still to come before.
    */
   const over =
@@ -924,12 +961,12 @@ export function DiveLayer({
   const held = useRef(new Map<number, string>());
   /** The words of sends that wait for their chat's start, by chat. */
   const early = useRef(new Map<number, readonly string[]>());
-  /** What Rob left in each dive's box, kept for the review across its items' pages. */
+  /** What the user left in each dive's box, kept for the review across its items' pages. */
   const drafts = useRef(draftsOf(reviewId));
   /** The words in the open chat's box. */
   const box = useRef("");
   /**
-   * Rob's messages on their way to T3, by dive: how many of his words the dive showed at the first of them, and each
+   * The user's messages on their way to T3, by dive: how many of their words the dive showed at the first of them, and each
    * message's key and words. They are said to be sent only once the dive shows them all and T3 has each.
    */
   const sent = useRef(new Map<DiveN, { readonly base: number; readonly out: readonly { readonly key: string; readonly text: string }[] }>());
@@ -944,12 +981,6 @@ export function DiveLayer({
   const dismissed = useRef<string | null>(null);
   const offered = useRef(false);
 
-  const say = (text: string) => setSaid((before) => ({ text, turn: before.turn + 1 }));
-  const paint = (words: readonly Range[] | null) => {
-    if (!("highlights" in CSS)) return;
-    if (words === null) CSS.highlights.delete("dive");
-    else CSS.highlights.set("dive", new Highlight(...words));
-  };
   const focusDive = (n: DiveN): boolean => {
     const el = page.current?.querySelector<HTMLElement>(selectorOf(n));
     el?.focus({ preventScroll: true });
@@ -971,7 +1002,7 @@ export function DiveLayer({
     const start = open.n !== null ? { n: open.n } : answered.current.get(open.id);
     if (start === undefined) held.current.set(open.id, words);
     else if ("n" in start) {
-      // A page Rob left may have put a refused send's words there since the chat opened.
+      // A page the user left may have put a refused send's words there since the chat opened.
       const kept = drafts.current.get(start.n);
       drafts.current.set(start.n, { item: item.id, text: kept === undefined ? words : `${kept.text}\n${words}` });
     }
@@ -980,14 +1011,14 @@ export function DiveLayer({
   const closeChat = (why: Closed) => {
     const open = state.current.chat;
     if (open === null || open.closing) return;
-    paint(null);
+    paint("dive", null);
     const active = document.activeElement;
     // A control that went while it held the focus dropped it on the page, which still counts as in the chat.
     const inside = document.querySelector("[data-dive-chat]")?.contains(active) === true || ((active === null || active === document.body) && focused.current === open.n);
     const words = why === "tuck" ? box.current : "";
     if (words !== "") keep(open, words);
     // The focus goes to the dive's row, or to its fold once it has landed, and nothing scrolls. A chat in the viewer
-    // gives it back to the diff Rob was reading, since the row may sit in a fold he has shut.
+    // gives it back to the diff the user was reading, since the row may sit in a fold they have shut.
     if (inside && open.surface !== null) open.surface.closest<HTMLElement>("[data-viewer-body]")?.focus({ preventScroll: true });
     else if (open.n !== null && inside && !focusDive(open.n)) focusNext.current = open.n;
     box.current = "";
@@ -1018,7 +1049,7 @@ export function DiveLayer({
   );
 
   const begin = (from: Picked & { readonly at: Place }) => {
-    paint(from.words);
+    paint("dive", from.words);
     document.getSelection()?.removeAllRanges();
     setPicked(null);
     const frame = from.surface ?? page.current;
@@ -1060,7 +1091,7 @@ export function DiveLayer({
     const n = open.n ?? (await starts.current.get(open.id)) ?? null;
     early.current.delete(open.id);
     if (n === null) return "The dive didn't start, so these words were not sent.";
-    const action: RobAction = { kind: "answer_dive", dive: n, key: crypto.randomUUID(), text, replyTo };
+    const action: UserAction = { kind: "answer_dive", dive: n, key: crypto.randomUUID(), text, replyTo };
     // Each send joins the ones on their way, so a second send made before the view shows the first is waited for too.
     // Only words are counted, since a Retry of a lost thread takes the agent's questions and the retries away.
     const dive = state.current.dives.find((other) => other.n === n);
@@ -1078,8 +1109,8 @@ export function DiveLayer({
     }
     // The landing's notice quoted these words already.
     if (told) return refused;
-    // A chat Rob closed while its send was on the way can't take the words back, so the notice quotes them. A dive that
-    // still takes words keeps them as its draft too, unless Rob has its chat open again, whose box would write over it.
+    // A chat the user closed while its send was on the way can't take the words back, so the notice quotes them. A dive that
+    // still takes words keeps them as its draft too, unless the user has its chat open again, whose box would write over it.
     if (state.current.chat?.id !== open.id) {
       const live = state.current.dives.some((other) => other.n === n && other.state === "open");
       if (live && state.current.chat?.n !== n) {
@@ -1089,6 +1120,15 @@ export function DiveLayer({
       showNotice({ title: failedTitle(action), detail: `${refused}\n${text}` });
     }
     return refused;
+  };
+
+  /** Hands the selection to the chain layer, with the chat tucked away so only one box is open at a time. */
+  const comment = (from: Picked) => {
+    if (state.current.chat !== null) closeChat("tuck");
+    const box = boxOf(from);
+    document.getSelection()?.removeAllRanges();
+    setPicked(null);
+    onComment({ section: from.target.section, diff: from.diff, quote: from.quote, box, surface: from.surface, words: from.words });
   };
 
   // ---- what the rows and folds do ----
@@ -1182,7 +1222,7 @@ export function DiveLayer({
     setShowing(null);
   });
 
-  // ---- what changed under Rob ----
+  // ---- what changed under the user ----
 
   /** Takes the drafts no dive takes now. Words left in a tucked chat whose dive takes no more would have nowhere to show. */
   const takeStranded = (): Map<DiveN, string> => {
@@ -1216,7 +1256,7 @@ export function DiveLayer({
     for (const news of diveNews(was, dives)) {
       const { dive } = news;
       if (news.kind === "landed") {
-        // A landing takes the dive's log and its chat with it, so words that never reached the agent would go without a word to Rob.
+        // A landing takes the dive's log and its chat with it, so words that never reached the agent would go without a word to the user.
         const earlier = was.find((other) => other.n === dive.n);
         const shownWords = earlier?.state === "open" ? earlier.turns.filter((turn) => turn.kind === "words") : [];
         const waiting = shownWords.filter((turn) => turn.delivery.state !== "sent");
@@ -1244,10 +1284,8 @@ export function DiveLayer({
           continue;
         }
         say(`A dive in ${SECTION_HEADING[dive.section]} has a question.`);
-        const row = page.current?.querySelector(`[data-dive-row="${dive.n}"]`)?.getBoundingClientRect();
-        const view = page.current?.closest("[data-page-scroll]")?.getBoundingClientRect();
-        if (row !== undefined && view !== undefined && row.bottom > view.top && row.top < view.bottom) continue;
-        showNotice({ title: `A dive in ${SECTION_HEADING[dive.section]} has a question`, detail: words, tone: "info", ms: ASKED_MS, action: { label: "Show", run: () => show(dive.n) } });
+        if (inView(page.current?.querySelector(`[data-dive-row="${dive.n}"]`))) continue;
+        showNotice({ title: `A dive in ${SECTION_HEADING[dive.section]} has a question`, detail: words, tone: "info", ms: NEWS_MS, action: { label: "Show", run: () => show(dive.n) } });
       }
     }
     tellLeft();
@@ -1338,20 +1376,26 @@ export function DiveLayer({
       document.removeEventListener("keydown", onKeyDown);
     };
   }, [settled]);
-  // A screen reader is told once on each item page that a selection can start a dive.
+  // A screen reader is told once on each item page that a selection can start a dive or a comment.
   useEffect(() => {
     if (picked === null || offered.current) return;
     offered.current = true;
-    say("Dive deeper is available. Press D.");
+    say("Dive deeper and Comment are available. Press D or C.");
   }, [picked]);
   // The painted selection goes with the page.
-  useEffect(() => () => paint(null), []);
+  useEffect(() => () => paint("dive", null), []);
 
   useImperativeHandle(ref, () => ({
     start: () => {
       const from = state.current.picked ?? read();
       if (from === null) return false;
       begin(from);
+      return true;
+    },
+    comment: () => {
+      const from = state.current.picked ?? read();
+      if (from === null) return false;
+      comment(from);
       return true;
     },
   }));
@@ -1370,7 +1414,7 @@ export function DiveLayer({
       data-item-page={item.id}
     >
       <LayerContext.Provider value={layer}>{children}</LayerContext.Provider>
-      {picked !== null && !settled && where(<DivePill at={picked.at} target={picked.target} onStart={() => begin(picked)} />, picked.surface)}
+      {picked !== null && !settled && where(<SelectionPill at={picked.at} target={picked.target} onStart={() => begin(picked)} onComment={() => comment(picked)} />, picked.surface)}
       {chat !== null &&
         where(
         <DiveChat
@@ -1402,10 +1446,7 @@ export function DiveLayer({
         />,
           chat.surface,
         )}
-      <p aria-live="polite" className="sr-only" data-no-dive data-dive-live>
-        {said.text}
-        {said.turn % 2 === 1 ? " " : ""}
-      </p>
+      {live}
     </div>
   );
 }

@@ -79,7 +79,7 @@ describe("update routes", () => {
     expect((await call("POST", "/v1/ui/update/install")).status).toBe(409);
   });
 
-  test("automatic downloads are on until Rob turns them off, and the main process hears of it", async () => {
+  test("automatic downloads are on until the user turns them off, and the main process hears of it", async () => {
     const heard: boolean[] = [];
     const app = await startServer({
       home: mkdtempSync(join(tmpdir(), "ra-update-")),

@@ -1,0 +1,204 @@
+/**
+ * Comment chains: the user's words about a selection, an item or the whole review, and every reply to them. This is the
+ * part of the `Reviews` service that knows chains. `Reviews` owns the queue, the events and the reading of git, and
+ * hands them in. Nothing here talks to T3: a request goes in a round (`rounds.ts`), and an Ask to the chain's own thread
+ * (`asks.ts`), and Discuss in T3 starts a disposable thread (`disposables.ts`). A chain's rows store facts only, and `chainState` derives its state on each read.
+ */
+import { readInOf, SETTLED_REFUSAL, WORDS_MAX, type TipReading } from "./dives";
+import { chainRound, chainState, disposableThread } from "./machines";
+import type { ChainRow, ProjectRow, Store } from "./store";
+import {
+  DIVE_QUOTE_MAX,
+  fail,
+  ok,
+  type AgentDiscuss,
+  type AskStatus,
+  type ChainAnchor,
+  type ChainFrom,
+  type ChainN,
+  type ChainView,
+  type ItemContent,
+  type ItemId,
+  type ListedChain,
+  type Result,
+  type ReviewId,
+  type ReviewSummary,
+  type RoundN,
+  type RoundStatus,
+  type UserAction,
+} from "./types";
+
+/** What a chain's words that are empty or too long are refused with, the user's and the author's alike. */
+export const WORDS_USAGE = `words in a chain are 1 to ${WORDS_MAX.toLocaleString("en-GB")} characters`;
+export const ITEM_GONE = "This chain's item was removed from the review, so the chain takes no more words.";
+
+/** What `review context` tells a chain's own thread of its chain, an Ask's or a disposable one. `titles` names the review's items by id. */
+export function agentChainOf(chain: ChainRow, tip: TipReading, titles: ReadonlyMap<ItemId, string>): AgentDiscuss {
+  const { anchor } = chain;
+  const gone = chain.goneAt !== null;
+  return {
+    n: chain.n,
+    about: anchor,
+    itemTitle: anchor.kind === "review" || gone ? null : (titles.get(anchor.item) ?? null),
+    entries: chain.facts.entries,
+    gone,
+    readIn: readInOf(tip),
+  };
+}
+
+/** The sent round of a chain's latest request, and how it stands. Null while that request waits in the open round, or the chain has none. */
+function roundOf(chain: ChainRow, rounds: ReadonlyMap<RoundN, RoundStatus>): ChainView["round"] {
+  const round = chainRound(chain.facts.entries);
+  const status = round === null ? null : (rounds.get(round) ?? null);
+  return round === null || status === null ? null : { n: round, status };
+}
+
+/** What the chains need of the service they are part of. */
+export type ChainsHost = {
+  readonly store: Store;
+  readonly now: () => Date;
+  /** Tells the window a review changed. No list shows a chain, so the lists are told nothing. */
+  readonly changed: (review: ReviewId) => void;
+  /** Reads git for a review now. */
+  readonly tip: (review: ReviewSummary, project: ProjectRow) => Promise<TipReading>;
+  /** An item's words as the review has them now, or null for an item it doesn't have. */
+  readonly item: (review: ReviewId, item: ItemId) => ItemContent<unknown> | null;
+};
+
+type ChainAction = Extract<UserAction, { readonly kind: "request_chain" | "approve_chain" | "withdraw_chain" }>;
+
+/** Words for a chain, trimmed, or null when there are none or too many. */
+export const wordsOf = (text: string): string | null => {
+  const words = text.trim();
+  return words === "" || words.length > WORDS_MAX ? null : words;
+};
+
+export class Chains {
+  readonly #host: ChainsHost;
+  readonly #store: Store;
+
+  constructor(host: ChainsHost) {
+    this.#host = host;
+    this.#store = host.store;
+  }
+
+  #at(): string {
+    return this.#host.now().toISOString();
+  }
+
+  /**
+   * The chains of an item's page, or with `item` null those of the overview, which are about the whole review, by
+   * number, picked from `rows`, every chain of the review. Each is read against how the review's rounds stand, how its
+   * Asks stand, and the items its commits touched. A chain whose item was removed shows on no later item of the same id.
+   */
+  views(
+    rows: readonly ChainRow[],
+    item: ItemId | null,
+    rounds: ReadonlyMap<RoundN, RoundStatus>,
+    ask: (chain: ChainRow) => ChainView["ask"],
+    alsoChanged: (chain: ChainN) => ChainView["alsoChanged"],
+  ): ChainView[] {
+    const shown = rows.filter(({ anchor, goneAt }) => (item === null ? anchor.kind === "review" : anchor.kind !== "review" && anchor.item === item && goneAt === null));
+    return shown.map((chain): ChainView => {
+      const { n, anchor, facts, createdAt } = chain;
+      const round = roundOf(chain, rounds);
+      const asked = ask(chain);
+      return {
+        n,
+        anchor,
+        state: chainState(facts, round?.status ?? null, asked?.status ?? null),
+        entries: facts.entries,
+        round,
+        ask: asked,
+        discuss: disposableThread(chain.discuss),
+        createdAt,
+        alsoChanged: alsoChanged(n),
+      };
+    });
+  }
+
+  /**
+   * Every chain about an item as the Comments page lists it, by number, picked from `rows`, every chain of the review.
+   * A chain whose item was removed is listed too, and says so. Each state is read as `views` reads it.
+   */
+  listed(rows: readonly ChainRow[], rounds: ReadonlyMap<RoundN, RoundStatus>, ask: (chain: ChainRow) => AskStatus | null): ListedChain[] {
+    return rows.flatMap((chain): ListedChain[] => {
+      const { n, anchor, facts, goneAt } = chain;
+      if (anchor.kind === "review") return [];
+      return [{ n, anchor, state: chainState(facts, roundOf(chain, rounds)?.status ?? null, ask(chain)), entries: facts.entries, gone: goneAt !== null }];
+    });
+  }
+
+  /**
+   * The user's start of a chain, with their first words as a request in the open round, as an Ask that `Asks` then
+   * sends, or as a plain comment that a disposable thread then discusses. `Reviews` runs it in the review's queue. A
+   * start posted twice makes two chains.
+   */
+  async start(review: ReviewSummary, project: ProjectRow, from: ChainFrom, kind: "request" | "ask" | "comment"): Promise<Result<{ readonly chain: ChainN }>> {
+    const id = review.id;
+    if (review.settledAt !== null) return fail("invalid_action", SETTLED_REFUSAL);
+    const text = wordsOf(from.text);
+    if (text === null) return fail("usage", WORDS_USAGE);
+    const anchor = await this.#checked(review, project, from.about);
+    if (!anchor.ok) return anchor;
+    const at = this.#at();
+    const n = this.#store.transaction(() => this.#store.insertChain(id, anchor.data, { kind, text }, at));
+    this.#host.changed(id);
+    return ok({ chain: n });
+  }
+
+  /** What a chain is about, once the review is found to have it, with the selection trimmed. */
+  async #checked(review: ReviewSummary, project: ProjectRow, about: ChainAnchor): Promise<Result<ChainAnchor>> {
+    const id = review.id;
+    if (about.kind === "review") return ok(about);
+    const noItem = fail("not_found", `review ${id} has no item ${about.item}`);
+    if (this.#host.item(id, about.item) === null) return noItem;
+    if (about.kind === "item") return ok(about);
+    const quote = about.quote.trim();
+    if (quote === "" || quote.length > DIVE_QUOTE_MAX) return fail("usage", `a chain's selection is 1 to ${DIVE_QUOTE_MAX.toLocaleString("en-GB")} characters`);
+    if (about.kind === "section") return ok({ ...about, quote });
+    const { file, lines } = about.diff;
+    if (lines !== null && lines.from > lines.to) return fail("usage", `a chain's lines run from the first to the last, and ${lines.from} is after ${lines.to}`);
+    const tip = await this.#host.tip(review, project);
+    if (tip.git.kind !== "ok") return fail("git_unavailable", tip.git.reason);
+    if (!tip.files.some((change) => change.path === file)) return fail("invalid_action", `The review's diff no longer changes ${file}, so no chain can start from it.`);
+    // An agent may have removed the item while git answered.
+    return this.#host.item(id, about.item) === null ? noItem : ok({ ...about, quote });
+  }
+
+  /** One of the user's actions on a chain. `Reviews` runs it in the review's queue, and has refused a settled review. */
+  act(review: ReviewSummary, action: ChainAction): Result<null> {
+    const id = review.id;
+    const row = this.#store.chain(id, action.chain);
+    if (row === null) return fail("not_found", `review ${id} has no chain ${action.chain}`);
+    switch (action.kind) {
+      case "request_chain": {
+        if (row.goneAt !== null) return fail("invalid_action", ITEM_GONE);
+        const text = wordsOf(action.text);
+        if (text === null) return fail("usage", WORDS_USAGE);
+        const at = this.#at();
+        this.#store.transaction(() => {
+          this.#store.insertChainEntry(id, row.n, { kind: "request", text }, at);
+          this.#store.setChainApproved(id, row.n, null);
+        });
+        break;
+      }
+      case "approve_chain": {
+        if (row.facts.approvedAt !== null) return ok(null);
+        this.#store.setChainApproved(id, row.n, this.#at());
+        break;
+      }
+      case "withdraw_chain": {
+        if (this.#store.withdrawChain(id, row.n) === 0) return fail("invalid_action", `Chain ${row.n} has no request in the open round.`);
+        break;
+      }
+    }
+    this.#host.changed(id);
+    return ok(null);
+  }
+
+  /** Stamps the chains of removed items, inside the caller's transaction. They are kept, and show on no later item of the same id. */
+  itemsRemoved(id: ReviewId, items: readonly ItemId[], at: string): void {
+    for (const item of items) this.#store.setChainsItemGone(id, item, at);
+  }
+}

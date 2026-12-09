@@ -1,18 +1,19 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
-import { Toast } from "@/components/ui/toast";
+import { Toast, ToastStack } from "@/components/ui/toast";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { AppAbout } from "../core/about";
 import type { AppUpdateState } from "../core/appUpdate";
 import { applyPrefs, NO_PREFS, type UiPrefs, type UiPrefsPatch } from "../core/prefs";
 import type { Result, ReviewId, ReviewListing, ReviewSummary } from "../core/types";
 import type { Api } from "./api";
+import { SETTLED_TITLE, takeCommentDrafts } from "./chainDrafts";
 import { ENDED_TITLE, takeDrafts } from "./diveDrafts";
 import { HomeOverview } from "./Home";
 import { useWiderThan } from "./hooks/use-mobile";
 import { usePaneWidth, type PaneLimits } from "./hooks/use-pane-width";
 import { NewReviewDialog } from "./NewReview";
-import { failedTitle, type Notice } from "./notice";
+import { failedTitle, worktreeNotice, type Notice } from "./notice";
 import { alertsBetween, raise } from "./notify";
 import { ReviewWorkspace, type Page } from "./ReviewWorkspace";
 import { SettingsDialog } from "./Settings";
@@ -27,19 +28,38 @@ const SIDEBAR_NARROW: PaneLimits = { ...SIDEBAR_WIDE, fallback: 248 };
 /**
  * What the window shows. An open review keeps its page while the sidebar shows the home list, so going back to pick
  * another one doesn't throw away the one on screen. There are no URLs: the window's hash carried its token and is gone.
+ * `back` is the window's own history of the review's pages, oldest first, which Back steps through.
  */
-type Nav = { readonly kind: "home" } | { readonly kind: "review"; readonly id: ReviewId; readonly panel: "review" | "home"; readonly page: Page };
+type Nav = { readonly kind: "home" } | { readonly kind: "review"; readonly id: ReviewId; readonly panel: "review" | "home"; readonly page: Page; readonly back: readonly Page[] };
+
+/** How many pages Back can step through. */
+const BACK_MAX = 50;
+const samePage = (a: Page, b: Page): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+/** The review's next page, after the one it shows in its history, or in its place with `replace`. Showing the page it shows changes no history. */
+function toPage(at: Nav, id: ReviewId, page: Page, replace: boolean): Nav {
+  if (at.kind !== "review" || at.id !== id) return at;
+  const back = replace || samePage(at.page, page) ? at.back : [...at.back, at.page].slice(-BACK_MAX);
+  return { ...at, panel: "review", page, back };
+}
+
+/** The page the review showed before, with the history up to it. */
+function backPage(at: Nav, id: ReviewId): Nav {
+  if (at.kind !== "review" || at.id !== id) return at;
+  const page = at.back.at(-1);
+  return page === undefined ? at : { ...at, panel: "review", page, back: at.back.slice(0, -1) };
+}
 
 /** The window waits for the stored layout before its first paint, so a remembered width never jumps into place. */
 export function App({ api }: { api: Api }) {
   const [prefs, setPrefs] = useState<UiPrefs | null>(null);
   useEffect(() => void api.prefs().then((r) => setPrefs(r.ok ? r.data : NO_PREFS)), [api]);
-  // One save goes at a time, in the order Rob made them. Two that crossed on the way could leave the older list of folds stored.
+  // One save goes at a time, in the order the user made them. Two that crossed on the way could leave the older list of folds stored.
   const saving = useRef<Promise<unknown>>(Promise.resolve());
   const savePrefs = useCallback(
     (patch: UiPrefsPatch) => {
       setPrefs((p) => applyPrefs(p ?? NO_PREFS, patch));
-      // Not keeping a layout is no reason to interrupt Rob, so a failed save says nothing.
+      // Not keeping a layout is no reason to interrupt the user, so a failed save says nothing.
       saving.current = saving.current.then(() => api.setPrefs(patch));
     },
     [api],
@@ -53,6 +73,8 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   const [nav, setNav] = useState<Nav>({ kind: "home" });
   const [revision, setRevision] = useState(0);
   const [notice, setNotice] = useState<Notice | null>(null);
+  /** The notices that stand until they are closed, apart from `notice`, so neither a success nor a later notice takes them. */
+  const [standing, setStanding] = useState<readonly Notice[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
   /** The review each confirm dialog is asking about, from a card or from the open review. */
@@ -62,7 +84,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   const sidebarLimits = useWiderThan(1280) ? SIDEBAR_WIDE : SIDEBAR_NARROW;
   const [sidebarWidth, setSidebarWidth] = usePaneWidth(prefs.panes.sidebar, sidebarLimits, (sidebar) => savePrefs({ panes: { sidebar } }));
 
-  // A failure stays until Rob closes it or the next call he makes succeeds; a success says what it did and goes, and so
+  // A failure stays until the user closes it or the next call they make succeeds; a success says what it did and goes, and so
   // does any notice that says how long it shows.
   const clearNotice = useCallback(() => setNotice(null), []);
   const showNotice = useCallback((next: Notice) => setNotice(next), []);
@@ -77,9 +99,9 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   const current = useRef<ReviewId | null>(null);
   current.current = reviewId;
   const loaded = useRef(false);
-  // Choosing the review that is already open only brings its own panel back; its page stays where Rob left it.
+  // Choosing the review that is already open only brings its own panel back; its page stays where the user left it.
   const openReview = useCallback(
-    (id: ReviewId) => setNav((at) => (at.kind === "review" && at.id === id ? { ...at, panel: "review" } : { kind: "review", id, panel: "review", page: { kind: "overview" } })),
+    (id: ReviewId) => setNav((at) => (at.kind === "review" && at.id === id ? { ...at, panel: "review" } : { kind: "review", id, panel: "review", page: { kind: "overview" }, back: [] })),
     [],
   );
 
@@ -125,6 +147,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
         },
         onReviews: () => void refreshList(),
         onUpdate: setUpdate,
+        onWorktree: (thread) => setStanding((all) => [...all, worktreeNotice(thread)]),
         onOpen: () => {
           void refreshList();
           setRevision((r) => r + 1);
@@ -162,7 +185,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, []);
-  // A notification needs the OS's leave, asked for once, when Rob has them on.
+  // A notification needs the OS's leave, asked for once, when the user has them on.
   useEffect(() => {
     if (prefs.settings.notifications !== "off" && typeof Notification !== "undefined" && Notification.permission === "default") void Notification.requestPermission();
   }, [prefs.settings.notifications]);
@@ -191,9 +214,12 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   // The open review reads again at once, without waiting for the server's word that it changed.
   const settled = useCallback(
     (id: ReviewId) => {
-      // The settle dropped every dive that took words, so the words Rob left in their chats are quoted now.
+      // The settle dropped every dive that took words, and a settled review takes no comment, so the words the user left
+      // in their chats and boxes are quoted now.
       const words = takeDrafts(id);
-      if (words.length > 0) setNotice({ title: ENDED_TITLE, detail: words.join("\n") });
+      const comments = takeCommentDrafts(id);
+      const left = [...words, ...comments];
+      if (left.length > 0) setNotice({ title: comments.length > 0 ? SETTLED_TITLE : ENDED_TITLE, detail: left.join("\n") });
       void refreshList();
       if (id === current.current) setRevision((r) => r + 1);
     },
@@ -228,7 +254,14 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
             action.run();
           },
         };
-  const toast = notice !== null && <Toast heading={notice.title} message={notice.detail} tone={notice.tone} action={noticeAction} onClose={clearNotice} />;
+  const toast = (standing.length > 0 || notice !== null) && (
+    <ToastStack>
+      {standing.map((n) => (
+        <Toast key={n.title} heading={n.title} message={n.detail} tone={n.tone} onClose={() => setStanding((all) => all.filter((at) => at !== n))} />
+      ))}
+      {notice !== null && <Toast heading={notice.title} message={notice.detail} tone={notice.tone} action={noticeAction} onClose={clearNotice} />}
+    </ToastStack>
+  );
   const listing = reviews?.find((r) => r.id === reviewId);
 
   return (
@@ -262,7 +295,8 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
             title={listing?.title ?? ""}
             revision={revision}
             page={nav.page}
-            onPage={(page) => setNav({ kind: "review", id: nav.id, panel: "review", page })}
+            onPage={(page, replace = false) => setNav((at) => toPage(at, nav.id, page, replace))}
+            onBack={nav.back.length === 0 ? null : () => setNav((at) => backPage(at, nav.id))}
             sidebar={sidebar}
             homePanel={nav.panel === "home" ? homePanel : null}
             onHome={() => setNav({ ...nav, panel: "home" })}

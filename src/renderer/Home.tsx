@@ -12,7 +12,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import type { ReviewId, ReviewListing } from "../core/types";
-import { Meter } from "./Meter";
+import { Meter, tallyCounts } from "./Meter";
 import { groupByProject } from "./Sidebar";
 import { StatusMark, TONE_TEXT } from "./status";
 import { age, useNow } from "./time";
@@ -71,9 +71,7 @@ function ReviewCard({
         <span className="grid gap-1.5">
           <Meter tally={t} />
           <span className="text-xs text-fg-muted tabular-nums">
-            {t.approved} of {t.total} approved
-            {t.inThread > 0 ? ` · ${t.inThread} in a thread` : ""}
-            {t.stale > 0 ? ` · ${t.stale} changed` : ""}
+            {tallyCounts(t, "changed").join(" · ")}
           </span>
         </span>
       )}

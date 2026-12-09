@@ -166,7 +166,7 @@ describe("readArtifact", () => {
   it("leaves out a picture that is not a file beside the guide", () => {
     const shots = [
       { label: "Climbs out of the folder", before: "../../secrets/key.webp", after: "shots/ok.webp", same: false, note: "" },
-      { label: "On the web", before: "https://example.com/a.webp", after: "C:\\Users\\rob\\a.webp", same: false, note: "" },
+      { label: "On the web", before: "https://example.com/a.webp", after: "C:\\Users\\user\\a.webp", same: false, note: "" },
       { label: "Not an image", before: "shots/notes.txt", after: "shots/ok.png", same: false, note: "" },
     ];
     const odd = readArtifact(page({ ...oneChapter, items: [listing("a")] }, { "d-ch01": { items: { a: detail({ shots }) } } }));
@@ -178,7 +178,7 @@ describe("readArtifact", () => {
     expect(odd.warnings).toEqual([
       'Item a: screenshot 1\'s before picture is "../../secrets/key.webp", which is not a file beside the guide. It is left out.',
       'Item a: screenshot 2\'s before picture is "https://example.com/a.webp", which is not a file beside the guide. It is left out.',
-      'Item a: screenshot 2\'s after picture is "C:\\Users\\rob\\a.webp", which is not a file beside the guide. It is left out.',
+      'Item a: screenshot 2\'s after picture is "C:\\Users\\user\\a.webp", which is not a file beside the guide. It is left out.',
       "Item a: screenshot 2 has no picture on either side. It is left out.",
       'Item a: screenshot 3\'s before picture is "shots/notes.txt", which is not an image type a review holds. It is left out.',
     ]);

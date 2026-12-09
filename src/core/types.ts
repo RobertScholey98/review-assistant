@@ -1,6 +1,6 @@
 /**
  * The contract every part of Review Assistant builds against: the ids, what an agent writes, what the window reads, and
- * what Rob can do. docs/design.md explains the shape; when the two disagree, fix one of them in the same change.
+ * what the user can do. docs/design.md explains the shape; when the two disagree, fix one of them in the same change.
  */
 
 declare const brand: unique symbol;
@@ -19,6 +19,10 @@ export type ThreadN = Brand<number, "ThreadN">;
 export type BlobHash = Brand<string, "BlobHash">;
 /** A dive's number in its review, counted from 1 and never reused. */
 export type DiveN = Brand<number, "DiveN">;
+/** A comment chain's number in its review, counted from 1 and never reused. */
+export type ChainN = Brand<number, "ChainN">;
+/** A round's number in its review, counted from 1. */
+export type RoundN = Brand<number, "RoundN">;
 
 export const REVIEW_ID_PATTERN = /^r_[0-9a-z]{6,16}$/;
 export const PROJECT_ID_PATTERN = /^p_[0-9a-f]{12}$/;
@@ -62,6 +66,8 @@ export const parseRef = matching<string>(REF_PATTERN);
 export const parseChapterN = positiveInt<ChapterN>();
 export const parseThreadN = positiveInt<ThreadN>();
 export const parseDiveN = positiveInt<DiveN>();
+export const parseChainN = positiveInt<ChainN>();
+export const parseRoundN = positiveInt<RoundN>();
 /** The most characters of a selection a dive keeps. */
 export const DIVE_QUOTE_MAX = 2000;
 
@@ -117,7 +123,7 @@ export type FailureCode =
   | "unauthorized"
   | "not_found"
   | "validation_failed"
-  /** Rob or an agent asked for something the review's state doesn't allow, such as a thread on a tip branch no checkout has out, or an approval of or a commit to a settled review. */
+  /** The user or an agent asked for something the review's state doesn't allow, such as a thread on a tip branch no checkout has out, or an approval of or a commit to a settled review. */
   | "invalid_action"
   /** Git couldn't answer: the repo is gone, or a ref no longer exists. */
   | "git_unavailable"
@@ -135,15 +141,17 @@ export const fail = (code: Exclude<FailureCode, "validation_failed">, message: s
   ok: false,
   error: { code, message },
 });
+/** What went wrong, in the words a thrown value carries. */
+export const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 // ---- what an agent writes: a review's chapters and items ----
 
 export type Chapter = { readonly n: ChapterN; readonly title: string; readonly blurb: string };
 
-/** Who decided what an item does. `ruled` means Rob's own words are quoted; `attributed` that a record says he decided, without his words. */
+/** Who decided what an item does. `ruled` means the user's own words are quoted; `attributed` that a record says they decided, without their words. */
 export type Ruling = "ruled" | "attributed" | "not-ruled";
 
-/** Something Rob was asked, and his answer. `answer` null is a decision recorded as his without his words. */
+/** Something the user was asked, and their answer. `answer` null is a decision recorded as theirs without their words. */
 export type Quote = {
   readonly question: string | null;
   readonly answer: string | null;
@@ -197,7 +205,7 @@ export type ItemContent<I> = {
   readonly notRuled: readonly string[];
   readonly pros: readonly string[];
   readonly cons: readonly string[];
-  /** Questions for Rob. */
+  /** Questions for the user. */
   readonly open: readonly string[];
   readonly excerpts: readonly Excerpt[];
   readonly tests: readonly TestRef[];
@@ -277,7 +285,11 @@ export type WireFiles = Readonly<Record<string, WireFile>>;
 
 export type StartResult = { readonly kind: "started"; readonly thread: ThreadId } | { readonly kind: "failed"; readonly error: string };
 
-export type SendResult = { readonly kind: "sent" } | { readonly kind: "failed"; readonly error: string };
+/** `gone` is a thread T3 no longer has, with T3's own words for it. */
+export type SendResult =
+  | { readonly kind: "sent" }
+  | { readonly kind: "gone"; readonly error: string }
+  | { readonly kind: "failed"; readonly error: string };
 
 export type StartInput = {
   /** A folder inside the T3 project. The CLI runs there and names the project as `.`, so no path reaches a command line. */
@@ -288,29 +300,42 @@ export type StartInput = {
   readonly worktree: { readonly base: string; readonly branch: string } | null;
 };
 
-/** What `t3 thread show` says of a thread: its status and nothing else. `status` is T3's own word, kept as a string. */
-export type ThreadStatus = {
+/** What `t3 thread show` says of where a thread is: its page in T3, and the folder of the worktree it runs in, or null for none. */
+export type Shown = { readonly link: string | null; readonly worktreePath: string | null };
+
+/** What `t3 thread show` says of a thread: its status, and where it is. `status` is T3's own word, kept as a string. */
+export type ThreadStatus = Shown & {
   readonly status: string;
   /** The run in progress, or null when no run is running and none is queued. */
   readonly activeRunId: string | null;
   readonly latestRunId: string | null;
-  /** How many requests of the agent's own, such as a permission, wait on Rob in T3. */
+  /** How many requests of the agent's own, such as a permission, wait on the user in T3. */
   readonly pending: number;
-  readonly link: string | null;
 };
+
+/**
+ * Which kind of thread a `thread show` read, where the reading is checked for a worktree. `author` is an author the app
+ * started for a round, and `tip` a thread about the review or an item the app started on the tip. `worktree` is a thread
+ * the app started with a worktree, and `attached` one an agent attached with `review new --thread`.
+ */
+export type ShownThread = "ask" | "disposable" | "dive" | "author" | "tip" | "worktree" | "attached";
+/** The threads the app starts with no `--worktree`, which say so when T3 gave them one. */
+export type UnaskedThread = Exclude<ShownThread, "worktree" | "attached">;
+/** What an unasked worktree puts at risk: nothing for a thread that changes no code, and where the commits land for one on the tip. */
+export type UnaskedClass = "talk" | "tip";
 
 /** One asking for a thread's status. `gone` is a thread T3 no longer has, and `unreachable` a T3 that didn't answer. */
 export type StatusResult = { readonly kind: "ok"; readonly status: ThreadStatus } | { readonly kind: "gone" } | { readonly kind: "unreachable"; readonly error: string };
 
 /**
  * The only way the app talks to T3: it starts a thread, asks where its page is, sends it a message, and asks a dive's
- * thread for its status. `src/core/bridge/t3.ts` implements it over the `t3` CLI.
+ * thread or the review's author for its status. `src/core/bridge/t3.ts` implements it over the `t3` CLI.
  */
 export interface AgentBridge {
   start(input: StartInput): Promise<StartResult>;
-  /** The page that opens the thread in T3, or null when T3 doesn't say. */
-  link(thread: ThreadId): Promise<string | null>;
-  /** One more message to a thread, which a busy thread takes as its next turn. */
+  /** Where the thread is: its page in T3 and its worktree. Null when T3 doesn't say. */
+  show(thread: ThreadId): Promise<Shown | null>;
+  /** One more message to a thread, which a busy thread takes as its next turn. It says when T3 no longer has the thread. */
   send(thread: ThreadId, message: string): Promise<SendResult>;
   /** One `thread show`, read for the thread's status alone. */
   status(thread: ThreadId): Promise<StatusResult>;
@@ -330,6 +355,12 @@ export type FileChange = {
   /** The path it was renamed from. */
   readonly from: string | null;
 };
+
+/** The key of the trailer an author's commit names each chain it answers with, `Review-Comment: <review>/<chain>`. */
+export const COMMENT_TRAILER = "Review-Comment";
+
+/** A commit on the tip that the base lacks, as the value of each of its `Review-Comment` trailers and every path it changed. */
+export type TrailedCommit = { readonly trailers: readonly string[]; readonly files: readonly string[] };
 
 /** What the review's two refs resolve to now. The diff the review shows is `mergeBase..tipSha`. */
 export type GitState =
@@ -376,11 +407,13 @@ export type ThreadPurpose =
   | "cover"
   /** Rewrite the items that run long or break the voice rules, and write the reading order when the review has none. It changes no code. */
   | "tighten"
-  | "general";
+  | "general"
+  /** Make the changes the user's rounds ask for. A send starts one when the review has no author, or T3 lost it. */
+  | "rounds";
 
 export type ThreadScope = { readonly kind: "item"; readonly item: ItemId } | { readonly kind: "review"; readonly purpose: ThreadPurpose };
 
-/** What a thread's row stores. A start, Rob, the removal of its item and an Update all thread's own commit change it. Nothing git says is ever written to it. */
+/** What a thread's row stores. A start, the user, the removal of its item and a self-settling thread's own commit change it. Nothing git says is ever written to it. */
 export type ThreadState = "starting" | "started" | "start_failed" | "closed";
 
 /**
@@ -394,7 +427,7 @@ export type ThreadPhase =
   | { readonly kind: "started" }
   /** Stored as started, and the tip now holds its branch's commits. It reads `started` again once the branch is ahead. */
   | { readonly kind: "merged" }
-  /** Rob closed it, or approving or removing its item did, or settling its review. */
+  /** The user closed it, or approving or removing its item did, or settling its review. */
   | { readonly kind: "closed" };
 
 export type ThreadPhaseKind = ThreadPhase["kind"];
@@ -425,7 +458,7 @@ export type ThreadView = {
   readonly mode: ThreadMode;
   /** A worktree thread's own branch, or the tip ref. */
   readonly branch: string | null;
-  /** Update all started it: the commit that rewrites its item closes it, and its agent settles its T3 thread. */
+  /** An earlier version's Update all started it: the commit that rewrites its item closes it, and its agent settles its T3 thread. */
   readonly settles: boolean;
   readonly phase: ThreadPhase;
   /** Null for a thread on the tip branch, and when git can't say. */
@@ -445,7 +478,7 @@ export type Delivery =
   | { readonly state: "sent"; readonly at: string }
   | { readonly state: "failed"; readonly error: string };
 
-/** A question a dive's agent asked Rob. `number` counts the dive's questions from 1. */
+/** A question a dive's agent asked the user. `number` counts the dive's questions from 1. */
 export type DiveQuestion = { readonly seq: number; readonly number: number; readonly text: string; readonly options: readonly string[] };
 
 /** One entry of a dive's log, in the order it reached the server. */
@@ -461,7 +494,7 @@ export type DiveTurn =
  * stored shapes, not phases.
  */
 export type DiveFacts =
-  /** No T3 thread. `error` null means the start is in flight. Rob may already have typed. */
+  /** No T3 thread. `error` null means the start is in flight. The user may already have typed. */
   | { readonly kind: "unstarted"; readonly error: string | null; readonly turns: readonly DiveTurn[] }
   | { readonly kind: "talking"; readonly thread: ThreadId; readonly turns: readonly DiveTurn[] }
   /** `files` are the item's files and the snippets' files when it landed, and `rev` their fingerprint at the tip then. */
@@ -472,7 +505,7 @@ export type DiveFacts =
       readonly files: readonly string[];
       readonly rev: string;
       readonly at: string;
-      /** When Rob binned it. Undo clears it. */
+      /** When the user binned it. Undo clears it. */
       readonly removedAt: string | null;
       /** When its item was removed from the review. Nothing clears it, so a later item of the same id starts with no dive. */
       readonly goneAt: string | null;
@@ -480,10 +513,12 @@ export type DiveFacts =
   | { readonly kind: "dropped"; readonly at: string; readonly thread: ThreadId | null };
 
 /**
- * The poller's last reading of a dive's thread, kept in memory. `idlePolls` counts the interval's readings in a row
- * that were idle on the same `latestRunId`.
+ * The poller's last reading of a dive's thread or of a review's author, kept in memory. `idlePolls` counts the interval's readings in a row
+ * that were idle on the same `latestRunId`. `ranSince` says whether a reading since the poller last forgot the thread, as it
+ * does at each send, showed a run at work or a run newer than the one it knew then: evidence the thread worked on what
+ * it was sent.
  */
-export type T3Reading = { readonly kind: "ok"; readonly status: ThreadStatus; readonly idlePolls: number } | { readonly kind: "gone" } | { readonly kind: "unreachable" };
+export type T3Reading = { readonly kind: "ok"; readonly status: ThreadStatus; readonly idlePolls: number; readonly ranSince: boolean } | { readonly kind: "gone" } | { readonly kind: "unreachable" };
 
 /** What a dive that waits on its agent is doing, as far as the app can tell. */
 export type DiveStep = "sending" | "unread" | "unreachable" | "preparing" | "running" | "between";
@@ -509,7 +544,7 @@ export type DivePhase =
 export type OpenDivePhase = Exclude<DivePhase, { readonly kind: "landed" | "dropped" }>;
 
 /**
- * Where in the review's diff Rob selected a dive's words. `lines` are the first and last numbers of the selected lines
+ * Where in the review's diff the user selected a dive's words. `lines` are the first and last numbers of the selected lines
  * on one side of the diff: the tip's (`after`) when a selected line is on it, else the merge base's (`before`). Null
  * when the selection held no numbered line.
  */
@@ -523,9 +558,9 @@ type DiveCommon = {
   readonly section: SectionId;
   /** The landed dive this one is nested in. */
   readonly parent: DiveN | null;
-  /** The words Rob selected. */
+  /** The words the user selected. */
   readonly quote: string;
-  /** Where in the review's diff he selected them, for a dive started from a diff, which lands under Files. */
+  /** Where in the review's diff they selected them, for a dive started from a diff, which lands under Files. */
   readonly diff: DiveSpot | null;
   /** The stale dive this one asks again. */
   readonly againOf: DiveN | null;
@@ -540,7 +575,7 @@ export type DiveView =
       readonly state: "open";
       readonly phase: OpenDivePhase;
       readonly turns: readonly DiveTurn[];
-      /** When the wait Rob is in began: the last sent turn, else the dive's making. */
+      /** When the wait the user is in began: the last sent turn, else the dive's making. */
       readonly since: string;
     })
   | (DiveCommon & {
@@ -554,7 +589,7 @@ export type DiveView =
       readonly landedAt: string;
     });
 
-/** Where Rob starts a dive from. A nested dive takes its item and section from its parent, so it can't name another. */
+/** Where the user starts a dive from. A nested dive takes its item and section from its parent, so it can't name another. */
 export type DiveFrom =
   | { readonly kind: "section"; readonly item: ItemId; readonly section: SectionId; readonly quote: string }
   | { readonly kind: "dive"; readonly parent: DiveN; readonly quote: string }
@@ -563,11 +598,189 @@ export type DiveFrom =
   /** Ask again: a new dive with the selection of a landed one. */
   | { readonly kind: "again"; readonly dive: DiveN };
 
+// ---- comment chains ----
+
+/** What a chain is about. A selection in the review's diff, made while the item is on the page, sits under the item's Files. */
+export type ChainAnchor =
+  | { readonly kind: "section"; readonly item: ItemId; readonly section: SectionId; readonly quote: string }
+  | { readonly kind: "diff"; readonly item: ItemId; readonly diff: DiveSpot; readonly quote: string }
+  | { readonly kind: "item"; readonly item: ItemId }
+  | { readonly kind: "review" };
+
+/** A chain about one item: a selection in it, or the whole item. */
+export type ItemAnchor = Exclude<ChainAnchor, { readonly kind: "review" }>;
+
+/** One entry of a chain's log. The user writes comments, Asks and requests, and an agent writes replies. */
+export type ChainEntry =
+  | { readonly kind: "comment"; readonly seq: number; readonly text: string; readonly at: string }
+  /** `delivery` is where the Ask stands with the chain's Ask thread. */
+  | { readonly kind: "ask"; readonly seq: number; readonly text: string; readonly at: string; readonly delivery: Delivery }
+  /** `round` is the round that sent it, or null while it waits in the open round. */
+  | { readonly kind: "request"; readonly seq: number; readonly text: string; readonly round: RoundN | null; readonly at: string }
+  | { readonly kind: "reply"; readonly seq: number; readonly text: string; readonly by: ReplyBy; readonly at: string };
+
+/**
+ * Who wrote a reply, which says what it answers: the author, a thread of the review, answers the chain's requests, and
+ * the chain's Ask thread answers its Asks.
+ */
+export type ReplyBy = { readonly kind: "author"; readonly thread: ThreadN } | { readonly kind: "ask" };
+
+/** What a chain's rows store. The store builds it, and nothing else reads the columns. `chainState` in `machines.ts` derives the state. */
+export type ChainFacts = {
+  /** When the user approved the chain. Their next words in it clear it. */
+  readonly approvedAt: string | null;
+  /** The chain's log, oldest first. */
+  readonly entries: readonly ChainEntry[];
+};
+
+/** Whose move a chain waits on: the user's words no agent has yet, an agent's, the user's look at a reply, or nobody's. */
+export type ChainState = "open" | "working" | "waiting" | "approved";
+
+/**
+ * What a round asks of the author. `changes` is a press of Send changes, with the requests of the open round. `sync`
+ * asks it to bring the items behind the code up to date and to cover the changed files no item lists. `tighten` asks it
+ * to tighten the review's words and reading order. A sync or tighten round carries no request and gets no reply.
+ */
+export type RoundKind = "changes" | "sync" | "tighten";
+
+/**
+ * Where a sent round stands, from its delivery, its requests' replies or whether it is over, and the poller's last
+ * reading of the author's thread. `roundStatus` in `machines.ts` derives it, and nothing stores it.
+ */
+export type RoundStatus =
+  /** The app is sending it to the author, or starting an author with it. */
+  | { readonly kind: "sending" }
+  /** T3 refused it, or the app closed while sending it. Retry sends it again. */
+  | { readonly kind: "unsent"; readonly error: string }
+  /** The author has it and owes replies, or is still at work on a sync or tighten round, as far as the app can tell. */
+  | { readonly kind: "working" }
+  /** The author's run ended with requests unanswered, or the review was settled before a sync or tighten round was over. */
+  | { readonly kind: "stopped" }
+  /** The author's run ended, and T3 says it failed. */
+  | { readonly kind: "failed" }
+  /** T3 no longer has the author's thread. Retry starts a new author with the round. */
+  | { readonly kind: "lost" }
+  /** Every request in it has a reply. A sync or tighten round reads so once it is over: the author's run came to rest after it. */
+  | { readonly kind: "answered" };
+
+/** What a chain's rows store of the T3 thread that answers its Asks. The store builds it with the chain's facts. */
+export type AskThread =
+  /** No thread. `error` is why its start failed, and null before one started or while one is on its way. */
+  | { readonly kind: "none"; readonly error: string | null }
+  /** `link` is the thread's page in T3, null until T3 gives one. */
+  | { readonly kind: "started"; readonly thread: ThreadId; readonly link: string | null };
+
+/**
+ * Where a chain's Asks stand, from their delivery, whether the Ask thread still owes any an answer, and the poller's
+ * last reading of its thread. `askStatus` in `machines.ts` derives it, and nothing stores it. It reads as a round does,
+ * and `blocked` is an agent that waits on the user in T3.
+ */
+export type AskStatus = RoundStatus | { readonly kind: "blocked" };
+
+/**
+ * What a chain's row stores of its disposable thread: the T3 thread Discuss in T3 started for the user to talk the
+ * chain through, which writes nothing and which the user settles in T3. A chain stores one, the latest. `at` is when
+ * the user last pressed Discuss in T3, `thread` and `link` what T3 answered, and `error` why the start failed.
+ */
+export type DiscussFacts = {
+  readonly at: string | null;
+  readonly thread: ThreadId | null;
+  readonly link: string | null;
+  readonly error: string | null;
+};
+
+/** Where a chain's disposable thread stands, from `DiscussFacts` alone. `disposableThread` in `machines.ts` derives it, and nothing stores it. */
+export type DisposableThread =
+  | { readonly kind: "none" }
+  /** The start is on its way to T3. */
+  | { readonly kind: "starting" }
+  /** `link` is the thread's page in T3, null until T3 gives one. */
+  | { readonly kind: "started"; readonly link: string | null }
+  /** T3 refused the start, or the app closed before T3 answered it. */
+  | { readonly kind: "failed"; readonly error: string };
+
+/** A chain as the window draws it: on its item, or on the overview for a chain about the whole review. */
+export type ChainView = {
+  readonly n: ChainN;
+  readonly anchor: ChainAnchor;
+  readonly state: ChainState;
+  readonly entries: readonly ChainEntry[];
+  /**
+   * The sent round of the chain's latest request, and how it stands. Null while that request waits in the open round,
+   * or the chain has none. A chain whose round is unsent, stopped, failed or lost is open again, and this says why.
+   */
+  readonly round: { readonly n: RoundN; readonly status: RoundStatus } | null;
+  /**
+   * How the chain's Asks stand, and its thread's page in T3. Null for a chain with no Ask. A chain whose Ask was not
+   * sent, stopped, failed or was lost is open again, and this says why.
+   */
+  readonly ask: { readonly status: AskStatus; readonly link: string | null } | null;
+  /** The chain's disposable thread, which Discuss in T3 started for the user to talk the chain through. */
+  readonly discuss: DisposableThread;
+  readonly createdAt: string;
+  /** The other items the author's commits for this chain changed a file of, in the review's order. */
+  readonly alsoChanged: readonly { readonly id: ItemId; readonly title: string }[];
+};
+
+/** A chain as the Comments page lists it, which may be about an item the review no longer has. */
+export type ListedChain = Pick<ChainView, "n" | "anchor" | "state" | "entries"> & {
+  /** True once the chain's item was removed from the review. Such a chain shows on no item's page. */
+  readonly gone: boolean;
+};
+
+/** A chain whose commits changed a file an item lists. `item` is the chain's own item, or null for a chain about the whole review. */
+export type ChangedFor = { readonly chain: ChainN; readonly item: { readonly id: ItemId; readonly title: string } | null };
+
+/** The user's first words in a new chain, and what the chain is about. */
+export type ChainFrom = { readonly about: ChainAnchor; readonly text: string };
+
+// ---- rounds ----
+
+/** One row of a round: a chain with a request in it. */
+export type RoundChain = {
+  readonly chain: ChainN;
+  /** The chain's item, or null for a chain about the whole review. `title` is null once the item was removed. */
+  readonly item: { readonly id: ItemId; readonly title: string | null } | null;
+  /** The start of the chain's latest request in the round, on one line. */
+  readonly words: string;
+  /** The chain's state as the user reads it, which an answered Ask can make `waiting` while the round still owes it. */
+  readonly state: ChainState;
+  /** Whether the round still owes the chain the author's reply. Always false in the open round, which asks nobody yet. */
+  readonly owed: boolean;
+};
+
+/** A sent round that is underway: a request in it has no reply yet. */
+export type RoundView = { readonly n: RoundN; readonly status: RoundStatus; readonly chains: readonly RoundChain[] };
+
+/** A sync or tighten round that is not over, and how it stands. One the author answered is over. */
+export type ChoreRound = { readonly n: RoundN; readonly status: Exclude<RoundStatus, { readonly kind: "answered" }> };
+
+/**
+ * What a sync round asks the author for, as the review stands now: the items whose words read behind the code, whether
+ * or not an old thread is open on them, and the changed files no item lists. `syncWork` in `machines.ts` works it out.
+ */
+export type SyncWork = {
+  readonly behind: readonly ItemId[];
+  readonly uncovered: readonly string[];
+  /** Why git couldn't be read, when it couldn't. Both lists are then empty, and say nothing of what is left. */
+  readonly unread: string | null;
+};
+
+/** What a tighten round asks the author for, as the review stands now: the items whose words draw a length or voice warning, and whether the review has a reading order. */
+export type TightenWork = { readonly items: readonly ItemId[]; readonly hasPath: boolean };
+
+export type ReviewRounds = {
+  /** The open round: each chain with a request no send has taken, by chain number. */
+  readonly open: readonly RoundChain[];
+  /** Each round underway, oldest first. An answered round is in neither list. */
+  readonly underway: readonly RoundView[];
+};
+
 // ---- what the window reads ----
 
 /**
- * Rob's verdict on an item. `stale` is an approval given to code that has since changed: one of the item's files is not
- * what it was when he approved.
+ * The user's verdict on an item. `stale` is an approval given to code that has since changed: one of the item's files is not
+ * what it was when they approved.
  */
 export type Approval = { readonly state: "none" } | { readonly state: "approved"; readonly at: string } | { readonly state: "stale"; readonly at: string };
 
@@ -580,9 +793,12 @@ export type Freshness = "current" | "pending" | "behind" | "unknown";
 
 /**
  * One item's standing, as one word, for a dot or a tag, from what the app holds and git. In order of precedence: a
- * thread that couldn't start, any other open thread, Rob's verdict, then words that are behind the code.
+ * thread that couldn't start, any other open thread, the user's verdict, then words that are behind the code.
  */
-export type ItemStatus = "failed" | "thread" | "stale" | "approved" | "behind" | "none";
+/** What a chain about an item says of it: which item, whether the item was removed, and whether the user approved the chain. */
+export type ItemChainStand = { readonly item: ItemId; readonly gone: boolean; readonly approved: boolean };
+
+export type ItemStatus = "failed" | "thread" | "stale" | "approved" | "behind" | "commented" | "none";
 
 export type ItemListing = {
   readonly id: ItemId;
@@ -595,12 +811,17 @@ export type ItemListing = {
   readonly freshness: Freshness;
   /** The item's open threads, newest first. */
   readonly threads: readonly { readonly n: ThreadN; readonly phase: OpenThreadPhase }[];
+  /**
+   * True while the item has a chain the user hasn't approved. They have looked at the item and said something, so it is
+   * not unreviewed, though it has no verdict yet. An item whose every chain is approved waits on their verdict again.
+   */
+  readonly commented: boolean;
   readonly status: ItemStatus;
   /** How many paths it lists. */
   readonly files: number;
   /** When its words were last written. */
   readonly updatedAt: string;
-  /** The item's most pressing visible dive: one that asks Rob, else one in trouble, else null. A review's row in a list reads none. */
+  /** The item's most pressing visible dive: one that asks the user, else one in trouble, else null. A review's row in a list reads none. */
   readonly dive: "asking" | "trouble" | null;
 };
 
@@ -622,7 +843,7 @@ export type ReviewSummary = {
   readonly base: string;
   readonly tip: string;
   readonly createdAt: string;
-  /** When Rob settled it, or null while it isn't settled. A settled review is frozen: git is not read for it. */
+  /** When the user settled it, or null while it isn't settled. A settled review is frozen: git is not read for it. */
   readonly settledAt: string | null;
 };
 
@@ -632,7 +853,9 @@ export type Tally = {
   readonly stale: number;
   /** Not approved, with an open thread. */
   readonly inThread: number;
-  /** Not approved, no open thread. */
+  /** Not approved, no open thread, and a chain the user hasn't approved. */
+  readonly commented: number;
+  /** Not approved, no open thread, and no chain the user hasn't approved. */
   readonly none: number;
 };
 
@@ -668,12 +891,23 @@ export type ReviewView = {
   readonly threads: readonly ThreadView[];
   readonly tally: Tally;
   /**
-   * The checkout that has the tip branch out, which a thread on the tip branch works in. Null when no checkout has it,
-   * and then only a worktree thread can start.
+   * The checkout that has the tip branch out, which the review's author and any thread on the tip branch work in. Null
+   * when no checkout has it, and then Send changes, Sync and Retry of a changes or sync round are off.
    */
   readonly tipCheckout: string | null;
-  /** The mode the composer starts on: Rob's last choice. */
-  readonly defaultMode: ThreadMode;
+  /** The changes rounds: the open round and each one underway. */
+  readonly rounds: ReviewRounds;
+  /** The chains about the whole review, by number, which the overview draws as an item draws its chains about the whole item. */
+  readonly chains: readonly ChainView[];
+  /** Every chain about an item, by number, those whose item was removed among them. The Comments page lists them after `chains`. */
+  readonly itemChains: readonly ListedChain[];
+  /**
+   * What Sync would send the author now: how many items read behind the code and how many changed files no item lists,
+   * both 0 while git can't be read. `round` is the review's latest sync round while it is not over, with how it stands.
+   */
+  readonly sync: { readonly behind: number; readonly uncovered: number; readonly round: ChoreRound | null };
+  /** The review's latest tighten round while it is not over, with how it stands. `needsTightening` says what one would ask for. */
+  readonly tighten: ChoreRound | null;
 };
 
 /** One writing of an item's words. */
@@ -698,40 +932,35 @@ export type ItemView = {
   readonly files: readonly { readonly path: string; readonly change: FileChange | null }[];
   /** Every thread of the item, the open ones first and then the rest, newest first within each. */
   readonly threads: readonly ThreadView[];
-  /** What Rob has typed in the composer and not sent. */
-  readonly draft: string;
   /** The item's dives that show, by number. The window builds the tree from each one's `parent`. */
   readonly dives: readonly DiveView[];
   /**
    * The highest number a dive of the review has, shown or not, or null before its first. A dive the window started
-   * with a number up to it that `dives` leaves out has ended, or is hidden in a dive Rob binned.
+   * with a number up to it that `dives` leaves out has ended, or is hidden in a dive the user binned.
    */
   readonly lastDive: DiveN | null;
+  /** The item's comment chains, by number. A chain whose item was removed never shows on a later item of the same id. */
+  readonly chains: readonly ChainView[];
+  /** The chains of other items, and of the whole review, whose commits changed one of this item's files, by number. */
+  readonly changedFor: readonly ChangedFor[];
 };
 
-// ---- what Rob does ----
+// ---- what the user does ----
 
-export type RobAction =
+export type UserAction =
   | { readonly kind: "approve"; readonly item: ItemId }
   | { readonly kind: "unapprove"; readonly item: ItemId }
-  | { readonly kind: "start_thread"; readonly scope: ThreadScope; readonly message: string; readonly mode: ThreadMode }
-  /**
-   * Starts a thread on each item whose words are behind the code and that has no open thread, to bring its words up to
-   * date. Nobody reads them: the commit that rewrites the item closes its thread, and the agent settles its T3 thread.
-   */
-  | { readonly kind: "update_all" }
   /** Tries a start that failed again, with the same message. */
   | { readonly kind: "retry_start"; readonly thread: ThreadN }
   | { readonly kind: "close_thread"; readonly thread: ThreadN }
   | { readonly kind: "reopen_thread"; readonly thread: ThreadN }
   /** Looks at git now rather than at the tracker's next look. */
   | { readonly kind: "check" }
-  | { readonly kind: "set_draft"; readonly item: ItemId; readonly text: string }
   | { readonly kind: "set_refs"; readonly base: string; readonly tip: string }
   | { readonly kind: "rename"; readonly title: string }
   /** `true` settles the review and closes its threads. `false` brings it back, and reopens none of them. */
   | { readonly kind: "settle"; readonly settled: boolean }
-  /** Rob's words to a dive's agent. `key` is the window's key for the click, so one posted twice is one turn. `replyTo` is the seq of the question they answer. */
+  /** The user's words to a dive's agent. `key` is the window's key for the click, so one posted twice is one turn. `replyTo` is the seq of the question they answer. */
   | { readonly kind: "answer_dive"; readonly dive: DiveN; readonly key: string; readonly text: string; readonly replyTo: number | null }
   /** Tries again what the dive's phase says went wrong: its start, a send, or a run that left nothing. */
   | { readonly kind: "retry_dive"; readonly dive: DiveN; readonly key: string }
@@ -739,7 +968,30 @@ export type RobAction =
   | { readonly kind: "drop_dive"; readonly dive: DiveN }
   /** Bins a landed dive, and with it every dive nested in it. `restore_dive` undoes it. */
   | { readonly kind: "remove_dive"; readonly dive: DiveN }
-  | { readonly kind: "restore_dive"; readonly dive: DiveN };
+  | { readonly kind: "restore_dive"; readonly dive: DiveN }
+  /** The user's next words in a chain, as a request in the open round. Words in an approved chain clear the approval. */
+  | { readonly kind: "request_chain"; readonly chain: ChainN; readonly text: string }
+  /** Resolves a chain. Nothing else does. */
+  | { readonly kind: "approve_chain"; readonly chain: ChainN }
+  /** Takes a chain out of the open round. Its requests there become plain comments, and the chain stays. */
+  | { readonly kind: "withdraw_chain"; readonly chain: ChainN }
+  /** The user's question in a chain, which the chain's Ask thread answers. Words in an approved chain clear the approval. */
+  | { readonly kind: "ask_chain"; readonly chain: ChainN; readonly text: string }
+  /** Sends a chain's latest Ask again when it was not sent, stopped, failed or was lost. A lost thread or a failed start gets a new thread. */
+  | { readonly kind: "retry_ask"; readonly chain: ChainN }
+  /**
+   * Starts a disposable thread on a chain, to talk it through. Words go in first as a plain comment and clear the
+   * chain's approval. Empty words start it on the chain so far. A new start takes the place of the chain's last one.
+   */
+  | { readonly kind: "discuss_chain"; readonly chain: ChainN; readonly text: string }
+  /** Sends the open round to the review's author as one message, or starts an author with it. */
+  | { readonly kind: "send_round" }
+  /** Sends a round of any kind that is unsent, stopped, failed or lost again. */
+  | { readonly kind: "retry_round"; readonly round: RoundN }
+  /** Sends the author a sync round: bring each item behind the code up to date, and cover each changed file no item lists. */
+  | { readonly kind: "send_sync" }
+  /** Sends the author a tighten round: rewrite each item whose words draw a warning, and write or complete the reading order. */
+  | { readonly kind: "send_tighten" };
 
 /** The New review dialog: a review the app creates empty and hands to a new T3 thread to write. */
 export type NewReviewInput = {
@@ -748,7 +1000,7 @@ export type NewReviewInput = {
   readonly title: string;
   readonly base: string;
   readonly tip: string;
-  /** What Rob wants the review to attend to. May be empty. */
+  /** What the user wants the review to attend to. May be empty. */
   readonly instructions: string;
 };
 
@@ -761,10 +1013,14 @@ export type AgentThread = {
   readonly mode: ThreadMode;
   readonly branch: string | null;
   readonly message: string | null;
-  /** Whether the thread is stored as closed, as it is once Rob closes it, its item is approved or removed, or its review is settled. A closed thread's branch never makes an item `pending`. */
+  /** Whether the thread is stored as closed, as it is once the user closes it, its item is approved or removed, or its review is settled. A closed thread's branch never makes an item `pending`. */
   readonly closed: boolean;
-  /** Update all started it. Its agent commits the item, then settles its own T3 thread, and the commit closes it here. */
+  /** An earlier version's Update all started it. Its agent commits the item, then settles its own T3 thread, and the commit closes it here. */
   readonly settles: boolean;
+  /** Whether a round was ever sent to the thread. Its work is then on the tip, whatever mode it was started in. */
+  readonly roundsSent: boolean;
+  /** Whether the thread is the review's author, which rounds go to. */
+  readonly author: boolean;
 };
 
 export type AgentItem = {
@@ -795,19 +1051,66 @@ export type AgentDive = {
   /** The section's words as the item has them now, one line each. Empty when the item was removed. */
   readonly sectionText: readonly string[];
   readonly quote: string;
-  /** Where in the review's diff Rob selected the words, for a dive started from a diff. */
+  /** Where in the review's diff the user selected the words, for a dive started from a diff. */
   readonly diff: DiveSpot | null;
   /** Every dive this one is nested in, outermost first. */
   readonly chain: readonly { readonly n: DiveN; readonly quote: string; readonly content: DiveContent }[];
   /** The dive this one asks again. */
   readonly previous: { readonly n: DiveN; readonly topic: string; readonly answer: string } | null;
-  /** The open question: the dive's last question, while Rob has sent nothing since. */
+  /** The open question: the dive's last question, while the user has sent nothing since. */
   readonly question: DiveQuestion | null;
-  /** Whether Rob has sent this dive words, as an answer or with no question in front of him. */
+  /** Whether the user has sent this dive words, as an answer or with no question in front of them. */
   readonly heard: boolean;
   /** The dive's own topic, once it has landed. */
   readonly topic: string | null;
   readonly readIn: DiveReadIn;
+};
+
+export type ChainReply = "owed" | "replied" | "approved";
+
+/** A chain a round sent to the calling thread asks about, as the review's author reads it. */
+export type AgentChain = {
+  readonly n: ChainN;
+  readonly about: ChainAnchor;
+  /** The title of the chain's item. Null for a chain about the whole review, and once the item was removed. */
+  readonly itemTitle: string | null;
+  /** The chain's log, oldest first. A reply names the thread that wrote it. */
+  readonly entries: readonly ChainEntry[];
+  /**
+   * `owed` while a request a round sent to this thread has no reply after it, `replied` once one follows, and `approved`
+   * when the user approved the chain, which then owes no reply.
+   */
+  readonly reply: ChainReply;
+  /** The trailer a commit that answers the chain carries, `Review-Comment: <review>/<chain>`. */
+  readonly trailer: string;
+};
+
+/** The chain the calling thread discusses, when it is a chain's disposable thread. It talks and writes nothing. */
+export type AgentDiscuss = Pick<AgentChain, "n" | "about" | "itemTitle" | "entries"> & {
+  /** Whether the chain's item was removed from the review, which leaves an Ask's thread nothing to answer. */
+  readonly gone: boolean;
+  readonly readIn: DiveReadIn;
+};
+
+/** The chain the calling thread answers Asks in, when it is a chain's Ask thread. */
+export type AgentAsk = AgentDiscuss & {
+  /** Every Ask since the Ask thread's last reply, oldest first. One reply answers them all. */
+  readonly questions: readonly string[];
+};
+
+/**
+ * What the rounds sent to the calling thread still ask of it: the changes rounds that owe a reply with the chains they
+ * ask about, and the sync and tighten rounds that are not over with what they ask for.
+ */
+export type AgentRounds = {
+  /** The changes rounds that owe a reply, oldest first. */
+  readonly rounds: readonly RoundN[];
+  /** By number. */
+  readonly chains: readonly AgentChain[];
+  /** The sync rounds that are not over, oldest first, and what they ask for as the review stands now. Null when none is. */
+  readonly sync: (SyncWork & { readonly rounds: readonly RoundN[] }) | null;
+  /** The tighten rounds that are not over, oldest first, and what they ask for as the review stands now. Null when none is. */
+  readonly tighten: (TightenWork & { readonly rounds: readonly RoundN[] }) | null;
 };
 
 export type AgentContext = {
@@ -821,12 +1124,20 @@ export type AgentContext = {
   readonly thread: AgentThread | null;
   /** The calling thread's dive. Null for a thread that is no dive's, so an agent that rewrites an item sees none. */
   readonly dive: AgentDive | null;
+  /** What the review's rounds ask of the calling thread, while it is the author and a round sent to it owes a reply. Null otherwise, and on a settled review. */
+  readonly rounds: AgentRounds | null;
+  /** The chain whose Asks the calling thread answers. Null for a thread that is no chain's Ask thread. */
+  readonly ask: AgentAsk | null;
+  /** The chain the calling thread discusses. Null for a thread that is no chain's disposable thread. */
+  readonly discuss: AgentDiscuss | null;
   /** The item `--item` named, or the calling thread's own, or its dive's. Null too for a thread whose own item was removed since it started. */
   readonly item: AgentItem | null;
   /** Changed files no item covers. */
   readonly uncovered: readonly string[];
   /** The checkout that has the tip branch out, where a thread on the tip branch commits; null when none has. */
   readonly tipCheckout: string | null;
+  /** What to do now, for a thread of the review or of an item. Empty for a dive's, an Ask's or a disposable thread, whose own block says it. `contextTurn` in `machines.ts` decides it with `next`. */
+  readonly todo: readonly string[];
   /** The exact commands to run next. A settled review has none, and neither has a thread whose item was removed. */
   readonly next: readonly string[];
 };
@@ -852,6 +1163,11 @@ export type CommitResult = {
   /** Whether the reading order changed. */
   readonly path: boolean;
   readonly warnings: readonly Issue[];
+  /**
+   * What a sync round sent to the committing thread still asks for once the commit is written. Null unless the thread is
+   * the review's author with a sync round that is not over, and always from `validate`.
+   */
+  readonly sync: SyncWork | null;
 };
 
 /** What `review ask` answers. `repeated` says the same question was already the dive's last turn, so nothing was written. */
@@ -865,6 +1181,25 @@ export type DiveResult = {
   readonly topic: string;
   readonly landed: "new" | "replaced" | "unchanged";
   readonly warnings: readonly Issue[];
+};
+
+/**
+ * What the rounds sent to a thread still need after a reply: replies on the chains they still owe one, by number, or once
+ * none is owed, the items whose words read behind the code, or nothing, when they are finished.
+ */
+export type RoundLeft =
+  | { readonly kind: "owed"; readonly chains: readonly ChainN[] }
+  | { readonly kind: "behind"; readonly items: readonly ItemId[] }
+  | { readonly kind: "finished" };
+
+/**
+ * What `review reply` answers: the reply was written, its `style` warnings, and what the rounds sent to the thread still
+ * need. An Ask thread's reply answers its chain's Ask and leaves it nothing but to settle, which `ask` says.
+ */
+export type ReplyResult = {
+  readonly chain: ChainN;
+  readonly warnings: readonly Issue[];
+  readonly left: RoundLeft | { readonly kind: "ask" };
 };
 
 /**
@@ -886,7 +1221,7 @@ export type ArtifactReview = {
   readonly warnings: readonly string[];
 };
 
-/** What Rob said about an item in the guide a review is imported from. */
+/** What the user said about an item in the guide a review is imported from. */
 export type ImportedVerdict = { readonly item: ItemId; readonly state: "approved" | "changes" | "none"; readonly note: string };
 
 /** A whole review written at once, from a guide published before the app existed. It only ever makes a new review. */
@@ -902,4 +1237,5 @@ export type ImportInput = {
   readonly verdicts: readonly ImportedVerdict[];
 };
 
-export type ImportResult = { readonly review: ReviewSummary; readonly items: number; readonly approved: number; readonly drafts: number; readonly warnings: readonly Issue[] };
+/** `requests` counts the Needs change notes that came in as requests in the open round. */
+export type ImportResult = { readonly review: ReviewSummary; readonly items: number; readonly approved: number; readonly requests: number; readonly comments: number; readonly warnings: readonly Issue[] };

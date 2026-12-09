@@ -195,17 +195,18 @@ function TooltipLabel({ className, children }: { className?: string; children: R
 }
 
 /**
- * A button inside a TooltipLabel, in the label's own ink, set off from its words by a rule. `alone` is for a label
- * that holds nothing else, such as the Dive deeper pill: the button then fills the label and draws no rule.
+ * A button inside a TooltipLabel, in the label's own ink, set off from what comes before it by a rule. `first` is for
+ * a button that opens the label, such as Dive deeper in the selection's pill: it reaches the label's left edge and draws
+ * no rule.
  */
-function TooltipAction({ className, alone = false, ...props }: Omit<ComponentProps<"button">, "type"> & { alone?: boolean }) {
+function TooltipAction({ className, first = false, ...props }: Omit<ComponentProps<"button">, "type"> & { first?: boolean }) {
   return (
     <button
       type="button"
       data-slot="tooltip-action"
       className={cn(
         "-my-1 flex items-center gap-1.5 rounded-sm px-2 py-1 font-medium outline-none hover:bg-inverse-fg/15 focus-visible:ring-2 focus-visible:ring-ring dark:hover:bg-fg/10",
-        alone ? "-mx-2" : "-mr-2 ml-1 border-l border-inverse-fg/20 dark:border-fg/15",
+        first ? "-ml-2" : "-mr-2 ml-1 border-l border-inverse-fg/20 dark:border-fg/15",
         className,
       )}
       {...props}

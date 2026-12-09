@@ -13,7 +13,7 @@ const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e)
 
 /**
  * The installed app's updater. It reads the GitHub feed electron-builder wrote into resources/app-update.yml, downloads
- * a newer release as soon as it finds one, and installs it on Rob's restart or on the next quit.
+ * a newer release as soon as it finds one, and installs it on the user's restart or on the next quit.
  */
 export function createUpdater(): AppUpdates {
   // A local feed in place of GitHub's, as T3 Code's mock update server is, so an installed app on a temp home can be
@@ -90,7 +90,7 @@ export function createUpdater(): AppUpdates {
       apply({ kind: "install" });
       // After the HTTP answer goes out. Silent, then reopen the app, as T3 Code does; the quit runs main's before-quit,
       // which closes the server first. An app on a test feed isn't reopened: the Windows installer reopens it with the
-      // user's environment, which would bring it back on Rob's own home.
+      // user's environment, which would bring it back on the user's own home.
       setImmediate(() => {
         try {
           autoUpdater?.quitAndInstall(true, testFeed === null);

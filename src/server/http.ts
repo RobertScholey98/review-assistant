@@ -8,23 +8,26 @@ import { packageRoot } from "../core/packageRoot";
 import type { OpenEditor } from "./editor";
 import { zBranded } from "../core/parse";
 import { uiPrefsPatch, type AppSettings } from "../core/prefs";
-import type { Reviews } from "../core/reviews";
+import type { Reviews, ReviewsEvent } from "../core/reviews";
 import {
   parseBlobHash,
+  parseChainN,
+  parseRoundN,
   parseDiveN,
   parseItemId,
   parseReviewId,
   parseSectionId,
   parseThreadId,
   parseThreadN,
+  type ChainAnchor,
+  type ChainFrom,
   type DiveFrom,
   type Failure,
   type FailureCode,
   type ItemId,
   type Result,
   type ReviewId,
-  type RobAction,
-  type ThreadScope,
+  type UserAction,
 } from "../core/types";
 
 /** JSON bodies: a commit is text and hashes, and an import is a whole review's text. */
@@ -62,6 +65,8 @@ const itemId = zBranded(z.string(), parseItemId, "item id");
 const blobHash = zBranded(z.string(), parseBlobHash, "image hash");
 const threadN = zBranded(z.number(), parseThreadN, "thread number");
 const diveN = zBranded(z.number(), parseDiveN, "dive number");
+const chainN = zBranded(z.number(), parseChainN, "chain number");
+const roundN = zBranded(z.number(), parseRoundN, "round number");
 const sectionId = zBranded(z.string(), parseSectionId, "section of an item page");
 const callingThread = threadId.nullable().default(null);
 const wireFiles = z.record(z.string(), z.union([z.strictObject({ text: z.string() }), z.strictObject({ blob: blobHash })]));
@@ -72,6 +77,8 @@ const removeBody = z.strictObject({ thread: callingThread, items: z.array(itemId
 /** The service checks a question's and an option's length, so its own sentence is the one the agent reads. */
 const askBody = z.strictObject({ thread: callingThread, question: z.string(), options: z.array(z.string()).default([]) });
 const diveBody = z.strictObject({ thread: callingThread, text: z.string() });
+/** The service checks a reply's length, so its own sentence is the one the agent reads. */
+const replyBody = z.strictObject({ thread: callingThread, chain: chainN, text: z.string() });
 const missingBody = z.strictObject({ hashes: z.array(z.string()).max(10_000) });
 const importBody = z.strictObject({
   path: z.string().trim().min(1),
@@ -90,38 +97,37 @@ const uiNewReviewBody = z.strictObject({
   instructions: z.string().default(""),
 });
 
-const scope: z.ZodType<ThreadScope> = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("item"), item: itemId }),
-  z.strictObject({ kind: z.literal("review"), purpose: z.enum(["generate", "cover", "tighten", "general"]) }),
-]);
-const mode = z.enum(["worktree", "tip"]);
+const diveSpot = z.strictObject({
+  file: z.string().min(1).max(4096),
+  lines: z.strictObject({ side: z.enum(["before", "after"]), from: z.number().int().positive(), to: z.number().int().positive() }).nullable(),
+});
+/** A selection in one of an item's sections, which a dive or a chain can start from. */
+const inSection = z.strictObject({ kind: z.literal("section"), item: itemId, section: sectionId, quote: z.string() });
+/** A selection in an item's diff, which a dive or a chain can start from. */
+const inDiff = z.strictObject({ kind: z.literal("diff"), item: itemId, diff: diveSpot, quote: z.string() });
 const diveFrom: z.ZodType<DiveFrom> = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("section"), item: itemId, section: sectionId, quote: z.string() }),
+  inSection,
   z.strictObject({ kind: z.literal("dive"), parent: diveN, quote: z.string() }),
-  z.strictObject({
-    kind: z.literal("diff"),
-    item: itemId,
-    diff: z.strictObject({
-      file: z.string().min(1).max(4096),
-      lines: z.strictObject({ side: z.enum(["before", "after"]), from: z.number().int().positive(), to: z.number().int().positive() }).nullable(),
-    }),
-    quote: z.string(),
-  }),
+  inDiff,
   z.strictObject({ kind: z.literal("again"), dive: diveN }),
 ]);
+const chainAnchor: z.ZodType<ChainAnchor> = z.discriminatedUnion("kind", [
+  inSection,
+  inDiff,
+  z.strictObject({ kind: z.literal("item"), item: itemId }),
+  z.strictObject({ kind: z.literal("review") }),
+]);
+const chainFrom: z.ZodType<ChainFrom> = z.strictObject({ about: chainAnchor, text: z.string() });
 /** The window makes one key for each click, so a click posted twice is one turn. */
 const clientKey = z.string().min(1).max(100);
 
-const ACTIONS: { readonly [K in RobAction["kind"]]: z.ZodType<Extract<RobAction, { kind: K }>> } = {
+const ACTIONS: { readonly [K in UserAction["kind"]]: z.ZodType<Extract<UserAction, { kind: K }>> } = {
   approve: z.strictObject({ kind: z.literal("approve"), item: itemId }),
   unapprove: z.strictObject({ kind: z.literal("unapprove"), item: itemId }),
-  start_thread: z.strictObject({ kind: z.literal("start_thread"), scope, message: z.string(), mode }),
-  update_all: z.strictObject({ kind: z.literal("update_all") }),
   retry_start: z.strictObject({ kind: z.literal("retry_start"), thread: threadN }),
   close_thread: z.strictObject({ kind: z.literal("close_thread"), thread: threadN }),
   reopen_thread: z.strictObject({ kind: z.literal("reopen_thread"), thread: threadN }),
   check: z.strictObject({ kind: z.literal("check") }),
-  set_draft: z.strictObject({ kind: z.literal("set_draft"), item: itemId, text: z.string() }),
   set_refs: z.strictObject({ kind: z.literal("set_refs"), base: z.string(), tip: z.string() }),
   rename: z.strictObject({ kind: z.literal("rename"), title: z.string() }),
   settle: z.strictObject({ kind: z.literal("settle"), settled: z.boolean() }),
@@ -130,14 +136,24 @@ const ACTIONS: { readonly [K in RobAction["kind"]]: z.ZodType<Extract<RobAction,
   drop_dive: z.strictObject({ kind: z.literal("drop_dive"), dive: diveN }),
   remove_dive: z.strictObject({ kind: z.literal("remove_dive"), dive: diveN }),
   restore_dive: z.strictObject({ kind: z.literal("restore_dive"), dive: diveN }),
+  request_chain: z.strictObject({ kind: z.literal("request_chain"), chain: chainN, text: z.string() }),
+  approve_chain: z.strictObject({ kind: z.literal("approve_chain"), chain: chainN }),
+  withdraw_chain: z.strictObject({ kind: z.literal("withdraw_chain"), chain: chainN }),
+  send_round: z.strictObject({ kind: z.literal("send_round") }),
+  retry_round: z.strictObject({ kind: z.literal("retry_round"), round: roundN }),
+  send_sync: z.strictObject({ kind: z.literal("send_sync") }),
+  send_tighten: z.strictObject({ kind: z.literal("send_tighten") }),
+  ask_chain: z.strictObject({ kind: z.literal("ask_chain"), chain: chainN, text: z.string() }),
+  retry_ask: z.strictObject({ kind: z.literal("retry_ask"), chain: chainN }),
+  discuss_chain: z.strictObject({ kind: z.literal("discuss_chain"), chain: chainN, text: z.string() }),
 };
 
-const isActionKind = (k: unknown): k is RobAction["kind"] => typeof k === "string" && Object.hasOwn(ACTIONS, k);
+const isActionKind = (k: unknown): k is UserAction["kind"] => typeof k === "string" && Object.hasOwn(ACTIONS, k);
 
-function parseAction(raw: unknown): Result<RobAction> {
+function parseAction(raw: unknown): Result<UserAction> {
   const kind = typeof raw === "object" && raw !== null ? (raw as { kind?: unknown }).kind : undefined;
   if (!isActionKind(kind)) return usage(`kind must be one of ${Object.keys(ACTIONS).join(", ")}`);
-  const schema: z.ZodType<RobAction> = ACTIONS[kind];
+  const schema: z.ZodType<UserAction> = ACTIONS[kind];
   return parseBody(schema, raw);
 }
 
@@ -313,6 +329,15 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
     },
     {
       method: "POST",
+      path: /^\/v1\/agent\/reviews\/([^/]+)\/reply$/,
+      auth: "agent",
+      handle: withReview(async (id, { body }) => {
+        const b = parseBody(replyBody, body);
+        return b.ok ? service.reply(id, b.data) : b;
+      }),
+    },
+    {
+      method: "POST",
       path: /^\/v1\/agent\/blobs\/missing$/,
       auth: "agent",
       handle: async ({ body }) => {
@@ -404,6 +429,33 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       handle: withReview(async (id, { body }) => {
         const from = parseBody(diveFrom, body);
         return from.ok ? service.startDive(id, from.data) : from;
+      }),
+    },
+    {
+      method: "POST",
+      path: /^\/v1\/ui\/reviews\/([^/]+)\/chains$/,
+      auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const from = parseBody(chainFrom, body);
+        return from.ok ? service.startChain(id, from.data, "request") : from;
+      }),
+    },
+    {
+      method: "POST",
+      path: /^\/v1\/ui\/reviews\/([^/]+)\/asks$/,
+      auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const from = parseBody(chainFrom, body);
+        return from.ok ? service.startChain(id, from.data, "ask") : from;
+      }),
+    },
+    {
+      method: "POST",
+      path: /^\/v1\/ui\/reviews\/([^/]+)\/discuss$/,
+      auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const from = parseBody(chainFrom, body);
+        return from.ok ? service.startChain(id, from.data, "discuss") : from;
       }),
     },
     { method: "GET", path: /^\/v1\/ui\/blobs\/([^/]+)$/, auth: "ui", handle: readBlob },
@@ -530,6 +582,19 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
     return sameToken(token, auth === "agent" ? options.agentToken : options.uiToken);
   };
 
+  const eventData = (event: ReviewsEvent): object => {
+    switch (event.kind) {
+      case "review":
+        return { review: event.review };
+      case "worktree":
+        return { thread: event.thread };
+      case "reviews":
+        return {};
+      default:
+        return event satisfies never;
+    }
+  };
+
   const openEvents = (req: IncomingMessage, res: ServerResponse) => {
     // The window reopens its stream as soon as one ends, and one that opens during shutdown would hold the server open.
     if (closing) {
@@ -540,9 +605,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
     res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", connection: "keep-alive" });
     res.write(": connected\n\n");
     streams.add(res);
-    const unsubscribe = service.subscribe((event) =>
-      res.write(event.kind === "review" ? `event: review\ndata: ${JSON.stringify({ review: event.review })}\n\n` : "event: reviews\ndata: {}\n\n"),
-    );
+    const unsubscribe = service.subscribe((event) => res.write(`event: ${event.kind}\ndata: ${JSON.stringify(eventData(event))}\n\n`));
     const unsubscribeUpdates = updates.subscribe((state) => res.write(`event: update\ndata: ${JSON.stringify(state)}\n\n`));
     const heartbeat = setInterval(() => res.write(": heartbeat\n\n"), HEARTBEAT_MS);
     req.on("close", () => {

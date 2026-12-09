@@ -31,7 +31,7 @@ describe("app update state", () => {
     expect(run([{ kind: "found", version: "0.3.0", download: true }], { kind: "ready", version: "0.2.0" })).toEqual({ kind: "downloading", version: "0.3.0", percent: 0 });
   });
 
-  test("a failed install keeps the downloaded version, so Rob can restart again", () => {
+  test("a failed install keeps the downloaded version, so the user can restart again", () => {
     const failed = run([{ kind: "install" }, { kind: "error", message: "installer exited 2" }], { kind: "ready", version: "0.2.0" });
     expect(failed).toEqual({ kind: "failed", message: "installer exited 2", version: "0.2.0" });
     expect(nextUpdateState(failed, { kind: "install" })).toEqual({ kind: "installing", version: "0.2.0" });
@@ -51,7 +51,7 @@ describe("app update state", () => {
     expect(run([{ kind: "checking" }, { kind: "found", version: "0.2.0", download: true }, { kind: "downloaded", version: "0.2.0" }], off)).toBe(off);
   });
 
-  test("with automatic updates off, a found update waits for Rob, and his download takes it from there", () => {
+  test("with automatic updates off, a found update waits for the user, and their download takes it from there", () => {
     const offered = run([{ kind: "checking" }, { kind: "found", version: "0.2.0", download: false }]);
     expect(offered).toEqual({ kind: "available", version: "0.2.0" });
     // A later poll that finds it again, finds it gone or fails keeps the offer, except that a gone release withdraws it.
@@ -66,7 +66,7 @@ describe("app update state", () => {
     });
   });
 
-  test("Rob can check from idle, an offer or a failed check, and not while one runs or a download or restart is under way", () => {
+  test("The user can check from idle, an offer or a failed check, and not while one runs or a download or restart is under way", () => {
     expect(canCheck({ kind: "idle", checkedAt: null })).toBe(true);
     expect(canCheck({ kind: "available", version: "0.2.0" })).toBe(true);
     expect(canCheck({ kind: "failed", message: "offline", version: null })).toBe(true);

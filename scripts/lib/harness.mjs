@@ -1,9 +1,11 @@
 // What the verify scripts and the demo seed share: a temp home, the built CLI, a headless server whose UI token is
-// read from its stdout, the window's routes as a client, git in a temp repo, and pictures made without a dependency.
+// read from its stdout, the window's routes as a client, git in a temp repo, pictures made without a dependency, and
+// the window's steps' waits, sizes and selections.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
 
@@ -102,8 +104,14 @@ export function uiClient(server) {
     view: (id) => call("GET", `/v1/ui/reviews/${id}`),
     item: (id, item) => call("GET", `/v1/ui/reviews/${id}/items/${item}`),
     act: (id, action) => call("POST", `/v1/ui/reviews/${id}/actions`, action),
-    /** Rob's start of a dive from a selection, which answers `{ dive }`, the new dive's number. */
+    /** The user's start of a dive from a selection, which answers `{ dive }`, the new dive's number. */
     startDive: (id, from) => call("POST", `/v1/ui/reviews/${id}/dives`, from),
+    /** The user's start of a comment chain, which answers `{ chain }`, the new chain's number. */
+    startChain: (id, from) => call("POST", `/v1/ui/reviews/${id}/chains`, from),
+    /** The user's start of a comment chain with an Ask, which answers `{ chain }`, the new chain's number. */
+    startAsk: (id, from) => call("POST", `/v1/ui/reviews/${id}/asks`, from),
+    /** The user's Discuss in T3 with words and no chain yet, which answers `{ chain }`, the new chain's number. */
+    startDiscuss: (id, from) => call("POST", `/v1/ui/reviews/${id}/discuss`, from),
     /** Asks git now, then polls until `check(view)` holds. */
     async until(id, check, what, timeoutMs = 20_000) {
       const deadline = Date.now() + timeoutMs;
@@ -115,6 +123,44 @@ export function uiClient(server) {
       }
     },
   };
+}
+
+// ---- threads an earlier version started ----
+
+/** What an earlier version titled a thread about the whole review, by its purpose. */
+const PURPOSE_TITLE = { generate: "Write the review", cover: "Cover new changes", tighten: "Tighten the review", general: "Review", rounds: "Make the requested changes" };
+
+/** Why an old thread's start failed: the app closed while T3 had yet to answer, as an earlier version recorded it. */
+export const OLD_START_ERROR = "Review Assistant closed before T3 answered. Look in T3 before retrying, in case the thread did start.";
+
+/**
+ * Stores a thread as an earlier version started it from the overview, an item or Update all, which nothing in the
+ * window starts now. Its row goes into the running server's database as a start that failed, which Retry starts by the
+ * path every thread takes. `title` is the title that version gave it. Answers with the thread's number.
+ */
+export function storeOldThread(home, id, { scope, title, message, mode, settles = false }) {
+  const db = new DatabaseSync(join(home, "review.db"));
+  try {
+    const n = (db.prepare("SELECT MAX(n) AS n FROM thread WHERE review_id = ?").get(id)?.n ?? 0) + 1;
+    const branch = mode === "worktree" ? `review/${id}/${scope.kind === "item" ? scope.item : scope.purpose}-${n}` : null;
+    const at = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO thread(review_id, n, item_id, purpose, title, message, mode, branch, state, error, settles, created_at, active_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'start_failed', ?, ?, ?, ?)`,
+    ).run(id, n, scope.kind === "item" ? scope.item : null, scope.kind === "review" ? scope.purpose : null, title, message.trim(), mode, branch, OLD_START_ERROR, settles ? 1 : 0, at, at);
+    return n;
+  } finally {
+    db.close();
+  }
+}
+
+/** `storeOldThread`, titled as that version titled it, then started with the window's Retry. Answers with the view once Retry is asked for. */
+export async function oldThread(home, ui, id, thread) {
+  const view = await ui.view(id);
+  const { scope } = thread;
+  const title = scope.kind === "item" ? view.items.find((i) => i.id === scope.item).title.replaceAll("`", "") : `${PURPOSE_TITLE[scope.purpose]}: ${view.review.title}`;
+  const n = storeOldThread(home, id, { ...thread, title });
+  return ui.act(id, { kind: "retry_start", thread: n });
 }
 
 // ---- git ----
@@ -210,3 +256,43 @@ export function mockPng(width, height, background, rects) {
 }
 
 export const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));
+
+// ---- the window ----
+
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** A window this wide, with the sidebar open, leaves room for the margin right of the page. */
+export const MARGIN_WIDTH = 2000;
+export const windowSize = (app) => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize());
+export const resizeWindow = (app, width) => app.evaluate(({ BrowserWindow }, width) => BrowserWindow.getAllWindows()[0].setSize(width, BrowserWindow.getAllWindows()[0].getSize()[1]), width);
+
+/** Waits until `read()` gives `want`, and fails with what it gave last. */
+export async function reads(read, want, what, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const got = await read().catch(() => null);
+    if (JSON.stringify(got) === JSON.stringify(want)) return;
+    if (Date.now() > deadline) throw new Error(`${what}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`);
+    await sleep(100);
+  }
+}
+
+/** Selects `words` in the open item's summary, scrolled to the middle of the view, and waits for the pill it raises. */
+export async function selectInSummary(page, words) {
+  await page.evaluate((words) => {
+    const walker = document.createTreeWalker(document.querySelector("[data-item-page] [data-item-summary]"), NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const at = node.data.indexOf(words);
+      if (at === -1) continue;
+      node.parentElement.scrollIntoView({ block: "center" });
+      const range = document.createRange();
+      range.setStart(node, at);
+      range.setEnd(node, at + words.length);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      return;
+    }
+    throw new Error(`the summary has no "${words}"`);
+  }, words);
+  await page.locator("[data-dive-pill]").waitFor({ timeout: 5000 });
+}

@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
 import { z } from "zod";
 import { zBranded } from "../parse";
-import { parseThreadId, REF_PATTERN, type AgentBridge, type SendResult, type StartResult, type StatusResult } from "../types";
+import { parseThreadId, REF_PATTERN, type AgentBridge, type SendResult, type Shown, type StartResult, type StatusResult } from "../types";
 
 const TIMEOUT_MS = 15_000;
 /** A status reading is asked for every 3 s while a dive is in progress, so one that takes longer than this is given up on. */
@@ -61,8 +61,13 @@ function runThread(cli: string, args: readonly string[], stdin: string, timeoutM
 }
 
 const startShape = z.object({ threadId: zBranded(z.string(), parseThreadId, "thread id") });
-/** All the bridge reads of `thread show`: where the thread is in T3. */
-const showShape = z.object({ thread: z.object({ link: z.string() }) });
+/**
+ * The worktree a thread runs in. The app only tells the user of one, so a field T3 drops or reshapes reads as none and
+ * never costs the rest of the reading.
+ */
+const worktreePath = z.string().nullable().catch(null);
+/** All the bridge reads of `thread show`: where the thread is in T3, and the worktree it runs in. */
+const showShape = z.object({ thread: z.object({ link: z.string(), worktreePath }) });
 /**
  * All the bridge reads of `thread show` for a dive's status. It names no message field, so no message is ever parsed.
  * `status` is T3's own word, kept as a string, since T3 may grow one the app has not seen.
@@ -74,17 +79,20 @@ const statusShape = z.object({
     latestRunId: z.string().nullable(),
     pendingRequestCount: z.number().default(0),
     link: z.string().optional(),
+    worktreePath,
   }),
 });
 /** What `thread show` says of a thread T3 no longer has. */
 const THREAD_GONE = /is no longer available/i;
+/** What `thread send` says of a thread T3 no longer has (M7), naming that thread, so no other words that happen to say "not found" read as gone. */
+const sendGone = (thread: string): string => `Thread ${thread} was not found.`;
 /** A link the window can follow: its open handler passes only these to the browser, so any other string would be a dead button. */
 const WEB_LINK = /^https?:\/\/./i;
 
 const TITLE_MAX = 80;
 
 /**
- * A thread title is Rob's words, or an agent's, so before it goes on the command line it keeps only characters cmd.exe
+ * A thread title is the user's words, or an agent's, so before it goes on the command line it keeps only characters cmd.exe
  * treats as plain inside quotes. An empty result leaves the title to T3, which takes the message's first line.
  */
 export function safeTitle(title: string): string | null {
@@ -141,25 +149,35 @@ export function createT3Bridge(options: { cli?: string; timeoutMs?: number; star
       return parsed.ok ? { kind: "started", thread: parsed.value.threadId } : { kind: "failed", error: parsed.error };
     },
 
-    /** One `thread show`, since `thread start` doesn't print the link. The id goes on a command line, so its pattern is checked again here. */
-    async link(thread): Promise<string | null> {
+    /**
+     * One `thread show`, since `thread start` doesn't print the link. A link the window couldn't follow reads as none.
+     * The id goes on a command line, so its pattern is checked again here.
+     */
+    async show(thread): Promise<Shown | null> {
       if (!usable || parseThreadId(thread) === null) return null;
       const run = await runThread(cli, ["show", thread, "--json", "--messages", "1"], "", timeoutMs);
       if (run.code !== 0 || run.timedOut) return null;
       const parsed = parseJson(run.stdout, showShape, "show");
-      return parsed.ok && WEB_LINK.test(parsed.value.thread.link) ? parsed.value.thread.link : null;
+      if (!parsed.ok) return null;
+      const { link, worktreePath } = parsed.value.thread;
+      return { link: WEB_LINK.test(link) ? link : null, worktreePath };
     },
 
-    /** `thread send <id> -`, with the message on stdin and no `--wait`. The id goes on a command line, so its pattern is checked again here. */
+    /**
+     * `thread send <id> -`, with the message on stdin and no `--wait`. The id goes on a command line, so its pattern is
+     * checked again here. A thread T3 no longer has reads as gone, with T3's words, so a caller can start another.
+     */
     async send(thread, message): Promise<SendResult> {
       if (!usable) return { kind: "failed", error: unusable };
       if (parseThreadId(thread) === null) return { kind: "failed", error: `"${thread}" is not a T3 thread id` };
       const run = await runThread(cli, ["send", thread, "-"], message, timeoutMs);
-      return run.code === 0 && !run.timedOut ? { kind: "sent" } : { kind: "failed", error: describeFailure(run, timeoutMs) };
+      if (run.code === 0 && !run.timedOut) return { kind: "sent" };
+      const error = describeFailure(run, timeoutMs);
+      return !run.timedOut && (run.stderr + run.stdout).includes(sendGone(thread)) ? { kind: "gone", error } : { kind: "failed", error };
     },
 
     /**
-     * The `thread show` that `link` runs, read for the thread's status alone. A thread T3 no longer has is `gone`. Any
+     * The `thread show` that `show` runs, read for the thread's status too. A thread T3 no longer has is `gone`. Any
      * other failure, a timeout and an answer the bridge can't read are `unreachable`, which says nothing about a run.
      */
     async status(thread): Promise<StatusResult> {
@@ -171,8 +189,11 @@ export function createT3Bridge(options: { cli?: string; timeoutMs?: number; star
       }
       const parsed = parseJson(run.stdout, statusShape, "show");
       if (!parsed.ok) return { kind: "unreachable", error: parsed.error };
-      const { status, activeRunId, latestRunId, pendingRequestCount, link } = parsed.value.thread;
-      return { kind: "ok", status: { status, activeRunId, latestRunId, pending: pendingRequestCount, link: link !== undefined && WEB_LINK.test(link) ? link : null } };
+      const { status, activeRunId, latestRunId, pendingRequestCount, link, worktreePath } = parsed.value.thread;
+      return {
+        kind: "ok",
+        status: { status, activeRunId, latestRunId, pending: pendingRequestCount, link: link !== undefined && WEB_LINK.test(link) ? link : null, worktreePath },
+      };
     },
   };
 }

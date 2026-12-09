@@ -179,7 +179,7 @@ describe("phaseLine", () => {
 
   it("working, unread", () => {
     expect(line(working("unread"), 3)).toEqual({ ...plain, text: "Asking T3 where this is", tone: "muted", spins: true });
-    // T3 took Rob's words, and no reading has answered since.
+    // T3 took the user's words, and no reading has answered since.
     expect(line(working("unread"), 3, [question, words(2, SENT)])).toEqual({ ...plain, text: "Sent. Asking T3 where this is.", tone: "muted", spins: true });
   });
 
@@ -261,7 +261,7 @@ describe("diveSteps", () => {
     expect(steps(working("unread"), [question])).toEqual(["Thread started in T3", "T3 prepared the run"]);
   });
 
-  it("says Rob's words were sent once T3 has taken a message", () => {
+  it("says the user's words were sent once T3 has taken a message", () => {
     expect(steps(working("sending"), [question, words(2, WAITING)])).toEqual(["Thread started in T3", "T3 prepared the run"]);
     expect(steps(working("running"), [question, words(2, SENT)])).toEqual(["Thread started in T3", "T3 prepared the run", "Your words were sent"]);
   });
@@ -295,7 +295,7 @@ describe("diveNews", () => {
     expect(diveNews([open(1, asked(3))], [open(1, asked(7))])).toEqual([{ kind: "asked", dive: open(1, asked(7)) }]);
   });
 
-  it("tells of a landing Rob was waiting for, and not of a dive first seen landed", () => {
+  it("tells of a landing the user was waiting for, and not of a dive first seen landed", () => {
     expect(diveNews([open(1, working("running"))], [landed(1)])).toEqual([{ kind: "landed", dive: landed(1) }]);
     expect(diveNews([], [landed(1)])).toEqual([]);
     expect(diveNews([landed(1)], [landed(1)])).toEqual([]);

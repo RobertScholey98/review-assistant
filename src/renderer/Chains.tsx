@@ -1,0 +1,1275 @@
+import { Check, ChevronDown, GitCommitHorizontal, MessageSquarePlus, X } from "lucide-react";
+import { createContext, useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type ComponentProps, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactElement, type ReactNode, type Ref } from "react";
+import { Button } from "@/components/ui/button";
+import { SubmitKey } from "@/components/ui/kbd";
+import { OverlayPanel, PopoverFooter } from "@/components/ui/popover";
+import { Textarea } from "@/components/ui/textarea";
+import { Hint } from "@/components/ui/tooltip";
+import { cn } from "cn";
+import { CHAIN_STATE_LABEL } from "../core/machines";
+import { type ChainAnchor, type ChainN, type ChainView, type DisposableThread, type ItemId, type ItemView, type ReviewView, type RoundN, type SectionId, type UserAction } from "../core/types";
+import { plainProse } from "../core/voice";
+import type { Api } from "./api";
+import { commentDraftsOf } from "./chainDrafts";
+import {
+  aboutWhole,
+  addedLine,
+  anchorOf,
+  askLine,
+  askNote,
+  chainLayout,
+  chordOf,
+  CONFIRM,
+  discussButton,
+  discussLine,
+  discussOn,
+  pressWords,
+  startedLine,
+  chainName,
+  chainRoundLine,
+  chainSection,
+  draftKey,
+  entryWho,
+  findQuote,
+  foldsInMargin,
+  foldsOnRetry,
+  indexWords,
+  replyNews,
+  roundBlocked,
+  shiftReport,
+  stack,
+  type ChainLayout,
+  type ChainPlace,
+  type Commenting,
+  type DraftFor,
+  type PageShift,
+  type Press,
+  type SelectionAnchor,
+} from "./chainPage";
+import { FromDiff, inView, LineIcon, NO_WORDS, OpenInT3, paint, placeUnder, TONE, useCaret, useLeft, useSeconds, where, type Place } from "./Dives";
+import type { PhaseLine } from "./divePage";
+import { useSay } from "./hooks";
+import { Markdown } from "./Markdown";
+import { failedTitle, NEWS_MS, type Notice } from "./notice";
+import { Section } from "./page";
+import { RetryButton } from "./Rounds";
+import { CHAIN_LOOK, ChainStateTag, TONE_TEXT } from "./status";
+import type { Act } from "./Threads";
+
+/** The height of a marker, an `icon-xs` button, which the strip stacks them by. */
+const MARKER = 24;
+const MARKER_GAP = 4;
+/** The gap between two chains stacked in the margin, and the gap between the page's edge and the margin. */
+const MARGIN_GAP = 8;
+const MARGIN_INSET = 16;
+/** The gap between the words a card quotes, or its marker, and the card under them. */
+const CARD_GAP = 6;
+
+/** What the page's parts ask of the chain layer. */
+type Chains = {
+  /** True on a settled review, whose chains are read and take nothing. */
+  readonly settled: boolean;
+  /** The words left in each box of the review, by `draftKey`. */
+  readonly drafts: Map<string, string>;
+  /** Each of these answers why the server refused the words, or null once it has them. */
+  readonly start: (about: ChainAnchor, text: string, as: Press) => Promise<string | null>;
+  readonly add: (n: ChainN, text: string, as: Press) => Promise<string | null>;
+  readonly approve: (n: ChainN) => Promise<boolean>;
+  /**
+   * Sends a round that was not sent, stopped, failed or was lost again, unless `retryBlocked` says why it can't go, from
+   * chain `n`'s card.
+   */
+  readonly retry: (round: RoundN, n: ChainN) => Promise<boolean>;
+  readonly retryBlocked: string | null;
+  /** Sends a chain's Ask that was not sent, stopped, failed or was lost again. */
+  readonly retryAsk: (n: ChainN) => Promise<boolean>;
+  /** Starts a chain's disposable thread again on the chain so far, after a start that failed. */
+  readonly retryDiscuss: (n: ChainN) => Promise<boolean>;
+  /** Opens the comment box at a question of Needs you, quoting it. Null on the overview, which has no questions. */
+  readonly answer: ((question: string, from: HTMLElement) => void) | null;
+  readonly openItem: (item: ItemId) => void;
+};
+
+const ChainContext = createContext<Chains | null>(null);
+
+/** What a page that draws chains hands the actions they share: the review, how to act on it, what a screen reader is told, and how the page lays chains out now. */
+type ChainHost = {
+  readonly api: Api;
+  readonly review: ReviewView;
+  readonly act: Act;
+  /** Sends an action and answers why the server refused it, or null. It raises no notice, since the box shows the reason. */
+  readonly tell: (action: UserAction) => Promise<string | null>;
+  readonly refresh: () => void;
+  readonly say: (text: string) => void;
+  readonly layout: () => ChainLayout;
+  readonly openItem: (item: ItemId) => void;
+};
+
+/** Starts a chain with a comment, an Ask or a discussion, and answers the server's reason when it refuses, or the chain's number. */
+async function beginChain(host: ChainHost, about: ChainAnchor, text: string, as: Press): Promise<{ readonly refused: string } | { readonly chain: ChainN }> {
+  const result = await host.api[pressWords(as).starts](host.review.review.id, { about, text });
+  if (!result.ok) return { refused: result.error.message };
+  host.say(startedLine(as, about.kind === "section" || about.kind === "diff" ? chainSection(about) : null, host.layout()));
+  host.refresh();
+  return { chain: result.data.chain };
+}
+
+const startTitle = (as: Press) => failedTitle(pressWords(as).start);
+
+/**
+ * What a chain's boxes and buttons do, the same on an item's page and on the overview. The item's layer adds where the
+ * focus goes when a card in the margin folds, and Answer.
+ */
+function chainActions(host: ChainHost): Chains {
+  const { review, act, tell, say } = host;
+  return {
+    settled: review.review.settledAt !== null,
+    drafts: commentDraftsOf(review.review.id),
+    start: async (about, text, as) => {
+      const done = await beginChain(host, about, text, as);
+      return "refused" in done ? `${startTitle(as)}. ${done.refused}` : null;
+    },
+    add: async (n, text, as) => {
+      const action: UserAction = { kind: pressWords(as).action, chain: n, text };
+      const why = await tell(action);
+      if (why !== null) return `${failedTitle(action)}. ${why}`;
+      say(addedLine(as, text));
+      return null;
+    },
+    approve: async (n) => {
+      const done = await act({ kind: "approve_chain", chain: n });
+      if (done) say("Comment approved.");
+      return done;
+    },
+    retry: (round) => act({ kind: "retry_round", round }),
+    retryBlocked: roundBlocked(review.review.tip, review.tipCheckout),
+    retryAsk: (n) => act({ kind: "retry_ask", chain: n }),
+    retryDiscuss: async (n) => {
+      const done = await act({ kind: "discuss_chain", chain: n, text: "" });
+      if (done) say(addedLine("discuss", ""));
+      return done;
+    },
+    answer: null,
+    openItem: host.openItem,
+  };
+}
+
+// ---- the user's words ----
+
+/**
+ * A box for the user's words and its two confirm buttons, Ask and Request change, with Discuss in T3 at the left, a
+ * quieter button with no chord. The words are kept for the review as the user types, so a box tucked away or left on
+ * another item opens with them again. A press the server refuses leaves them in the box under the reason. All three
+ * buttons and the box are off while any press is on its way, since two posts make two chains. Discuss in T3 works on
+ * a chain's empty box too, and starts its thread on the chain so far.
+ */
+function WordsBox({
+  draft,
+  confirm,
+  label,
+  placeholder,
+  footer = false,
+  chips = true,
+  boxRef,
+  grows = false,
+  thread = null,
+}: {
+  draft: DraftFor;
+  confirm: (text: string, as: Press) => Promise<string | null>;
+  label: string;
+  placeholder: string;
+  /** A box over the page has its buttons in a footer. Its tuck or close button names Esc, so the footer has no hint beside the two chords. */
+  footer?: boolean;
+  /**
+   * Whether each button shows its chord in a chip before it. A card in the margin is too narrow for both chips and both
+   * buttons on one row, so it leaves them out, and each button names its chord in its hint instead.
+   */
+  chips?: boolean;
+  boxRef?: Ref<HTMLTextAreaElement>;
+  /** A chain's box for next words starts one line tall, and grows once it has the focus or holds words. */
+  grows?: boolean;
+  /** The chain's disposable thread, which Discuss in T3 reads and waits on, or null for a box that starts a chain. */
+  thread?: DisposableThread["kind"] | null;
+}) {
+  const chains = useContext(ChainContext);
+  const key = draftKey(draft);
+  const [text, setText] = useState(() => chains?.drafts.get(key) ?? "");
+  const [refused, setRefused] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const words = useRef<HTMLTextAreaElement | null>(null);
+  if (chains === null) return null;
+  const said = !sending && text.trim() !== "";
+  const can: Record<Press, boolean> = { ask: said, request: said, discuss: !sending && discussOn(text, thread) };
+  const write = (next: string) => {
+    setText(next);
+    if (next === "") chains.drafts.delete(key);
+    else chains.drafts.set(key, next);
+  };
+  const hold = (el: HTMLTextAreaElement | null) => {
+    words.current = el;
+    if (typeof boxRef === "function") boxRef(el);
+    else if (boxRef != null) boxRef.current = el;
+  };
+  const send = async (as: Press) => {
+    if (!can[as]) return;
+    // The button is about to switch off, so the caret goes to the box rather than fall to the page, where Esc would miss it.
+    words.current?.focus({ preventScroll: true });
+    setSending(true);
+    setRefused(null);
+    const why = await confirm(text.trim(), as);
+    setSending(false);
+    if (why === null) write("");
+    else setRefused(why);
+  };
+  const keyed = (as: "ask" | "request", label: string, button: ReactElement) =>
+    chips ? (
+      <SubmitKey shortcut={CONFIRM[as].chord} disabled={!can[as]}>
+        {button}
+      </SubmitKey>
+    ) : (
+      <Hint label={label} shortcut={CONFIRM[as].chord} side="top">
+        {button}
+      </Hint>
+    );
+  const { label: discussLabel, hint } = discussButton(thread);
+  // The one button a chain's empty box leaves on. A press that took the focus from the box would shrink it to one line
+  // and move the button out from under the pointer before the click, so the focus stays in the box.
+  const discussing = (
+    <Button variant="ghost" disabled={!can.discuss} onMouseDown={(e: MouseEvent) => e.preventDefault()} onClick={() => void send("discuss")} className={cn(!footer && "mr-auto")} data-chain-discuss>
+      {discussLabel}
+    </Button>
+  );
+  const discuss =
+    hint === null ? (
+      discussing
+    ) : (
+      <Hint label={hint} side="top">
+        {discussing}
+      </Hint>
+    );
+  const buttons = (
+    <>
+      {keyed(
+        "ask",
+        "Ask",
+        <Button variant="outline" disabled={!can.ask} aria-keyshortcuts={CONFIRM.ask.keys} onClick={() => void send("ask")} data-chain-ask>
+          Ask
+        </Button>,
+      )}
+      {keyed(
+        "request",
+        "Request change",
+        <Button disabled={!can.request} aria-keyshortcuts={CONFIRM.request.keys} onClick={() => void send("request")} data-chain-confirm>
+          Request change
+        </Button>,
+      )}
+    </>
+  );
+  return (
+    <>
+      <div className="grid min-w-0 gap-1.5">
+        {refused !== null && (
+          <p role="alert" className="text-xs text-danger wrap-anywhere" data-chain-reason>
+            {refused}
+          </p>
+        )}
+        <Textarea
+          ref={hold}
+          value={text}
+          onChange={(e) => write(e.target.value)}
+          onKeyDown={(e) => {
+            const as = chordOf(e);
+            if (as === null) return;
+            e.preventDefault();
+            void send(as);
+          }}
+          placeholder={placeholder}
+          aria-label={label}
+          rows={grows ? 1 : 2}
+          readOnly={sending}
+          className={cn("max-h-shot resize-none overflow-y-auto", grows && "min-h-0 not-placeholder-shown:min-h-16 focus:min-h-16")}
+          data-chain-words
+        />
+      </div>
+      {footer ? (
+        <PopoverFooter lead={discuss}>{buttons}</PopoverFooter>
+      ) : (
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+          {discuss}
+          {buttons}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** Escape in a box or a card tucks it away or closes it, and goes no further, so the viewer beside the page stays open. */
+const onEscape = (close: () => void) => (e: KeyboardEvent<HTMLElement>) => {
+  if (e.key !== "Escape") return;
+  e.stopPropagation();
+  close();
+};
+
+/** The comment box that is open: what its chain would be about, where it sits, and what takes the focus back once it is tucked away. */
+type Box = { readonly id: number; readonly about: SelectionAnchor; readonly at: Place; readonly surface: HTMLElement | null; readonly back: HTMLElement | null };
+
+/**
+ * The box a comment starts in, at the selection or the question it quotes. It is a dialog that is not modal, named
+ * Comment and described by the quote. Esc, the tuck button and a press outside tuck it away, and its words wait.
+ */
+function CommentBox({ open, onConfirm, onTuck }: { open: Box; onConfirm: (text: string, as: Press) => Promise<string | null>; onTuck: () => void }) {
+  const id = useId();
+  const [heading, quote] = [`${id}-heading`, `${id}-quote`];
+  const { ref: panel, left } = useLeft(open.at.x, 0);
+  const box = useRef<HTMLTextAreaElement>(null);
+  useCaret(box, left !== null, "[data-chain-box]");
+  return (
+    <OverlayPanel
+      ref={panel}
+      size="lg"
+      role="dialog"
+      aria-modal="false"
+      aria-labelledby={heading}
+      aria-describedby={quote}
+      style={{ top: open.at.top, left: left ?? 0, visibility: left === null ? "hidden" : undefined }}
+      onKeyDown={onEscape(onTuck)}
+      data-no-dive
+      data-chain-box={open.about.kind}
+    >
+      <div className="flex min-w-0 items-center gap-1">
+        <h2 id={heading} className="min-w-0 flex-1 text-sm font-semibold">
+          Comment
+        </h2>
+        <Hint label="Tuck away" shortcut="Esc" side="top" align="end">
+          <Button variant="ghost" size="icon-xs" aria-label="Tuck away" onClick={onTuck} data-chain-tuck>
+            <ChevronDown aria-hidden />
+          </Button>
+        </Hint>
+      </div>
+      {open.about.kind === "diff" && <FromDiff spot={open.about.diff} />}
+      <p id={quote} className="line-clamp-2 min-w-0 border-l-2 border-accent pl-2 text-xs text-fg-muted wrap-anywhere" data-chain-quote>
+        {open.about.quote}
+      </p>
+      <WordsBox draft={open.about} confirm={onConfirm} label="Your comment" placeholder="Ask about it, or say what should change" footer boxRef={box} />
+    </OverlayPanel>
+  );
+}
+
+// ---- a chain ----
+
+/** Moves the caret to the box of the chain `from` sits in, for a button that goes once it has done its work. */
+const focusChainBox = (from: Element | null) => from?.closest("[data-chain-card]")?.querySelector<HTMLElement>("[data-chain-words]")?.focus({ preventScroll: true });
+
+/** A chain's state, its heading and Approve, which resolves it. A settled review offers no Approve. */
+function ChainHead({ chain, heading, children }: { chain: ChainView; heading: ReactNode; children?: ReactNode }) {
+  const chains = useContext(ChainContext);
+  const [approving, setApproving] = useState(false);
+  if (chains === null) return null;
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      <ChainStateTag state={chain.state} />
+      {heading}
+      {!chains.settled && chain.state !== "approved" && (
+        <Button
+          size="xs"
+          disabled={approving}
+          aria-label={`Approve ${chainName(chain)}`}
+          onClick={(e) => {
+            focusChainBox(e.currentTarget);
+            setApproving(true);
+            void chains.approve(chain.n).then(() => setApproving(false));
+          }}
+          data-chain-approve
+        >
+          <Check aria-hidden />
+          Approve
+        </Button>
+      )}
+      {children}
+    </div>
+  );
+}
+
+/** Why an open chain's round ended, with Retry, which a settled review leaves out. Nothing while its round runs. */
+function RoundLine({ chain }: { chain: ChainView }) {
+  const chains = useContext(ChainContext);
+  const row = useRef<HTMLDivElement>(null);
+  const line = chainRoundLine(chain);
+  const round = chain.round;
+  if (chains === null || line === null || round === null) return null;
+  return (
+    <div ref={row} className="flex min-w-0 items-start gap-2" data-chain-round={round.status.kind}>
+      <p className="min-w-0 flex-1 text-xs text-fg-muted wrap-anywhere" data-chain-round-line>
+        {line}
+      </p>
+      {!chains.settled && (
+        <RetryButton
+          name={`round ${round.n}`}
+          blocked={chains.retryBlocked}
+          retry={() => {
+            focusChainBox(row.current);
+            return chains.retry(round.n, chain.n);
+          }}
+          data-chain-retry
+        />
+      )}
+    </div>
+  );
+}
+
+/**
+ * What a chain's Asks are doing, as a dive's row says it: being answered with a clock, waiting on the user in T3 with
+ * Open in T3, or at rest with the reason and Retry, which a settled review leaves out. Nothing once every Ask is answered.
+ */
+function AskLine({ chain }: { chain: ChainView }) {
+  const chains = useContext(ChainContext);
+  const now = useSeconds(chain.ask?.status.kind === "working");
+  const line = chains === null ? null : askLine(chain, now, chains.settled);
+  if (chains === null || chain.ask === null || line === null) return null;
+  return (
+    <StatusLine
+      of="ask"
+      status={chain.ask.status.kind}
+      line={line}
+      name={`question in the ${chainName(chain)}`}
+      link={line.open ? chain.ask.link : null}
+      retry={line.retry ? () => chains.retryAsk(chain.n) : null}
+    />
+  );
+}
+
+/**
+ * What a chain's disposable thread is doing: starting, started with Open in T3 once T3 gave its link, or failed with
+ * the reason and Retry, which a settled review leaves out. Nothing for a chain with none.
+ */
+function DiscussLine({ chain }: { chain: ChainView }) {
+  const chains = useContext(ChainContext);
+  const line = chains === null ? null : discussLine(chain.discuss, chains.settled);
+  if (chains === null || line === null) return null;
+  return (
+    <StatusLine
+      of="discuss"
+      status={chain.discuss.kind}
+      line={line}
+      name={`thread discussing the ${chainName(chain)}`}
+      link={line.link}
+      retry={line.retry ? () => chains.retryDiscuss(chain.n) : null}
+    />
+  );
+}
+
+/**
+ * One line under a chain's header for its Ask or its disposable thread, as a dive's row words its phase: the line and
+ * its clock, Open in T3 for a `link`, and Retry, which moves the caret to the chain's box first.
+ */
+function StatusLine({ of, status, line, name, link, retry }: { of: "ask" | "discuss"; status: string; line: PhaseLine; name: string; link: string | null; retry: (() => Promise<boolean>) | null }) {
+  const row = useRef<HTMLDivElement>(null);
+  const data = (part: string) => ({ [`data-chain-${of}-${part}`]: true });
+  return (
+    <div ref={row} className="flex min-w-0 items-start gap-2" {...{ [`data-chain-${of}-status`]: status }}>
+      <p className="flex min-w-0 flex-1 items-start gap-2 text-xs">
+        <LineIcon line={line} />
+        <span className="min-w-0 wrap-anywhere">
+          <span className={TONE[line.tone]} {...data("line")}>
+            {line.text}
+          </span>
+          {line.clock !== null && (
+            <span className="text-fg-muted tabular-nums" {...data("clock")}>
+              {" · "}
+              {line.clock}
+            </span>
+          )}
+        </span>
+      </p>
+      {link !== null && <OpenInT3 link={link} name={name} {...data("open")} />}
+      {retry !== null && (
+        <RetryButton
+          name={name}
+          retry={() => {
+            focusChainBox(row.current);
+            return retry();
+          }}
+          {...data("retry")}
+        />
+      )}
+    </div>
+  );
+}
+
+/** What a chain quotes, then its entries, oldest first. An agent's reply is drawn from the Markdown subset, and the user's words stay plain. */
+function ChainWords({ chain }: { chain: ChainView }) {
+  return (
+    <>
+      {chain.anchor.kind === "diff" && <FromDiff spot={chain.anchor.diff} />}
+      {!aboutWhole(chain.anchor) && (
+        <blockquote className="min-w-0 border-l-2 border-border-strong pl-3 text-sm whitespace-pre-line text-fg-muted wrap-anywhere" data-chain-quote>
+          {chain.anchor.quote}
+        </blockquote>
+      )}
+      <ol role="log" aria-label="The comment so far" className="grid min-w-0 gap-2" data-chain-log>
+        {chain.entries.map((entry) => (
+          <li key={entry.seq} className="grid min-w-0 gap-0.5" data-chain-entry={entry.kind}>
+            <span className="text-xs text-fg-muted" data-chain-who>
+              {entryWho(entry)}
+              {entry.kind === "ask" && <AskNote note={askNote(entry, chain.ask?.status ?? null)} />}
+            </span>
+            {entry.kind === "reply" ? (
+              <div className="min-w-0" data-chain-text>
+                <Markdown source={entry.text} />
+              </div>
+            ) : (
+              <p className="text-sm whitespace-pre-line wrap-anywhere" data-chain-text>
+                {entry.text}
+              </p>
+            )}
+          </li>
+        ))}
+      </ol>
+      <AlsoChanged chain={chain} />
+    </>
+  );
+}
+
+const AskNote = ({ note }: { note: string | null }) => (note === null ? null : <span data-chain-ask-note={note}> · {note}</span>);
+
+/** The other items the author's commits for a chain changed a file of, each of which opens its item. */
+function AlsoChanged({ chain }: { chain: ChainView }) {
+  const chains = useContext(ChainContext);
+  if (chains === null || chain.alsoChanged.length === 0) return null;
+  return (
+    <div className="grid min-w-0 gap-1" data-chain-also>
+      <p className="text-xs text-fg-muted">Also changed for this comment</p>
+      <ul className="grid min-w-0 gap-0.5">
+        {chain.alsoChanged.map((other) => (
+          <li key={other.id} className="flex min-w-0 items-baseline gap-1.5">
+            <GitCommitHorizontal aria-hidden className="size-3.5 shrink-0 self-center text-fg-muted" />
+            <button type="button" onClick={() => chains.openItem(other.id)} className="min-w-0 rounded-sm text-left text-sm font-medium wrap-anywhere outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring" data-chain-also-item={other.id}>
+              {plainProse(other.title)}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** The box for the user's next words in a chain. A settled review has none. */
+function NextWords({ chain, footer, chips, boxRef }: { chain: ChainView; footer?: boolean; chips?: boolean; boxRef?: Ref<HTMLTextAreaElement> }) {
+  const chains = useContext(ChainContext);
+  if (chains === null || chains.settled) return null;
+  return <WordsBox draft={{ kind: "chain", n: chain.n }} confirm={(text, as) => chains.add(chain.n, text, as)} label={`Your next words on the ${chainName(chain)}`} placeholder="Say more, or answer the reply" footer={footer} chips={chips} boxRef={boxRef} thread={chain.discuss.kind} grows />;
+}
+
+function CloseButton({ onClose }: { onClose: () => void }) {
+  return (
+    <Hint label="Close" shortcut="Esc" side="top" align="end">
+      <Button variant="ghost" size="icon-xs" aria-label="Close" onClick={onClose} data-chain-close>
+        <X aria-hidden />
+      </Button>
+    </Hint>
+  );
+}
+
+/** What a card does as the focus comes and goes: the card that holds it paints the words its chain quotes. */
+type Paints = { readonly onFocus: () => void; readonly onBlur: (e: FocusEvent<HTMLElement>) => void };
+
+/**
+ * A chain's card over the content, which its marker opens. It opens under the words it quotes, as the comment box does,
+ * so they stay in sight, or under its marker when the page doesn't draw them. It is a dialog that is not modal. Esc and
+ * a press outside close it, and its box's words wait. Opened from its marker it puts the caret in its box. Opened to be
+ * read, from another page or a notice, or with no box, it takes the focus itself.
+ */
+function ChainCard({ chain, at, caret, paints, onClose }: { chain: ChainView; at: Place; caret: boolean; paints: Paints; onClose: () => void }) {
+  const id = useId();
+  const heading = `${id}-heading`;
+  const { ref: panel, left } = useLeft(at.x, 0);
+  const placed = left !== null;
+  const box = useRef<HTMLTextAreaElement>(null);
+  useCaret(box, placed && caret, "[data-chain-card]");
+  useLayoutEffect(() => {
+    const card = panel.current;
+    if (!placed || card === null || (caret && box.current !== null)) return;
+    card.focus({ preventScroll: true });
+    // The workspace puts a page it changes to at its top after this, so the card comes into view a frame later.
+    requestAnimationFrame(() => card.scrollIntoView({ block: "nearest" }));
+  }, [placed, panel, caret]);
+  return (
+    <OverlayPanel
+      ref={panel}
+      size="lg"
+      role="dialog"
+      aria-modal="false"
+      aria-labelledby={heading}
+      tabIndex={-1}
+      style={{ top: at.top, left: left ?? 0, visibility: placed ? undefined : "hidden" }}
+      onKeyDown={onEscape(onClose)}
+      {...paints}
+      data-no-dive
+      data-chain-card={chain.n}
+    >
+      <ChainHead
+        chain={chain}
+        heading={
+          <h2 id={heading} className="min-w-0 flex-1 text-sm font-semibold">
+            Comment
+          </h2>
+        }
+      >
+        <CloseButton onClose={onClose} />
+      </ChainHead>
+      <RoundLine chain={chain} />
+      <AskLine chain={chain} />
+      <DiscussLine chain={chain} />
+      <ChainWords chain={chain} />
+      <NextWords chain={chain} footer boxRef={box} />
+    </OverlayPanel>
+  );
+}
+
+/** Where a chain sits: level with its quote, or at the top of its section. */
+type Spot = { readonly top: number; readonly at: "quote" | "section" };
+
+/**
+ * A chain's marker, which opens its card: on the content's edge, or in the margin for an approved chain. Its name says
+ * the chain's state and the words it quotes. Only a marker on the edge opens a dialog.
+ */
+function ChainMarker({ chain, at, open, dialog, onToggle }: { chain: ChainView; at: Spot["at"] | undefined; open: boolean; dialog: boolean; onToggle: () => void }) {
+  const look = CHAIN_LOOK[chain.state];
+  const name = `${CHAIN_STATE_LABEL[chain.state]} ${chainName(chain)}`;
+  return (
+    // No hint: the marker takes the focus once its chain starts, and a hint would cover the words it marks.
+    <Button variant="outline" size="icon-xs" aria-label={name} aria-expanded={open} aria-haspopup={dialog ? "dialog" : undefined} onClick={onToggle} data-chain-marker={chain.n} data-chain-state={chain.state} data-marker-at={at}>
+      <look.icon aria-hidden className={TONE_TEXT[look.tone]} />
+    </Button>
+  );
+}
+
+/**
+ * A chain as a card in the page: under Comments for one about the whole item, and in the margin for one on a selection.
+ * An approved chain's card in the margin, which its marker opened, closes with Esc and its close button.
+ */
+function ChainItem({ chain, onClose, chips, className, ...props }: { chain: ChainView; onClose?: () => void; chips?: boolean } & ComponentProps<"li">) {
+  return (
+    <li
+      tabIndex={-1}
+      className={cn("grid min-w-0 gap-3 rounded-md p-3 ring-1 ring-border outline-none focus-visible:ring-2 focus-visible:ring-ring", className)}
+      onKeyDown={onClose === undefined ? undefined : onEscape(onClose)}
+      data-chain-card={chain.n}
+      {...props}
+    >
+      <ChainHead chain={chain} heading={<h3 className="sr-only">{chainName(chain)}</h3>}>
+        {onClose !== undefined && (
+          <div className="ml-auto">
+            <CloseButton onClose={onClose} />
+          </div>
+        )}
+      </ChainHead>
+      <RoundLine chain={chain} />
+      <AskLine chain={chain} />
+      <DiscussLine chain={chain} />
+      <ChainWords chain={chain} />
+      <NextWords chain={chain} chips={chips} />
+    </li>
+  );
+}
+
+// ---- the comments about a whole thing ----
+
+/** What a Comments section is about, and its words. */
+const WHOLE = {
+  item: { label: "A comment on the whole item", placeholder: "Ask or comment about the whole item", note: "Words about the whole item. Select words above to comment on them." },
+  review: { label: "A comment on the whole review", placeholder: "Ask or comment about the whole review", note: "Words about the whole review: a question across chapters, or a change to how the review is split into chapters." },
+} as const;
+
+/**
+ * Comments: each chain about the whole item or the whole review as a card, then a box that starts a new one. A settled
+ * review shows its chains here and no box, and leaves the section out when there are none.
+ */
+function WholeComments({ about, chains: all }: { about: Extract<ChainAnchor, { readonly kind: "item" | "review" }>; chains: readonly ChainView[] }) {
+  const chains = useContext(ChainContext);
+  if (chains === null) return null;
+  const whole = all.filter((chain) => aboutWhole(chain.anchor));
+  if (chains.settled && whole.length === 0) return null;
+  const words = WHOLE[about.kind];
+  return (
+    <Section heading="Comments" note={chains.settled ? undefined : words.note} data-comments={about.kind} data-no-dive>
+      {whole.length > 0 && (
+        <ul className="grid min-w-0 gap-2" data-comments-list>
+          {whole.map((chain) => (
+            <ChainItem key={chain.n} chain={chain} />
+          ))}
+        </ul>
+      )}
+      {!chains.settled && (
+        <div className="grid min-w-0 gap-2" data-comments-new>
+          <WordsBox draft={about} confirm={(text, as) => chains.start(about, text, as)} label={words.label} placeholder={words.placeholder} />
+        </div>
+      )}
+    </Section>
+  );
+}
+
+/** The foot of the item's content, after the folds and before Threads: the chains about the whole item, and a box for a new one. */
+export function CommentsFoot({ item }: { item: ItemView }) {
+  return <WholeComments about={{ kind: "item", item: item.id }} chains={item.chains} />;
+}
+
+/**
+ * Says each reply that lands on one of `chains`, and raises a notice of those out of sight, whose Show calls `onShow`.
+ * `shown` says whether a chain is in sight now. Nothing opens until the user asks.
+ */
+function useReplyNews(chains: readonly ChainView[], shown: (chain: ChainView) => boolean, layout: () => ChainLayout, say: (text: string) => void, showNotice: (notice: Notice) => void, onShow: (n: ChainN) => void): void {
+  const read = useRef(chains);
+  useEffect(() => {
+    const before = read.current;
+    read.current = chains;
+    const news = replyNews(before, chains, layout(), new Set(chains.filter(shown).map((chain) => chain.n)));
+    if (news === null) return;
+    say(news.line);
+    const { notice } = news;
+    if (notice !== null) showNotice({ title: notice.title, detail: notice.detail, tone: "info", ms: NEWS_MS, action: { label: "Show", run: () => onShow(notice.chain) } });
+  }, [chains]);
+}
+
+/**
+ * The overview's Comments: the chains about the whole review, drawn as an item draws its chains about the whole item,
+ * and a box for a new one with the same three buttons. A request made here joins the open round. A chain asked for, by
+ * the header's dropdown, an item's "Changed for" line or a notice's Show, takes the focus and comes into view once it is
+ * drawn. A reply that lands is said, and a notice says so of one out of sight.
+ */
+export function ReviewComments({
+  api,
+  review,
+  act,
+  tell,
+  refresh,
+  showNotice,
+  onItem,
+  asked,
+  onAsked,
+  onShow,
+}: {
+  api: Api;
+  review: ReviewView;
+  act: Act;
+  tell: (action: UserAction) => Promise<string | null>;
+  refresh: () => void;
+  showNotice: (notice: Notice) => void;
+  onItem: (item: ItemId) => void;
+  /** A chain about the whole review asked to open. `onAsked` takes the ask back once it is met or can't be. */
+  asked: ChainN | null;
+  onAsked: () => void;
+  /** Asks for a chain about the whole review to open. */
+  onShow: (n: ChainN) => void;
+}) {
+  const frame = useRef<HTMLDivElement>(null);
+  const [say, live] = useSay("data-chain-live");
+  const chains = chainActions({ api, review, act, tell, refresh, say, layout: () => "markers", openItem: onItem });
+  useReplyNews(review.chains, (chain) => inView(frame.current?.querySelector(commentsCardOf(chain.n))), () => "markers", say, showNotice, onShow);
+  useLayoutEffect(() => {
+    if (asked === null) return;
+    onAsked();
+    const card = frame.current?.querySelector<HTMLElement>(commentsCardOf(asked));
+    if (card == null) return;
+    card.focus({ preventScroll: true });
+    // The workspace puts a page it changes to at its top after this, so the card comes into view a frame later.
+    requestAnimationFrame(() => card.scrollIntoView({ block: "center" }));
+  }, [asked]);
+  return (
+    <div ref={frame} className="grid min-w-0">
+      <ChainContext.Provider value={chains}>
+        <WholeComments about={{ kind: "review" }} chains={review.chains} />
+      </ChainContext.Provider>
+      {live}
+    </div>
+  );
+}
+
+/** Answer on a question of Needs you, which opens the comment box quoting it. A settled review has none. */
+export function AnswerButton({ question }: { question: string }) {
+  const chains = useContext(ChainContext);
+  const answer = chains?.answer ?? null;
+  if (chains === null || chains.settled || answer === null) return null;
+  return (
+    <Button variant="ghost" size="xs" aria-label={`Answer: ${plainProse(question)}`} aria-haspopup="dialog" onClick={(e) => answer(question, e.currentTarget)} data-answer>
+      <MessageSquarePlus aria-hidden />
+      Answer
+    </Button>
+  );
+}
+
+// ---- the layer ----
+
+/** The texts of a section as the page draws them, in page order, without what holds no words of it. */
+function textsIn(section: Element): Text[] {
+  const texts: Text[] = [];
+  const walker = document.createTreeWalker(section, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    if (node instanceof Text && node.parentElement?.closest(NO_WORDS) === null) texts.push(node);
+  }
+  return texts;
+}
+
+/** Where a chain on a selection wants to sit, in viewport pixels, and the words it quotes when the page draws them. */
+type Want = { readonly top: number; readonly quote: Range | null };
+
+/**
+ * Where each chain on a selection in one section wants to sit: level with the first line of its words while the
+ * section draws them, or else at the section's top. A section the page leaves out puts them at the top of Comments. The
+ * section's words are read once, for every chain in it.
+ */
+function wantsIn(root: HTMLElement, id: SectionId, abouts: readonly (readonly [ChainN, SelectionAnchor])[]): [ChainN, Want][] {
+  const section = root.querySelector(`[data-section="${id}"]`);
+  const top = (section ?? root.querySelector("[data-comments]") ?? root).getBoundingClientRect().top;
+  if (section === null) return abouts.map(([n]) => [n, { top, quote: null }]);
+  const texts = textsIn(section);
+  const index = indexWords(texts.map((text) => text.data));
+  return abouts.map(([n, about]) => {
+    const hit = about.kind === "section" ? findQuote(index, about.quote) : null;
+    const [first, last] = hit === null ? [undefined, undefined] : [texts[hit.start.text], texts[hit.end.text]];
+    if (hit === null || first === undefined || last === undefined) return [n, { top, quote: null }];
+    const range = document.createRange();
+    range.setStart(first, hit.start.offset);
+    range.setEnd(last, hit.end.offset + 1);
+    return [n, { top: (range.getClientRects()[0] ?? range.getBoundingClientRect()).top, quote: range }];
+  });
+}
+
+/** Whether the margin fits beside the page, and how far the page moves for it, from the width of the pane's column. */
+function layoutOf(page: HTMLElement, pane: HTMLElement | null, card: number, chains: boolean): ChainPlace {
+  if (pane === null) return { layout: "markers", shift: 0 };
+  const column = getComputedStyle(pane);
+  return chainLayout({ column: pane.clientWidth - Number.parseFloat(column.paddingLeft) - Number.parseFloat(column.paddingRight), page: page.offsetWidth, card, gap: MARGIN_INSET, chains });
+}
+
+/** How the layer draws its chains on selections, where each sits, and where the card open over the content sits. */
+type Placed = { readonly layout: ChainLayout; readonly spots: ReadonlyMap<ChainN, Spot>; readonly opened: { readonly n: ChainN; readonly at: Place } | null };
+
+const samePlaced = (a: Placed, b: Placed): boolean =>
+  a.layout === b.layout &&
+  a.opened?.n === b.opened?.n &&
+  a.opened?.at.top === b.opened?.at.top &&
+  a.opened?.at.x === b.opened?.at.x &&
+  a.spots.size === b.spots.size &&
+  [...a.spots].every(([n, spot]) => {
+    const other = b.spots.get(n);
+    return other?.top === spot.top && other.at === spot.at;
+  });
+
+const markerOf = (n: ChainN) => `[data-chain-marker="${n}"]`;
+const marginCardOf = (n: ChainN) => `[data-chain-margin] [data-chain-card="${n}"]`;
+const commentsCardOf = (n: ChainN) => `[data-comments-list] [data-chain-card="${n}"]`;
+/** A chain as one layout draws it. The old layout is still drawn as the switch is seen, so each looks only in its own place. */
+const drawnIn = (layout: ChainLayout, n: ChainN) => (layout === "margin" ? `[data-chain-margin] ${markerOf(n)}, ${marginCardOf(n)}` : `[data-chain-strip] ${markerOf(n)}`);
+
+/** What the item page asks of the chain layer from outside it: a selection the dive layer read, for a comment's box. */
+export type ChainHandle = { comment(from: Commenting): void };
+
+/**
+ * Everything about an item's comment chains that no one section owns: the comment box, each chain on a selection, and
+ * what a screen reader is told. A column with room for the margin right of the page shows each such chain there as its
+ * card, folded to a marker while approved. A narrower one gives each a marker in the strip down the content's right
+ * edge, which opens its card over the content. Comments and Answer draw themselves through `CommentsFoot` and
+ * `AnswerButton`.
+ */
+export function ChainLayer({
+  api,
+  review,
+  item,
+  act,
+  tell,
+  refresh,
+  showNotice,
+  asked,
+  onAsked,
+  onShow,
+  onShowWhole,
+  onItem,
+  onShift,
+  ref,
+  children,
+}: {
+  api: Api;
+  review: ReviewView;
+  item: ItemView;
+  act: Act;
+  /** Sends an action and answers why the server refused it, or null. It raises no notice, since the box shows the reason. */
+  tell: (action: UserAction) => Promise<string | null>;
+  refresh: () => void;
+  showNotice: (notice: Notice) => void;
+  /** A chain asked to open, by the header's dropdown or a notice's Show. `onAsked` takes the ask back once it is met or can't be. */
+  asked: ChainN | null;
+  onAsked: () => void;
+  /** Asks for a chain of this item to open, wherever the page is by then. */
+  onShow: (n: ChainN) => void;
+  /** Asks for a chain about the whole review to open, on the overview. */
+  onShowWhole: (n: ChainN) => void;
+  /** Goes to another item, which a chain's list of the items its changes touched does. */
+  onItem: (item: ItemId) => void;
+  /**
+   * Moves the page and the verdict bar left of centre, for the margin. A size can call it with no render, so it is a
+   * setter that stays the same.
+   */
+  onShift: (shift: PageShift) => void;
+  ref?: Ref<ChainHandle>;
+  children: ReactNode;
+}) {
+  const frame = useRef<HTMLDivElement>(null);
+  const settled = review.review.settledAt !== null;
+  const marked = item.chains.flatMap((chain) => (aboutWhole(chain.anchor) ? [] : [{ chain, about: chain.anchor }]));
+  const [box, setBox] = useState<Box | null>(null);
+  const [card, setCard] = useState<ChainN | null>(null);
+  /** The card over the content opened to be read, which takes the focus itself and leaves the caret out of its box. */
+  const [reading, setReading] = useState<ChainN | null>(null);
+  const [placed, setPlaced] = useState<Placed>({ layout: "markers", spots: new Map(), opened: null });
+  const { layout, spots } = placed;
+  const [say, live] = useSay("data-chain-live");
+  /** The chain in the margin or under Comments on its way into view. */
+  const [showing, setShowing] = useState<ChainN | null>(null);
+  const ids = useRef(0);
+  /** What takes the focus once the page shows it: a chain's marker, or its card in the margin. */
+  const focusNext = useRef<string | null>(null);
+  /** The words each chain on a selection quotes, while the page draws them. */
+  const quotes = useRef(new Map<ChainN, Range>());
+  /** The chain whose words are painted while its card holds the focus. */
+  const painted = useRef<ChainN | null>(null);
+  // What the listeners read, as it stands now.
+  const state = useRef({ box, card, marked, layout });
+  state.current = { box, card, marked, layout };
+
+  // ---- the box ----
+
+  const openBox = (about: SelectionAnchor, rect: DOMRect, surface: HTMLElement | null, words: readonly Range[] | null, back: HTMLElement | null) => {
+    const root = surface ?? frame.current;
+    if (root === null || settled) return;
+    setCard(null);
+    paint("comment", words);
+    setBox({ id: ++ids.current, about, at: placeUnder(rect, root), surface, back });
+  };
+  /** Tucks the box away. Its words are kept already. The focus goes back where the box came from, if the box held it. */
+  const tuck = () => {
+    const open = state.current.box;
+    if (open === null) return;
+    paint("comment", null);
+    const inside = document.querySelector("[data-chain-box]")?.contains(document.activeElement) === true;
+    setBox(null);
+    if (inside) open.back?.focus({ preventScroll: true });
+  };
+  const host: ChainHost = { api, review, act, tell, refresh, say, layout: () => state.current.layout, openItem: onItem };
+  /** The comment box's start: the box goes once its chain starts, and the focus to the chain or back to the diff. */
+  const startFrom = async (open: Box, text: string, as: Press): Promise<string | null> => {
+    const done = await beginChain(host, open.about, text, as);
+    const still = state.current.box?.id === open.id;
+    if ("refused" in done) {
+      // A box tucked away while its start was on the way can't show the reason, so a notice quotes the words it kept.
+      if (!still) showNotice({ title: startTitle(as), detail: `${done.refused}\n${text}` });
+      return `${startTitle(as)}. ${done.refused}`;
+    }
+    if (still) {
+      paint("comment", null);
+      setBox(null);
+      if (open.surface !== null) open.surface.closest<HTMLElement>("[data-viewer-body]")?.focus({ preventScroll: true });
+      else focusNext.current = `${markerOf(done.chain)}, ${marginCardOf(done.chain)}`;
+    }
+    return null;
+  };
+
+  // ---- the cards ----
+
+  const toggle = (n: ChainN) => {
+    setBox(null);
+    paint("comment", null);
+    const opening = state.current.card !== n;
+    setReading(null);
+    setCard(opening ? n : null);
+    // In the margin the card takes its marker's place, so the focus goes on to the card.
+    if (opening && state.current.layout === "margin") focusNext.current = marginCardOf(n);
+  };
+  const closeCard = () => {
+    const n = state.current.card;
+    if (n === null) return;
+    // Ask for this chain's card: the cards under Comments come earlier in the page.
+    const inside = frame.current?.querySelector(`[data-chain-card="${n}"]`)?.contains(document.activeElement) === true;
+    setCard(null);
+    // A card in the margin gives its place back to its marker, so the marker takes the focus once it shows.
+    if (inside) focusNext.current = markerOf(n);
+  };
+  /** The card that holds the focus paints the words its chain quotes, and the paint goes with the focus. */
+  const paints = (n: ChainN): Paints => ({
+    onFocus: () => {
+      const quote = quotes.current.get(n);
+      painted.current = quote === undefined ? null : n;
+      paint("chain", quote === undefined ? null : [quote]);
+    },
+    onBlur: (e) => {
+      if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
+      painted.current = null;
+      paint("chain", null);
+    },
+  });
+
+  const shared = chainActions(host);
+  const chains: Chains = {
+    ...shared,
+    approve: async (n) => {
+      const now = state.current;
+      // A card in the margin folds to its marker once its chain is approved, so the marker takes the focus.
+      const folds = now.layout === "margin" && now.card !== n && now.marked.some(({ chain }) => chain.n === n);
+      if (folds) focusNext.current = markerOf(n);
+      const done = await shared.approve(n);
+      if (!done && folds) focusNext.current = null;
+      return done;
+    },
+    retry: async (round, n) => {
+      const now = state.current;
+      const chain = now.marked.find(({ chain }) => chain.n === n)?.chain;
+      // Retry goes with the round's reason, and a card in the margin folds to its marker once the round is at work again.
+      const folds = now.layout === "margin" && now.card !== n && chain !== undefined && foldsOnRetry(chain);
+      if (folds) focusNext.current = markerOf(n);
+      const done = await shared.retry(round, n);
+      if (!done && folds) focusNext.current = null;
+      return done;
+    },
+    answer: (question, from) => {
+      const row = from.closest("[data-question]") ?? from;
+      openBox({ kind: "section", item: item.id, section: "needs", quote: plainProse(question) }, row.getBoundingClientRect(), null, null, from);
+    },
+  };
+
+  useImperativeHandle(ref, () => ({
+    comment: (from) => {
+      const { box: rect, surface, words } = from;
+      const about = anchorOf(item.id, from);
+      const heading = frame.current?.querySelector(`[data-section="${chainSection(about)}"]`)?.querySelector<HTMLElement>("[data-section-heading], [data-fold-toggle]") ?? null;
+      openBox(about, rect, surface, words, surface === null ? heading : surface.closest<HTMLElement>("[data-viewer-body]"));
+    },
+  }));
+
+  // A press outside the box tucks it away, and one outside the open card and its marker closes the card.
+  useEffect(() => {
+    const onDown = (e: PointerEvent) => {
+      const el = e.target instanceof Element ? e.target : null;
+      if (el === null || el.closest("[data-slot='toast']") !== null) return;
+      if (state.current.box !== null && el.closest("[data-chain-box]") === null) tuck();
+      const n = state.current.card;
+      if (n !== null && el.closest(`[data-chain-card="${n}"], [data-chain-marker="${n}"]`) === null) setCard(null);
+    };
+    document.addEventListener("pointerdown", onDown);
+    return () => document.removeEventListener("pointerdown", onDown);
+  }, []);
+  // A settle takes the box away. Its words wait in the drafts, which the settle quotes. The painted words go with the page.
+  useEffect(() => {
+    if (settled) tuck();
+  }, [settled]);
+  // In the margin a card is open only while its chain folds, so one opened from its marker shuts when an Ask unfolds it,
+  // and the chain folds to its marker again once it may.
+  useEffect(() => {
+    if (layout === "margin" && marked.some(({ chain }) => chain.n === card && !foldsInMargin(chain))) setCard(null);
+  }, [layout, card, item.chains]);
+  useEffect(
+    () => () => {
+      paint("comment", null);
+      paint("chain", null);
+    },
+    [],
+  );
+
+  // ---- a chain to show ----
+
+  /**
+   * Opens a chain where the page draws it: a marker's card over the content, which brings itself into view, or a card
+   * in the margin or under Comments, which `showing` brings into view with the focus once it is drawn.
+   */
+  const show = (n: ChainN) => {
+    const now = state.current;
+    const onSelection = now.marked.find(({ chain }) => chain.n === n)?.chain;
+    setBox(null);
+    paint("comment", null);
+    if (onSelection !== undefined && now.layout === "markers") {
+      setReading(n);
+      return setCard(n);
+    }
+    if (onSelection !== undefined && foldsInMargin(onSelection)) setCard(n);
+    setShowing(n);
+  };
+
+  // A reply that lands is news, and a notice says so of the replies out of sight. The chains about the whole review show
+  // only on the overview, so a reply on one is news here too, and its notice's Show goes there.
+  const shownHere = (chain: ChainView) => chain.n === state.current.card || (aboutWhole(chain.anchor) && inView(frame.current?.querySelector(commentsCardOf(chain.n))));
+  useReplyNews(item.chains, shownHere, () => state.current.layout, say, showNotice, onShow);
+  useReplyNews(review.chains, () => false, () => "markers", say, showNotice, onShowWhole);
+
+  // ---- where the chains sit ----
+
+  /** The pane the page is centred in, and the width of a card in the margin, read once for the layer. */
+  const column = useRef<{ readonly pane: HTMLElement | null; readonly card: number } | null>(null);
+  /** Where the latest measure placed the chains. `placed` holds the same once the render it asked for comes. */
+  const measured = useRef<Placed | null>(null);
+  /** The shift the layer last reported and whether the item had a chain in the margin then, or null before its first. */
+  const shifted = useRef<{ readonly px: number; readonly chains: boolean } | null>(null);
+  const measure = () => {
+    const root = frame.current;
+    const { pane, card: cardWidth } = column.current ?? { pane: null, card: 0 };
+    if (root === null) return;
+    const origin = root.getBoundingClientRect();
+    const now = state.current;
+    const chains = now.marked.length > 0;
+    const { layout, shift } = layoutOf(root, pane, cardWidth, chains);
+    const last = shifted.current;
+    const report = shiftReport(last?.px ?? null, shift, last !== null && last.chains !== chains ? "chains" : "width");
+    if (report !== null) onShift(report);
+    shifted.current = { px: shift, chains };
+    // Each layout draws a chain as a different element, so a switch closes the open card, and the focus in a chain's
+    // card or marker goes on to that chain as the new layout draws it.
+    const moved = layout !== now.layout;
+    if (moved) {
+      const held = document.activeElement?.closest<HTMLElement>("[data-chain-card], [data-chain-marker]");
+      const n = held != null && root.contains(held) ? (held.dataset.chainCard ?? held.dataset.chainMarker) : undefined;
+      const chain = now.marked.find(({ chain }) => String(chain.n) === n)?.chain;
+      if (chain !== undefined) focusNext.current = drawnIn(layout, chain.n);
+      setCard(null);
+    }
+    const bySection = new Map<SectionId, [ChainN, SelectionAnchor][]>();
+    for (const { chain, about } of now.marked) {
+      const id = chainSection(about);
+      bySection.set(id, [...(bySection.get(id) ?? []), [chain.n, about]]);
+    }
+    const wants = new Map([...bySection].flatMap(([id, abouts]) => wantsIn(root, id, abouts)));
+    quotes.current = new Map([...wants].flatMap(([n, want]) => (want.quote === null ? [] : [[n, want.quote] as const])));
+    // In the margin each chain is as tall as its card or marker was drawn. One not drawn yet counts as a marker, and the
+    // measure after it is drawn stacks it by its own height.
+    const height = (n: ChainN) => (layout === "margin" ? root.querySelector<HTMLElement>(`[data-margin-chain="${n}"]`)?.offsetHeight : undefined) ?? MARKER;
+    const tops = stack(
+      [...wants].map(([key, want]) => ({ key, top: Math.round(want.top - origin.top), height: height(key) })),
+      layout === "margin" ? MARGIN_GAP : MARKER_GAP,
+    );
+    const spots = new Map([...tops].map(([n, top]): [ChainN, Spot] => [n, { top, at: wants.get(n)?.quote == null ? "section" : "quote" }]));
+    // A card over the content opens under the words it quotes, or under its marker at the strip's end.
+    const open = layout === "markers" && !moved ? now.card : null;
+    const openTop = open === null ? undefined : tops.get(open);
+    const quote = open === null ? null : (wants.get(open)?.quote?.getBoundingClientRect() ?? null);
+    const opened =
+      open === null || openTop === undefined
+        ? null
+        : { n: open, at: quote === null ? { top: openTop + MARKER + CARD_GAP, x: root.clientWidth } : { top: Math.round(quote.bottom - origin.top + CARD_GAP), x: Math.round(quote.left + quote.width / 2 - origin.left) } };
+    const next = { layout, spots, opened };
+    measured.current = next;
+    setPlaced((before) => (samePlaced(before, next) ? before : next));
+  };
+  // Every render may move a quote: a fold opened or shut, or the item's words rewritten. A picture that loads, a dive
+  // row that changes, a column that narrows or a card whose box grows moves them with no render here, and a size says so.
+  const sizes = useRef<ResizeObserver | null>(null);
+  useLayoutEffect(() => {
+    const root = frame.current;
+    if (root === null) return;
+    column.current = { pane: root.closest<HTMLElement>("[data-slot='scroll-pane']"), card: Number.parseFloat(getComputedStyle(root).getPropertyValue("--spacing-margin")) };
+    const watch = new ResizeObserver(() => measure());
+    sizes.current = watch;
+    watch.observe(root);
+    if (column.current.pane !== null) watch.observe(column.current.pane);
+    return () => {
+      watch.disconnect();
+      if ((shifted.current?.px ?? 0) !== 0) onShift({ px: 0, glide: false });
+      shifted.current = null;
+    };
+  }, []);
+  useLayoutEffect(measure);
+  // A chain asked for opens once the layer has placed this item's chains, so it opens as the column draws it. One the
+  // item lacks, or the page doesn't place, is dropped.
+  useLayoutEffect(() => {
+    if (asked === null || measured.current === null || !samePlaced(placed, measured.current)) return;
+    const chain = item.chains.find((other) => other.n === asked);
+    onAsked();
+    if (chain !== undefined && (aboutWhole(chain.anchor) || placed.spots.has(chain.n))) show(chain.n);
+  }, [asked, item, placed]);
+  // A card on its way into view takes the focus once it is drawn and placed. One the page no longer draws there is let go.
+  useLayoutEffect(() => {
+    if (showing === null) return;
+    const chain = item.chains.find((other) => other.n === showing);
+    if (chain === undefined || (!aboutWhole(chain.anchor) && layout === "markers")) return setShowing(null);
+    const target = frame.current?.querySelector<HTMLElement>(aboutWhole(chain.anchor) ? commentsCardOf(chain.n) : marginCardOf(chain.n));
+    if (target == null) return;
+    target.focus({ preventScroll: true });
+    // A card is drawn out of sight until it is placed, and takes no focus until then.
+    if (!target.contains(document.activeElement)) return;
+    target.scrollIntoView({ block: "center" });
+    setShowing(null);
+  });
+  /** Each chain in the margin is watched while it is drawn. */
+  const watchChain = useCallback((el: HTMLLIElement | null) => {
+    const watch = sizes.current;
+    if (el === null || watch === null) return;
+    watch.observe(el);
+    return () => watch.unobserve(el);
+  }, []);
+  useLayoutEffect(() => {
+    // The viewer can take away the place a box sits in. The box is tucked away then.
+    if (box?.surface != null && !box.surface.isConnected) tuck();
+    // A card that folded to its marker with the focus in it takes its paint with it.
+    const shown = painted.current;
+    if (shown !== null && frame.current?.querySelector(`[data-chain-card="${shown}"]`)?.contains(document.activeElement) !== true) {
+      painted.current = null;
+      paint("chain", null);
+    }
+    const next = focusNext.current;
+    if (next === null) return;
+    const target = frame.current?.querySelector<HTMLElement>(next);
+    if (target == null) return;
+    target.focus({ preventScroll: true });
+    // A card is drawn out of sight until it is placed, and takes no focus until then.
+    if (target.contains(document.activeElement)) focusNext.current = null;
+  });
+
+  /** A chain in the margin is its card, folded to a marker while it is approved or working on a request and its card is shut. */
+  const folded = (chain: ChainView) => foldsInMargin(chain) && card !== chain.n;
+  const top = (n: ChainN) => spots.get(n)?.top ?? 0;
+  const opened = placed.opened !== null && placed.opened.n === card ? marked.find(({ chain }) => chain.n === card)?.chain : undefined;
+  return (
+    <div ref={frame} className="relative grid min-w-0 gap-4 pr-8" data-chain-layer={layout}>
+      <ChainContext.Provider value={chains}>
+        {children}
+        {layout === "markers" &&
+          marked.map(({ chain }) => {
+            const spot = spots.get(chain.n);
+            return spot === undefined ? null : (
+              <div key={chain.n} className="absolute right-0" style={{ top: spot.top }} data-no-dive data-chain-strip>
+                <ChainMarker chain={chain} at={spot.at} open={card === chain.n} dialog onToggle={() => toggle(chain.n)} />
+              </div>
+            );
+          })}
+        {layout === "margin" && marked.length > 0 && (
+          <ul aria-label="Comments beside the item" className="absolute inset-y-0 w-margin" style={{ left: `calc(100% + ${MARGIN_INSET}px)` }} data-no-dive data-chain-margin>
+            {/* Drawn top down, so Tab walks the margin in the order it reads. */}
+            {[...marked]
+              .sort((a, b) => top(a.chain.n) - top(b.chain.n))
+              .map(({ chain }) => {
+                const spot = spots.get(chain.n);
+                // A chain not placed yet is drawn out of sight, so the next measure has its height.
+                const at = { top: spot?.top ?? 0, visibility: spot === undefined ? "hidden" : undefined } as const;
+                return folded(chain) ? (
+                  <li key={chain.n} ref={watchChain} className="absolute inset-x-0 flex" style={at} data-margin-chain={chain.n}>
+                    <ChainMarker chain={chain} at={spot?.at} open={false} dialog={false} onToggle={() => toggle(chain.n)} />
+                  </li>
+                ) : (
+                  <ChainItem
+                    key={chain.n}
+                    ref={watchChain}
+                    chain={chain}
+                    onClose={card === chain.n && foldsInMargin(chain) ? closeCard : undefined}
+                    chips={false}
+                    className="absolute inset-x-0"
+                    style={at}
+                    {...paints(chain.n)}
+                    data-margin-chain={chain.n}
+                  />
+                );
+              })}
+          </ul>
+        )}
+        {opened !== undefined && placed.opened !== null && <ChainCard key={opened.n} chain={opened} at={placed.opened.at} caret={reading !== opened.n} paints={paints(opened.n)} onClose={closeCard} />}
+        {box !== null && !settled && where(<CommentBox key={box.id} open={box} onConfirm={(text, as) => startFrom(box, text, as)} onTuck={tuck} />, box.surface)}
+      </ChainContext.Provider>
+      {live}
+    </div>
+  );
+}

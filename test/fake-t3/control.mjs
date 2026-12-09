@@ -80,6 +80,8 @@ export function fakeT3(statePath) {
     setFail: (fail) => locked(() => save({ ...load(), fail })),
     /** The commands that wait until they are let go, by a call with an empty list. */
     setHold: (hold) => locked(() => save({ ...load(), hold })),
+    /** Whether a start with no worktree gets one anyway, as it does in a T3 project whose default makes one for every thread. */
+    setEveryThreadWorktree: (everyThreadWorktree) => locked(() => save({ ...load(), everyThreadWorktree })),
     /** The active run reads `running`, as a prepared run does. */
     run: (thread) => change(thread, (t) => (t.status = "running")),
     /**
@@ -93,7 +95,7 @@ export function fakeT3(statePath) {
         t.activeRunId = queued ? runId(thread, next) : null;
         t.status = queued ? "running" : status;
       }),
-    /** How many requests of the agent's own wait on Rob in T3. */
+    /** How many requests of the agent's own wait on the user in T3. */
     request: (thread, count) => change(thread, (t) => (t.pendingRequestCount = count)),
     /** Removes the thread, so `show` says it is gone and `send` says it was not found. */
     forget: (thread) => change(thread, (_t, state) => delete state.threads[thread]),

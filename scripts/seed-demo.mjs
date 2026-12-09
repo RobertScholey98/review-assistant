@@ -1,18 +1,18 @@
 // npm run seed — a demo review to look at the window with, built the way a real one is: an agent's commits through the
-// CLI, Rob's verdicts, threads and one dive through the window's routes, and a fake T3 that the threads start in.
+// CLI, the user's verdicts, threads and one dive through the window's routes, and a fake T3 that the threads start in.
 //
 //   node scripts/seed-demo.mjs [<home>]             seed, then open the Electron app on that home
 //   node scripts/seed-demo.mjs --headless [<home>]  seed, keep the headless server up and print its UI URL
 //   node scripts/seed-demo.mjs --no-open [<home>]   seed, stop the server and print where everything is
 //
-// Without <home> it uses a temp folder, so Rob's own reviews never get the fake threads. The last line it prints is
+// Without <home> it uses a temp folder, so the user's own reviews never get the fake threads. The last line it prints is
 // `SEED {json}` with the home, the repo, the fake T3's state file, the review's id and, with --headless, the URL.
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { initFakeT3 } from "../test/fake-t3/control.mjs";
-import { cli, cliJson, commit, commitOnBranch, git, initRepo, mockPng, readJson, requireBuilt, root, runEnv, startHeadless, tempDir, uiClient, write } from "./lib/harness.mjs";
+import { cli, cliJson, commit, commitOnBranch, git, initRepo, mockPng, oldThread, readJson, requireBuilt, root, runEnv, startHeadless, tempDir, uiClient, write } from "./lib/harness.mjs";
 
 const args = process.argv.slice(2);
 const flags = new Set(args.filter((a) => a.startsWith("--")));
@@ -318,16 +318,17 @@ const path = [
 writeFileSync(join(copy, "review.json"), JSON.stringify({ ...readJson(join(copy, "review.json")), path }, null, 2));
 must(cliJson(env, ["commit", id, "--from", copy, "--thread", WRITER, "--note", "The reading order"]), "the reading order");
 
-// ---- Rob reviews: approvals, and a thread in each state the window shows ----
+// ---- the user reviews: approvals, and a thread in each state the window shows ----
+// Each thread is one an earlier version started from an item. Nothing in the window starts one now, and it still shows them.
 
 const start = async (item, message, mode = "worktree") => {
-  await ui.act(id, { kind: "start_thread", scope: { kind: "item", item }, message, mode });
+  await oldThread(home, ui, id, { scope: { kind: "item", item }, message, mode });
   const view = await ui.until(id, (v) => v.threads[0].phase.kind !== "starting", `the thread on ${item} to start`);
   return view.threads[0];
 };
 const asAgent = (thread) => ({ ...env, T3CODE_THREAD_ID: thread });
 
-// Approved, which closed the thread Rob had asked a question in.
+// Approved, which closed the thread the user had asked a question in.
 await start("colour-tokens", "Is the lighter indigo on the chart bars one of our colours, or new for the dark theme?", "tip");
 await ui.act(id, { kind: "approve", item: "colour-tokens" });
 
@@ -378,10 +379,10 @@ t3.setFail(["start"]);
 await start("errors-say-what-failed", "Give 403 and 429 their own sentences.");
 t3.setFail(false);
 
-// Words Rob typed and hasn't sent.
-await ui.act(id, { kind: "set_draft", item: "dashboard-loading-and-failure", text: "The message says retry and there's nothing to press. Add the button." });
+// In a thread that owns a branch cut from the tip as it now is, which verify:2 commits to and merges.
+await start("dashboard-loading-and-failure", "The message says retry and there's nothing to press. Add the button.");
 
-// A dive that landed. Rob selected the cost under Risk, and the agent answered from the code at the tip, in the dive's
+// A dive that landed. The user selected the cost under Risk, and the agent answered from the code at the tip, in the dive's
 // own thread.
 const cost = "Worst case, a failure takes 4.2 s longer to show.";
 const { dive } = await ui.startDive(id, { kind: "section", item: "retry-with-backoff", section: "risk", quote: cost });

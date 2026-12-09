@@ -46,12 +46,16 @@
   --spacing-inspector: 280px;
   --spacing-popover-sm: 320px;
   --spacing-popover-md: 380px;
+  /* A box of words over the page: Discuss in T3 and both confirms with their chords share one row. */
+  --spacing-popover-lg: 456px;
   --spacing-menu: 144px;
   --spacing-picker: 220px;
   /* A page's reading width, for a table read row by row. */
   --spacing-sheet: 720px;
   /* A review page's column, wide enough for a screenshot pair side by side. */
   --spacing-page: 920px;
+  /* A comment chain's card in the margin right of a review page. */
+  --spacing-margin: 320px;
   /* The New review dialog. */
   --spacing-dialog: 560px;
   /* The least an empty picture or a loading box stands. */
@@ -300,12 +304,14 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
   tab-size: 2;
 }
 
-/* The words a dive was started from stay painted while its chat is open, in the tint a selected row has. */
-::highlight(dive) {
+/* The words a dive was started from stay painted while its chat is open, a comment's while its box is, and a chain's while its card has the focus, in the tint a selected row has. */
+::highlight(dive),
+::highlight(comment),
+::highlight(chain) {
   background-color: var(--selected);
 }
 
-/* A dive that just landed is ringed in the accent for a moment, so Rob sees where its row went. With motion reduced the ring holds, then goes. */
+/* A dive that just landed is ringed in the accent for a moment, so the user sees where its row went. With motion reduced the ring holds, then goes. */
 @utility landed-flash {
   outline: 2px solid var(--accent);
   @media (prefers-reduced-motion: no-preference) {

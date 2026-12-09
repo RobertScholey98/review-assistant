@@ -461,7 +461,7 @@ are not in this folder are left alone, so a pull of one item (\`review pull <rev
 
 ## item.json
 
-An item is one behaviour or decision Rob can say yes or no to. Only \`chapter\`, \`title\`, \`summary\` and \`files\`
+An item is one behaviour or decision the user can say yes or no to. Only \`chapter\`, \`title\`, \`summary\` and \`files\`
 are required.
 
 \`\`\`jsonc
@@ -469,18 +469,18 @@ are required.
   "chapter": 1,                    // one of review.json's chapters
   "title": "Going back from a product returns to the same place in the results",
   "visible": true,                 // a user of the reviewed app would see it; false (the default) is under the hood
-  "ruling": "ruled",               // "ruled": Rob's own words are quoted. "attributed": a record says he decided,
-                                   // without his words. "not-ruled" (the default): nobody recorded a decision of his.
+  "ruling": "ruled",               // "ruled": the user's own words are quoted. "attributed": a record says they decided,
+                                   // without their words. "not-ruled" (the default): nobody recorded a decision of theirs.
   "partly": true,                  // with "ruled": only part of the item was ruled on
   "summary": "What changed and what it is like now, in plain words.",
   "history": null,                 // how it got here, when the change alone doesn't say
-  "quotes": [                      // answer null: recorded as his decision, without his words
+  "quotes": [                      // answer null: recorded as their decision, without their words
     { "question": "Should Back restore the scroll position or only the page number?", "answer": "The position. I lose my place every time.", "date": "2026-03-02", "source": "docs/decisions.md" }
   ],
   "notRuled": [ "Each choice made without a ruling." ],
   "pros": [ "What it gains." ],
   "cons": [ "What it costs, and what is still wrong with it." ],
-  "open": [ "A question for Rob." ],
+  "open": [ "A question for the user." ],
   "excerpts": [                    // the few lines that carry the change; before null is new code, after null is code that went
     { "file": "src/search/results.ts", "caption": "The place is saved on leaving.", "before": "navigate(product.url);", "after": "remember(scrollY); navigate(product.url);" }
   ],
@@ -504,12 +504,12 @@ are required.
 - An item id is lower-case letters, digits and hyphens, starting with a letter, at most 64 characters.
 - \`files\` are repo-relative paths with forward slashes. Line counts and diffs come from git, so don't write them. The
   review compares these files' contents to know when the item's code has changed since its words were written, and
-  since Rob approved it. A path the diff doesn't change draws a warning.
+  since the user approved it. A path the diff doesn't change draws a warning.
 - An image is a file in the item's folder, named in item.json by its bare file name: png, webp, jpg, gif or svg. Every
   image item.json names must be there. An image nothing names draws a warning and isn't kept.
 - \`same: true\` on a shot says no pixel differs, which is worth showing when a reader would expect a change.
-- Write for Rob: plain words, what a user sees first, no praise. Quote him only from a record you can name in
-  \`source\`. If nobody recorded his decision, the item is "not-ruled" and the choices go in \`notRuled\`.
+- Write for the user: plain words, what a user of the reviewed app sees first, no praise. Quote them only from a record
+  you can name in \`source\`. If nobody recorded their decision, the item is "not-ruled" and the choices go in \`notRuled\`.
 - Keep it short: a title of at most ${LIMITS.title} characters, a summary of at most ${LIMITS.summarySentences} sentences, at most ${LIMITS.open} \`open\`
   questions and at most ${LIMITS.excerpts} excerpts. Past those, validate and commit warn \`over_limit\`. They warn \`style\` for an em
   dash, an en dash used as a dash, a curly quote, a banned word such as "leverage", and a bold label that opens a
