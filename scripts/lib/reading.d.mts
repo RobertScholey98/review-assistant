@@ -13,6 +13,7 @@ export type Measures = {
 export const LEAD: readonly string[];
 export const LINE: { readonly min: number; readonly max: number };
 export const MAX_SIZES: number;
+export const RULES: readonly Rule[];
 export function linesOf(chars: readonly Char[]): string[];
 export function screenOf(texts: readonly Text[], view: { top: number; bottom: number }): { words: number; sizes: Record<string, number> };
 export function afterTitle(blocks: readonly Block[]): Block[];

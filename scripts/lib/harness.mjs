@@ -15,9 +15,14 @@ export const cliPath = join(root, "bin", "review.mjs");
 export const fakeT3Cli = join(root, "test", "fake-t3", process.platform === "win32" ? "t3.cmd" : "t3");
 
 export function requireBuilt(...paths) {
+  requireBuiltIn(root, ...paths);
+}
+
+/** The same check for another checkout, whose build a walk can run. */
+export function requireBuiltIn(app, ...paths) {
   for (const path of paths) {
-    if (!existsSync(join(root, path))) {
-      console.error(`${path} is missing; run npm run build first`);
+    if (!existsSync(join(app, path))) {
+      console.error(`${app === root ? path : join(app, path)} is missing; run npm run build${app === root ? "" : ` in ${app}`} first`);
       process.exit(1);
     }
   }

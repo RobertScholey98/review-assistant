@@ -16,8 +16,8 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { chromium } from "playwright";
-import { git, removeQuietly, root, runEnv, sleep, startHeadless, uiClient } from "../lib/harness.mjs";
-import { afterTitle, linesOf, median, rulesOf, screenOf } from "../lib/reading.mjs";
+import { git, removeQuietly, requireBuiltIn, root, runEnv, sleep, startHeadless, uiClient } from "../lib/harness.mjs";
+import { afterTitle, linesOf, median, RULES, rulesOf, screenOf } from "../lib/reading.mjs";
 
 const USAGE = "usage: node scripts/verify/reading.mjs [--out <dir>] [--assert] [--only <slug,...>] [--app <checkout>]";
 const args = process.argv.slice(2);
@@ -34,12 +34,7 @@ const out = resolve(option("--out") ?? join(root, "test-results", "item-page", "
 const assert = args.includes("--assert");
 const only = option("--only")?.split(",") ?? null;
 const app = resolve(option("--app") ?? root);
-for (const built of ["dist/server/headless.js", "dist/cli/main.js", "dist/renderer/index.html"]) {
-  if (!existsSync(join(app, built))) {
-    console.error(`${join(app, built)} is missing; run npm run build in ${app} first`);
-    process.exit(1);
-  }
-}
+requireBuiltIn(app, "dist/server/headless.js", "dist/cli/main.js", "dist/renderer/index.html");
 
 /** The user's window: 2560 by 1440 at 150%, less the window's frame. */
 const WINDOW = { width: 1707, height: 920, scheme: "dark", scale: 1.5 };
@@ -47,12 +42,13 @@ const WINDOW = { width: 1707, height: 920, scheme: "dark", scale: 1.5 };
 const QUESTION = "colour-tokens";
 const PLAIN = "card-own-header";
 const NO_PICTURE = "button-two-sizes";
-const ITEM_RULES = ["lead", "line", "sizes", "sideways"];
-/** The light theme's canvas, as the design tokens of the checkout under test define it. */
-const LIGHT_CANVAS = (() => {
-  const hex = /--canvas:\s*#([0-9a-f]{6})/i.exec(readFileSync(join(app, "src", "renderer", "design.css"), "utf8"))[1];
+const ITEM_RULES = RULES;
+/** The light theme's canvas, as the design tokens of the checkout under test define it: the first `--canvas` of its design.css. */
+function lightCanvas() {
+  const hex = /--canvas:\s*#([0-9a-f]{6})/i.exec(readFileSync(join(app, "src", "renderer", "design.css"), "utf8"))?.[1];
+  need(hex !== undefined, "design.css names no --canvas colour");
   return `rgb(${[0, 2, 4].map((i) => Number.parseInt(hex.slice(i, i + 2), 16)).join(", ")})`;
-})();
+}
 
 class Failed extends Error {}
 const need = (ok, what) => {
@@ -125,7 +121,7 @@ async function panelShot(w) {
 }
 
 async function comments(w) {
-  await w.openItem(PLAIN);
+  await w.openItem(NO_PICTURE);
   await w.page.locator("body").press("c");
   await until(() => w.page.evaluate(() => document.activeElement?.closest("[data-comments-new]") != null), (ok) => ok, "the caret in the box for a comment on the whole item, after C");
   await w.page.keyboard.type("Every card should draw its header this way.");
@@ -164,21 +160,23 @@ async function overviewEnd(w) {
 async function light(w) {
   await w.openItem(QUESTION);
   const m = await w.measure();
-  need(m.background === LIGHT_CANVAS, `the page's background is ${m.background}, not the light canvas ${LIGHT_CANVAS}`);
+  const canvas = lightCanvas();
+  need(m.background === canvas, `the page's background is ${m.background}, not the light canvas ${canvas}`);
   return m;
 }
 
 async function narrow(w) {
   await w.openItem(QUESTION);
-  const m = await w.measure();
-  need(!m.sideways, "the page scrolls sideways in a window 1280 pixels wide");
-  return m;
+  return w.measure();
 }
 
 /**
  * The walk, in the order it runs. A row is a scenario: the screenshot's name, the reading rules it is held to, the window
  * it runs in when that differs from the user's, and the function that drives the page there and returns its measures.
  * The function throws when the scenario's own check fails.
+ *
+ * Every scenario shares one server, which keeps the open folds and the comments. So a scenario that opens a fold or
+ * comments comes after every scenario that reads its item, and the timing runs before them all.
  */
 const SCENARIOS = [
   { slug: "question-first-screen", rules: ITEM_RULES, run: questionFirstScreen },
@@ -193,6 +191,8 @@ const SCENARIOS = [
   { slug: "comments", rules: ["sideways"], run: comments },
 ];
 const TIMING = "next-item";
+const misnamed = SCENARIOS.flatMap((s) => s.rules.filter((rule) => !RULES.includes(rule)).map((rule) => `${s.slug} names the rule ${rule}`));
+if (misnamed.length > 0) throw new Error(`${misnamed.join("; ")}. The rules are ${RULES.join(", ")}.`);
 if (only !== null) {
   const unknown = only.filter((slug) => slug !== TIMING && !SCENARIOS.some((s) => s.slug === slug));
   if (unknown.length > 0) {
@@ -302,10 +302,11 @@ async function settled(page) {
 /** Opens an item from the sidebar, opening each group in turn until its row shows, as the user would. */
 async function openItem(page, id) {
   const row = page.locator(`[data-sidebar-panel="review"] [data-item-row="${id}"]`);
-  if (!(await row.isVisible().catch(() => false))) {
+  const shows = (timeout) => row.waitFor({ state: "visible", timeout }).then(() => true, () => false);
+  if (!(await shows(500))) {
     for (const label of await page.locator("[data-chapter-label], [data-path-group-label]").all()) {
       if ((await label.getAttribute("aria-expanded")) !== "true") await label.click();
-      if (await row.isVisible().catch(() => false)) break;
+      if (await shows(1500)) break;
     }
   }
   await row.click();
@@ -316,11 +317,13 @@ async function openItem(page, id) {
 // ---- the timing probe ----
 
 /**
- * Presses J `presses` times from item to item and answers how many milliseconds each took, from the key's event to the
- * next item's title on screen, read in the page so the driver's own latency stays out of it. After the last item the
- * walk goes back to the overview and takes the first item untimed.
+ * Presses J twenty times from item to item and answers how many milliseconds each took, from the key's event to the
+ * frame after the one that drew the next item's title, so the time includes its paint. It is read in the page, which
+ * keeps the driver's own latency out of it. After the last item the walk goes back to the overview and takes the
+ * first item untimed.
  */
-async function timeNext(page, itemCount, presses = 20) {
+async function timeNext(page, itemCount) {
+  const presses = 20;
   const overview = page.locator("button[data-overview]").first();
   const toFirst = async () => {
     await overview.click();
@@ -346,7 +349,8 @@ async function timeNext(page, itemCount, presses = 20) {
             const shown = document.querySelector("[data-item-page]");
             const title = shown?.querySelector("h1");
             const r = title?.getBoundingClientRect();
-            if (shown != null && shown.dataset.itemPage !== from && title != null && title.textContent.trim() !== "" && r.bottom > 0 && r.top < innerHeight) window.__next = { ms: performance.now() - e.timeStamp, to: shown.dataset.itemPage };
+            const drawn = shown != null && shown.dataset.itemPage !== from && title != null && title.textContent.trim() !== "" && r.bottom > 0 && r.top < innerHeight;
+            if (drawn) requestAnimationFrame(() => (window.__next = { ms: performance.now() - e.timeStamp, to: shown.dataset.itemPage }));
             else requestAnimationFrame(look);
           };
           requestAnimationFrame(look);
@@ -375,7 +379,7 @@ if (seeded.status !== 0 || seedLine === null) {
 const seed = JSON.parse(seedLine[1]);
 const server = await startHeadless(runEnv(seed.home, seed.state), app);
 const browser = await chromium.launch();
-const record = { at: new Date().toISOString(), commit: git(app, "rev-parse", "--short", "HEAD"), window: WINDOW, assert, scenarios: {}, nextItem: null };
+const record = { at: new Date().toISOString(), commit: git(app, "rev-parse", "--short", "HEAD"), dirty: git(app, "status", "--porcelain", "--untracked-files=no") !== "", window: WINDOW, assert, scenarios: {}, nextItem: null };
 const problems = [];
 
 /** A page of its own for one scenario, opened on the review's overview. */
@@ -392,40 +396,45 @@ async function openWalk(row) {
 }
 
 try {
-  for (const row of SCENARIOS.filter((s) => only === null || only.includes(s.slug))) {
-    const file = join(out, `${row.slug}.png`);
-    const { context, page, logged, walk } = await openWalk(row);
-    try {
-      const measures = await row.run(walk);
-      await page.screenshot({ path: file });
-      const rules = rulesOf(measures, row.rules);
-      const broken = rules.filter((r) => !r.holds);
-      record.scenarios[row.slug] = { file: `${row.slug}.png`, rules, measures, logged };
-      if (assert && broken.length > 0) problems.push(`${row.slug}: ${broken.map((r) => r.says).join("; ")}`);
-      console.log(`${assert && broken.length > 0 ? "FAIL" : "ok  "}  ${row.slug.padEnd(22)} ${rules.length - broken.length} of ${rules.length} reading rules hold, ${measures.wordsInView} words in view  saved ${shown(file)}`);
-    } catch (e) {
-      await page.screenshot({ path: file }).catch(() => {});
-      record.scenarios[row.slug] = { file: `${row.slug}.png`, failed: String(e.message ?? e), logged };
-      problems.push(`${row.slug}: ${e instanceof Failed ? e.message : (e.stack ?? e)}`);
-      console.log(`FAIL  ${row.slug.padEnd(22)} ${e.message ?? e}  saved ${shown(file)}`);
-    } finally {
-      if (logged.length > 0) console.log(`      the window logged: ${[...new Set(logged)].join(" | ")}`);
-      await context.close();
-    }
-  }
-
   if (only === null || only.includes(TIMING)) {
-    const { context, page } = await openWalk({});
+    let opened = null;
     try {
+      opened = await openWalk({});
       const { items } = await uiClient(server).view(seed.review);
-      const samples = await timeNext(page, items.length);
+      const samples = await timeNext(opened.page, items.length);
       record.nextItem = { samples, median: median(samples) };
       console.log(`median next-item ${Math.round(record.nextItem.median)} ms`);
     } catch (e) {
       problems.push(`${TIMING}: ${e.stack ?? e}`);
       console.log(`FAIL  ${TIMING} ${e.message ?? e}`);
     } finally {
-      await context.close();
+      await opened?.context.close();
+    }
+  }
+
+  for (const row of SCENARIOS.filter((s) => only === null || only.includes(s.slug))) {
+    const file = join(out, `${row.slug}.png`);
+    let opened = null;
+    try {
+      opened = await openWalk(row);
+      const measures = await row.run(opened.walk);
+      await opened.page.screenshot({ path: file });
+      const threw = opened.logged.filter((line) => !line.startsWith("warning"));
+      need(threw.length === 0, `the window logged ${[...new Set(threw)].join(" | ")}`);
+      const rules = rulesOf(measures, row.rules);
+      const broken = rules.filter((r) => !r.holds);
+      record.scenarios[row.slug] = { file: `${row.slug}.png`, rules, measures, logged: opened.logged };
+      if (assert && broken.length > 0) problems.push(`${row.slug}: ${broken.map((r) => r.says).join("; ")}`);
+      console.log(`${assert && broken.length > 0 ? "FAIL" : "ok  "}  ${row.slug.padEnd(22)} ${rules.length - broken.length} of ${rules.length} reading rules hold, ${measures.wordsInView} words in view  saved ${shown(file)}`);
+    } catch (e) {
+      await opened?.page.screenshot({ path: file }).catch(() => {});
+      record.scenarios[row.slug] = { file: `${row.slug}.png`, failed: String(e.message ?? e), logged: opened?.logged ?? [] };
+      problems.push(`${row.slug}: ${e instanceof Failed ? e.message : (e.stack ?? e)}`);
+      console.log(`FAIL  ${row.slug.padEnd(22)} ${e.message ?? e}  saved ${shown(file)}`);
+    } finally {
+      const warned = (opened?.logged ?? []).filter((line) => line.startsWith("warning"));
+      if (warned.length > 0) console.log(`      the window logged: ${[...new Set(warned)].join(" | ")}`);
+      await opened?.context.close();
     }
   }
 } finally {
@@ -444,24 +453,25 @@ writeFileSync(jsonPath, `${JSON.stringify({ runs }, null, 1)}\n`);
 const broken = Object.entries(record.scenarios).flatMap(([slug, s]) => (s.rules ?? []).filter((r) => !r.holds).map((r) => `  ${slug.padEnd(22)} ${r.rule}: ${r.says}`));
 if (broken.length > 0) console.log(`reading rules that do not hold:\n${broken.join("\n")}`);
 
-// The same commit walked twice must read the same, or the walk is too unsteady to compare commits with.
-if (previous !== undefined && previous.commit === record.commit) {
+// The same commit walked twice must read the same, or the walk is too unsteady to compare commits with. A tree with
+// uncommitted changes is not its commit, so it is compared with nothing.
+if (previous !== undefined && previous.commit === record.commit && !record.dirty && previous.dirty !== true) {
   const differ = Object.entries(record.scenarios).flatMap(([slug, now]) => {
     const then = previous.scenarios[slug];
     if (then?.measures === undefined || now.measures === undefined) return [];
-    const headings = (s) => s.measures.blocks.map((b) => b.id).join(", ");
+    const blocks = (s) => s.measures.blocks.map((b) => b.id).join(", ");
     return [
-      ...(headings(then) === headings(now) ? [] : [`  ${slug}: headings ${headings(then)} → ${headings(now)}`]),
+      ...(blocks(then) === blocks(now) ? [] : [`  ${slug}: blocks ${blocks(then)} → ${blocks(now)}`]),
       ...(then.measures.wordsInView === now.measures.wordsInView ? [] : [`  ${slug}: words in view ${then.measures.wordsInView} → ${now.measures.wordsInView}`]),
     ];
   });
-  if (differ.length === 0) console.log(`same headings and words in view as the last run at ${previous.commit}, in every scenario both ran`);
+  if (differ.length === 0) console.log(`same blocks and words in view as the last run at ${previous.commit}, in every scenario both ran`);
   else {
     console.log(`differs from the last run at ${previous.commit}:\n${differ.join("\n")}`);
     if (assert) problems.push(`the walk read differently from the last run at ${previous.commit}`);
   }
 }
-if (first?.nextItem != null && record.nextItem !== null && first !== record) {
+if (first?.nextItem != null && record.nextItem !== null) {
   const change = Math.round(((record.nextItem.median - first.nextItem.median) / first.nextItem.median) * 100);
   console.log(`next-item against the first run in ${shown(jsonPath)}: ${Math.round(first.nextItem.median)} ms at ${first.commit}, now ${Math.round(record.nextItem.median)} ms (${change >= 0 ? "+" : ""}${change}%)`);
 }

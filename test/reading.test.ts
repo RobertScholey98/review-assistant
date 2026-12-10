@@ -60,6 +60,10 @@ describe("afterTitle", () => {
     const blocks = [block("title", 0), block("tags", 40), block("summary", 80), block("shot", 200, "evidence"), block("evidence", 190)];
     expect(afterTitle(blocks).map((b) => b.id)).toEqual(["tags", "summary", "evidence"]);
   });
+
+  it("lists nothing on a page with no title", () => {
+    expect(afterTitle([block("summary", 60), block("why", 140)])).toEqual([]);
+  });
 });
 
 describe("rulesOf", () => {

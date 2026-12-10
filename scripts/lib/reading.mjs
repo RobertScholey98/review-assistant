@@ -45,12 +45,15 @@ export function screenOf(texts, view) {
   return { words, sizes };
 }
 
-/** The block ids that start the page, in order, after the title: the blocks no other block holds. */
+/** The blocks that start the page, in order, after the title: the blocks no other block holds. A page with no title has none. */
 export function afterTitle(blocks) {
   const top = blocks.filter((b) => b.inside === null);
   const title = top.findIndex((b) => b.id === "title");
-  return top.slice(title + 1);
+  return title === -1 ? [] : top.slice(title + 1);
 }
+
+/** The reading rules a scenario can name. */
+export const RULES = ["lead", "line", "sizes", "sideways"];
 
 /**
  * Each reading rule this scenario names, as `{ rule, holds, says }`. `m` is a scenario's measures: `blocks`, `view`,
