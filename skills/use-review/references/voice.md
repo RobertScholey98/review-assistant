@@ -83,7 +83,7 @@ The voice rules above hold for the `topic`, the `answer`, the `detail` and each 
 
 - `over_limit` says a title, a summary, a `why`, `open` or `excerpts` is past its limit.
 - `style` says a field holds an em dash, an en dash used as a dash, a curly quote, a banned word or a bold label that opens a line. The message names what it found, and the pointer names the field. A field draws one `style` warning for each rule it breaks, and the warning names the first break. Fix it and validate again to see the next.
-- `style` also says the `why` or an added section repeats a sentence of the summary, the `why` or a section before it. Say each thing once, in the place it belongs.
+- `style` also says the `why` or an added section repeats a sentence of the summary, the `why` or a section before it. It compares each sentence of four words or more, and finds a repeat only when the two are the same once lower-cased and with the closing mark dropped, so it misses a reworded sentence. Titles and table cells are left out. Say each thing once, in the place it belongs, reworded or not.
 
 `review dive` prints the same two warnings for a dive, with `over_limit` for a part past its limit in **A dive** above. A warning never blocks a landing either. Fix the file and run `review dive` again, which replaces the dive.
 

@@ -279,15 +279,15 @@ Each issue names its file, and a JSON pointer when it is about one field:
 |---|---|
 | `invalid_json` | Fix the file's JSON syntax. |
 | `invalid_manifest` | `review.json` is missing, has a field of the wrong type, or lists a chapter twice. Pull again if you deleted it. |
-| `invalid_item` | A field of `item.json` is missing, misspelt or of the wrong type, or the folder's name is not an item id. A field `GUIDE.md` doesn't list is an error, so delete it. In `sections` the pointer names the place: more than 3 sections, a type the catalog lacks, a key used twice, or a section that shows a field the item leaves empty. A `fileNotes` path must be in `files`, and `evidenceLead` must name evidence the item has. |
+| `invalid_item` | A field of `item.json` is missing, misspelt or of the wrong type, or the folder's name is not an item id. A field `GUIDE.md` doesn't list is an error, so delete it. In `sections` the pointer names the place: more than 3 sections, a type the catalog lacks, a key used twice, a type that shows a field used twice, a section that shows a field the item leaves empty, a `Costs` index past the end of `cons` or given twice, or a table row with more or fewer cells than `columns`. A `fileNotes` path must be in `files`, and `evidenceLead` must name evidence the item has. |
 | `unknown_chapter` | The item's `chapter` is not in `review.json`. Add the chapter there, or correct the number. |
 | `missing_image` | `item.json` names an image that is not in the item's folder. Add the file, or take the name out. |
 | `bad_image` | The file is not an image the review can hold. Save it as png, webp, jpg, gif or svg. |
 | `unexpected_file` | Delete it. A working copy holds `review.json`, and in each item's folder `item.json` and its images. |
 | `review_mismatch` | The copy belongs to another review. Pull this review into its own folder. |
 | `invalid_path` | A group of `review.json`'s `path` breaks a rule, and the pointer names the place. Give the group a `why` of at most 5 words and at least one item. Name each item once in the whole `path`, and only items the review has or this copy adds. |
-| `missing_why` | A new item has no `why`. Write why it is done this way, as [Write each field](writing-a-review.md#write-each-field) says. An item the review already has only draws a warning. |
-| `no_evidence` | A new item has no excerpt, test, screenshot or `steps`, and no `noEvidence`. Point at what shows it, or say in `noEvidence` in one sentence why nothing can. An item the review already has only draws a warning. |
+| `missing_why` | A new item has no `why`. Write why it is done this way, as [Write each field](writing-a-review.md#write-each-field) says. An item the review already has draws a warning instead, and only when the commit changes it. |
+| `no_evidence` | A new item has no excerpt, test, screenshot or `steps`, and no `noEvidence`. Point at what shows it, or say in `noEvidence` in one sentence why nothing can. An item the review already has draws a warning instead, and only when the commit changes it. |
 | `invalid_dive` | `dive.json` lacks a `topic` or an `answer`, has a field the shape doesn't list, runs past a cap, or holds a snippet the tip doesn't have. The message says which, and the pointer names the place. For a snippet, copy whole lines that sit next to each other in the file as the tip has it, with no ellipsis. Then run `review dive` again. |
 
 Warnings arrive with a saved commit, or from `validate` before one. Fix the ones you caused and commit again:
@@ -295,10 +295,10 @@ Warnings arrive with a saved commit, or from `validate` before one. Fix the ones
 | Warning | Do this |
 |---|---|
 | `file_not_in_diff` | A path in `files` that the review's diff doesn't change. Correct the path, or take it out if the tip no longer changes that file. |
-| `missing_why` | An item the review already had is committed with no `why`. Write one when you rewrite the item from the code. A tighten leaves it, since it reads no code. |
-| `no_evidence` | An item the review already had shows nothing and has no `noEvidence`. Add evidence when you rewrite it from the code. A tighten leaves it. |
-| `no_steps` | A visible item gives no `steps`. Write steps a person can follow from a clean checkout, or set `visible` to false if a user would see nothing. A tighten leaves it. |
-| `file_without_evidence` | No excerpt and no test names one of the item's files. Add an excerpt or a test that shows what changed in it. A tighten leaves it. |
+| `missing_why` | An item the review already had is changed by the commit and has no `why`. An item the commit leaves as it was draws none. Write one when you rewrite the item from the code. A tighten leaves it, since it reads no code. |
+| `no_evidence` | An item the review already had is changed by the commit, shows nothing and has no `noEvidence`. An item the commit leaves as it was draws none. Add evidence when you rewrite it from the code. A tighten leaves it. |
+| `no_steps` | A visible item the commit creates or changes gives no `steps`. Write steps a person can follow from a clean checkout, and end them with what they will see. When the change is visible but can't be run from a checkout, leave the warning standing and keep `visible` true. A tighten leaves it. |
+| `file_without_evidence` | No excerpt and no test names one of the item's files, and the item has no `noEvidence`. Only an item the commit creates or changes draws it. Add an excerpt or a test that shows what changed in it. A tighten leaves it. |
 | `no_files` | The item lists no files, so the review can't tell when its code changes. List them. Leave the warning only for a decision that touches no file. |
 | `unused_image` | An image no `item.json` names, which is not kept. Name it, or delete it. |
 | `out_of_scope` | An item thread rewrote an item other than its own. Keep the rewrite when your code change touched that item's files or the user asked for it. Otherwise delete that item's folder from the copy before you commit, which leaves the item as it was. |

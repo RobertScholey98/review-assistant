@@ -61,7 +61,7 @@ Write every field to [the length and voice rules](voice.md). They give the limit
 
 **Evidence.** For each thing the summary claims, point at something that shows it: an excerpt, a test, a screenshot pair or `steps`. Pick the one that shows it best in `evidenceLead`: `"shots"`, `"code"`, `"tests"` or `"steps"`. If nothing shows the item, say so in one sentence in `noEvidence`, and leave `steps` null. A new item with no evidence and no `noEvidence` is refused.
 
-**`steps`.** Write steps a person can follow from a clean checkout, and end them with what they will see. `setup` is one line to run first, or null. `do` lists the steps in order. `see` says what the person should then see. A visible item with no `steps` draws a warning. Leave `steps` null when the change can't be seen running.
+**`steps`.** Write steps a person can follow from a clean checkout, and end them with what they will see. `setup` is one line to run first, or null. `do` lists the steps in order. `see` says what the person should then see. A visible item with no `steps` draws a `no_steps` warning. Leave `steps` null when the change can't be seen running. When a user would see the change but it can't be run from a checkout, leave `steps` null and the warning standing, and keep `visible` true.
 
 **`visible`.** True when a user of the reviewed app would see the change.
 
@@ -85,11 +85,11 @@ Write every field to [the length and voice rules](voice.md). They give the limit
 
 **`arch`.** Add a diagram only when the structure changed: what imports what, or where a thing lives. Give each side an SVG per theme, or a few lines of text with `kind: "text"`. The app shows an SVG as an image, so keep it self-contained: inline styles, system fonts and no script.
 
-**`files`.** List every repo path the item covers, with forward slashes, its tests and docs included. The app reads these files to know when the code has changed since the words were written and since the user approved. Name each file in an excerpt or a test, or it draws a warning.
+**`files`.** List every repo path the item covers, with forward slashes, its tests and docs included. The app reads these files to know when the code has changed since the words were written and since the user approved. Name each file in an excerpt or a test, or it draws a `file_without_evidence` warning. An item with a `noEvidence` draws none.
 
 **`fileNotes`.** Give a file one sentence on what changed in it when its path doesn't say. Key the note by the path as `files` lists it.
 
-**`sections`.** Add a section only when it would change what the user decides or where they look. Three at most. Put first the one they most need. Leave out anything the summary, the why and the evidence already say, since a repeated sentence draws a warning. Give each section a `key` of lower-case letters, digits and hyphens. Choose a `type` from this catalog:
+**`sections`.** Add a section only when it would change what the user decides or where they look. Three at most. Put first the one they most need. Leave out anything the summary, the why and the evidence already say, since a repeated sentence draws a warning. Choose a `type` from this catalog:
 
 | Type | Shows | It holds |
 |---|---|---|
@@ -102,7 +102,13 @@ Write every field to [the length and voice rules](voice.md). They give the limit
 | `History` | How the branch got here, from `history` | nothing more |
 | `Note` | One or two sentences that fit nowhere else | `title`, `text` |
 
-A type that shows a field carries no words of its own, so fill the field and leave the words there.
+`review validate` refuses a section that breaks one of these rules, with an `invalid_item` error that points at it:
+
+- A `key` starts with a letter, is at most 32 characters of lower-case letters, digits and hyphens, and is unique in the item. Keep a section's key when you rewrite it, since comments and dives find their place by it.
+- `Costs`, `Diagram`, `Ruling` and `History` show one of the item's fields and carry no words of their own, so fill the field and leave the words there. Each appears at most once, and only when its field has something in it.
+- A `Costs` list names at least one index. Each index is below the number of `cons`, and none is named twice.
+- A `Table` has two or three columns, and every row has as many cells as `columns`.
+- No title, point, cell or text is empty.
 
 ## Screenshots
 
