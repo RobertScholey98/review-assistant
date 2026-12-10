@@ -98,7 +98,15 @@ export type IssueCode =
   /** The review has a reading order, and no group of it names this item. Always a warning. */
   | "unplaced_item"
   /** `dive.json` breaks its shape, or a snippet of it is not code the tip has. Always an error. */
-  | "invalid_dive";
+  | "invalid_dive"
+  /** An item has no `why`. An error on a new item, and a warning on one the review already has. */
+  | "missing_why"
+  /** An item has no excerpt, test, screenshot or steps, and no `noEvidence` to say why. An error on a new item, and a warning on one the review already has. */
+  | "no_evidence"
+  /** A visible item has no `steps`. Always a warning. */
+  | "no_steps"
+  /** No excerpt and no test of an item names one of its files. Always a warning. */
+  | "file_without_evidence";
 
 export type Issue = {
   readonly code: IssueCode;
@@ -188,6 +196,47 @@ export type Diagram<I> = { readonly caption: string | null; readonly before: Dia
 /** A screen before and after. `same` says no pixel differs, which is itself worth showing. */
 export type Shot<I> = { readonly label: string; readonly before: I | null; readonly after: I | null; readonly same: boolean; readonly note: string | null };
 
+/** How a person sees the change for themselves, from a clean checkout. */
+export type Steps = {
+  /** What to do once before the steps, such as a command that seeds data, or null. */
+  readonly setup: string | null;
+  /** The steps, in order. */
+  readonly do: readonly string[];
+  /** What the person should then see. */
+  readonly see: string;
+};
+
+/** The kinds of evidence an item can lead with: its screenshots, its excerpts, its tests or its steps. */
+export const EVIDENCE_KINDS = ["shots", "code", "tests", "steps"] as const;
+export type EvidenceKind = (typeof EVIDENCE_KINDS)[number];
+
+/** The types of section an item's agent may add, from `src/core/addedSections.ts`. */
+export const ADDED_SECTION_TYPES = ["Costs", "BeforeAfter", "Table", "Points", "Diagram", "Ruling", "History", "Note"] as const;
+export type AddedSectionType = (typeof ADDED_SECTION_TYPES)[number];
+
+/**
+ * A section an item's agent adds to its page. `key` names it within the item, and stays when the section is rewritten,
+ * since comments and dives find their place by it. `Costs`, `Diagram`, `Ruling` and `History` draw on the item's own
+ * fields and carry no words of their own; the rest carry theirs.
+ */
+export type AddedSection =
+  /** The item's `cons`: those at the indexes in `cons`, or all of them when it is null. */
+  | { readonly type: "Costs"; readonly key: string; readonly cons: readonly number[] | null }
+  /** Two short statements side by side, the base and the tip. */
+  | { readonly type: "BeforeAfter"; readonly key: string; readonly title: string; readonly before: string; readonly after: string }
+  /** Rows of two or three columns, each row as long as `columns`. */
+  | { readonly type: "Table"; readonly key: string; readonly title: string; readonly columns: readonly string[]; readonly rows: readonly (readonly string[])[] }
+  /** A titled list. */
+  | { readonly type: "Points"; readonly key: string; readonly title: string; readonly points: readonly string[] }
+  /** The item's `arch`. */
+  | { readonly type: "Diagram"; readonly key: string }
+  /** The item's `quotes` and `notRuled`. */
+  | { readonly type: "Ruling"; readonly key: string }
+  /** The item's `history`. */
+  | { readonly type: "History"; readonly key: string }
+  /** One or two sentences that fit nowhere else. */
+  | { readonly type: "Note"; readonly key: string; readonly title: string; readonly text: string };
+
 /** Everything an item says. `I` is how its images are named: file names in a working copy, stored blobs in the window. */
 export type ItemContent<I> = {
   readonly chapter: ChapterN;
@@ -197,7 +246,10 @@ export type ItemContent<I> = {
   readonly ruling: Ruling;
   /** With `ruled`: only part of the item was ruled on. */
   readonly partly: boolean;
+  /** What the item does. */
   readonly summary: string;
+  /** Why it is done this way and not another. Null on an item written before items had one. */
+  readonly why: string | null;
   /** How the item got to where it is, when that isn't obvious from the change. */
   readonly history: string | null;
   readonly quotes: readonly Quote[];
@@ -213,9 +265,25 @@ export type ItemContent<I> = {
   readonly shots: readonly Shot<I>[];
   /** Why there are no screenshots, when a reader would expect some. */
   readonly noShots: string | null;
+  /** How to see the change running, or null when it can't be seen running. */
+  readonly steps: Steps | null;
+  /** Which evidence the page leads with, or null to leave it to the page. */
+  readonly evidenceLead: EvidenceKind | null;
+  /** Why nothing shows the item, when it has no excerpt, test, screenshot or steps. */
+  readonly noEvidence: string | null;
   /** The repo-relative POSIX paths the item covers. Their line counts and diffs are read from git, never stored. */
   readonly files: readonly string[];
+  /** One sentence for a path in `files` on what changed in it. */
+  readonly fileNotes: Readonly<Record<string, string>>;
+  /** The sections the item's agent added, at most `LIMITS.sections`, in the order the page shows them. */
+  readonly sections: readonly AddedSection[];
 };
+
+/**
+ * The fields an item written before why and evidence lacks, as they read when nothing was written. A stored item is read
+ * with these under it, and an item's hash leaves each out while it is still this, so an old item hashes as it did.
+ */
+export const NOT_WRITTEN = { why: null, steps: null, evidenceLead: null, noEvidence: null, fileNotes: {}, sections: [] } as const satisfies Partial<ItemContent<never>>;
 
 /** The folds of an item page, in their fixed order. They sit under the skim layer and start shut. */
 export const FOLD_SECTIONS = ["ruling", "shots", "arch", "excerpts", "weigh", "tests", "files", "history"] as const;

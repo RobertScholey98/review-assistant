@@ -846,6 +846,12 @@ describe("sectionText", () => {
       { label: "The banner on a phone", before: null, after: "c.png", same: false, note: null },
     ],
     noShots: null,
+    why: null,
+    steps: null,
+    evidenceLead: null,
+    noEvidence: null,
+    fileNotes: {},
+    sections: [],
     files: ["src/orders/saveFailure.ts", "src/orders/OrderForm.tsx"],
   };
   const empty: ItemContent<string> = { ...full, history: null, quotes: [], notRuled: [], pros: [], cons: [], open: [], excerpts: [], tests: [], arch: null, shots: [], noShots: "Nothing a user sees changed.", files: [] };

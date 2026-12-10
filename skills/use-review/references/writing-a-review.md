@@ -55,7 +55,13 @@ Chapters sort the items by area. The reading order sorts them for reading: the u
 
 Write every field to [the length and voice rules](voice.md). They give the limits, the plain voice an item is written in, and the warnings `review validate` prints for a break. The user decides from the top of the item page, which shows the summary, the first screenshot pair, the `open` questions and the first two `cons`.
 
-**`summary`.** Say what the reviewed app did on the base and what it does on the tip, in the terms of someone using it: the words on screen, the sizes, the order things happen in. Name files only in an under-the-hood item. Stay within [the limit](voice.md#limits).
+**`summary`.** This is what the item does. Say what the reviewed app did on the base and what it does on the tip, in the terms of someone using it: the words on screen, the sizes, the order things happen in. Name files only in an under-the-hood item. Stay within [the limit](voice.md#limits).
+
+**`why`.** Say why it is done this way and not another. Name the option you turned down, the constraint that forced it, or the ruling it follows. Do not say again what it does. A new item without a `why` is refused. Stay within [the limit](voice.md#limits).
+
+**Evidence.** For each thing the summary claims, point at something that shows it: an excerpt, a test, a screenshot pair or `steps`. Pick the one that shows it best in `evidenceLead`: `"shots"`, `"code"`, `"tests"` or `"steps"`. If nothing shows the item, say so in one sentence in `noEvidence`, and leave `steps` null. A new item with no evidence and no `noEvidence` is refused.
+
+**`steps`.** Write steps a person can follow from a clean checkout, and end them with what they will see. `setup` is one line to run first, or null. `do` lists the steps in order. `see` says what the person should then see. A visible item with no `steps` draws a warning. Leave `steps` null when the change can't be seen running.
 
 **`visible`.** True when a user of the reviewed app would see the change.
 
@@ -79,7 +85,24 @@ Write every field to [the length and voice rules](voice.md). They give the limit
 
 **`arch`.** Add a diagram only when the structure changed: what imports what, or where a thing lives. Give each side an SVG per theme, or a few lines of text with `kind: "text"`. The app shows an SVG as an image, so keep it self-contained: inline styles, system fonts and no script.
 
-**`files`.** List every repo path the item covers, with forward slashes, its tests and docs included. The app reads these files to know when the code has changed since the words were written and since the user approved.
+**`files`.** List every repo path the item covers, with forward slashes, its tests and docs included. The app reads these files to know when the code has changed since the words were written and since the user approved. Name each file in an excerpt or a test, or it draws a warning.
+
+**`fileNotes`.** Give a file one sentence on what changed in it when its path doesn't say. Key the note by the path as `files` lists it.
+
+**`sections`.** Add a section only when it would change what the user decides or where they look. Three at most. Put first the one they most need. Leave out anything the summary, the why and the evidence already say, since a repeated sentence draws a warning. Give each section a `key` of lower-case letters, digits and hyphens. Choose a `type` from this catalog:
+
+| Type | Shows | It holds |
+|---|---|---|
+| `Costs` | What the change costs, from `cons` | `cons`: the indexes of the cons to show, counted from 0, or null for all |
+| `BeforeAfter` | Two short statements side by side, the base and the tip | `title`, `before`, `after` |
+| `Table` | Rows of two or three columns | `title`, `columns`, `rows`, each row as long as `columns` |
+| `Points` | A titled list | `title`, `points` |
+| `Diagram` | How the pieces fit, from `arch` | nothing more |
+| `Ruling` | What the user ruled, from `quotes` and `notRuled` | nothing more |
+| `History` | How the branch got here, from `history` | nothing more |
+| `Note` | One or two sentences that fit nowhere else | `title`, `text` |
+
+A type that shows a field carries no words of its own, so fill the field and leave the words there.
 
 ## Screenshots
 

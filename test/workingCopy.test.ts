@@ -53,6 +53,12 @@ describe("parseWorkingCopy", () => {
       arch: null,
       shots: [],
       noShots: null,
+      why: null,
+      steps: null,
+      evidenceLead: null,
+      noEvidence: null,
+      fileNotes: {},
+      sections: [],
       files: ["src/colors.css"],
     });
     expect(copy.warnings).toEqual([]);
@@ -227,6 +233,79 @@ describe("a reading order in review.json", () => {
   });
 });
 
+describe("an item's why, evidence and added sections", () => {
+  const steps = { setup: "npm run seed", do: ["Open the dashboard.", "Switch to dark."], see: "The cards keep their colours." };
+  const sections = [
+    { type: "Costs", key: "costs", cons: [1] },
+    { type: "Table", key: "names", title: "Old and new names", columns: ["Old", "New"], rows: [["--indigo", "--accent"]] },
+    { type: "Note", key: "aside", title: "One more thing", text: "The print stylesheet keeps its own colours." },
+  ];
+  const full = {
+    why: "Two greys one step apart read as one colour. A token per job stops a component picking a near miss.",
+    cons: ["Old names get nothing.", "No contrast test."],
+    steps,
+    evidenceLead: "steps",
+    noEvidence: null,
+    files: ["src/colors.css", "src/tokens.ts"],
+    fileNotes: { "src/tokens.ts": "Each token gets a name a component can import." },
+    sections,
+  };
+  const at = (fields: Record<string, unknown>) => issuesOf({ "review.json": manifest(), "items/colours/item.json": item(fields) }).map((i) => [i.code, i.pointer]);
+
+  it("reads each new key as written", () => {
+    const content = parsed({ "review.json": manifest(), "items/colours/item.json": item(full) }).items[0]?.content;
+    expect(content && [content.why, content.steps, content.evidenceLead, content.noEvidence, content.fileNotes, content.sections]).toEqual([
+      "Two greys one step apart read as one colour. A token per job stops a component picking a near miss.",
+      steps,
+      "steps",
+      null,
+      { "src/tokens.ts": "Each token gets a name a component can import." },
+      sections,
+    ]);
+  });
+
+  it("reads an item that leaves them out with each one empty", () => {
+    const content = parsed({ "review.json": manifest(), "items/colours/item.json": item() }).items[0]?.content;
+    expect(content && [content.why, content.steps, content.evidenceLead, content.noEvidence, content.fileNotes, content.sections]).toEqual([null, null, null, null, {}, []]);
+  });
+
+  it("refuses a fourth section, at the list", () => {
+    expect(at({ ...full, sections: [...sections, { type: "Points", key: "more", title: "More", points: ["One."] }] })).toEqual([["invalid_item", "/sections"]]);
+  });
+
+  it("refuses a section type the catalog lacks, at its type", () => {
+    expect(at({ sections: [{ type: "Chart", key: "bars" }] })).toEqual([["invalid_item", "/sections/0/type"]]);
+  });
+
+  it("refuses a key used twice, and a key that could not name a section", () => {
+    expect(at({ ...full, sections: [sections[1], { ...sections[2], key: "names" }] })).toEqual([["invalid_item", "/sections/1/key"]]);
+    expect(at({ ...full, sections: [{ ...sections[2], key: "Aside Two" }] })).toEqual([["invalid_item", "/sections/0/key"]]);
+  });
+
+  it("refuses a section that shows a field the item lacks, a cost it doesn't have, and a type twice", () => {
+    expect(at({ sections: [{ type: "Diagram", key: "fit" }] })).toEqual([["invalid_item", "/sections/0/type"]]);
+    expect(at({ ...full, sections: [{ type: "Costs", key: "costs", cons: [0, 2] }] })).toEqual([["invalid_item", "/sections/0/cons/1"]]);
+    expect(at({ ...full, sections: [sections[0], { type: "Costs", key: "more-costs", cons: null }] })).toEqual([["invalid_item", "/sections/1/type"]]);
+  });
+
+  it("refuses a table row that doesn't match its columns", () => {
+    expect(at({ sections: [{ ...sections[1], rows: [["--indigo"]] }] })).toEqual([["invalid_item", "/sections/0/rows/0"]]);
+  });
+
+  it("refuses a note on a file the item doesn't list, and a lead it has none of", () => {
+    expect(at({ ...full, fileNotes: { "src/app/main.ts": "Not one of the item's files." } })).toEqual([["invalid_item", "/fileNotes/src~1app~1main.ts"]]);
+    expect(at({ evidenceLead: "tests" })).toEqual([["invalid_item", "/evidenceLead"]]);
+  });
+
+  it("hashes an item written before these fields as a build from then did, with them left out or written empty", () => {
+    const before = parsed({ "review.json": manifest(), "items/colours/item.json": item() }).items[0]!;
+    const empty = parsed({ "review.json": manifest(), "items/colours/item.json": item({ why: null, steps: null, evidenceLead: null, noEvidence: null, fileNotes: {}, sections: [] }) }).items[0]!;
+    // The hash `contentHash` at commit f8fd3de gave this item.
+    expect([before.hash, empty.hash]).toEqual(["4d2f645c445b45015e8fa8f5cc5eea015a28b15ae857f171d0d5f4d96079f2d3", "4d2f645c445b45015e8fa8f5cc5eea015a28b15ae857f171d0d5f4d96079f2d3"]);
+    expect(parsed({ "review.json": manifest(), "items/colours/item.json": item({ why: "A reason." }) }).items[0]!.hash).not.toBe(before.hash);
+  });
+});
+
 describe("emitWorkingCopy", () => {
   const review: ReviewSummary = { id: REVIEW, projectId: "p_000000000000" as never, title: "Storefront", base: "main", tip: "ui/refresh", createdAt: "t", settledAt: null };
 
@@ -271,6 +350,18 @@ describe("emitWorkingCopy", () => {
     expect(reordered.hash).toBe(a.hash);
     expect(repainted.hash).not.toBe(a.hash);
     expect(contentHash(a.content)).toBe(a.hash);
+  });
+
+  it("writes every field of an item, the newer ones empty, in the order the guide gives them", () => {
+    const source = parsed({ "review.json": manifest(), "items/colours/item.json": item() });
+    const files = emitWorkingCopy({ review, chapters: source.chapters, order: ["colours" as ItemId], path: null, items: source.items });
+    const written = JSON.parse((files["items/colours/item.json"] as { text: string }).text) as Record<string, unknown>;
+    expect(Object.keys(written)).toEqual([
+      "chapter", "title", "visible", "ruling", "partly", "summary", "why", "history", "quotes", "notRuled", "pros", "cons", "open", "excerpts",
+      "tests", "arch", "shots", "noShots", "steps", "evidenceLead", "noEvidence", "files", "fileNotes", "sections",
+    ]);
+    expect([written.why, written.steps, written.evidenceLead, written.noEvidence, written.fileNotes, written.sections]).toEqual([null, null, null, null, {}, []]);
+    expect(parsed(files).items[0]?.hash).toBe(source.items[0]?.hash);
   });
 
   it("knows which paths a pull replaces", () => {

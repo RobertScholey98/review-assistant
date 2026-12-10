@@ -3,7 +3,7 @@
 //   - every `review` command and flag it names is in `review --help`
 //   - every issue and failure code the server can send has a row in the loop reference, and no row names a code that is gone
 //   - its voice reference lists the validator's banned words and limits exactly, and keeps to its own rules
-//   - its worked example is a working copy the server's own validator accepts, draws no warning, and places every item in its reading order
+//   - its worked example is a working copy the server's own validator accepts, draws no warning a commit of it as new would draw, and places every item in its reading order
 //   - it gives a reading-order group's why the validator's word limit
 //   - its dive limits and its table of sections are the validator's, and its worked dive lands with no warning
 //   - the limits it gives `review ask` and `review reply` and the caps it gives dive.json are the server's
@@ -141,7 +141,7 @@ await build({
   logLevel: "error",
 });
 const bundled = (name) => import(`${pathToFileURL(join(bundles, `${name}.mjs`)).href}?${Date.now()}`);
-const { parseWorkingCopy, parseDive, DIVE_MAX } = await bundled("workingCopy");
+const { parseWorkingCopy, parseDive, itemChecks, DIVE_MAX } = await bundled("workingCopy");
 const { BANNED_WORDS, LIMITS, WHY_WORDS, DIVE_LIMITS, styleFindings, diveIssues } = await bundled("voice");
 const { SECTION_HEADING } = await bundled("types");
 const { formatAskMessage, formatAskSettledMessage, formatDiscussMessage, formatDiveMessage, formatDiveReply, formatDroppedMessage, formatRoundMessage } = await bundled("machines");
@@ -153,8 +153,10 @@ const { QUESTION_MAX, OPTIONS_MAX, OPTION_MAX, WORDS_MAX } = await bundled("dive
 const LIMIT_ROWS = {
   title: { field: "title", unit: "characters" },
   summarySentences: { field: "summary", unit: "sentences" },
+  whySentences: { field: "why", unit: "sentences" },
   open: { field: "open", unit: "questions" },
   excerpts: { field: "excerpts", unit: "excerpts" },
+  sections: { field: "sections", unit: "sections" },
 };
 
 const voiceFile = join(skill, "references", "voice.md");
@@ -216,7 +218,9 @@ if (typeof parseWorkingCopy === "function") {
   const line = (i) => `${i.file ?? "the example"}${i.pointer ? `#${i.pointer}` : ""}: ${i.code}: ${i.message}`;
   expect(parsed.ok, `the worked example is a valid working copy${parsed.ok ? "" : `:\n  ${parsed.issues.map(line).join("\n  ")}`}`);
   if (parsed.ok) {
-    expect(parsed.value.warnings.length === 0, `the worked example draws no warning:\n  ${parsed.value.warnings.map(line).join("\n  ")}`);
+    // A commit asks a new item for its why and its evidence, which a parse alone doesn't check.
+    const warnings = [...parsed.value.warnings, ...parsed.value.items.flatMap((item) => itemChecks(item.content, `items/${item.id}/item.json`, true))];
+    expect(warnings.length === 0, `the worked example draws no warning:\n  ${warnings.map(line).join("\n  ")}`);
     // The server checks a reading order against the review's items, which a parse alone doesn't know.
     const ids = parsed.value.items.map((i) => i.id);
     const placed = (parsed.value.path ?? []).flatMap((group) => group.items);

@@ -125,6 +125,10 @@ const CONTENT = JSON.stringify({
   noShots: null,
   files: ["src/app.ts", "src/added.ts"],
 });
+/** How CONTENT reads back now: an item written before items said why reads with that field and the evidence fields empty. */
+const READ_BACK = { ...JSON.parse(CONTENT), why: null, steps: null, evidenceLead: null, noEvidence: null, fileNotes: {}, sections: [] };
+/** The hash a build from before items said why gave CONTENT, as `contentHash` at commit f8fd3de computes it. */
+const HASH_BEFORE_WHY = "74a7631e7fca7f857c394be23b40109a2e99286f0382da04b0d70f070cc4e852";
 const REVISION = { review_id: REVIEW, item_id: ITEM, n: 1, hash: "c0ffee", content_json: CONTENT, described_rev: "0123456789abcdef0123", thread_n: 8, note: "b is 42", created_at: LATER };
 const VERDICT = { review_id: REVIEW, item_id: ITEM, rev: "0123456789abcdef0123", at: LATER };
 const DRAFT = { review_id: REVIEW, item_id: ITEM, text: "Why is b 20?" };
@@ -360,7 +364,7 @@ describe("a database from v0.1", () => {
     // The item reads as it did: its words, the verdict on code that has since moved, and what the user had typed.
     const item = await service.item(REVIEW, ITEM as ItemId);
     expect(item.ok && [item.data.content, item.data.revision, item.data.approval, item.data.threads.map((t) => [t.n, t.mode, t.branch])]).toEqual([
-      JSON.parse(CONTENT),
+      READ_BACK,
       { n: 1, at: LATER, thread: 8, note: "b is 42" },
       { state: "stale", at: LATER },
       [[8, "worktree", ITEM_THREAD.branch]],
@@ -448,6 +452,24 @@ describe("a database from v0.1", () => {
       [4, NEW_LINK],
       [1, LINK],
     ]);
+    service.close();
+  });
+
+  it("reads an item written before items said why with those fields empty, and a pull and a commit of it write nothing", async () => {
+    const { home, dbPath } = v1Home();
+    const db = new DatabaseSync(dbPath);
+    db.prepare("UPDATE item_revision SET hash = ?").run(HASH_BEFORE_WHY);
+    db.close();
+    const service = open(home);
+    const item = await service.item(REVIEW, ITEM as ItemId);
+    expect(item.ok && [item.data.content.why, item.data.content.steps, item.data.content.evidenceLead, item.data.content.noEvidence, item.data.content.fileNotes, item.data.content.sections]).toEqual([null, null, null, null, {}, []]);
+    const pulled = await service.pull(REVIEW, [ITEM as ItemId]);
+    if (!pulled.ok) throw new Error(pulled.error.message);
+    expect(JSON.parse((pulled.data.files[`items/${ITEM}/item.json`] as { text: string }).text)).toEqual(READ_BACK);
+    const committed = await service.commit(REVIEW, { thread: null, files: pulled.data.files, note: null });
+    expect(committed.ok && [committed.data.created, committed.data.changed, committed.data.unchanged]).toEqual([[], [], 1]);
+    const after = await service.item(REVIEW, ITEM as ItemId);
+    expect(after.ok && after.data.revision.n).toBe(1);
     service.close();
   });
 
@@ -607,7 +629,7 @@ describe("a database from before reviews were settled", () => {
     ]);
     const item = await service.item(REVIEW, ITEM as ItemId);
     expect(item.ok && [item.data.content, item.data.revision, item.data.approval]).toEqual([
-      JSON.parse(CONTENT),
+      READ_BACK,
       { n: 1, at: LATER, thread: 8, note: "b is 42" },
       { state: "stale", at: LATER },
     ]);
@@ -708,7 +730,7 @@ describe("a database from before reviews had a reading order", () => {
     expect(before.ok && [before.data.path, before.data.items.map((i) => i.id), before.data.threads.map((t) => [t.n, t.thread, t.phase.kind])]).toEqual([null, [ITEM], [[8, T3(8), "closed"]]]);
     const item = await service.item(REVIEW, ITEM as ItemId);
     expect(item.ok && [item.data.content, item.data.revision, item.data.approval]).toEqual([
-      JSON.parse(CONTENT),
+      READ_BACK,
       { n: 1, at: LATER, thread: 8, note: "b is 42" },
       { state: "stale", at: LATER },
     ]);
@@ -827,7 +849,7 @@ describe("a database from before dives", () => {
       [[8, T3(8), "closed"]],
     ]);
     const item = await service.item(REVIEW, ITEM as ItemId);
-    expect(item.ok && [item.data.content, item.data.approval, item.data.dives]).toEqual([JSON.parse(CONTENT), { state: "stale", at: LATER }, []]);
+    expect(item.ok && [item.data.content, item.data.approval, item.data.dives]).toEqual([READ_BACK, { state: "stale", at: LATER }, []]);
     service.close();
 
     const db = new DatabaseSync(dbPath);
@@ -1054,7 +1076,7 @@ describe("a database from before comment chains", () => {
     const service = open(home);
     const item = await service.item(REVIEW, ITEM as ItemId);
     expect(item.ok && [item.data.content, item.data.approval, item.data.threads.map((t) => t.n), item.data.chains]).toEqual([
-      JSON.parse(CONTENT),
+      READ_BACK,
       { state: "stale", at: LATER },
       [8],
       [],

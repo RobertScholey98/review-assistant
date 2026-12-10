@@ -36,6 +36,7 @@ import type {
   ThreadPurpose,
   ThreadState,
 } from "./types";
+import { NOT_WRITTEN } from "./types";
 
 type Migration = string;
 
@@ -270,6 +271,8 @@ const str = (v: unknown): string => String(v);
 const strOrNull = (v: unknown): string | null => (v === null || v === undefined ? null : String(v));
 const num = (v: unknown): number => Number(v);
 const numOrNull = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
+/** A revision's stored words. A revision written before an item had a why reads with those fields empty. */
+const itemContentOf = (json: string): ItemContent<StoredImage> => ({ ...NOT_WRITTEN, ...(JSON.parse(json) as Partial<ItemContent<StoredImage>>) }) as ItemContent<StoredImage>;
 
 export type ProjectRow = { readonly id: ProjectId; readonly repoGit: string; readonly repoPath: string; readonly name: string };
 
@@ -718,7 +721,7 @@ export class Store {
   }
   content(review: ReviewId, item: ItemId, n: number): ItemContent<StoredImage> | null {
     const r = this.#get("SELECT content_json FROM item_revision WHERE review_id = ? AND item_id = ? AND n = ?", review, item, n);
-    return r === undefined ? null : (JSON.parse(str(r.content_json)) as ItemContent<StoredImage>);
+    return r === undefined ? null : itemContentOf(str(r.content_json));
   }
   revisions(review: ReviewId, item: ItemId): RevisionMeta[] {
     return this.#all("SELECT n, created_at, thread_n, note, described_rev FROM item_revision WHERE review_id = ? AND item_id = ? ORDER BY n DESC", review, item).map((r) => ({
@@ -780,7 +783,7 @@ export class Store {
   /** What every revision says, a removed item's included: one review's, or with null every review's. */
   revisionContents(review: ReviewId | null): ItemContent<StoredImage>[] {
     const rows = review === null ? this.#all("SELECT content_json FROM item_revision") : this.#all("SELECT content_json FROM item_revision WHERE review_id = ?", review);
-    return rows.map((r) => JSON.parse(str(r.content_json)) as ItemContent<StoredImage>);
+    return rows.map((r) => itemContentOf(str(r.content_json)));
   }
   latestRevisionAt(review: ReviewId): string | null {
     return strOrNull(this.#get("SELECT MAX(created_at) AS at FROM item_revision WHERE review_id = ?", review)?.at);

@@ -5,6 +5,7 @@
   "ruling": "ruled",
   "partly": true,
   "summary": "On main, a failed save raised a red toast reading `Something went wrong` and cleared the form four seconds later. On this branch the form stays as it was, and no toast shows. A banner above the Save button names the fault, for example `Couldn't save the order: the delivery date is in the past`, and Save is ready to press again at once.",
+  "why": "The user ruled that a failed save says so on the form, next to the button they pressed, and never clears it. A toast was turned down because it is gone in four seconds and sits away from the field at fault.",
   "history": "The first version on this branch kept the toast and added the banner beside it. Commit 4c1e9aa removed the toast after one failure showed both.",
   "quotes": [
     {
@@ -48,6 +49,12 @@
       "caption": "New: what failed comes first, then the API's reason when it gives one.",
       "before": null,
       "after": "export function describeSaveFailure(error: unknown): string {\n  const reason = reasonOf(error);\n  return reason === null ? \"Couldn't save the order\" : `Couldn't save the order: ${reason}`;\n}"
+    },
+    {
+      "file": "docs/decisions/errors.md",
+      "caption": "The ruling this item follows, as the decisions file records it.",
+      "before": null,
+      "after": "## Failed saves\n\nA failed save says so on the form, next to the button that was pressed.\nIt never clears the form."
     }
   ],
   "tests": [
@@ -68,15 +75,45 @@
   ],
   "arch": {
     "caption": "Before, the form handed a failure to the toast store. Now it keeps the failure and draws it.",
-    "before": { "kind": "text", "src": "OrderForm -> saveOrder()\nOrderForm -> toastStore.error()" },
-    "after": { "kind": "svg", "light": "arch-after.light.svg", "dark": "arch-after.dark.svg" }
+    "before": {
+      "kind": "text",
+      "src": "OrderForm -> saveOrder()\nOrderForm -> toastStore.error()"
+    },
+    "after": {
+      "kind": "svg",
+      "light": "arch-after.light.svg",
+      "dark": "arch-after.dark.svg"
+    }
   },
   "shots": [],
   "noShots": "The order form's Storybook story has no failed-save state yet, so there is no picture of the banner.",
+  "steps": {
+    "setup": "npm run dev",
+    "do": [
+      "Open an order and set its delivery date to yesterday.",
+      "Press Save."
+    ],
+    "see": "A banner above Save reads `Couldn't save the order: the delivery date is in the past`, and every field keeps what you typed."
+  },
+  "evidenceLead": "tests",
+  "noEvidence": null,
   "files": [
     "src/orders/OrderForm.tsx",
     "src/orders/OrderForm.test.tsx",
     "src/orders/saveFailure.ts",
     "docs/decisions/errors.md"
+  ],
+  "fileNotes": {
+    "src/orders/saveFailure.ts": "New: the one function that words a failed save, what failed first and then why."
+  },
+  "sections": [
+    {
+      "type": "Costs",
+      "key": "costs",
+      "cons": [
+        0,
+        1
+      ]
+    }
   ]
 }

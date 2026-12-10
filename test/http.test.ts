@@ -326,9 +326,10 @@ const manifest = (
 ): WireFile => ({
   text: JSON.stringify({ format: 1, review: id, chapters, items, ...extra }),
 });
-const itemJson = (fields: Record<string, unknown>): WireFile => ({ text: JSON.stringify({ chapter: 1, summary: "What changed.", ...fields }) });
+/** An item as an agent writes one, with a why and a line on why nothing shows it, unless `fields` say otherwise. */
+const itemJson = (fields: Record<string, unknown>): WireFile => ({ text: JSON.stringify({ chapter: 1, summary: "What changed.", why: "It is the smallest change that does it.", noEvidence: "A test fixture has nothing to show.", ...fields }) });
 
-const CONSTANTS = { title: "Constants grow a fourth", files: ["src/app.ts", "src/added.ts"], visible: true };
+const CONSTANTS = { title: "Constants grow a fourth", files: ["src/app.ts", "src/added.ts"], visible: true, steps: { setup: null, do: ["Open the settings page."], see: "Four constants." } };
 const RENAME = { title: "The helper's file is renamed", files: ["src/new-name.ts"] };
 
 /** A review of `feature` against `main` with two items, written by an agent with no thread. */
@@ -545,6 +546,82 @@ describe("an agent writes a review and the window reads it", () => {
     expect(await bad(agent(ctx, "POST", "/v1/agent/reviews", { ...body, base: "--all" }))).toMatchObject({ status: 400, code: "usage" });
     expect(await bad(agent(ctx, "POST", "/v1/agent/reviews", { ...body, path: tempDir("review-plain-") }))).toMatchObject({ status: 404, code: "not_found" });
     expect(await bad(agent(ctx, "POST", "/v1/agent/reviews", { ...body, title: "  " }))).toMatchObject({ status: 400 });
+  });
+});
+
+describe("an item's why and its evidence", () => {
+  const send = (ctx: Ctx, id: ReviewId, route: "validate" | "commit", items: Record<string, WireFile>) =>
+    agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/${route}`, { thread: null, files: { "review.json": manifest(id), ...items } });
+  const refusedFor = async (pending: ReturnType<typeof send>) => {
+    const { result } = await pending;
+    return !result.ok && result.error.code === "validation_failed" ? result.error.issues.map((i) => [i.code, i.severity, i.file, i.pointer]) : result;
+  };
+  const warned = (result: CommitResult) => result.warnings.map((w) => [w.code, w.file, w.pointer, w.message]);
+  const NEW = "items/new-one/item.json";
+
+  it("refuses a new item with no why, at validate and at commit, and writes nothing", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const item = { [NEW]: itemJson({ title: "A new one", files: ["src/added.ts"], why: null }) };
+    expect(await refusedFor(send(ctx, id, "validate", item))).toEqual([["missing_why", "error", NEW, "/why"]]);
+    expect(await refusedFor(send(ctx, id, "commit", item))).toEqual([["missing_why", "error", NEW, "/why"]]);
+    expect((await view(ctx, id)).items.map((i) => i.id)).toEqual(["app-constants", "rename-helper"]);
+  });
+
+  it("warns of an item the review has that is rewritten with no why, commits it, and doesn't count it toward Tighten", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const done = await good(send(ctx, id, "commit", { "items/rename-helper/item.json": itemJson({ ...RENAME, title: "The helper is renamed", why: null }) }));
+    expect(done.changed).toEqual(["rename-helper"]);
+    expect(warned(done)).toEqual([["missing_why", "items/rename-helper/item.json", "/why", "the item doesn't say why it is done this way; write a why of at most 3 sentences"]]);
+    expect((await itemView(ctx, id, "rename-helper")).content.why).toBeNull();
+    expect((await view(ctx, id)).needsTightening).toBe(0);
+  });
+
+  it("refuses a new item that nothing shows and that doesn't say why, and takes it once it does", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const bare = { title: "A new one", files: ["src/added.ts"], noEvidence: null };
+    expect(await refusedFor(send(ctx, id, "commit", { [NEW]: itemJson(bare) }))).toEqual([["no_evidence", "error", NEW, "/noEvidence"]]);
+    const said = await good(send(ctx, id, "commit", { [NEW]: itemJson({ ...bare, noEvidence: "A flag nothing reads yet has nothing to show." }) }));
+    expect([said.created, warned(said)]).toEqual([["new-one"], []]);
+    // An item the review already has only draws the warning.
+    const rewritten = await good(send(ctx, id, "commit", { [NEW]: itemJson({ ...bare, title: "A new one, renamed" }) }));
+    expect([rewritten.changed, warned(rewritten).map(([code]) => code)]).toEqual([["new-one"], ["no_evidence", "file_without_evidence"]]);
+  });
+
+  it("warns of a visible item with no steps, commits it, and doesn't count it toward Tighten", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const done = await good(send(ctx, id, "commit", { [NEW]: itemJson({ title: "A new one", files: ["src/added.ts"], visible: true }) }));
+    expect([done.created, warned(done)]).toEqual([["new-one"], [["no_steps", NEW, "/steps", "a user would see this change, and the item gives no steps to see it; write steps, or set visible to false"]]]);
+    expect((await view(ctx, id)).needsTightening).toBe(0);
+  });
+
+  it("warns of each file that no excerpt and no test names, and doesn't count it toward Tighten", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const done = await good(
+      send(ctx, id, "commit", {
+        [NEW]: itemJson({
+          title: "A new one",
+          files: ["src/app.ts", "src/added.ts", "src/new-name.ts"],
+          noEvidence: null,
+          excerpts: [{ file: "src/app.ts", caption: "b moves.", before: "b = 2", after: "b = 20" }],
+          tests: [{ file: "src/new-name.ts", name: "helps", proves: "The helper still helps." }],
+        }),
+      }),
+    );
+    expect([done.created, warned(done)]).toEqual([["new-one"], [["file_without_evidence", NEW, "/files", "no excerpt or test names src/added.ts; show what changed in each with an excerpt or a test"]]]);
+    expect((await view(ctx, id)).needsTightening).toBe(0);
+  });
+
+  it("counts a why that says again a sentence of the summary toward Tighten", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const done = await good(send(ctx, id, "commit", { "items/rename-helper/item.json": itemJson({ ...RENAME, summary: "The helper moved to a clearer name.", why: "The helper moved to a clearer name." }) }));
+    expect(warned(done).map(([code, , pointer]) => [code, pointer])).toEqual([["style", "/why"]]);
+    expect((await view(ctx, id)).needsTightening).toBe(1);
   });
 });
 

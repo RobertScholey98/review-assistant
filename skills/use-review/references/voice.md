@@ -23,10 +23,12 @@ Order the item for that page:
 |---|---|
 | `title` | 90 characters |
 | `summary` | 3 sentences |
+| `why` | 3 sentences |
 | `open` | 3 questions |
 | `excerpts` | 3 excerpts |
+| `sections` | 3 sections |
 
-A title is counted as the user reads it, without the backticks around its code.
+A title is counted as the user reads it, without the backticks around its code. An item with more than 3 `sections` is refused, and the others only draw a warning.
 
 Cut an item that runs over a limit. If the cut would lose something the user needs, the item holds two decisions, so split it into two items.
 
@@ -79,8 +81,9 @@ The voice rules above hold for the `topic`, the `answer`, the `detail` and each 
 
 `review validate` and `review commit` print two warnings for these rules:
 
-- `over_limit` says a title, a summary, `open` or `excerpts` is past its limit.
+- `over_limit` says a title, a summary, a `why`, `open` or `excerpts` is past its limit.
 - `style` says a field holds an em dash, an en dash used as a dash, a curly quote, a banned word or a bold label that opens a line. The message names what it found, and the pointer names the field. A field draws one `style` warning for each rule it breaks, and the warning names the first break. Fix it and validate again to see the next.
+- `style` also says the `why` or an added section repeats a sentence of the summary, the `why` or a section before it. Say each thing once, in the place it belongs.
 
 `review dive` prints the same two warnings for a dive, with `over_limit` for a part past its limit in **A dive** above. A warning never blocks a landing either. Fix the file and run `review dive` again, which replaces the dive.
 

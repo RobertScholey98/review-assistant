@@ -107,7 +107,7 @@ import {
   type UnaskedThread,
 } from "./types";
 import { voiceIssues } from "./voice";
-import { emitWorkingCopy, imagesOf, MANIFEST_FILE, parseWorkingCopy, type ParsedCopy, type ParsedItem } from "./workingCopy";
+import { emitWorkingCopy, imagesOf, itemChecks, MANIFEST_FILE, parseWorkingCopy, type ParsedCopy, type ParsedItem } from "./workingCopy";
 
 /** How long one reading of a review's refs, diff and branches serves, so a burst of requests asks git once. */
 const LIVE_TTL_MS = 1500;
@@ -1659,7 +1659,8 @@ export class Reviews {
     const existing = this.#items(id);
     const byId = new Map(existing.map((i) => [i.row.id, i]));
     const inCopy = new Set(copy.items.map((i) => i.id));
-    const issues = this.#storeIssues(copy, existing.filter((i) => !inCopy.has(i.row.id)), new Set([...byId.keys(), ...inCopy]));
+    const checked = copy.items.flatMap((item) => itemChecks(item.content, `items/${item.id}/item.json`, !byId.has(item.id)));
+    const issues = [...this.#storeIssues(copy, existing.filter((i) => !inCopy.has(i.row.id)), new Set([...byId.keys(), ...inCopy])), ...checked.filter((i) => i.severity === "error")];
     if (issues.length > 0) return { ok: false, error: { code: "validation_failed", message: `${issues.length} problem${issues.length === 1 ? "" : "s"} in the working copy`, issues } };
 
     const live = await this.#liveOf(review, project, true);
@@ -1699,7 +1700,7 @@ export class Reviews {
     const changed: ItemId[] = [];
     const restamped: { item: ItemId; n: number; rev: string }[] = [];
     let unchanged = 0;
-    const warnings: Issue[] = [...copy.warnings];
+    const warnings: Issue[] = [...copy.warnings, ...checked.filter((i) => i.severity === "warning")];
     for (const item of copy.items) {
       const file = `items/${item.id}/item.json`;
       const before = byId.get(item.id);
