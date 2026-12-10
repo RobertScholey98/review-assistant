@@ -1,14 +1,25 @@
 // npm run verify:1 — the built CLI and the headless server against a temp repo and the fake T3, end to end: an agent
 // writes a review, the user starts a thread from an item, the agent commits on its branch, the review follows git alone, the user
 // dives deeper into an item and an agent answers them, the user talks a comment chain through in a disposable thread, and
-// the user settles the review and brings it back. Prints VERIFIED or
-// exits non-zero with what failed.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+// the user settles the review and brings it back. Last, on the demo seed, an item's why, evidence and added sections go
+// through validate, commit and pull, and validate is timed. Prints VERIFIED or exits non-zero with what failed.
+//
+//   --out <dir>     save each item-fields lane's transcript there as <lane>.txt, and the timings as perf.txt
+//   --trunk <dir>   a built checkout of the commit before, whose seed, CLI and server the old-item lane and the timing
+//                   also run, to compare with this one
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { initFakeT3 } from "../../test/fake-t3/control.mjs";
 import { cli, cliJson, commit, commitOnBranch, git, initRepo, mockPng, oldThread, readJson, removeQuietly, requireBuilt, root, runEnv, startHeadless, tempDir, uiClient, write } from "../lib/harness.mjs";
 
 requireBuilt("dist/cli/main.js", "dist/server/headless.js");
+const option = (name) => {
+  const at = process.argv.indexOf(name);
+  return at === -1 ? null : resolve(process.argv[at + 1] ?? "");
+};
+const laneOut = option("--out");
+const trunk = option("--trunk");
 
 const home = tempDir("review-verify-home-");
 const work = tempDir("review-verify-work-");
@@ -17,6 +28,8 @@ const repo = initRepo(join(work, "repo"));
 const env = runEnv(home, statePath);
 const t3 = initFakeT3(statePath, { createBranches: true });
 const AGENT = "5a000000-0000-4000-8000-0000000000aa";
+/** What a new item must say besides its words: why it is done this way, and why nothing shows it. */
+const SAID = { why: "It is the smallest change that does it.", noEvidence: "A repo made for the check has nothing to show." };
 
 let failures = 0;
 function check(what, ok, detail = "") {
@@ -28,6 +41,9 @@ const said = (out) => `exit ${out.code}\n${out.stdout}${out.stderr}`;
 
 let server = null;
 let stray = null;
+/** The homes, repos and copies of the item-fields lanes, and their servers, which go at the end. */
+const fieldDirs = [];
+const fieldServers = [];
 try {
   // ---- a repo with a base and a tip that really differ ----
   write(repo, "src/app.ts", "export const a = 1;\nexport const b = 2;\n");
@@ -66,13 +82,13 @@ try {
 
   const shot = mockPng(64, 40, "#f6f5f2", [{ x: 0, y: 0, w: 64, h: 8, fill: "#0b7570" }]);
   writeFileSync(join(copy, "review.json"), JSON.stringify({ ...readJson(join(copy, "review.json")), chapters: [{ n: 1, title: "Core", blurb: "The app's own code." }], items: ["app-constants", "added-flag"] }, null, 2));
-  write(copy, "items/app-constants/item.json", JSON.stringify({ chapter: 1, title: "b is 20, and c arrives", summary: "Two constants changed.", visible: true, files: ["src/app.ts"], shots: [{ label: "Settings", after: "after.png" }] }));
+  write(copy, "items/app-constants/item.json", JSON.stringify({ chapter: 1, ...SAID, title: "b is 20, and c arrives", summary: "Two constants changed.", visible: true, files: ["src/app.ts"], shots: [{ label: "Settings", after: "after.png" }] }));
   writeFileSync(join(copy, "items", "app-constants", "after.png"), shot);
-  write(copy, "items/added-flag/item.json", JSON.stringify({ chapter: 1, title: "A flag is added", sumary: "typo", files: ["src/added.ts"] }));
+  write(copy, "items/added-flag/item.json", JSON.stringify({ chapter: 1, ...SAID, title: "A flag is added", sumary: "typo", files: ["src/added.ts"] }));
 
   const invalid = cli(env, ["validate", id, "--from", copy]);
   check("review validate reports a misspelt field by file, exit 1", invalid.code === 1 && invalid.stderr.includes("items/added-flag/item.json") && invalid.stderr.includes("invalid_item"), said(invalid));
-  write(copy, "items/added-flag/item.json", JSON.stringify({ chapter: 1, title: "A flag is added", summary: "A new file exports a flag.", files: ["src/added.ts"] }));
+  write(copy, "items/added-flag/item.json", JSON.stringify({ chapter: 1, ...SAID, title: "A flag is added", summary: "A new file exports a flag.", files: ["src/added.ts"] }));
 
   const valid = cli(env, ["validate", id, "--from", copy]);
   check("review validate says what a commit would do", valid.code === 0 && valid.stdout.includes("ok: would create added-flag, app-constants"), said(valid));
@@ -85,7 +101,7 @@ try {
 
   // ---- words that run long, or read like a machine, are warned about and taken all the same ----
   const wordy = "A new file exports a flag. It is true. Nothing reads it yet. Tests will leverage it soon.";
-  write(copy, "items/added-flag/item.json", JSON.stringify({ chapter: 1, title: "A flag is added", summary: wordy, files: ["src/added.ts"] }));
+  write(copy, "items/added-flag/item.json", JSON.stringify({ chapter: 1, ...SAID, title: "A flag is added", summary: wordy, files: ["src/added.ts"] }));
   const warned = cli(env, ["validate", id, "--from", copy]);
   check(
     "review validate warns about a summary over its limit and a banned word, and exits 0",
@@ -670,7 +686,7 @@ try {
   const helperCopy = join(work, "helper-copy");
   cli(env, ["pull", id, "--out", helperCopy]);
   writeFileSync(join(helperCopy, "review.json"), JSON.stringify({ ...readJson(join(helperCopy, "review.json")), items: ["app-constants", "helper"] }, null, 2));
-  write(helperCopy, "items/helper/item.json", JSON.stringify({ chapter: 1, title: "The helper says help", summary: "A helper returns its word.", files: ["src/helper.ts"] }));
+  write(helperCopy, "items/helper/item.json", JSON.stringify({ chapter: 1, ...SAID, title: "The helper says help", summary: "A helper returns its word.", files: ["src/helper.ts"] }));
   const helperAdded = cli(env, ["commit", id, "--from", helperCopy]);
   check("an item that lists the helper joins the review", helperAdded.code === 0 && helperAdded.stdout.includes("created helper"), said(helperAdded));
   write(repo, "src/helper.ts", "export const help = (limit: number) => `help up to ${limit}`;\n");
@@ -935,7 +951,7 @@ try {
   );
   const syncCopy = join(work, "sync-copy");
   cli(asAuthor, ["pull", id, "--out", syncCopy]);
-  write(syncCopy, "items/helper/item.json", JSON.stringify({ chapter: 1, title: "The helper says help", summary: "A helper returns its word, up to a limit.", files: ["src/helper.ts", "legacy.txt", "src/added.ts"] }));
+  write(syncCopy, "items/helper/item.json", JSON.stringify({ chapter: 1, ...SAID, title: "The helper says help", summary: "A helper returns its word, up to a limit.", files: ["src/helper.ts", "legacy.txt", "src/added.ts"] }));
   const syncCommit = cli(asAuthor, ["commit", id, "--from", syncCopy, "--note", "Synced the helper"]);
   check(
     "review commit from the author says the review is up to date once the sync's work is done",
@@ -955,7 +971,7 @@ try {
   );
 
   // ---- the user sends a tighten: the author rewrites the words that draw a warning, and the round is over once it rests ----
-  write(syncCopy, "items/helper/item.json", JSON.stringify({ chapter: 1, title: "The helper says help", summary: "A helper returns its word, up to a limit, so callers leverage it.", files: ["src/helper.ts", "legacy.txt", "src/added.ts"] }));
+  write(syncCopy, "items/helper/item.json", JSON.stringify({ chapter: 1, ...SAID, title: "The helper says help", summary: "A helper returns its word, up to a limit, so callers leverage it.", files: ["src/helper.ts", "legacy.txt", "src/added.ts"] }));
   const wordyHelper = cli(env, ["commit", id, "--from", syncCopy]);
   view = await ui.view(id);
   check("an item with a banned word asks for tightening", wordyHelper.code === 0 && view.needsTightening === 1 && view.path !== null && view.tighten === null, [said(wordyHelper), view.needsTightening].join("\n"));
@@ -980,7 +996,7 @@ try {
       toTightenRound.stdout.includes(`\nnext:\n  review pull ${id}\n  review validate ${id}\n  review commit ${id} --note "<what changed>"\n`),
     said(toTightenRound),
   );
-  write(syncCopy, "items/helper/item.json", JSON.stringify({ chapter: 1, title: "The helper says help", summary: "A helper returns its word, up to a limit.", files: ["src/helper.ts", "legacy.txt", "src/added.ts"] }));
+  write(syncCopy, "items/helper/item.json", JSON.stringify({ chapter: 1, ...SAID, title: "The helper says help", summary: "A helper returns its word, up to a limit.", files: ["src/helper.ts", "legacy.txt", "src/added.ts"] }));
   const tightCommit = cli(asAuthor, ["commit", id, "--from", syncCopy, "--note", "Tightened the helper"]);
   check("review commit from the author during a tighten says nothing of a sync", tightCommit.code === 0 && tightCommit.stdout.endsWith("\nrewrote helper · 1 item unchanged\n"), said(tightCommit));
   rest(nextAuthor.thread);
@@ -1176,7 +1192,7 @@ try {
   const asideCopy = join(work, "aside");
   done(cli(env, ["pull", aside, "--out", asideCopy]), "pulling the second review");
   writeFileSync(join(asideCopy, "review.json"), JSON.stringify({ ...readJson(join(asideCopy, "review.json")), chapters: [{ n: 1, title: "Flags", blurb: "One flag." }], items: ["added-flag"] }, null, 2));
-  write(asideCopy, "items/added-flag/item.json", JSON.stringify({ chapter: 1, title: "A flag is added", summary: "A new file exports a flag.", files: ["src/added.ts"] }));
+  write(asideCopy, "items/added-flag/item.json", JSON.stringify({ chapter: 1, ...SAID, title: "A flag is added", summary: "A new file exports a flag.", files: ["src/added.ts"] }));
   done(cli(env, ["commit", aside, "--from", asideCopy]), "committing the second review's item");
   /** Starts a dive of the second review, waits for T3 to answer the start, and answers the dive's number and the environment of its thread. */
   const asideDive = async (from) => {
@@ -1295,6 +1311,221 @@ try {
     }
   } else console.log("skip  review import (test/fixtures/guide.html is not there)");
 
+  // ---- an item's why, evidence and added sections, on the demo seed ----
+  const lanes = new Map();
+  const note = (lane, text) => lanes.set(lane, [...(lanes.get(lane) ?? []), text]);
+  const laneCheck = (lane, what, ok, detail = "") => {
+    note(lane, `${ok ? "ok  " : "FAIL"}  ${what}`);
+    check(`${lane}: ${what}`, ok, detail);
+  };
+  /** Runs this checkout's CLI, or `app`'s, and keeps the command and what it printed in the lane's transcript. */
+  const runIn = (lane, at, args, app) => {
+    const out = cli(at, args, app === undefined ? {} : { app });
+    note(lane, [`$ review ${args.join(" ")}${app === undefined ? "" : `    (the CLI of ${app})`}`, `exit ${out.code}`, out.stdout.trimEnd(), out.stderr.trimEnd()].filter((l) => l !== "").join("\n"));
+    return out;
+  };
+  const scratch = (prefix) => {
+    const dir = tempDir(prefix);
+    fieldDirs.push(dir);
+    return dir;
+  };
+  /** The demo review, seeded in a new home by `app`'s own seed. */
+  const seedAt = (app) => {
+    const out = spawnSync(process.execPath, [join(app, "scripts", "seed-demo.mjs"), "--no-open", scratch("review-fields-home-")], { encoding: "utf8" });
+    const line = out.stdout.split("\n").find((l) => l.startsWith("SEED "));
+    if (out.status !== 0 || line === undefined) throw new Error(`the seed of ${app} failed: ${out.stdout}${out.stderr}`);
+    const seeded = JSON.parse(line.slice("SEED ".length));
+    fieldDirs.push(dirname(seeded.repo));
+    return { ...seeded, env: runEnv(seeded.home, seeded.state) };
+  };
+  const serve = async (at, app) => {
+    const started = await startHeadless(at, app);
+    fieldServers.push(started);
+    return { server: started, ui: uiClient(started) };
+  };
+  /** Stops a server the lanes started, which then is no longer theirs to stop at the end. */
+  const halt = async (served) => {
+    fieldServers.splice(fieldServers.indexOf(served.server), 1);
+    await served.server.stop();
+  };
+  const median = (values) => {
+    const sorted = [...values].sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  };
+
+  const head = seedAt(root);
+  const headUi = (await serve(head.env)).ui;
+  const old = trunk === null ? null : seedAt(trunk);
+  const oldServed = old === null ? null : await serve(old.env, trunk);
+
+  // validate of the whole demo review, timed ten runs at a time, at trunk and at head in turn
+  const sides = [...(old === null ? [] : [{ name: "trunk", seed: old, app: trunk }]), { name: "head", seed: head, app: undefined }].map((side) => {
+    const copyDir = scratch("review-fields-perf-");
+    runIn("perf", side.seed.env, ["pull", side.seed.review, "--out", copyDir], side.app);
+    return { ...side, copyDir, ms: [] };
+  });
+  for (let round = 1; round <= 3; round += 1) {
+    for (const side of sides) {
+      const runs = [];
+      for (let i = 0; i < 10; i += 1) {
+        const started = performance.now();
+        const out = cli(side.seed.env, ["validate", side.seed.review, "--from", side.copyDir], side.app === undefined ? {} : { app: side.app });
+        runs.push(performance.now() - started);
+        if (out.code !== 0) throw new Error(`validate at ${side.name} failed: ${said(out)}`);
+      }
+      side.ms.push(...runs);
+      note("perf", `${side.name} round ${round}: median ${median(runs).toFixed(0)} ms over ${runs.map((ms) => ms.toFixed(0)).join(", ")}`);
+    }
+  }
+  const medians = Object.fromEntries(sides.map((side) => [side.name, median(side.ms)]));
+  note("perf", sides.map((side) => `${side.name} median of ${side.ms.length} runs: ${medians[side.name].toFixed(0)} ms`).join("\n"));
+  if (medians.trunk === undefined) console.log("skip  timing against trunk (no --trunk)");
+  else laneCheck("perf", "validate at head is under 1.25 times trunk's median, or under 50 ms above it", medians.head < medians.trunk * 1.25 || medians.head < medians.trunk + 50, JSON.stringify(medians));
+
+  const OLD = "toast-becomes-notice";
+  /** Pulls the old-shape item and commits it untouched, and answers what the pull wrote. */
+  const untouched = async (at, ui, id, app, where) => {
+    const lane = "old-item-unchanged";
+    const before = (await ui.item(id, OLD)).revision.n;
+    const dir = scratch("review-fields-old-");
+    runIn(lane, at, ["pull", id, "--item", OLD, "--out", dir], app);
+    const out = runIn(lane, at, ["commit", id, "--from", dir], app);
+    const after = (await ui.item(id, OLD)).revision.n;
+    note(lane, `${where}: revision ${before} before the commit, ${after} after`);
+    laneCheck(lane, `${where}: committing the old-shape item untouched changes nothing and keeps its revision`, out.code === 0 && out.stdout.includes("nothing changed") && before === after, said(out));
+    return readJson(join(dir, "items", OLD, "item.json"));
+  };
+  const empties = (item) => JSON.stringify([item.why, item.steps, item.evidenceLead, item.noEvidence, item.fileNotes, item.sections]) === JSON.stringify([null, null, null, null, {}, []]);
+  if (old === null || oldServed === null) console.log("skip  the old-shape item at trunk (no --trunk)");
+  else {
+    await untouched(old.env, oldServed.ui, old.review, trunk, "trunk");
+    await halt(oldServed);
+    // The rows trunk wrote, read by this build: the words of a real old item, hashed as trunk hashed them.
+    const onOld = await serve(old.env);
+    const pulled = await untouched(old.env, onOld.ui, old.review, undefined, "head on the rows trunk wrote");
+    laneCheck("old-item-unchanged", "head on the rows trunk wrote: the pull writes each new key, empty", empties(pulled), JSON.stringify(pulled));
+    await halt(onOld);
+  }
+  laneCheck("old-item-unchanged", "head: the pull writes each new key, empty", empties(await untouched(head.env, headUi, head.review, undefined, "head")));
+
+  /** A pull of one clean item, to add an item to. */
+  const fresh = (lane) => {
+    const dir = scratch("review-fields-copy-");
+    runIn(lane, head.env, ["pull", head.review, "--item", "card-own-header", "--out", dir]);
+    return dir;
+  };
+  const SIGN_IN = {
+    chapter: 3,
+    title: "The sign-in button says Sign in",
+    summary: "The sign-in button read Log in on main. It reads Sign in now.",
+    why: "The menu and the help pages already say sign in, so the button now matches them.",
+    excerpts: [{ file: "src/pages/SignIn.tsx", caption: "The label.", before: "<button>Log in</button>", after: "<button>Sign in</button>" }],
+    files: ["src/pages/SignIn.tsx"],
+  };
+  const commitItem = (lane, dir, item, fields) => {
+    write(dir, `items/${item}/item.json`, JSON.stringify({ ...SIGN_IN, ...fields }, null, 2));
+    return runIn(lane, head.env, ["commit", head.review, "--from", dir]);
+  };
+
+  let lane = "missing-why";
+  let out = commitItem(lane, fresh(lane), "sign-in-no-why", { why: null });
+  laneCheck(lane, "a new item with no why is refused with a missing_why line", out.code === 1 && out.stderr.includes("items/sign-in-no-why/item.json#/why: error missing_why:"), said(out));
+
+  lane = "round-trip";
+  const full = {
+    chapter: 3,
+    title: "The sign-in button says Sign in",
+    visible: true,
+    ruling: "not-ruled",
+    partly: false,
+    summary: "The sign-in button read Log in on main. It reads Sign in now.",
+    why: "The menu and the help pages already say sign in, so the button now matches them.",
+    history: null,
+    quotes: [],
+    notRuled: ["The wording Sign in."],
+    pros: ["One name for one action."],
+    cons: ["Screenshots in the help pages still show Log in."],
+    open: [],
+    excerpts: [{ file: "src/pages/SignIn.tsx", caption: "The label.", before: "<button>Log in</button>", after: "<button>Sign in</button>" }],
+    tests: [],
+    arch: null,
+    shots: [],
+    noShots: "The check has no screen to take a picture of.",
+    steps: { setup: "npm run dev", do: ["Open the sign-in page."], see: "The button reads Sign in." },
+    evidenceLead: "steps",
+    noEvidence: null,
+    files: ["src/pages/SignIn.tsx"],
+    fileNotes: { "src/pages/SignIn.tsx": "The button's label." },
+    sections: [
+      { type: "BeforeAfter", key: "change", title: "The button", before: "Log in", after: "Sign in" },
+      { type: "Costs", key: "costs", cons: null },
+      { type: "Note", key: "help", title: "Help pages", text: "The help pages get their new screenshots in a branch of their own." },
+    ],
+  };
+  const written = `${JSON.stringify(full, null, 2)}\n`;
+  const fullDir = fresh(lane);
+  write(fullDir, "items/sign-in-full/item.json", written);
+  out = runIn(lane, head.env, ["commit", head.review, "--from", fullDir]);
+  laneCheck(lane, "a new item with every new field commits", out.code === 0 && out.stdout.includes("created sign-in-full"), said(out));
+  const backDir = scratch("review-fields-back-");
+  runIn(lane, head.env, ["pull", head.review, "--item", "sign-in-full", "--out", backDir]);
+  const pulledBack = readFileSync(join(backDir, "items", "sign-in-full", "item.json"), "utf8");
+  note(lane, `pulled item.json:\n${pulledBack.trimEnd()}`);
+  laneCheck(lane, "the item.json a fresh pull writes is the one committed, byte for byte", pulledBack === written, pulledBack);
+
+  lane = "four-sections";
+  out = commitItem(lane, fresh(lane), "sign-in-four", { sections: [...full.sections, { type: "Points", key: "more", title: "More", points: ["One more point."] }] });
+  laneCheck(lane, "an item with four sections is refused at /sections", out.code === 1 && out.stderr.includes("items/sign-in-four/item.json#/sections: error invalid_item:"), said(out));
+
+  lane = "unknown-section";
+  out = commitItem(lane, fresh(lane), "sign-in-chart", { sections: [{ type: "Chart", key: "bars" }] });
+  laneCheck(lane, "a section of a type the catalog lacks is refused at /sections/0/type", out.code === 1 && out.stderr.includes("items/sign-in-chart/item.json#/sections/0/type: error invalid_item:"), said(out));
+
+  lane = "no-evidence";
+  const bareDir = fresh(lane);
+  out = commitItem(lane, bareDir, "sign-in-bare", { excerpts: [] });
+  laneCheck(lane, "a new item that nothing shows, with no noEvidence, is refused with no_evidence", out.code === 1 && out.stderr.includes("items/sign-in-bare/item.json#/noEvidence: error no_evidence:"), said(out));
+  out = commitItem(lane, bareDir, "sign-in-bare", { excerpts: [], noEvidence: "A label is one word, and the check has no screen to show it on." });
+  laneCheck(lane, "the same item with a noEvidence commits", out.code === 0 && out.stdout.includes("created sign-in-bare"), said(out));
+
+  lane = "no-steps";
+  out = commitItem(lane, fresh(lane), "sign-in-no-steps", { visible: true });
+  laneCheck(lane, "a visible item with no steps commits with a no_steps warning", out.code === 0 && out.stdout.includes("items/sign-in-no-steps/item.json#/steps: warning no_steps:"), said(out));
+
+  lane = "file-without-evidence";
+  out = commitItem(lane, fresh(lane), "sign-in-two-files", { files: ["src/pages/SignIn.tsx", "src/http/errors.ts"] });
+  laneCheck(lane, "a file no excerpt and no test names draws a warning that names it", out.code === 0 && out.stdout.includes("items/sign-in-two-files/item.json#/files: warning file_without_evidence: no excerpt or test names src/http/errors.ts;"), said(out));
+
+  lane = "old-item-warning";
+  let tightenBefore = (await headUi.view(head.review)).needsTightening;
+  runIn(lane, head.env, ["context", head.review]);
+  const oldDir = scratch("review-fields-retitle-");
+  runIn(lane, head.env, ["pull", head.review, "--item", OLD, "--out", oldDir]);
+  const oldFile = join(oldDir, "items", OLD, "item.json");
+  writeFileSync(oldFile, JSON.stringify({ ...readJson(oldFile), title: "`Toast` is now `Notice`, and nothing else about it changes" }, null, 2));
+  out = runIn(lane, head.env, ["commit", head.review, "--from", oldDir]);
+  runIn(lane, head.env, ["context", head.review]);
+  let tightenAfter = (await headUi.view(head.review)).needsTightening;
+  note(lane, `items to tighten: ${tightenBefore} before, ${tightenAfter} after`);
+  laneCheck(lane, "the old-shape item, retitled with no why, commits with a missing_why warning", out.code === 0 && out.stdout.includes(`items/${OLD}/item.json#/why: warning missing_why:`) && out.stdout.includes(`rewrote ${OLD}`), said(out));
+  laneCheck(lane, "the warning adds nothing to Tighten's count", tightenAfter === tightenBefore, `${tightenBefore} then ${tightenAfter}`);
+
+  lane = "repeated";
+  tightenBefore = tightenAfter;
+  out = commitItem(lane, fresh(lane), "sign-in-repeat", { why: "It reads Sign in now. The menu already says sign in." });
+  runIn(lane, head.env, ["context", head.review]);
+  tightenAfter = (await headUi.view(head.review)).needsTightening;
+  note(lane, `items to tighten: ${tightenBefore} before, ${tightenAfter} after`);
+  laneCheck(lane, "a why that repeats a sentence of the summary draws a style warning", out.code === 0 && out.stdout.includes("items/sign-in-repeat/item.json#/why: warning style: \"It reads Sign in now.\" says again what the summary says"), said(out));
+  laneCheck(lane, "Tighten counts one more item", tightenAfter === tightenBefore + 1, `${tightenBefore} then ${tightenAfter}`);
+
+  if (laneOut !== null) {
+    mkdirSync(laneOut, { recursive: true });
+    for (const [name, text] of lanes) writeFileSync(join(laneOut, `${name}.txt`), `${text.join("\n\n")}\n`);
+    console.log(`lanes: ${[...lanes.keys()].map((name) => join(laneOut, `${name}.txt`)).join(", ")}`);
+  }
+
   // ---- with no server running, the CLI starts one ----
   await server.stop();
   server = null;
@@ -1307,6 +1538,7 @@ try {
   console.log(`FAIL  the script threw: ${e instanceof Error ? e.stack : e}`);
 } finally {
   if (server !== null) await server.stop();
+  for (const started of fieldServers) await started.stop();
   if (stray !== null) {
     try {
       process.kill(stray);
@@ -1317,6 +1549,7 @@ try {
   }
   removeQuietly(home);
   removeQuietly(work);
+  for (const dir of fieldDirs) removeQuietly(dir);
 }
 
 if (failures > 0) {

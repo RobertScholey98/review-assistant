@@ -45,9 +45,10 @@ export function runEnv(home, statePath, extra = {}) {
   return { ...env, REVIEW_HOME: home, REVIEW_APP: "headless", REVIEW_T3_CLI: fakeT3Cli, REVIEW_FAKE_T3_STATE: statePath, ...extra };
 }
 
-/** Runs the built `review` CLI. */
+/** Runs the built `review` CLI, of this checkout or of the checkout `options.app`. */
 export function cli(env, args, options = {}) {
-  const out = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", cliPath, ...args], { env, cwd: options.cwd ?? root, encoding: "utf8" });
+  const bin = options.app === undefined ? cliPath : join(options.app, "bin", "review.mjs");
+  const out = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", bin, ...args], { env, cwd: options.cwd ?? root, encoding: "utf8" });
   return { code: out.status, stdout: out.stdout ?? "", stderr: out.stderr ?? "" };
 }
 
