@@ -1659,8 +1659,8 @@ export class Reviews {
     const existing = this.#items(id);
     const byId = new Map(existing.map((i) => [i.row.id, i]));
     const inCopy = new Set(copy.items.map((i) => i.id));
-    const checked = copy.items.flatMap((item) => itemChecks(item.content, `items/${item.id}/item.json`, !byId.has(item.id)));
-    const issues = [...this.#storeIssues(copy, existing.filter((i) => !inCopy.has(i.row.id)), new Set([...byId.keys(), ...inCopy])), ...checked.filter((i) => i.severity === "error")];
+    const checks = new Map(copy.items.map((item) => [item.id, itemChecks(item.content, `items/${item.id}/item.json`, !byId.has(item.id))]));
+    const issues = [...this.#storeIssues(copy, existing.filter((i) => !inCopy.has(i.row.id)), new Set([...byId.keys(), ...inCopy])), ...[...checks.values()].flat().filter((i) => i.severity === "error")];
     if (issues.length > 0) return { ok: false, error: { code: "validation_failed", message: `${issues.length} problem${issues.length === 1 ? "" : "s"} in the working copy`, issues } };
 
     const live = await this.#liveOf(review, project, true);
@@ -1700,7 +1700,7 @@ export class Reviews {
     const changed: ItemId[] = [];
     const restamped: { item: ItemId; n: number; rev: string }[] = [];
     let unchanged = 0;
-    const warnings: Issue[] = [...copy.warnings, ...checked.filter((i) => i.severity === "warning")];
+    const warnings: Issue[] = [...copy.warnings];
     for (const item of copy.items) {
       const file = `items/${item.id}/item.json`;
       const before = byId.get(item.id);
@@ -1712,6 +1712,8 @@ export class Reviews {
         if (stampOf(item.id, false, true) === "stamp" && rev !== null && before.row.describedRev !== rev) restamped.push({ item: item.id, n: before.row.revision, rev });
         continue;
       }
+      // An item the commit leaves as it was is not asked for its why or its evidence again.
+      warnings.push(...(checks.get(item.id) ?? []).filter((i) => i.severity === "warning"));
       if (live.git.kind === "ok") {
         const strangers = item.content.files.filter((path) => !changedPaths.has(path));
         if (strangers.length > 0) {

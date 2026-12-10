@@ -4,6 +4,7 @@
  * `skills/use-review/references/voice.md` teaches the same rules.
  */
 import { sectionWords } from "./addedSections";
+import { toPointer } from "./parse";
 import { issue, type Chapter, type DiveContent, type Issue, type ItemContent } from "./types";
 
 /** The words `style` warns about. `skills/use-review/references/voice.md` must list the same words. */
@@ -81,11 +82,22 @@ function withoutCode(text: string): string {
  */
 const SENTENCE_END = /(?<![.!?])[.!?]+["')\]\u201D\u2019]*(?=\s+[\p{Lu}\d"'`\u201C\u2018]|\s*$)/gu;
 
-/** The sentences `text` holds, each trimmed. Inline code stays in them. Text that ends without a full stop is one more. */
+/**
+ * The sentences `text` holds, each trimmed. A mark inside inline code ends no sentence, and the code stays in the
+ * sentence it sits in. Text that ends without a full stop is one more.
+ */
 function sentences(text: string): string[] {
+  const code: [number, number][] = [];
+  let at = 0;
+  for (const span of proseSpans(text)) {
+    const length = span.code ? span.text.length + 2 : span.text.length;
+    if (span.code) code.push([at, at + length]);
+    at += length;
+  }
   const found: string[] = [];
   let start = 0;
   for (const match of text.matchAll(SENTENCE_END)) {
+    if (code.some(([from, to]) => match.index >= from && match.index < to)) continue;
     const end = match.index + match[0].length;
     found.push(text.slice(start, end).trim());
     start = end;
@@ -96,7 +108,7 @@ function sentences(text: string): string[] {
 
 /** How many sentences `text` holds, inline code aside. Text that ends without a full stop still counts as one. */
 export function sentenceCount(text: string): number {
-  return sentences(withoutCode(text).trim()).length;
+  return sentences(text).length;
 }
 
 /** How many words `text` holds, split on whitespace. */
@@ -160,13 +172,11 @@ function proseFields(c: ItemContent<unknown>): { readonly pointer: string; reado
     ...(c.steps?.do ?? []).map((text, i) => [`/steps/do/${i}`, text] as const),
     ["/steps/see", c.steps?.see ?? null],
     ["/noEvidence", c.noEvidence],
-    ...Object.entries(c.fileNotes).map(([path, text]) => [`/fileNotes/${pointerKey(path)}`, text] as const),
+    ...Object.entries(c.fileNotes).map(([path, text]) => [toPointer(["fileNotes", path]), text] as const),
     ...c.sections.flatMap((section, i) => sectionWords(section).map(({ pointer, text }) => [`/sections/${i}${pointer}`, text] as const)),
   ];
   return fields.flatMap(([pointer, text]) => (text === null ? [] : [{ pointer, text }]));
 }
-
-const pointerKey = (key: string): string => key.replaceAll("~", "~0").replaceAll("/", "~1");
 
 /** A sentence as it is compared with another: its words in lower case, without the mark that ends it. */
 const asSaid = (sentence: string): string =>

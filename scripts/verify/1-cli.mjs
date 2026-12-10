@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { initFakeT3 } from "../../test/fake-t3/control.mjs";
 import { cli, cliJson, commit, commitOnBranch, git, initRepo, mockPng, oldThread, readJson, removeQuietly, requireBuilt, root, runEnv, startHeadless, tempDir, uiClient, write } from "../lib/harness.mjs";
+import { median } from "../lib/reading.mjs";
 
 requireBuilt("dist/cli/main.js", "dist/server/headless.js");
 const option = (name) => {
@@ -1348,11 +1349,6 @@ try {
     fieldServers.splice(fieldServers.indexOf(served.server), 1);
     await served.server.stop();
   };
-  const median = (values) => {
-    const sorted = [...values].sort((a, b) => a - b);
-    const mid = Math.floor(sorted.length / 2);
-    return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-  };
 
   const head = seedAt(root);
   const headUi = (await serve(head.env)).ui;
@@ -1394,6 +1390,8 @@ try {
     const after = (await ui.item(id, OLD)).revision.n;
     note(lane, `${where}: revision ${before} before the commit, ${after} after`);
     laneCheck(lane, `${where}: committing the old-shape item untouched changes nothing and keeps its revision`, out.code === 0 && out.stdout.includes("nothing changed") && before === after, said(out));
+    const warned = out.stdout.split("\n").filter((line) => line.startsWith(`items/${OLD}/item.json#`) && line.includes(": warning "));
+    laneCheck(lane, `${where}: the untouched item draws no warning line`, warned.length === 0, said(out));
     return readJson(join(dir, "items", OLD, "item.json"));
   };
   const empties = (item) => JSON.stringify([item.why, item.steps, item.evidenceLead, item.noEvidence, item.fileNotes, item.sections]) === JSON.stringify([null, null, null, null, {}, []]);

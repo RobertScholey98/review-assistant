@@ -578,23 +578,51 @@ describe("an item's why and its evidence", () => {
     expect((await view(ctx, id)).needsTightening).toBe(0);
   });
 
-  it("refuses a new item that nothing shows and that doesn't say why, and takes it once it does", async () => {
+  it("refuses a new item that nothing shows and no noEvidence explains, takes it with one, and only warns once the review has it", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
     const bare = { title: "A new one", files: ["src/added.ts"], noEvidence: null };
     expect(await refusedFor(send(ctx, id, "commit", { [NEW]: itemJson(bare) }))).toEqual([["no_evidence", "error", NEW, "/noEvidence"]]);
     const said = await good(send(ctx, id, "commit", { [NEW]: itemJson({ ...bare, noEvidence: "A flag nothing reads yet has nothing to show." }) }));
     expect([said.created, warned(said)]).toEqual([["new-one"], []]);
-    // An item the review already has only draws the warning.
     const rewritten = await good(send(ctx, id, "commit", { [NEW]: itemJson({ ...bare, title: "A new one, renamed" }) }));
     expect([rewritten.changed, warned(rewritten).map(([code]) => code)]).toEqual([["new-one"], ["no_evidence", "file_without_evidence"]]);
+    expect((await view(ctx, id)).needsTightening).toBe(0);
+  });
+
+  it("warns only of the items a commit creates or changes, so an item left as it was draws nothing", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const OLD = "items/rename-helper/item.json";
+    const old = { [OLD]: itemJson({ ...RENAME, visible: true, why: null, noEvidence: null }) };
+    const first = await good(send(ctx, id, "commit", old));
+    expect(warned(first).map(([code, file]) => [code, file])).toEqual([
+      ["missing_why", OLD],
+      ["no_evidence", OLD],
+      ["no_steps", OLD],
+      ["file_without_evidence", OLD],
+    ]);
+    const constants = itemJson({ ...CONSTANTS, summary: "Four constants now.", noEvidence: null, excerpts: [{ file: "src/app.ts", caption: "d is new.", before: null, after: "export const d = 4;" }] });
+    const done = await good(send(ctx, id, "commit", { ...old, "items/app-constants/item.json": constants }));
+    expect([done.changed, done.unchanged, warned(done).map(([code, file]) => [code, file])]).toEqual([["app-constants"], 1, [["file_without_evidence", "items/app-constants/item.json"]]]);
+  });
+
+  it("takes a why set back to null as a new revision, and a pull and a commit after it write nothing", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const cleared = await good(send(ctx, id, "commit", { "items/rename-helper/item.json": itemJson({ ...RENAME, why: null }) }));
+    expect([cleared.changed, (await itemView(ctx, id, "rename-helper")).revision.n]).toEqual([["rename-helper"], 2]);
+    const pulled = await good(agent<PullResult>(ctx, "GET", `/v1/agent/reviews/${id}/pull`));
+    const again = await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread: null, files: pulled.files }));
+    expect([again.created, again.changed, again.unchanged, again.warnings]).toEqual([[], [], 2, []]);
+    expect((await itemView(ctx, id, "rename-helper")).revision.n).toBe(2);
   });
 
   it("warns of a visible item with no steps, commits it, and doesn't count it toward Tighten", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
     const done = await good(send(ctx, id, "commit", { [NEW]: itemJson({ title: "A new one", files: ["src/added.ts"], visible: true }) }));
-    expect([done.created, warned(done)]).toEqual([["new-one"], [["no_steps", NEW, "/steps", "a user would see this change, and the item gives no steps to see it; write steps, or set visible to false"]]]);
+    expect([done.created, warned(done)]).toEqual([["new-one"], [["no_steps", NEW, "/steps", "a user would see this change, and the item gives no steps to see it; write steps a person can follow from a clean checkout, or leave this warning when the change can't be run from one"]]]);
     expect((await view(ctx, id)).needsTightening).toBe(0);
   });
 

@@ -283,7 +283,14 @@ export type ItemContent<I> = {
  * The fields an item written before why and evidence lacks, as they read when nothing was written. A stored item is read
  * with these under it, and an item's hash leaves each out while it is still this, so an old item hashes as it did.
  */
-export const NOT_WRITTEN = { why: null, steps: null, evidenceLead: null, noEvidence: null, fileNotes: {}, sections: [] } as const satisfies Partial<ItemContent<never>>;
+export const NOT_WRITTEN = Object.freeze({
+  why: null,
+  steps: null,
+  evidenceLead: null,
+  noEvidence: null,
+  fileNotes: Object.freeze({}),
+  sections: Object.freeze([]),
+} as const) satisfies Partial<ItemContent<never>>;
 
 /** The folds of an item page, in their fixed order. They sit under the skim layer and start shut. */
 export const FOLD_SECTIONS = ["ruling", "shots", "arch", "excerpts", "weigh", "tests", "files", "history"] as const;

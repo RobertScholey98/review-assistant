@@ -159,7 +159,7 @@ const itemShape = z
     evidenceLead: z.enum(EVIDENCE_KINDS).nullable().default(null),
     noEvidence: optionalText,
     files: z.array(repoPath).transform((paths) => [...new Set(paths)]),
-    fileNotes: z.record(z.string(), text).default({}),
+    fileNotes: z.record(repoPath, text).default({}),
     sections: z.array(addedSection).max(LIMITS.sections, `an item adds at most ${LIMITS.sections} sections`).default([]),
   })
   .superRefine((item, ctx) => {
@@ -373,7 +373,7 @@ export function itemChecks(content: ItemContent<unknown>, file: string, isNew: b
     issues.push(issue("no_evidence", "nothing shows this item; give an excerpt, a test, a screenshot or steps, or say in noEvidence why nothing can", at("/noEvidence", missing)));
   }
   if (content.visible && content.steps === null) {
-    issues.push(issue("no_steps", "a user would see this change, and the item gives no steps to see it; write steps, or set visible to false", at("/steps", "warning")));
+    issues.push(issue("no_steps", "a user would see this change, and the item gives no steps to see it; write steps a person can follow from a clean checkout, or leave this warning when the change can't be run from one", at("/steps", "warning")));
   }
   if (content.noEvidence === null) {
     const named = new Set([...content.excerpts, ...content.tests].map((evidence) => evidence.file));
@@ -588,9 +588,11 @@ required, and a new item also needs a \`why\` and its evidence.
   image item.json names must be there. An image nothing names draws a warning and isn't kept.
 - \`same: true\` on a shot says no pixel differs, which is worth showing when a reader would expect a change.
 - A new item with no \`why\` is a \`missing_why\` error. One with no excerpt, test, screenshot or steps, and no \`noEvidence\`,
-  is a \`no_evidence\` error. An item the review already has draws each as a warning, so an older item still commits.
+  is a \`no_evidence\` error. An item the review already has draws each as a warning, and only when the commit changes
+  it, so an older item still commits and one left as it was draws nothing.
 - A visible item with no \`steps\` draws a \`no_steps\` warning. A file that no excerpt and no test names draws a
-  \`file_without_evidence\` warning.
+  \`file_without_evidence\` warning, unless the item has a \`noEvidence\`. Each comes only for an item the commit creates
+  or changes.
 - Write for the user: plain words, what a user of the reviewed app sees first, no praise. Quote them only from a record
   you can name in \`source\`. If nobody recorded their decision, the item is "not-ruled" and the choices go in \`notRuled\`.
 - Keep it short: a title of at most ${LIMITS.title} characters, a summary of at most ${LIMITS.summarySentences} sentences, a why of at most
@@ -598,6 +600,9 @@ required, and a new item also needs a \`why\` and its evidence.
   \`over_limit\`. They warn \`style\` for an em dash, an en dash used as a dash, a curly quote, a banned word such as
   "leverage", a bold label that opens a line, and a why or a section that repeats a sentence said above it. Neither
   warning blocks a commit. Text between backticks is code, and the checks skip it.
+- The repeat check takes each sentence of four words or more in the why and in each section's own words, and compares
+  it with the summary, the why and each section before it. A sentence matches only when it is the same once lower-cased
+  and with its closing mark dropped, so a reworded sentence is not caught. Titles and table cells are left out.
 
 ## Added sections
 
@@ -618,6 +623,8 @@ since comments and dives find their place by it.
 
 - A type that shows a field carries no words of its own, the field must have something in it, and an item has it once.
 - A table has two or three columns, and each row is as long as \`columns\`.
-- More than ${LIMITS.sections} sections, a type the catalog lacks, a key used twice, a \`fileNotes\` path not in \`files\` and an
-  \`evidenceLead\` the item has none of are each an \`invalid_item\` error.
+- \`Costs\` names at least one index when \`cons\` is not null, each below the number of the item's \`cons\` and none twice.
+- More than ${LIMITS.sections} sections, a type the catalog lacks, a key used twice, a type that shows a field used twice, a
+  \`Costs\` index past the end or named twice, a table row of the wrong length, a \`fileNotes\` path not in \`files\` and
+  an \`evidenceLead\` the item has none of are each an \`invalid_item\` error.
 `;

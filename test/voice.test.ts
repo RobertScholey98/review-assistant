@@ -109,6 +109,12 @@ describe("a repeated sentence", () => {
     ]);
   });
 
+  it("splits a sentence as sentenceCount does, so a full stop inside code ends none", () => {
+    const said = "The banner reads `Save failed. Try again` in red.";
+    expect(sentenceCount(said)).toBe(1);
+    expect(found({ summary: said, why: said })).toEqual([["style", "/why", `"${said}" says again what the summary says; say it once`]]);
+  });
+
   it("leaves a short sentence, a title, a table cell and a different sentence alone", () => {
     expect(
       found({

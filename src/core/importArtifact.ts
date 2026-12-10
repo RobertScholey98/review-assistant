@@ -9,6 +9,7 @@ import { z } from "zod";
 import {
   IMAGE_TYPES,
   ITEM_ID_PATTERN,
+  NOT_WRITTEN,
   type ArtifactReview,
   type Chapter,
   type ChapterN,
@@ -328,7 +329,6 @@ export function readArtifact(html: string): ArtifactReview {
       ruling: it.ruling,
       partly: it.partly,
       summary: detail.summary,
-      why: null,
       history: said(detail.history),
       quotes,
       notRuled: spoken(detail.notRuled),
@@ -340,12 +340,8 @@ export function readArtifact(html: string): ArtifactReview {
       arch,
       shots: itemShots,
       noShots: said(detail.noShots),
-      steps: null,
-      evidenceLead: null,
-      noEvidence: null,
+      ...NOT_WRITTEN,
       files: [...new Set([...detail.files.map((f) => f[0]), ...(mapped.get(at) ?? [])])],
-      fileNotes: {},
-      sections: [],
     };
     files[`${folder}/item.json`] = { text: `${JSON.stringify(content, null, 2)}\n` };
     order.push(id);

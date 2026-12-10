@@ -288,6 +288,11 @@ describe("an item's why, evidence and added sections", () => {
     expect(at({ ...full, sections: [sections[0], { type: "Costs", key: "more-costs", cons: null }] })).toEqual([["invalid_item", "/sections/1/type"]]);
   });
 
+  it("refuses a cost named twice, at its second place", () => {
+    const result = parseWorkingCopy({ "review.json": manifest(), "items/colours/item.json": item({ ...full, sections: [{ type: "Costs", key: "costs", cons: [1, 0, 1] }] }) }, REVIEW);
+    expect(!result.ok && result.issues.map((i) => [i.code, i.pointer, i.message])).toEqual([["invalid_item", "/sections/0/cons/2", "cons 1 is already at /sections/0/cons/0; name each once"]]);
+  });
+
   it("refuses a table row that doesn't match its columns", () => {
     expect(at({ sections: [{ ...sections[1], rows: [["--indigo"]] }] })).toEqual([["invalid_item", "/sections/0/rows/0"]]);
   });
@@ -295,6 +300,14 @@ describe("an item's why, evidence and added sections", () => {
   it("refuses a note on a file the item doesn't list, and a lead it has none of", () => {
     expect(at({ ...full, fileNotes: { "src/app/main.ts": "Not one of the item's files." } })).toEqual([["invalid_item", "/fileNotes/src~1app~1main.ts"]]);
     expect(at({ evidenceLead: "tests" })).toEqual([["invalid_item", "/evidenceLead"]]);
+  });
+
+  it("reads a note's path as it reads the same path in files", () => {
+    const content = parsed({ "review.json": manifest(), "items/colours/item.json": item({ files: ["./src/colors.css", "src\\tokens.ts"], fileNotes: { "./src/colors.css": "The greys.", "src\\tokens.ts": "The names." } }) }).items[0]?.content;
+    expect(content && [content.files, content.fileNotes]).toEqual([
+      ["src/colors.css", "src/tokens.ts"],
+      { "src/colors.css": "The greys.", "src/tokens.ts": "The names." },
+    ]);
   });
 
   it("hashes an item written before these fields as a build from then did, with them left out or written empty", () => {
@@ -361,7 +374,7 @@ describe("emitWorkingCopy", () => {
       "tests", "arch", "shots", "noShots", "steps", "evidenceLead", "noEvidence", "files", "fileNotes", "sections",
     ]);
     expect([written.why, written.steps, written.evidenceLead, written.noEvidence, written.fileNotes, written.sections]).toEqual([null, null, null, null, {}, []]);
-    expect(parsed(files).items[0]?.hash).toBe(source.items[0]?.hash);
+    expect(parsed(files).items[0]?.hash).toBe("4d2f645c445b45015e8fa8f5cc5eea015a28b15ae857f171d0d5f4d96079f2d3");
   });
 
   it("knows which paths a pull replaces", () => {

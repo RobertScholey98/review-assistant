@@ -51,8 +51,11 @@ export function sectionProblems(content: ItemContent<unknown>): { readonly path:
     else problems.push({ path: [i, "type"], message: `a ${section.type} section is already at /sections/${sameType}; an item has one` });
     if (!drawn.has(content)) problems.push({ path: [i, "type"], message: `a ${section.type} section shows the item's ${drawn.field}, and the item has none` });
     if (section.type === "Costs") {
-      (section.cons ?? []).forEach((n, j) => {
-        if (n >= content.cons.length) problems.push({ path: [i, "cons", j], message: `the item has ${content.cons.length} cons, counted from 0, so it has no cons ${n}` });
+      const named = section.cons ?? [];
+      named.forEach((n, j) => {
+        const first = named.indexOf(n);
+        if (first !== j) problems.push({ path: [i, "cons", j], message: `cons ${n} is already at /sections/${i}/cons/${first}; name each once` });
+        else if (n >= content.cons.length) problems.push({ path: [i, "cons", j], message: `the item has ${content.cons.length} cons, counted from 0, so it has no cons ${n}` });
       });
     }
   });
