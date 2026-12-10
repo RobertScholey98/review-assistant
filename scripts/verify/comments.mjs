@@ -164,7 +164,7 @@ export async function commentSteps({ app, page, t3, seed, env, shot, say, at, sa
     if (!pulled.result.ok) throw new Error(`review pull: ${JSON.stringify(pulled.result)}`);
     const ids = Object.keys(ITEMS);
     writeFileSync(join(copy, "review.json"), JSON.stringify({ ...readJson(join(copy, "review.json")), chapters: [{ n: 1, title: "Busy states", blurb: "The spinner and what shows it." }], items: ids }, null, 2));
-    for (const id of ids) write(copy, `items/${id}/item.json`, JSON.stringify({ chapter: 1, title: TITLES[id], ...ITEMS[id] }));
+    for (const id of ids) write(copy, `items/${id}/item.json`, JSON.stringify({ chapter: 1, title: TITLES[id], why: "It is the smallest change that does it.", noEvidence: "A repo made for the check has nothing to show.", ...ITEMS[id] }));
     const wrote = cliJson(env, ["commit", review, "--from", copy]);
     if (!wrote.result.ok) throw new Error(`review commit: ${JSON.stringify(wrote.result)}`);
   } finally {

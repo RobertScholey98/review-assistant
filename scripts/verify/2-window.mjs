@@ -1000,7 +1000,7 @@ try {
     const pulled = cliJson(env, ["pull", signIn, "--out", copy]);
     if (!pulled.result.ok) throw new Error(`review pull: ${JSON.stringify(pulled.result)}`);
     writeFileSync(join(copy, "review.json"), JSON.stringify({ ...readJson(join(copy, "review.json")), chapters: [{ n: 1, title: "Sign-in", blurb: "The signed-out pages." }], items: ["sign-in-wording"] }, null, 2));
-    write(copy, "items/sign-in-wording/item.json", JSON.stringify({ chapter: 1, title: "The button says Sign in", summary: "The sign-in button's label changed from Log in to Sign in.", files: ["src/pages/SignIn.tsx"] }));
+    write(copy, "items/sign-in-wording/item.json", JSON.stringify({ chapter: 1, title: "The button says Sign in", summary: "The sign-in button's label changed from Log in to Sign in.", why: "The decision record calls it signing in.", noEvidence: "The check commits the item and opens it, and needs nothing more.", files: ["src/pages/SignIn.tsx"] }));
     const wrote = cliJson(env, ["commit", signIn, "--from", copy]);
     if (!wrote.result.ok) throw new Error(`review commit: ${JSON.stringify(wrote.result)}`);
   } finally {
