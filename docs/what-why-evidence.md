@@ -4,7 +4,7 @@ A proposal, written before the work began. `docs/design.md` describes the app as
 
 ## Decisions
 
-Taken on 10 December 2026, after a study of the page in Brainstorm and a map of the code. Each one replaces what a later section of this note says. As of IP-2, the typed list, `fileNotes`, the `why` rule, what counts toward Tighten, costs placed by the agent and the code span are built, and the rest come with the page, the comments and the overview.
+Taken on 10 December 2026, after a study of the page in Brainstorm and a map of the code. Each one replaces what a later section of this note says. A decision is built once `docs/design.md` describes it. The typed list, `fileNotes`, the `why` rule, what counts toward Tighten, costs placed by the agent and the code span were built first, and the rest come with the page, the comments and the overview.
 
 - **The agent's sections are a typed list, not a json-render spec.** An item's `sections` is a list of at most three entries, each with a `key` and a `type` from the catalog. The sections are flat, with no nesting, actions or state, so one zod union validates them and the CLI needs no new dependency. "How json-render fits" below is not built.
 - **A file's note is in `fileNotes`.** `files` stays a list of paths, since the app reads it to know when code moved. `fileNotes` maps a path to one sentence about what changed in it.
