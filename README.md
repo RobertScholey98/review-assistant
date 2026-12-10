@@ -98,6 +98,7 @@ npm start            # builds, then opens the app
 npm run seed         # opens the app on a temp home with a demo review
 npm run verify:1     # the built CLI and the headless server against a temp repo and a fake T3
 npm run verify:2     # the Electron app: a reading order, an item's folds, a dive, comments and their rounds, Asks, Sync and Tighten, the Comments page, then settle and delete
+npm run verify:reading  # the reading walk in Chromium: ten screens of the demo review, what each puts in front of the user, and the time from J to the next item
 npm run lint:skill   # the skill against the CLI, the validator, the issue codes and the voice rules
 npm run lint:design  # renderer classes stay on the closed scales and colour tokens
 npm run dist         # builds, then packages this platform's installer into release/

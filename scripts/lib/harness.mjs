@@ -56,10 +56,13 @@ export function cliJson(env, args, options) {
   }
 }
 
-/** Starts the headless server and resolves once it prints its UI URL, which is the only place the UI token appears. */
-export function startHeadless(env) {
+/**
+ * Starts the headless server and resolves once it prints its UI URL, which is the only place the UI token appears. `app`
+ * is the checkout whose built server runs, so a walk can run against another commit's build.
+ */
+export function startHeadless(env, app = root) {
   return new Promise((done, reject) => {
-    const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", join(root, "dist", "server", "headless.js")], { env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", join(app, "dist", "server", "headless.js")], { env, stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
     let err = "";
     const timer = setTimeout(() => reject(new Error(`the headless server printed no URL within 20 s: ${out}${err}`)), 20_000);

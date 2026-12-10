@@ -21,6 +21,7 @@
     "seed": "node scripts/seed-demo.mjs",
     "verify:1": "node scripts/verify/1-cli.mjs",
     "verify:2": "node scripts/verify/2-window.mjs",
+    "verify:reading": "node scripts/verify/reading.mjs",
     "dist": "node scripts/build.mjs && electron-builder"
   },
   "dependencies": {
