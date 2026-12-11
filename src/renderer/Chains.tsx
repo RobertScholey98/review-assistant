@@ -846,16 +846,16 @@ const laidOut = (el: Element): boolean => el.getClientRects().length > 0;
 
 /**
  * Where each chain on a selection in one section wants to sit: level with the first line of its words while the
- * section draws them, or else at the section's top. A section can be drawn in several places, as the code and tests are
- * in each file's row, so its words are read across all of them, once for every chain in it. A section held in the rows
- * of the files has its top at the top of the files, since a row that is shut draws none of it. The costs are drawn in
- * two places when the agent's `Costs` names some of them, and a quote of one whose row of Also on file is shut sits by
- * that row. A chain in `gone`, whose section the page doesn't draw, sits at the top of Comments.
+ * section draws them, or else at the top of the first place that draws the section. A section can be drawn in several
+ * places, as the code and tests are in each file's row and the costs are in the agent's `Costs` and the row of other
+ * costs, so its words are read across all of them, once for every chain in it. A section held in the rows of the files
+ * has its top at the top of the files, since a row that is shut draws none of it. A chain in `gone`, whose section the
+ * page doesn't draw, sits at the top of Comments.
  */
 function wantsIn(root: HTMLElement, id: SectionId, abouts: readonly (readonly [ChainN, SelectionAnchor])[], gone: ReadonlySet<ChainN>): [ChainN, Want][] {
   const comments = (root.querySelector("[data-comments]") ?? root).getBoundingClientRect().top;
   const nodes = [...root.querySelectorAll(`[data-section="${id}"]`)].filter(laidOut);
-  const holder = [...root.querySelectorAll(`[data-section-holds~="${id}"]`)].find(laidOut) ?? nodes.find((node) => node.matches("[data-fold='shut']")) ?? nodes[0] ?? null;
+  const holder = [...root.querySelectorAll(`[data-section-holds~="${id}"]`)].find(laidOut) ?? nodes[0] ?? null;
   const top = holder?.getBoundingClientRect().top ?? comments;
   const here = abouts.filter(([n]) => !gone.has(n));
   const away: [ChainN, Want][] = abouts.filter(([n]) => gone.has(n)).map(([n]) => [n, { top: comments, quote: null, gone: true }]);
