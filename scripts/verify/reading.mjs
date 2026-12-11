@@ -792,6 +792,20 @@ const talkOf = (comments) =>
     });
   });
 
+/**
+ * What the log of Comments would announce: the aria-live of the nearest element over the Ask's clock, and each row of
+ * the list that is neither an entry nor marked aria-live="off", with what it holds. An entry's row holds its entry alone.
+ */
+const logRows = (comments) =>
+  comments.evaluate((root) => {
+    const list = root.querySelector("[data-comments-list]");
+    const rows = [...list.querySelectorAll(":scope > ol > li")];
+    return {
+      clock: list.querySelector("[data-chain-ask-clock]")?.closest("[aria-live]")?.getAttribute("aria-live") ?? null,
+      loud: rows.filter((li) => (li.dataset.entryChain === undefined || li.querySelector("[data-chain-state], [data-chain-reply]") !== null) && li.getAttribute("aria-live") !== "off").map((li) => li.textContent.slice(0, 40)),
+    };
+  });
+
 /** The side of the conversation an element sits on. */
 async function sideIn(comments, el) {
   const list = await comments.locator("[data-comments-list]").elementHandle();
@@ -823,15 +837,19 @@ async function bodySizes(comments) {
   return sizes;
 }
 
-/** Types `text` in the box at the foot of Comments and confirms it with `chord`, and answers the chain it started on `item`, from the server. */
+/**
+ * Types `text` in the box at the foot of Comments and confirms it with `chord`, and answers the chain it started on
+ * `item`, or on the whole review for a null `item`, from the server.
+ */
 async function startInBox(w, comments, item, text, chord) {
-  const before = (await w.ui.item(w.review, item)).chains.map((chain) => chain.n);
+  const chainsOn = async () => (item === null ? (await w.ui.view(w.review)).chains : (await w.ui.item(w.review, item)).chains);
+  const before = (await chainsOn()).map((chain) => chain.n);
   const words = comments.locator("[data-comments-new] [data-chain-words]");
   await words.scrollIntoViewIfNeeded();
   await words.fill(text);
   await words.press(chord);
   await until(() => words.inputValue(), (value) => value === "", "the box once its words are taken");
-  const chains = await until(() => w.ui.item(w.review, item).then((view) => view.chains), (all) => all.some((chain) => !before.includes(chain.n)), "the new chain on the server");
+  const chains = await until(chainsOn, (all) => all.some((chain) => !before.includes(chain.n)), "the new chain on the server");
   return chains.find((chain) => !before.includes(chain.n)).n;
 }
 
@@ -850,7 +868,7 @@ const startedAfter = (w, count, what) => until(() => Promise.resolve(w.t3.starte
 
 /** Answers chain `n` as T3 thread `thread`, with the built CLI, and ends the thread's run. */
 function answerAs(w, thread, n, text) {
-  const out = cli({ ...w.env, T3CODE_THREAD_ID: thread }, ["reply", w.review, String(n), "--", text]);
+  const out = cli({ ...w.env, T3CODE_THREAD_ID: thread }, ["reply", w.review, String(n), "--", text], { app });
   need(out.code === 0, `review reply exited ${out.code}: ${out.stdout}${out.stderr}`);
   w.t3.finish(thread);
 }
@@ -871,6 +889,11 @@ async function centre(w, el) {
 async function askAnswered(w) {
   await w.openItem(NO_EVIDENCE);
   const comments = commentsOn(w);
+  const conversation = app === root;
+  if (conversation) {
+    const log = await comments.locator("[data-comments-list]").evaluate((el) => [el.getAttribute("role"), el.childElementCount === 1 && el.querySelectorAll("li").length === 0, getComputedStyle(el).display !== "none" && el.getClientRects().length > 0]);
+    need(JSON.stringify(log) === JSON.stringify(["log", true, true]), `before its first entry the log reads ${JSON.stringify(log)}, not an empty log laid out in the page`);
+  }
   const starts = w.t3.started().length;
   const n = await startInBox(w, comments, NO_EVIDENCE, "Does the skeleton show on a cached load?", "Alt+Enter");
   const thread = (await startedAfter(w, starts, "the Ask's thread to start")).thread;
@@ -880,19 +903,20 @@ async function askAnswered(w) {
   const read = () => Promise.all([chain.locator("[data-chain-state]").innerText(), comments.locator(replies).count()]);
   const ended = await until(read, ([state, count]) => state === "Waiting" && count === 1, "the chain once its Ask is answered", 30_000);
   await centre(w, chain);
-  const conversation = app === root;
   const talk = conversation ? await talkOf(comments) : null;
   if (conversation) {
     const sides = talk.filter((entry) => entry.chain === n).map((entry) => [entry.kind, entry.side]);
     need(JSON.stringify(sides) === JSON.stringify([["ask", "right"], ["reply", "left"]]), `the question and its answer sit ${JSON.stringify(sides)}`);
   }
-  return { ...(await w.measure()), chain: { n, state: ended[0], replies: ended[1] }, talk, sizes: conversation ? await bodySizes(comments) : null };
+  return { ...(await w.measure()), chain: { n, state: ended[0], replies: ended[1] }, talk, commentSizes: conversation ? await bodySizes(comments) : null };
 }
 
 /** A comment confirmed with Ctrl+Enter in the box at the foot: on the right, Open, and the one request of the item's open round. */
 async function requestLane(w) {
   await w.openItem(PLAIN);
   const comments = commentsOn(w);
+  const openOn = async () => (await w.ui.view(w.review)).rounds.open.filter((row) => row.item?.id === PLAIN).map((row) => row.chain);
+  const before = await openOn();
   const n = await startInBox(w, comments, PLAIN, TALK.request, "Control+Enter");
   const talk = await until(() => talkOf(comments), (all) => all.some((entry) => entry.chain === n), "the request in the conversation");
   const entry = talk.find((one) => one.chain === n);
@@ -901,10 +925,10 @@ async function requestLane(w) {
   await until(() => card.locator("[data-chain-state]").innerText(), (state) => state === "Open", "the chain's state");
   const line = await card.locator("[data-chain-open-round]").innerText();
   need(line === "In the open round. Send changes sends it to the author.", `the line under the request reads ${line}`);
-  const open = (await w.ui.view(w.review)).rounds.open.filter((row) => row.item?.id === PLAIN).map((row) => row.chain);
-  need(open.includes(n), `the open round lists ${JSON.stringify(open)} on the item, without the request`);
+  const open = await openOn();
+  need(JSON.stringify(open) === JSON.stringify([...before, n]), `the open round lists ${JSON.stringify(open)} on the item, against ${JSON.stringify([...before, n])}`);
   await centre(w, card);
-  return { ...(await w.measure()), talk, open, sizes: await bodySizes(comments) };
+  return { ...(await w.measure()), talk, open, commentSizes: await bodySizes(comments) };
 }
 
 /** A question confirmed with Alt+Enter: the line that it is being answered stands on the left, and gives way to the answer there. */
@@ -917,9 +941,11 @@ async function askingLane(w) {
   await until(() => answering.locator("[data-chain-ask-line]").innerText(), (text) => text === "Your question is being answered", "the line while the question is answered", 30_000);
   const side = await sideIn(comments, answering.locator("[data-chain-ask-line]"));
   need(side === "left", `the line that the question is being answered sits on the ${side}`);
+  const quiet = await logRows(comments);
+  need(quiet.clock === "off" && quiet.loud.length === 0, `the log announces more than its entries: the clock sits under aria-live ${quiet.clock}, and these rows are live: ${JSON.stringify(quiet.loud)}`);
   await centre(w, comments.locator(`[data-chain-card="${n}"]`));
   const m = await w.measure();
-  const sizes = await bodySizes(comments);
+  const commentSizes = await bodySizes(comments);
   await w.shot();
   const thread = (await startedAfter(w, starts, "the Ask's thread to start")).thread;
   answerAs(w, thread, n, TALK.answer);
@@ -927,7 +953,7 @@ async function askingLane(w) {
   const talk = await until(() => talkOf(comments), (all) => all.some((entry) => entry.chain === n && entry.kind === "reply"), "the answer in the conversation");
   const answer = talk.find((entry) => entry.chain === n && entry.kind === "reply");
   need(answer.side === "left" && answer.who === "Answer", `the answer reads ${JSON.stringify(answer)}`);
-  return { ...m, line: side, talk, sizes };
+  return { ...m, line: side, talk, commentSizes };
 }
 
 /** A reply to the older chain after the other's answer: the entries in time order, and each that follows the other chain names what it answers. */
@@ -959,7 +985,7 @@ async function interleavedLane(w) {
   const to = await comments.locator("[data-comments-new]").getAttribute("data-comments-to");
   need(to === null, `the box still points at chain ${to} once its reply is sent`);
   await centre(w, comments.locator("[data-comments-list]"));
-  return { ...(await w.measure()), talk, sizes: await bodySizes(comments) };
+  return { ...(await w.measure()), talk, commentSizes: await bodySizes(comments) };
 }
 
 /** Reply on one chain, then on the other, then back: each chain's words wait in the box for it, and Esc points the box back with the caret kept. */
@@ -993,7 +1019,7 @@ async function replyDrafts(w) {
   await replyTo(comments, requested.n);
   const kept = await words.inputValue();
   need(kept === TALK.draftRequested, `the request's words after Esc read ${JSON.stringify(kept)}`);
-  return { ...m, replying, sizes: await bodySizes(comments) };
+  return { ...m, replying, commentSizes: await bodySizes(comments) };
 }
 
 /** Approve under a chain's last entry reads Approved, with the focus on its Reply, and the user's next words clear it. */
@@ -1004,8 +1030,7 @@ async function approveLane(w) {
   const card = comments.locator(`[data-chain-card="${asked.n}"]`);
   await card.locator("[data-chain-approve]").click();
   await until(() => card.locator("[data-chain-state]").innerText(), (state) => state === "Approved", "the chain once approved");
-  const focus = await until(() => w.page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.tagName), (name) => name !== "BODY", "the focus once Approve goes");
-  need(focus === `Reply to the comment "${TALK.question}"`, `the focus is on ${focus} once Approve goes`);
+  await until(() => w.page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.tagName), (name) => name === `Reply to the comment "${TALK.question}"`, "the focus on the chain's Reply once Approve goes");
   await centre(w, card);
   await w.shot();
   const m = await w.measure();
@@ -1013,15 +1038,42 @@ async function approveLane(w) {
   const words = comments.locator("[data-comments-new] [data-chain-words]");
   await words.fill(TALK.afterApproval);
   await words.press("Control+Enter");
-  const state = await until(() => comments.locator(`[data-chain-card="${asked.n}"] [data-chain-state]`).innerText(), (now) => now !== "Approved", "the chain once the user replied", 10_000);
-  return { ...m, after: state, sizes: await bodySizes(comments) };
+  const state = await until(() => comments.locator(`[data-chain-card="${asked.n}"] [data-chain-state]`).innerText(), (now) => now === "Open", "the chain reading Open once the user replied", 10_000);
+  return { ...m, after: state, commentSizes: await bodySizes(comments) };
 }
 
-/** A round and an Ask T3 refuses: each chain says so with Retry under its last entry, and each Retry sends again. */
+/**
+ * Where a chain's control sits in the conversation: on the right or the left, and whether it is below the chain's last
+ * entry and above the next row.
+ */
+const placeIn = (comments, n, control) =>
+  comments.evaluate(
+    (root, [n, control]) => {
+      const list = root.querySelector("[data-comments-list]");
+      const frame = list.getBoundingClientRect();
+      const box = root.querySelector(`[data-chain-card="${n}"] ${control}`).getBoundingClientRect();
+      const rows = [...list.querySelectorAll("ol > li")];
+      const last = rows.findLastIndex((li) => li.dataset.entryChain === String(n));
+      const entryOf = (li) => li?.querySelector("[data-chain-entry]").getBoundingClientRect();
+      const [above, below] = [entryOf(rows[last]), entryOf(rows.slice(last + 1).find((li) => li.dataset.entryChain !== undefined))];
+      return { side: frame.right - box.right < box.left - frame.left ? "right" : "left", under: box.top >= above.bottom - 0.5 && (below === undefined || box.bottom <= below.top + 0.5) };
+    },
+    [n, control],
+  );
+
+/** Waits for the focus to be on chain `n`'s Reply in Comments. */
+const onReply = (w, n, what) =>
+  until(() => w.page.evaluate((n) => document.activeElement?.matches(`[data-comments-list] [data-chain-card="${n}"] [data-chain-reply]`) ? "Reply" : (document.activeElement?.outerHTML.slice(0, 80) ?? null), n), (at) => at === "Reply", what);
+
+/**
+ * A round and an Ask T3 refuses: each chain says so with Retry under its last entry, and each Retry sends T3 the same
+ * message it refused. The focus Retry leaves on the chain's Reply stays there once the author's reply or the answer lands.
+ */
 async function retryLane(w) {
   await w.openItem(COSTLY);
   const comments = commentsOn(w);
   const requested = await startInBox(w, comments, COSTLY, "Say which errors keep their old words.", "Control+Enter");
+  const refusedBefore = w.t3.refused().length;
   w.t3.setFail(true);
   let asked;
   try {
@@ -1032,26 +1084,180 @@ async function retryLane(w) {
   } finally {
     w.t3.setFail(false);
   }
+  const refused = w.t3.refused().slice(refusedBefore);
+  const askFirst = refused.find((one) => one.command === "start" && one.message.startsWith(`[review] review ${w.review} · chain ${asked} · ask`));
+  const roundFirst = refused.find((one) => / · round \d+$/.test(one.message.split("\n")[0]));
+  need(askFirst !== undefined && roundFirst !== undefined, `T3 refused ${JSON.stringify(refused.map((one) => one.message.split("\n")[0]))}, not the Ask and the round`);
   const lines = await Promise.all([
     comments.locator(`[data-chain-card="${requested}"] [data-chain-round-line]`).innerText(),
     comments.locator(`[data-chain-card="${asked}"] [data-chain-ask-line]`).innerText(),
   ]);
   need(lines[0].startsWith("Round ") && lines[0].includes(" was not sent. ") && lines[1].startsWith("Your question didn't reach T3: "), `the chains read ${JSON.stringify(lines)}`);
-  const sides = [await sideIn(comments, comments.locator(`[data-chain-card="${requested}"] [data-chain-retry]`)), await sideIn(comments, comments.locator(`[data-chain-card="${asked}"] [data-chain-ask-retry]`))];
-  need(sides.every((side) => side === "right"), `the Retry buttons sit on the ${sides.join(" and ")}, under the user's words`);
+  const places = [await placeIn(comments, requested, "[data-chain-retry]"), await placeIn(comments, asked, "[data-chain-ask-retry]")];
+  need(places.every((place) => place.side === "right" && place.under), `the Retry buttons sit ${JSON.stringify(places)}, not on the right under their chain's last entry`);
   await centre(w, comments.locator(`[data-chain-card="${requested}"]`));
   await w.shot();
   const m = await w.measure();
-  const sizes = await bodySizes(comments);
+  const commentSizes = await bodySizes(comments);
+
   const [sent, started] = [w.t3.sent().length, w.t3.started().length];
   await comments.locator(`[data-chain-card="${requested}"] [data-chain-retry]`).click();
-  await until(() => Promise.resolve(w.t3.sent().length + w.t3.started().length), (n) => n > sent + started, "the round sent again", 30_000);
+  const resent = await until(() => Promise.resolve([...w.t3.sent().slice(sent), ...w.t3.started().slice(started)]), (all) => all.length > 0, "the round sent again", 30_000);
+  need(resent.length === 1 && resent[0].message === roundFirst.message, `Retry sent ${JSON.stringify(resent.map((one) => one.message.split("\n")[0]))}, not the round T3 refused`);
+  await onReply(w, requested, "the focus on the request's Reply once Retry goes");
+  const asAuthor = cli({ ...w.env, T3CODE_THREAD_ID: resent[0].thread }, ["reply", w.review, String(requested), "--", "The errors from the server keep their words."], { app });
+  need(asAuthor.code === 0, `review reply as the author exited ${asAuthor.code}: ${asAuthor.stdout}${asAuthor.stderr}`);
+  await until(() => comments.locator(`[data-entry-chain="${requested}"] [data-chain-entry="reply"]`).count(), (n) => n === 1, "the author's reply under Comments", 30_000);
+  await onReply(w, requested, "the focus on the request's Reply once the author's reply lands");
+
   const afterRound = w.t3.started().length;
   await comments.locator(`[data-chain-card="${asked}"] [data-chain-ask-retry]`).click();
-  await startedAfter(w, afterRound, "the Ask's thread started again");
-  const focus = await w.page.evaluate(() => document.activeElement?.tagName ?? null);
-  need(focus !== "BODY" && focus !== null, `the focus fell to ${focus} once Retry went`);
-  return { ...m, lines, sizes };
+  const again = await startedAfter(w, afterRound, "the Ask's thread started again");
+  need(again.message === askFirst.message, `Retry started the Ask's thread with ${JSON.stringify(again.message.split("\n")[0])}, not the message T3 refused`);
+  await onReply(w, asked, "the focus on the Ask's Reply once Retry goes");
+  answerAs(w, again.thread, asked, "A timeout is the network's problem, not the server's.");
+  await until(() => comments.locator(`[data-entry-chain="${asked}"] [data-chain-entry="reply"]`).count(), (n) => n === 1, "the answer under Comments", 30_000);
+  await onReply(w, asked, "the focus on the Ask's Reply once the answer lands");
+  return { ...m, lines, commentSizes };
+}
+
+/**
+ * Holds every request the window makes to the server's `glob` until `release` lets the held ones go on as they were, or
+ * `refuse` lets them go with their words emptied, which the server refuses with its own reason. `seen` counts them.
+ */
+async function holdRoute(page, glob) {
+  const held = [];
+  let seen = 0;
+  const handler = (route) => {
+    seen += 1;
+    held.push(route);
+  };
+  await page.route(glob, handler);
+  const letGo = async (body) => {
+    for (const route of held.splice(0)) await route.continue(body === null ? undefined : { postData: JSON.stringify(body(route.request().postDataJSON())) });
+    await page.unroute(glob, handler);
+  };
+  return {
+    seen: () => seen,
+    held: (what) => until(() => Promise.resolve(seen), (n) => n > 0, what),
+    release: () => letGo(null),
+    refuse: () => letGo((sent) => ({ ...sent, text: "" })),
+  };
+}
+
+/** The box at the foot of Comments as the user finds it: where it points, its words, whether it takes them, and what it says beside its buttons and above its words. */
+const boxOf = (box) =>
+  box.evaluate((el) => {
+    const words = el.querySelector("[data-chain-words]");
+    return {
+      to: el.dataset.commentsTo ?? null,
+      words: words.value,
+      readOnly: words.readOnly,
+      busy: words.getAttribute("aria-busy") === "true",
+      buttons: [...el.querySelectorAll("[data-chain-ask], [data-chain-confirm]")].map((button) => !button.disabled),
+      line: el.querySelector("[data-comments-hint]")?.textContent ?? null,
+      reason: el.querySelector("[data-chain-reason]")?.textContent ?? null,
+    };
+  });
+
+/** Words the held-sends lane says on its item. */
+const HELD = {
+  item: "spinner-busy-state",
+  first: "Name the reduced-motion token.",
+  second: "Say where the spinner sits.",
+  fresh: "Held words for a new comment.",
+  reply: "Held words for the first comment.",
+  refused: "Words the server refuses at first.",
+  other: "Words for the second comment.",
+};
+
+/**
+ * Sends the server holds while the user points the one box elsewhere and back. A box pointed at a target whose words are
+ * on their way says so and takes no second send. A refusal that lands while the box points elsewhere is said at once in
+ * a notice and shown when the box points back, with the words kept. A reply that lands leaves the box where the user
+ * pointed it since.
+ */
+async function heldSends(w) {
+  await w.openItem(HELD.item);
+  const comments = commentsOn(w);
+  const box = comments.locator("[data-comments-new]");
+  const words = box.locator("[data-chain-words]");
+  const first = await startInBox(w, comments, HELD.item, HELD.first, "Control+Enter");
+  const second = await startInBox(w, comments, HELD.item, HELD.second, "Control+Enter");
+  const entries = async (n) => (await wholeOn(w, HELD.item)).find((chain) => chain.n === n)?.entries.map((entry) => entry.text) ?? [];
+  const sending = (what) => until(() => boxOf(box), (b) => b.busy, what);
+
+  const starts = await holdRoute(w.page, "**/v1/ui/reviews/*/chains");
+  await words.fill(HELD.fresh);
+  await words.press("Control+Enter");
+  await starts.held("the new comment's start, held");
+  await replyTo(comments, first);
+  await w.page.keyboard.press("Escape");
+  await until(() => boxOf(box), (b) => b.to === null, "the box pointed back at a new comment");
+  await words.press("Control+Enter");
+  await sleep(300);
+  need(starts.seen() === 1, `${starts.seen()} starts went for one held comment`);
+  const fresh = await sending("the box pointed back at the held comment");
+  need(fresh.words === HELD.fresh && fresh.readOnly && fresh.buttons.every((on) => !on) && fresh.line === "Sending your words", `the box pointed back at the held comment reads ${JSON.stringify(fresh)}`);
+  await centre(w, box);
+  await w.page.screenshot({ path: join(out, "held-sending.png") });
+  await starts.release();
+  const made = await until(() => wholeOn(w, HELD.item), (all) => all.length === 3, "the held comment's chain once let go");
+  await until(() => boxOf(box), (b) => b.words === "" && !b.busy, "the box once the held comment is taken");
+  await sleep(300);
+  need((await wholeOn(w, HELD.item)).length === 3, `the held comment made ${(await wholeOn(w, HELD.item)).length - 2} chains`);
+
+  const adds = await holdRoute(w.page, "**/v1/ui/reviews/*/actions");
+  await replyTo(comments, first);
+  await words.fill(HELD.reply);
+  await words.press("Control+Enter");
+  await adds.held("the reply, held");
+  await w.page.keyboard.press("Escape");
+  await replyTo(comments, first);
+  await words.press("Control+Enter");
+  await sleep(300);
+  need(adds.seen() === 1, `${adds.seen()} adds went for one held reply`);
+  const reply = await sending("the box pointed back at the held reply");
+  need(reply.words === HELD.reply && reply.readOnly && reply.buttons.every((on) => !on), `the box pointed back at the held reply reads ${JSON.stringify(reply)}`);
+  await adds.release();
+  await until(() => entries(first), (all) => all.at(-1) === HELD.reply, "the held reply once let go");
+  await sleep(300);
+  const once = (await entries(first)).filter((text) => text === HELD.reply).length;
+  need(once === 1, `the held reply landed ${once} times`);
+
+  const refusing = await holdRoute(w.page, "**/v1/ui/reviews/*/actions");
+  await replyTo(comments, first);
+  await words.fill(HELD.refused);
+  await words.press("Control+Enter");
+  await refusing.held("the words to refuse, held");
+  await replyTo(comments, second);
+  w.expect("the server responded with a status of 400");
+  await refusing.refuse();
+  const notice = w.page.locator('[data-slot="toast"]').filter({ hasText: HELD.refused });
+  await notice.waitFor({ timeout: 5000 }).catch(() => {
+    throw new Failed("no notice says the refusal that landed while the box pointed at another chain");
+  });
+  const said = await notice.innerText();
+  await replyTo(comments, first);
+  const back = await boxOf(box);
+  need(back.words === HELD.refused && back.reason !== null && !back.busy && said.includes(back.reason.split(". ").slice(1).join(". ")), `pointed back, the box reads ${JSON.stringify(back)} against the notice ${JSON.stringify(said)}`);
+  await centre(w, box);
+  await w.page.screenshot({ path: join(out, "held-refused.png") });
+
+  const landing = await holdRoute(w.page, "**/v1/ui/reviews/*/actions");
+  await words.press("Control+Enter");
+  await landing.held("the words sent again, held");
+  await replyTo(comments, second);
+  await words.fill(HELD.other);
+  await landing.release();
+  await until(() => entries(first), (all) => all.at(-1) === HELD.refused, "the words once the server takes them");
+  await sleep(300);
+  const stayed = await boxOf(box);
+  need(stayed.to === String(second) && stayed.words === HELD.other, `once the first comment's words land, the box reads ${JSON.stringify(stayed)}`);
+  await words.press("Control+Enter");
+  await until(() => entries(second), (all) => all.at(-1) === HELD.other, "the words sent to the second comment");
+  need((await wholeOn(w, HELD.item)).length === made.length, "the words for the second comment started a chain");
+  return { ...(await w.measure()), box: { fresh, reply, back, stayed }, notice: said, commentSizes: await bodySizes(comments) };
 }
 
 /** Discuss in T3 on the empty box pointed at a chain: the chain says the thread is starting, then offers Open in T3. */
@@ -1061,6 +1267,8 @@ async function discussLane(w) {
   const [chain] = await wholeOn(w, NO_EVIDENCE);
   need(chain !== undefined, "the item has no chain about it as a whole");
   await replyTo(comments, chain.n);
+  const empty = await comments.locator("[data-comments-new] [data-chain-words]").inputValue();
+  need(empty === "", `the box pointed at the chain holds ${JSON.stringify(empty)} before Discuss in T3`);
   const card = comments.locator(`[data-chain-card="${chain.n}"]`);
   w.t3.setHold(["start"]);
   try {
@@ -1071,37 +1279,48 @@ async function discussLane(w) {
   }
   const link = await until(() => card.locator("[data-chain-discuss-open]").getAttribute("href"), (href) => href?.startsWith("https://") === true, "Open in T3 once the thread has started", 30_000);
   await centre(w, card);
-  return { ...(await w.measure()), link, sizes: await bodySizes(comments) };
+  return { ...(await w.measure()), link, commentSizes: await bodySizes(comments) };
 }
 
-/** The overview's Comments draws the same conversation, and a card in the margin keeps a long word, a code span and its quote inside its 320 px. */
+/**
+ * The overview's Comments draws the same conversation: a request and a question on the right, the answer on the left,
+ * under the day's line, in 12 and 14 px words. A card in the margin keeps a long word in its quote, a long word in its
+ * entries and a code span inside its 320 px.
+ */
 async function overviewAndCard(w) {
   await w.page.locator("button[data-overview]").first().click();
   const review = commentsOn(w, "review");
   await review.waitFor();
-  const words = review.locator("[data-comments-new] [data-chain-words]");
-  await words.scrollIntoViewIfNeeded();
-  await words.fill("Split chapter 2 in two: the loading states, then the errors.");
-  await words.press("Control+Enter");
-  const talk = await until(() => talkOf(review), (all) => all.length > 0, "the request in the overview's conversation");
-  need(talk.at(-1).side === "right" && talk.at(-1).kind === "request", `the overview's conversation reads ${JSON.stringify(talk)}`);
+  const asked = "Should chapter 2 come before chapter 1?";
+  const requested = await startInBox(w, review, null, "Split chapter 2 in two: the loading states, then the errors.", "Control+Enter");
+  const starts = w.t3.started().length;
+  const question = await startInBox(w, review, null, asked, "Alt+Enter");
+  const overviewThread = (await startedAfter(w, starts, "the overview's Ask thread to start")).thread;
+  answerAs(w, overviewThread, question, "No. Chapter 1 sets up the tokens that chapter 2 uses.");
+  const talk = await until(() => talkOf(review), (all) => all.some((entry) => entry.chain === question && entry.kind === "reply"), "the answer in the overview's conversation", 30_000);
+  const ours = talk.filter((entry) => entry.chain === requested || entry.chain === question).map((entry) => [entry.kind, entry.side]);
+  need(JSON.stringify(ours) === JSON.stringify([["request", "right"], ["ask", "right"], ["reply", "left"]]), `the overview's conversation reads ${JSON.stringify(ours)}`);
+  const days = await review.locator("[data-comments-day]").allInnerTexts();
+  need(days.at(-1) === "Today", `the overview's day lines read ${JSON.stringify(days)}`);
   await centre(w, review.locator("[data-comments-list]"));
   await w.page.screenshot({ path: join(out, "overview-comments.png") });
-  const overviewSizes = await sizesIn(review);
+  const overviewSizes = await bodySizes(review);
 
   const { content } = await openAndRead(w, NO_PICTURE);
-  const quote = content.summary.split(". ")[0].replace(/\.$/, "");
   const long = "Rename-every-call-site-of-the-old-button-variant-before-this-lands-anywhere-else";
-  const chain = await commentOn(w, NO_PICTURE, "[data-item-summary]", quote, `Check ${long}.`);
-  const card = w.page.locator(`[data-chain-margin] [data-margin-chain="${chain.n}"]`);
-  await card.waitFor({ timeout: 5000 });
-  const starts = w.t3.started().length;
+  const quote = `${content.summary.split(". ")[0].replace(/\.$/, "")}, as ${long}`;
+  const { chain: n } = await w.ui.startChain(w.review, { about: { kind: "section", item: NO_PICTURE, section: "summary", quote }, text: `Check ${long}.` });
+  const card = w.page.locator(`[data-chain-margin] [data-margin-chain="${n}"]`);
+  await card.waitFor({ timeout: 10_000 });
+  const quoted = await card.locator("[data-chain-quote]").innerText();
+  need(quoted === quote, `the card quotes ${JSON.stringify(quoted)}`);
+  const cardStarts = w.t3.started().length;
   const cardWords = card.locator("[data-chain-words]");
   await cardWords.fill("Which variant do the dialogs use?");
   await cardWords.press("Alt+Enter");
-  const thread = (await startedAfter(w, starts, "the card's Ask thread to start")).thread;
-  answerAs(w, thread, chain.n, `The dialogs use \`ButtonVariantOutlineWithSpinnerAndNoLabelForIconOnlyUse\` and ${long}.`);
-  await until(() => card.locator("[data-chain-entry]").count(), (n) => n === 3, "the card's three entries", 30_000);
+  const thread = (await startedAfter(w, cardStarts, "the card's Ask thread to start")).thread;
+  answerAs(w, thread, n, `The dialogs use \`ButtonVariantOutlineWithSpinnerAndNoLabelForIconOnlyUse\` and ${long}.`);
+  await until(() => card.locator("[data-chain-entry]").count(), (count) => count === 3, "the card's three entries", 30_000);
   const overflow = () =>
     card.evaluate((el) => {
       const r = el.getBoundingClientRect();
@@ -1121,26 +1340,43 @@ async function overviewAndCard(w) {
   const light = await overflow();
   need(light.width === 320 && light.out.length === 0, `in the light theme the card is ${light.width} px and these run past it: ${light.out.join(", ")}`);
   await w.page.screenshot({ path: join(out, "overview-and-card-light.png") });
-  return { ...m, overview: { talk, sizes: overviewSizes }, card: { dark, light } };
+  return { ...m, overview: { talk, commentSizes: overviewSizes }, card: { dark, light } };
 }
 
-/** C with nothing selected, with the panel open, in the light theme: the caret in the conversation's box, and no sideways scroll. */
+/**
+ * C with nothing selected, with the panel open, in the light theme: the box that Reply pointed at a chain points back at
+ * a new comment with the caret in it, the chain's words wait, and the page does not scroll sideways.
+ */
 async function caretPanelLight(w) {
+  const about = { kind: "item", item: QUESTION };
+  const chain = (await wholeOn(w, QUESTION))[0]?.n ?? (await w.ui.startChain(w.review, { about, text: "Say which tokens the dark theme keeps." })).chain;
   await w.openItem(QUESTION);
+  const comments = commentsOn(w);
+  await replyTo(comments, chain);
+  await w.page.keyboard.type("Words for the chain, kept.");
   await w.page.locator('[data-item-page] [data-section="shot"] [data-shot-open="0"]').first().click();
   await until(() => w.page.locator("[data-viewer='shot'] [data-side]").count(), (n) => n > 0, "the panel's screenshot");
   await w.page.evaluate(() => document.activeElement?.blur());
   await w.page.keyboard.press("c");
-  await until(() => w.page.evaluate(() => document.activeElement?.matches("[data-item-page] [data-comments-new] [data-chain-words]") ?? false), (ok) => ok, "the caret in the conversation's box after C");
+  const box = await until(
+    () => comments.locator("[data-comments-new]").evaluate((el) => ({ to: el.dataset.commentsTo ?? null, label: el.querySelector("[data-chain-words]").getAttribute("aria-label"), caret: el.querySelector("[data-chain-words]") === document.activeElement })),
+    (b) => b.to === null && b.caret,
+    "the box pointed at a new comment with the caret in it, after C",
+  );
+  need(box.label === "A comment on the whole item", `after C the box is named ${box.label}`);
+  await replyTo(comments, chain);
+  const kept = await comments.locator("[data-comments-new] [data-chain-words]").inputValue();
+  need(kept === "Words for the chain, kept.", `the chain's words after C read ${JSON.stringify(kept)}`);
+  await w.page.keyboard.press("Escape");
   await w.settled();
   const m = await w.measure();
   need(m.viewer?.kind === "shot" && m.background === lightCanvas(), `the panel is ${m.viewer?.kind} on ${m.background}`);
-  return { ...m, sizes: await bodySizes(commentsOn(w)) };
+  return { ...m, box, commentSizes: await bodySizes(comments) };
 }
 
 /**
- * The time from Ctrl+Enter in the box at the foot of Comments to the new chain's entry on screen, ten times, read in the
- * page as the next-item timing is. It finds the entry by `data-chain-card`, which the page before the conversation has too.
+ * The time from the Enter of Ctrl+Enter in the box at the foot of Comments to the new chain's entry on screen, ten times,
+ * read in the page as the next-item timing is. It finds the entry by `data-chain-card`, which the page before the conversation has too.
  */
 async function commentTiming(w) {
   await w.openItem(OLD_ITEM);
@@ -1152,19 +1388,18 @@ async function commentTiming(w) {
     await w.page.evaluate(() => {
       const seen = new Set([...document.querySelectorAll("[data-item-page] [data-comments-list] [data-chain-card]")].map((el) => el.dataset.chainCard));
       window.__landed = null;
-      addEventListener(
-        "keydown",
-        (e) => {
-          const look = () => {
-            const fresh = [...document.querySelectorAll("[data-item-page] [data-comments-list] [data-chain-card]")].find((el) => !seen.has(el.dataset.chainCard));
-            const r = fresh?.getBoundingClientRect();
-            if (r !== undefined && r.height > 0 && r.bottom > 0 && r.top < innerHeight) requestAnimationFrame(() => (window.__landed = performance.now() - e.timeStamp));
-            else requestAnimationFrame(look);
-          };
-          requestAnimationFrame(look);
-        },
-        { capture: true, once: true },
-      );
+      const onKey = (e) => {
+        if (e.key !== "Enter") return;
+        removeEventListener("keydown", onKey, { capture: true });
+        const look = () => {
+          const fresh = [...document.querySelectorAll("[data-item-page] [data-comments-list] [data-chain-card]")].find((el) => !seen.has(el.dataset.chainCard));
+          const r = fresh?.getBoundingClientRect();
+          if (r !== undefined && r.height > 0 && r.bottom > 0 && r.top < innerHeight) requestAnimationFrame(() => (window.__landed = performance.now() - e.timeStamp));
+          else requestAnimationFrame(look);
+        };
+        requestAnimationFrame(look);
+      };
+      addEventListener("keydown", onKey, { capture: true });
     });
     await words.press("Control+Enter");
     const ms = await (await w.page.waitForFunction(() => window.__landed, null, { timeout: 10_000 })).jsonValue();
@@ -1223,6 +1458,7 @@ const SCENARIOS = [
   { slug: "interleaved", rules: ["sideways"], run: interleavedLane },
   { slug: "reply-drafts", rules: ["sideways"], run: replyDrafts },
   { slug: "approve", rules: ["sideways"], run: approveLane },
+  { slug: "held-sends", rules: ["sideways"], run: heldSends },
   { slug: "overview-and-card", rules: ["sideways"], run: overviewAndCard },
   { slug: "caret-panel-light", rules: ["sideways"], scheme: "light", run: caretPanelLight },
   { slug: "comment-timing", rules: ["sideways"], run: commentTiming },
@@ -1443,7 +1679,8 @@ const env = runEnv(seed.home, seed.state);
 
 /**
  * A page of its own for one scenario, opened on the review's overview. `file` is where its screenshot goes, which a
- * scenario can take itself with `shot` when the moment to keep is before its last step.
+ * scenario can take itself with `shot` when the moment to keep is before its last step. A line the window logs fails the
+ * scenario, unless the scenario said with `expect` that it causes a line with those words.
  */
 async function openWalk(row, file = null) {
   const context = await browser.newContext({ viewport: { width: row.width ?? WINDOW.width, height: WINDOW.height }, deviceScaleFactor: WINDOW.scale, colorScheme: row.scheme ?? WINDOW.scheme });
@@ -1465,12 +1702,12 @@ async function openWalk(row, file = null) {
     await card.or(page.locator("[data-page-scroll] [data-overview], [data-item-page] h1")).first().waitFor({ timeout: 30_000 });
     if (await card.isVisible()) await toReview();
   };
-  const opened = { context, page, logged, shot: false };
+  const opened = { context, page, logged, shot: false, expected: [] };
   const shot = async () => {
     await page.screenshot({ path: file });
     opened.shot = true;
   };
-  opened.walk = { page, ui, t3, env, review: seed.review, openItem: (id) => openItem(page, id), measure: () => measure(page), settled: () => settled(page), shot, reload };
+  opened.walk = { page, ui, t3, env, review: seed.review, openItem: (id) => openItem(page, id), measure: () => measure(page), settled: () => settled(page), shot, reload, expect: (line) => opened.expected.push(line) };
   return opened;
 }
 
@@ -1500,7 +1737,7 @@ try {
       opened = await openWalk(row, file);
       const measures = await row.run(opened.walk);
       if (!opened.shot) await opened.page.screenshot({ path: file });
-      const threw = opened.logged.filter((line) => !line.startsWith("warning"));
+      const threw = opened.logged.filter((line) => !line.startsWith("warning") && !opened.expected.some((part) => line.includes(part)));
       need(threw.length === 0, `the window logged ${[...new Set(threw)].join(" | ")}`);
       const rules = rulesOf(measures, row.rules);
       const broken = rules.filter((r) => !r.holds);

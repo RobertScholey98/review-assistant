@@ -178,7 +178,11 @@ export async function chainSteps({ app, page, shot, say, at, same, openItem, ope
   const whole = foot.locator("[data-comments-list] [data-chain-card]");
   await whole.first().waitFor({ timeout: 10_000 });
   const wholeN = Number(await whole.first().getAttribute("data-chain-card"));
-  same(await cardWords(wholeN), ["Open", [["You asked for a change", "Every busy state should use this one mark."]]], "the chain about the whole item, as its last entry in the conversation");
+  const wholeWords = [
+    await whole.first().locator("[data-chain-state]").innerText(),
+    await foot.locator(`[data-comments-list] [data-entry-chain="${wholeN}"] [data-chain-entry]`).evaluateAll((all) => all.map((li) => [li.querySelector("[data-chain-who]").textContent, li.querySelector("[data-chain-text]").textContent])),
+  ];
+  same(wholeWords, ["Open", [["You asked for a change", "Every busy state should use this one mark."]]], "the chain about the whole item, its entry in the conversation and its state under it");
   same([await foot.locator("[data-comments-new] textarea").inputValue(), (await markers()).length], ["", 1], "the foot's box once the chain starts, and no marker for the whole item");
   same(
     [await foot.locator("[data-comments-list] [data-chain-words]").count(), await whole.first().locator("[data-chain-reply]").count(), await foot.locator("[data-comments-new] [data-chain-words]").count(), await foot.locator("[data-comments-new]").getAttribute("data-comments-to")],
@@ -391,7 +395,14 @@ async function marginSteps({ app, page, shot, say, at, same, openItem, reads, fo
   await shot("chain-margin");
   await page.evaluate(() => document.activeElement?.blur());
   same(await painted(), [], "the paint once the focus leaves the card");
-  await say("a window wide enough shows a chain as its card in the margin, level with its quote's line, and the card with the focus paints its quote");
+  const boxes = await page.evaluate((n) => {
+    const [mine, fresh] = [document.querySelector(`[data-chain-margin] [data-chain-card="${n}"] [data-chain-words]`), document.querySelector("[data-comments-new] [data-chain-words]")];
+    const style = getComputedStyle(mine);
+    const inner = mine.clientHeight - Number.parseFloat(style.paddingTop) - Number.parseFloat(style.paddingBottom);
+    return [Math.round(inner / Number.parseFloat(style.lineHeight)), mine.offsetHeight < fresh.offsetHeight];
+  }, first);
+  same(boxes, [1, true], "a card's box for next words, one line tall with no words and no focus, and shorter than the box for a new comment");
+  await say("a window wide enough shows a chain as its card in the margin, level with its quote's line, its box one line tall until it has the focus or words, and the card with the focus paints its quote");
 
   at("two chains on neighbouring lines");
   const second = await comment(lineTwo, "Say what the border replaces.");
