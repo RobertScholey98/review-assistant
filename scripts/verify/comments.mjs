@@ -129,11 +129,6 @@ export async function commentSteps({ app, page, t3, seed, env, shot, say, at, sa
     await entry.click();
     await comments.waitFor();
   };
-  const setFold = async (within, id, want) => {
-    const section = within.locator(`[data-section="${id}"]`);
-    if ((await section.getAttribute("data-fold")) !== want) await section.locator("[data-fold-toggle]").click();
-    await reads(() => section.getAttribute("data-fold"), want, `the ${id} fold`);
-  };
   /** Each group of the page: its key, its heading and its rows' chains. */
   const groups = () =>
     comments.locator("[data-comment-group]").evaluateAll((all) => all.map((group) => [group.dataset.commentGroup, group.querySelector("h2").textContent, [...group.querySelectorAll("[data-comment-row]")].map((row) => Number(row.dataset.commentRow))]));
@@ -196,7 +191,6 @@ export async function commentSteps({ app, page, t3, seed, env, shot, say, at, sa
     },
     "the chain about the selection",
   );
-  await setFold(spinner, "files", "open");
   await spinner.locator('[data-section="files"] [data-diff-open="src/components/Spinner.tsx"]').click();
   const line = page.locator('[data-viewer="diff"] [data-diff-line][data-new="1"]');
   await line.waitFor({ timeout: 10_000 });
@@ -281,7 +275,7 @@ export async function commentSteps({ app, page, t3, seed, env, shot, say, at, sa
 
   at("a row of each kind");
   same(await row(onReview), ["open", "Open", "About the whole review", null, `You asked for a change: ${REVIEW_REQUEST}`, null, "1 entry", null, `Open the comment on the whole review: ${REVIEW_REQUEST}`], "the row of the chain about the whole review");
-  same(await row(onSection), ["open", "Open", "Under Summary", SELECTED, `You asked for a change: ${SECTION_REQUEST}`, null, "1 entry", null, `Open the comment on ${TITLES[SPINNER]}: ${SECTION_REQUEST}`], "the row of the chain about a selection");
+  same(await row(onSection), ["open", "Open", "Under What it does", SELECTED, `You asked for a change: ${SECTION_REQUEST}`, null, "1 entry", null, `Open the comment on ${TITLES[SPINNER]}: ${SECTION_REQUEST}`], "the row of the chain about a selection");
   same(await row(onDiff.n), ["waiting", "Waiting", "Selected in the diff of src/components/Spinner.tsx, line 1 as the tip has it", diffQuote, `You asked: ${DIFF_QUESTION}`, `Answer: ${DIFF_ANSWER}`, "2 entries", null, `Open the comment on ${TITLES[SPINNER]}: ${DIFF_QUESTION}`], "the row of the chain from the diff");
   same(await row(onBusy.n), ["working", "Working", "About the whole item", null, `You asked: ${BUSY_QUESTION}`, null, "1 entry", null, `Open the comment on ${TITLES[BUSY]}: ${BUSY_QUESTION}`], "the row of the chain about a whole item");
   same(await row(onGone.n), ["open", "Open", "About the whole item", null, `You asked for a change: ${GONE_REQUEST}`, null, "1 entry", "Its item was removed, so this comment opens nowhere.", `Approve the comment on a removed item: ${GONE_REQUEST}`], "the row of the removed item's chain");
@@ -417,7 +411,7 @@ export async function commentSteps({ app, page, t3, seed, env, shot, say, at, sa
     clipped,
     [
       `The whole review\n\nAsked for a change:\n${REVIEW_REQUEST}`,
-      `${TITLES[SPINNER]}\n\nUnder Summary:\n> ${SELECTED}\n\nAsked for a change:\n${SECTION_REQUEST}`,
+      `${TITLES[SPINNER]}\n\nUnder What it does:\n> ${SELECTED}\n\nAsked for a change:\n${SECTION_REQUEST}`,
       `${TITLES[SPINNER]}\n\nSelected in the diff of src/components/Spinner.tsx, line 1 as the tip has it:\n> ${diffQuote}\n\nAsked:\n${DIFF_QUESTION}\n\nAnswer:\n${DIFF_ANSWER}`,
       `${TITLES[BUSY]}\n\nAbout the whole item\n\nAsked:\n${BUSY_QUESTION}`,
       `${TITLES[CARD]}\n\nAbout the whole item\n\nAsked:\n${CARD_QUESTION}\n\nAnswer:\n${CARD_ANSWER}`,

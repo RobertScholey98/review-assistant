@@ -121,7 +121,7 @@ export async function askSteps({ app, page, t3, seed, env, shot, say, at, same, 
   const start = t3.started().at(-1);
   same(
     [start.title, start.worktree, start.message.split("\n").slice(0, 2), start.message.includes(`They ask:\n\n> ${firstQuestion}`)],
-    [`COMM - ${firstQuestion}`, null, [askHead(asked), "The user selected this under \"Summary\" in item retry-with-backoff:"], true],
+    [`COMM - ${firstQuestion}`, null, [askHead(asked), "The user selected this under \"What it does\" in item retry-with-backoff:"], true],
     "the thread the fake T3 was asked to start",
   );
   await say("Alt+Enter asks: the chain reads Working with the question and a line that it is being answered with a clock, and the fake T3 started a COMM thread with no worktree");

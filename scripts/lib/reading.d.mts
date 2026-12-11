@@ -1,11 +1,12 @@
 export type Char = { ch: string; top: number; height: number };
 export type Text = { top: number; bottom: number; px: number; words: number };
 export type Block = { id: string; heading: string; y: number; inside: string | null };
-export type Rule = "lead" | "line" | "sizes" | "sideways";
+export type Rule = "lead" | "line" | "why" | "sizes" | "sideways";
 export type Measures = {
   blocks: Block[];
   view: { height: number };
   firstParagraph: { lines: number[] } | null;
+  why?: { lines: number[] } | null;
   sizes: Record<string, number>;
   sideways: boolean;
 };

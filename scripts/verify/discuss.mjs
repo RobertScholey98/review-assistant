@@ -105,7 +105,7 @@ export async function discussSteps({ app, page, t3, seed, shot, say, at, same, o
     [`DISP - ${firstWords}`, null, [head(chain), "The user wants to talk this chain through with you before they decide what to ask for.", "", `The chain is about item ${DISCUSS_ITEM}, "A failure says why: signed out, gone, or the server's problem".`], true],
     "the thread the fake T3 was asked to start",
   );
-  same(await told(), "Comment added. Its marker sits by Summary. A thread is starting in T3 to discuss it.", "what the live region says");
+  same(await told(), "Comment added. Its marker sits by What it does. A thread is starting in T3 to discuss it.", "what the live region says");
   await openCard(chain);
   await reads(
     () => readCard(chain),

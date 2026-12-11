@@ -1,18 +1,18 @@
 // npm run verify:2 — the Electron app, on a temp home, against its real server, a real git repo and the fake T3.
-// It seeds the demo review, opens the window, takes the review's reading order away and gives it one, reads the sidebar
-// in that order, and reads the offer to tighten a review. It reads an item's skim layer and its folds, opens one
-// fold and finds it open on the next item and after a reload, opens a screenshot and a diff, reads a chapter, a title
-// and a screenshot whose words name code, and a shut fold's button as a screen reader hears it, reads the verdict bar's
-// four buttons, commits on the branch of the thread the seed started from an item and merges it the way an agent would,
-// and approves. It dives deeper from a selection, with the steps in dives.mjs, comments, with the steps in chains.mjs,
-// and sends a round of requests to the review's author, with the steps in rounds.mjs, asks in chains, with the steps in
-// asks.mjs, and discusses chains in disposable T3 threads, with the steps in discuss.mjs, comments on the whole review
-// and sends a sync and a tighten, with the steps in chores.mjs, lists a review's comments on the Comments page, with the
-// steps in comments.mjs, and reads once that T3 gave a thread a worktree it did not ask for, with the notice standing
-// through a step that raises its own. A thread an earlier version started to cover new files still shows its line, and
-// Retry starts it. Then it settles the review from its card, reads it settled, brings it back, settles it again from its
-// overview and deletes it, and last has a card suggest settling a review whose tip the base holds. Screenshots go to
-// test-results/verify-2/.
+// It seeds the demo review, opens the window, takes the review's reading order away and gives it one, reads the
+// sidebar in that order, and reads the offer to tighten a review. It reads an item's blocks, its file rows and the
+// rows of Also on file, opens one row and finds it open on the next item and after a reload, opens a screenshot and a
+// diff, reads a chapter, a title and a screenshot whose words name code, and a shut row's button as a screen reader
+// hears it, reads the verdict bar's four buttons, commits on the branch of the thread the seed started from an item
+// and merges it the way an agent would, and approves. It dives deeper from a selection, with the steps in dives.mjs,
+// comments, with the steps in chains.mjs, and sends a round of requests to the review's author, with the steps in
+// rounds.mjs, asks in chains, with the steps in asks.mjs, and discusses chains in disposable T3 threads, with the
+// steps in discuss.mjs, comments on the whole review and sends a sync and a tighten, with the steps in chores.mjs,
+// lists a review's comments on the Comments page, with the steps in comments.mjs, and reads once that T3 gave a
+// thread a worktree it did not ask for, with the notice standing through a step that raises its own. A thread an
+// earlier version started to cover new files still shows its line, and Retry starts it. Then it settles the review
+// from its card, reads it settled, brings it back, settles it again from its overview and deletes it, and last has a
+// card suggest settling a review whose tip the base holds. Screenshots go to test-results/verify-2/.
 // It prints VERIFIED, or exits non-zero with what failed. Any error or warning the window logs fails it.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -60,7 +60,7 @@ try {
   page.on("console", (m) => {
     if (m.type() !== "error" && m.type() !== "warning") return;
     const known = m.type() === "error" ? expectedLogs.findIndex((want) => want.route.test(m.location().url) && m.text().includes(`status of ${want.status}`)) : -1;
-    if (known === -1) problems.push(`the window logged: ${m.text()}`);
+    if (known === -1) problems.push(`the window logged: ${m.text()}${m.location().url ? ` (${m.location().url})` : ""}`);
     else expectedLogs.splice(known, 1);
   });
   page.on("pageerror", (e) => problems.push(`the window threw: ${String(e)}`));
@@ -315,71 +315,84 @@ try {
     return nodes.filter((node) => !node.ignored).map((node) => [node.properties?.find((p) => p.name === "expanded")?.value.value ?? null, node.description?.value ?? ""]);
   };
 
-  step = "the skim layer of an item";
+  step = "the top of an item";
   await openItem("colour-tokens");
-  same(await sections(), ["summary", "shot", "needs", "risk", "ruling", "shots", "excerpts", "weigh", "tests", "files", "threads"], "the item's sections, top to bottom");
-  if (!(await section("summary").innerText()).startsWith("On main the stylesheet had a variable per colour")) throw new Error(`the summary reads "${await section("summary").innerText()}"`);
+  same(await sections(), ["summary", "why", "evidence", "shot", "shots", "steps", "files", "excerpts", "tests", "needs", "risk", "weigh", "ruling", "threads"], "the item's sections, top to bottom");
+  same(await itemPage.locator("[data-section-heading]").allInnerTexts(), ["What it does", "Why it is done this way", "Evidence", "Needs you", "Also on file"], "the item's blocks, top to bottom");
+  if (!(await itemPage.locator("[data-item-summary]").innerText()).startsWith("On main the stylesheet had a variable per colour")) throw new Error(`the summary reads "${await itemPage.locator("[data-item-summary]").innerText()}"`);
+  if (!(await itemPage.locator("[data-item-why]").innerText()).startsWith("The user ruled that the dark theme comes from the tokens")) throw new Error(`the why reads "${await itemPage.locator("[data-item-why]").innerText()}"`);
   await drawn('[data-item-page] [data-section="shot"] [data-shot="0"]', "the first screenshot pair");
-  if ((await itemPage.locator('[data-shot="1"]').count()) !== 0) throw new Error("the second screenshot pair shows while its fold is shut");
+  await drawn('[data-item-page] [data-section="shots"] [data-shot="1"]', "the second screenshot pair");
   const needs = section("needs");
-  same([await needs.getByRole("heading").innerText(), await needs.locator("[data-question]").count(), await needs.locator("[data-question] [data-answer]").count()], ["Needs you", 1, 1], "Needs you");
-  const risk = section("risk");
-  same(
-    [await risk.getByRole("heading").innerText(), ...(await risk.locator("li").allInnerTexts()), await risk.locator("[data-risk-more]").innerText()],
-    ["Risk", "Anything that still reads --indigo or --grey-700 gets nothing; no alias catches it.", "No test checks contrast. The dark values were chosen by looking at them.", "1 more under For and against"],
-    "Risk",
-  );
-  await shot("3a-item-skim");
-  say("an item opens on its skim layer: the summary, the first screenshot pair, Needs you with Answer, and Risk with the first two costs");
+  same([await needs.locator("[data-section-heading]").innerText(), await needs.locator("[data-question]").count(), await needs.locator("[data-question] [data-answer]").count()], ["Needs you", 1, 1], "Needs you");
+  await shot("3a-item-top");
+  say("an item reads its what, its why and its evidence, with both screenshot pairs, then Needs you with Answer");
 
-  step = "the folds of an item";
-  /** The lines the review's diff adds to and takes from `paths`, as git counts them now and as the Files fold says them. */
+  step = "the rows of Also on file";
+  /** The lines the review's diff adds to and takes from `paths`, as git counts them now and as a file's row says them. */
   const linesOf = (...paths) => {
     const rows = git(seed.repo, "diff", "--numstat", "main...ui/refresh", "--", ...paths).split("\n").map((row) => row.split("\t").map(Number));
-    return `+${rows.reduce((sum, row) => sum + row[0], 0)} −${rows.reduce((sum, row) => sum + row[1], 0)}`;
+    return `+${rows.reduce((sum, row) => sum + row[0], 0)}−${rows.reduce((sum, row) => sum + row[1], 0)}`;
   };
   same(
     await folds(),
     [
+      ["risk", "shut", "3 costs"],
+      ["weigh", "shut", "2 reasons"],
       ["ruling", "shut", "2 quotes · 2 decided without a ruling"],
-      ["shots", "shut", "1 more pair"],
-      ["excerpts", "shut", "2 excerpts in 1 file"],
-      ["weigh", "shut", "2 for · 3 against"],
-      ["tests", "shut", "1 test"],
-      ["files", "shut", `2 files · ${linesOf("src/theme/colors.css", "src/theme/tokens.ts")}`],
     ],
-    "the item's folds on first sight",
+    "the item's rows of Also on file on first sight",
   );
-  if ((await section("arch").count()) + (await section("history").count()) !== 0) throw new Error("a section with nothing in it shows");
-  if ((await itemPage.locator("[data-test], [data-file], [data-excerpt], [data-quote]").count()) !== 0) throw new Error("a shut fold shows its body");
-  say("every fold starts shut and says in one line what it holds, and a section with nothing in it is absent");
-
-  step = "a fold that stays open";
-  await toggle("tests");
-  await section("tests").locator('[data-test="0"]').waitFor();
-  const testsToggle = section("tests").locator("[data-fold-toggle]");
-  const controls = await testsToggle.getAttribute("aria-controls");
+  if ((await section("arch").count()) + (await section("history").count()) !== 0) throw new Error("a row with nothing in it shows");
+  if ((await itemPage.locator('[data-section="risk"] li, [data-quote], [data-test], [data-excerpt]').count()) !== 0) throw new Error("a shut row or file shows its body");
   same(
-    [await testsToggle.evaluate((el) => el.tagName), await testsToggle.getAttribute("aria-expanded"), controls !== null && (await page.locator(`[id="${controls}"] [data-test="0"]`).count()), await section("tests").locator("[data-fold-preview]").count()],
-    ["BUTTON", "true", 1, 0],
-    "the open fold's row",
+    await itemPage.locator("[data-file]").evaluateAll((all) => all.map((li) => [li.dataset.file, li.dataset.fileRow, li.querySelector("[data-lines]")?.textContent ?? null])),
+    [
+      ["src/theme/colors.css", "shut", linesOf("src/theme/colors.css")],
+      ["src/theme/tokens.ts", "shut", linesOf("src/theme/tokens.ts")],
+      ["test/button.test.ts", "shut", null],
+    ],
+    "the item's file rows, with the lines git counts",
+  );
+  say("every row of Also on file starts shut and says in one line what it holds, a row with nothing in it is absent, and each file's row gives git's line counts");
+
+  step = "a row that stays open";
+  await toggle("risk");
+  await section("risk").locator("li").first().waitFor();
+  const riskToggle = section("risk").locator("[data-fold-toggle]");
+  const controls = await riskToggle.getAttribute("aria-controls");
+  same(
+    [await riskToggle.evaluate((el) => el.tagName), await riskToggle.getAttribute("aria-expanded"), controls !== null && (await page.locator(`[id="${controls}"] li`).count()), await section("risk").locator("[data-fold-preview]").count()],
+    ["BUTTON", "true", 3, 0],
+    "the open row",
+  );
+  same(
+    (await section("risk").locator("li").allInnerTexts()).slice(0, 2),
+    ["Anything that still reads --indigo or --grey-700 gets nothing; no alias catches it.", "No test checks contrast. The dark values were chosen by looking at them."],
+    "the costs, every one under What it costs",
   );
   await shot("3b-fold-open");
   const buttonFolds = [
+    ["risk", "open", null],
+    ["weigh", "shut", "1 reason"],
     ["ruling", "shut", "1 quote"],
-    ["excerpts", "shut", "1 excerpt in 1 file"],
-    ["weigh", "shut", "1 for · 1 against"],
-    ["tests", "open", null],
-    ["files", "shut", `2 files · ${linesOf("src/components/Button.tsx", "test/button.test.ts")}`],
   ];
   await openItem("button-two-sizes");
-  same(await folds(), buttonFolds, "the next item's folds, with Tests left open");
-  if ((await section("tests").locator("[data-test]").count()) !== 2) throw new Error("the next item's Tests fold is open and doesn't show its two tests");
-  say("a fold opened on one item is open on the next, and its row is a button that names the body it opens");
+  same(await folds(), buttonFolds, "the next item's rows, with What it costs left open");
+  say("a row opened on one item is open on the next, and its button names the body it opens");
 
   step = "an item with no screenshot, and a banner";
-  same(await sections(), ["summary", "shot", "risk", "ruling", "excerpts", "weigh", "tests", "files"], "the sections of an item with no screenshot and no question");
-  same([await section("shot").getByRole("heading").innerText(), await section("shot").locator("[data-no-shots]").innerText()], ["Screenshot", "The buttons show in every other item's screenshots."], "where the screenshot goes");
+  same(await sections(), ["summary", "why", "evidence", "files", "tests", "excerpts", "tests", "shot", "steps", "risk", "weigh", "ruling"], "the sections of an item with no screenshot and no question, whose lead is a test");
+  same(await section("shot").locator("[data-no-shots]").innerText(), "The buttons show in every other item's screenshots.", "the reason in place of the pictures");
+  same(await itemPage.locator("[data-shot]").count(), 0, "the picture blocks on an item with no screenshot");
+  same(
+    await itemPage.locator("[data-file]").evaluateAll((all) => all.map((li) => [li.dataset.file, li.dataset.fileRow, li.querySelectorAll("[data-test]").length])),
+    [
+      ["src/components/Button.tsx", "shut", 0],
+      ["test/button.test.ts", "open", 2],
+    ],
+    "the file rows, with the lead test's file open",
+  );
   const cost = section("risk").locator("li").first();
   same([await cost.innerText(), await cost.locator("code").allInnerTexts()], ["Callers that passed outline now fail to compile until they drop it.", ["outline"]], "a cost that names code");
   const bannerFirst = await itemPage.evaluate((el) => {
@@ -388,15 +401,15 @@ try {
   });
   if (!bannerFirst) throw new Error("the stale approval's banner isn't above the item's title");
   await shot("3c-item-no-shot");
-  say("an item with no screenshot says why where the picture goes, leaves out Needs you, draws what sits between backticks as code, and shows its banner above the title");
+  say("an item with no screenshot says why where the pictures go, opens the file of its lead test, leaves out Needs you, draws what sits between backticks as code, and shows its banner above the title");
 
-  step = "the open fold after a reload";
+  step = "the open row after a reload";
   await page.reload();
   await page.locator(`[data-review-card="${seed.review}"] [data-card-open]`).click();
   await page.locator("[data-chapter-label]").first().waitFor();
   await openItem("button-two-sizes");
-  same(await folds(), buttonFolds, "the folds after a reload");
-  say("the open fold is still open after the window reloads");
+  same(await folds(), buttonFolds, "the rows after a reload");
+  say("the open row is still open after the window reloads");
 
   await openItem("card-own-header");
   await foot.locator('[data-thread][data-phase="started"]').waitFor();
@@ -409,29 +422,27 @@ try {
   say("an item's open thread is one line at its foot: the branch it owns, what git knows, and the way to T3");
 
   const archPreview = await section("arch").locator("[data-fold-preview]").innerText();
-  if (archPreview !== "On main each page drew its own heading inside the card. Now the card owns its header and every page goes through it.") throw new Error(`the diagram's fold says "${archPreview}"`);
+  if (archPreview !== "On main each page drew its own heading inside the card. Now the card owns its header and every page goes through it.") throw new Error(`the diagram's row says "${archPreview}"`);
   await toggle("arch");
   await section("arch").scrollIntoViewIfNeeded();
   await drawn('[data-section="arch"]', "the SVG diagram");
   await shot("5-item-diagram");
-  say("the diagram's fold shows its caption while shut, and an SVG diagram draws through <img> once it is open");
+  say("the diagram's row shows its caption while shut, and an SVG diagram draws through <img> once it is open");
 
   await section("shot").locator('[data-shot-open="0"]').first().click();
   await drawn("[data-viewer='shot']", "the screenshot in the viewer");
   await shot("6-viewer-shot");
   await page.keyboard.press("Escape");
   await page.locator("[data-viewer]").waitFor({ state: "detached" });
-  say("the skim layer's screenshot opens in the viewer and Escape closes it");
+  say("the first screenshot pair opens in the viewer and Escape closes it");
 
-  if ((await itemPage.locator("[data-diff-open]").count()) !== 0) throw new Error("Full diff shows while the Files and The code folds are shut");
-  await toggle("files");
-  await section("files").locator("[data-diff-open]").first().click();
+  await itemPage.locator('[data-file="src/components/Card.tsx"] [data-diff-open]').click();
   await page.locator("[data-diff-view]").waitFor();
   const diffText = await page.locator("[data-diff-view]").innerText();
   if (!/Card/.test(diffText)) throw new Error("the file's diff shows none of the file");
   await shot("7-viewer-diff");
   await page.keyboard.press("Escape");
-  say("Full diff opens a file's diff from the Files fold once it is open");
+  say("Full diff on a file's row opens that file's diff");
 
   await openItem("spinner-busy-state");
   await foot.locator('[data-thread][data-phase="started"]').waitFor();
@@ -440,7 +451,7 @@ try {
   say("a thread on the tip branch says so, with no branch of its own");
 
   await openItem("toast-becomes-notice");
-  const behind = await page.locator('[data-item-tags] [data-status="behind"]').innerText();
+  const behind = await page.locator('[data-item-place] [data-status="behind"]').innerText();
   if (behind !== "Words behind the code") throw new Error(`the item's tag reads "${behind}"`);
   await page.locator('[data-item-row="toast-becomes-notice"][data-status="behind"]').waitFor();
   say("an item whose code moved after it was written is marked as behind the code");
@@ -466,13 +477,13 @@ try {
   say("the viewer draws the code in a screenshot's label and note, and its picture's alt text is one plain line");
 
   await openItem("retry-with-backoff");
-  step = "a shut fold's button";
+  step = "a shut row's button";
   same(
     await buttonsNamed("How it got here"),
-    [[false, "An earlier commit on this branch retried forever; it was cut to three after the dashboard hung on a server that was down."]],
+    [[false, "An earlier commit on this branch retried forever; it was cut to three after the dashboard hung on a server that was down. · 1 earlier version"]],
     "the buttons named How it got here",
   );
-  say("a shut fold's button is named by its heading alone, and the preview is its description");
+  say("a shut row's button is named by its heading alone, and the preview is its description");
 
   await foot.locator('[data-thread][data-thread-work="ahead"]').waitFor();
   await foot.locator("[data-thread-files]").click();
@@ -525,7 +536,7 @@ try {
   await verdictBar.scrollIntoViewIfNeeded();
   await shot("verdict-bar");
   await openItem("button-two-sizes");
-  await page.locator('[data-item-tags] [data-status="stale"]').waitFor();
+  await page.locator('[data-item-place] [data-status="stale"]').waitFor();
   same(await page.locator('[data-item-page] [data-section="threads"]').count(), 0, "the Threads sections on an item with no threads");
   await openItem("dashboard-loading-and-failure");
   await foot.locator('[data-thread][data-phase="started"]').waitFor();
@@ -552,7 +563,7 @@ try {
   await shot("12-thread-merged");
   say("merging the branch moves the thread behind the closed fold, reading merged, with Open in T3 and no Reopen or Close");
 
-  const moved = await page.locator('[data-item-tags] [data-status="behind"]').innerText();
+  const moved = await page.locator('[data-item-place] [data-status="behind"]').innerText();
   if (moved !== "Words behind the code") throw new Error(`after the merge the item's tag reads "${moved}"`);
   await page.locator('[data-item-row="dashboard-loading-and-failure"][data-status="behind"]').waitFor();
   say("the merge brought in code the item's words don't describe, so the item is marked as behind the code");
@@ -576,7 +587,7 @@ try {
   await openItem("card-own-header");
   await foot.locator('[data-thread][data-phase="started"]').waitFor();
   await page.locator("[data-approve]").click();
-  await page.locator('[data-item-tags] [data-status="approved"]').waitFor({ timeout: 10_000 });
+  await page.locator('[data-item-place] [data-status="approved"]').waitFor({ timeout: 10_000 });
   await foot.locator('[data-thread][data-phase="started"]').waitFor({ state: "detached" });
   await foot.locator("[data-closed-threads]").click();
   await foot.locator('[data-thread][data-phase="closed"] [data-thread-reopen]').waitFor();
@@ -909,13 +920,14 @@ try {
 
   step = "a settled item's layout";
   await openItem("spinner-busy-state");
-  same(await sections(), ["summary", "shot", "needs", "risk", "ruling", "weigh", "tests", "files", "threads"], "a settled item's sections");
+  same(await sections(), ["summary", "why", "evidence", "files", "tests", "excerpts", "tests", "shot", "steps", "needs", "risk", "weigh", "ruling", "threads"], "a settled item's sections");
   same([await section("needs").locator("[data-question]").count(), await section("needs").locator("[data-answer]").count()], [1, 0], "a settled item's questions and their Answer buttons");
-  // The Files fold was left open earlier. Shut, it counts the files and no lines, since git isn't read for a settled review.
-  await toggle("files");
-  same(await folds(), [["ruling", "shut", "1 decided without a ruling"], ["weigh", "shut", "1 for · 1 against"], ["tests", "open", null], ["files", "shut", "1 file"]], "a settled item's folds");
-  await shot("21a-item-settled-skim");
-  say("a settled item reads in the same layout, with its questions and no Answer, and its Files fold counts no lines");
+  // The dive steps left What speaks for it open, and a row stays open on every item.
+  same(await folds(), [["risk", "open", null], ["weigh", "open", null], ["ruling", "shut", "1 decided without a ruling"]], "a settled item's rows of Also on file");
+  // Git isn't read for a settled review, so no file's row counts lines.
+  same(await itemPage.locator("[data-file] [data-lines]").count(), 0, "the line counts on a settled item's file rows");
+  await shot("21a-item-settled-top");
+  say("a settled item reads in the same layout, with its questions and no Answer, and its file rows count no lines");
 
   step = "a settled item's dives";
   await settledDives({ page, same, openItem }, dives);
@@ -1010,7 +1022,7 @@ try {
   await page.locator("[data-chapter-label]").first().waitFor();
   await openItem("sign-in-wording");
   await page.locator("[data-approve]").click();
-  await page.locator('[data-item-tags] [data-status="approved"]').waitFor({ timeout: 10_000 });
+  await page.locator('[data-item-place] [data-status="approved"]').waitFor({ timeout: 10_000 });
   await goHome();
   if ((await signInCard.locator("[data-card-merged]").count()) !== 0) throw new Error("the card reads merged while main lacks the tip's commits");
   // main takes in the tip, as a fast-forward merge does.

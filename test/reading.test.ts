@@ -10,6 +10,7 @@ const measures = (fields: Partial<Measures> = {}): Measures => ({
   blocks: [block("title", 0), block("summary", 60), block("why", 140), block("evidence", 240)],
   view: { height: 860 },
   firstParagraph: { lines: [70, 66, 20] },
+  why: { lines: [62, 58] },
   sizes: { "13": 120, "17": 40, "22": 9 },
   sideways: false,
   ...fields,
@@ -97,6 +98,12 @@ describe("rulesOf", () => {
 
   it("fails the line rule on a page with no first paragraph", () => {
     expect(said(measures({ firstParagraph: null }), "line")).toEqual([["line", false, "the page has no first paragraph"]]);
+  });
+
+  it("holds the why to the same lines as the first paragraph", () => {
+    expect(said(measures(), "why")).toEqual([["why", true, "the why runs 62 characters a line, against 55 to 80"]]);
+    expect(said(measures({ why: { lines: [84, 90, 30] } }), "why")).toEqual([["why", false, "the why runs 84 to 90 characters a line, against 55 to 80"]]);
+    expect(said(measures({ why: null }), "why")).toEqual([["why", false, "the page has no why"]]);
   });
 
   it("fails a first screen with six font sizes, and a page that scrolls sideways", () => {

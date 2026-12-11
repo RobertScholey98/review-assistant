@@ -1,6 +1,6 @@
 // The dive steps of npm run verify:2, in the real window against the fake T3. The user selects words and sees the button,
 // starts a dive, watches it wait, answers by a choice and in their own words, sees it land in its section, dives on a dive,
-// asks a stale one again, removes one and puts it back, and keeps a dive in a section whose own words have gone. The
+// asks a stale one again, removes one and puts it back, and keeps a dive in a row whose own words have gone. The
 // agent's side is played with the built CLI, from the thread the fake started.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -140,9 +140,12 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   await openItem(DIVE_ITEM);
   same(await sidebarRow.getAttribute("data-status"), "approved", "the item's status before any dive");
   const firstCost = "Anything that still reads --indigo or --grey-700 gets nothing; no alias catches it.";
+  // The costs sit in a row of Also on file, which a dive needs open to select from.
+  if ((await section("risk").getAttribute("data-fold")) !== "open") await section("risk").locator("[data-fold-toggle]").click();
+  await section("risk").locator("li").first().waitFor();
   const question = "In dark, the chart bars use the lighter indigo that was meant for text. Should charts have a token of their own?";
 
-  // ---- 1. a real drag over a sentence under Risk ----
+  // ---- 1. a real drag over a sentence under What it costs ----
   at("the button beside a selection made with a drag");
   const cost = section("risk").locator("li").first();
   await cost.evaluate((el) => el.scrollIntoView({ block: "center" }));
@@ -183,7 +186,7 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   await page.keyboard.press("Escape");
   await pill.waitFor({ state: "detached", timeout: 5000 });
   await unselect();
-  await say("a drag over a sentence under Risk puts Dive deeper and Comment under the selection, centred on it, and Escape takes them away");
+  await say("a drag over a sentence under What it costs puts Dive deeper and Comment under the selection, centred on it, and Escape takes them away");
 
   // ---- 2. selections made through the selection API ----
   at("which selections get the button");
@@ -229,7 +232,7 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   // ---- 3. the chat, from the click to T3's answer ----
   at("the chat before T3 has answered the start");
   const picked = await select('[data-section="risk"] li');
-  same(picked, firstCost, "the words selected under Risk");
+  same(picked, firstCost, "the words selected under What it costs");
   await pill.waitFor({ timeout: 5000 });
   const beforeMain = t3.started().length;
   let n;
@@ -251,7 +254,7 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   } finally {
     t3.setHold([]);
   }
-  const thread = (await startedAfter(beforeMain, "the dive under Risk")).thread;
+  const thread = (await startedAfter(beforeMain, "the dive under What it costs")).thread;
   await reads(lineOf(chat), "T3 is preparing the run", "the chat's line once the thread has started");
   same(await chat.locator("[data-dive-step]").allInnerTexts(), ["Thread started in T3"], "the steps that are done while T3 prepares");
   await shot("d03-chat-preparing");
@@ -298,9 +301,9 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   await reads(lineOf(row(n)), "The agent is working", "the row's line two polls after the answer");
   same(await sentTo(thread, 1), [`[review] review ${seed.review} · dive ${n} · answer 1\nWhat still reads them\n\nHandle with the use-review skill: ask again with \`review ask\`, or land the dive with \`review dive\`.`], "what T3 was sent for the choice");
   same(await sidebarRow.locator("[data-dive-mark]").count(), 0, "the sidebar mark once the question is answered");
-  same(await told(), "Sent. The dive waits at the foot of Risk.", "what a screen reader hears once T3 has the answer");
+  same(await told(), "Sent. The dive waits at the foot of What it costs.", "what a screen reader hears once T3 has the answer");
   await shot("d06-row-working");
-  await say("a clicked choice is sent as the answer, the chat shrinks into the row at the foot of Risk, and through two polls the row reads working and never stopped");
+  await say("a clicked choice is sent as the answer, the chat shrinks into the row at the foot of What it costs, and through two polls the row reads working and never stopped");
 
   // ---- 7. after a reload ----
   at("the row and its chat after a reload");
@@ -379,7 +382,7 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   same(
     [await section("risk").locator(`[data-dive="${n}"]`).count(), await fold(n).getAttribute("data-fold"), await fold(n).locator("[data-dive-topic]").innerText(), await fold(n).locator("[data-dive-preview]").textContent()],
     [1, "shut", "Deeper dive: Old variable names", "Nothing maps the old names to the new tokens. A rule that still reads --indigo gets the browser's default."],
-    "the landed fold, shut, under Risk",
+    "the landed fold, shut, under What it costs",
   );
   // Retry had the focus when its row gave way to the fold.
   await focusIs(inItem(`[data-dive="${n}"] [data-dive-toggle]`), "the landed fold's row");
@@ -408,7 +411,7 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   if (!/accent/.test(await page.locator("[data-diff-view]").innerText())) throw new Error("the snippet's Full diff shows none of its file");
   await page.keyboard.press("Escape");
   await page.locator("[data-viewer]").waitFor({ state: "detached" });
-  await say("the row becomes a shut fold named by the dive's topic under Risk, and open it shows the quote, the answer, the detail as a list and a code block, and a snippet whose Full diff opens the viewer");
+  await say("the row becomes a shut fold named by the dive's topic under What it costs, and open it shows the quote, the answer, the detail as a list and a code block, and a snippet whose Full diff opens the viewer");
 
   // ---- 10. a dive on a dive, with D ----
   at("a dive nested in a dive, started with D");
@@ -422,7 +425,7 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   await nestedRow.waitFor({ timeout: 10_000 });
   const nested = Number(await nestedRow.getAttribute("data-dive-row"));
   const nestedStart = await startedAfter(beforeNested, "the nested dive");
-  if (!nestedStart.message.includes('The user selected this inside the dive "Old variable names", under "Risk", and wants to dive deeper:')) throw new Error(`the nested dive's first message is ${JSON.stringify(nestedStart.message.slice(0, 200))}`);
+  if (!nestedStart.message.includes('The user selected this inside the dive "Old variable names", under "What it costs", and wants to dive deeper:')) throw new Error(`the nested dive's first message is ${JSON.stringify(nestedStart.message.slice(0, 200))}`);
   land(nestedStart.thread, { topic: "The browser's default", answer: "A custom property that is not set makes the whole declaration invalid, so the colour falls back to what the element inherits." });
   await fold(nested).waitFor({ timeout: 10_000 });
   // Its chat was open with nothing typed, so it closed by itself, and the focus it held went to the new fold.
@@ -489,58 +492,58 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   same([await fold(n).count(), await fold(nested).count()], [0, 0], "the removed dives after a reload");
   await say("the bin removes a dive and the one nested in it, Undo brings both back, and a removal left alone is still gone after a reload");
 
-  // ---- 13. a fold that keeps a dive after its own words go ----
-  at("a dive in the Tests fold");
-  const tests = section("tests");
-  if ((await tests.getAttribute("data-fold")) !== "open") await tests.locator("[data-fold-toggle]").click();
-  await tests.locator('[data-test="0"]').waitFor();
-  await select('[data-section="tests"] [data-test="0"]');
-  same(await pillFor(), ["tests", null], "a selection in the Tests fold");
-  const beforeTests = t3.started().length;
+  // ---- 13. a row of Also on file that keeps a dive after its own words go ----
+  at("a dive in What speaks for it");
+  const reasons = section("weigh");
+  if ((await reasons.getAttribute("data-fold")) !== "open") await reasons.locator("[data-fold-toggle]").click();
+  await reasons.locator("li").first().waitFor();
+  await select('[data-section="weigh"] li');
+  same(await pillFor(), ["weigh", null], "a selection in What speaks for it");
+  const beforeReasons = t3.started().length;
   await pill.locator("[data-pill-dive]").click();
   await chat.waitFor({ timeout: 5000 });
-  const inTests = tests.locator("[data-dive-row]");
-  await inTests.waitFor({ timeout: 10_000 });
-  const fourth = Number(await inTests.getAttribute("data-dive-row"));
-  const testsThread = (await startedAfter(beforeTests, "the dive in Tests")).thread;
+  const inReasons = reasons.locator("[data-dive-row]");
+  await inReasons.waitFor({ timeout: 10_000 });
+  const fourth = Number(await inReasons.getAttribute("data-dive-row"));
+  const reasonsThread = (await startedAfter(beforeReasons, "the dive in What speaks for it")).thread;
   await page.keyboard.press("Escape");
   await chat.waitFor({ state: "detached", timeout: 5000 });
-  await tests.locator("[data-fold-toggle]").click();
-  await reads(() => tests.locator("[data-fold-preview]").textContent(), "1 test · 1 dive", "the shut Tests fold's preview with a dive in progress");
+  await reasons.locator("[data-fold-toggle]").click();
+  await reads(() => reasons.locator("[data-fold-preview]").textContent(), "2 reasons · 1 dive", "the shut row's preview with a dive in progress");
 
   at("a question from a dive that is out of sight");
-  ask(testsThread, "Should the test check the dark values too?");
+  ask(reasonsThread, "Should the test check the dark values too?");
   await toast.locator("[data-toast-action]").waitFor({ timeout: 10_000 });
   same(
-    [await toast.locator("[data-toast-title]").innerText(), await toast.locator("[data-toast-action]").innerText(), await tests.locator("[data-fold-preview]").textContent(), await tests.locator('[data-fold-toggle] [data-dive-mark="asking"]').count()],
-    ["A dive in Tests has a question", "Show", "1 test · 1 dive · 1 waiting on you", 1],
-    "the notice, and the shut fold, when a dive out of sight asks",
+    [await toast.locator("[data-toast-title]").innerText(), await toast.locator("[data-toast-action]").innerText(), await reasons.locator("[data-fold-preview]").textContent(), await reasons.locator('[data-fold-toggle] [data-dive-mark="asking"]').count()],
+    ["A dive in What speaks for it has a question", "Show", "2 reasons · 1 dive · 1 waiting on you", 1],
+    "the notice, and the shut row, when a dive out of sight asks",
   );
-  same(await told(), "A dive in Tests has a question.", "what a screen reader hears when a dive out of sight asks");
+  same(await told(), "A dive in What speaks for it has a question.", "what a screen reader hears when a dive out of sight asks");
   await shot("d13-question-notice");
   await toast.locator("[data-toast-action]").click();
   await chat.waitFor({ timeout: 5000 });
   // The agent's run may still be going as it asks, and then a hint follows the question.
-  same([await tests.getAttribute("data-fold"), await chat.locator("[data-chat-question] p").first().innerText(), await chat.locator("[data-chat-option]").count()], ["open", "Should the test check the dark values too?", 0], "what Show opens");
+  same([await reasons.getAttribute("data-fold"), await chat.locator("[data-chat-question] p").first().innerText(), await chat.locator("[data-chat-option]").count()], ["open", "Should the test check the dark values too?", 0], "what Show opens");
   await chat.locator("[data-chat-box]").fill("Yes, both themes.");
   await chat.locator("[data-chat-send]").click();
   await chat.waitFor({ state: "detached", timeout: 5000 });
-  same(firstLine((await sentTo(testsThread, 1))[0]), `[review] review ${seed.review} · dive ${fourth} · answer 1`, "what T3 was sent for the answer typed after Show");
+  same(firstLine((await sentTo(reasonsThread, 1))[0]), `[review] review ${seed.review} · dive ${fourth} · answer 1`, "what T3 was sent for the answer typed after Show");
 
   at("words T3 refused, then a landing that goes before them");
   t3.setFail(["send"]);
-  await inTests.locator("[data-dive-chat-open]").click();
+  await inReasons.locator("[data-dive-chat-open]").click();
   await chat.waitFor({ timeout: 5000 });
   await chat.locator("[data-chat-box]").fill("Only the light theme, then.");
   await chat.locator("[data-chat-send]").click();
-  await reads(async () => (await lineOf(inTests)()).startsWith("Your words didn't reach T3"), true, "the row once T3 refused the words");
+  await reads(async () => (await lineOf(inReasons)()).startsWith("Your words didn't reach T3"), true, "the row once T3 refused the words");
   t3.setFail(false);
   // More words, left in the chat as the user tucks it away.
-  if (!(await chat.isVisible())) await inTests.locator("[data-dive-chat-open]").click();
+  if (!(await chat.isVisible())) await inReasons.locator("[data-dive-chat-open]").click();
   await chat.locator("[data-chat-box]").fill("And the dark theme?");
   await page.keyboard.press("Escape");
   await chat.waitFor({ state: "detached", timeout: 5000 });
-  land(testsThread, { topic: "What the test checks", answer: "It renders a button and reads its label. No test reads a colour in either theme." });
+  land(reasonsThread, { topic: "What the test checks", answer: "It renders a button and reads its label. No test reads a colour in either theme." });
   await fold(fourth).waitFor({ timeout: 10_000 });
   const untaken = toast.filter({ hasText: "A dive landed before your words were sent" });
   await untaken.waitFor({ timeout: 5000 });
@@ -548,34 +551,34 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   same(await told(), "The dive landed: What the test checks. Your words were not sent.", "what a screen reader hears when a dive lands before T3 took the words");
   await untaken.locator("[data-toast-close]").click();
   await say("a dive that lands while T3 has refused the user's words, and while its tucked chat holds more, says so and quotes them all");
-  await tests.locator("[data-fold-toggle]").click();
-  await reads(() => tests.locator("[data-fold-preview]").textContent(), "1 test · 1 dive", "the shut Tests fold's preview with a landed dive");
-  await say("a dive that asks while its fold is shut raises a notice with Show, which opens the fold and the chat, and the shut fold counts its dive");
+  await reasons.locator("[data-fold-toggle]").click();
+  await reads(() => reasons.locator("[data-fold-preview]").textContent(), "2 reasons · 1 dive", "the shut row's preview with a landed dive");
+  await say("a dive that asks while its row is shut raises a notice with Show, which opens the row and the chat, and the shut row counts its dive");
 
-  at("a fold with a dive and no words of its own");
+  at("a row with a dive and no words of its own");
   const copy = tempDir("review-verify-copy-");
   try {
     const pulled = cliJson(env, ["pull", seed.review, "--item", DIVE_ITEM, "--out", copy]);
     if (!pulled.result.ok) throw new Error(`review pull: ${JSON.stringify(pulled.result)}`);
     const file = join(copy, "items", DIVE_ITEM, "item.json");
-    writeFileSync(file, JSON.stringify({ ...readJson(file), tests: [] }, null, 2));
-    const wrote = cliJson(env, ["commit", seed.review, "--from", copy, "--note", "The test moved to another item"]);
+    writeFileSync(file, JSON.stringify({ ...readJson(file), pros: [] }, null, 2));
+    const wrote = cliJson(env, ["commit", seed.review, "--from", copy, "--note", "The reasons moved to another item"]);
     if (!wrote.result.ok) throw new Error(`review commit: ${JSON.stringify(wrote.result)}`);
   } finally {
     removeQuietly(copy);
   }
-  await reads(() => tests.locator("[data-fold-preview]").textContent(), "1 dive", "the Tests fold's preview once the item has no tests");
-  await tests.locator("[data-fold-toggle]").click();
+  await reads(() => reasons.locator("[data-fold-preview]").textContent(), "1 dive", "the row's preview once the item gives no reasons");
+  await reasons.locator("[data-fold-toggle]").click();
   await fold(fourth).waitFor({ timeout: 5000 });
-  const emptyFirst = await tests.evaluate((el) => {
+  const emptyFirst = await reasons.evaluate((el) => {
     const [note, dive] = [el.querySelector("[data-fold-empty]"), el.querySelector("[data-dive]")];
     return note !== null && dive !== null && note.textContent === "Nothing here now." && (note.compareDocumentPosition(dive) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
   });
-  if (!emptyFirst) throw new Error("the Tests fold doesn't say Nothing here now. above its dive");
-  await tests.scrollIntoViewIfNeeded();
-  await settledIn(tests);
+  if (!emptyFirst) throw new Error("the row doesn't say Nothing here now. above its dive");
+  await reasons.scrollIntoViewIfNeeded();
+  await settledIn(reasons);
   await shot("d13-fold-with-only-a-dive");
-  await say("a fold whose own words went still shows for its dive, says 1 dive while shut, and says Nothing here now. above the dive");
+  await say("a row whose own words went still shows for its dive, says 1 dive while shut, and says Nothing here now. above the dive");
 
   // ---- 14. one dive left in progress, for the settle that follows ----
   at("a dive left in progress");
@@ -663,7 +666,7 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   // The server takes the next start at once. The window hears its answer, and reads the item again, only once the user has
   // binned the dive it nests in, so no page shows the new dive.
   at("words left in a dive no page showed, nested in a dive the user bins");
-  if ((await tests.getAttribute("data-fold")) !== "open") await tests.locator("[data-fold-toggle]").click();
+  if ((await reasons.getAttribute("data-fold")) !== "open") await reasons.locator("[data-fold-toggle]").click();
   await fold(fourth).waitFor({ timeout: 5000 });
   if ((await itemPage.locator(`[data-dive-body="${fourth}"]`).count()) === 0) await head(fourth).locator("[data-dive-toggle]").click();
   await page.evaluate((item) => {
@@ -692,10 +695,10 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   }, DIVE_ITEM);
   const beforeHidden = t3.started().length;
   await select(`[data-dive-body="${fourth}"] [data-dive-answer]`);
-  same(await pillFor(), ["tests", String(fourth)], "a selection inside the dive in the Tests fold");
+  same(await pillFor(), ["weigh", String(fourth)], "a selection inside the dive in What speaks for it");
   await pill.locator("[data-pill-dive]").click();
   await chat.waitFor({ timeout: 5000 });
-  const hiddenStart = await startedAfter(beforeHidden, "the dive nested in the Tests fold's dive");
+  const hiddenStart = await startedAfter(beforeHidden, "the dive nested in the dive in What speaks for it");
   const hidden = Number(/· dive (\d+) ·/.exec(firstLine(hiddenStart.message))?.[1]);
   await page.waitForFunction(() => typeof window.answerDiveStart === "function", null, { timeout: 5000 });
   await chat.locator("[data-chat-box]").fill("Does a test read the dark values?");
@@ -720,7 +723,7 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   // after these expect it.
   const approveAgain = itemPage.locator("[data-approve-again]");
   if ((await approveAgain.count()) === 1) await approveAgain.click();
-  await page.locator('[data-item-tags] [data-status="approved"]').waitFor({ timeout: 10_000 });
+  await page.locator('[data-item-place] [data-status="approved"]').waitFor({ timeout: 10_000 });
 
   // ---- 15. a dive never puts its item in a thread ----
   statuses.add(await sidebarRow.getAttribute("data-status"));

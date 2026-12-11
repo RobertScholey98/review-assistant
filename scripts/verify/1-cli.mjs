@@ -324,7 +324,7 @@ try {
   check(
     "its first line ends with the dive's scope, and the message quotes the user's selection and says how to begin",
     first.start.message.startsWith(
-      `[review] review ${id} · dive 1 · dive item app-constants\nThe user selected this under "Summary" and wants to dive deeper:\n\n> b is the answer now.\n\nHandle with the use-review skill: run \`review context ${id}\`.`,
+      `[review] review ${id} · dive 1 · dive item app-constants\nThe user selected this under "What it does" and wants to dive deeper:\n\n> b is the answer now.\n\nHandle with the use-review skill: run \`review context ${id}\`.`,
     ) && first.start.message.includes(`Set REVIEW_HOME=${home}`),
     first.start.message,
   );
@@ -337,7 +337,7 @@ try {
   check(
     "inside the dive's thread, review context prints the dive, where to read the code, and the two commands to run next",
     diveContext.code === 0 &&
-      diveContext.stdout.includes("\ndive 1 · item app-constants · under Summary\n  Read in ") &&
+      diveContext.stdout.includes("\ndive 1 · item app-constants · under What it does\n  Read in ") &&
       readIn !== null &&
       resolve(readIn[1]).toLowerCase() === repo.toLowerCase() &&
       diveContext.stdout.includes('\n  user selected:\n    > b is the answer now.\n  the section says:\n    - b is the answer now.\n  no question is waiting on the user\nitem app-constants "b is 42, and c arrives" · chapter 1 · ') &&
@@ -436,7 +436,7 @@ try {
     "review dive lands the dive, and warns about an answer over two sentences without refusing it",
     landed.code === 0 &&
       landed.stdout ===
-        `dive.json#/answer: warning over_limit: the answer is 3 sentences; a dive's answer is at most 2\nlanded dive 1 "Why b is 42" under Summary of app-constants\nTo clear a warning, fix the dive's file and run this again. Then settle this T3 thread and stop.\n`,
+        `dive.json#/answer: warning over_limit: the answer is 3 sentences; a dive's answer is at most 2\nlanded dive 1 "Why b is 42" under What it does of app-constants\nTo clear a warning, fix the dive's file and run this again. Then settle this T3 thread and stop.\n`,
     said(landed),
   );
   const relanded = cli(diveEnv, ["dive", id, "--from", diveFile]);
@@ -628,7 +628,7 @@ try {
       toAnswer.stdout.includes(
         [
           "round 3 asks about 2 comment chains:",
-          `chain ${aboutWords} · item app-constants "${title}" · under Summary · owes a reply`,
+          `chain ${aboutWords} · item app-constants "${title}" · under What it does · owes a reply`,
           "  user selected:",
           "    > the answer now",
           '  user requested in round 3: "Say why b changed."',
@@ -653,7 +653,7 @@ try {
   const stillOwed = cli(asAuthor, ["context", id]);
   check(
     "review context then reads the first chain replied and the second still owed",
-    stillOwed.code === 0 && stillOwed.stdout.includes(`\nchain ${aboutWords} · item app-constants "${title}" · under Summary · replied\n`) && stillOwed.stdout.includes(`\nstill owed a reply: chain ${aboutLine}\n`),
+    stillOwed.code === 0 && stillOwed.stdout.includes(`\nchain ${aboutWords} · item app-constants "${title}" · under What it does · replied\n`) && stillOwed.stdout.includes(`\nstill owed a reply: chain ${aboutLine}\n`),
     said(stillOwed),
   );
   const noThread = cli(env, ["reply", id, String(aboutLine), "--", "Done."]);
@@ -705,7 +705,7 @@ try {
 
   // ---- the user asks in a chain: the chain's own T3 thread answers it there, and every later Ask goes to that thread ----
   const askMessage = (n, question) =>
-    `[review] review ${id} · chain ${n} · ask\nThe user selected this under "Summary" in item app-constants:\n\n> the answer now\n\nThey ask:\n\n> ${question}\n\nHandle with the use-review skill: run \`review context ${id}\`.`;
+    `[review] review ${id} · chain ${n} · ask\nThe user selected this under "What it does" in item app-constants:\n\n> the answer now\n\nThey ask:\n\n> ${question}\n\nHandle with the use-review skill: run \`review context ${id}\`.`;
   const askUntil = async (n, kind, what) => {
     const deadline = Date.now() + 30_000;
     for (;;) {
@@ -739,7 +739,7 @@ try {
       askContext.stdout.startsWith(`review ${id} "Feature work"`) &&
       askContext.stdout.includes(
         [
-          `chain ${askChain} · ask · item app-constants "${askTitleNow}" · under Summary`,
+          `chain ${askChain} · ask · item app-constants "${askTitleNow}" · under What it does`,
           `  Read in ${projectFolder}, which has feature out. Change no file.`,
           "  user selected:",
           "    > the answer now",
@@ -832,7 +832,7 @@ try {
           "The user wants to talk this chain through with you before they decide what to ask for.",
           "",
           `The chain is about item app-constants, "${askTitleNow}".`,
-          'The user selected this under "Summary" in item app-constants:',
+          'The user selected this under "What it does" in item app-constants:',
           "",
           "> the answer now",
           "",
@@ -862,7 +862,7 @@ try {
       discussContext.stdout.startsWith(`review ${id} "Feature work"`) &&
       discussContext.stdout.includes(
         [
-          `chain ${discussChain} · discuss · item app-constants "${askTitleNow}" · under Summary`,
+          `chain ${discussChain} · discuss · item app-constants "${askTitleNow}" · under What it does`,
           `  Read in ${projectFolder}, which has feature out. Change no file.`,
           "  user selected:",
           "    > the answer now",
@@ -1074,7 +1074,7 @@ try {
     t3.sent(discussStart.thread).length === 0 &&
       (await chainOf(discussChain))?.discuss.link === `https://app.t3.codes/threads/fake/${discussStart.thread}` &&
       settledDiscuss.code === 0 &&
-      settledDiscuss.stdout.endsWith(`\nchain ${discussChain} · discuss · item app-constants "${askTitleNow}" · under Summary\n\nThe user settled this review. The app reads no git for it, and it takes no commit until the user brings it back.\nThis thread is for talk, and the user settles it themselves. Answer them here, and change nothing.\n`),
+      settledDiscuss.stdout.endsWith(`\nchain ${discussChain} · discuss · item app-constants "${askTitleNow}" · under What it does\n\nThe user settled this review. The app reads no git for it, and it takes no commit until the user brings it back.\nThis thread is for talk, and the user settles it themselves. Answer them here, and change nothing.\n`),
     `${JSON.stringify(t3.sent(discussStart.thread))}\n${said(settledDiscuss)}`,
   );
   const settledDiscussReply = cli(asDiscuss, ["reply", id, String(discussChain), "--", "Still yes."]);
@@ -1223,7 +1223,7 @@ try {
   check(
     "review context gives a dive nested in two landed dives the topic and the answer of each, the outer one first",
     nestedContext.code === 0 &&
-      nestedContext.stdout.includes("\ndive 3 · item added-flag · under Summary\n") &&
+      nestedContext.stdout.includes("\ndive 3 · item added-flag · under What it does\n") &&
       nestedContext.stdout.includes(
         `\n  user selected:\n    > of the tip\n  nested in:\n    dive 1 "${flag.topic}": ${flag.answer}\n    dive 2 "${readers.topic}": ${readers.answer}\n  the section says:\n    - A new file exports a flag.\n  no question is waiting on the user\n`,
       ) &&
@@ -1237,7 +1237,7 @@ try {
   check(
     "review context gives a dive that asks a landed dive again the earlier answer, and tells it to ask nothing first",
     againContext.code === 0 &&
-      againContext.stdout.includes("\ndive 4 · item added-flag · under Summary\n") &&
+      againContext.stdout.includes("\ndive 4 · item added-flag · under What it does\n") &&
       againContext.stdout.includes(
         `\n  user selected:\n    > exports a flag\n  asked before as dive 1 "${flag.topic}": ${flag.answer}\n  the section says:\n    - A new file exports a flag.\n  no question is waiting on the user\n`,
       ) &&

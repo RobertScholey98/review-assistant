@@ -288,20 +288,30 @@ export async function reads(read, want, what, timeoutMs = 10_000) {
 
 /** Selects `words` in the open item's summary, scrolled to the middle of the view, and waits for the pill it raises. */
 export async function selectInSummary(page, words) {
-  await page.evaluate((words) => {
-    const walker = document.createTreeWalker(document.querySelector("[data-item-page] [data-item-summary]"), NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-      const at = node.data.indexOf(words);
-      if (at === -1) continue;
-      node.parentElement.scrollIntoView({ block: "center" });
-      const range = document.createRange();
-      range.setStart(node, at);
-      range.setEnd(node, at + words.length);
-      getSelection().removeAllRanges();
-      getSelection().addRange(range);
-      return;
-    }
-    throw new Error(`the summary has no "${words}"`);
-  }, words);
+  await selectIn(page, "[data-item-summary]", words);
+}
+
+/** Selects `words` inside the first element `scope` matches on the item page, and waits for the button a selection gets. */
+export async function selectIn(page, scope, words) {
+  await page.evaluate(
+    ([scope, words]) => {
+      const holder = document.querySelector(`[data-item-page] ${scope}`);
+      if (holder === null) throw new Error(`the item page has no ${scope}`);
+      const walker = document.createTreeWalker(holder, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        const at = node.data.indexOf(words);
+        if (at === -1) continue;
+        node.parentElement.scrollIntoView({ block: "center" });
+        const range = document.createRange();
+        range.setStart(node, at);
+        range.setEnd(node, at + words.length);
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+        return;
+      }
+      throw new Error(`${scope} has no "${words}"`);
+    },
+    [scope, words],
+  );
   await page.locator("[data-dive-pill]").waitFor({ timeout: 5000 });
 }

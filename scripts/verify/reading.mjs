@@ -2,31 +2,36 @@
 // fake T3, and opens the window in Chromium at 1707 by 920 CSS pixels in the dark theme. Each scenario in SCENARIOS runs
 // on a page of its own, saves <out>/<slug>.png, and records its measures in <out>/reading.json: the blocks the page
 // starts with, the characters a line of the item's first paragraph, the words and font sizes in view, and whether the
-// page scrolls sideways. Last, J is pressed twenty times, timing each press to the next item's title on screen.
+// page scrolls sideways. First, J is pressed twenty times, timing each press to the next item's title on screen.
 //
-//   node scripts/verify/reading.mjs [--out <dir>] [--assert] [--only <slug,...>] [--app <checkout>]
+//   node scripts/verify/reading.mjs [--out <dir>] [--assert] [--only <slug,...>] [--app <checkout>] [--baseline <file>]
 //
 // --out     where the screenshots and reading.json go. reading.json keeps every run, and the first is the baseline.
 // --assert  a reading rule that does not hold fails its scenario. Without it the rules are reported and the run passes.
 // --only    runs only these scenarios. `next-item` names the timing.
 // --app     another checkout whose build and seed run in place of this one's, so this script can measure an older page.
+// --baseline   the reading.json of the walk at trunk, which question-first-screen reads the trunk's page from. By
+//              default test-results/item-page/ip-1/reading.json.
 //
 // A scenario whose own check fails, such as a panel that never opens, fails the run either way.
 import { spawnSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
+import { build } from "esbuild";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { chromium } from "playwright";
-import { git, removeQuietly, requireBuiltIn, root, runEnv, sleep, startHeadless, uiClient } from "../lib/harness.mjs";
+import { fakeT3 } from "../../test/fake-t3/control.mjs";
+import { cliJson, git, removeQuietly, requireBuiltIn, root, runEnv, selectIn, sleep, startHeadless, uiClient } from "../lib/harness.mjs";
 import { afterTitle, linesOf, median, RULES, rulesOf, screenOf } from "../lib/reading.mjs";
 
-const USAGE = "usage: node scripts/verify/reading.mjs [--out <dir>] [--assert] [--only <slug,...>] [--app <checkout>]";
+const USAGE = "usage: node scripts/verify/reading.mjs [--out <dir>] [--assert] [--only <slug,...>] [--app <checkout>] [--baseline <file>]";
 const args = process.argv.slice(2);
 const option = (flag) => {
   const at = args.indexOf(flag);
   return at === -1 ? null : (args[at + 1] ?? null);
 };
-const known = new Set(["--out", "--assert", "--only", "--app"]);
-if (args.some((a, i) => a.startsWith("--") && !known.has(a)) || ["--out", "--only", "--app"].some((f) => args.includes(f) && option(f) === null)) {
+const known = new Set(["--out", "--assert", "--only", "--app", "--baseline"]);
+if (args.some((a) => a.startsWith("--") && !known.has(a)) || ["--out", "--only", "--app", "--baseline"].some((f) => args.includes(f) && option(f) === null)) {
   console.error(USAGE);
   process.exit(2);
 }
@@ -34,15 +39,27 @@ const out = resolve(option("--out") ?? join(root, "test-results", "item-page", "
 const assert = args.includes("--assert");
 const only = option("--only")?.split(",") ?? null;
 const app = resolve(option("--app") ?? root);
+const baselineFile = resolve(option("--baseline") ?? join(root, "test-results", "item-page", "ip-1", "reading.json"));
 requireBuiltIn(app, "dist/server/headless.js", "dist/cli/main.js", "dist/renderer/index.html");
 
 /** The user's window: 2560 by 1440 at 150%, less the window's frame. */
 const WINDOW = { width: 1707, height: 920, scheme: "dark", scale: 1.5 };
-/** The item with an open question, the plain item with a picture, and the item with no picture, in the demo seed. */
+/**
+ * Items of the demo seed: one with an open question and steps, a plain one with a picture, one with no picture whose
+ * lead is a test, one with nothing to show, one written before items had a why, and one with a cost and no question.
+ */
 const QUESTION = "colour-tokens";
 const PLAIN = "card-own-header";
 const NO_PICTURE = "button-two-sizes";
-const ITEM_RULES = RULES;
+const NO_EVIDENCE = "dashboard-loading-and-failure";
+const OLD_ITEM = "toast-becomes-notice";
+const COSTLY = "errors-say-what-failed";
+const ITEM_RULES = ["lead", "line", "sizes", "sideways"];
+/** The most words the question item's first screen may hold. The audit measured 250 on the page before. */
+const MAX_WORDS = 250;
+/** How far below the scroller's top the outline puts a section it scrolls to, as ItemPage's OUTLINE_LINE. */
+const OUTLINE_LINE = 16;
+
 /** The light theme's canvas, as the design tokens of the checkout under test define it: the first `--canvas` of its design.css. */
 function lightCanvas() {
   const hex = /--canvas:\s*#([0-9a-f]{6})/i.exec(readFileSync(join(app, "src", "renderer", "design.css"), "utf8"))?.[1];
@@ -68,10 +85,25 @@ async function until(read, ok, what, timeoutMs = 10_000) {
 
 // ---- the scenarios ----
 
-async function questionFirstScreen(w) {
-  await w.openItem(QUESTION);
-  return w.measure();
+/** The blocks after the title on trunk's first screen of the question item, from the first run of the baseline walk. */
+function trunkLead() {
+  need(existsSync(baselineFile), `there is no baseline walk at ${baselineFile}`);
+  const first = JSON.parse(readFileSync(baselineFile, "utf8")).runs[0];
+  const blocks = first?.scenarios?.["question-first-screen"]?.measures?.blocks;
+  need(blocks !== undefined, `the first run in ${baselineFile} has no question-first-screen`);
+  return { commit: first.commit, after: afterTitle(blocks).map((b) => b.id) };
 }
+
+async function questionFirstScreen(w) {
+  const trunk = trunkLead();
+  const tags = trunk.after.indexOf("tags");
+  need(tags !== -1 && tags < trunk.after.indexOf("summary"), `trunk's first screen at ${trunk.commit} reads ${trunk.after.join(", ")}, with the summary not after the tags`);
+  await w.openItem(QUESTION);
+  const m = await w.measure();
+  need(m.wordsInView < MAX_WORDS, `the first screen holds ${m.wordsInView} words, against fewer than ${MAX_WORDS}`);
+  return { ...m, trunk };
+}
+
 
 async function questionItem(w) {
   await w.openItem(QUESTION);
@@ -84,8 +116,15 @@ async function plainItem(w) {
   await w.openItem(PLAIN);
   const m = await w.measure();
   need(m.firstParagraph !== null && m.firstParagraph.lines.length > 0, "the measures have no lines for the summary");
+  need(m.firstParagraph.px === 17, `the what is ${m.firstParagraph.px} px, not 17`);
   return m;
 }
+
+/** Each file row of Evidence: its path, whether it is open, what it holds open, and whether it has Full diff. */
+const fileRows = (page) =>
+  page.locator("[data-item-page] [data-file]").evaluateAll((all) =>
+    all.map((li) => ({ path: li.dataset.file, open: li.dataset.fileRow === "open", excerpts: li.querySelectorAll("[data-excerpt]").length, tests: li.querySelectorAll("[data-test]").length, diff: li.querySelector("[data-diff-open]") !== null })),
+  );
 
 async function noPictureItem(w) {
   await w.openItem(NO_PICTURE);
@@ -93,20 +132,51 @@ async function noPictureItem(w) {
   const top = afterTitle(m.blocks);
   const next = top[top.findIndex((b) => b.id === "summary") + 1];
   need(next !== undefined && top.some((b) => b.id === "summary"), "the measures name no block after the summary");
-  return { ...m, afterSummary: next.id };
+  const rows = await fileRows(w.page);
+  const open = rows.filter((row) => row.open);
+  need(open.length === 1 && (open[0].tests > 0 || open[0].excerpts > 0), `the file rows read ${JSON.stringify(rows)}, not the lead test's row open alone`);
+  const pictures = await w.page.locator("[data-item-page] [data-shot]").count();
+  need(pictures === 0, `the page draws ${pictures} picture blocks`);
+  return { ...m, afterSummary: next.id, rows };
 }
 
-async function panelDiff(w) {
+async function noEvidence(w) {
+  await w.openItem(NO_EVIDENCE);
+  const m = await w.measure();
+  const { content } = await w.ui.item(w.review, NO_EVIDENCE);
+  const said = (await w.page.locator('[data-item-page] [data-section="evidence"] [data-no-evidence]').innerText()).trim();
+  need(said === content.noEvidence, `Evidence says "${said}", not the item's noEvidence`);
+  const rows = await fileRows(w.page);
+  need(rows.map((row) => row.path).join() === content.files.join() && rows.every((row) => row.diff), `the file rows read ${JSON.stringify(rows)}, against one with Full diff for each of ${content.files.join(", ")}`);
+  return { ...m, rows };
+}
+
+async function oldItem(w) {
+  await w.openItem(OLD_ITEM);
+  const m = await w.measure();
+  const said = (await w.page.locator('[data-item-page] [data-section="why"] [data-no-why]').innerText()).trim();
+  need(said === "No reason was written for this item.", `section 2 says "${said}"`);
+  return m;
+}
+
+async function panel(w) {
   await w.openItem(PLAIN);
-  const files = w.page.locator('[data-item-page] [data-section="files"]');
-  if ((await files.getAttribute("data-fold")) === "shut") await files.locator("[data-fold-toggle]").click();
-  await files.locator("[data-diff-open]").first().click();
+  const row = w.page.locator("[data-item-page] [data-file]").first();
+  const path = await row.getAttribute("data-file");
+  await row.locator("[data-diff-open]").click();
   await w.page.locator('[data-viewer="diff"] [data-diff-view]').waitFor();
   await w.settled();
+  const shown = await w.page.locator('[data-viewer="diff"] [data-dive-file]').getAttribute("data-dive-file");
+  need(shown === path, `the panel shows the diff of ${shown}, not ${path}`);
+  const outline = await w.page.locator("[data-item-page] [data-outline]").isVisible();
+  need(!outline, "the outline shows beside a page the panel narrowed");
   const m = await w.measure();
   need(m.viewer?.kind === "diff" && m.viewer.width > 0, "the panel is not on screen with a diff");
   need(m.column > 0, "the page column has no width");
-  return m;
+  await w.shot();
+  await w.page.keyboard.press("Escape");
+  await until(() => w.page.locator("[data-viewer]").count(), (n) => n === 0, "the panel after Esc");
+  return { ...m, path, outline };
 }
 
 async function panelShot(w) {
@@ -170,26 +240,181 @@ async function narrow(w) {
   return w.measure();
 }
 
+/** Selects words in one place on an item's page, presses C, types and confirms, and answers the new chain. */
+async function commentOn(w, item, scope, words, text) {
+  const before = (await w.ui.item(w.review, item)).chains.map((chain) => chain.n);
+  await selectIn(w.page, scope, words);
+  await w.page.keyboard.press("c");
+  const box = w.page.locator("[data-chain-box]");
+  await box.waitFor({ timeout: 5000 });
+  await w.page.keyboard.type(text);
+  await w.page.keyboard.press("Control+Enter");
+  await box.waitFor({ state: "detached", timeout: 10_000 });
+  const chains = await until(() => w.ui.item(w.review, item).then((view) => view.chains), (all) => all.some((chain) => !before.includes(chain.n)), "the new chain on the server");
+  return chains.find((chain) => !before.includes(chain.n));
+}
+
+async function commentOnWhy(w) {
+  await w.openItem(PLAIN);
+  const { content } = await w.ui.item(w.review, PLAIN);
+  const words = content.why.split(". ")[1].replace(/\.$/, "");
+  const chain = await commentOn(w, PLAIN, "[data-item-why]", words, "Say which review settled this.");
+  need(chain.anchor.kind === "section" && chain.anchor.section === "why", `the chain is stored about ${JSON.stringify(chain.anchor)}`);
+  await w.page.locator(`[data-chain-margin] [data-margin-chain="${chain.n}"]`).waitFor({ timeout: 5000 });
+  await w.settled();
+  const level = await until(
+    () =>
+      w.page.evaluate(
+        ([n, words]) => {
+          const walker = document.createTreeWalker(document.querySelector("[data-item-page] [data-item-why]"), NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+            const at = node.data.indexOf(words);
+            if (at === -1) continue;
+            const range = document.createRange();
+            range.setStart(node, at);
+            range.setEnd(node, at + words.length);
+            return Math.round(document.querySelector(`[data-margin-chain="${n}"]`).getBoundingClientRect().top - range.getClientRects()[0].top);
+          }
+          return null;
+        },
+        [chain.n, words],
+      ),
+    (px) => px === 0,
+    "how far the card in the margin sits from its quote's first line",
+  );
+  return { ...(await w.measure()), chain: { n: chain.n, section: chain.anchor.section, level } };
+}
+
+async function diveInSteps(w) {
+  await w.openItem(QUESTION);
+  const { content } = await w.ui.item(w.review, QUESTION);
+  const words = content.steps.do.at(-1).replace(/\.$/, "");
+  const started = w.t3.started().length;
+  await selectIn(w.page, '[data-section="steps"]', words);
+  await w.page.keyboard.press("d");
+  const dive = await until(() => w.ui.item(w.review, QUESTION).then((item) => item.dives.find((d) => d.section === "steps" && d.quote === words)), (d) => d !== undefined, "the dive on the server");
+  const row = w.page.locator(`[data-item-page] [data-section="steps"] [data-dive-row="${dive.n}"]`);
+  await row.waitFor({ timeout: 10_000 });
+  const thread = await until(async () => w.t3.started().slice(started).at(-1)?.thread, (t) => t !== undefined, "the dive's thread in T3");
+  const told = cliJson({ ...w.env, T3CODE_THREAD_ID: thread }, ["context", w.review], { app });
+  const said = told.result.data?.dive;
+  need(told.code === 0 && said?.section === "steps" && said.sectionHeading === "See it yourself", `review context for the dive says ${JSON.stringify(said ?? told.result)}`);
+  await row.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  await w.settled();
+  return { ...(await w.measure()), dive: { n: dive.n, section: said.section, heading: said.sectionHeading } };
+}
+
+async function oldAnchors(w) {
+  const { content } = await w.ui.item(w.review, COSTLY);
+  need(content.open.length === 0, `${COSTLY} has questions, so Needs you is still on its page`);
+  const { chain: risk } = await w.ui.startChain(w.review, { about: { kind: "section", item: COSTLY, section: "risk", quote: content.cons[0] }, text: "Name 403 and 429 too." });
+  const { chain: gone } = await w.ui.startChain(w.review, { about: { kind: "section", item: COSTLY, section: "needs", quote: "Should 403 have its own words?" }, text: "This was asked before." });
+  await w.openItem(COSTLY);
+  for (const n of [risk, gone]) await w.page.locator(`[data-chain-margin] [data-margin-chain="${n}"]`).waitFor({ timeout: 5000 });
+  await w.settled();
+  const read = () =>
+    w.page.evaluate(
+      ([risk, gone]) => {
+        const top = (el) => Math.round(el.getBoundingClientRect().top);
+        const card = (n) => document.querySelector(`[data-margin-chain="${n}"]`);
+        return {
+          risk: top(card(risk)) - top(document.querySelector('[data-item-page] [data-section="risk"]')),
+          gone: top(card(gone)) - top(document.querySelector("[data-item-page] [data-comments]")),
+          line: card(gone).querySelector("[data-chain-gone]")?.textContent.trim() ?? null,
+          riskGone: card(risk).querySelector("[data-chain-gone]") !== null,
+        };
+      },
+      [risk, gone],
+    );
+  const at = await until(read, (r) => r.risk === 0 && r.gone >= 0 && r.line === "The section this was about is no longer on the page." && !r.riskGone, "the chain by the costs row and the chain whose section is gone");
+  await w.page.locator(`[data-margin-chain="${gone}"]`).evaluate((el) => el.scrollIntoView({ block: "center" }));
+  await w.settled();
+  return { ...(await w.measure()), anchors: at };
+}
+
+/** The core's own rules for J, K, N and A, bundled from this checkout. */
+async function walkRules() {
+  const dir = join(root, "dist", "reading");
+  await build({ entryPoints: [join(root, "src", "core", "machines.ts")], outdir: dir, outExtension: { ".js": ".mjs" }, bundle: true, format: "esm", platform: "node", target: "node22", logLevel: "error" });
+  return import(`${pathToFileURL(join(dir, "machines.mjs")).href}?${Date.now()}`);
+}
+
+async function keysLight(w) {
+  const { walkOrder, nextUnreviewed } = await walkRules();
+  const order = async () => {
+    const [view, prefs] = await Promise.all([w.ui.view(w.review), w.ui.call("GET", "/v1/ui/prefs")]);
+    return walkOrder(view.items, view.path, prefs.inOrder);
+  };
+  const shown = () => w.page.locator("[data-item-page]").getAttribute("data-item-page");
+  const landed = [];
+  const lands = async (key, want) => {
+    await until(shown, (id) => id === want, `the item after ${key}, which the rules name ${want}`);
+    await w.settled();
+    landed.push([key, want]);
+  };
+  await w.openItem((await order())[0].id);
+  for (const key of ["j", "k", "n"]) {
+    const items = await order();
+    const here = await shown();
+    const at = items.findIndex((item) => item.id === here);
+    const want = key === "j" ? items[at + 1] : key === "k" ? items[at - 1] : nextUnreviewed(items, here);
+    need(at !== -1 && want != null, `the rules name no item for ${key.toUpperCase()} from ${here}`);
+    await w.page.keyboard.press(key);
+    await lands(key.toUpperCase(), want.id);
+  }
+  const approving = await shown();
+  await w.page.keyboard.press("a");
+  await until(() => w.ui.item(w.review, approving).then((item) => item.approval.state), (state) => state === "approved", `${approving} approved after A`);
+  const after = nextUnreviewed(await order(), approving);
+  need(after !== null, "the rules name no item after A");
+  await lands("A", after.id);
+  const outline = w.page.locator("[data-item-page] [data-outline] [data-outline-to]", { hasText: /^Evidence$/ });
+  await outline.click();
+  const evidence = await until(
+    () =>
+      w.page.evaluate(() => {
+        const s = document.querySelector("[data-page-scroll]");
+        const end = s.scrollTop + s.clientHeight >= s.scrollHeight - 1;
+        return { px: Math.round(document.querySelector('[data-item-page] [data-section="evidence"]').getBoundingClientRect().top - s.getBoundingClientRect().top), end };
+      }),
+    (r) => Math.abs(r.px - OUTLINE_LINE) <= 1 || (r.end && r.px >= 0),
+    "Evidence at the top of the scroller after the outline's press",
+  );
+  const current = await until(() => outline.getAttribute("aria-current"), (c) => c === "location", "the outline's mark on Evidence");
+  return { ...(await w.measure()), landed, evidence, current };
+}
+
+
 /**
  * The walk, in the order it runs. A row is a scenario: the screenshot's name, the reading rules it is held to, the window
  * it runs in when that differs from the user's, and the function that drives the page there and returns its measures.
  * The function throws when the scenario's own check fails.
  *
- * Every scenario shares one server, which keeps the open folds and the comments. So a scenario that opens a fold or
- * comments comes after every scenario that reads its item, and the timing runs before them all.
+ * Every scenario shares one server, which keeps the open folds, the approvals and the comments. So a scenario that opens
+ * a fold or comments comes after every scenario that reads its item, and the timing runs before them all. The keys come
+ * before the comments and dives too, which leave A no unreviewed item to land on.
  */
 const SCENARIOS = [
   { slug: "question-first-screen", rules: ITEM_RULES, run: questionFirstScreen },
   { slug: "question-item", rules: ITEM_RULES, run: questionItem },
-  { slug: "plain-item", rules: ITEM_RULES, run: plainItem },
-  { slug: "no-picture-item", rules: ITEM_RULES, run: noPictureItem },
+  { slug: "plain-item", rules: [...ITEM_RULES, "why"], run: plainItem },
+  // The banners above this item's head are drawn as they were, in a size of their own, so its first screen is held to no
+  // count of sizes.
+  { slug: "no-picture-item", rules: ["lead", "line", "why", "sideways"], run: noPictureItem },
+  { slug: "no-evidence", rules: ITEM_RULES, run: noEvidence },
+  { slug: "old-item", rules: ["lead", "sideways"], run: oldItem },
   { slug: "light", rules: ITEM_RULES, scheme: "light", run: light },
   { slug: "narrow", rules: ITEM_RULES, width: 1280, run: narrow },
   { slug: "overview-end", rules: ["sideways"], run: overviewEnd },
-  { slug: "panel-diff", rules: ["sideways"], run: panelDiff },
+  { slug: "keys-light", rules: ["sideways"], scheme: "light", run: keysLight },
+  { slug: "panel", rules: ["sideways"], run: panel },
   { slug: "panel-shot", rules: ["sideways"], run: panelShot },
   { slug: "comments", rules: ["sideways"], run: comments },
+  { slug: "comment-on-why", rules: ["sideways"], run: commentOnWhy },
+  { slug: "dive-in-steps", rules: ["sideways"], run: diveInSteps },
+  { slug: "old-anchors", rules: ["sideways"], run: oldAnchors },
 ];
+
 const TIMING = "next-item";
 const misnamed = SCENARIOS.flatMap((s) => s.rules.filter((rule) => !RULES.includes(rule)).map((rule) => `${s.slug} names the rule ${rule}`));
 if (misnamed.length > 0) throw new Error(`${misnamed.join("; ")}. The rules are ${RULES.join(", ")}.`);
@@ -222,9 +447,9 @@ const collect = (page) =>
       texts.push({ top: r.top, bottom: r.bottom, px: parseFloat(getComputedStyle(node.parentElement).fontSize), words: text.split(/\s+/).length });
     }
 
-    const paragraph = root.querySelector("[data-item-summary]");
-    let firstParagraph = null;
-    if (paragraph !== null) {
+    /** A paragraph's characters as the page lays them out, with its size and width, or null when the page has none. */
+    const laidOut = (paragraph) => {
+      if (paragraph === null) return null;
       const chars = [];
       const inside = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
       for (let node = inside.nextNode(); node !== null; node = inside.nextNode()) {
@@ -235,8 +460,10 @@ const collect = (page) =>
           if (r !== undefined && r.height > 0) chars.push({ ch: node.data[i], top: r.top, height: r.height });
         }
       }
-      firstParagraph = { chars, px: parseFloat(getComputedStyle(paragraph).fontSize), widthPx: Math.round(paragraph.getBoundingClientRect().width) };
-    }
+      return { chars, px: parseFloat(getComputedStyle(paragraph).fontSize), widthPx: Math.round(paragraph.getBoundingClientRect().width) };
+    };
+    const firstParagraph = laidOut(root.querySelector("[data-item-summary]"));
+    const why = laidOut(root.querySelector("[data-item-why]"));
 
     const name = (el) => (el.matches("h1") ? "title" : el.matches("[data-item-tags]") ? "tags" : el.matches("[data-item-written]") ? "written" : el.matches("[data-comments]") ? "comments" : el.dataset.section);
     const headingOf = (el) => {
@@ -259,6 +486,7 @@ const collect = (page) =>
       blocks,
       texts,
       firstParagraph,
+      why,
       sideways: scroller.scrollWidth > scroller.clientWidth + 1 || document.documentElement.scrollWidth > innerWidth + 1,
       viewer: viewer === null ? null : { kind: viewer.dataset.viewer, width: Math.round(viewer.getBoundingClientRect().width) },
       background: getComputedStyle(document.querySelector("[data-review-page]")).backgroundColor,
@@ -268,12 +496,14 @@ const collect = (page) =>
 
 /** What the page shows now, as reading.json records it. */
 async function measure(page) {
-  const { texts, firstParagraph, view, ...rest } = await collect(page);
+  const { texts, firstParagraph, why, view, ...rest } = await collect(page);
   const screen = screenOf(texts, view);
+  const lined = (p) => (p === null ? null : { px: p.px, widthPx: p.widthPx, lines: linesOf(p.chars).map((line) => line.length) });
   return {
     ...rest,
     view: { width: view.width, height: view.height, scrollTop: view.scrollTop, scrollHeight: view.scrollHeight },
-    firstParagraph: firstParagraph === null ? null : { px: firstParagraph.px, widthPx: firstParagraph.widthPx, lines: linesOf(firstParagraph.chars).map((line) => line.length) },
+    firstParagraph: lined(firstParagraph),
+    why: lined(why),
     wordsInView: screen.words,
     sizes: screen.sizes,
   };
@@ -382,8 +612,15 @@ const browser = await chromium.launch();
 const record = { at: new Date().toISOString(), commit: git(app, "rev-parse", "--short", "HEAD"), dirty: git(app, "status", "--porcelain", "--untracked-files=no") !== "", window: WINDOW, assert, scenarios: {}, nextItem: null };
 const problems = [];
 
-/** A page of its own for one scenario, opened on the review's overview. */
-async function openWalk(row) {
+const ui = uiClient(server);
+const t3 = fakeT3(seed.state);
+const env = runEnv(seed.home, seed.state);
+
+/**
+ * A page of its own for one scenario, opened on the review's overview. `file` is where its screenshot goes, which a
+ * scenario can take itself with `shot` when the moment to keep is before its last step.
+ */
+async function openWalk(row, file = null) {
   const context = await browser.newContext({ viewport: { width: row.width ?? WINDOW.width, height: WINDOW.height }, deviceScaleFactor: WINDOW.scale, colorScheme: row.scheme ?? WINDOW.scheme });
   const page = await context.newPage();
   const logged = [];
@@ -392,7 +629,13 @@ async function openWalk(row) {
   await page.goto(server.url);
   await page.locator(`[data-review-card="${seed.review}"] [data-card-open]`).click({ timeout: 30_000 });
   await page.locator("[data-page-scroll] [data-overview]").waitFor();
-  return { context, page, logged, walk: { page, openItem: (id) => openItem(page, id), measure: () => measure(page), settled: () => settled(page) } };
+  const opened = { context, page, logged, shot: false };
+  const shot = async () => {
+    await page.screenshot({ path: file });
+    opened.shot = true;
+  };
+  opened.walk = { page, ui, t3, env, review: seed.review, openItem: (id) => openItem(page, id), measure: () => measure(page), settled: () => settled(page), shot };
+  return opened;
 }
 
 try {
@@ -400,7 +643,7 @@ try {
     let opened = null;
     try {
       opened = await openWalk({});
-      const { items } = await uiClient(server).view(seed.review);
+      const { items } = await ui.view(seed.review);
       const samples = await timeNext(opened.page, items.length);
       record.nextItem = { samples, median: median(samples) };
       console.log(`median next-item ${Math.round(record.nextItem.median)} ms`);
@@ -416,9 +659,9 @@ try {
     const file = join(out, `${row.slug}.png`);
     let opened = null;
     try {
-      opened = await openWalk(row);
+      opened = await openWalk(row, file);
       const measures = await row.run(opened.walk);
-      await opened.page.screenshot({ path: file });
+      if (!opened.shot) await opened.page.screenshot({ path: file });
       const threw = opened.logged.filter((line) => !line.startsWith("warning"));
       need(threw.length === 0, `the window logged ${[...new Set(threw)].join(" | ")}`);
       const rules = rulesOf(measures, row.rules);

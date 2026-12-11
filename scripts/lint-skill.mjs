@@ -325,7 +325,7 @@ if (turnFormatters.every((format) => typeof format === "function")) {
   // a dive's number, an item's id and a question's number. So a first line the app starts to send can't go untaught, and
   // review-loop.md's tables can't keep one that is gone. The rounds' first lines, of each kind, have a table of their own, then the dives', the Asks' and the disposable thread's.
   const to = { review: "<id>", dive: "<n>" };
-  const first = { ...to, item: "<item>", sectionHeading: "Summary", quote: "words", diff: null, parentTopic: null, previous: null, cli: null, home: null };
+  const first = { ...to, item: "<item>", sectionHeading: "What it does", quote: "words", diff: null, parentTopic: null, previous: null, cli: null, home: null };
   const ordinal = { review: to.review, round: "<n>", cli: null, home: null };
   const roundMessages = [
     formatRoundMessage({ ...ordinal, kind: "changes", chains: 2 }),

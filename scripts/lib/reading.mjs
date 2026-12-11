@@ -3,7 +3,7 @@
 
 /** The blocks that must lead an item's page, in this order, right after its title. */
 export const LEAD = ["summary", "why", "evidence"];
-/** The characters a line of the item's first paragraph may run, every line but its last. */
+/** The characters a line of the item's what and its why may run, every line but the last. */
 export const LINE = { min: 55, max: 80 };
 /** The most font sizes the first screen may use. */
 export const MAX_SIZES = 5;
@@ -53,11 +53,20 @@ export function afterTitle(blocks) {
 }
 
 /** The reading rules a scenario can name. */
-export const RULES = ["lead", "line", "sizes", "sideways"];
+export const RULES = ["lead", "line", "why", "sizes", "sideways"];
+
+/** Whether a paragraph's lines, as counts of characters, run within LINE on every line but the last. */
+function lineRule(lines, name) {
+  if (lines.length === 0) return { holds: false, says: `the page has no ${name}` };
+  const full = lines.length === 1 ? lines : lines.slice(0, -1);
+  const [least, most] = [Math.min(...full), Math.max(...full)];
+  const holds = most <= LINE.max && (lines.length === 1 || least >= LINE.min);
+  return { holds, says: `the ${name} runs ${least === most ? most : `${least} to ${most}`} characters a line, against ${LINE.min} to ${LINE.max}` };
+}
 
 /**
  * Each reading rule this scenario names, as `{ rule, holds, says }`. `m` is a scenario's measures: `blocks`, `view`,
- * `firstParagraph`, `sizes` and `sideways`.
+ * `firstParagraph`, `why`, `sizes` and `sideways`.
  */
 export function rulesOf(m, names) {
   const sizes = Object.keys(m.sizes).map(Number).sort((a, b) => a - b);
@@ -73,12 +82,10 @@ export function rulesOf(m, names) {
       };
     },
     line() {
-      const lines = m.firstParagraph?.lines ?? [];
-      if (lines.length === 0) return { holds: false, says: "the page has no first paragraph" };
-      const full = lines.length === 1 ? lines : lines.slice(0, -1);
-      const [least, most] = [Math.min(...full), Math.max(...full)];
-      const holds = most <= LINE.max && (lines.length === 1 || least >= LINE.min);
-      return { holds, says: `the first paragraph runs ${least === most ? most : `${least} to ${most}`} characters a line, against ${LINE.min} to ${LINE.max}` };
+      return lineRule(m.firstParagraph?.lines ?? [], "first paragraph");
+    },
+    why() {
+      return lineRule(m.why?.lines ?? [], "why");
     },
     sizes() {
       return { holds: sizes.length <= MAX_SIZES, says: `the first screen has ${sizes.length} font sizes (${sizes.join(", ")} px), against at most ${MAX_SIZES}` };

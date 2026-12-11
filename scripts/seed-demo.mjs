@@ -412,7 +412,7 @@ t3.setFail(false);
 // In a thread that owns a branch cut from the tip as it now is, which verify:2 commits to and merges.
 await start("dashboard-loading-and-failure", "The message says retry and there's nothing to press. Add the button.");
 
-// A dive that landed. The user selected the cost under Risk, and the agent answered from the code at the tip, in the dive's
+// A dive that landed. The user selected the cost under What it costs, and the agent answered from the code at the tip, in the dive's
 // own thread.
 const cost = "Worst case, a failure takes 4.2 s longer to show.";
 const { dive } = await ui.startDive(id, { kind: "section", item: "retry-with-backoff", section: "risk", quote: cost });
