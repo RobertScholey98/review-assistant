@@ -5,6 +5,7 @@ import { SubmitKey } from "@/components/ui/kbd";
 import { OverlayPanel, PopoverFooter } from "@/components/ui/popover";
 import { Textarea } from "@/components/ui/textarea";
 import { Hint } from "@/components/ui/tooltip";
+import { Truncate } from "@/components/ui/truncate";
 import { cn } from "cn";
 import { CHAIN_STATE_LABEL } from "../core/machines";
 import { type AddedSection, type ChainAnchor, type ChainEntry, type ChainN, type ChainView, type DisposableThread, type ItemId, type ItemView, type ReviewView, type RoundN, type SectionId, type UserAction } from "../core/types";
@@ -252,7 +253,7 @@ function WordsBox({
   // The one button a chain's empty box leaves on. A press that took the focus from the box would shrink it to one line
   // and move the button out from under the pointer before the click, so the focus stays in the box.
   const discussing = (
-    <Button variant="ghost" disabled={!can.discuss} onMouseDown={(e: MouseEvent) => e.preventDefault()} onClick={() => void send("discuss")} className={cn(!footer && !body && "mr-auto", body && "text-base")} data-chain-discuss>
+    <Button variant="ghost" size={body ? "body" : "default"} disabled={!can.discuss} onMouseDown={(e: MouseEvent) => e.preventDefault()} onClick={() => void send("discuss")} className={cn(!footer && !body && "mr-auto")} data-chain-discuss>
       {discussLabel}
     </Button>
   );
@@ -269,14 +270,14 @@ function WordsBox({
       {keyed(
         "ask",
         "Ask",
-        <Button variant="outline" disabled={!can.ask} aria-keyshortcuts={CONFIRM.ask.keys} onClick={() => void send("ask")} className={cn(body && "text-base")} data-chain-ask>
+        <Button variant="outline" size={body ? "body" : "default"} disabled={!can.ask} aria-keyshortcuts={CONFIRM.ask.keys} onClick={() => void send("ask")} data-chain-ask>
           Ask
         </Button>,
       )}
       {keyed(
         "request",
         "Request change",
-        <Button disabled={!can.request} aria-keyshortcuts={CONFIRM.request.keys} onClick={() => void send("request")} className={cn(body && "text-base")} data-chain-confirm>
+        <Button size={body ? "body" : "default"} disabled={!can.request} aria-keyshortcuts={CONFIRM.request.keys} onClick={() => void send("request")} data-chain-confirm>
           Request change
         </Button>,
       )}
@@ -559,9 +560,9 @@ function Entry({ entry, note = null, answers = null, quote = null, round = null 
   const tag = entryTag(entry);
   const clock = clockOf(entry.at);
   return (
-    <div className={cn("flex min-w-0 items-start gap-2.5", mine && "flex-row-reverse")} data-chain-entry={entry.kind}>
+    <div className={cn("flex min-w-0 items-start gap-3", mine && "flex-row-reverse")} data-chain-entry={entry.kind}>
       {entry.kind === "reply" && <Face by={entry.by.kind} />}
-      <div className={cn("grid max-w-[min(80%,66ch)] min-w-0 gap-1", mine ? "justify-items-end" : "justify-items-start")}>
+      <div className={cn("grid max-w-bubble min-w-0 gap-1", mine ? "justify-items-end" : "justify-items-start")}>
         <p className="sr-only">
           <span data-chain-who>
             {entryWho(entry)}
@@ -578,13 +579,11 @@ function Entry({ entry, note = null, answers = null, quote = null, round = null 
           </time>
           {note !== null && <span className={note === "not sent" ? "text-danger" : undefined}>{note}</span>}
         </div>
-        <div className={cn("grid max-w-full min-w-0 gap-2 px-3 py-2 text-base/relaxed", mine ? "mine-wash rounded-[14px_4px_14px_14px]" : "rounded-[4px_14px_14px_14px] bg-muted")}>
+        <div className={cn("grid max-w-full min-w-0 gap-2 px-3 py-2 text-base/relaxed", mine ? "mine-wash rounded-xl rounded-tr-sm" : "rounded-xl rounded-tl-sm bg-muted")}>
           {answers !== null && (
             <p className="flex min-w-0 items-center gap-1.5 text-xs text-fg-muted" data-chain-answers>
               <Reply aria-hidden className="size-3 shrink-0" />
-              <span className="min-w-0 truncate">
-                {answers.kind === "reply" ? entryName(answers) : "Your comment"}: {quoteLine(answers.text)}
-              </span>
+              <Truncate>{`${answers.kind === "reply" ? entryName(answers) : "Your comment"}: ${quoteLine(answers.text)}`}</Truncate>
             </p>
           )}
           {quote}
@@ -610,7 +609,7 @@ const noteOf = (chain: ChainView, entry: ChainEntry): string | null => (entry.ki
 function ChainQuote({ anchor }: { anchor: ChainAnchor }) {
   if (aboutWhole(anchor)) return null;
   return (
-    <div className="grid min-w-0 gap-1 border-l-2 border-border-strong pl-2.5">
+    <div className="grid min-w-0 gap-1 border-l-2 border-border-strong pl-3">
       {anchor.kind === "diff" && <FromDiff spot={anchor.diff} />}
       {anchor.kind === "section" && anchor.section === "needs" && <p className="text-xs font-semibold text-fg-muted">The agent's question</p>}
       <blockquote className="min-w-0 whitespace-pre-line text-fg-muted wrap-anywhere" data-chain-quote>
@@ -805,7 +804,7 @@ function ChainFoot({ chain, mine, onReply }: { chain: ChainView; mine: boolean; 
   const answering = chain.ask?.status.kind === "working";
   return (
     <>
-      <div className={cn("grid min-w-0 gap-1.5", mine ? "justify-items-end" : "justify-items-start pl-9.5")}>
+      <div className={cn("grid min-w-0 gap-1.5", mine ? "justify-items-end" : "justify-items-start pl-10")}>
         <ChainHead chain={chain} heading={<h3 className="sr-only">{chainName(chain)}</h3>}>
           {onReply !== null && (
             <Button variant="ghost" size="xs" aria-label={`Reply to the ${chainName(chain)}`} onClick={onReply} data-chain-reply>
@@ -825,9 +824,9 @@ function ChainFoot({ chain, mine, onReply }: { chain: ChainView; mine: boolean; 
         <AlsoChanged chain={chain} />
       </div>
       {answering && (
-        <div className="flex min-w-0 items-start gap-2.5" data-chain-answering>
+        <div className="flex min-w-0 items-start gap-3" data-chain-answering>
           <Face by="ask" flush />
-          <div className="max-w-[min(80%,66ch)] min-w-0 rounded-[4px_14px_14px_14px] bg-muted px-3 py-2">
+          <div className="max-w-bubble min-w-0 rounded-xl rounded-tl-sm bg-muted px-3 py-2">
             <AskLine chain={chain} />
           </div>
         </div>
@@ -919,7 +918,7 @@ function WholeComments({ about, chains: all, shown, goneDives = [] }: { about: E
           {replying !== null && (
             <div className="flex min-w-0 items-center gap-1.5 text-xs text-fg-muted" data-comments-replying={replying.n}>
               <Reply aria-hidden className="size-3 shrink-0" />
-              <span className="min-w-0 flex-1 truncate">Replying to your comment: {quoteLine(replying.entries[0]?.text ?? "")}</span>
+              <Truncate className="flex-1">{`Replying to your comment: ${quoteLine(replying.entries[0]?.text ?? "")}`}</Truncate>
               <Hint label="Stop replying" shortcut="Esc" side="top" align="end">
                 <Button variant="ghost" size="icon-xs" aria-label="Stop replying" onClick={() => point(null, "keep")}>
                   <X aria-hidden />

@@ -242,6 +242,11 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
   background-color: color-mix(in oklab, var(--accent) 20%, var(--card));
 }
 
+/* A bubble of a chain's conversation: at most four fifths of its column, and never past a comfortable line. */
+@utility max-w-bubble {
+  max-width: min(80%, 66ch);
+}
+
 /* A table of two columns: a name as wide as it needs, up to two fifths, then what is said about it. */
 @utility grid-facts {
   grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);

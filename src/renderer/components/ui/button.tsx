@@ -33,6 +33,8 @@ const buttonVariants = cva(
         "icon-xs": "size-6 [&_svg:not([class*='size-'])]:size-3.5",
         // As tall as the strip it ends, as the held strip's Resume live is.
         strip: "h-full gap-1.5 px-4 text-sm [&_svg:not([class*='size-'])]:size-3",
+        // A button among words drawn at the page's body size, as in the box at the foot of Comments.
+        body: "h-8 gap-1.5 px-3 text-base [&_svg:not([class*='size-'])]:size-4",
         // A 24 px action that names itself, as a list row's hover action does.
         xs: "h-6 gap-1 px-1.5 text-xs font-normal [&_svg:not([class*='size-'])]:size-3.5",
         // One of a short list of answers to pick from: as wide as the list, left-aligned, and as tall as its words,
