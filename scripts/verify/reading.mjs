@@ -751,6 +751,431 @@ async function keysLight(w) {
   return { ...m, landed, evidence, current };
 }
 
+// ---- comments as a conversation ----
+
+/** The words the conversation lanes say on the plain item, and what its Ask thread answers. */
+const TALK = {
+  request: "Draw the header with the card's own padding.",
+  question: "Why not keep the old header for dialogs?",
+  answer: "Dialogs draw their own header since round 2, so `CardHeader` has no caller there.",
+  later: "And say so in the summary.",
+  draftAsked: "Words for the question, not sent.",
+  draftRequested: "Words for the request, not sent.",
+  afterApproval: "One more thing: name the dialog file.",
+};
+
+/** An item's Comments, or the overview's. */
+const commentsOn = (w, about = "item") => w.page.locator(`[data-comments="${about}"]`);
+
+/**
+ * The conversation as the user reads it, top to bottom: each entry's chain, kind, words, who a screen reader hears, the
+ * side its bubble sits on, what its head says, the time it was written, and the entry it says it answers.
+ */
+const talkOf = (comments) =>
+  comments.evaluate((root) => {
+    const list = root.querySelector("[data-comments-list]");
+    if (list === null) return [];
+    const frame = list.getBoundingClientRect();
+    return [...list.querySelectorAll("[data-entry-chain]")].map((li) => {
+      const entry = li.querySelector("[data-chain-entry]");
+      const bubble = entry.querySelector("[data-chain-text]").parentElement.getBoundingClientRect();
+      return {
+        chain: Number(li.dataset.entryChain),
+        kind: entry.dataset.chainEntry,
+        text: entry.querySelector("[data-chain-text]").textContent,
+        who: entry.querySelector("[data-chain-who]").textContent,
+        side: frame.right - bubble.right < bubble.left - frame.left ? "right" : "left",
+        head: [...entry.querySelector("[data-chain-head]").children].map((part) => part.textContent),
+        at: entry.querySelector("time")?.dateTime ?? null,
+        answers: entry.querySelector("[data-chain-answers]")?.textContent ?? null,
+      };
+    });
+  });
+
+/** The side of the conversation an element sits on. */
+async function sideIn(comments, el) {
+  const list = await comments.locator("[data-comments-list]").elementHandle();
+  return el.evaluate((node, frame) => {
+    const [a, b] = [frame.getBoundingClientRect(), node.getBoundingClientRect()];
+    return a.right - b.right < b.left - a.left ? "right" : "left";
+  }, list);
+}
+
+/** The font sizes of the words Comments draws: its entries, their heads, its lines and buttons, and the box with what it holds. */
+const sizesIn = (comments) =>
+  comments.evaluate((root) => {
+    const parts = [...root.querySelectorAll("[data-comments-list], [data-comments-new], [data-comments-empty-note]")];
+    const sizes = new Set(parts.flatMap((part) => [...part.querySelectorAll("textarea")].map((box) => parseFloat(getComputedStyle(box).fontSize))));
+    for (const part of parts) {
+      const walker = document.createTreeWalker(part, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        if (node.data.trim() === "" || node.parentElement.closest(".sr-only") !== null || node.parentElement.getClientRects().length === 0) continue;
+        sizes.add(parseFloat(getComputedStyle(node.parentElement).fontSize));
+      }
+    }
+    return [...sizes].sort((a, b) => a - b);
+  });
+
+/** Holds the Comments of an item to the page's two body sizes, 14 px and 12 px, and answers the sizes it draws. */
+async function bodySizes(comments) {
+  const sizes = await sizesIn(comments);
+  need(sizes.every((px) => px === 12 || px === 14), `Comments draws words at ${sizes.join(", ")} px, not only 12 and 14`);
+  return sizes;
+}
+
+/** Types `text` in the box at the foot of Comments and confirms it with `chord`, and answers the chain it started on `item`, from the server. */
+async function startInBox(w, comments, item, text, chord) {
+  const before = (await w.ui.item(w.review, item)).chains.map((chain) => chain.n);
+  const words = comments.locator("[data-comments-new] [data-chain-words]");
+  await words.scrollIntoViewIfNeeded();
+  await words.fill(text);
+  await words.press(chord);
+  await until(() => words.inputValue(), (value) => value === "", "the box once its words are taken");
+  const chains = await until(() => w.ui.item(w.review, item).then((view) => view.chains), (all) => all.some((chain) => !before.includes(chain.n)), "the new chain on the server");
+  return chains.find((chain) => !before.includes(chain.n)).n;
+}
+
+/** Presses Reply under chain `n`'s last entry, and waits for the box to point at it with the caret in it. */
+async function replyTo(comments, n) {
+  await comments.locator(`[data-chain-card="${n}"] [data-chain-reply]`).click();
+  await until(
+    () => comments.evaluate((root) => [root.querySelector("[data-comments-new]")?.dataset.commentsTo ?? null, document.activeElement?.closest("[data-comments-new]") != null]),
+    ([to, focused]) => to === String(n) && focused,
+    `the box pointed at chain ${n}, with the caret in it`,
+  );
+}
+
+/** The thread the fake T3 started after `count` starts. */
+const startedAfter = (w, count, what) => until(() => Promise.resolve(w.t3.started()), (all) => all.length > count, what, 30_000).then((all) => all[count]);
+
+/** Answers chain `n` as T3 thread `thread`, with the built CLI, and ends the thread's run. */
+function answerAs(w, thread, n, text) {
+  const out = cli({ ...w.env, T3CODE_THREAD_ID: thread }, ["reply", w.review, String(n), "--", text]);
+  need(out.code === 0, `review reply exited ${out.code}: ${out.stdout}${out.stderr}`);
+  w.t3.finish(thread);
+}
+
+/** The chains about the whole plain item, oldest first. */
+const wholeOn = async (w, item) => (await w.ui.item(w.review, item)).chains.filter((chain) => chain.anchor.kind === "item");
+
+/** Brings an element to the middle of the view and lets the page settle, for a screenshot of it. */
+async function centre(w, el) {
+  await el.evaluate((node) => node.scrollIntoView({ block: "center" }));
+  await w.settled();
+}
+
+/**
+ * An Ask about the whole item that T3 answers: the chain reads Waiting with one reply. This lane also runs against the
+ * page before the conversation, with --app, so it finds the chain by the hooks both pages have, and holds the sides only here.
+ */
+async function askAnswered(w) {
+  await w.openItem(NO_EVIDENCE);
+  const comments = commentsOn(w);
+  const starts = w.t3.started().length;
+  const n = await startInBox(w, comments, NO_EVIDENCE, "Does the skeleton show on a cached load?", "Alt+Enter");
+  const thread = (await startedAfter(w, starts, "the Ask's thread to start")).thread;
+  answerAs(w, thread, n, "No. A cached load draws the cards at once.");
+  const chain = comments.locator(`[data-comments-list] [data-chain-card="${n}"]`);
+  const replies = `[data-comments-list] [data-entry-chain="${n}"] [data-chain-entry="reply"], [data-comments-list] [data-chain-card="${n}"] [data-chain-entry="reply"]`;
+  const read = () => Promise.all([chain.locator("[data-chain-state]").innerText(), comments.locator(replies).count()]);
+  const ended = await until(read, ([state, count]) => state === "Waiting" && count === 1, "the chain once its Ask is answered", 30_000);
+  await centre(w, chain);
+  const conversation = app === root;
+  const talk = conversation ? await talkOf(comments) : null;
+  if (conversation) {
+    const sides = talk.filter((entry) => entry.chain === n).map((entry) => [entry.kind, entry.side]);
+    need(JSON.stringify(sides) === JSON.stringify([["ask", "right"], ["reply", "left"]]), `the question and its answer sit ${JSON.stringify(sides)}`);
+  }
+  return { ...(await w.measure()), chain: { n, state: ended[0], replies: ended[1] }, talk, sizes: conversation ? await bodySizes(comments) : null };
+}
+
+/** A comment confirmed with Ctrl+Enter in the box at the foot: on the right, Open, and the one request of the item's open round. */
+async function requestLane(w) {
+  await w.openItem(PLAIN);
+  const comments = commentsOn(w);
+  const n = await startInBox(w, comments, PLAIN, TALK.request, "Control+Enter");
+  const talk = await until(() => talkOf(comments), (all) => all.some((entry) => entry.chain === n), "the request in the conversation");
+  const entry = talk.find((one) => one.chain === n);
+  need(entry.kind === "request" && entry.side === "right" && entry.text === TALK.request, `the request reads ${JSON.stringify(entry)}`);
+  const card = comments.locator(`[data-chain-card="${n}"]`);
+  await until(() => card.locator("[data-chain-state]").innerText(), (state) => state === "Open", "the chain's state");
+  const line = await card.locator("[data-chain-open-round]").innerText();
+  need(line === "In the open round. Send changes sends it to the author.", `the line under the request reads ${line}`);
+  const open = (await w.ui.view(w.review)).rounds.open.filter((row) => row.item?.id === PLAIN).map((row) => row.chain);
+  need(JSON.stringify(open) === JSON.stringify([n]), `the open round lists ${JSON.stringify(open)} on the item`);
+  await centre(w, card);
+  return { ...(await w.measure()), talk, open, sizes: await bodySizes(comments) };
+}
+
+/** A question confirmed with Alt+Enter: the line that it is being answered stands on the left, and gives way to the answer there. */
+async function askingLane(w) {
+  await w.openItem(PLAIN);
+  const comments = commentsOn(w);
+  const starts = w.t3.started().length;
+  const n = await startInBox(w, comments, PLAIN, TALK.question, "Alt+Enter");
+  const answering = comments.locator(`[data-chain-card="${n}"] [data-chain-answering]`);
+  await until(() => answering.locator("[data-chain-ask-line]").innerText(), (text) => text === "Your question is being answered", "the line while the question is answered", 30_000);
+  const side = await sideIn(comments, answering.locator("[data-chain-ask-line]"));
+  need(side === "left", `the line that the question is being answered sits on the ${side}`);
+  await centre(w, comments.locator(`[data-chain-card="${n}"]`));
+  const m = await w.measure();
+  const sizes = await bodySizes(comments);
+  await w.shot();
+  const thread = (await startedAfter(w, starts, "the Ask's thread to start")).thread;
+  answerAs(w, thread, n, TALK.answer);
+  await until(() => answering.count(), (count) => count === 0, "the line once the answer lands");
+  const talk = await until(() => talkOf(comments), (all) => all.some((entry) => entry.chain === n && entry.kind === "reply"), "the answer in the conversation");
+  const answer = talk.find((entry) => entry.chain === n && entry.kind === "reply");
+  need(answer.side === "left" && answer.who === "Answer", `the answer reads ${JSON.stringify(answer)}`);
+  return { ...m, line: side, talk, sizes };
+}
+
+/** A reply to the older chain after the other's answer: the entries in time order, and each that follows the other chain names what it answers. */
+async function interleavedLane(w) {
+  await w.openItem(PLAIN);
+  const comments = commentsOn(w);
+  const [requested, asked] = await wholeOn(w, PLAIN);
+  need(requested !== undefined && asked !== undefined, "the plain item has no two chains about it as a whole");
+  await replyTo(comments, requested.n);
+  const words = comments.locator("[data-comments-new] [data-chain-words]");
+  await words.fill(TALK.later);
+  await words.press("Control+Enter");
+  const talk = await until(() => talkOf(comments), (all) => all.at(-1)?.text === TALK.later, "the reply to the older chain, last in the conversation");
+  const times = talk.map((entry) => Date.parse(entry.at));
+  need(times.every((t, i) => i === 0 || t >= times[i - 1]), `the entries are not in time order: ${JSON.stringify(talk.map((entry) => entry.at))}`);
+  const named = talk.map((entry) => [entry.text, entry.answers]);
+  const want = [
+    [TALK.request, null],
+    [TALK.question, null],
+    [TALK.answer.replace(/`/g, ""), null],
+    [TALK.later, `Your comment: ${TALK.request}`],
+  ];
+  need(JSON.stringify(named) === JSON.stringify(want), `the conversation reads ${JSON.stringify(named)}`);
+  need(JSON.stringify(talk.map((entry) => entry.side)) === JSON.stringify(["right", "right", "left", "right"]), `the sides read ${JSON.stringify(talk.map((entry) => entry.side))}`);
+  const heads = [talk[2].head.slice(0, -1), talk[3].head.slice(0, -1)];
+  need(JSON.stringify(heads) === JSON.stringify([["Answer"], ["You", "Change request"]]), `the heads of the answer and the reply read ${JSON.stringify(heads)}`);
+  const frame = await comments.evaluate((root) => [[...root.querySelectorAll("[data-comments-day]")].map((day) => day.textContent), root.querySelector("[data-comments-hint]")?.textContent ?? null]);
+  need(JSON.stringify(frame) === JSON.stringify([["Today"], "Ask is answered here. Request change joins the open round."]), `the day lines and the box's hint read ${JSON.stringify(frame)}`);
+  const to = await comments.locator("[data-comments-new]").getAttribute("data-comments-to");
+  need(to === null, `the box still points at chain ${to} once its reply is sent`);
+  await centre(w, comments.locator("[data-comments-list]"));
+  return { ...(await w.measure()), talk, sizes: await bodySizes(comments) };
+}
+
+/** Reply on one chain, then on the other, then back: each chain's words wait in the box for it, and Esc points the box back with the caret kept. */
+async function replyDrafts(w) {
+  await w.openItem(PLAIN);
+  const comments = commentsOn(w);
+  const [requested, asked] = await wholeOn(w, PLAIN);
+  const box = comments.locator("[data-comments-new]");
+  const words = box.locator("[data-chain-words]");
+  await replyTo(comments, asked.n);
+  await w.page.keyboard.type(TALK.draftAsked);
+  await replyTo(comments, requested.n);
+  need((await words.inputValue()) === "", "the box pointed at the other chain opens empty");
+  await w.page.keyboard.type(TALK.draftRequested);
+  await replyTo(comments, asked.n);
+  const back = await words.inputValue();
+  need(back === TALK.draftAsked, `the box pointed back at the question holds ${JSON.stringify(back)}`);
+  const label = await words.getAttribute("aria-label");
+  need(label === `Your next words on the comment "${TALK.question}"`, `the box is named ${label}`);
+  const replying = await box.locator(`[data-comments-replying="${asked.n}"]`).innerText();
+  await centre(w, box);
+  await w.shot();
+  const m = await w.measure();
+  await w.page.keyboard.press("Escape");
+  const pointed = await until(
+    () => box.evaluate((el) => [el.dataset.commentsTo ?? null, el.querySelector("[data-chain-words]").getAttribute("aria-label"), document.activeElement?.matches("[data-comments-new] [data-chain-words]") ?? false]),
+    ([to]) => to === null,
+    "the box after Esc",
+  );
+  need(pointed[1] === "A comment on the whole item" && pointed[2], `after Esc the box is ${JSON.stringify(pointed)}`);
+  await replyTo(comments, requested.n);
+  const kept = await words.inputValue();
+  need(kept === TALK.draftRequested, `the request's words after Esc read ${JSON.stringify(kept)}`);
+  return { ...m, replying, sizes: await bodySizes(comments) };
+}
+
+/** Approve under a chain's last entry reads Approved, with the focus on its Reply, and the user's next words clear it. */
+async function approveLane(w) {
+  await w.openItem(PLAIN);
+  const comments = commentsOn(w);
+  const [, asked] = await wholeOn(w, PLAIN);
+  const card = comments.locator(`[data-chain-card="${asked.n}"]`);
+  await card.locator("[data-chain-approve]").click();
+  await until(() => card.locator("[data-chain-state]").innerText(), (state) => state === "Approved", "the chain once approved");
+  const focus = await until(() => w.page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.tagName), (name) => name !== "BODY", "the focus once Approve goes");
+  need(focus === `Reply to the comment "${TALK.question}"`, `the focus is on ${focus} once Approve goes`);
+  await centre(w, card);
+  await w.shot();
+  const m = await w.measure();
+  await replyTo(comments, asked.n);
+  const words = comments.locator("[data-comments-new] [data-chain-words]");
+  await words.fill(TALK.afterApproval);
+  await words.press("Control+Enter");
+  const state = await until(() => comments.locator(`[data-chain-card="${asked.n}"] [data-chain-state]`).innerText(), (now) => now !== "Approved", "the chain once the user replied", 10_000);
+  return { ...m, after: state, sizes: await bodySizes(comments) };
+}
+
+/** A round and an Ask T3 refuses: each chain says so with Retry under its last entry, and each Retry sends again. */
+async function retryLane(w) {
+  await w.openItem(COSTLY);
+  const comments = commentsOn(w);
+  const requested = await startInBox(w, comments, COSTLY, "Say which errors keep their old words.", "Control+Enter");
+  w.t3.setFail(true);
+  let asked;
+  try {
+    asked = await startInBox(w, comments, COSTLY, "Does a timeout count as the server's problem?", "Alt+Enter");
+    await w.page.locator("[data-send-changes]").evaluate((el) => el.click());
+    await until(() => comments.locator(`[data-chain-card="${requested}"] [data-chain-round-line]`).count(), (n) => n === 1, "the request's round line", 30_000);
+    await until(() => comments.locator(`[data-chain-card="${asked}"] [data-chain-ask-retry]`).count(), (n) => n === 1, "the Ask's Retry", 30_000);
+  } finally {
+    w.t3.setFail(false);
+  }
+  const lines = await Promise.all([
+    comments.locator(`[data-chain-card="${requested}"] [data-chain-round-line]`).innerText(),
+    comments.locator(`[data-chain-card="${asked}"] [data-chain-ask-line]`).innerText(),
+  ]);
+  need(lines[0].startsWith("Round ") && lines[0].includes(" was not sent. ") && lines[1].startsWith("Your question didn't reach T3: "), `the chains read ${JSON.stringify(lines)}`);
+  const sides = [await sideIn(comments, comments.locator(`[data-chain-card="${requested}"] [data-chain-retry]`)), await sideIn(comments, comments.locator(`[data-chain-card="${asked}"] [data-chain-ask-retry]`))];
+  need(sides.every((side) => side === "right"), `the Retry buttons sit on the ${sides.join(" and ")}, under the user's words`);
+  await centre(w, comments.locator(`[data-chain-card="${requested}"]`));
+  await w.shot();
+  const m = await w.measure();
+  const sizes = await bodySizes(comments);
+  const [sent, started] = [w.t3.sent().length, w.t3.started().length];
+  await comments.locator(`[data-chain-card="${requested}"] [data-chain-retry]`).click();
+  await until(() => Promise.resolve(w.t3.sent().length + w.t3.started().length), (n) => n > sent + started, "the round sent again", 30_000);
+  const afterRound = w.t3.started().length;
+  await comments.locator(`[data-chain-card="${asked}"] [data-chain-ask-retry]`).click();
+  await startedAfter(w, afterRound, "the Ask's thread started again");
+  const focus = await w.page.evaluate(() => document.activeElement?.tagName ?? null);
+  need(focus !== "BODY" && focus !== null, `the focus fell to ${focus} once Retry went`);
+  return { ...m, lines, sizes };
+}
+
+/** Discuss in T3 on the empty box pointed at a chain: the chain says the thread is starting, then offers Open in T3. */
+async function discussLane(w) {
+  await w.openItem(NO_EVIDENCE);
+  const comments = commentsOn(w);
+  const [chain] = await wholeOn(w, NO_EVIDENCE);
+  need(chain !== undefined, "the item has no chain about it as a whole");
+  await replyTo(comments, chain.n);
+  const card = comments.locator(`[data-chain-card="${chain.n}"]`);
+  w.t3.setHold(["start"]);
+  try {
+    await comments.locator("[data-comments-new] [data-chain-discuss]").click();
+    await until(() => card.locator("[data-chain-discuss-line]").innerText(), (text) => text === "Starting a thread in T3", "the chain while T3 holds the start");
+  } finally {
+    w.t3.setHold([]);
+  }
+  const link = await until(() => card.locator("[data-chain-discuss-open]").getAttribute("href"), (href) => href?.startsWith("https://") === true, "Open in T3 once the thread has started", 30_000);
+  await centre(w, card);
+  return { ...(await w.measure()), link, sizes: await bodySizes(comments) };
+}
+
+/** The overview's Comments draws the same conversation, and a card in the margin keeps a long word, a code span and its quote inside its 320 px. */
+async function overviewAndCard(w) {
+  await w.page.locator("button[data-overview]").first().click();
+  const review = commentsOn(w, "review");
+  await review.waitFor();
+  const words = review.locator("[data-comments-new] [data-chain-words]");
+  await words.scrollIntoViewIfNeeded();
+  await words.fill("Split chapter 2 in two: the loading states, then the errors.");
+  await words.press("Control+Enter");
+  const talk = await until(() => talkOf(review), (all) => all.length > 0, "the request in the overview's conversation");
+  need(talk.at(-1).side === "right" && talk.at(-1).kind === "request", `the overview's conversation reads ${JSON.stringify(talk)}`);
+  await centre(w, review.locator("[data-comments-list]"));
+  await w.page.screenshot({ path: join(out, "overview-comments.png") });
+  const overviewSizes = await sizesIn(review);
+
+  const { content } = await openAndRead(w, NO_PICTURE);
+  const quote = content.summary.split(". ")[0].replace(/\.$/, "");
+  const long = "Rename-every-call-site-of-the-old-button-variant-before-this-lands-anywhere-else";
+  const chain = await commentOn(w, NO_PICTURE, "[data-item-summary]", quote, `Check ${long}.`);
+  const card = w.page.locator(`[data-chain-margin] [data-margin-chain="${chain.n}"]`);
+  await card.waitFor({ timeout: 5000 });
+  const starts = w.t3.started().length;
+  const cardWords = card.locator("[data-chain-words]");
+  await cardWords.fill("Which variant do the dialogs use?");
+  await cardWords.press("Alt+Enter");
+  const thread = (await startedAfter(w, starts, "the card's Ask thread to start")).thread;
+  answerAs(w, thread, chain.n, `The dialogs use \`ButtonVariantOutlineWithSpinnerAndNoLabelForIconOnlyUse\` and ${long}.`);
+  await until(() => card.locator("[data-chain-entry]").count(), (n) => n === 3, "the card's three entries", 30_000);
+  const overflow = () =>
+    card.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const out = [...el.querySelectorAll("*")].filter((node) => node.getClientRects().length > 0 && node.closest(".sr-only") === null).filter((node) => {
+        const b = node.getBoundingClientRect();
+        return b.width > 0 && (b.right > r.right + 0.5 || b.left < r.left - 0.5);
+      });
+      return { width: Math.round(r.width), out: out.map((node) => `${node.tagName.toLowerCase()}${node.dataset.chainEntry ? `[${node.dataset.chainEntry}]` : ""}`) };
+    });
+  await centre(w, card);
+  const dark = await overflow();
+  need(dark.width === 320 && dark.out.length === 0, `in the dark theme the card is ${dark.width} px and these run past it: ${dark.out.join(", ")}`);
+  await w.shot();
+  const m = await w.measure();
+  await w.page.emulateMedia({ colorScheme: "light" });
+  await w.settled();
+  const light = await overflow();
+  need(light.width === 320 && light.out.length === 0, `in the light theme the card is ${light.width} px and these run past it: ${light.out.join(", ")}`);
+  await w.page.screenshot({ path: join(out, "overview-and-card-light.png") });
+  return { ...m, overview: { talk, sizes: overviewSizes }, card: { dark, light } };
+}
+
+/** C with nothing selected, with the panel open, in the light theme: the caret in the conversation's box, and no sideways scroll. */
+async function caretPanelLight(w) {
+  await w.openItem(QUESTION);
+  await w.page.locator('[data-item-page] [data-section="shot"] [data-shot-open="0"]').first().click();
+  await until(() => w.page.locator("[data-viewer='shot'] [data-side]").count(), (n) => n > 0, "the panel's screenshot");
+  await w.page.evaluate(() => document.activeElement?.blur());
+  await w.page.keyboard.press("c");
+  await until(() => w.page.evaluate(() => document.activeElement?.matches("[data-item-page] [data-comments-new] [data-chain-words]") ?? false), (ok) => ok, "the caret in the conversation's box after C");
+  await w.settled();
+  const m = await w.measure();
+  need(m.viewer?.kind === "shot" && m.background === lightCanvas(), `the panel is ${m.viewer?.kind} on ${m.background}`);
+  return { ...m, sizes: await bodySizes(commentsOn(w)) };
+}
+
+/**
+ * The time from Ctrl+Enter in the box at the foot of Comments to the new chain's entry on screen, ten times, read in the
+ * page as the next-item timing is. It finds the entry by `data-chain-card`, which the page before the conversation has too.
+ */
+async function commentTiming(w) {
+  await w.openItem(OLD_ITEM);
+  const words = commentsOn(w).locator("[data-comments-new] [data-chain-words]");
+  const samples = [];
+  for (let i = 1; i <= 10; i += 1) {
+    await words.scrollIntoViewIfNeeded();
+    await words.fill(`Timing comment ${i}: say what the notice replaces.`);
+    await w.page.evaluate(() => {
+      const seen = new Set([...document.querySelectorAll("[data-item-page] [data-comments-list] [data-chain-card]")].map((el) => el.dataset.chainCard));
+      window.__landed = null;
+      addEventListener(
+        "keydown",
+        (e) => {
+          const look = () => {
+            const fresh = [...document.querySelectorAll("[data-item-page] [data-comments-list] [data-chain-card]")].find((el) => !seen.has(el.dataset.chainCard));
+            const r = fresh?.getBoundingClientRect();
+            if (r !== undefined && r.height > 0 && r.bottom > 0 && r.top < innerHeight) requestAnimationFrame(() => (window.__landed = performance.now() - e.timeStamp));
+            else requestAnimationFrame(look);
+          };
+          requestAnimationFrame(look);
+        },
+        { capture: true, once: true },
+      );
+    });
+    await words.press("Control+Enter");
+    const ms = await (await w.page.waitForFunction(() => window.__landed, null, { timeout: 10_000 })).jsonValue();
+    samples.push(Math.round(ms * 10) / 10);
+    await until(() => words.inputValue(), (value) => value === "", "the box once its words are taken");
+    await w.settled();
+  }
+  console.log(`      comment-timing samples ${samples.join(", ")} ms, median ${median(samples)} ms`);
+  return { ...(await w.measure()), timing: { samples, median: median(samples) } };
+}
+
 /**
  * The walk, in the order it runs. A row is a scenario: the screenshot's name, the reading rules it is held to, the window
  * it runs in when that differs from the user's, and the function that drives the page there and returns its measures.
@@ -758,8 +1183,11 @@ async function keysLight(w) {
  *
  * Every scenario shares one server, which keeps the open folds, the approvals and the comments. So a scenario that opens
  * a fold or comments comes after every scenario that reads its item, and the timing runs before them all. The keys come
- * before the comments and dives too, which leave A no unreviewed item to land on. The section-gone scenario commits the
- * question item again without one of its sections, so it runs last.
+ * before the comments and dives too, which leave A no unreviewed item to land on. The conversation's lanes build on one
+ * another, on the plain item from request to approve and on the item with nothing to show from ask-answered to discuss,
+ * so `--only` runs one of them alone only where it starts its own chain. Retry sends the open round, so it runs after
+ * every lane that reads a request waiting there. The section-gone scenario commits the question item again without one
+ * of its sections, so it runs last.
  */
 const SCENARIOS = [
   { slug: "question-first-screen", rules: ITEM_RULES, run: questionFirstScreen },
@@ -788,6 +1216,17 @@ const SCENARIOS = [
   { slug: "dive-in-steps", rules: ["sideways"], run: diveInSteps },
   { slug: "old-anchors", rules: ["sideways"], run: oldAnchors },
   { slug: "dive-context", rules: ["sideways"], run: diveContext },
+  { slug: "ask-answered", rules: ["sideways"], run: askAnswered },
+  { slug: "discuss", rules: ["sideways"], run: discussLane },
+  { slug: "request", rules: ["sideways"], run: requestLane },
+  { slug: "asking", rules: ["sideways"], run: askingLane },
+  { slug: "interleaved", rules: ["sideways"], run: interleavedLane },
+  { slug: "reply-drafts", rules: ["sideways"], run: replyDrafts },
+  { slug: "approve", rules: ["sideways"], run: approveLane },
+  { slug: "retry", rules: ["sideways"], run: retryLane },
+  { slug: "overview-and-card", rules: ["sideways"], run: overviewAndCard },
+  { slug: "caret-panel-light", rules: ["sideways"], scheme: "light", run: caretPanelLight },
+  { slug: "comment-timing", rules: ["sideways"], run: commentTiming },
   { slug: "section-gone", rules: ["sideways"], run: sectionGone },
 ];
 
