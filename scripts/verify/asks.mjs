@@ -268,15 +268,15 @@ export async function askSteps({ app, page, t3, seed, env, shot, say, at, same, 
   await footWords.press("Alt+Enter");
   await reads(() => footWords.inputValue(), "", "the box once the Ask is taken");
   const whole = itemPage.locator("[data-comments-list] [data-chain-card]").last();
-  await reads(() => whole.evaluate((el) => [el.querySelector("[data-chain-state]").textContent, el.querySelector("[data-chain-ask-line]")?.textContent ?? null, [...el.querySelectorAll("[data-chain-who]")].map((who) => who.textContent)]), ["Working", "Your question is being answered", ["You asked"]], "the chain about the whole item", 30_000);
+  await reads(() => whole.evaluate((el) => [el.querySelector("[data-chain-state]").textContent, el.querySelector("[data-chain-answering] [data-chain-ask-line]")?.textContent ?? null, [...el.closest("[data-comments-list]").querySelectorAll(`[data-entry-chain="${el.dataset.chainCard}"] [data-chain-who]`)].map((who) => who.textContent)]), ["Working", "Your question is being answered", ["You asked"]], "the chain about the whole item, with the line that its question is being answered on the left", 30_000);
   const wholeStart = await startedAfter(wholeStarts, "the whole item's Ask thread to start");
   same(wholeStart.message.split("\n")[1], "The user asks about item retry-with-backoff as a whole:", "the whole item's Ask as its thread reads it");
   const wholeN = Number(await whole.getAttribute("data-chain-card"));
   reply(wholeStart.thread, wholeN, "No. Only `get` calls it.");
   t3.finish(wholeStart.thread);
-  await reads(() => whole.evaluate((el) => [el.querySelector("[data-chain-state]").textContent, [...el.querySelectorAll("[data-chain-who]")].map((who) => who.textContent)]), ["Waiting", ["You asked", "Answer"]], "the chain about the whole item once it is answered");
+  await reads(() => whole.evaluate((el) => [el.querySelector("[data-chain-state]").textContent, el.querySelector("[data-chain-answering]") === null, [...el.closest("[data-comments-list]").querySelectorAll(`[data-entry-chain="${el.dataset.chainCard}"] [data-chain-who]`)].map((who) => who.textContent)]), ["Waiting", true, ["You asked", "Answer"]], "the chain about the whole item once it is answered");
   await closeNotices();
-  await say("the Comments box refuses an Ask that is too long and keeps its words, then asks about the whole item, and the answer lands in its card");
+  await say("the Comments box refuses an Ask that is too long and keeps its words, then asks about the whole item, and the answer lands on the left of the conversation");
 
   at("an Ask in a chain whose request waits in the open round");
   await select(unsentWords);

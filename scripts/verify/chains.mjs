@@ -178,10 +178,13 @@ export async function chainSteps({ app, page, shot, say, at, same, openItem, ope
   const whole = foot.locator("[data-comments-list] [data-chain-card]");
   await whole.first().waitFor({ timeout: 10_000 });
   const wholeN = Number(await whole.first().getAttribute("data-chain-card"));
-  same(await cardWords(wholeN), ["Open", [["You asked for a change", "Every busy state should use this one mark."]]], "the chain about the whole item, as its card at the foot");
+  same(await cardWords(wholeN), ["Open", [["You asked for a change", "Every busy state should use this one mark."]]], "the chain about the whole item, as its last entry in the conversation");
   same([await foot.locator("[data-comments-new] textarea").inputValue(), (await markers()).length], ["", 1], "the foot's box once the chain starts, and no marker for the whole item");
-  const [oneLine, newBox] = await page.evaluate(() => [document.querySelector("[data-comments-list] [data-chain-words]").offsetHeight, document.querySelector("[data-comments-new] [data-chain-words]").offsetHeight]);
-  if (oneLine >= newBox) throw new Error(`a card's box for next words is ${oneLine} px tall with no words and no focus, and the box for a new comment ${newBox} px`);
+  same(
+    [await foot.locator("[data-comments-list] [data-chain-words]").count(), await whole.first().locator("[data-chain-reply]").count(), await foot.locator("[data-comments-new] [data-chain-words]").count(), await foot.locator("[data-comments-new]").getAttribute("data-comments-to")],
+    [0, 1, 1, null],
+    "one box under Comments, pointed at a new comment, and Reply under the chain in place of a box of its own",
+  );
   await foot.evaluate((el) => el.scrollIntoView({ block: "center" }));
   await shot("chain-comments-foot");
   // The cards under Comments come earlier in the page than a marker's card, so Escape must find the marker's own.
@@ -191,7 +194,7 @@ export async function chainSteps({ app, page, shot, say, at, same, openItem, ope
   await page.keyboard.press("Escape");
   await card(risk).waitFor({ state: "detached" });
   await focusIn(`[data-chain-marker="${risk}"]`, "the marker, once Escape closed its card with a chain about the whole item on the page");
-  await say("C with no selection puts the caret in Comments at the foot, after Also on file and before Threads, a chain about the whole item shows there as its card with a box one line tall, and Escape in a marker's card still returns the focus to the marker");
+  await say("C with no selection puts the caret in Comments at the foot, after Also on file and before Threads, a chain about the whole item shows there in the conversation with Reply and no box of its own, and Escape in a marker's card still returns the focus to the marker");
 
   // ---- 4. a chain from the viewer's diff ----
   at("a comment on a selection in the viewer's diff");
@@ -568,10 +571,10 @@ export async function settledChains({ app, page, shot, same, openItem }, chains)
     [
       await markers.evaluateAll((all) => all.map((el) => Number(el.dataset.chainMarker))),
       await itemPage.locator("[data-comments-list] [data-chain-card]").evaluateAll((all) => all.map((el) => Number(el.dataset.chainCard))),
-      await itemPage.locator("[data-comments-new], [data-chain-words], [data-chain-approve], [data-answer]").count(),
+      await itemPage.locator("[data-comments-new], [data-chain-words], [data-chain-approve], [data-chain-reply], [data-answer]").count(),
     ],
     [chains.marked, chains.whole, 0],
-    "a settled item's chains: each marker, the card at the foot, and no box, Approve or Answer",
+    "a settled item's chains: each marker, the chain at the foot, and no box, Approve, Reply or Answer",
   );
   const n = chains.marked[0];
   await itemPage.locator(`[data-chain-marker="${n}"]`).click();

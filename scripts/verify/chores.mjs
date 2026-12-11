@@ -31,7 +31,7 @@ export async function choreSteps({ page, t3, seed, env, shot, say, at, same, ope
   const words = box.locator("[data-chain-words]");
   const card = (n) => comments.locator(`[data-comments-list] [data-chain-card="${n}"]`);
   const cards = () => comments.locator("[data-comments-list] [data-chain-card]").evaluateAll((all) => all.map((el) => Number(el.dataset.chainCard)));
-  const entries = (n) => card(n).locator("[data-chain-entry]").evaluateAll((all) => all.map((li) => [li.querySelector("[data-chain-who]").textContent, li.querySelector("[data-chain-text]").textContent]));
+  const entries = (n) => comments.locator(`[data-comments-list] [data-entry-chain="${n}"] [data-chain-entry]`).evaluateAll((all) => all.map((li) => [li.querySelector("[data-chain-who]").textContent, li.querySelector("[data-chain-text]").textContent]));
   /** What a live region last said, without the mark that makes the same words heard again. */
   const told = async (within) => ((await within.textContent()) ?? "").replaceAll(" ", "").trim();
   const menu = page.locator("[data-rounds-menu]");
