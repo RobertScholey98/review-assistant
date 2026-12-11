@@ -223,7 +223,7 @@ export function pageOf(item: ItemView, settled: boolean): ItemPageView {
   const needs = c.open.length > 0 || has("needs") ? c.open : null;
   const added = c.sections.map((section): AddedView => {
     const id = sectionIdOf(section);
-    return { id, heading: sectionHeading(id, c.sections), section };
+    return { id, heading: "title" in section ? section.title : sectionHeading(id, null), section };
   });
   const costs = costsOf(c);
   const onFile = FOLD_SECTIONS.filter((id) => PLACE[id] === "on file").flatMap((id): Fold[] => {

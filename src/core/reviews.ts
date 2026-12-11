@@ -1445,9 +1445,10 @@ export class Reviews {
     const dive = diveRow === null ? null : this.#dives.agentDive(diveRow, live, items.find((i) => i.row.id === diveRow.item)?.content ?? null);
     const listed = await this.#agentItems(id, project, live, items);
     const toSync = syncOf(items, listed, live);
-    const rounds = row === null ? null : this.#rounds.forAuthor(review, row.n, contentsOf(items), { sync: toSync, tighten: () => this.#tightenWork(id, items) ?? { items: [], hasPath: false } });
-    const ask = caller.kind === "ask" ? this.#asks.agentAsk(caller.chain, live, contentsOf(items)) : null;
-    const discuss = caller.kind === "disposable" ? this.#disposables.agentDiscuss(caller.chain, live, contentsOf(items)) : null;
+    const contents = contentsOf(items);
+    const rounds = row === null ? null : this.#rounds.forAuthor(review, row.n, contents, { sync: toSync, tighten: () => this.#tightenWork(id, items) ?? { items: [], hasPath: false } });
+    const ask = caller.kind === "ask" ? this.#asks.agentAsk(caller.chain, live, contents) : null;
+    const discuss = caller.kind === "disposable" ? this.#disposables.agentDiscuss(caller.chain, live, contents) : null;
     const byPath = new Map(live.files.map((f) => [f.path, f]));
     const thread: AgentThread | null =
       row === null

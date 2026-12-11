@@ -237,10 +237,10 @@ function useKeepPressed(open: boolean): (from: HTMLElement | null) => void {
 /**
  * One review item, read top down as named blocks: what it does, why it is done this way and its evidence, numbered on
  * every item, then Needs you when the item asks, then the sections the agent added, then Also on file, Comments and
- * Threads. `pageOf` decides what each
- * block holds and which blocks the item has, and the outline names them. Each section ends with the dives the user
- * started from its words. The dive layer the page sits in gives a selection its buttons, and the chain layer inside it
- * draws the comments: a marker on the content's edge for each chain on a selection, the box and the cards.
+ * Threads. `pageOf` decides what each block holds and which blocks the item has, and the outline names them. Each
+ * section ends with the dives the user started from its words. The dive layer the page sits in gives a selection its
+ * buttons, and the chain layer inside it draws the comments: a marker on the content's edge for each chain on a
+ * selection, the box and the cards.
  */
 export function ItemPage({
   api,
@@ -320,7 +320,6 @@ export function ItemPage({
   const status = STATUS[item.status];
   const written = item.revision.thread === null ? `Written ${ago(item.revision.at, now)}` : `Rewritten by thread ${item.revision.thread}, ${ago(item.revision.at, now)}`;
   const earlier = item.history.length === 0 ? null : `${item.history.length} earlier version${item.history.length === 1 ? "" : "s"}`;
-  const heading = (id: "summary" | "why" | "needs") => sectionHeading(id, c.sections);
   const chains = useRef<ChainHandle>(null);
 
   const foldBody = (id: FoldId): ReactNode => {
@@ -425,14 +424,14 @@ export function ItemPage({
               </div>
             </header>
 
-            <PageSection heading={heading("summary")} n={1} {...sectionAttr("summary")}>
+            <PageSection heading={sectionHeading("summary", c.sections)} n={1} {...sectionAttr("summary")}>
               <p className="max-w-measure text-what wrap-anywhere" data-item-summary>
                 <Prose text={c.summary} />
               </p>
               <SectionDives section="summary" />
             </PageSection>
 
-            <PageSection heading={heading("why")} n={2} {...sectionAttr("why")}>
+            <PageSection heading={sectionHeading("why", c.sections)} n={2} {...sectionAttr("why")}>
               {page.why === null ? (
                 <p className="text-base text-fg-muted" data-item-why data-no-why>
                   No reason was written for this item.
@@ -456,7 +455,7 @@ export function ItemPage({
             />
 
             {page.needs !== null && (
-              <PageSection heading={heading("needs")} tone="accent" icon={<MessageCircleQuestion aria-hidden className="size-4 shrink-0 text-accent" />} {...sectionAttr("needs")}>
+              <PageSection heading={sectionHeading("needs", c.sections)} tone="accent" icon={<MessageCircleQuestion aria-hidden className="size-4 shrink-0 text-accent" />} {...sectionAttr("needs")}>
                 <ul className="grid min-w-0 gap-3 empty:hidden">
                   {page.needs.map((question, i) => (
                     <li key={i} className="flex min-w-0 items-start gap-3" data-question={i}>
