@@ -227,6 +227,11 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
   grid-template-columns: var(--spacing-outline) minmax(0, 1fr);
 }
 
+/* A section that sets the base beside the tip: the before, an arrow, then the after, sharing the width. */
+@utility grid-sides {
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+}
+
 /* Needs you, the one block of an item page that takes the accent: the card washed with it, so the text keeps its contrast in both themes. */
 @utility accent-wash {
   background-color: color-mix(in oklab, var(--accent) 10%, var(--card));

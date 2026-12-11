@@ -11,7 +11,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Hint, TooltipAction, TooltipLabel } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import { diveActions, selectedIn } from "../core/machines";
-import { FOLD_SECTIONS, sectionHeading, type DiveFrom, type DiveN, type DiveSpot, type DiveView, type FoldId, type ItemView, type ReviewView, type UserAction, type SectionId } from "../core/types";
+import { sectionHeading, type DiveFrom, type DiveN, type DiveSpot, type DiveView, type FoldId, type ItemView, type ReviewView, type UserAction, type SectionId } from "../core/types";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import { arrowFocus } from "./arrowFocus";
@@ -875,7 +875,6 @@ const FRESH_MS = 2400;
 /** How long the notice that offers Undo stays. */
 const UNDO_NOTICE_MS = 6000;
 
-const foldOf = (section: SectionId): FoldId | null => FOLD_SECTIONS.find((fold) => fold === section) ?? null;
 const selectorOf = (n: DiveN): string => `[data-dive-row="${n}"] button, [data-dive="${n}"] [data-dive-toggle]`;
 
 /**
@@ -895,6 +894,7 @@ export function DiveLayer({
   onDiff,
   openFolds,
   onFold,
+  diveFolds,
   onComment,
   ref,
   children,
@@ -913,6 +913,8 @@ export function DiveLayer({
   onDiff: (path: string) => void;
   openFolds: readonly FoldId[];
   onFold: (fold: FoldId, open: boolean) => void;
+  /** The rows of Also on file that draw their section's dives, and so open to show one. */
+  diveFolds: readonly FoldId[];
   /** Opens a comment's box at the selection. */
   onComment: (from: Commenting) => void;
   ref?: Ref<DiveHandle>;
@@ -951,8 +953,8 @@ export function DiveLayer({
             : null;
 
   // What the callbacks below read, as it stands now: several run long after the render that made them.
-  const state = useRef({ dives, chat, picked, openFolds, onFold, settled, stopped: false });
-  state.current = { dives, chat, picked, openFolds, onFold, settled, stopped: over !== null || (chat !== null && chat.failed !== null) };
+  const state = useRef({ dives, chat, picked, openFolds, onFold, diveFolds, settled, stopped: false });
+  state.current = { dives, chat, picked, openFolds, onFold, diveFolds, settled, stopped: over !== null || (chat !== null && chat.failed !== null) };
   const ids = useRef(0);
   /** The dive each start answered with, by chat. */
   const starts = useRef(new Map<number, Promise<DiveN | null>>());
@@ -1203,8 +1205,8 @@ export function DiveLayer({
     const all = state.current.dives;
     const dive = all.find((other) => other.n === n);
     if (dive === undefined) return;
-    const fold = foldOf(dive.section);
-    if (fold !== null && !state.current.openFolds.includes(fold)) state.current.onFold(fold, true);
+    const fold = state.current.diveFolds.find((id) => id === dive.section);
+    if (fold !== undefined && !state.current.openFolds.includes(fold)) state.current.onFold(fold, true);
     setFolds((before) => {
       const next = new Map(before);
       for (let up = dive.parent; up !== null; up = all.find((other) => other.n === up)?.parent ?? null) next.set(up, true);

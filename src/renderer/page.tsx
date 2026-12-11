@@ -50,21 +50,23 @@ const PAGE_SECTION_TONE = {
 
 /**
  * A named block of an item page: its heading, numbered on the three blocks every item has, over a rule, then its body.
- * `meta` sits at the heading's end in small print. The heading takes the focus when the dive the user removed was the
+ * `tag` sits right after the heading, as "Added by the agent" does, and `meta` at the heading's end in small print. The heading takes the focus when the dive the user removed was the
  * last thing in the block, so it can hold the focus without a key reaching it.
  */
 export function PageSection({
   heading,
   n,
   icon,
+  tag,
   meta,
   tone = "plain",
   children,
   ...data
 }: {
-  heading: string;
+  heading: ReactNode;
   n?: number;
   icon?: ReactNode;
+  tag?: ReactNode;
   meta?: ReactNode;
   tone?: keyof typeof PAGE_SECTION_TONE;
   children: ReactNode;
@@ -81,6 +83,7 @@ export function PageSection({
         <h2 className={cn("min-w-0 rounded-sm text-lg font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring", tone === "quiet" && "text-fg-muted")} tabIndex={-1} data-section-heading>
           {heading}
         </h2>
+        {tag}
         {meta !== undefined && <span className="ml-auto shrink-0 text-xs text-fg-muted">{meta}</span>}
       </div>
       {children}

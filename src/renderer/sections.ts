@@ -1,17 +1,18 @@
-import { EVIDENCE_KINDS, FOLD_SECTIONS, HAS_EVIDENCE, NO_EVIDENCE, SECTION_HEADING, SECTION_IDS, sectionHeading, type ChainN, type EvidenceKind, type Excerpt, type FileChange, type FoldId, type ItemView, type SectionId, type Shot, type Steps, type StoredImage, type TestRef } from "../core/types";
+import { sectionIdOf } from "../core/addedSections";
+import { EVIDENCE_KINDS, FOLD_SECTIONS, HAS_EVIDENCE, NO_EVIDENCE, SECTION_IDS, sectionHeading, type AddedSection, type ChainN, type EvidenceKind, type Excerpt, type FileChange, type FixedSectionId, type FoldId, type ItemView, type SectionId, type Shot, type Steps, type StoredImage, type TestRef } from "../core/types";
 import { plainProse } from "../core/voice";
 import { aboutWhole, chainSection } from "./chainPage";
 import { diveCounts } from "./divePage";
 
 /**
- * Where the page draws a section's words. The what, the why and the evidence are numbered blocks on every item. The
+ * Where the page draws a fixed section's words. The what, the why and the evidence are numbered blocks on every item. The
  * excerpts and tests sit in the rows of the files they show, inside Evidence. Needs you is a block when the item asks.
- * Also on file is one quiet list of rows.
+ * Also on file is one quiet list of rows, and a section the item's agent added takes the row of the field it draws on.
  */
 type Place = "what" | "why" | "evidence" | "file rows" | "needs" | "on file";
 
-/** The one table of where each section is drawn. */
-export const PLACE: Readonly<Record<SectionId, Place>> = {
+/** The one table of where each fixed section is drawn. */
+export const PLACE: Readonly<Record<FixedSectionId, Place>> = {
   summary: "what",
   why: "why",
   evidence: "evidence",
@@ -30,7 +31,7 @@ export const PLACE: Readonly<Record<SectionId, Place>> = {
 };
 
 /** The sections drawn in the files' rows. A row can be shut, so their chains sit at the files' top while it is, and their dives at the files' foot. */
-export const IN_FILE_ROWS: readonly SectionId[] = SECTION_IDS.filter((id) => PLACE[id] === "file rows");
+export const IN_FILE_ROWS: readonly FixedSectionId[] = SECTION_IDS.filter((id) => PLACE[id] === "file rows");
 
 /** One row of Also on file, as it reads while it is shut. */
 export type Fold = {
@@ -41,7 +42,18 @@ export type Fold = {
   readonly empty: boolean;
   /** A dive in it asks the user a question. */
   readonly asking: boolean;
+  /** The row draws its section's dives. A row whose section an added one draws too leaves them to that one. */
+  readonly dives: boolean;
 };
+
+/** A section the item's agent added, as the page draws it: its section id, its heading and the agent's entry. */
+export type AddedView = { readonly id: SectionId; readonly heading: string; readonly section: AddedSection };
+
+/** The item's costs by index: those its `Costs` section shows, and the rest, which Also on file shows. */
+export type Costs = { readonly shown: readonly number[]; readonly onFile: readonly number[] };
+
+/** The heading of the row of costs that a `Costs` section naming some of them leaves on file. */
+export const OTHER_COSTS = "Other costs";
 
 /** One of the item's files in Evidence: what changed in it, and the excerpts and tests that show it. */
 export type FileRow = {
@@ -89,9 +101,14 @@ export type ItemPageView = {
   readonly evidence: EvidenceView;
   /** The questions of Needs you, or null when the page has no Needs you. */
   readonly needs: readonly string[] | null;
+  /** The sections the item's agent added, after Needs you in the agent's order. */
+  readonly added: readonly AddedView[];
+  readonly costs: Costs;
   readonly onFile: readonly Fold[];
   /** The chains on a selection whose section the page doesn't draw, which sit at the top of Comments. */
   readonly gone: readonly ChainN[];
+  /** The sections of dives the page doesn't draw, whose dives sit at the top of Comments. */
+  readonly goneDives: readonly SectionId[];
   /** The page draws Comments: while the review is open, or for a chain about the whole item or one whose section is gone. */
   readonly comments: boolean;
   readonly outline: readonly OutlineEntry[];
@@ -106,8 +123,8 @@ const parts = (...all: readonly (string | null)[]): string | null => all.filter(
 const counted = (n: number, one: string, many: string): string | null => (n === 0 ? null : n === 1 ? one : `${n} ${many}`);
 
 /** What each row of Also on file says of the item's own words while shut. Null means the item has nothing for it. */
-const PREVIEW: { readonly [Id in FoldId]: (item: ItemView) => string | null } = {
-  risk: ({ content: c }) => (c.cons.length === 0 ? null : count(c.cons.length, "cost")),
+const PREVIEW: { readonly [Id in FoldId]: (item: ItemView, costs: Costs) => string | null } = {
+  risk: (_, costs) => (costs.onFile.length === 0 ? null : count(costs.onFile.length, "cost")),
   weigh: ({ content: c }) => (c.pros.length === 0 ? null : count(c.pros.length, "reason")),
   ruling: ({ content: c }) => parts(c.quotes.length > 0 ? count(c.quotes.length, "quote") : null, c.notRuled.length > 0 ? `${c.notRuled.length} decided without a ruling` : null),
   history: ({ content: c, history }) => parts(c.history === null ? null : plainProse(c.history), history.length > 0 ? count(history.length, "earlier version") : null),
@@ -167,8 +184,8 @@ function evidenceOf(item: ItemView, has: (id: SectionId) => boolean): EvidenceVi
 }
 
 /** The sections the page draws, from what each block holds. */
-function drawnOf(evidence: EvidenceView, needs: readonly string[] | null, onFile: readonly Fold[]): ReadonlySet<SectionId> {
-  const drawn = new Set<SectionId>(["summary", "why", "evidence", ...onFile.map((fold) => fold.id)]);
+function drawnOf(evidence: EvidenceView, needs: readonly string[] | null, added: readonly AddedView[], onFile: readonly Fold[]): ReadonlySet<SectionId> {
+  const drawn = new Set<SectionId>(["summary", "why", "evidence", ...added.map((view) => view.id), ...onFile.map((fold) => fold.id)]);
   if (needs !== null) drawn.add("needs");
   if (evidence.parts.includes("pictures")) {
     drawn.add("shot");
@@ -179,9 +196,19 @@ function drawnOf(evidence: EvidenceView, needs: readonly string[] | null, onFile
   return drawn;
 }
 
+/** The costs a `Costs` section shows, and the rest. With no `Costs` section every cost stays on file. */
+function costsOf(c: ItemView["content"]): Costs {
+  const all = c.cons.map((_, i) => i);
+  const placed = c.sections.find((section) => section.type === "Costs");
+  const shown = placed === undefined ? [] : (placed.cons ?? all).filter((i) => i < c.cons.length);
+  return { shown, onFile: all.filter((i) => !shown.includes(i)) };
+}
+
 /**
  * The page an item reads as. A section is drawn when the item has words for it, and also when a dive sits in it, since a
- * dive shows only where its section is drawn. A row of Also on file shows for a comment on it too. A comment whose
+ * dive shows only where its section is drawn. A row of Also on file shows for a comment on it too. The sections the
+ * item's agent added follow Needs you, and one that draws on a field takes that field's row out of Also on file, with
+ * its comments and dives. `Costs` naming some costs leaves the rest in the row, as Other costs. A comment or a dive whose
  * section the page doesn't draw is gone, and shows at the top of Comments. The outline lists the blocks in page order.
  * Also on file is always there, since it holds the tags and who wrote the item. Comments shows while the review is open
  * or a chain sits in it, and Threads while the item has any.
@@ -191,30 +218,42 @@ export function pageOf(item: ItemView, settled: boolean): ItemPageView {
   const diving = new Set(item.dives.map((dive) => dive.section));
   const has = (id: SectionId) => diving.has(id);
   const needs = c.open.length > 0 || has("needs") ? c.open : null;
+  const added = c.sections.map((section): AddedView => {
+    const id = sectionIdOf(section);
+    return { id, heading: sectionHeading(id, c.sections), section };
+  });
+  const costs = costsOf(c);
   const onFile = FOLD_SECTIONS.filter((id) => PLACE[id] === "on file").flatMap((id): Fold[] => {
-    const own = PREVIEW[id](item);
+    const own = PREVIEW[id](item, costs);
+    // Only Costs can leave some of its field on file.
+    if (added.some((view) => view.id === id)) return id === "risk" && own !== null ? [{ id, heading: OTHER_COSTS, preview: own, empty: false, asking: false, dives: false }] : [];
     const dives = diveCounts(item.dives, id);
     const comments = item.chains.filter((chain) => !aboutWhole(chain.anchor) && chainSection(chain.anchor) === id).length;
     const preview = parts(own, dives.total > 0 ? count(dives.total, "dive") : null, dives.asking > 0 ? `${dives.asking} waiting on you` : null, comments > 0 ? count(comments, "comment") : null);
-    return preview === null ? [] : [{ id, heading: SECTION_HEADING[id], preview, empty: own === null, asking: dives.asking > 0 }];
+    return preview === null ? [] : [{ id, heading: sectionHeading(id, c.sections), preview, empty: own === null, asking: dives.asking > 0, dives: true }];
   });
   const evidence = evidenceOf(item, has);
-  const drawn = drawnOf(evidence, needs, onFile);
+  const drawn = drawnOf(evidence, needs, added, onFile);
   const gone = item.chains.flatMap((chain) => (aboutWhole(chain.anchor) || drawn.has(chainSection(chain.anchor)) ? [] : [chain.n]));
-  const comments = !settled || gone.length > 0 || item.chains.some((chain) => aboutWhole(chain.anchor));
-  const block = (id: SectionId): OutlineEntry => ({ target: `[data-section="${id}"]`, label: sectionHeading(id, item.content.sections) });
+  const goneDives = [...diving].filter((id) => !drawn.has(id));
+  const comments = !settled || gone.length > 0 || goneDives.length > 0 || item.chains.some((chain) => aboutWhole(chain.anchor));
+  const block = (id: SectionId, label = sectionHeading(id, c.sections)): OutlineEntry => ({ target: `[data-section="${id}"]`, label: plainProse(label) });
   return {
     why: c.why,
     evidence,
     needs,
+    added,
+    costs,
     onFile,
     gone,
+    goneDives,
     comments,
     outline: [
       block("summary"),
-      { ...block("why"), label: "Why" },
+      block("why", "Why"),
       block("evidence"),
       ...(needs === null ? [] : [block("needs")]),
+      ...added.map((view) => block(view.id, view.heading)),
       { target: "[data-on-file]", label: "Also on file" },
       ...(comments ? [{ target: "[data-comments]", label: "Comments" }] : []),
       ...(item.threads.length > 0 ? [{ target: '[data-section="threads"]', label: "Threads" }] : []),

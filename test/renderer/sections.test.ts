@@ -219,11 +219,11 @@ describe("pageOf: Needs you and Also on file", () => {
       { history: [{ n: 1, at: T0, thread: null, note: null }] },
     );
     expect(pageOf(full, false).onFile).toEqual([
-      { id: "risk", heading: "What it costs", preview: "3 costs", empty: false, asking: false },
-      { id: "weigh", heading: "What speaks for it", preview: "2 reasons", empty: false, asking: false },
-      { id: "ruling", heading: "What you ruled", preview: "2 quotes · 2 decided without a ruling", empty: false, asking: false },
-      { id: "history", heading: "How it got here", preview: "The first version kept the toast. · 1 earlier version", empty: false, asking: false },
-      { id: "arch", heading: "How it fits together", preview: "The form keeps the failure and draws it.", empty: false, asking: false },
+      { id: "risk", heading: "What it costs", preview: "3 costs", empty: false, asking: false, dives: true },
+      { id: "weigh", heading: "What speaks for it", preview: "2 reasons", empty: false, asking: false, dives: true },
+      { id: "ruling", heading: "What you ruled", preview: "2 quotes · 2 decided without a ruling", empty: false, asking: false, dives: true },
+      { id: "history", heading: "How it got here", preview: "The first version kept the toast. · 1 earlier version", empty: false, asking: false, dives: true },
+      { id: "arch", heading: "How it fits together", preview: "The form keeps the failure and draws it.", empty: false, asking: false, dives: true },
     ]);
   });
 
@@ -233,8 +233,8 @@ describe("pageOf: Needs you and Also on file", () => {
 
   it("keeps a row for a dive in how it got here or how it fits together on an item with nothing for them", () => {
     expect(pageOf(view({}, { dives: [landed(1, "history"), asking(2, "arch")] }), false).onFile).toEqual([
-      { id: "history", heading: "How it got here", preview: "1 dive", empty: true, asking: false },
-      { id: "arch", heading: "How it fits together", preview: "1 dive · 1 waiting on you", empty: true, asking: true },
+      { id: "history", heading: "How it got here", preview: "1 dive", empty: true, asking: false, dives: true },
+      { id: "arch", heading: "How it fits together", preview: "1 dive · 1 waiting on you", empty: true, asking: true, dives: true },
     ]);
   });
 
@@ -245,9 +245,9 @@ describe("pageOf: Needs you and Also on file", () => {
   it("keeps a row the item gives nothing for while a dive or a comment is in it, and counts them", () => {
     const page = pageOf(view({ cons: ["No end-to-end test fails a save."] }, { dives: [landed(1, "risk"), landed(2, "risk", 1), asking(3, "ruling")], chains: [chain(1, on("weigh")), chain(2, on("risk"))] }), false);
     expect(page.onFile).toEqual([
-      { id: "risk", heading: "What it costs", preview: "1 cost · 2 dives · 1 comment", empty: false, asking: false },
-      { id: "weigh", heading: "What speaks for it", preview: "1 comment", empty: true, asking: false },
-      { id: "ruling", heading: "What you ruled", preview: "1 dive · 1 waiting on you", empty: true, asking: true },
+      { id: "risk", heading: "What it costs", preview: "1 cost · 2 dives · 1 comment", empty: false, asking: false, dives: true },
+      { id: "weigh", heading: "What speaks for it", preview: "1 comment", empty: true, asking: false, dives: true },
+      { id: "ruling", heading: "What you ruled", preview: "1 dive · 1 waiting on you", empty: true, asking: true, dives: true },
     ]);
   });
 
@@ -299,5 +299,119 @@ describe("pageOf: the outline", () => {
   it("leaves out Comments on a settled review with no comment about the whole item", () => {
     expect(targets(view(), true)).toEqual(["What it does", "Why", "Evidence", "Also on file"]);
     expect(targets(view({}, { chains: [chain(1, { kind: "item", item: ITEM })] }), true)).toEqual(["What it does", "Why", "Evidence", "Also on file", "Comments"]);
+  });
+});
+
+describe("pageOf: the sections the agent added", () => {
+  const FIELDS: Partial<ItemContent<StoredImage>> = {
+    history: "The first version kept the toast.",
+    quotes: [{ question: "Where should a failed save say so?", answer: "On the form.", date: "2026-11-03", source: "docs/decisions.md" }],
+    cons: ["No end-to-end test fails a save.", "A failure with no reason says no why.", "An export has no caller left."],
+    arch: { caption: "The form keeps the failure.", before: null, after: { kind: "text", src: "form -> banner" } },
+  };
+  const own: ItemContent<StoredImage>["sections"] = [
+    { type: "BeforeAfter", key: "change", title: "On screen", before: "A toast.", after: "A banner." },
+    { type: "Table", key: "statuses", title: "What each status says", columns: ["Status", "Says"], rows: [["401", "Signed out."]] },
+    { type: "Points", key: "left-out", title: "Left out", points: ["403."] },
+  ];
+  const ids = (item: ItemView) => pageOf(item, false).added.map((added) => [added.id, added.heading]);
+  const rows = (item: ItemView) => pageOf(item, false).onFile.map((fold) => [fold.id, fold.heading, fold.preview, fold.dives]);
+
+  it("gives each type its id and heading, in the agent's order: a field's own id, or page: and the key with the title", () => {
+    expect(ids(view({ ...FIELDS, sections: own }))).toEqual([
+      ["page:change", "On screen"],
+      ["page:statuses", "What each status says"],
+      ["page:left-out", "Left out"],
+    ]);
+    const fromFields = view({
+      ...FIELDS,
+      sections: [
+        { type: "Note", key: "where", title: "Where the words live", text: "In `errors.ts`." },
+        { type: "History", key: "route" },
+        { type: "Diagram", key: "fit" },
+      ],
+    });
+    expect(ids(fromFields)).toEqual([
+      ["page:where", "Where the words live"],
+      ["history", "How it got here"],
+      ["arch", "How it fits together"],
+    ]);
+    expect(ids(view({ ...FIELDS, sections: [{ type: "Ruling", key: "ruled" }, { type: "Costs", key: "costs", cons: null }] }))).toEqual([
+      ["ruling", "What you ruled"],
+      ["risk", "What it costs"],
+    ]);
+  });
+
+  it("takes the row of each field a section draws on out of Also on file, and leaves the others", () => {
+    expect(rows(view(FIELDS))).toEqual([
+      ["risk", "What it costs", "3 costs", true],
+      ["ruling", "What you ruled", "1 quote", true],
+      ["history", "How it got here", "The first version kept the toast.", true],
+      ["arch", "How it fits together", "The form keeps the failure.", true],
+    ]);
+    expect(rows(view({ ...FIELDS, sections: [{ type: "History", key: "route" }, { type: "Diagram", key: "fit" }] }))).toEqual([
+      ["risk", "What it costs", "3 costs", true],
+      ["ruling", "What you ruled", "1 quote", true],
+    ]);
+    expect(rows(view({ ...FIELDS, sections: [{ type: "Ruling", key: "ruled" }, { type: "Costs", key: "costs", cons: null }] }))).toEqual([
+      ["history", "How it got here", "The first version kept the toast.", true],
+      ["arch", "How it fits together", "The form keeps the failure.", true],
+    ]);
+    // A type with words of its own takes no row.
+    expect(rows(view({ ...FIELDS, sections: own }))).toEqual(rows(view(FIELDS)));
+  });
+
+  it("shows the costs a Costs section names, and leaves the rest on file as Other costs, so no cost is drawn twice", () => {
+    const named = pageOf(view({ ...FIELDS, sections: [{ type: "Costs", key: "costs", cons: [2, 0] }] }), false);
+    expect(named.costs).toEqual({ shown: [2, 0], onFile: [1] });
+    expect(named.onFile[0]).toEqual({ id: "risk", heading: "Other costs", preview: "1 cost", empty: false, asking: false, dives: false });
+    expect(pageOf(view({ ...FIELDS, sections: [{ type: "Costs", key: "costs", cons: null }] }), false).costs).toEqual({ shown: [0, 1, 2], onFile: [] });
+    expect(pageOf(view({ ...FIELDS, sections: [{ type: "Costs", key: "costs", cons: [0, 1, 2] }] }), false).onFile.map((fold) => fold.id)).toEqual(["ruling", "history", "arch"]);
+    expect(pageOf(view(FIELDS), false).costs).toEqual({ shown: [], onFile: [0, 1, 2] });
+  });
+
+  it("keeps a chain and a dive on a field's id by the section that draws it, and gives them back to the row when the section goes", () => {
+    const fields = { chains: [chain(1, on("ruling")), chain(2, on("risk")), chain(3, on("history")), chain(4, on("arch"))], dives: [landed(1, "ruling"), landed(2, "risk")] };
+    const drawn = pageOf(view({ ...FIELDS, sections: [{ type: "Ruling", key: "ruled" }, { type: "Costs", key: "costs", cons: [0] }, { type: "History", key: "route" }] }, fields), false);
+    expect([drawn.gone, drawn.goneDives]).toEqual([[], []]);
+    // The row of other costs draws none of the dives on the costs, which the Costs section draws.
+    expect(drawn.onFile.map((fold) => [fold.id, fold.preview, fold.dives])).toEqual([
+      ["risk", "2 costs", false],
+      ["arch", "The form keeps the failure. · 1 comment", true],
+    ]);
+    const removed = pageOf(view(FIELDS, fields), false);
+    expect([removed.gone, removed.goneDives]).toEqual([[], []]);
+    expect(removed.onFile.map((fold) => [fold.id, fold.preview])).toEqual([
+      ["risk", "3 costs · 1 dive · 1 comment"],
+      ["ruling", "1 quote · 1 dive · 1 comment"],
+      ["history", "The first version kept the toast. · 1 comment"],
+      ["arch", "The form keeps the failure. · 1 comment"],
+    ]);
+  });
+
+  it("keeps a section's chains and dives while its key stays, and finds them gone once the agent removes it", () => {
+    const fields = { chains: [chain(1, on("page:change")), chain(2, on("page:left-out"))], dives: [landed(1, "page:change")] };
+    const kept = pageOf(view({ sections: own }, fields), true);
+    expect([kept.gone, kept.goneDives, kept.comments]).toEqual([[], [], false]);
+    const rewritten = pageOf(view({ sections: [{ type: "BeforeAfter", key: "change", title: "On screen", before: "A toast, for four seconds.", after: "A banner." }] }, fields), true);
+    expect([rewritten.gone, rewritten.goneDives]).toEqual([[2], []]);
+    const removed = pageOf(view({}, fields), true);
+    expect([removed.gone, removed.goneDives, removed.comments, removed.outline.at(-1)?.label]).toEqual([[1, 2], ["page:change"], true, "Comments"]);
+  });
+
+  it("keeps every fixed id an item could store drawn or gone, whichever sections the agent added", () => {
+    const every = SECTION_IDS.map((id, i) => chain(i + 1, on(id)));
+    const variants: readonly ItemContent<StoredImage>["sections"][] = [[], own, [{ type: "Ruling", key: "ruled" }, { type: "Costs", key: "costs", cons: [1] }, { type: "Diagram", key: "fit" }], [{ type: "History", key: "route" }, { type: "Costs", key: "costs", cons: null }]];
+    for (const sections of variants) {
+      const page = pageOf(view({ ...FIELDS, sections }, { chains: every }), false);
+      const drawn = new Set<SectionId>(["summary", "why", "evidence", ...page.added.map((added) => added.id), ...page.onFile.map((fold) => fold.id)]);
+      for (const [i, id] of SECTION_IDS.entries()) expect(drawn.has(id) !== page.gone.includes((i + 1) as ChainN), `${id} with ${sections.map((s) => s.type).join(", ")}`).toBe(true);
+    }
+  });
+
+  it("lists each added section in the outline by its title, after Needs you and before Also on file", () => {
+    const page = pageOf(view({ ...FIELDS, open: ["Why?"], sections: [own[0]!, { type: "Costs", key: "costs", cons: [0] }, { type: "Note", key: "where", title: "Where `errors.ts` sits", text: "Here." }] }), false);
+    expect(page.outline.map((entry) => entry.label)).toEqual(["What it does", "Why", "Evidence", "Needs you", "On screen", "What it costs", "Where errors.ts sits", "Also on file", "Comments"]);
+    expect(page.outline.slice(4, 7).map((entry) => entry.target)).toEqual(['[data-section="page:change"]', '[data-section="risk"]', '[data-section="page:where"]']);
   });
 });

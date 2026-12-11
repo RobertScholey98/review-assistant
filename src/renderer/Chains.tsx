@@ -7,7 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Hint } from "@/components/ui/tooltip";
 import { cn } from "cn";
 import { CHAIN_STATE_LABEL } from "../core/machines";
-import { type ChainAnchor, type ChainN, type ChainView, type DisposableThread, type ItemId, type ItemView, type ReviewView, type RoundN, type SectionId, type UserAction } from "../core/types";
+import { sectionHeading, type AddedSection, type ChainAnchor, type ChainN, type ChainView, type DisposableThread, type ItemId, type ItemView, type ReviewView, type RoundN, type SectionId, type UserAction } from "../core/types";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import { commentDraftsOf } from "./chainDrafts";
@@ -46,7 +46,7 @@ import {
   type Press,
   type SelectionAnchor,
 } from "./chainPage";
-import { FromDiff, inView, LineIcon, NO_WORDS, OpenInT3, paint, placeUnder, TONE, useCaret, useLeft, useSeconds, where, type Place } from "./Dives";
+import { FromDiff, inView, LineIcon, NO_WORDS, OpenInT3, paint, placeUnder, SectionDives, TONE, useCaret, useLeft, useSeconds, where, type Place } from "./Dives";
 import type { PhaseLine } from "./divePage";
 import { useSay } from "./hooks";
 import { Markdown } from "./Markdown";
@@ -103,13 +103,15 @@ type ChainHost = {
   readonly say: (text: string) => void;
   readonly layout: () => ChainLayout;
   readonly openItem: (item: ItemId) => void;
+  /** The added sections of the item the page shows, which name a section its agent added. Null on the overview. */
+  readonly sections: readonly AddedSection[] | null;
 };
 
 /** Starts a chain with a comment, an Ask or a discussion, and answers the server's reason when it refuses, or the chain's number. */
 async function beginChain(host: ChainHost, about: ChainAnchor, text: string, as: Press): Promise<{ readonly refused: string } | { readonly chain: ChainN }> {
   const result = await host.api[pressWords(as).starts](host.review.review.id, { about, text });
   if (!result.ok) return { refused: result.error.message };
-  host.say(startedLine(as, about.kind === "section" || about.kind === "diff" ? chainSection(about) : null, host.layout()));
+  host.say(startedLine(as, about.kind === "section" || about.kind === "diff" ? sectionHeading(chainSection(about), host.sections) : null, host.layout()));
   host.refresh();
   return { chain: result.data.chain };
 }
@@ -390,11 +392,14 @@ function ChainHead({ chain, heading, children }: { chain: ChainView; heading: Re
   );
 }
 
+/** What a chain or a dive whose section the page no longer draws says, at the top of Comments. */
+const GONE = "The section this was about is no longer on the page.";
+
 /** Says a chain's section is no longer on the page, so the chain sits at the top of Comments. */
 function GoneLine({ gone }: { gone: boolean }) {
   return gone ? (
     <p className="text-xs text-fg-muted" data-chain-gone>
-      The section this was about is no longer on the page.
+      {GONE}
     </p>
   ) : null;
 }
@@ -697,7 +702,7 @@ const WHOLE = {
  * review shows its chains here and no box. `shown` says whether the section is drawn: on an item, `pageOf` says, since a
  * chain whose section is gone sits at its top. The review's Comments is drawn while it is open or has chains.
  */
-function WholeComments({ about, chains: all, shown }: { about: Extract<ChainAnchor, { readonly kind: "item" | "review" }>; chains: readonly ChainView[]; shown?: boolean }) {
+function WholeComments({ about, chains: all, shown, goneDives = [] }: { about: Extract<ChainAnchor, { readonly kind: "item" | "review" }>; chains: readonly ChainView[]; shown?: boolean; goneDives?: readonly SectionId[] }) {
   const chains = useContext(ChainContext);
   if (chains === null) return null;
   const whole = all.filter((chain) => aboutWhole(chain.anchor));
@@ -705,6 +710,12 @@ function WholeComments({ about, chains: all, shown }: { about: Extract<ChainAnch
   const words = WHOLE[about.kind];
   return (
     <Section heading="Comments" note={chains.settled ? (whole.length === 0 ? "A comment on a section the page no longer draws sits here." : undefined) : words.note} data-comments={about.kind} data-no-dive>
+      {goneDives.map((id) => (
+        <div key={id} className="grid min-w-0 gap-2" data-gone-dives={id}>
+          <p className="text-xs text-fg-muted">{GONE}</p>
+          <SectionDives section={id} />
+        </div>
+      ))}
       {whole.length > 0 && (
         <ul className="grid min-w-0 gap-2" data-comments-list>
           {whole.map((chain) => (
@@ -721,9 +732,13 @@ function WholeComments({ about, chains: all, shown }: { about: Extract<ChainAnch
   );
 }
 
-/** The item's Comments, after Also on file and before Threads: the chains about the whole item, and a box for a new one. `shown` is `pageOf`'s word on whether it is drawn. */
-export function CommentsFoot({ item, shown }: { item: ItemView; shown: boolean }) {
-  return <WholeComments about={{ kind: "item", item: item.id }} chains={item.chains} shown={shown} />;
+/**
+ * The item's Comments, after Also on file and before Threads: the dives whose section is gone, the chains about the whole
+ * item, and a box for a new one. `shown` is `pageOf`'s word on whether it is drawn, and `goneDives` the sections of the
+ * dives the page no longer draws.
+ */
+export function CommentsFoot({ item, shown, goneDives }: { item: ItemView; shown: boolean; goneDives: readonly SectionId[] }) {
+  return <WholeComments about={{ kind: "item", item: item.id }} chains={item.chains} shown={shown} goneDives={goneDives} />;
 }
 
 /**
@@ -776,7 +791,7 @@ export function ReviewComments({
 }) {
   const frame = useRef<HTMLDivElement>(null);
   const [say, live] = useSay("data-chain-live");
-  const chains = chainActions({ api, review, act, tell, refresh, say, layout: () => "markers", openItem: onItem });
+  const chains = chainActions({ api, review, act, tell, refresh, say, layout: () => "markers", openItem: onItem, sections: null });
   useReplyNews(review.chains, (chain) => inView(frame.current?.querySelector(commentsCardOf(chain.n))), () => "markers", say, showNotice, onShow);
   useLayoutEffect(() => {
     if (asked === null) return;
@@ -832,13 +847,14 @@ const laidOut = (el: Element): boolean => el.getClientRects().length > 0;
  * Where each chain on a selection in one section wants to sit: level with the first line of its words while the
  * section draws them, or else at the section's top. A section can be drawn in several places, as the code and tests are
  * in each file's row, so its words are read across all of them, once for every chain in it. A section held in the rows
- * of the files has its top at the top of the files, since a row that is shut draws none of it. A chain in `gone`, whose
- * section the page doesn't draw, sits at the top of Comments.
+ * of the files has its top at the top of the files, since a row that is shut draws none of it. The costs are drawn in
+ * two places when the agent's `Costs` names some of them, and a quote of one whose row of Also on file is shut sits by
+ * that row. A chain in `gone`, whose section the page doesn't draw, sits at the top of Comments.
  */
 function wantsIn(root: HTMLElement, id: SectionId, abouts: readonly (readonly [ChainN, SelectionAnchor])[], gone: ReadonlySet<ChainN>): [ChainN, Want][] {
   const comments = (root.querySelector("[data-comments]") ?? root).getBoundingClientRect().top;
   const nodes = [...root.querySelectorAll(`[data-section="${id}"]`)].filter(laidOut);
-  const holder = [...root.querySelectorAll(`[data-section-holds~="${id}"]`)].find(laidOut) ?? nodes[0] ?? null;
+  const holder = [...root.querySelectorAll(`[data-section-holds~="${id}"]`)].find(laidOut) ?? nodes.find((node) => node.matches("[data-fold='shut']")) ?? nodes[0] ?? null;
   const top = holder?.getBoundingClientRect().top ?? comments;
   const here = abouts.filter(([n]) => !gone.has(n));
   const away: [ChainN, Want][] = abouts.filter(([n]) => gone.has(n)).map(([n]) => [n, { top: comments, quote: null, gone: true }]);
@@ -984,7 +1000,7 @@ export function ChainLayer({
     setBox(null);
     if (inside) open.back?.focus({ preventScroll: true });
   };
-  const host: ChainHost = { api, review, act, tell, refresh, say, layout: () => state.current.layout, openItem: onItem };
+  const host: ChainHost = { api, review, act, tell, refresh, say, layout: () => state.current.layout, openItem: onItem, sections: item.content.sections };
   /** The comment box's start: the box goes once its chain starts, and the focus to the chain or back to the diff. */
   const startFrom = async (open: Box, text: string, as: Press): Promise<string | null> => {
     const done = await beginChain(host, open.about, text, as);

@@ -9,7 +9,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { BlockedHint, Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import { isOpen, STATUS_LABEL } from "../core/machines";
-import { SECTION_HEADING, type ChainN, type Diagram, type DiagramSide, type FoldId, type ItemContent, type ItemId, type ItemView, type Quote, type ReviewView, type UserAction, type StoredImage } from "../core/types";
+import { sectionHeading, type ChainN, type FoldId, type ItemContent, type ItemId, type ItemView, type ReviewView, type UserAction, type StoredImage } from "../core/types";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import type { PageShift } from "./chainPage";
@@ -17,12 +17,12 @@ import { AnswerButton, ChainLayer, CommentsFoot, type ChainHandle } from "./Chai
 import { DiveLayer, SectionDives, type DiveHandle } from "./Dives";
 import { Evidence } from "./Evidence";
 import type { Notice } from "./notice";
-import { Absent, BlobImage, PageSection, Points, Prose, Section } from "./page";
+import { AddedSections, Diagram, History, Ruling } from "./AddedSections";
+import { PageSection, Points, Prose, Section } from "./page";
 import { pageOf, sectionAttr, type Fold, type OutlineEntry } from "./sections";
 import { DiveMark, STATUS, Tag, type Tone } from "./status";
 import { ClosedThreads, ThreadLine, type Act, type OpenBranchDiff } from "./Threads";
 import { ago } from "./time";
-import { useDark } from "./useBlob";
 import { VsCodeIcon } from "./VsCodeIcon";
 import type { Side, ViewerState } from "./Viewer";
 
@@ -89,65 +89,6 @@ function rulingTags(content: ItemContent<StoredImage>): { readonly label: string
       : [{ label: "You ruled on this", tone: "success" }];
   }
   return content.ruling === "attributed" ? [{ label: "Attributed to you, no quote", tone: "warning" }] : [{ label: "Not ruled", tone: "info" }];
-}
-
-function QuoteBlock({ quote: q }: { quote: Quote }) {
-  const meta = [q.date, q.source].filter((x): x is string => x !== null).join(" · ");
-  return q.answer !== null ? (
-    <div className="grid min-w-0 gap-0.5 border-l-2 border-success pl-3" data-quote="said">
-      {q.question !== null && (
-        <span className="text-sm text-fg-muted">
-          Asked: <Prose text={q.question} />
-        </span>
-      )}
-      <span className="text-sm">
-        You: <q className="font-semibold">{q.answer}</q>
-      </span>
-      {meta !== "" && <span className="text-xs text-fg-muted wrap-anywhere">{meta}</span>}
-    </div>
-  ) : (
-    <div className="grid min-w-0 gap-0.5 border-l-2 border-warning pl-3" data-quote="recorded">
-      <span className="text-sm text-fg-muted">Recorded as your decision, without your words</span>
-      {q.question !== null && (
-        <span className="text-sm">
-          <Prose text={q.question} />
-        </span>
-      )}
-      {meta !== "" && <span className="text-xs text-fg-muted wrap-anywhere">{meta}</span>}
-    </div>
-  );
-}
-
-function DiagramBox({ api, side, label, dark, absent }: { api: Api; side: DiagramSide<StoredImage> | null; label: string; dark: boolean; absent: string }) {
-  return (
-    <div className="grid min-w-0 gap-1.5">
-      <span className="text-xs font-medium text-fg-muted">{label}</span>
-      {side === null ? (
-        <Absent>{absent}</Absent>
-      ) : side.kind === "text" ? (
-        <pre className="tab-2 min-w-0 overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-xs/relaxed">{side.src}</pre>
-      ) : (
-        <div className="min-w-0 overflow-x-auto rounded-md p-3 ring-1 ring-border" data-diagram>
-          <BlobImage api={api} image={dark ? (side.dark ?? side.light) : side.light} alt={`${label}: how it fits together`} className="block h-auto max-w-none" />
-        </div>
-      )}
-    </div>
-  );
-}
-
-function Architecture({ api, arch, base, tip }: { api: Api; arch: Diagram<StoredImage>; base: string; tip: string }) {
-  const dark = useDark();
-  return (
-    <>
-      {arch.caption !== null && (
-        <p className="max-w-sheet text-sm">
-          <Prose text={arch.caption} />
-        </p>
-      )}
-      <DiagramBox api={api} side={arch.before} label={`Before · ${base}`} dark={dark} absent="Nothing here before." />
-      <DiagramBox api={api} side={arch.after} label={`After · ${tip}`} dark={dark} absent="Nothing here now." />
-    </>
-  );
 }
 
 /**
@@ -295,7 +236,8 @@ function useKeepPressed(open: boolean): (from: HTMLElement | null) => void {
 
 /**
  * One review item, read top down as named blocks: what it does, why it is done this way and its evidence, numbered on
- * every item, then Needs you when the item asks, then Also on file, Comments and Threads. `pageOf` decides what each
+ * every item, then Needs you when the item asks, then the sections the agent added, then Also on file, Comments and
+ * Threads. `pageOf` decides what each
  * block holds and which blocks the item has, and the outline names them. Each section ends with the dives the user
  * started from its words. The dive layer the page sits in gives a selection its buttons, and the chain layer inside it
  * draws the comments: a marker on the content's edge for each chain on a selection, the box and the cards.
@@ -378,41 +320,21 @@ export function ItemPage({
   const status = STATUS[item.status];
   const written = item.revision.thread === null ? `Written ${ago(item.revision.at, now)}` : `Rewritten by thread ${item.revision.thread}, ${ago(item.revision.at, now)}`;
   const earlier = item.history.length === 0 ? null : `${item.history.length} earlier version${item.history.length === 1 ? "" : "s"}`;
+  const heading = (id: "summary" | "why" | "needs") => sectionHeading(id, c.sections);
   const chains = useRef<ChainHandle>(null);
 
   const foldBody = (id: FoldId): ReactNode => {
     switch (id) {
       case "risk":
-        return c.cons.length > 0 && <Points items={c.cons} className="max-w-measure" />;
+        return page.costs.onFile.length > 0 && <Points items={page.costs.onFile.map((i) => c.cons[i] ?? "")} className="max-w-measure" />;
       case "weigh":
         return c.pros.length > 0 && <Points items={c.pros} className="max-w-measure" />;
       case "ruling":
-        return (
-          <>
-            {c.quotes.map((q, i) => (
-              <QuoteBlock key={i} quote={q} />
-            ))}
-            {c.notRuled.length > 0 && (
-              <div className="grid min-w-0 gap-1.5">
-                <p className="text-base font-medium">Decided without a ruling</p>
-                <Points items={c.notRuled} className="max-w-measure" />
-              </div>
-            )}
-          </>
-        );
+        return <Ruling content={c} />;
       case "history":
-        return (
-          <>
-            {c.history !== null && (
-              <p className="max-w-measure text-base/relaxed wrap-anywhere">
-                <Prose text={c.history} />
-              </p>
-            )}
-            {earlier !== null && <p className="text-xs text-fg-muted">{earlier}</p>}
-          </>
-        );
+        return <History item={item} />;
       case "arch":
-        return c.arch !== null && <Architecture api={api} arch={c.arch} base={base} tip={tip} />;
+        return c.arch !== null && <Diagram api={api} arch={c.arch} base={base} tip={tip} />;
       default:
         return id satisfies never;
     }
@@ -433,6 +355,7 @@ export function ItemPage({
       onDiff={openDiff}
       openFolds={openFolds}
       onFold={onFold}
+      diveFolds={page.onFile.filter((fold) => fold.dives).map((fold) => fold.id)}
       onComment={(from) => chains.current?.comment(from)}
     >
       <ChainLayer ref={chains} api={api} review={review} item={item} act={act} tell={tell} refresh={refresh} showNotice={showNotice} asked={chainAsked} onAsked={onChainAsked} onShow={(n) => onChain(item.id, n)} onShowWhole={(n) => onChain(null, n)} onItem={onItem} onShift={onShift} gone={page.gone}>
@@ -502,14 +425,14 @@ export function ItemPage({
               </div>
             </header>
 
-            <PageSection heading={SECTION_HEADING.summary} n={1} {...sectionAttr("summary")}>
+            <PageSection heading={heading("summary")} n={1} {...sectionAttr("summary")}>
               <p className="max-w-measure text-what wrap-anywhere" data-item-summary>
                 <Prose text={c.summary} />
               </p>
               <SectionDives section="summary" />
             </PageSection>
 
-            <PageSection heading={SECTION_HEADING.why} n={2} {...sectionAttr("why")}>
+            <PageSection heading={heading("why")} n={2} {...sectionAttr("why")}>
               {page.why === null ? (
                 <p className="text-base text-fg-muted" data-item-why data-no-why>
                   No reason was written for this item.
@@ -533,7 +456,7 @@ export function ItemPage({
             />
 
             {page.needs !== null && (
-              <PageSection heading={SECTION_HEADING.needs} tone="accent" icon={<MessageCircleQuestion aria-hidden className="size-4 shrink-0 text-accent" />} {...sectionAttr("needs")}>
+              <PageSection heading={heading("needs")} tone="accent" icon={<MessageCircleQuestion aria-hidden className="size-4 shrink-0 text-accent" />} {...sectionAttr("needs")}>
                 <ul className="grid min-w-0 gap-3 empty:hidden">
                   {page.needs.map((question, i) => (
                     <li key={i} className="flex min-w-0 items-start gap-3" data-question={i}>
@@ -548,6 +471,8 @@ export function ItemPage({
               </PageSection>
             )}
 
+            <AddedSections added={page.added} at={{ api, item, base, tip, costs: page.costs.shown }} />
+
             <PageSection heading="Also on file" tone="quiet" meta="What the item holds that the page has not shown" data-on-file>
               {page.onFile.length > 0 && (
                 <div className="grid min-w-0">
@@ -560,7 +485,7 @@ export function ItemPage({
                       ) : (
                         foldBody(fold.id)
                       )}
-                      <SectionDives section={fold.id} />
+                      {fold.dives && <SectionDives section={fold.id} />}
                     </FoldRow>
                   ))}
                 </div>
@@ -582,7 +507,7 @@ export function ItemPage({
               </div>
             </PageSection>
 
-            <CommentsFoot item={item} shown={page.comments} />
+            <CommentsFoot item={item} shown={page.comments} goneDives={page.goneDives} />
 
             {item.threads.length > 0 && (
               <Section heading="Threads" aside={<Count>{open.length === 0 ? "none open" : `${open.length} open`}</Count>} data-section="threads" data-no-dive>
