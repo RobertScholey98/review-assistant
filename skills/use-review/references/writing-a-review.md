@@ -104,7 +104,7 @@ Write every field to [the length and voice rules](voice.md). They give the limit
 
 `review validate` refuses a section that breaks one of these rules, with an `invalid_item` error that points at it:
 
-- A `key` starts with a letter, is at most 32 characters of lower-case letters, digits and hyphens, and is unique in the item. Keep a section's key when you rewrite it, since comments and dives find their place by it.
+- A `key` starts with a letter, is at most 32 characters of lower-case letters, digits and hyphens, and is unique in the item.
 - `Costs`, `Diagram`, `Ruling` and `History` show one of the item's fields and carry no words of their own, so fill the field and leave the words there. Each appears at most once, and only when its field has something in it.
 - A `Costs` list names at least one index. Each index is below the number of `cons`, and none is named twice.
 - A `Table` has two or three columns, and every row has as many cells as `columns`.
