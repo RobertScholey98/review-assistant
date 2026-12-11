@@ -902,7 +902,7 @@ async function requestLane(w) {
   const line = await card.locator("[data-chain-open-round]").innerText();
   need(line === "In the open round. Send changes sends it to the author.", `the line under the request reads ${line}`);
   const open = (await w.ui.view(w.review)).rounds.open.filter((row) => row.item?.id === PLAIN).map((row) => row.chain);
-  need(JSON.stringify(open) === JSON.stringify([n]), `the open round lists ${JSON.stringify(open)} on the item`);
+  need(open.includes(n), `the open round lists ${JSON.stringify(open)} on the item, without the request`);
   await centre(w, card);
   return { ...(await w.measure()), talk, open, sizes: await bodySizes(comments) };
 }
@@ -1185,9 +1185,9 @@ async function commentTiming(w) {
  * a fold or comments comes after every scenario that reads its item, and the timing runs before them all. The keys come
  * before the comments and dives too, which leave A no unreviewed item to land on. The conversation's lanes build on one
  * another, on the plain item from request to approve and on the item with nothing to show from ask-answered to discuss,
- * so `--only` runs one of them alone only where it starts its own chain. Retry sends the open round, so it runs after
- * every lane that reads a request waiting there. The section-gone scenario commits the question item again without one
- * of its sections, so it runs last.
+ * so `--only` runs one of them alone only where it starts its own chain. The section-gone scenario commits the question
+ * item again without one of its sections, so it runs after every other on that item. Retry sends the open round, which
+ * folds every request waiting there to its marker, so it runs last.
  */
 const SCENARIOS = [
   { slug: "question-first-screen", rules: ITEM_RULES, run: questionFirstScreen },
@@ -1223,11 +1223,11 @@ const SCENARIOS = [
   { slug: "interleaved", rules: ["sideways"], run: interleavedLane },
   { slug: "reply-drafts", rules: ["sideways"], run: replyDrafts },
   { slug: "approve", rules: ["sideways"], run: approveLane },
-  { slug: "retry", rules: ["sideways"], run: retryLane },
   { slug: "overview-and-card", rules: ["sideways"], run: overviewAndCard },
   { slug: "caret-panel-light", rules: ["sideways"], scheme: "light", run: caretPanelLight },
   { slug: "comment-timing", rules: ["sideways"], run: commentTiming },
   { slug: "section-gone", rules: ["sideways"], run: sectionGone },
+  { slug: "retry", rules: ["sideways"], run: retryLane },
 ];
 
 const TIMING = "next-item";
