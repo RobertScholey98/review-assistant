@@ -183,7 +183,7 @@ Sync and Tighten send the author a round too, with no chains. `context` prints t
 
 ## A dive
 
-The user selects words on an item's page, or in a file's diff beside it, and asks to dive deeper. The app starts one T3 thread for that question, with no worktree. The thread asks the user with `review ask`, reads the code, and lands its answer with `review dive`. The item's page then shows the answer in a fold, under the section they selected in, or under Files for a selection in a diff. The skill's **Answer a dive** has the steps.
+The user selects words on an item's page, or in a file's diff beside it, and asks to dive deeper. The app starts one T3 thread for that question, with no worktree. The thread asks the user with `review ask`, reads the code, and lands its answer with `review dive`. The item's page then shows the answer in a fold, under the section they selected in, or under The files for a selection in a diff. The skill's **Answer a dive** has the steps.
 
 `context` from a dive's thread prints the dive where a thread's line stands. The block gives the dive's item and section, where to read the code, the user's selection with the file and lines of a diff they selected it in, each dive this one is nested in, the section's words, and the question that waits on the user when there is one. It prints no chapters, items or uncovered files. With `--json`, the block is `dive`.
 

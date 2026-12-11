@@ -75,7 +75,7 @@ Write every field to [the length and voice rules](voice.md). They give the limit
 - Set `partly` when their ruling covers part of the item, and list each choice it leaves open in `notRuled`.
 - `answer` holds their exact words or null. A paraphrase there is a false record.
 
-**`pros` and `cons`.** Say what the change buys and what it costs. A cost is specific: the debt it leaves, the case no test pins, what a user loses, a document it makes wrong. When you find no cost, look again at what is untested and what is half-moved, and then leave `cons` empty. Put the costliest con first and the next costliest second, because the page shows the user those two before they open anything.
+**`pros` and `cons`.** Say what the change buys and what it costs. A cost is specific: the debt it leaves, the case no test pins, what a user loses, a document it makes wrong. When you find no cost, look again at what is untested and what is half-moved, and then leave `cons` empty. Put the costliest con first and the next costliest second. The page lists every cost, in your order, in the row What it costs of Also on file.
 
 **`open`.** Ask only questions that are the user's to decide, each one answerable with a yes, a no or a choice between named options. "Is this acceptable?" is the approval itself, so leave it out. The page lists every one under Needs you, so a question the user need not answer costs them a read.
 
@@ -116,7 +116,7 @@ A visible item shows its screen before and after.
 
 - Take both from the project's own harness with made-up data, at the same viewport and in the same state. Take the after shots on the tip. Take the before shots on the merge base, in a temporary `git worktree` that you remove afterwards.
 - Save each as webp or png in the item's folder under a name that says what it is: `results-before.webp`, `results-after.webp`.
-- Put the most telling pair first. The page shows the first pair with the summary and folds the rest away.
+- Put the most telling pair first. The page draws every pair in Evidence, in your order.
 - `label` says what to look at: "The results after going back: the fourth product at the top, the filter still set."
 - A screen that is new has `before: null`. A screen that should not have moved, and didn't, is worth a shot with `same: true`.
 - `note` holds a caveat about the pair, such as data that differs between the two.

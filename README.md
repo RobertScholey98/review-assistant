@@ -14,7 +14,7 @@ The first review was a published page, a review guide for one long-running branc
 Review Assistant keeps the guide's chapters and items and replaces what was frozen:
 
 - It reads diffs, line counts and the file map from git every time it shows them.
-- An item reads top down. The summary, the first screenshot pair, the questions for you and the two costliest risks come first. The rest sits in folds that start shut, and a fold you open stays open on every item.
+- An item reads top down as named blocks. What it does, why it is done this way and its evidence come first, numbered, then the questions for you when it asks any. The rest sits in the rows of Also on file, which start shut, and a row you open stays open on every item.
 - A review can have a reading order: groups of items, each with a few words on why they belong together. You turn on In order in the sidebar to read by it. A review with long items or no reading order offers Tighten, which asks the T3 thread that wrote the review to tighten it.
 - The note box and Needs change are now comments: on words you select, at the foot of an item, or on the overview about the whole review. The changes you ask for go to the T3 thread that wrote the review, together, when you press Send changes.
 - "Changed since you approved" and "these words are behind the code" are worked out from the files each item lists.
@@ -104,7 +104,7 @@ npm run lint:design  # renderer classes stay on the closed scales and colour tok
 npm run dist         # builds, then packages this platform's installer into release/
 ```
 
-Before a commit, run the checks in this order: `npm run typecheck`, `npm test`, `npm run build`, `npm run lint:skill`, `npm run lint:design`, `npm run verify:1`, `npm run verify:2`, then `npm run verify:reading -- --assert`. Run `verify:2` on its own, since it drives a window and reads it on a clock.
+Before a commit, run the checks in this order: `npm run typecheck`, `npm test`, `npm run build`, `npm run lint:skill`, `npm run lint:design`, `npm run verify:1`, `npm run verify:2`, then `npm run verify:reading`, which fails on a reading rule that does not hold. Run `verify:2` on its own, since it drives a window and reads it on a clock.
 
 The app keeps its data in `%APPDATA%\review-assistant` on Windows, `~/Library/Application Support/review-assistant` on macOS and `~/.config/review-assistant` on Linux. `REVIEW_HOME` names another folder, which is how the tests and `npm run seed` stay away from your reviews.
 
