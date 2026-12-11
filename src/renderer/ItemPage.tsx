@@ -326,9 +326,9 @@ export function ItemPage({
   const foldBody = (id: FoldId): ReactNode => {
     switch (id) {
       case "risk":
-        return page.costs.onFile.length > 0 && <Points items={page.costs.onFile.map((i) => c.cons[i] ?? "")} className="max-w-measure" />;
+        return page.costs.onFile.length > 0 && <Points items={page.costs.onFile.map((i) => c.cons[i] ?? "")} />;
       case "weigh":
-        return c.pros.length > 0 && <Points items={c.pros} className="max-w-measure" />;
+        return c.pros.length > 0 && <Points items={c.pros} />;
       case "ruling":
         return <Ruling content={c} />;
       case "history":

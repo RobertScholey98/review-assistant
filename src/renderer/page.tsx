@@ -153,10 +153,10 @@ export function Prose({ text }: { text: string }): ReactNode {
   return proseSpans(text).map((span, i) => (span.code ? <Code key={i}>{span.text}</Code> : span.text));
 }
 
-/** A plain list of sentences, as For, Against and the questions are. */
-export function Points({ items, className }: { items: readonly string[]; className?: string }) {
+/** A list of sentences at the body's size, as costs, what speaks for the item and an agent's points are. `mark` colours the markers when they carry a meaning. */
+export function Points({ items, mark }: { items: readonly string[]; mark?: "warning" }) {
   return (
-    <ul className={cn("grid min-w-0 list-disc gap-1.5 pl-5 text-sm/relaxed", className)}>
+    <ul className={cn("grid max-w-measure min-w-0 list-disc gap-1.5 pl-5 text-base/relaxed", mark === "warning" && "marker:text-warning")}>
       {items.map((text, i) => (
         <li key={i} className="min-w-0 wrap-anywhere">
           <Prose text={text} />

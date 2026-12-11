@@ -4,26 +4,13 @@ import { cn } from "cn";
 import type { AddedSection, AddedSectionType, Diagram as DiagramOf, DiagramSide, ItemContent, ItemView, Quote, StoredImage } from "../core/types";
 import type { Api } from "./api";
 import { SectionDives } from "./Dives";
-import { Absent, BlobImage, PageSection, Prose } from "./page";
+import { Absent, BlobImage, PageSection, Points, Prose } from "./page";
 import { sectionAttr, type AddedView } from "./sections";
 import { Tag } from "./status";
 import { useDark } from "./useBlob";
 
 /** What a section's drawing reads beyond its own entry: the item, the review's base and tip, and the costs a `Costs` shows. */
 export type Drawing = { readonly api: Api; readonly item: ItemView; readonly base: string; readonly tip: string; readonly costs: readonly number[] };
-
-/** A list of sentences at the body's size, its markers in `mark` when they carry a meaning. */
-function List({ items, mark }: { items: readonly string[]; mark?: "warning" }) {
-  return (
-    <ul className={cn("grid max-w-measure min-w-0 list-disc gap-1.5 pl-5 text-base/relaxed", mark === "warning" && "marker:text-warning")}>
-      {items.map((text, i) => (
-        <li key={i} className="min-w-0 wrap-anywhere">
-          <Prose text={text} />
-        </li>
-      ))}
-    </ul>
-  );
-}
 
 function QuoteBlock({ quote: q }: { quote: Quote }) {
   const meta = [q.date, q.source].filter((x): x is string => x !== null).join(" · ");
@@ -62,7 +49,7 @@ export function Ruling({ content: c }: { content: ItemContent<StoredImage> }) {
       {c.notRuled.length > 0 && (
         <div className="grid min-w-0 gap-1.5">
           <p className="text-base font-medium">Decided without a ruling</p>
-          <List items={c.notRuled} />
+          <Points items={c.notRuled} />
         </div>
       )}
     </>
@@ -136,7 +123,7 @@ type Body<T extends AddedSectionType> = (props: { readonly section: Extract<Adde
  * goes through `Prose`, so a code span is a chip wherever it is written.
  */
 const BODY: { readonly [T in AddedSectionType]: Body<T> } = {
-  Costs: ({ at }) => <List items={at.costs.map((i) => at.item.content.cons[i] ?? "")} mark="warning" />,
+  Costs: ({ at }) => <Points items={at.costs.map((i) => at.item.content.cons[i] ?? "")} mark="warning" />,
   BeforeAfter: ({ section, at }) => (
     // Side by side while the page is wide enough to hold the outline, and one over the other in a narrower column.
     <div className="grid min-w-0 gap-3 @outline:grid-sides @outline:gap-4" data-sides>
@@ -169,7 +156,7 @@ const BODY: { readonly [T in AddedSectionType]: Body<T> } = {
       </tbody>
     </table>
   ),
-  Points: ({ section }) => <List items={section.points} />,
+  Points: ({ section }) => <Points items={section.points} />,
   Diagram: ({ at }) => at.item.content.arch !== null && <Diagram api={at.api} arch={at.item.content.arch} base={at.base} tip={at.tip} />,
   Ruling: ({ at }) => <Ruling content={at.item.content} />,
   History: ({ at }) => <History item={at.item} />,
