@@ -27,6 +27,7 @@ import {
   foldsOnRetry,
   inOpenRound,
   indexWords,
+  noPrDescription,
   repliedChains,
   repliedTitle,
   replyNews,
@@ -850,6 +851,17 @@ describe("tightenOffer", () => {
     ["no PR description on a review with no items", { needsTightening: 0, pr: "missing", items: 0 }, null],
   ] as const)("%s", (_, patch, want) => {
     expect(offer(patch)).toEqual(want);
+  });
+});
+
+describe("noPrDescription", () => {
+  it("says none has been written, then how one comes: by Tighten, by the author as it writes, or not at all on a settled review", () => {
+    expect([noPrDescription(false, 5), noPrDescription(false, 0), noPrDescription(true, 5), noPrDescription(true, 0)]).toEqual([
+      "No PR description has been written. Tighten, above, asks the author for one.",
+      "No PR description has been written. The author writes one last, once the items are in.",
+      "No PR description has been written.",
+      "No PR description has been written.",
+    ]);
   });
 });
 

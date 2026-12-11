@@ -683,6 +683,17 @@ export function tightenOffer({
   return { heading: wrong, why, button: true, keeps: TIGHTEN_KEEPS, wait: writerOpen ? TIGHTEN_WAIT : null };
 }
 
+/**
+ * What the overview's last section says when the author has written no PR description: that none has, then how one
+ * comes. Tighten asks for one on a review with items that is not settled, and the author writes one last on a review
+ * still being written.
+ */
+export function noPrDescription(settled: boolean, items: number): string {
+  const none = "No PR description has been written.";
+  if (settled) return none;
+  return `${none} ${items === 0 ? "The author writes one last, once the items are in." : "Tighten, above, asks the author for one."}`;
+}
+
 /** Why Send changes is off, or null when it sends: the review is settled, the open round holds no request, or `roundBlocked`. */
 export function sendBlocked({ settled, requests, tip, tipCheckout }: { readonly settled: boolean; readonly requests: number; readonly tip: string; readonly tipCheckout: string | null }): string | null {
   if (settled) return "This review is settled, so it takes no changes";
