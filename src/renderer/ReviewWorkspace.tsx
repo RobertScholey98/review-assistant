@@ -12,6 +12,7 @@ import { FOLD_SECTIONS, type ChainN, type FoldId, type ItemId, type ItemView, ty
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import type { PageShift } from "./chainPage";
+import { commentOnWhole } from "./Chains";
 import { CommentsPage } from "./Comments";
 import type { ChainFilter } from "./commentsPage";
 import type { DiveHandle } from "./Dives";
@@ -342,13 +343,11 @@ export function ReviewWorkspace({
       else if (key === "a" && shown !== null) void approveNext();
       else if (key === "d" && dives.current?.start() === true) e.preventDefault();
       else if (key === "c" && (shown !== null || page.kind === "overview")) {
-        // With no selection, C puts the caret in the box for a comment on the whole item, or on the overview the whole
-        // review. A page with no such box, as an overview with no items, leaves the key alone.
+        // With no selection, C points the box at the foot of Comments at a new comment on the whole item, or on the
+        // overview the whole review, with the caret in it. A page with no such box, as an overview with no items, leaves
+        // the key alone.
         if (shown !== null && dives.current?.comment() === true) return e.preventDefault();
-        const box = scroller.current?.querySelector<HTMLElement>("[data-comments-new] textarea");
-        if (box == null) return;
-        e.preventDefault();
-        box.focus();
+        if (commentOnWhole(scroller.current)) e.preventDefault();
       }
     };
     document.addEventListener("keydown", onKey);
