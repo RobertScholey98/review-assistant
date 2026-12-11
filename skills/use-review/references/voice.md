@@ -28,8 +28,10 @@ Order the item for that page:
 | `open` | 3 questions |
 | `excerpts` | 3 excerpts |
 | `sections` | 3 sections |
+| `pr.title` | 72 characters |
+| `pr.body` | 150 words |
 
-A title is counted as the user reads it, without the backticks around its code. An item with more than 3 `sections` is refused, and the others only draw a warning.
+A title is counted as the user reads it, without the backticks around its code. An item with more than 3 `sections` is refused, and the others only draw a warning. The last two rows hold the review's PR description in `review.json`. Its title is counted as it is pasted, backticks and all, and a code block in its body counts toward no limit.
 
 Cut an item that runs over a limit. If the cut would lose something the user needs, the item holds two decisions, so split it into two items.
 
@@ -52,7 +54,7 @@ additionally, crucial, delve, enduring, enhance, facilitate, foster, garner, int
 intricate, leverage, numerous, pivotal, showcase, tapestry, testament, utilize, vibrant
 ```
 
-A chapter's `title` and `blurb` in `review.json` follow the same voice rules, with no limit on their length.
+A chapter's `title` and `blurb` in `review.json` follow the same voice rules, with no limit on their length. So do the PR description's `title` and `body`, within the limits above.
 
 ## Code and exact strings
 
@@ -82,7 +84,7 @@ The voice rules above hold for the `topic`, the `answer`, the `detail` and each 
 
 `review validate` and `review commit` print two warnings for these rules:
 
-- `over_limit` says a title, a summary, a `why`, `open` or `excerpts` is past its limit.
+- `over_limit` says a title, a summary, a `why`, `open`, `excerpts` or a part of the PR description is past its limit.
 - `style` says a field holds an em dash, an en dash used as a dash, a curly quote, a banned word or a bold label that opens a line. The message names what it found, and the pointer names the field. A field draws one `style` warning for each rule it breaks, and the warning names the first break. Fix it and validate again to see the next.
 - `style` also says the `why` or an added section repeats a sentence of the summary, the `why` or a section before it. It compares each sentence of four words or more, and finds a repeat only when the two are the same once lower-cased and with the closing mark dropped, so it misses a reworded sentence. Titles and table cells are left out. Say each thing once, in the place it belongs, reworded or not.
 

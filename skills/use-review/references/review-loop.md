@@ -52,7 +52,7 @@ Handle with the use-review skill: run `review context r_8f2k3a`.
 |---|---|
 | `· round <n>` | The user's requests from comment chains, sent together. Answer them as the skill's **Answer a round** says. |
 | `· round <n> · sync` | The tip's code moved. Bring each item behind the code up to date, and cover each changed file with no item. It takes no reply. |
-| `· round <n> · tighten` | Rewrite the items whose words draw a warning, and write or keep the reading order. It takes no reply. |
+| `· round <n> · tighten` | Rewrite the items whose words draw a warning, write or keep the reading order, and write the PR description when there is none. It takes no reply. |
 
 **A round** below says what it asks of you.
 
@@ -107,7 +107,7 @@ A thread runs in one of two modes, and `context` says which this thread has. The
 .review/<review>/
   .gitignore                    written by pull
   GUIDE.md                      generated format reference
-  review.json                   edit "chapters", "items" and "path"
+  review.json                   edit "chapters", "items", "path" and "pr"
   items/<item-id>/item.json     one item; the folder name is its id
   items/<item-id>/<image>       the screenshots and diagrams item.json names
 ```
@@ -119,6 +119,7 @@ A thread runs in one of two modes, and `context` says which this thread has. The
 - `chapters` is the whole list. A chapter you leave out is removed, and a chapter with an item in it can't be removed.
 - `items` is the order of every item in the review, chapter by chapter, whichever items the copy holds. Add a new item's id where it belongs.
 - `path` is the reading order: groups of items, each with a `why`. Leave it out, or leave it as `pull` wrote it, and the review keeps the order it has. `"path": []` removes it. [A reading order](writing-a-review.md#a-reading-order) says how to write one.
+- `pr` is the PR description: a `title` and a `body`. Leave it out and the review keeps the one it has. [A PR description](writing-a-review.md#a-pr-description) says how to write one.
 - An item's id is its folder name, and it never changes: the user's approval, their threads and the item's history hang off it. To call an item something else, change its `title`.
 - An image is a file in the item's folder, named in `item.json` by its bare file name. `commit` uploads it.
 - A commit that changes nothing saves nothing.
@@ -173,7 +174,7 @@ The user comments on a selection in an item's words or in its diff, on a whole i
 - `review reply` prints the chain it replied on. Then it prints the chains still owed a reply. Once none is, it prints the items behind the code with what `context` then says: pull each alone, read its files, rewrite it or leave it, and commit it, with a pull of each in `next`. It prints "The round is finished" once there are neither.
 - `review reply` runs only in the review's author thread, on a chain a round sent to that thread. **Responses** below has what it refuses.
 
-Sync and Tighten send the author a round too, with no chains. `context` prints the latest of each kind while it is not over, by number and kind, with what it asks for as the review stands now: for a sync, the items behind the code and the changed files with no item, and for a tighten, the items that draw a warning and what to do with the reading order. For a sync, `next` has a `review pull <id> --item <item>` line for each of the first five items behind the code, and `review pull <id>` when a changed file has no item. For a tighten, `next` has `review validate`. With `--json`, they are `rounds.sync` and `rounds.tighten`. The skill's **Do a sync or a tighten** has the steps.
+Sync and Tighten send the author a round too, with no chains. `context` prints the latest of each kind while it is not over, by number and kind, with what it asks for as the review stands now: for a sync, the items behind the code and the changed files with no item, and for a tighten, the items that draw a warning and what to do with the reading order and the PR description. For a sync, `next` has a `review pull <id> --item <item>` line for each of the first five items behind the code, and `review pull <id>` when a changed file has no item. For a tighten, `next` has `review validate`. With `--json`, they are `rounds.sync` and `rounds.tighten`. The skill's **Do a sync or a tighten** has the steps.
 
 - Neither takes a reply. The round is over once the author shows a run that began after the round reached it, and that run comes to rest without failing. Then `context` prints it no more. An author that shows no run for about half a minute leaves the round stopped, not over, and the user can send it again.
 - During a sync, `review commit` from the author prints what the sync still asks for, or that the review is up to date. While git can't be read, it says so, and that what is left is unknown, and `next` in `context` ends with `review context <id>`.
@@ -311,4 +312,5 @@ Warnings arrive with a saved commit, or from `validate` before one. Fix the ones
 | `empty_review` | The review has no items and this commit adds none. Write the first chapter's items before you commit. |
 | `over_limit` | A title, a summary, a `why`, `open` or `excerpts` runs past its limit. Cut it, or split the item, as [the limits](voice.md#limits) say. From `review dive`, a dive's `topic`, `answer`, `detail` or `snippets` runs past [a dive's limits](voice.md#a-dive). Cut it and run `review dive` again. |
 | `unplaced_item` | The review has a reading order, and no group of it names this item. Add the item to the group it belongs with in `path`, or to a new group. |
+| `no_pr_description` | The review has items and no PR description. Write `pr` in `review.json` last, from what the items say, as [A PR description](writing-a-review.md#a-pr-description) says. |
 | `style` | A field holds an em dash, an en dash used as a dash, a curly quote, a banned word or a bold label that opens a line, or the `why` or an added section repeats a sentence said above it. The message names what it found. Rewrite the sentence as [the voice rules](voice.md#voice) say. A group's `why` is checked the same way, and so are a dive's `topic`, `answer`, `detail` and captions. From `review reply`, the reply is saved, so write the next one without it. |

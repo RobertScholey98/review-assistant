@@ -3,7 +3,7 @@
 //   - every `review` command and flag it names is in `review --help`
 //   - every issue and failure code the server can send has a row in the loop reference, and no row names a code that is gone
 //   - its voice reference lists the validator's banned words and limits exactly, and keeps to its own rules
-//   - its worked example is a working copy the server's own validator accepts, draws no warning a commit of it as new would draw, and places every item in its reading order
+//   - its worked example is a working copy the server's own validator accepts, draws no warning a commit of it as new would draw, and places every item in its reading order, and has a PR description
 //   - it gives a reading-order group's why the validator's word limit
 //   - its dive limits and its table of sections are the validator's, and its worked dive lands with no warning
 //   - the limits it gives `review ask` and `review reply` and the caps it gives dive.json are the server's
@@ -157,6 +157,8 @@ const LIMIT_ROWS = {
   open: { field: "open", unit: "questions" },
   excerpts: { field: "excerpts", unit: "excerpts" },
   sections: { field: "sections", unit: "sections" },
+  prTitle: { field: "pr.title", unit: "characters" },
+  prBodyWords: { field: "pr.body", unit: "words" },
 };
 
 const voiceFile = join(skill, "references", "voice.md");
@@ -227,6 +229,7 @@ if (typeof parseWorkingCopy === "function") {
     expect(parsed.value.path !== null && parsed.value.path.length > 0, "the worked example has a reading order");
     expect(ids.every((id) => placed.includes(id)), `the worked example's reading order places every item; it leaves out ${ids.filter((id) => !placed.includes(id)).join(", ")}`);
     expect(placed.every((id) => ids.includes(id)), `the worked example's reading order names only its own items; it adds ${placed.filter((id) => !ids.includes(id)).join(", ")}`);
+    expect(parsed.value.pr !== null, "the worked example has a PR description");
     console.log(`example: ${parsed.value.items.length} item, ${parsed.value.chapters.length} chapter, ${parsed.value.blobs.length} images`);
   }
 }

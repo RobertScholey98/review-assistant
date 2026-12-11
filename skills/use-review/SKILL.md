@@ -60,7 +60,7 @@ The app made the review and started this thread to fill it.
 2. Read [writing a review](references/writing-a-review.md) and [the length and voice rules](references/voice.md), then the diff and the project's decision records.
 3. Plan the chapters, then work one chapter at a time: write its items, commit, move on. The user watches the review fill in.
 4. Run `review context <id>` until it lists no uncovered file.
-5. Write the reading order last, when every chapter exists: `path` in `review.json`, as [A reading order](references/writing-a-review.md#a-reading-order) says. Validate and commit it.
+5. Write the reading order and the PR description last, when every chapter exists: `path` and `pr` in `review.json`, as [A reading order](references/writing-a-review.md#a-reading-order) and [A PR description](references/writing-a-review.md#a-pr-description) say. Validate and commit them.
 6. Reply in a few lines: how many chapters and items, and the open questions that most need the user.
 
 ## Cover new changes
@@ -75,15 +75,16 @@ The tip moved after the review was written, and some changed files have no item.
 
 ## Tighten the review
 
-The user asked for the review's words to meet the length and voice rules, and for a reading order. This branch changes no code.
+The user asked for the review's words to meet the length and voice rules, for a reading order, and for a PR description. This branch changes no code.
 
-1. Run `review context <id>`. It says whether the review has a reading order, and names each item no group places.
+1. Run `review context <id>`. It says whether the review has a reading order, names each item no group places, and says what to do with the PR description.
 2. Run `review pull <id>` for every item, then `review validate <id>`. It prints an `over_limit` or `style` warning for each field that breaks a rule.
 3. Rewrite each item that drew an `over_limit` or `style` warning to [the length and voice rules](references/voice.md). Leave a `missing_why`, `no_evidence`, `no_steps` or `file_without_evidence` warning as it is, because writing a why, steps or evidence needs the code. Keep its facts, and leave its `files` exactly as they are. The user's approval follows an item's files, so an item rewritten this way keeps it. You read no code in this branch, so an item `context` marks as behind the code is still behind it after your rewrite, and the app keeps the mark.
 4. Where the rules would have you split an item, leave it whole and name it in the reply. A split changes an item's files, and that is the user's to ask for.
 5. When `context` says the review has no reading order, write `path` in `review.json`, as [A reading order](references/writing-a-review.md#a-reading-order) says, with every item of the review in exactly one group. When it has one, keep its groups and their items as they are. Add each item `context` names as not placed to the group it belongs with, and reword a `why` only when `validate` warns about it.
-6. Run `review validate <id>` until it prints no `over_limit`, `style` or `unplaced_item` warning but the ones step 4 left. Then run `review commit <id> --note "<what you tightened>"`.
-7. Reply in a few lines: how many items you rewrote, the groups you wrote or the items you placed, each item you left whole, and each item that is still behind the code.
+6. When the review has no PR description, write `pr` in `review.json` from what the items say, as [A PR description](references/writing-a-review.md#a-pr-description) says. When `validate` warns about the one it has, rewrite it within the limits. Otherwise leave it as it is.
+7. Run `review validate <id>` until it prints no `over_limit`, `style`, `unplaced_item` or `no_pr_description` warning but the ones step 4 left. Then run `review commit <id> --note "<what you tightened>"`.
+8. Reply in a few lines: how many items you rewrote, the groups you wrote or the items you placed, whether you wrote the PR description, each item you left whole, and each item that is still behind the code.
 
 ## Answer a round
 
@@ -102,13 +103,13 @@ The loop reference's **A round** has the trailer, the reply's limits and what `r
 
 ## Do a sync or a tighten
 
-The user sent this thread, the review's author, work on the review itself. A round whose first line ends `· sync` asks you to bring the review up to the tip's code. One that ends `· tighten` asks you to tighten the review's words and reading order. Neither has comment chains or takes a reply, and the round is over once you stop, so finish it in this turn. Change no code.
+The user sent this thread, the review's author, work on the review itself. A round whose first line ends `· sync` asks you to bring the review up to the tip's code. One that ends `· tighten` asks you to tighten the review's words, reading order and PR description. Neither has comment chains or takes a reply, and the round is over once you stop, so finish it in this turn. Change no code.
 
 1. If the message gives a `node "<path>"` form of the command or names `REVIEW_HOME`, use them on every `review` command. Run `review context <id>`, read the round it prints, and work in the checkout its thread line names.
 2. For a sync, take each item `context` lists as behind the code, one at a time. Run `review pull <id> --item <item>`, read the item's files as the tip has them now, rewrite what no longer holds or leave it as it is, and run `review commit <id> --note "<what changed>"`. Commit each item from its own pull. A commit of one item says its words match the code, and a commit of the whole review says that of no item it leaves as it was. `next` names the first five pulls, and the sync round lists every item behind the code.
 3. For a sync, cover each changed file with no item. When the file belongs to the behaviour of an item the review has, run `review pull <id> --item <item>`, read the item's files and the changed file, add the file to the item's `files`, and run `review commit <id> --note "<what you covered>"`. When it needs a new item, run `review pull <id>`, write the item as [Cover new changes](references/writing-a-review.md#cover-new-changes) says, put it in a group of `review.json`'s `path`, as [A reading order](references/writing-a-review.md#a-reading-order) says, and commit.
 4. Each `review commit` from a sync prints what is left. The sync is done when it prints that the review is up to date. When it says git can't be read, run `review context <id>` again once git answers.
-5. For a tighten, do **Tighten the review** steps 2 to 6. When `context` prints a changes or a sync round too, read an item's files before you commit it, since a commit of a rewritten item then says its words match the code. When it prints a tighten alone, you read no code, and an item behind the code stays behind after your rewrite.
+5. For a tighten, do **Tighten the review** steps 2 to 7. When `context` prints a changes or a sync round too, read an item's files before you commit it, since a commit of a rewritten item then says its words match the code. When it prints a tighten alone, you read no code, and an item behind the code stays behind after your rewrite.
 6. Reply in the thread in a few lines: the items you rewrote, the files you covered or the groups you wrote, and anything left. Run no `review reply`.
 
 ## Settle the thread
@@ -180,6 +181,6 @@ The user asked this thread to carry on work a review thread began.
 ## Boundaries
 
 - Reach Review Assistant only through the `review` CLI. Its data folder (`REVIEW_HOME` if set, else `%APPDATA%\review-assistant` on Windows, `~/Library/Application Support/review-assistant` on macOS or `~/.config/review-assistant` on Linux) belongs to the app, so leave it unread and unwritten.
-- In `review.json`, edit only `chapters`, `items` and `path`. The other fields belong to the app.
+- In `review.json`, edit only `chapters`, `items`, `path` and `pr`. The other fields belong to the app.
 - Merge, rebase or push a thread's branch only when the user asks.
 - Run `review remove` only when the user asks, or on an item you wrote earlier in the same thread.

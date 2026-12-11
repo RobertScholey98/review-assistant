@@ -339,13 +339,23 @@ const oldShape = join(copy, "items", "toast-becomes-notice", "item.json");
 const { why: _why, ...unsaid } = readJson(oldShape);
 writeFileSync(oldShape, JSON.stringify(unsaid, null, 2));
 must(cliJson(env, ["commit", id, "--from", copy, "--thread", WRITER, "--note", "Written before items said why"]), "the old-shape item");
-// The reading order comes last, once every chapter is written. It crosses the chapters: what the rest builds on first.
+// The reading order and the PR description come last, once every chapter is written. The order crosses the chapters:
+// what the rest builds on first. The description says what the items say, for the user to paste into the pull request.
 const path = [
   { why: "Tokens the rest uses", items: ["colour-tokens", "spinner-busy-state"] },
   { why: "Components built on them", items: ["button-two-sizes", "card-own-header", "toast-becomes-notice"] },
   { why: "Same failed-request path", items: ["retry-with-backoff", "errors-say-what-failed", "dashboard-loading-and-failure"] },
 ];
-writeFileSync(join(copy, "review.json"), JSON.stringify({ ...readJson(join(copy, "review.json")), path }, null, 2));
+const pr = {
+  title: "Refresh the storefront UI, and say what failed when a request fails",
+  body: [
+    "Every screen now draws its colours, buttons, cards and spinner from one set of tokens, so the dark theme and the new sizes hold everywhere.",
+    "When `get()` fails, the screen says which request failed and keeps the rest usable:",
+    "- A failed request is tried three times, with a longer wait each time.\n- A dashboard card that fails keeps its place and says what failed.\n- The error message names the request, not a status code.",
+    "Checked with `npm test`, and by hand in both themes.",
+  ].join("\n\n"),
+};
+writeFileSync(join(copy, "review.json"), JSON.stringify({ ...readJson(join(copy, "review.json")), path, pr }, null, 2));
 must(cliJson(env, ["commit", id, "--from", copy, "--thread", WRITER, "--note", "The reading order"]), "the reading order");
 
 // ---- the user reviews: approvals, and a thread in each state the window shows ----

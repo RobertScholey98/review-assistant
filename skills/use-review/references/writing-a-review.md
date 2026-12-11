@@ -49,6 +49,24 @@ Chapters sort the items by area. The reading order sorts them for reading: the u
 - When the review has a reading order, a `cover` thread adds each item it writes to the group it belongs with, or to a new group. When it has none, the thread leaves `path` out.
 - A commit that leaves `path` out keeps the order the review has.
 
+## A PR description
+
+The overview ends with a PR description the user copies into the pull request: a title, and a short body in Markdown. `pr` in `review.json` holds it. Each part has its own copy button, and the user pastes it as you wrote it.
+
+```json
+"pr": {
+  "title": "Say why an order didn't save, and keep what the user typed",
+  "body": "When saving an order fails, the form now keeps every field as typed, and a banner above Save names the fault.\n\nChecked with the order form's tests, and by hand with a delivery date in the past."
+}
+```
+
+- Write it last, with the reading order, from what the items say. It needs no code you haven't read for the items.
+- The title is one line of 72 characters or fewer. A line break in it is an `invalid_manifest` error, and a longer one draws an `over_limit` warning.
+- The body is 150 words or fewer, fenced code aside, and draws an `over_limit` warning past that. Say what the branch does and why, in the user's terms, then how it was checked. Leave out the list of files, since the pull request shows them.
+- It follows [the voice rules](voice.md#voice), and a break of one draws a `style` warning.
+- A review with items and no `pr` draws a `no_pr_description` warning, and the app's Tighten asks for one. A warning never refuses a commit, so commit chapters before the description exists.
+- A commit that leaves `pr` out keeps the description the review has. When a round changes what the branch does, rewrite `pr` so it still says what the branch does.
+
 ## Write each field
 
 `GUIDE.md` in the working copy gives each field's type. This is what to put in it. [The worked example](example/items/order-save-banner/item.json) shows one item written this way.
