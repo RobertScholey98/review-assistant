@@ -292,38 +292,47 @@ export const NOT_WRITTEN = Object.freeze({
   sections: Object.freeze([]),
 } as const) satisfies Partial<ItemContent<never>>;
 
-/** The folds of an item page, in their fixed order. They sit under the skim layer and start shut. */
-export const FOLD_SECTIONS = ["ruling", "shots", "arch", "excerpts", "weigh", "tests", "files", "history"] as const;
+/** Whether an item has each kind of evidence it can lead with. */
+export const HAS_EVIDENCE: Readonly<Record<EvidenceKind, (c: ItemContent<unknown>) => boolean>> = {
+  shots: (c) => c.shots.length > 0,
+  code: (c) => c.excerpts.length > 0,
+  tests: (c) => c.tests.length > 0,
+  steps: (c) => c.steps !== null,
+};
+
+/**
+ * The places on an item page that hold an agent's words, in page order. A comment or a dive stores the one it was made
+ * in, so an id stays valid after the page stops drawing it. `pageOf` in `src/renderer/sections.ts` decides where each
+ * one is drawn.
+ */
+export const SECTION_IDS = ["summary", "why", "evidence", "shot", "shots", "steps", "files", "excerpts", "tests", "needs", "risk", "weigh", "ruling", "history", "arch"] as const;
+export type SectionId = (typeof SECTION_IDS)[number];
+
+/** The rows of Also on file, in their fixed order. Each starts shut, and one the user opens is open on every item. */
+export const FOLD_SECTIONS = ["risk", "weigh", "ruling", "history", "arch"] as const satisfies readonly SectionId[];
 export type FoldId = (typeof FOLD_SECTIONS)[number];
 
-/** The parts of an item page's skim layer that hold an agent's words, in page order. */
-export const SKIM_SECTIONS = ["summary", "shot", "needs", "risk"] as const;
-export type SkimId = (typeof SKIM_SECTIONS)[number];
-
-/** A place on an item page that holds an agent's words: a part of the skim layer, or a fold. A dive lands in one. */
-export type SectionId = SkimId | FoldId;
-
-/** What each section is called, on the page and to an agent. */
+/** What each section is called, on the page and to an agent, in page order. */
 export const SECTION_HEADING: Readonly<Record<SectionId, string>> = {
-  summary: "Summary",
-  shot: "Screenshot",
-  needs: "Needs you",
-  risk: "Risk",
-  ruling: "What you ruled",
-  shots: "Before and after",
-  arch: "How it fits together",
+  summary: "What it does",
+  why: "Why it is done this way",
+  evidence: "Evidence",
+  shot: "Pictures",
+  shots: "More pictures",
+  steps: "See it yourself",
+  files: "The files",
   excerpts: "The code",
-  weigh: "For and against",
   tests: "Tests",
-  files: "Files",
+  needs: "Needs you",
+  risk: "What it costs",
+  weigh: "What speaks for it",
+  ruling: "What you ruled",
   history: "How it got here",
+  arch: "How it fits together",
 };
 
 const isSectionId = (raw: string): raw is SectionId => Object.hasOwn(SECTION_HEADING, raw);
 export const parseSectionId = (raw: string): SectionId | null => (isSectionId(raw) ? raw : null);
-
-/** How many of an item's costs the Risk section shows. The rest are under For and against. */
-export const RISK_SHOWN = 2;
 
 /** One run of items in the order to read them, and why they belong together, in at most 5 words. */
 export type PathGroup = { readonly why: string; readonly items: readonly ItemId[] };

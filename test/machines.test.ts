@@ -696,7 +696,7 @@ describe("a dive's thread in T3", () => {
   const dive = 3 as DiveN;
   const item = "order-save-banner" as ItemId;
   const QUOTE = "The banner falls back to a generic message when the error has no body.";
-  const first = { review, dive, item, sectionHeading: "Risk", quote: QUOTE, diff: null, parentTopic: null, previous: null, cli: null, home: null };
+  const first = { review, dive, item, sectionHeading: "What it costs", quote: QUOTE, diff: null, parentTopic: null, previous: null, cli: null, home: null };
 
   it("titles the thread by chapter and item, and numbers an item's dives from the second", () => {
     expect(diveTitle("Search", "search-back-position" as ItemId, 1)).toBe("DEEP_DIVE_Search - search-back-position");
@@ -716,7 +716,7 @@ describe("a dive's thread in T3", () => {
   it("writes the first message for a selection under a section, with its first line ending in the item", () => {
     expect(formatDiveMessage(first).split("\n")).toEqual([
       "[review] review r_8f2k3a · dive 3 · dive item order-save-banner",
-      'The user selected this under "Risk" and wants to dive deeper:',
+      'The user selected this under "What it costs" and wants to dive deeper:',
       "",
       "> The banner falls back to a generic message when the error has no body.",
       "",
@@ -727,7 +727,7 @@ describe("a dive's thread in T3", () => {
   it("names the command's path and the app's home when the app has them", () => {
     expect(formatDiveMessage({ ...first, cli: "C:\\app\\bin\\review.mjs", home: "C:\\tmp\\home" }).split("\n")).toEqual([
       "[review] review r_8f2k3a · dive 3 · dive item order-save-banner",
-      'The user selected this under "Risk" and wants to dive deeper:',
+      'The user selected this under "What it costs" and wants to dive deeper:',
       "",
       "> The banner falls back to a generic message when the error has no body.",
       "",
@@ -740,7 +740,7 @@ describe("a dive's thread in T3", () => {
   it("says which dive a nested selection is inside, and quotes each line of a selection", () => {
     expect(formatDiveMessage({ ...first, parentTopic: "No-reason failures", quote: "reasonOf returns null.\r\n\r\nThe banner then says so." }).split("\n")).toEqual([
       "[review] review r_8f2k3a · dive 3 · dive item order-save-banner",
-      'The user selected this inside the dive "No-reason failures", under "Risk", and wants to dive deeper:',
+      'The user selected this inside the dive "No-reason failures", under "What it costs", and wants to dive deeper:',
       "",
       "> reasonOf returns null.",
       ">",
@@ -856,22 +856,16 @@ describe("sectionText", () => {
   };
   const empty: ItemContent<string> = { ...full, history: null, quotes: [], notRuled: [], pros: [], cons: [], open: [], excerpts: [], tests: [], arch: null, shots: [], noShots: "Nothing a user sees changed.", files: [] };
 
-  it("gives each of the twelve sections as plain lines", () => {
+  it("gives each section as plain lines", () => {
     expect(sectionText(full, "summary")).toEqual(["The banner names the reason a save failed.", "It keeps what you typed."]);
     expect(sectionText(full, "shot")).toEqual(["The banner", "It sits above the form."]);
     expect(sectionText(full, "needs")).toEqual(["Should the banner close by itself?"]);
-    // Risk shows the first two things against, and no more.
-    expect(sectionText(full, "risk")).toEqual(["The banner falls back to a generic message.", "A retry repeats the request without a delay."]);
+    expect(sectionText(full, "risk")).toEqual(["The banner falls back to a generic message.", "A retry repeats the request without a delay.", "The banner hides the toolbar."]);
     expect(sectionText(full, "ruling")).toEqual(["Should a failed save keep the form?", "Yes, always.", "The banner's colour."]);
     expect(sectionText(full, "shots")).toEqual(["The banner on a phone"]);
     expect(sectionText(full, "arch")).toEqual(["The error's path", "form -> toast"]);
     expect(sectionText(full, "excerpts")).toEqual(["The reason is read here (src/orders/saveFailure.ts)", "src/orders/OrderForm.tsx"]);
-    expect(sectionText(full, "weigh")).toEqual([
-      "for: Nothing typed is lost.",
-      "against: The banner falls back to a generic message.",
-      "against: A retry repeats the request without a delay.",
-      "against: The banner hides the toolbar.",
-    ]);
+    expect(sectionText(full, "weigh")).toEqual(["Nothing typed is lost."]);
     expect(sectionText(full, "tests")).toEqual([
       "names the reason (test/orders.test.ts)",
       "The banner shows the server's words.",
@@ -883,9 +877,23 @@ describe("sectionText", () => {
     expect(sectionText(full, "history")).toEqual(["The first version used a toast."]);
   });
 
+  it("gives the why, the steps, each file's note, and the reason nothing shows the item", () => {
+    const more = {
+      ...full,
+      why: "The user ruled that a failed save keeps the form.",
+      steps: { setup: "npm run seed", do: ["Open an order.", "Save it offline."], see: "The banner names the reason." },
+      fileNotes: { "src/orders/OrderForm.tsx": "Draws the banner." },
+      noEvidence: "The change is to a log line.",
+    };
+    expect(sectionText(more, "why")).toEqual(["The user ruled that a failed save keeps the form."]);
+    expect(sectionText(more, "steps")).toEqual(["npm run seed", "Open an order.", "Save it offline.", "You should see: The banner names the reason."]);
+    expect(sectionText(more, "files")).toEqual(["src/orders/saveFailure.ts", "src/orders/OrderForm.tsx: Draws the banner."]);
+    expect(sectionText(more, "evidence")).toEqual(["The change is to a log line."]);
+  });
+
   it("gives no line for a section the item has nothing in, and the reason an item has no screenshot", () => {
     expect(sectionText(empty, "shot")).toEqual(["Nothing a user sees changed."]);
-    for (const section of ["needs", "risk", "ruling", "shots", "arch", "excerpts", "weigh", "tests", "files", "history"] as const) expect(sectionText(empty, section), section).toEqual([]);
+    for (const section of ["why", "evidence", "steps", "needs", "risk", "ruling", "shots", "arch", "excerpts", "weigh", "tests", "files", "history"] as const) expect(sectionText(empty, section), section).toEqual([]);
   });
 });
 
@@ -1641,7 +1649,7 @@ describe("an Ask", () => {
     const about = { kind: "section", item, section: "summary", quote: "b is 20 now" } as const;
     expect(formatAskMessage({ review, chain: 4 as ChainN, about, question: "Why 20?\nNot 25?", cli: "C:\\Apps\\review\\cli.js", home: "D:\\review-home" }).split("\n")).toEqual([
       "[review] review r_8f2k3a · chain 4 · ask",
-      'The user selected this under "Summary" in item app-constants:',
+      'The user selected this under "What it does" in item app-constants:',
       "",
       "> b is 20 now",
       "",
@@ -1806,7 +1814,7 @@ describe("a disposable thread", () => {
       "The user wants to talk this chain through with you before they decide what to ask for.",
       "",
       'The chain is about item app-constants, "Constants grow a fourth".',
-      'The user selected this under "Summary" in item app-constants:',
+      'The user selected this under "What it does" in item app-constants:',
       "",
       "> b is 20 now",
       "",

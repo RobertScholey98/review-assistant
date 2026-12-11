@@ -8,6 +8,7 @@ import { addedSection, sectionProblems } from "./addedSections";
 import { parseWith, zBranded } from "./parse";
 import {
   EVIDENCE_KINDS,
+  HAS_EVIDENCE,
   IMAGE_NAME_PATTERN,
   imageType,
   issue,
@@ -20,7 +21,6 @@ import {
   type Chapter,
   type DiagramSide,
   type DiveContent,
-  type EvidenceKind,
   type Issue,
   type ItemContent,
   type ItemId,
@@ -126,14 +126,6 @@ const shot = z.strictObject({
 });
 
 const steps = z.strictObject({ setup: optionalText, do: z.array(text).min(1, "give at least one step"), see: text });
-
-/** Whether an item has each kind of evidence it can lead with. */
-export const HAS_EVIDENCE: Readonly<Record<EvidenceKind, (c: ItemContent<unknown>) => boolean>> = {
-  shots: (c) => c.shots.length > 0,
-  code: (c) => c.excerpts.length > 0,
-  tests: (c) => c.tests.length > 0,
-  steps: (c) => c.steps !== null,
-};
 
 const itemShape = z
   .strictObject({

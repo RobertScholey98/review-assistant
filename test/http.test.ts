@@ -2881,14 +2881,14 @@ describe("the window's own routes", () => {
     const folds = async () => (await good(ui<UiPrefs>(ctx, "GET", "/v1/ui/prefs"))).folds;
     expect(await folds()).toEqual([]);
     // The list comes back in page order, each fold once.
-    expect((await good(ui<UiPrefs>(ctx, "POST", "/v1/ui/prefs", { folds: ["tests", "ruling", "tests"] }))).folds).toEqual(["ruling", "tests"]);
-    expect(await folds()).toEqual(["ruling", "tests"]);
-    expect(await bad(ui(ctx, "POST", "/v1/ui/prefs", { folds: ["tests", "dives"] }))).toMatchObject({ status: 400, code: "usage" });
-    expect(await bad(ui(ctx, "POST", "/v1/ui/prefs", { folds: "tests" }))).toMatchObject({ status: 400, code: "usage" });
+    expect((await good(ui<UiPrefs>(ctx, "POST", "/v1/ui/prefs", { folds: ["history", "ruling", "history"] }))).folds).toEqual(["ruling", "history"]);
+    expect(await folds()).toEqual(["ruling", "history"]);
+    expect(await bad(ui(ctx, "POST", "/v1/ui/prefs", { folds: ["history", "tests"] }))).toMatchObject({ status: 400, code: "usage" });
+    expect(await bad(ui(ctx, "POST", "/v1/ui/prefs", { folds: "history" }))).toMatchObject({ status: 400, code: "usage" });
     // A patch of another preference leaves the list as it was, and a patch of the list replaces it.
     await good(ui<UiPrefs>(ctx, "POST", "/v1/ui/prefs", { panes: { viewer: 640 } }));
-    expect(await folds()).toEqual(["ruling", "tests"]);
-    expect((await good(ui<UiPrefs>(ctx, "POST", "/v1/ui/prefs", { folds: ["files"] }))).folds).toEqual(["files"]);
+    expect(await folds()).toEqual(["ruling", "history"]);
+    expect((await good(ui<UiPrefs>(ctx, "POST", "/v1/ui/prefs", { folds: ["arch"] }))).folds).toEqual(["arch"]);
 
     // Another build stored a list with an id this one doesn't know, and then a row that is no list at all.
     const stored = async (value: unknown): Promise<UiPrefs> => {
@@ -2903,8 +2903,9 @@ describe("the window's own routes", () => {
       ctx = { ...ctx, ...(await serve(ctx.home, ctx.bridge, ctx.logged)) };
       return good(ui<UiPrefs>(ctx, "GET", "/v1/ui/prefs"));
     };
-    expect(await stored(["tests", "dives", 7, "files"])).toMatchObject({ folds: ["tests", "files"], panes: { viewer: 640 } });
-    expect(await stored({ open: ["tests"] })).toMatchObject({ folds: [], panes: { viewer: 640 } });
+    // The fold ids of the page before Also on file, such as tests and files, are dropped the same way.
+    expect(await stored(["history", "tests", 7, "arch", "files"])).toMatchObject({ folds: ["history", "arch"], panes: { viewer: 640 } });
+    expect(await stored({ open: ["history"] })).toMatchObject({ folds: [], panes: { viewer: 640 } });
   });
 
   it("notices a commit on the tip of a review the window has open, without being asked", async () => {
@@ -2968,7 +2969,7 @@ describe("dive deeper", () => {
   const [FIRST, SECOND, THIRD] = [T(1), T(2), T(3)];
   const linkOf = (thread: ThreadId) => `https://app.t3.codes/threads/fake/${thread}`;
   const T3_ERROR = "t3 did not answer within 15 s";
-  /** The first item's costs, the first two of which its Risk shows. */
+  /** The first item's costs, which What it costs shows. */
   const RISK = "Nothing checks that b fits.";
   const COSTS = [RISK, "The fourth constant has no reader.", "A third cost the page folds away."];
   const QUESTION = { question: "Which part?", options: ["The fourth constant", "The new value of b"] };
@@ -3043,7 +3044,7 @@ describe("dive deeper", () => {
   }
   /** The two lines every first message of a thread ends with here, since the tests run on a home of their own. */
   const ending = (ctx: Ctx) => `\nIf \`review\` is not on your PATH, run it as \`node "${cliPath()}"\`.\nSet REVIEW_HOME=${resolve(ctx.home)} on every review command.`;
-  const firstMessage = (ctx: Ctx, id: ReviewId, n: number, quote = RISK, asks = 'The user selected this under "Risk" and wants to dive deeper:') =>
+  const firstMessage = (ctx: Ctx, id: ReviewId, n: number, quote = RISK, asks = 'The user selected this under "What it costs" and wants to dive deeper:') =>
     `[review] review ${id} · dive ${n} · dive item app-constants\n${asks}\n\n> ${quote}\n\nHandle with the use-review skill: run \`review context ${id}\`.${ending(ctx)}`;
   /** One of the user's messages after the first: `answer 1` for a reply to question 1, and `words` for anything else. */
   const reply = (id: ReviewId, n: number, kind: string, text: string) =>
@@ -3085,7 +3086,7 @@ describe("dive deeper", () => {
       await good(startDive(ctx, id, { kind: "section", item: "rename-helper" as never, section: "summary", quote: "What changed." }));
       await ctx.server.service.idle();
       expect(ctx.bridge.started[2]?.title).toBe("DEEP_DIVE_Core - rename-helper");
-      expect(ctx.bridge.started[2]?.message.split("\n").slice(0, 4)).toEqual([`[review] review ${id} · dive 3 · dive item rename-helper`, 'The user selected this under "Summary" and wants to dive deeper:', "", "> What changed."]);
+      expect(ctx.bridge.started[2]?.message.split("\n").slice(0, 4)).toEqual([`[review] review ${id} · dive 3 · dive item rename-helper`, 'The user selected this under "What it does" and wants to dive deeper:', "", "> What changed."]);
       expect((await itemView(ctx, id, "rename-helper")).dives.map((d) => [d.n, d.section])).toEqual([[3, "summary"]]);
     });
 
@@ -3262,7 +3263,7 @@ describe("dive deeper", () => {
       const HELPER = { file: "src/new-name.ts", lines: { side: "after" as const, from: 2, to: 2 } };
       const inDiff = (diff: DiveSpot = HELPER, quote = "return 'help';"): DiveFrom => ({ kind: "diff", item: "app-constants" as never, diff, quote });
 
-      it("lands under Files, and tells its thread the file and the lines", async () => {
+      it("lands under The files, and tells its thread the file and the lines", async () => {
         const ctx = await setup();
         const id = await reviewed(ctx);
         expect(await started(ctx, id, inDiff())).toBe(1);
@@ -3274,7 +3275,7 @@ describe("dive deeper", () => {
         ]);
         expect(await diveOf(ctx, id)).toMatchObject({ n: 1, section: "files", parent: null, quote: "return 'help';", diff: HELPER, state: "open" });
         const context = await contextOf(ctx, id, FIRST);
-        expect([context.dive?.section, context.dive?.sectionHeading, context.dive?.diff, context.dive?.quote]).toEqual(["files", "Files", HELPER, "return 'help';"]);
+        expect([context.dive?.section, context.dive?.sectionHeading, context.dive?.diff, context.dive?.quote]).toEqual(["files", "The files", HELPER, "return 'help';"]);
         // Lines only the merge base had, and a selection that held no numbered line, are told as they are.
         await started(ctx, id, inDiff({ file: "src/app.ts", lines: { side: "before", from: 2, to: 2 } }, "export const b = 2;"));
         await started(ctx, id, inDiff({ file: "src/app.ts", lines: null }, "export const"));
@@ -4397,7 +4398,7 @@ describe("dive deeper", () => {
       await good(land(ctx, id, FIRST));
       expect(await good(startDive(ctx, id, { kind: "dive", parent: 1 as never, quote: "twenty rows" }))).toEqual({ dive: 2 });
       await ctx.server.service.idle();
-      expect(ctx.bridge.started[1]?.message).toBe(firstMessage(ctx, id, 2, "twenty rows", 'The user selected this inside the dive "The new value of b", under "Risk", and wants to dive deeper:'));
+      expect(ctx.bridge.started[1]?.message).toBe(firstMessage(ctx, id, 2, "twenty rows", 'The user selected this inside the dive "The new value of b", under "What it costs", and wants to dive deeper:'));
       ctx.bridge.finish(SECOND);
       await good(ask(ctx, id, SECOND));
       const shown = async () => (await divesOf(ctx, id)).map((d) => [d.n, d.parent, d.section, d.state === "open" ? d.phase.kind : d.state]);
@@ -4583,9 +4584,9 @@ describe("dive deeper", () => {
         state: "open",
         item: "app-constants",
         section: "risk",
-        sectionHeading: "Risk",
-        // Risk shows the first two costs, so those are the section's words.
-        sectionText: [RISK, "The fourth constant has no reader."],
+        sectionHeading: "What it costs",
+        // What it costs shows every cost, so those are the section's words.
+        sectionText: COSTS,
         quote: "at once",
         diff: null,
         chain: [
@@ -4601,7 +4602,7 @@ describe("dive deeper", () => {
       // The file's name holds the review and the dive, so no two dives in progress share one.
       expect(context.next).toEqual([`review ask ${id} "<question>" --option "<a>" --option "<b>"`, `review dive ${id} --from <temp folder>/dive-${id}-3.json`]);
       // The third dive's first message names the dive it is nested in.
-      expect(ctx.bridge.started[2]?.message.split("\n")[1]).toBe('The user selected this inside the dive "Twenty rows", under "Risk", and wants to dive deeper:');
+      expect(ctx.bridge.started[2]?.message.split("\n")[1]).toBe('The user selected this inside the dive "Twenty rows", under "What it costs", and wants to dive deeper:');
 
       // Once the user has sent anything after it, no question waits, and the dive has heard from them.
       await say(ctx, id, "The fourth constant", "k1", 1, 3);
@@ -4668,7 +4669,7 @@ describe("dive deeper", () => {
       expect(await bad(land(ctx, id, FIRST, { ...DIVE, answer: "b is 20 for the form alone." }))).toEqual(gone);
       expect(await bad(land(ctx, id, SECOND))).toEqual(gone);
       const context = await contextOf(ctx, id, FIRST);
-      expect([context.item, context.next, context.dive?.state, context.dive?.sectionHeading, context.dive?.sectionText, context.dive?.quote]).toEqual([null, [], "landed", "Risk", [], RISK]);
+      expect([context.item, context.next, context.dive?.state, context.dive?.sectionHeading, context.dive?.sectionText, context.dive?.quote]).toEqual([null, [], "landed", "What it costs", [], RISK]);
       expect((await contextOf(ctx, id, SECOND)).dive).toMatchObject({ n: 2, state: "dropped", sectionText: [] });
 
       // A new item of the same id starts with no dive.
@@ -5997,7 +5998,7 @@ describe("Asks", () => {
   const ASK_WRITES_NO_ITEM = { status: 409, code: "invalid_action", message: "An Ask's thread answers a question in its chain with review reply. It changes no code and writes no item." };
   const T3_ERROR = "t3 did not answer within 15 s";
   const ABOUT: ChainAnchor = { kind: "section", item: ITEM, section: "summary", quote: "What changed." };
-  const UNDER_SUMMARY = 'The user selected this under "Summary" in item app-constants:\n\n> What changed.\n\nThey ask:';
+  const UNDER_SUMMARY = 'The user selected this under "What it does" in item app-constants:\n\n> What changed.\n\nThey ask:';
 
   const startAsk = (ctx: Ctx, id: ReviewId, text = "Why does b grow?", about: ChainAnchor = ABOUT) => ui<{ chain: number }>(ctx, "POST", `/v1/ui/reviews/${id}/asks`, { about, text });
   /** The user's first Ask in a new chain, once T3 has answered. */
@@ -6550,7 +6551,7 @@ describe("disposable threads", () => {
         "The user wants to talk this chain through with you before they decide what to ask for.",
         "",
         'The chain is about item app-constants, "Constants grow a fourth".',
-        'The user selected this under "Summary" in item app-constants:',
+        'The user selected this under "What it does" in item app-constants:',
         "",
         "> What changed.",
         "",

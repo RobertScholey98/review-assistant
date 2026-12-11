@@ -99,7 +99,7 @@ describe("what review context prints", () => {
       "uncovered files: none",
       "",
       "round 2 asks about 4 comment chains:",
-      'chain 1 · item app-constants "Constants grow a fourth" · under Summary · owes a reply',
+      'chain 1 · item app-constants "Constants grow a fourth" · under What it does · owes a reply',
       "  user selected:",
       "    > b is 20 now",
       '  user commented: "Why 20?"',
@@ -333,7 +333,7 @@ describe("what review context prints for an Ask's thread", () => {
     expect(contextLines(ASKED)).toEqual([
       'review r_8f2k3a "Feature work" · base main (aaaaaaaa) · tip feature (bbbbbbbb)',
       "repo: C:\\repo",
-      'chain 4 · ask · item app-constants "Constants grow a fourth" · under Summary',
+      'chain 4 · ask · item app-constants "Constants grow a fourth" · under What it does',
       "  Read in C:\\repo, which has feature out. Change no file.",
       "  user selected:",
       "    > b is 20 now",
@@ -357,7 +357,7 @@ describe("what review context prints for an Ask's thread", () => {
       { kind: "ask", seq: 4, text: "Is 25 safe?", at: AT, delivery: { state: "sent", at: AT } },
     ];
     expect(contextLines({ ...ASKED, ask: { ...ask, entries, questions: ["Where is the API's page size set?", "Is 25 safe?"] } }).slice(2)).toEqual([
-      'chain 4 · ask · item app-constants "Constants grow a fourth" · under Summary',
+      'chain 4 · ask · item app-constants "Constants grow a fourth" · under What it does',
       "  Read in C:\\repo, which has feature out. Change no file.",
       "  user selected:",
       "    > b is 20 now",
@@ -379,11 +379,11 @@ describe("what review context prints for an Ask's thread", () => {
 
   it("says to settle and stop once every Ask has an answer, and when the chain's item is gone", () => {
     expect(contextLines({ ...ASKED, ask: { ...ask, questions: [] }, next: [] }).slice(2)).toEqual([
-      'chain 4 · ask · item app-constants "Constants grow a fourth" · under Summary',
+      'chain 4 · ask · item app-constants "Constants grow a fourth" · under What it does',
       "  Every Ask in this chain has an answer. Settle this T3 thread and stop.",
     ]);
     expect(contextLines({ ...ASKED, ask: { ...ask, gone: true, itemTitle: null }, item: null, next: [] }).slice(2)).toEqual([
-      "chain 4 · ask · item app-constants, since removed from the review · under Summary",
+      "chain 4 · ask · item app-constants, since removed from the review · under What it does",
       "  This chain's item was removed from the review, so there is nothing to answer.",
       "  Settle this T3 thread and say so in your reply.",
     ]);
@@ -394,7 +394,7 @@ describe("what review context prints for an Ask's thread", () => {
     expect(contextLines(settled)).toEqual([
       'review r_8f2k3a "Feature work" · base main · tip feature · settled',
       "repo: C:\\repo",
-      'chain 4 · ask · item app-constants "Constants grow a fourth" · under Summary',
+      'chain 4 · ask · item app-constants "Constants grow a fourth" · under What it does',
       "",
       "The user settled this review. The app reads no git for it, and it takes no commit until the user brings it back.",
       "There is nothing to do but settle this T3 thread and stop.",
@@ -473,7 +473,7 @@ describe("what review context prints for a disposable thread", () => {
     expect(contextLines(DISCUSSED)).toEqual([
       'review r_8f2k3a "Feature work" · base main (aaaaaaaa) · tip feature (bbbbbbbb)',
       "repo: C:\\repo",
-      'chain 4 · discuss · item app-constants "Constants grow a fourth" · under Summary',
+      'chain 4 · discuss · item app-constants "Constants grow a fourth" · under What it does',
       "  Read in C:\\repo, which has feature out. Change no file.",
       "  user selected:",
       "    > b is 20 now",
@@ -489,7 +489,7 @@ describe("what review context prints for a disposable thread", () => {
 
   it("says when the chain's item was removed", () => {
     expect(contextLines({ ...DISCUSSED, discuss: { ...discuss, gone: true, itemTitle: null }, item: null }).slice(2, 5)).toEqual([
-      "chain 4 · discuss · item app-constants, since removed from the review · under Summary",
+      "chain 4 · discuss · item app-constants, since removed from the review · under What it does",
       "  Read in C:\\repo, which has feature out. Change no file.",
       "  This chain's item was removed from the review.",
     ]);
@@ -500,7 +500,7 @@ describe("what review context prints for a disposable thread", () => {
     expect(contextLines(settled)).toEqual([
       'review r_8f2k3a "Feature work" · base main · tip feature · settled',
       "repo: C:\\repo",
-      'chain 4 · discuss · item app-constants "Constants grow a fourth" · under Summary',
+      'chain 4 · discuss · item app-constants "Constants grow a fourth" · under What it does',
       "",
       "The user settled this review. The app reads no git for it, and it takes no commit until the user brings it back.",
       "This thread is for talk, and the user settles it themselves. Answer them here, and change nothing.",

@@ -4,7 +4,6 @@
  */
 import {
   COMMENT_TRAILER,
-  RISK_SHOWN,
   SECTION_HEADING,
   type AgentAsk,
   type AgentDive,
@@ -719,28 +718,34 @@ export function sectionText(content: ItemContent<unknown>, section: SectionId): 
   switch (section) {
     case "summary":
       return linesOf(content.summary);
+    case "why":
+      return linesOf(content.why);
+    case "evidence":
+      return linesOf(content.noEvidence);
     case "shot":
       return linesOf(content.shots[0]?.label ?? null, content.shots[0]?.note ?? null, content.noShots);
+    case "shots":
+      return linesOf(...content.shots.slice(1).flatMap((shot) => [shot.label, shot.note]));
+    case "steps":
+      return content.steps === null ? [] : linesOf(content.steps.setup, ...content.steps.do, `You should see: ${content.steps.see}`);
+    case "files":
+      return linesOf(...content.files.map((path) => (content.fileNotes[path] === undefined ? path : `${path}: ${content.fileNotes[path]}`)));
+    case "excerpts":
+      return linesOf(...content.excerpts.map((excerpt) => (excerpt.caption.trim() === "" ? excerpt.file : `${excerpt.caption} (${excerpt.file})`)));
+    case "tests":
+      return linesOf(...content.tests.flatMap((test) => [`${test.name} (${test.file})`, test.proves, test.mutation]));
     case "needs":
       return linesOf(...content.open);
     case "risk":
-      return linesOf(...content.cons.slice(0, RISK_SHOWN));
+      return linesOf(...content.cons);
+    case "weigh":
+      return linesOf(...content.pros);
     case "ruling":
       return linesOf(...content.quotes.flatMap((quote) => [quote.question, quote.answer]), ...content.notRuled);
-    case "shots":
-      return linesOf(...content.shots.slice(1).flatMap((shot) => [shot.label, shot.note]));
-    case "arch":
-      return linesOf(content.arch?.caption ?? null, ...[content.arch?.before, content.arch?.after].map((side) => (side?.kind === "text" ? side.src : null)));
-    case "excerpts":
-      return linesOf(...content.excerpts.map((excerpt) => (excerpt.caption.trim() === "" ? excerpt.file : `${excerpt.caption} (${excerpt.file})`)));
-    case "weigh":
-      return linesOf(...content.pros.map((pro) => `for: ${pro}`), ...content.cons.map((con) => `against: ${con}`));
-    case "tests":
-      return linesOf(...content.tests.flatMap((test) => [`${test.name} (${test.file})`, test.proves, test.mutation]));
-    case "files":
-      return linesOf(...content.files);
     case "history":
       return linesOf(content.history);
+    case "arch":
+      return linesOf(content.arch?.caption ?? null, ...[content.arch?.before, content.arch?.after].map((side) => (side?.kind === "text" ? side.src : null)));
   }
 }
 

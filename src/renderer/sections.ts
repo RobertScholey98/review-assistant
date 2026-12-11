@@ -1,16 +1,97 @@
-import { FOLD_SECTIONS, RISK_SHOWN, SECTION_HEADING, type FoldId, type ItemContent, type ItemView, type SectionId, type Shot } from "../core/types";
+import { EVIDENCE_KINDS, FOLD_SECTIONS, HAS_EVIDENCE, SECTION_HEADING, SECTION_IDS, type EvidenceKind, type Excerpt, type FileChange, type FoldId, type ItemView, type SectionId, type Shot, type Steps, type StoredImage, type TestRef } from "../core/types";
 import { plainProse } from "../core/voice";
+import { aboutWhole, chainSection } from "./chainPage";
 import { diveCounts } from "./divePage";
 
-/** One fold of an item page, as its row reads while it is shut. */
+/**
+ * Where the page draws a section's words. The what, the why and the evidence are numbered blocks on every item. The
+ * excerpts and tests sit in the rows of the files they show, inside Evidence. Needs you is a block when the item asks.
+ * Also on file is one quiet list of rows.
+ */
+export type Place = "what" | "why" | "evidence" | "file rows" | "needs" | "on file";
+
+/** The one table of where each section is drawn. */
+export const PLACE: Readonly<Record<SectionId, Place>> = {
+  summary: "what",
+  why: "why",
+  evidence: "evidence",
+  shot: "evidence",
+  shots: "evidence",
+  steps: "evidence",
+  files: "evidence",
+  excerpts: "file rows",
+  tests: "file rows",
+  needs: "needs",
+  risk: "on file",
+  weigh: "on file",
+  ruling: "on file",
+  history: "on file",
+  arch: "on file",
+};
+
+/** One row of Also on file, as it reads while it is shut. */
 export type Fold = {
   readonly id: FoldId;
   readonly heading: string;
   readonly preview: string;
-  /** The item has nothing of its own under it, and it is on the page for its dives. */
+  /** The item has nothing of its own under it, and it is on the page for its dives or its comments. */
   readonly empty: boolean;
   /** A dive in it asks the user a question. */
   readonly asking: boolean;
+};
+
+/** One of the item's files in Evidence: what changed in it, and the excerpts and tests that show it. */
+export type FileRow = {
+  readonly path: string;
+  /** Its lines added and removed on the review's diff, or null when git gives none for it. */
+  readonly change: FileChange | null;
+  /** The item names it in `files`. An excerpt or a test can show a file the item doesn't name. */
+  readonly listed: boolean;
+  readonly note: string | null;
+  /** What shows the file, as "an excerpt" or "2 tests", or null when nothing does. */
+  readonly shownBy: string | null;
+  readonly excerpts: readonly Excerpt[];
+  readonly tests: readonly TestRef[];
+};
+
+/** The parts Evidence draws, each a kind of evidence or the files. */
+export type EvidencePart = "pictures" | "steps" | "files";
+
+/** The evidence block: its parts in the order the page draws them, and what each holds. */
+export type EvidenceView = {
+  /** The kind the page leads with: the item's `evidenceLead`, or the first kind it has. Null when it has none. */
+  readonly lead: EvidenceKind | null;
+  /** What the block holds, as one line: "2 pictures · 3 steps · 2 tests · 4 files". */
+  readonly meta: string;
+  /** Why nothing shows the item, when it has none of the four kinds. */
+  readonly none: string | null;
+  readonly parts: readonly EvidencePart[];
+  /** The first screenshot pair, or null. With `reason`, the item's word on why it has no picture, or no more. */
+  readonly first: Shot<StoredImage> | null;
+  readonly reason: string | null;
+  /** The pairs after the first. */
+  readonly more: readonly Shot<StoredImage>[];
+  /** The page draws the pairs after the first, for themselves or for their dives. */
+  readonly showMore: boolean;
+  readonly steps: Steps | null;
+  readonly files: readonly FileRow[];
+  /** The row that starts open: the file of the lead excerpt or test. */
+  readonly open: string | null;
+  /** The sections drawn in the files' rows. A row can be shut, so their chains sit at the files' top while it is, and their dives at the files' foot. */
+  readonly holds: readonly SectionId[];
+};
+
+/** A block the outline names, and the attribute that finds it on the page. */
+export type OutlineEntry = { readonly target: string; readonly label: string };
+
+/** An item's page as data: what each block holds and which blocks it has. `ItemPage` draws it. */
+export type ItemPageView = {
+  readonly why: string | null;
+  readonly evidence: EvidenceView;
+  /** The questions of Needs you, or null when the page has no Needs you. */
+  readonly needs: readonly string[] | null;
+  readonly onFile: readonly Fold[];
+  readonly outline: readonly OutlineEntry[];
 };
 
 /** The attribute a section of the page is found by: by the dive layer, to place a selection, and by the verify scripts. */
@@ -18,55 +99,104 @@ export const sectionAttr = (id: SectionId): { readonly "data-section": SectionId
 
 const count = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 const parts = (...all: readonly (string | null)[]): string | null => all.filter((part) => part !== null).join(" · ") || null;
+/** "an excerpt" for one, "2 excerpts" for more, null for none. */
+const counted = (n: number, one: string, many: string): string | null => (n === 0 ? null : n === 1 ? one : `${n} ${many}`);
 
-/** What each fold's row says of the item's own words while shut. Null means the item has nothing for it. */
+/** What each row of Also on file says of the item's own words while shut. Null means the item has nothing for it. */
 const PREVIEW: { readonly [Id in FoldId]: (item: ItemView) => string | null } = {
+  risk: ({ content: c }) => (c.cons.length === 0 ? null : count(c.cons.length, "cost")),
+  weigh: ({ content: c }) => (c.pros.length === 0 ? null : count(c.pros.length, "reason")),
   ruling: ({ content: c }) => parts(c.quotes.length > 0 ? count(c.quotes.length, "quote") : null, c.notRuled.length > 0 ? `${c.notRuled.length} decided without a ruling` : null),
-  shots: ({ content: c }) => (c.shots.length > 1 ? count(c.shots.length - 1, "more pair") : null),
-  // A diagram with no caption and neither side has nothing to draw, so it gets no fold.
+  history: ({ content: c, history }) => parts(c.history === null ? null : plainProse(c.history), history.length > 0 ? count(history.length, "earlier version") : null),
+  // A diagram with no caption and neither side has nothing to draw, so it gets no row.
   arch: ({ content: c }) => (c.arch === null || (c.arch.caption === null && c.arch.before === null && c.arch.after === null) ? null : c.arch.caption === null ? "Before and after diagrams" : plainProse(c.arch.caption)),
-  excerpts: ({ content: c }) => (c.excerpts.length === 0 ? null : `${count(c.excerpts.length, "excerpt")} in ${count(new Set(c.excerpts.map((x) => x.file)).size, "file")}`),
-  weigh: ({ content: c }) => (c.pros.length + c.cons.length === 0 ? null : `${c.pros.length} for · ${c.cons.length} against`),
-  tests: ({ content: c }) => {
-    const checked = c.tests.filter((t) => t.mutation !== null).length;
-    return c.tests.length === 0 ? null : parts(count(c.tests.length, "test"), checked > 0 ? `${checked} checked by mutation` : null);
-  },
-  files: ({ files }) => {
-    // Git gives no change for any of them when it can't be read, and then there are no lines to count.
-    const changes = files.flatMap((f) => (f.change === null ? [] : [f.change]));
-    const lines = (n: number): string => n.toLocaleString("en-GB");
-    const sum = (pick: "added" | "removed"): number => changes.reduce((total, change) => total + change[pick], 0);
-    return files.length === 0 ? null : parts(count(files.length, "file"), changes.length > 0 ? `+${lines(sum("added"))} −${lines(sum("removed"))}` : null);
-  },
-  history: ({ content: c }) => (c.history === null ? null : plainProse(c.history)),
 };
 
-/**
- * The folds this item has, in page order. A section with nothing in it is not in the list, unless a dive sits in it.
- * A preview ends with how many dives the section holds, at any depth, and how many of them wait on the user.
- */
-export function foldsOf(item: ItemView): readonly Fold[] {
-  return FOLD_SECTIONS.flatMap((id) => {
-    const own = PREVIEW[id](item);
-    const dives = diveCounts(item.dives, id);
-    const preview = parts(own, dives.total > 0 ? count(dives.total, "dive") : null, dives.asking > 0 ? `${dives.asking} waiting on you` : null);
-    return preview === null ? [] : [{ id, heading: SECTION_HEADING[id], preview, empty: own === null, asking: dives.asking > 0 }];
+/** The kind the page leads with: the item's choice while it has that kind, or else the first kind it has. */
+function leadOf(item: ItemView): EvidenceKind | null {
+  const c = item.content;
+  if (c.evidenceLead !== null && HAS_EVIDENCE[c.evidenceLead](c)) return c.evidenceLead;
+  return EVIDENCE_KINDS.find((kind) => HAS_EVIDENCE[kind](c)) ?? null;
+}
+
+/** One row per file the item names, then one per file only an excerpt or a test names, in the order they first show. */
+function fileRows(item: ItemView): FileRow[] {
+  const c = item.content;
+  const changes = new Map(item.files.map((f) => [f.path, f.change]));
+  const shown = [...c.excerpts, ...c.tests].map((x) => x.file).filter((path) => !c.files.includes(path));
+  return [...new Set([...c.files, ...shown])].map((path) => {
+    const excerpts = c.excerpts.filter((x) => x.file === path);
+    const tests = c.tests.filter((t) => t.file === path);
+    const by = [counted(excerpts.length, "an excerpt", "excerpts"), counted(tests.length, "a test", "tests")].filter((x) => x !== null);
+    return { path, change: changes.get(path) ?? null, listed: c.files.includes(path), note: c.fileNotes[path] ?? null, shownBy: by.length === 0 ? null : by.join(" and "), excerpts, tests };
   });
 }
 
-/** The costs the skim layer shows, and the line that says how many more the fold holds, or null when it holds no more. */
-export function riskOf(cons: readonly string[]): { readonly shown: readonly string[]; readonly more: string | null } {
-  const more = cons.length - RISK_SHOWN;
-  return { shown: cons.slice(0, RISK_SHOWN), more: more > 0 ? `${more} more under ${SECTION_HEADING.weigh}` : null };
+function evidenceOf(item: ItemView, has: (id: SectionId) => boolean): EvidenceView {
+  const c = item.content;
+  const lead = leadOf(item);
+  const files = fileRows(item);
+  const reason = c.noShots;
+  const pictures = c.shots.length > 0 || reason !== null || has("shot") || has("shots");
+  const steps = c.steps !== null || has("steps");
+  const order: readonly EvidencePart[] = lead === "steps" ? ["steps", "pictures", "files"] : lead === "code" || lead === "tests" ? ["files", "pictures", "steps"] : ["pictures", "steps", "files"];
+  const shownBy = lead === "code" ? c.excerpts[0]?.file : lead === "tests" ? c.tests[0]?.file : undefined;
+  return {
+    lead,
+    meta:
+      parts(
+        c.shots.length > 0 ? count(c.shots.length * 2 - c.shots.filter((s) => s.before === null || s.after === null).length, "picture") : null,
+        c.steps === null ? null : count(c.steps.do.length, "step"),
+        c.tests.length > 0 ? count(c.tests.length, "test") : null,
+        files.length > 0 ? count(files.length, "file") : null,
+      ) ?? "",
+    none: lead === null ? (c.noEvidence ?? "Nothing shows this item.") : null,
+    parts: order.filter((part) => (part === "pictures" ? pictures : part === "steps" ? steps : files.length > 0 || has("files") || SECTION_IDS.some((id) => PLACE[id] === "file rows" && has(id)))),
+    first: c.shots[0] ?? null,
+    reason,
+    more: c.shots.slice(1),
+    showMore: c.shots.length > 1 || has("shots"),
+    steps: c.steps,
+    files,
+    open: shownBy ?? null,
+    holds: SECTION_IDS.filter((id) => PLACE[id] === "file rows"),
+  };
 }
 
 /**
- * What the skim layer shows where a picture goes: the first screenshot pair, and the item's reason for having no
- * picture, or no more of them. A visible item with neither still says that no screenshot was taken. Null when there is
- * nothing to show: an item under the hood with no screenshot and no reason.
+ * The page an item reads as. A section is drawn when the item has words for it, and also when a dive sits in it, since a
+ * dive shows only where its section is drawn. A row of Also on file shows for a comment on it too. A comment whose
+ * section the page doesn't draw shows at the top of Comments. The outline lists the blocks in page order. Also on file is
+ * always there, since it holds the tags and who wrote the item. Comments shows while the page has them, and Threads
+ * while the item has any.
  */
-export function skimShot<I>(content: ItemContent<I>): { readonly pair: Shot<I> | null; readonly reason: string | null } | null {
-  const pair = content.shots[0] ?? null;
-  if (pair !== null || content.noShots !== null) return { pair, reason: content.noShots };
-  return content.visible ? { pair: null, reason: "No screenshot was taken of this item." } : null;
+export function pageOf(item: ItemView, settled: boolean): ItemPageView {
+  const c = item.content;
+  const diving = new Set(item.dives.map((dive) => dive.section));
+  const has = (id: SectionId) => diving.has(id);
+  const needs = c.open.length > 0 || has("needs") ? c.open : null;
+  const onFile = FOLD_SECTIONS.filter((id) => PLACE[id] === "on file").flatMap((id): Fold[] => {
+    const own = PREVIEW[id](item);
+    const dives = diveCounts(item.dives, id);
+    const comments = item.chains.filter((chain) => !aboutWhole(chain.anchor) && chainSection(chain.anchor) === id).length;
+    const preview = parts(own, dives.total > 0 ? count(dives.total, "dive") : null, dives.asking > 0 ? `${dives.asking} waiting on you` : null, comments > 0 ? count(comments, "comment") : null);
+    return preview === null ? [] : [{ id, heading: SECTION_HEADING[id], preview, empty: own === null, asking: dives.asking > 0 }];
+  });
+  const whole = item.chains.some((chain) => aboutWhole(chain.anchor));
+  const block = (id: SectionId): OutlineEntry => ({ target: `[data-section="${id}"]`, label: SECTION_HEADING[id] });
+  return {
+    why: c.why,
+    evidence: evidenceOf(item, has),
+    needs,
+    onFile,
+    outline: [
+      block("summary"),
+      { ...block("why"), label: "Why" },
+      block("evidence"),
+      ...(needs === null ? [] : [block("needs")]),
+      { target: "[data-on-file]", label: "Also on file" },
+      ...(!settled || whole ? [{ target: "[data-comments]", label: "Comments" }] : []),
+      ...(item.threads.length > 0 ? [{ target: '[data-section="threads"]', label: "Threads" }] : []),
+    ],
+  };
 }
