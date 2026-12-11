@@ -97,12 +97,14 @@ npm run typecheck
 npm start            # builds, then opens the app
 npm run seed         # opens the app on a temp home with a demo review
 npm run verify:1     # the built CLI and the headless server against a temp repo and a fake T3
-npm run verify:2     # the Electron app: a reading order, an item's folds, a dive, comments and their rounds, Asks, Sync and Tighten, the Comments page, then settle and delete
-npm run verify:reading  # the reading walk in Chromium: ten screens of the demo review, what each puts in front of the user, and the time from J to the next item
+npm run verify:2     # the Electron app: a reading order, an item's sections and rows, a dive, comments and their rounds, Asks, Sync and Tighten, the Comments page, then settle and delete
+npm run verify:reading  # the reading walk in Chromium: each screen of the demo review against the reading rules, the keys and the outline, and the time from J to the next item
 npm run lint:skill   # the skill against the CLI, the validator, the issue codes and the voice rules
 npm run lint:design  # renderer classes stay on the closed scales and colour tokens
 npm run dist         # builds, then packages this platform's installer into release/
 ```
+
+Before a commit, run the checks in this order: `npm run typecheck`, `npm test`, `npm run build`, `npm run lint:skill`, `npm run lint:design`, `npm run verify:1`, `npm run verify:2`, then `npm run verify:reading -- --assert`. Run `verify:2` on its own, since it drives a window and reads it on a clock.
 
 The app keeps its data in `%APPDATA%\review-assistant` on Windows, `~/Library/Application Support/review-assistant` on macOS and `~/.config/review-assistant` on Linux. `REVIEW_HOME` names another folder, which is how the tests and `npm run seed` stay away from your reviews.
 

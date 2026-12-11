@@ -53,7 +53,7 @@ Chapters sort the items by area. The reading order sorts them for reading: the u
 
 `GUIDE.md` in the working copy gives each field's type. This is what to put in it. [The worked example](example/items/order-save-banner/item.json) shows one item written this way.
 
-Write every field to [the length and voice rules](voice.md). They give the limits, the plain voice an item is written in, and the warnings `review validate` prints for a break. The user decides from the top of the item page, which shows the summary, the first screenshot pair, the `open` questions and the first two `cons`.
+Write every field to [the length and voice rules](voice.md). They give the limits, the plain voice an item is written in, and the warnings `review validate` prints for a break. The user decides from the top of the item page, which shows the summary, the why, the evidence and the `open` questions.
 
 **`summary`.** This is what the item does. Say what the reviewed app did on the base and what it does on the tip, in the terms of someone using it: the words on screen, the sizes, the order things happen in. Name files only in an under-the-hood item. Stay within [the limit](voice.md#limits).
 

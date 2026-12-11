@@ -4,17 +4,18 @@ The user reads an item from the top and stops as soon as they can decide. Write 
 
 ## What the user reads first
 
-The item page opens on four things, in this order. Everything else is a fold that stays shut until they open it.
+The item page reads from the top in this order. The rest of the item waits in Also on file, as rows that stay shut until the user opens them.
 
-1. The `summary`.
-2. The first screenshot pair in `shots`, or the `noShots` reason.
-3. Needs you, which lists every question in `open` with an Answer button.
-4. Risk, which lists the first two `cons`.
+1. What it does, which is the `summary`.
+2. Why it is done this way, which is the `why`.
+3. Evidence, which leads with the kind `evidenceLead` names: the first screenshot pair or the `noShots` reason, the steps, or the file whose code or test shows the change.
+4. Needs you, which lists every question in `open` with an Answer button.
 
 Order the item for that page:
 
-- Put the costliest con first and the next costliest second. A third con waits in a fold.
+- Name in `evidenceLead` the kind that shows the change best.
 - Put the most telling screenshot pair first.
+- Put the costliest con first. Every con waits under What it costs in Also on file.
 - Keep `open` for a question the user must answer before they can approve. Settle every other question yourself, or leave it out.
 
 ## Limits

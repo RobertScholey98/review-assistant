@@ -209,18 +209,21 @@ A dive lands under one section of the item's page. `context` and `review dive` n
 
 | Heading on the page | Section id | Holds |
 |---|---|---|
-| Summary | `summary` | `summary` |
-| Screenshot | `shot` | the first pair of `shots`, or `noShots` |
+| What it does | `summary` | `summary` |
+| Why it is done this way | `why` | `why` |
+| Evidence | `evidence` | the parts below, or `noEvidence` |
+| Pictures | `shot` | the first pair of `shots`, or `noShots` |
+| More pictures | `shots` | the other pairs of `shots` |
+| See it yourself | `steps` | `steps` |
+| The files | `files` | `files`, each with the code and tests on it |
+| The code | `excerpts` | `excerpts`, in their file's row |
+| Tests | `tests` | `tests`, in their file's row |
 | Needs you | `needs` | `open` |
-| Risk | `risk` | the first two `cons` |
+| What it costs | `risk` | `cons` |
+| What speaks for it | `weigh` | `pros` |
 | What you ruled | `ruling` | `quotes` and `notRuled` |
-| Before and after | `shots` | the other pairs of `shots` |
-| How it fits together | `arch` | `arch` |
-| The code | `excerpts` | `excerpts` |
-| For and against | `weigh` | `pros` and `cons` |
-| Tests | `tests` | `tests` |
-| Files | `files` | `files` |
 | How it got here | `history` | `history` |
+| How it fits together | `arch` | `arch` |
 
 ## An Ask
 
