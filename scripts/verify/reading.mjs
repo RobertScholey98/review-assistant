@@ -43,8 +43,9 @@ requireBuiltIn(app, "dist/server/headless.js", "dist/cli/main.js", "dist/rendere
 /** The user's window: 2560 by 1440 at 150%, less the window's frame. */
 const WINDOW = { width: 1707, height: 920, scheme: "dark", scale: 1.5 };
 /**
- * Items of the demo seed: one with an open question and steps, a plain one with a picture, one with no picture whose
- * lead is a test, one with nothing to show, one written before items had a why, and one with a cost and no question.
+ * Items of the demo seed: one with an open question, steps and three sections its agent added, a plain one with a
+ * picture and no added section, one with no picture whose lead is a test, one with nothing to show, one written before
+ * items had a why, and one with a cost, no question and a Table, Points and Note of its own.
  */
 const QUESTION = "colour-tokens";
 const PLAIN = "card-own-header";
@@ -81,7 +82,20 @@ async function until(read, ok, what, timeoutMs = 10_000) {
   }
 }
 
+/** A module of the core, `src/core/<name>.ts`, bundled from this checkout, so the walk checks the page by the core's own rules. */
+async function bundled(name) {
+  const dir = join(root, "dist", "reading");
+  await build({ entryPoints: [join(root, "src", "core", `${name}.ts`)], outdir: dir, outExtension: { ".js": ".mjs" }, bundle: true, format: "esm", platform: "node", target: "node22", logLevel: "error" });
+  return import(`${pathToFileURL(join(dir, `${name}.mjs`)).href}?${Date.now()}`);
+}
+
 // ---- the scenarios ----
+
+/** Opens an item as the user would, and answers what the server holds of it. */
+async function openAndRead(w, id) {
+  await w.openItem(id);
+  return w.ui.item(w.review, id);
+}
 
 /** The question item's first screen: the `lead` rule holds it to the what, the why and Evidence, and it holds few words. */
 async function questionFirstScreen(w) {
@@ -273,39 +287,18 @@ async function commentOn(w, item, scope, words, text) {
 }
 
 async function commentOnWhy(w) {
-  await w.openItem(PLAIN);
-  const { content } = await w.ui.item(w.review, PLAIN);
+  const { content } = await openAndRead(w, PLAIN);
   const words = content.why.split(". ")[1].replace(/\.$/, "");
   const chain = await commentOn(w, PLAIN, "[data-item-why]", words, "Say which review settled this.");
   need(chain.anchor.kind === "section" && chain.anchor.section === "why", `the chain is stored about ${JSON.stringify(chain.anchor)}`);
   await w.page.locator(`[data-chain-margin] [data-margin-chain="${chain.n}"]`).waitFor({ timeout: 5000 });
   await w.settled();
-  const level = await until(
-    () =>
-      w.page.evaluate(
-        ([n, words]) => {
-          const walker = document.createTreeWalker(document.querySelector("[data-item-page] [data-item-why]"), NodeFilter.SHOW_TEXT);
-          for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-            const at = node.data.indexOf(words);
-            if (at === -1) continue;
-            const range = document.createRange();
-            range.setStart(node, at);
-            range.setEnd(node, at + words.length);
-            return Math.round(document.querySelector(`[data-margin-chain="${n}"]`).getBoundingClientRect().top - range.getClientRects()[0].top);
-          }
-          return null;
-        },
-        [chain.n, words],
-      ),
-    (px) => px === 0,
-    "how far the card in the margin sits from its quote's first line",
-  );
+  const level = await until(() => cardFromQuote(w, chain.n, "[data-item-why]", words), (px) => px === 0, "how far the card in the margin sits from its quote's first line");
   return { ...(await w.measure()), chain: { n: chain.n, section: chain.anchor.section, level } };
 }
 
 async function commentInRow(w) {
-  await w.openItem(NO_PICTURE);
-  const { content } = await w.ui.item(w.review, NO_PICTURE);
+  const { content } = await openAndRead(w, NO_PICTURE);
   const x = content.excerpts[0];
   const row = w.page.locator(`[data-item-page] [data-file="${x.file}"]`);
   need((await row.getAttribute("data-file-row")) === "shut", `the row of ${x.file} starts open`);
@@ -342,8 +335,7 @@ async function commentInRow(w) {
 }
 
 async function diveInSteps(w) {
-  await w.openItem(QUESTION);
-  const { content } = await w.ui.item(w.review, QUESTION);
+  const { content } = await openAndRead(w, QUESTION);
   const words = content.steps.do.at(-1).replace(/\.$/, "");
   const started = w.t3.started().length;
   await selectIn(w.page, '[data-section="steps"]', words);
@@ -397,12 +389,11 @@ async function oldAnchors(w) {
 
 // ---- the sections an agent adds ----
 
-/** The item with no added section, and the ones whose sections draw a field and words of their own. */
+/** The item whose added sections, History and Diagram, draw its own fields. */
 const FROM_FIELDS = "retry-with-backoff";
 const TAG = "Added by the agent";
-/** The section a catalog entry is on the page: the field it draws, or `page:` and its key. */
-const FIELD_OF = { Costs: "risk", Diagram: "arch", Ruling: "ruling", History: "history" };
-const sectionOf = (section) => FIELD_OF[section.type] ?? `page:${section.key}`;
+/** The section an added section is on the page, as the core names it: the field it draws, or `page:` and its key. */
+const { sectionIdOf } = await bundled("addedSections");
 
 /** The page's own blocks in order, each with its section, its added type, its tags and its heading. Folds are not blocks. */
 const blocksOf = (page) =>
@@ -417,10 +408,13 @@ const blocksOf = (page) =>
       })),
   );
 
-/** Presses the outline's entry for `label`, and waits until the section it names is at the scroller's outline line. */
+/**
+ * Presses the outline's entry for `label`, waits until the section it names is at the scroller's outline line, and
+ * answers how far below the scroller's top it is and whether the scroller is at its end.
+ */
 async function scrollByOutline(w, label, target) {
   await w.page.locator("[data-item-page] [data-outline] [data-outline-to]", { hasText: new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`) }).click();
-  await until(
+  const at = await until(
     () =>
       w.page.evaluate((target) => {
         const s = document.querySelector("[data-page-scroll]");
@@ -431,6 +425,7 @@ async function scrollByOutline(w, label, target) {
     `${label} at the top of the scroller after the outline's press`,
   );
   await w.settled();
+  return at;
 }
 
 /** Each added section's rows of Also on file, by id, with their headings and previews. */
@@ -441,9 +436,8 @@ const onFileRows = (page) =>
 
 /** The question item: its three added sections follow Needs you in the agent's order, each with the tag, and the outline names them. */
 async function questionSections(w) {
-  await w.openItem(QUESTION);
-  const { content } = await w.ui.item(w.review, QUESTION);
-  const want = content.sections.map(sectionOf);
+  const { content } = await openAndRead(w, QUESTION);
+  const want = content.sections.map(sectionIdOf);
   need(want.length === 3, `${QUESTION} adds ${want.length} sections, not 3`);
   const blocks = await blocksOf(w.page);
   const ids = blocks.map((b) => b.id);
@@ -465,8 +459,7 @@ async function questionSections(w) {
 
 /** The costs a Costs section names are drawn there, the rest under Other costs, and no cost is on the page twice. */
 async function costs(w) {
-  await w.openItem(QUESTION);
-  const { content } = await w.ui.item(w.review, QUESTION);
+  const { content } = await openAndRead(w, QUESTION);
   const named = content.sections.find((s) => s.type === "Costs")?.cons;
   need(Array.isArray(named) && named.length === 2 && content.cons.length === 3, `${QUESTION} names ${JSON.stringify(named)} of ${content.cons.length} costs, not 2 of 3`);
   const shown = await w.page.locator('[data-item-page] [data-added="Costs"] li').allInnerTexts();
@@ -495,8 +488,7 @@ async function costs(w) {
 
 /** Table, Points and Note draw the agent's own words, and a code span in them is a chip. */
 async function ownWords(w) {
-  await w.openItem(COSTLY);
-  const { content } = await w.ui.item(w.review, COSTLY);
+  const { content } = await openAndRead(w, COSTLY);
   const [table, points, note] = ["Table", "Points", "Note"].map((type) => content.sections.find((s) => s.type === type));
   need(table !== undefined && points !== undefined && note !== undefined, `${COSTLY} has no Table, Points and Note`);
   const drawn = await w.page.locator('[data-item-page] [data-added="Table"] table').evaluate((t) => ({
@@ -509,28 +501,28 @@ async function ownWords(w) {
   const said = await w.page.locator('[data-item-page] [data-added="Note"] p').first().evaluate((p) => ({ text: p.textContent.trim(), chips: [...p.querySelectorAll('code[data-slot="code"]')].map((c) => c.textContent) }));
   const spans = [...note.text.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
   need(spans.length > 0 && JSON.stringify(said.chips) === JSON.stringify(spans) && said.text === note.text.replaceAll("`", ""), `the Note draws ${JSON.stringify(said)}`);
-  await scrollByOutline(w, table.title, `[data-section="${sectionOf(table)}"]`);
+  await scrollByOutline(w, table.title, `[data-section="${sectionIdOf(table)}"]`);
   return { ...(await w.measure()), table: drawn, points: listed, note: said };
 }
 
 /** History and Diagram draw their fields, and Also on file has no row for either. */
 async function fromFields(w) {
-  await w.openItem(FROM_FIELDS);
-  const { content } = await w.ui.item(w.review, FROM_FIELDS);
-  const history = (await w.page.locator('[data-item-page] [data-added="History"] p').first().innerText()).trim();
+  const { content, history: earlier } = await openAndRead(w, FROM_FIELDS);
+  const [history, versions] = (await w.page.locator('[data-item-page] [data-added="History"] p').allInnerTexts()).map((text) => text.trim());
   need(history === content.history, `the History section says "${history}"`);
+  need(earlier.length === 1 && versions === "1 earlier version", `the History section counts "${versions}" of ${earlier.length} earlier versions`);
   const diagram = await w.page.locator('[data-item-page] [data-added="Diagram"]').evaluate((el) => ({ caption: el.querySelector("p")?.textContent.trim() ?? null, sides: el.querySelectorAll("pre, [data-diagram]").length }));
   need(diagram.caption === content.arch.caption && diagram.sides === [content.arch.before, content.arch.after].filter((s) => s !== null).length, `the Diagram section reads ${JSON.stringify(diagram)}`);
   const rows = await onFileRows(w.page);
+  need(rows.length > 0, "Also on file has no rows, so it cannot show that History and Diagram left it");
   need(!rows.some((r) => r.id === "history" || r.id === "arch"), `Also on file still has rows ${rows.map((r) => r.id).join(", ")}`);
   await scrollByOutline(w, "How it got here", '[data-section="history"]');
-  return { ...(await w.measure()), rows };
+  return { ...(await w.measure()), rows, versions };
 }
 
 /** An item with no added section draws no tag, and Also on file keeps a row for each field the item fills. */
 async function noSections(w) {
-  await w.openItem(PLAIN);
-  const { content, history } = await w.ui.item(w.review, PLAIN);
+  const { content, history } = await openAndRead(w, PLAIN);
   need(content.sections.length === 0, `${PLAIN} has ${content.sections.length} added sections`);
   const tags = await w.page.locator("[data-item-page] [data-added-tag], [data-item-page] [data-added]").count();
   need(tags === 0, `the page draws ${tags} tags or added blocks`);
@@ -607,8 +599,7 @@ const afterWords = (content) => content.sections.find((s) => s.type === "BeforeA
 
 /** A comment on words in an added section: stored under `page:` and its key, and level with its quote after a reload. */
 async function commentOnSection(w) {
-  await w.openItem(QUESTION);
-  const { content } = await w.ui.item(w.review, QUESTION);
+  const { content } = await openAndRead(w, QUESTION);
   const words = afterWords(content);
   const chain = await commentOn(w, QUESTION, '[data-section="page:change"]', words, "Say which colours stay light.");
   need(chain.anchor.kind === "section" && chain.anchor.section === "page:change", `the chain is stored about ${JSON.stringify(chain.anchor)}`);
@@ -625,10 +616,9 @@ async function commentOnSection(w) {
 
 /** A dive in a Points section: `review context` names the section by its title and prints its words. */
 async function diveContext(w) {
-  await w.openItem(COSTLY);
-  const { content } = await w.ui.item(w.review, COSTLY);
+  const { content } = await openAndRead(w, COSTLY);
   const points = content.sections.find((s) => s.type === "Points");
-  const id = sectionOf(points);
+  const id = sectionIdOf(points);
   const words = points.points[0].replace(/\.$/, "");
   const started = w.t3.started().length;
   await selectIn(w.page, `[data-section="${id}"]`, words);
@@ -650,7 +640,7 @@ async function diveContext(w) {
   return { ...(await w.measure()), dive: { n: dive.n, section: said.section, heading: said.sectionHeading } };
 }
 
-/** Commits the question item again with its sections as `change` makes them, through the CLI as the agent would. */
+/** Commits the question item again as `change` makes it, through the CLI as the agent would. */
 function recommit(w, change) {
   const copy = tempDir("review-reading-sections-");
   try {
@@ -658,7 +648,7 @@ function recommit(w, change) {
     need(pulled.result.ok, `review pull: ${JSON.stringify(pulled.result)}`);
     const file = join(copy, "items", QUESTION, "item.json");
     const item = JSON.parse(readFileSync(file, "utf8"));
-    writeFileSync(file, JSON.stringify({ ...item, sections: change(item.sections) }, null, 2));
+    writeFileSync(file, JSON.stringify(change(item), null, 2));
     const wrote = cliJson(w.env, ["commit", w.review, "--from", copy, "--note", "The sections again"], { app });
     need(wrote.result.ok, `review commit: ${JSON.stringify(wrote.result)}`);
   } finally {
@@ -668,7 +658,8 @@ function recommit(w, change) {
 
 /**
  * New words under the same key keep the comment by its section. Once the section is removed, the comment moves to the top
- * of Comments with the gone line, and the dive in it is drawn there too. It runs last, since it rewrites the question item.
+ * of Comments with the gone line, and the dive in it is drawn there too. A comment on a cost the agent then rewrote sits
+ * at the top of the Costs section, not by the shut row of other costs. It runs last, since it rewrites the question item.
  */
 async function sectionGone(w) {
   const { content } = await w.ui.item(w.review, QUESTION);
@@ -676,7 +667,7 @@ async function sectionGone(w) {
   const about = { kind: "section", item: QUESTION, section: "page:change", quote: words };
   const n = (await w.ui.item(w.review, QUESTION)).chains.find((c) => c.anchor.kind === "section" && c.anchor.section === "page:change")?.n ?? (await w.ui.startChain(w.review, { about, text: "Say which colours stay light." })).chain;
   const { dive } = await w.ui.startDive(w.review, about);
-  recommit(w, (sections) => sections.map((s) => (s.key === "change" ? { ...s, title: "The dark theme, now whole", after: `Every token now has a dark value, ${words}.` } : s)));
+  recommit(w, (item) => ({ ...item, sections: item.sections.map((s) => (s.key === "change" ? { ...s, title: "The dark theme, now whole", after: `Every token now has a dark value, ${words}.` } : s)) }));
   await w.openItem(QUESTION);
   const card = w.page.locator(`[data-chain-margin] [data-margin-chain="${n}"]`);
   await card.waitFor({ timeout: 5000 });
@@ -687,16 +678,19 @@ async function sectionGone(w) {
     (r) => r.level === 0 && r.gone === 0 && r.heading === "The dark theme, now whole",
     "the comment by the rewritten section",
   );
-  recommit(w, (sections) => sections.filter((s) => s.key !== "change"));
+  const cost = content.cons[0].split("; ")[0];
+  const { chain: onCost } = await w.ui.startChain(w.review, { about: { kind: "section", item: QUESTION, section: "risk", quote: cost }, text: "Say which old names are still read." });
+  recommit(w, (item) => ({ ...item, cons: item.cons.map((c, i) => (i === 0 ? "Old names such as --indigo now read as nothing, with no alias." : c)), sections: item.sections.filter((s) => s.key !== "change") }));
   await w.reload();
   await w.openItem(QUESTION);
   await card.waitFor({ timeout: 5000 });
+  await w.page.locator(`[data-chain-margin] [data-margin-chain="${onCost}"]`).waitFor({ timeout: 5000 });
   const changeLeft = await w.page.locator('[data-item-page] [data-section="page:change"]').count();
   need(changeLeft === 0, `the page still has ${changeLeft} blocks for the removed section`);
   const gone = await until(
     () =>
       w.page.evaluate(
-        ([n, dive]) => {
+        ([n, dive, onCost]) => {
           const top = (el) => Math.round(el.getBoundingClientRect().top);
           const card = document.querySelector(`[data-margin-chain="${n}"]`);
           const dives = document.querySelector('[data-item-page] [data-gone-dives="page:change"]');
@@ -705,27 +699,22 @@ async function sectionGone(w) {
             line: card.querySelector("[data-chain-gone]")?.textContent.trim() ?? null,
             dive: dives?.querySelector(`[data-dive-row="${dive}"]`) != null,
             diveLine: dives?.querySelector("p")?.textContent.trim() ?? null,
+            onCost: top(document.querySelector(`[data-margin-chain="${onCost}"]`)) - top(document.querySelector('[data-item-page] [data-added="Costs"]')),
+            otherCosts: document.querySelector('[data-item-page] [data-on-file] [data-section="risk"]')?.dataset.fold ?? null,
           };
         },
-        [n, dive],
+        [n, dive, onCost],
       ),
-    (r) => r.top === 0 && r.line === "The section this was about is no longer on the page." && r.dive && r.diveLine === r.line,
-    "the comment and the dive at the top of Comments with the gone line",
+    (r) => r.top === 0 && r.line === "The section this was about is no longer on the page." && r.dive && r.diveLine === r.line && r.onCost === 0 && r.otherCosts === "shut",
+    "the comment and the dive at the top of Comments with the gone line, and the comment on a rewritten cost at the top of the Costs section",
   );
   await card.evaluate((el) => el.scrollIntoView({ block: "center" }));
   await w.settled();
   return { ...(await w.measure()), chain: { n, kept, gone } };
 }
 
-/** The core's own rules for J, K, N and A, bundled from this checkout. */
-async function walkRules() {
-  const dir = join(root, "dist", "reading");
-  await build({ entryPoints: [join(root, "src", "core", "machines.ts")], outdir: dir, outExtension: { ".js": ".mjs" }, bundle: true, format: "esm", platform: "node", target: "node22", logLevel: "error" });
-  return import(`${pathToFileURL(join(dir, "machines.mjs")).href}?${Date.now()}`);
-}
-
 async function keysLight(w) {
-  const { walkOrder, nextUnreviewed } = await walkRules();
+  const { walkOrder, nextUnreviewed } = await bundled("machines");
   const order = async () => {
     const [view, prefs] = await Promise.all([w.ui.view(w.review), w.ui.call("GET", "/v1/ui/prefs")]);
     return walkOrder(view.items, view.path, prefs.inOrder);
@@ -753,18 +742,8 @@ async function keysLight(w) {
   const after = nextUnreviewed(await order(), approving);
   need(after !== null, "the rules name no item after A");
   await lands("A", after.id);
+  const evidence = await scrollByOutline(w, "Evidence", '[data-section="evidence"]');
   const outline = w.page.locator("[data-item-page] [data-outline] [data-outline-to]", { hasText: /^Evidence$/ });
-  await outline.click();
-  const evidence = await until(
-    () =>
-      w.page.evaluate(() => {
-        const s = document.querySelector("[data-page-scroll]");
-        const end = s.scrollTop + s.clientHeight >= s.scrollHeight - 1;
-        return { px: Math.round(document.querySelector('[data-item-page] [data-section="evidence"]').getBoundingClientRect().top - s.getBoundingClientRect().top), end };
-      }),
-    (r) => Math.abs(r.px - OUTLINE_LINE) <= 1 || (r.end && r.px >= 0),
-    "Evidence at the top of the scroller after the outline's press",
-  );
   const current = await until(() => outline.getAttribute("aria-current"), (c) => c === "location", "the outline's mark on Evidence");
   const m = await w.measure();
   const canvas = lightCanvas();

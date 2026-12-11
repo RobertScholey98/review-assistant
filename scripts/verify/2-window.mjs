@@ -327,6 +327,19 @@ try {
   await drawn('[data-item-page] [data-section="shots"] [data-shot="1"]', "the second screenshot pair");
   const needs = section("needs");
   same([await needs.locator("[data-section-heading]").innerText(), await needs.locator("[data-question]").count(), await needs.locator("[data-question] [data-answer]").count()], ["Needs you", 1, 1], "Needs you");
+  same(
+    await itemPage.locator('[data-added="Ruling"]').evaluate((el) => ({
+      quotes: [...el.querySelectorAll("[data-quote]")].map((q) => q.dataset.quote),
+      label: [...el.querySelectorAll("p")].some((p) => p.textContent === "Decided without a ruling"),
+      points: [...el.querySelectorAll("li")].map((li) => li.textContent),
+    })),
+    {
+      quotes: ["said", "recorded"],
+      label: true,
+      points: ["The dark values themselves: the panel grey, and the lighter indigo used for text on dark (#c7d2fe).", "Removing the old variable names in the same commit, with no aliases left behind."],
+    },
+    "the Ruling section: the user's words, the decision recorded without them, and the two points decided without a ruling",
+  );
   await shot("3a-item-top");
   say("an item reads its what, its why and its evidence, with both screenshot pairs, then Needs you with Answer");
 
@@ -359,18 +372,20 @@ try {
 
   step = "a row that stays open";
   await toggle("risk");
-  await section("risk").locator("li").first().waitFor();
-  const riskToggle = section("risk").locator("[data-fold-toggle]");
-  const controls = await riskToggle.getAttribute("aria-controls");
+  // The agent's Costs section is the section risk too, so the row of other costs is read inside Also on file.
+  const otherCosts = itemPage.locator('[data-on-file] [data-section="risk"]');
+  const riskToggle = otherCosts.locator("[data-fold-toggle]");
+  await reads(() => riskToggle.getAttribute("aria-expanded"), "true", "the row of other costs, opened");
+  await reads(async () => (await riskToggle.getAttribute("aria-controls")) !== null, true, "the open row naming its body");
+  const riskBody = page.locator(`[id="${await riskToggle.getAttribute("aria-controls")}"]`);
+  await riskBody.waitFor();
+  await reads(() => riskBody.locator("li").count(), 1, "the costs in the open row's body");
+  same([await riskToggle.evaluate((el) => el.tagName), await otherCosts.locator("[data-fold-preview]").count()], ["BUTTON", 0], "the open row's button, with no preview");
+  same(await riskBody.locator("li").allInnerTexts(), ["In dark the chart bars borrow the lighter indigo that was meant for text."], "the cost under Other costs, the one the agent's Costs section leaves out");
   same(
-    [await riskToggle.evaluate((el) => el.tagName), await riskToggle.getAttribute("aria-expanded"), controls !== null && (await page.locator(`[id="${controls}"] li`).count()), await section("risk").locator("[data-fold-preview]").count()],
-    ["BUTTON", "true", 1, 0],
-    "the open row, which holds the one cost the agent's Costs section leaves out",
-  );
-  same(
-    (await section("risk").locator("li").allInnerTexts()).slice(0, 2),
+    await itemPage.locator('[data-added="Costs"] li').allInnerTexts(),
     ["Anything that still reads --indigo or --grey-700 gets nothing; no alias catches it.", "No test checks contrast. The dark values were chosen by looking at them."],
-    "the costs, every one under What it costs",
+    "the two costs the agent's Costs section names",
   );
   await shot("3b-fold-open");
   const buttonFolds = [
