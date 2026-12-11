@@ -177,6 +177,34 @@ try {
   const kept = cli(env, ["commit", id, "--from", repulled, "--thread", AGENT]);
   check("committing what pull wrote changes nothing, and still names the item not placed", kept.code === 0 && kept.stdout.includes("warning unplaced_item:") && kept.stdout.includes("nothing changed; 2 items unchanged"), said(kept));
 
+  // ---- a PR description: written last, from the items, and kept by a commit that leaves it out ----
+  const describedFile = join(repulled, "review.json");
+  const noDescription = cli(env, ["validate", id, "--from", repulled]);
+  check(
+    "review validate warns that a review with items has no PR description, exit 0",
+    noDescription.code === 0 && noDescription.stdout.includes("review.json#/pr: warning no_pr_description: the review has items and no PR description; write review.json's pr last, from what the items say"),
+    said(noDescription),
+  );
+  const PR = { title: "Grow the constants, and flag what was added", body: "The app gains a constant, and a flag marks the added file.\n\nChecked with `npm test`." };
+  writeFileSync(describedFile, JSON.stringify({ ...readJson(describedFile), pr: { title: "A title\nover two lines", body: PR.body } }, null, 2));
+  const twoLines = cli(env, ["validate", id, "--from", repulled]);
+  check("review validate refuses a PR title of two lines, exit 1", twoLines.code === 1 && twoLines.stderr.includes("review.json#/pr/title: error invalid_manifest: the title is one line; put the rest in body"), said(twoLines));
+  writeFileSync(describedFile, JSON.stringify({ ...readJson(describedFile), pr: PR }, null, 2));
+  const described = cli(env, ["commit", id, "--from", repulled, "--thread", AGENT, "--note", "The PR description"]);
+  check(
+    "review commit takes the PR description, says so, and stops warning",
+    described.code === 0 && described.stdout.includes("PR description updated") && !described.stdout.includes("no_pr_description") && JSON.stringify((await ui.view(id)).pr) === JSON.stringify(PR),
+    said(described),
+  );
+  const { pr: _pr, ...undescribed } = readJson(describedFile);
+  writeFileSync(describedFile, JSON.stringify(undescribed, null, 2));
+  const keptPr = cli(env, ["commit", id, "--from", repulled, "--thread", AGENT]);
+  check(
+    "a commit that leaves pr out keeps the PR description",
+    keptPr.code === 0 && !keptPr.stdout.includes("no_pr_description") && JSON.stringify((await ui.view(id)).pr) === JSON.stringify(PR),
+    said(keptPr),
+  );
+
   const foreign = join(work, "foreign");
   write(foreign, "notes.md", "mine\n");
   const refused = cli(env, ["pull", id, "--out", foreign]);

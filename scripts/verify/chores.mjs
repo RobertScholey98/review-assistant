@@ -20,7 +20,7 @@ const BEHIND_ITEM = "toast-becomes-notice";
 const TIGHTEN_WORDS = "Some items run past the length limits or use words the review's writing rules ban. Tighten asks the author to rewrite them.";
 const TIGHTEN_KEEPS = "It changes no code, and an item whose files stay the same keeps your approval.";
 /** The seed's thread that writes the review is still open, and is the review's author. */
-const TIGHTEN_WAIT = "The author is still writing this review, and writes the reading order last. If it is still at work, let it finish before you tighten.";
+const TIGHTEN_WAIT = "The author is still writing this review, and writes the reading order and the PR description last. If it is still at work, let it finish before you tighten.";
 
 /** Runs the steps. They leave the open round as they found it, no round underway and the tip checked out as it was. */
 export async function choreSteps({ page, t3, seed, env, shot, say, at, same, openItem, openReview }) {

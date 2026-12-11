@@ -220,7 +220,7 @@ try {
   await reads(offered, "2 items need tightening, and there is no reading order", "the offer to tighten");
   same(
     await offer.locator("[data-tighten-wait]").innerText(),
-    "The author is still writing this review, and writes the reading order last. If it is still at work, let it finish before you tighten.",
+    "The author is still writing this review, and writes the reading order and the PR description last. If it is still at work, let it finish before you tighten.",
     "what the offer says of the thread that writes the review",
   );
   same(

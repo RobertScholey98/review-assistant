@@ -237,8 +237,9 @@ async function comments(w) {
   return m;
 }
 
-async function overviewEnd(w) {
-  await w.page.locator('[data-page-scroll] [data-overview] [data-section="progress"]').waitFor();
+/** Scrolls the overview to its end, with the wheel as the user would. */
+async function toOverviewEnd(w) {
+  await w.page.locator('[data-page-scroll] [data-overview] [data-section="progress"], [data-page-scroll] [data-overview] [data-review-empty]').first().waitFor();
   await w.settled();
   const scroller = w.page.locator("[data-page-scroll]");
   const box = await scroller.boundingBox();
@@ -253,10 +254,29 @@ async function overviewEnd(w) {
     "the overview scrolled to its end",
   );
   await w.settled();
-  const m = await w.measure();
+}
+
+/** The overview's last section, by what the measures name it. */
+function lastSection(m) {
   const last = m.blocks.filter((b) => b.inside === null).at(-1);
   need(last !== undefined, "the measures name no section of the overview");
-  return { ...m, last: { id: last.id, heading: last.heading } };
+  return { id: last.id, heading: last.heading };
+}
+
+/** The overview's end, which is the PR description, with the seed's title and its body drawn from Markdown. */
+async function overviewEnd(w) {
+  await toOverviewEnd(w);
+  const m = await w.measure();
+  const last = lastSection(m);
+  need(last.id === "pr" && last.heading === "PR description", `the overview's last section is ${JSON.stringify(last)}, not the PR description`);
+  const { pr } = await w.ui.view(w.review);
+  const section = prSection(w.page);
+  need((await section.locator("[data-pr-title]").innerText()) === pr.title, `the section's title reads ${await section.locator("[data-pr-title]").innerText()}, not the seed's ${pr.title}`);
+  const drawn = await section.locator("[data-markdown]").evaluate((el) => ({ text: el.innerText, items: el.querySelectorAll("li").length, code: [...el.querySelectorAll("code")].map((c) => c.textContent) }));
+  const said = pr.body.split("\n").map((line) => line.replace(/^- /, "").replaceAll("`", "")).filter((line) => line !== "");
+  need(said.every((line) => drawn.text.includes(line)), `the section's body reads ${JSON.stringify(drawn.text)}, which lacks a line of the seed's body`);
+  need(drawn.items === 3 && JSON.stringify(drawn.code) === JSON.stringify(["get()", "npm test"]), `the body draws ${drawn.items} list items and the code ${JSON.stringify(drawn.code)}`);
+  return { ...m, last };
 }
 
 async function light(w) {
@@ -1411,6 +1431,299 @@ async function commentTiming(w) {
   return { ...(await w.measure()), timing: { samples, median: median(samples) } };
 }
 
+// ---- the PR description ----
+
+const prSection = (page) => page.locator('[data-page-scroll] [data-overview] [data-section="pr"]');
+const copyButton = (page, part) => prSection(page).locator(`[data-pr-copy="${part}"]`);
+const readClipboard = (page) => page.evaluate(() => navigator.clipboard.readText());
+const focusedCopy = (page) => page.evaluate(() => document.activeElement?.getAttribute("data-pr-copy") ?? null);
+const COPY_WORDS = { title: "Copy title", body: "Copy description" };
+
+/**
+ * Presses a copy button and reads it back: the window handed the clipboard `text` byte for byte, the clipboard holds it,
+ * only that button reads "Copied", it keeps the focus, and the live line says what was copied. Answers once the button
+ * reads "Copied", so the screenshot can show it. Windows keeps text on its clipboard with CRLF line ends, so the read
+ * back is held to `text` with its line ends as Windows writes them.
+ */
+async function copyAndRead(w, part, text) {
+  const other = part === "title" ? "body" : "title";
+  await w.page.evaluate(() => {
+    if (window.__copied !== undefined) return;
+    window.__copied = [];
+    const write = navigator.clipboard.writeText.bind(navigator.clipboard);
+    navigator.clipboard.writeText = (t) => (window.__copied.push(t), write(t));
+  });
+  await copyButton(w.page, part).click();
+  await until(() => w.page.evaluate(() => window.__copied.at(-1)), (handed) => handed === text, `the ${part} handed to the clipboard as written`);
+  await until(() => copyButton(w.page, part).innerText(), (said) => said.trim() === "Copied", `${COPY_WORDS[part]} reading Copied`);
+  await until(() => copyButton(w.page, other).innerText(), (said) => said.trim() === COPY_WORDS[other], `${COPY_WORDS[other]} reading as it was`);
+  const label = await copyButton(w.page, part).getAttribute("aria-label");
+  need(label === (part === "title" ? "Copied the title" : "Copied the description"), `the pressed button's name is ${label}`);
+  const asWritten = process.platform === "win32" ? text.replaceAll("\n", "\r\n") : text;
+  await until(() => readClipboard(w.page), (got) => got === asWritten, `the clipboard holding the ${part}`);
+  await until(() => focusedCopy(w.page), (at) => at === part, "the focus on the button pressed");
+  const line = part === "title" ? "Copied the PR title." : "Copied the PR description.";
+  await until(() => w.page.locator("[data-overview-live]").innerText(), (said) => said.trim() === line, "what the live line says of the copy");
+}
+
+/** Copy description puts the seed's body on the clipboard as written, reads Copied, and reads Copy description again after its moment. */
+async function prCopied(w) {
+  const { pr } = await w.ui.view(w.review);
+  await toOverviewEnd(w);
+  await copyAndRead(w, "body", pr.body);
+  await w.shot();
+  const m = await w.measure();
+  await until(() => copyButton(w.page, "body").innerText(), (said) => said.trim() === COPY_WORDS.body, "Copy description back once its moment is over", 5000);
+  need((await focusedCopy(w.page)) === "body", "the focus left the button once it read Copy description again");
+  return m;
+}
+
+/** Copy title, pressed after Copy description, takes Copied from it and puts the title on the clipboard. */
+async function prCopiedTitle(w) {
+  const { pr } = await w.ui.view(w.review);
+  await toOverviewEnd(w);
+  await copyAndRead(w, "body", pr.body);
+  await copyAndRead(w, "title", pr.title);
+  await w.shot();
+  return w.measure();
+}
+
+/** A clipboard that refuses the write leaves the button as it was and says so in a notice. */
+async function prCopyFailed(w) {
+  await toOverviewEnd(w);
+  await w.page.evaluate(() => Object.defineProperty(navigator.clipboard, "writeText", { value: () => Promise.reject(new Error("The clipboard is in use.")) }));
+  await copyButton(w.page, "body").click();
+  await until(() => w.page.locator("[data-toast-title]").innerText(), (said) => said === "Couldn't copy the PR description", "the notice that the copy failed");
+  await w.settled();
+  need((await copyButton(w.page, "body").innerText()).trim() === COPY_WORDS.body, "Copy description reads Copied after a failed write");
+  need((await copyButton(w.page, "body").getAttribute("data-copied")) === null, "Copy description is marked copied after a failed write");
+  return w.measure();
+}
+
+/** The seed's writer, which a second review takes as its author too. */
+const WRITER = "5a000000-0000-4000-8000-0000000000aa";
+const SECOND_PR = { title: "Refresh the storefront's look", body: "Every screen draws its colours from one set of tokens.\n\nChecked with `npm test`." };
+const MARKDOWN_PR = {
+  title: "Refresh the storefront's look, and say what failed",
+  body: [
+    "Every screen draws its colours from one set of tokens, so both themes hold.",
+    "- The spinner is one component.\n- A failed `get()` says which request failed.",
+    "The tokens live in src/storefront/theme/tokens/generated/colour-tokens-for-every-screen-and-both-themes.ts, which the build writes.",
+  ].join("\n\n"),
+};
+let second = null;
+
+/**
+ * A review of the demo's branch of its own, with no PR description: the seed's items that a new review takes without a
+ * warning about their words, and the reading order cut to them. The scenarios on it run in order, from its empty
+ * section to the description written, kept, rewritten and settled.
+ */
+function secondReview(w) {
+  if (second !== null) return second;
+  const copy = tempDir("review-reading-pr-");
+  const ran = (args) => {
+    const out = cliJson(w.env, args);
+    need(out.result.ok, `review ${args.join(" ")}: ${JSON.stringify(out.result.error ?? out.result)}`);
+    return out.result.data;
+  };
+  ran(["pull", w.review, "--out", copy]);
+  const id = ran(["new", "--title", "Storefront look, undescribed", "--base", "main", "--tip", "ui/refresh", "--thread", WRITER, "--project", seed.repo]).review.id;
+  const manifestFile = join(copy, "review.json");
+  const { pr: _pr, ...manifest } = JSON.parse(readFileSync(manifestFile, "utf8"));
+  let items = manifest.items;
+  for (let round = 0; round < 5; round += 1) {
+    const kept = new Set(items);
+    writeFileSync(
+      manifestFile,
+      JSON.stringify({ ...manifest, review: id, items, path: manifest.path.map((g) => ({ ...g, items: g.items.filter((i) => kept.has(i)) })).filter((g) => g.items.length > 0) }, null, 2),
+    );
+    for (const item of manifest.items.filter((i) => !kept.has(i))) removeQuietly(join(copy, "items", item));
+    const checked = cliJson(w.env, ["validate", id, "--from", copy]).result;
+    const issues = checked.ok ? checked.data.warnings.filter((i) => ["over_limit", "style"].includes(i.code)) : checked.error.issues;
+    const wrong = new Set(issues.flatMap((i) => /^items\/([^/]+)\//.exec(i.file ?? "")?.[1] ?? []));
+    if (checked.ok && wrong.size === 0) break;
+    need(wrong.size > 0, `the second review's copy is refused: ${JSON.stringify(issues)}`);
+    items = items.filter((i) => !wrong.has(i));
+  }
+  ran(["commit", id, "--from", copy, "--thread", WRITER, "--note", "The items, with no PR description"]);
+  second = { id, copy, manifestFile };
+  return second;
+}
+
+/** Writes `pr` into the second review's copy, or takes it out with null, and commits it as its author. Answers the CLI's transcript. */
+function commitSecond(w, pr) {
+  const { id, copy, manifestFile } = secondReview(w);
+  const { pr: _was, ...manifest } = JSON.parse(readFileSync(manifestFile, "utf8"));
+  writeFileSync(manifestFile, JSON.stringify(pr === null ? manifest : { ...manifest, pr }, null, 2));
+  const committed = cli(w.env, ["commit", id, "--from", copy, "--thread", WRITER, "--note", "The PR description"]);
+  need(committed.code === 0, `review commit printed ${committed.stdout}${committed.stderr}`);
+  return `$ review commit ${id} --from <copy> --thread <author>\n${committed.stdout}`;
+}
+
+/** Opens the second review from the list of reviews, as the user would, on its overview: from the Settled group once it is settled. */
+async function openSecond(w, settled = false) {
+  const { id } = secondReview(w);
+  await w.page.locator("[data-back]").click();
+  await w.page.locator("[data-home-row]").waitFor();
+  const row = w.page.locator(`${settled ? "[data-settled-group] " : ""}[data-review-row="${id}"]`);
+  await until(
+    async () => {
+      if (await row.isVisible()) return true;
+      const closed = w.page.locator("[data-settled-group] [aria-expanded='false']");
+      if (settled && (await closed.count()) > 0) await closed.first().click();
+      return false;
+    },
+    (shown) => shown,
+    "the second review's row in the list of reviews",
+  );
+  await row.click();
+  await w.page.locator(`[data-page-scroll] [data-overview]`).waitFor();
+  await until(() => w.page.locator("[data-page-scroll] [data-overview] h1").innerText(), (title) => title === "Storefront look, undescribed", "the second review's overview");
+}
+
+/** The second review, with no description: the section says none has been written, and the Tighten banner names it. */
+async function noneWritten(w) {
+  await openSecond(w);
+  const banner = w.page.locator('[data-banner="tighten"]');
+  await until(() => banner.innerText(), (said) => said.includes("This review has no PR description"), "the Tighten banner naming the PR description");
+  await until(() => banner.locator("[data-tighten-why]").innerText(), (why) => why.includes("No PR description has been written"), "the banner saying why");
+  await toOverviewEnd(w);
+  const m = await w.measure();
+  const last = lastSection(m);
+  need(last.id === "pr" && last.heading === "PR description", `the last section is ${JSON.stringify(last)}`);
+  const said = await prSection(w.page).locator("[data-pr-none]").innerText();
+  need(said === "No PR description has been written. Tighten, above, asks the author for one.", `the empty section says ${said}`);
+  need((await prSection(w.page).locator("[data-pr-copy]").count()) === 0, "the empty section offers a copy button");
+  return { ...m, last };
+}
+
+/** review validate on the second review: no_pr_description with none, then over_limit with a body of 200 words, both exit 0. */
+async function prValidate(w) {
+  const { id, copy, manifestFile } = secondReview(w);
+  const validate = (what) => {
+    const out = cli(w.env, ["validate", id, "--from", copy]);
+    return { ...out, text: `$ review validate ${id} --from <copy>   (${what})\n${out.stdout}${out.stderr}exit ${out.code}\n` };
+  };
+  const manifest = JSON.parse(readFileSync(manifestFile, "utf8"));
+  const none = validate("review.json has no pr");
+  writeFileSync(manifestFile, JSON.stringify({ ...manifest, pr: { title: SECOND_PR.title, body: Array.from({ length: 200 }, (_, i) => `word${i}`).join(" ") } }, null, 2));
+  const long = validate("a body of 200 words");
+  writeFileSync(manifestFile, JSON.stringify(manifest, null, 2));
+  writeFileSync(join(out, "validate.txt"), `${none.text}\n${long.text}`);
+  need(none.code === 0 && none.stdout.includes("warning no_pr_description"), `with no pr, validate printed ${none.text}`);
+  need(long.code === 0 && long.stdout.includes("warning over_limit") && long.stdout.includes("the PR body is 200 words") && !long.stdout.includes("no_pr_description"), `with a long body, validate printed ${long.text}`);
+  await openSecond(w);
+  return w.measure();
+}
+
+/** Tighten on the second review asks the author for the description. Once the author commits one and rests, the warning and the banner are gone. */
+async function prTighten(w) {
+  const { id, copy } = secondReview(w);
+  await openSecond(w);
+  const banner = w.page.locator('[data-banner="tighten"]');
+  const before = w.t3.sent(WRITER).length;
+  await banner.locator("[data-send-tighten]").click();
+  const message = await until(() => Promise.resolve(w.t3.sent(WRITER).slice(before).find((m) => m.message.includes(`review ${id} · round`))), (m) => m !== undefined, "the tighten sent to the author", 30_000);
+  const lines = message.message.split("\n");
+  need(/ · tighten$/.test(lines[0]) && lines[1] === "This review has no PR description." && lines[2] === "Tighten this review: keep the reading order, and place any item it leaves out. Last, write the PR description in review.json's pr, from what the items say. Change no code.", `the tighten said ${JSON.stringify(lines.slice(0, 3))}`);
+  writeFileSync(join(out, "tighten.txt"), `what the author received:\n${message.message}\n\n${commitSecond(w, SECOND_PR)}`);
+  for (let i = 0; i < 5; i += 1) w.t3.finish(WRITER);
+  await until(() => banner.count(), (n) => n === 0, "the Tighten banner gone once the description is written and the author rests", 30_000);
+  const checked = cli(w.env, ["validate", id, "--from", copy]);
+  need(checked.code === 0 && !checked.stdout.includes("no_pr_description"), `validate still warns: ${checked.stdout}`);
+  await toOverviewEnd(w);
+  need((await prSection(w.page).locator("[data-pr-title]").innerText()) === SECOND_PR.title, "the section shows the description the author wrote");
+  return w.measure();
+}
+
+/** A commit that leaves pr out keeps the description the review has. */
+async function prKept(w) {
+  const { id } = secondReview(w);
+  if ((await w.ui.view(id)).pr === null) commitSecond(w, SECOND_PR);
+  const transcript = commitSecond(w, null);
+  const { pr } = await w.ui.view(id);
+  writeFileSync(join(out, "kept.txt"), `${transcript}\nthe review's pr after the commit: ${JSON.stringify(pr)}\n`);
+  need(JSON.stringify(pr) === JSON.stringify(SECOND_PR), `the review's description after a commit that left it out is ${JSON.stringify(pr)}`);
+  await openSecond(w);
+  await toOverviewEnd(w);
+  need((await prSection(w.page).locator("[data-pr-title]").innerText()) === SECOND_PR.title, "the overview no longer shows the description");
+  return w.measure();
+}
+
+/** A body with a list, a code span and one long unbroken path draws its list and its code, and the page does not scroll sideways. */
+async function prMarkdown(w) {
+  commitSecond(w, MARKDOWN_PR);
+  await openSecond(w);
+  await until(() => prSection(w.page).locator("[data-pr-title]").innerText(), (title) => title === MARKDOWN_PR.title, "the rewritten description on the overview");
+  await toOverviewEnd(w);
+  const drawn = await prSection(w.page).locator("[data-markdown]").evaluate((el) => ({ items: el.querySelectorAll("li").length, code: [...el.querySelectorAll("code")].map((c) => c.textContent), wide: el.scrollWidth > el.clientWidth + 1 }));
+  need(drawn.items === 2 && JSON.stringify(drawn.code) === JSON.stringify(["get()"]) && !drawn.wide, `the body draws ${JSON.stringify(drawn)}`);
+  await copyAndRead(w, "body", MARKDOWN_PR.body);
+  return w.measure();
+}
+
+/** The settled review keeps the section, and both copy buttons still work. */
+async function prSettled(w) {
+  const { id } = secondReview(w);
+  if ((await w.ui.view(id)).pr === null) commitSecond(w, SECOND_PR);
+  const { pr } = await w.ui.view(id);
+  await w.ui.act(id, { kind: "settle", settled: true });
+  await openSecond(w, true);
+  await w.page.locator('[data-banner="settled"]').waitFor();
+  await toOverviewEnd(w);
+  await copyAndRead(w, "body", pr.body);
+  await copyAndRead(w, "title", pr.title);
+  return w.measure();
+}
+
+/** The overview's end in the light theme, 1280 wide: the section is on screen and nothing scrolls sideways. */
+async function prLightNarrow(w) {
+  await toOverviewEnd(w);
+  const box = await prSection(w.page).boundingBox();
+  const view = await w.page.locator("[data-page-scroll]").boundingBox();
+  need(box !== null && box.y < view.y + view.height && box.y + box.height > view.y, "the PR description is off screen at the overview's end");
+  const m = await w.measure();
+  const canvas = lightCanvas();
+  need(m.background === canvas, `the page's background is ${m.background}, not the light canvas ${canvas}`);
+  return m;
+}
+
+/**
+ * The perf probe: ten opens of the demo review from the list of reviews, each timed from the click's event to the frame
+ * after the one that laid out the overview's Chapters heading. The heading sits below the fold in the window's 920 pixels,
+ * so laid out is what on screen can mean here. It reads nothing new, so it runs on an older build.
+ */
+async function openTiming(w) {
+  const samples = [];
+  for (let i = 0; i < 10; i += 1) {
+    await w.page.locator("[data-back]").click();
+    await w.page.locator("[data-home-row]").click();
+    const card = w.page.locator(`[data-review-card="${w.review}"] [data-card-open]`);
+    await card.waitFor();
+    await w.page.evaluate(() => {
+      window.__opened = null;
+      addEventListener(
+        "click",
+        (e) => {
+          const look = () => {
+            const r = document.querySelector('[data-page-scroll] [data-overview] [data-section="chapters"] h2')?.getBoundingClientRect();
+            if (r !== undefined && r.height > 0) requestAnimationFrame(() => (window.__opened = performance.now() - e.timeStamp));
+            else requestAnimationFrame(look);
+          };
+          requestAnimationFrame(look);
+        },
+        { capture: true, once: true },
+      );
+    });
+    await card.click();
+    const ms = await (await w.page.waitForFunction(() => window.__opened, null, { timeout: 10_000 })).jsonValue();
+    samples.push(Math.round(ms * 10) / 10);
+    await w.settled();
+  }
+  console.log(`      open-timing samples ${samples.join(", ")} ms, median ${median(samples)} ms`);
+  return { ...(await w.measure()), timing: { samples, median: median(samples) } };
+}
+
 /**
  * The walk, in the order it runs. A row is a scenario: the screenshot's name, the reading rules it is held to, the window
  * it runs in when that differs from the user's, and the function that drives the page there and returns its measures.
@@ -1422,7 +1735,8 @@ async function commentTiming(w) {
  * another, on the plain item from request to approve and on the item with nothing to show from ask-answered to discuss,
  * so `--only` runs one of them alone only where it starts its own chain. The section-gone scenario commits the question
  * item again without one of its sections, so it runs after every other on that item. Retry sends the open round, which
- * folds every request waiting there to its marker, so it runs last.
+ * folds every request waiting there to its marker, so it runs after the rest on the demo review. The PR description's
+ * scenarios from none-written on build on one review of their own, which they make and settle, and only they read it.
  */
 const SCENARIOS = [
   { slug: "question-first-screen", rules: ITEM_RULES, run: questionFirstScreen },
@@ -1464,6 +1778,17 @@ const SCENARIOS = [
   { slug: "comment-timing", rules: ["sideways"], run: commentTiming },
   { slug: "section-gone", rules: ["sideways"], run: sectionGone },
   { slug: "retry", rules: ["sideways"], run: retryLane },
+  { slug: "copied", rules: ["sideways"], clipboard: true, run: prCopied },
+  { slug: "copied-title", rules: ["sideways"], clipboard: true, run: prCopiedTitle },
+  { slug: "copy-failed", rules: ["sideways"], clipboard: true, run: prCopyFailed },
+  { slug: "light-narrow", rules: ["sideways"], scheme: "light", width: 1280, run: prLightNarrow },
+  { slug: "open-timing", rules: ["sideways"], run: openTiming },
+  { slug: "none-written", rules: ["sideways"], run: noneWritten },
+  { slug: "validate", rules: ["sideways"], run: prValidate },
+  { slug: "tighten", rules: ["sideways"], run: prTighten },
+  { slug: "kept", rules: ["sideways"], run: prKept },
+  { slug: "markdown", rules: ["sideways"], clipboard: true, run: prMarkdown },
+  { slug: "settled", rules: ["sideways"], clipboard: true, run: prSettled },
 ];
 
 const TIMING = "next-item";
@@ -1683,7 +2008,12 @@ const env = runEnv(seed.home, seed.state);
  * scenario, unless the scenario said with `expect` that it causes a line with those words.
  */
 async function openWalk(row, file = null) {
-  const context = await browser.newContext({ viewport: { width: row.width ?? WINDOW.width, height: WINDOW.height }, deviceScaleFactor: WINDOW.scale, colorScheme: row.scheme ?? WINDOW.scheme });
+  const context = await browser.newContext({
+    viewport: { width: row.width ?? WINDOW.width, height: WINDOW.height },
+    deviceScaleFactor: WINDOW.scale,
+    colorScheme: row.scheme ?? WINDOW.scheme,
+    permissions: row.clipboard === true ? ["clipboard-read", "clipboard-write"] : [],
+  });
   const page = await context.newPage();
   const logged = [];
   page.on("console", (m) => (m.type() === "error" || m.type() === "warning") && logged.push(`${m.type()}: ${m.text()}`));
@@ -1760,6 +2090,7 @@ try {
   await server.stop();
   removeQuietly(seed.home);
   removeQuietly(dirname(seed.repo));
+  if (second !== null) removeQuietly(second.copy);
 }
 
 const jsonPath = join(out, "reading.json");
