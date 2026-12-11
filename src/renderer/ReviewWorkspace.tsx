@@ -398,7 +398,7 @@ export function ReviewWorkspace({
   const scroll = (children: ReactNode) => (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <ScrollPane ref={scroller} inset={6} data-page-scroll>
-        <div className={cn("mx-auto w-full max-w-page pt-6 pb-8", moved.className)} style={moved.style}>
+        <div className={cn("@container mx-auto w-full max-w-page pt-6 pb-8", moved.className)} style={moved.style}>
           {children}
         </div>
       </ScrollPane>

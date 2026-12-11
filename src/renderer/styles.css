@@ -64,9 +64,15 @@
   --spacing-meter: 120px;
   /* The most of a tall screenshot an item page shows before the panel opens it whole. */
   --spacing-thumb: 400px;
+  /* The longest line of an item's what and why: 70 characters of the element's own size. */
+  --spacing-measure: 58ch;
+  /* The outline of an item page's blocks, left of the blocks inside the page's column. */
+  --spacing-outline: 148px;
   --container-xs: 20rem;
   --container-sm: 24rem;
   --container-md: 28rem;
+  /* The narrowest page column that keeps the outline beside the blocks. */
+  --container-outline: 860px;
 
   /* Type. Each size carries its line height. 2xs is for numerals in badges only; title is the page heading, which only the kit's PageHeader sets. */
   --text-2xs: 11px;
@@ -79,6 +85,9 @@
   --text-base--line-height: 20px;
   --text-lg: 16px;
   --text-lg--line-height: 22px;
+  /* An item's what, and nothing else: the largest running text on its page. */
+  --text-what: 17px;
+  --text-what--line-height: 26px;
   --text-title: 22px;
   --text-title--line-height: 28px;
   --font-weight-normal: 400;
@@ -207,6 +216,16 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
 /* A before and after pair, of pictures or of code: side by side while each keeps 320 px, else one under the other. */
 @utility grid-pair {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+}
+
+/* An item page with its outline: the outline's column, then the blocks. */
+@utility grid-outline {
+  grid-template-columns: var(--spacing-outline) minmax(0, 1fr);
+}
+
+/* Needs you, the one block of an item page that takes the accent: the card washed with it, so the text keeps its contrast in both themes. */
+@utility accent-wash {
+  background-color: color-mix(in oklab, var(--accent) 10%, var(--card));
 }
 
 /* A table of two columns: a name as wide as it needs, up to two fifths, then what is said about it. */

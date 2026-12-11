@@ -39,6 +39,53 @@ export function Section({
   );
 }
 
+/** How a block of an item page stands out: a card, the one block that takes the accent, or a quiet outline. */
+const PAGE_SECTION_TONE = {
+  plain: "bg-card shadow-xs ring-1 ring-border",
+  accent: "accent-wash ring-1 ring-accent",
+  quiet: "ring-1 ring-border",
+} as const;
+
+/**
+ * A named block of an item page: its heading, numbered on the three blocks every item has, over a rule, then its body.
+ * `meta` sits at the heading's end in small print. The heading takes the focus when the dive the user removed was the
+ * last thing in the block, so it can hold the focus without a key reaching it.
+ */
+export function PageSection({
+  heading,
+  n,
+  icon,
+  meta,
+  tone = "plain",
+  children,
+  ...data
+}: {
+  heading: string;
+  n?: number;
+  icon?: ReactNode;
+  meta?: ReactNode;
+  tone?: keyof typeof PAGE_SECTION_TONE;
+  children: ReactNode;
+} & { [attr: `data-${string}`]: unknown }) {
+  return (
+    <section className={cn("grid min-w-0 gap-4 rounded-lg px-5 pt-4 pb-5", PAGE_SECTION_TONE[tone])} {...data}>
+      <div className={cn("flex min-w-0 items-center gap-3 border-b pb-3", tone === "accent" ? "border-accent" : "border-border")}>
+        {n !== undefined && (
+          <span aria-hidden className="grid size-5 shrink-0 place-items-center rounded-full bg-fg text-xs font-semibold text-canvas">
+            {n}
+          </span>
+        )}
+        {icon}
+        <h2 className={cn("min-w-0 rounded-sm text-lg font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring", tone === "quiet" && "text-fg-muted")} tabIndex={-1} data-section-heading>
+          {heading}
+        </h2>
+        {meta !== undefined && <span className="ml-auto shrink-0 text-xs text-fg-muted">{meta}</span>}
+      </div>
+      {children}
+    </section>
+  );
+}
+
 /** A dashed box that says what isn't there, where a picture or a piece of code would be. */
 export function Absent({ children, className }: { children: ReactNode; className?: string }) {
   return <div className={cn("grid min-h-shot place-items-center rounded-md border border-dashed border-border-strong p-4 text-center text-sm text-fg-muted", className)}>{children}</div>;
