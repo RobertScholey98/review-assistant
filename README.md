@@ -14,7 +14,7 @@ The first review was a published page, a review guide for one long-running branc
 Review Assistant keeps the guide's chapters and items and replaces what was frozen:
 
 - It reads diffs, line counts and the file map from git every time it shows them.
-- An item reads top down as named blocks. What it does, why it is done this way and its evidence come first, numbered, then the questions for you when it asks any. The rest sits in the rows of Also on file, which start shut, and a row you open stays open on every item.
+- An item reads top down as named blocks. What it does, why it is done this way and its evidence come first, numbered, then the questions for you when it asks any, then up to three sections the agent added, each tagged "Added by the agent". The rest sits in the rows of Also on file, which start shut, and a row you open stays open on every item.
 - A review can have a reading order: groups of items, each with a few words on why they belong together. You turn on In order in the sidebar to read by it. A review with long items or no reading order offers Tighten, which asks the T3 thread that wrote the review to tighten it.
 - The note box and Needs change are now comments: on words you select, at the foot of an item, or on the overview about the whole review. The changes you ask for go to the T3 thread that wrote the review, together, when you press Send changes.
 - "Changed since you approved" and "these words are behind the code" are worked out from the files each item lists.
