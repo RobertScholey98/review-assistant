@@ -9,7 +9,8 @@
 //                               "messages": [{ "role", "runId", "text" }], "worktreePath", "branch",
 //                               "link" } },  a thread's "link" stands in for the one the fake makes up
 //   "started": [{ "thread", "cwd", "title", "message", "worktree": { "base", "branch" } | null }],  newest last
-//   "sent": [{ "thread", "message" }] }  each message a thread got after its first, newest last
+//   "sent": [{ "thread", "message" }],  each message a thread got after its first, newest last
+//   "refused": [{ "command", "thread", "message" }] }  each start or send "fail" refused, with the message it was given
 // Nothing here moves by itself. A thread's run changes only when a command or a helper of control.mjs changes it, and
 // each change is one the real T3 was measured to make: a start leaves run 1 preparing, a send to an idle thread starts
 // the next run, and a send to a busy thread queues one behind the run in progress.
@@ -73,7 +74,14 @@ if (command === "start" || command === "send") {
 const state = load();
 state.threads ??= {};
 if (group !== "thread") fail(`fake t3 implements only "thread", not "${group}"`);
-if (state.fail === true || (Array.isArray(state.fail) && state.fail.includes(command))) fail("fake t3 failure: the server is not responding");
+if (state.fail === true || (Array.isArray(state.fail) && state.fail.includes(command))) {
+  if (command === "start" || command === "send") {
+    const [target, message] = positionals;
+    const text = message === "-" ? readFileSync(0, "utf8") : message;
+    save({ ...state, refused: [...(state.refused ?? []), { command, thread: command === "send" ? target : null, message: text }] });
+  }
+  fail("fake t3 failure: the server is not responding");
+}
 if (state.garble?.includes(command)) {
   process.stdout.write("A newer t3 is out.\n");
   process.exit(0);
