@@ -19,6 +19,7 @@ import {
   type ReviewView,
   type RoundChain,
   type RoundKind,
+  type RoundN,
   type RoundStatus,
   type RoundView,
   type SectionId,
@@ -223,6 +224,80 @@ export function entryWho(entry: ChainEntry): string {
   }
 }
 
+/** Who wrote an entry, as the head over its words names them. */
+export function entryName(entry: ChainEntry): string {
+  if (entry.kind !== "reply") return "You";
+  return entry.by.kind === "author" ? "The author" : "Answer";
+}
+
+/** What kind of words the user wrote, as the tag in the head over them names it. A reply has none. */
+export function entryTag(entry: ChainEntry): string | null {
+  switch (entry.kind) {
+    case "comment":
+      return "Comment";
+    case "ask":
+      return "Question";
+    case "request":
+      return "Change request";
+    case "reply":
+      return null;
+  }
+}
+
+/** One entry of the conversation that Comments draws, from the chains about the whole item or the whole review. */
+export type Said = {
+  readonly chain: ChainN;
+  readonly entry: ChainEntry;
+  /** The user wrote it, so it sits on the right. An agent's reply sits on the left. */
+  readonly mine: boolean;
+  /** It is its chain's last entry, so the chain's state, lines and buttons sit under it. */
+  readonly last: boolean;
+  /** The entry of its own chain it follows, when the entry before it in the conversation is of another chain. Null for a chain's first entry. */
+  readonly answers: ChainEntry | null;
+  /** The round of the request an author's reply follows. Null for every other entry. */
+  readonly round: RoundN | null;
+};
+
+const at = (entry: ChainEntry): number => Date.parse(entry.at);
+
+/**
+ * Every entry of the chains about a whole thing, oldest first, as one conversation. Two entries at the same moment go by
+ * chain, then by their place in it. An entry that follows one of another chain names the entry of its own it answers.
+ */
+export function conversationOf(chains: readonly Pick<ChainView, "n" | "anchor" | "entries">[]): readonly Said[] {
+  const all = chains
+    .filter((chain) => aboutWhole(chain.anchor))
+    .flatMap((chain) =>
+      chain.entries.map((entry, i) => {
+        const before = chain.entries[i - 1] ?? null;
+        const asked = entry.kind === "reply" && entry.by.kind === "author" ? chain.entries.slice(0, i).findLast((one) => one.kind === "request" && one.round !== null) : undefined;
+        return { chain: chain.n, entry, before, last: i === chain.entries.length - 1, round: asked?.kind === "request" ? asked.round : null };
+      }),
+    )
+    .sort((a, b) => at(a.entry) - at(b.entry) || a.chain - b.chain || a.entry.seq - b.entry.seq);
+  return all.map(({ chain, entry, before, last, round }, i) => ({
+    chain,
+    entry,
+    mine: entry.kind !== "reply",
+    last,
+    answers: i > 0 && all[i - 1]?.chain !== chain ? before : null,
+    round,
+  }));
+}
+
+/** The time an entry was written, as its head shows it: hours and minutes on the user's clock. */
+export const clockOf = (iso: string): string => new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+
+/** The day an entry was written, as the line over the day's first entry names it: Today, Yesterday, or its date. `now` is the time in milliseconds. */
+export function dayOf(iso: string, now: number): string {
+  const day = (ms: number) => new Date(ms).toDateString();
+  const then = Date.parse(iso);
+  if (day(then) === day(now)) return "Today";
+  if (day(then) === day(now - 86_400_000)) return "Yesterday";
+  const sameYear = new Date(then).getFullYear() === new Date(now).getFullYear();
+  return new Date(then).toLocaleDateString("en-GB", { day: "numeric", month: "long", ...(sameYear ? {} : { year: "numeric" }) });
+}
+
 /**
  * What follows an Ask in its chain, as a dive's chat words a message's delivery, or null once T3 has it. It is "sending"
  * only while the app is sending it. One T3 refused, and one waiting behind it, are not sent.
@@ -254,6 +329,15 @@ export function draftKey(about: DraftFor): string {
       return `diff ${about.item} ${file} ${lines === null ? "file" : `${lines.side} ${lines.from}-${lines.to}`} ${about.quote}`;
     }
   }
+}
+
+/** What an open chain says under its last entry while the user's latest words in it are a request that waits in the open round. */
+export const IN_OPEN_ROUND = "In the open round. Send changes sends it to the author.";
+
+/** Whether an open chain's latest words from the user are a request no round has taken yet. */
+export function inOpenRound(chain: Pick<ChainView, "state" | "entries">): boolean {
+  const latest = chain.entries.findLast((entry) => entry.kind !== "reply");
+  return chain.state === "open" && latest?.kind === "request" && latest.round === null;
 }
 
 /**

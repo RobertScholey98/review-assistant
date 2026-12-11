@@ -300,6 +300,14 @@ describe("pageOf: the outline", () => {
     expect(targets(view(), true)).toEqual(["What it does", "Why", "Evidence", "Also on file"]);
     expect(targets(view({}, { chains: [chain(1, { kind: "item", item: ITEM })] }), true)).toEqual(["What it does", "Why", "Evidence", "Also on file", "Comments"]);
   });
+
+  it("counts the entries of the conversation about the whole item in Comments, and not those on a selection", () => {
+    const said = (seq: number): ChainView["entries"][number] => ({ kind: "request", seq, text: "Say why.", round: null, at: T0 });
+    const whole = { ...chain(1, { kind: "item", item: ITEM }), entries: [said(1), said(2)] };
+    const other = { ...chain(2, { kind: "item", item: ITEM }), entries: [said(1)] };
+    const onWords = { ...chain(3, on("summary")), entries: [said(1)] };
+    expect(targets(view({}, { chains: [whole, other, onWords] })).at(-1)).toBe("Comments · 3");
+  });
 });
 
 describe("pageOf: the sections the agent added", () => {

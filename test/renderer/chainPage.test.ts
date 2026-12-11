@@ -12,15 +12,20 @@ import {
   chainSection,
   chordOf,
   CONFIRM,
+  conversationOf,
+  dayOf,
   DISCUSS,
   discussButton,
   discussLine,
   discussOn,
   draftKey,
+  entryName,
+  entryTag,
   entryWho,
   findQuote,
   foldsInMargin,
   foldsOnRetry,
+  inOpenRound,
   indexWords,
   repliedChains,
   repliedTitle,
@@ -303,6 +308,78 @@ const chainOf = (n: number, entries: readonly ChainEntry[], state: ChainView["st
 
 const ask = (seq: number, delivery: Extract<ChainEntry, { kind: "ask" }>["delivery"] = { state: "sent", at: T0 }): ChainEntry => ({ kind: "ask", seq, text: "Why 20?", at: T0, delivery });
 const answer = (seq: number): ChainEntry => ({ kind: "reply", seq, text: "- one\n- two", by: { kind: "ask" }, at: T0 });
+
+describe("conversationOf", () => {
+  const at = (minute: number) => `2026-01-01T00:${String(minute).padStart(2, "0")}:00.000Z`;
+  const timed = (entry: ChainEntry, minute: number, text = entry.text): ChainEntry => ({ ...entry, at: at(minute), text });
+  const said = (chains: readonly ChainView[]) => conversationOf(chains).map((one) => [one.chain, one.entry.text, one.mine, one.last, one.answers?.text ?? null, one.round]);
+
+  it("puts the entries of two chains in time order, and names what an entry answers when the one before it is of the other chain", () => {
+    const first = chainOf(1, [timed(request(1, 1), 1, "Rename it."), timed(reply(2), 4, "Renamed."), timed(request(3, null), 6, "And the test?")]);
+    const second = chainOf(2, [timed(ask(1), 2, "Why 20?"), timed(answer(2), 3, "It is the default."), timed(request(3, null), 5, "Make it 16.")]);
+    expect(said([first, second])).toEqual([
+      [1, "Rename it.", true, false, null, null],
+      [2, "Why 20?", true, false, null, null],
+      [2, "It is the default.", false, false, null, null],
+      [1, "Renamed.", false, false, "Rename it.", 1],
+      [2, "Make it 16.", true, true, "It is the default.", null],
+      [1, "And the test?", true, true, "Renamed.", null],
+    ]);
+  });
+
+  it("ends with an Ask that has no answer yet as its chain's last entry, on the user's side", () => {
+    expect(said([chainOf(3, [timed(ask(1, { state: "waiting" }), 1, "Why not keep the toast?")], "working")])).toEqual([[3, "Why not keep the toast?", true, true, null, null]]);
+  });
+
+  it("draws an approved chain as any other, with its reply last and on the agent's side", () => {
+    expect(said([chainOf(4, [timed(request(1, 2), 1, "Say why."), timed(reply(2), 2, "Because.")], "approved")])).toEqual([
+      [4, "Say why.", true, false, null, null],
+      [4, "Because.", false, true, null, 2],
+    ]);
+  });
+
+  it("leaves out the chains on a selection, and goes by chain then place for entries at the same moment", () => {
+    const onWords: ChainView = { ...chainOf(5, [request(1, null)]), anchor: { kind: "section", item, section: "risk", quote: "x" } };
+    expect(conversationOf([chainOf(7, [request(1, null)]), onWords, chainOf(6, [request(1, null), reply(2)])]).map((one) => [one.chain, one.entry.seq])).toEqual([
+      [6, 1],
+      [6, 2],
+      [7, 1],
+    ]);
+  });
+});
+
+describe("inOpenRound", () => {
+  it("holds for an open chain whose latest words from the user are a request no round took, and for no other", () => {
+    expect([
+      inOpenRound(chainOf(1, [request(1, null)])),
+      inOpenRound(chainOf(1, [request(1, null), reply(2)])),
+      inOpenRound(chainOf(1, [request(1, 3)])),
+      inOpenRound(chainOf(1, [request(1, null), ask(2)])),
+      inOpenRound(chainOf(1, [request(1, null)], "approved")),
+    ]).toEqual([true, true, false, false, false]);
+  });
+});
+
+describe("entryName and entryTag", () => {
+  it("name who wrote an entry, and what kind of words the user wrote", () => {
+    const entries: readonly ChainEntry[] = [{ kind: "comment", seq: 1, text: "x", at: T0 }, ask(1), request(1, null), reply(1), answer(1)];
+    expect(entries.map((entry) => [entryName(entry), entryTag(entry)])).toEqual([
+      ["You", "Comment"],
+      ["You", "Question"],
+      ["You", "Change request"],
+      ["The author", null],
+      ["Answer", null],
+    ]);
+  });
+});
+
+describe("dayOf", () => {
+  const NOW = new Date(2026, 11, 11, 15, 30).getTime();
+  it("names today, yesterday, a day this year and a day of another year", () => {
+    const iso = (y: number, m: number, d: number) => new Date(y, m, d, 9, 12).toISOString();
+    expect([dayOf(iso(2026, 11, 11), NOW), dayOf(iso(2026, 11, 10), NOW), dayOf(iso(2026, 10, 3), NOW), dayOf(iso(2025, 11, 31), NOW)]).toEqual(["Today", "Yesterday", "3 November", "31 December 2025"]);
+  });
+});
 
 describe("CONFIRM", () => {
   it("names each confirm's chord, the step a refused start names, and what is said once the server has it", () => {

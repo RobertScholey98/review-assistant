@@ -1,7 +1,7 @@
 import { sectionIdOf } from "../core/addedSections";
 import { EVIDENCE_KINDS, FOLD_SECTIONS, HAS_EVIDENCE, NO_EVIDENCE, SECTION_IDS, sectionHeading, type AddedSection, type ChainN, type EvidenceKind, type Excerpt, type FileChange, type FixedSectionId, type FoldId, type ItemView, type SectionId, type Shot, type Steps, type StoredImage, type TestRef } from "../core/types";
 import { plainProse } from "../core/voice";
-import { aboutWhole, chainSection } from "./chainPage";
+import { aboutWhole, chainSection, conversationOf } from "./chainPage";
 import { diveCounts } from "./divePage";
 
 /**
@@ -240,6 +240,7 @@ export function pageOf(item: ItemView, settled: boolean): ItemPageView {
   const gone = item.chains.flatMap((chain) => (aboutWhole(chain.anchor) || drawn.has(chainSection(chain.anchor)) ? [] : [chain.n]));
   const goneDives = [...diving].filter((id) => !drawn.has(id));
   const comments = !settled || gone.length > 0 || goneDives.length > 0 || item.chains.some((chain) => aboutWhole(chain.anchor));
+  const said = conversationOf(item.chains).length;
   const block = (id: SectionId, label = sectionHeading(id, c.sections)): OutlineEntry => ({ target: `[data-section="${id}"]`, label: plainProse(label) });
   return {
     why: c.why,
@@ -258,7 +259,7 @@ export function pageOf(item: ItemView, settled: boolean): ItemPageView {
       ...(needs === null ? [] : [block("needs")]),
       ...added.map((view) => block(view.id, view.heading)),
       { target: "[data-on-file]", label: "Also on file" },
-      ...(comments ? [{ target: "[data-comments]", label: "Comments" }] : []),
+      ...(comments ? [{ target: "[data-comments]", label: said === 0 ? "Comments" : `Comments · ${said}` }] : []),
       ...(item.threads.length > 0 ? [{ target: '[data-section="threads"]', label: "Threads" }] : []),
     ],
   };
