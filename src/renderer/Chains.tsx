@@ -390,6 +390,15 @@ function ChainHead({ chain, heading, children }: { chain: ChainView; heading: Re
   );
 }
 
+/** Says a chain's section is no longer on the page, so the chain sits at the top of Comments. */
+function GoneLine({ gone }: { gone: boolean }) {
+  return gone ? (
+    <p className="text-xs text-fg-muted" data-chain-gone>
+      The section this was about is no longer on the page.
+    </p>
+  ) : null;
+}
+
 /** Why an open chain's round ended, with Retry, which a settled review leaves out. Nothing while its round runs. */
 function RoundLine({ chain }: { chain: ChainView }) {
   const chains = useContext(ChainContext);
@@ -579,7 +588,7 @@ type Paints = { readonly onFocus: () => void; readonly onBlur: (e: FocusEvent<HT
  * a press outside close it, and its box's words wait. Opened from its marker it puts the caret in its box. Opened to be
  * read, from another page or a notice, or with no box, it takes the focus itself.
  */
-function ChainCard({ chain, at, caret, paints, onClose }: { chain: ChainView; at: Place; caret: boolean; paints: Paints; onClose: () => void }) {
+function ChainCard({ chain, at, gone, caret, paints, onClose }: { chain: ChainView; at: Place; gone: boolean; caret: boolean; paints: Paints; onClose: () => void }) {
   const id = useId();
   const heading = `${id}-heading`;
   const { ref: panel, left } = useLeft(at.x, 0);
@@ -617,6 +626,7 @@ function ChainCard({ chain, at, caret, paints, onClose }: { chain: ChainView; at
       >
         <CloseButton onClose={onClose} />
       </ChainHead>
+      <GoneLine gone={gone} />
       <RoundLine chain={chain} />
       <AskLine chain={chain} />
       <DiscussLine chain={chain} />
@@ -626,8 +636,8 @@ function ChainCard({ chain, at, caret, paints, onClose }: { chain: ChainView; at
   );
 }
 
-/** Where a chain sits: level with its quote, or at the top of its section. */
-type Spot = { readonly top: number; readonly at: "quote" | "section" };
+/** Where a chain sits: level with its quote, at the top of its section, or at the top of Comments when the page no longer draws its section. */
+type Spot = { readonly top: number; readonly at: "quote" | "section" | "gone" };
 
 /**
  * A chain's marker, which opens its card: on the content's edge, or in the margin for an approved chain. Its name says
@@ -648,7 +658,7 @@ function ChainMarker({ chain, at, open, dialog, onToggle }: { chain: ChainView; 
  * A chain as a card in the page: under Comments for one about the whole item, and in the margin for one on a selection.
  * An approved chain's card in the margin, which its marker opened, closes with Esc and its close button.
  */
-function ChainItem({ chain, onClose, chips, className, ...props }: { chain: ChainView; onClose?: () => void; chips?: boolean } & ComponentProps<"li">) {
+function ChainItem({ chain, onClose, chips, gone = false, className, ...props }: { chain: ChainView; onClose?: () => void; chips?: boolean; gone?: boolean } & ComponentProps<"li">) {
   return (
     <li
       tabIndex={-1}
@@ -664,6 +674,7 @@ function ChainItem({ chain, onClose, chips, className, ...props }: { chain: Chai
           </div>
         )}
       </ChainHead>
+      <GoneLine gone={gone} />
       <RoundLine chain={chain} />
       <AskLine chain={chain} />
       <DiscussLine chain={chain} />
@@ -810,28 +821,31 @@ function textsIn(section: Element): Text[] {
   return texts;
 }
 
-/** Where a chain on a selection wants to sit, in viewport pixels, and the words it quotes when the page draws them. */
-type Want = { readonly top: number; readonly quote: Range | null };
+/** Where a chain on a selection wants to sit, in viewport pixels, the words it quotes when the page draws them, and whether its section is gone. */
+type Want = { readonly top: number; readonly quote: Range | null; readonly gone: boolean };
 
 /**
  * Where each chain on a selection in one section wants to sit: level with the first line of its words while the
- * section draws them, or else at the section's top. A section the page leaves out puts them at the top of Comments. The
- * section's words are read once, for every chain in it.
+ * section draws them, or else at the section's top. A section can be drawn in several places, as the code and tests are
+ * in each file's row, so its words are read across all of them, once for every chain in it. A section drawn nowhere sits
+ * at the top of the block that holds it while that block is shut, and at the top of Comments when nothing holds it.
  */
 function wantsIn(root: HTMLElement, id: SectionId, abouts: readonly (readonly [ChainN, SelectionAnchor])[]): [ChainN, Want][] {
-  const section = root.querySelector(`[data-section="${id}"]`);
-  const top = (section ?? root.querySelector("[data-comments]") ?? root).getBoundingClientRect().top;
-  if (section === null) return abouts.map(([n]) => [n, { top, quote: null }]);
-  const texts = textsIn(section);
+  const nodes = [...root.querySelectorAll(`[data-section="${id}"]`)];
+  const holder = nodes[0] ?? root.querySelector(`[data-section-holds~="${id}"]`);
+  const gone = holder === null;
+  const top = (holder ?? root.querySelector("[data-comments]") ?? root).getBoundingClientRect().top;
+  if (nodes.length === 0) return abouts.map(([n]) => [n, { top, quote: null, gone }]);
+  const texts = nodes.flatMap(textsIn);
   const index = indexWords(texts.map((text) => text.data));
   return abouts.map(([n, about]) => {
     const hit = about.kind === "section" ? findQuote(index, about.quote) : null;
     const [first, last] = hit === null ? [undefined, undefined] : [texts[hit.start.text], texts[hit.end.text]];
-    if (hit === null || first === undefined || last === undefined) return [n, { top, quote: null }];
+    if (hit === null || first === undefined || last === undefined) return [n, { top, quote: null, gone }];
     const range = document.createRange();
     range.setStart(first, hit.start.offset);
     range.setEnd(last, hit.end.offset + 1);
-    return [n, { top: (range.getClientRects()[0] ?? range.getBoundingClientRect()).top, quote: range }];
+    return [n, { top: (range.getClientRects()[0] ?? range.getBoundingClientRect()).top, quote: range, gone }];
   });
 }
 
@@ -1040,7 +1054,9 @@ export function ChainLayer({
     comment: (from) => {
       const { box: rect, surface, words } = from;
       const about = anchorOf(item.id, from);
-      const heading = frame.current?.querySelector(`[data-section="${chainSection(about)}"]`)?.querySelector<HTMLElement>("[data-section-heading], [data-fold-toggle]") ?? null;
+      // A part of Evidence has no heading that takes the focus, so the box goes back to the block's heading.
+      const node = frame.current?.querySelector(`[data-section="${chainSection(about)}"]`);
+      const heading = node?.querySelector<HTMLElement>("[data-section-heading], [data-fold-toggle]") ?? node?.closest("section")?.querySelector<HTMLElement>("[data-section-heading]") ?? null;
       openBox(about, rect, surface, words, surface === null ? heading : surface.closest<HTMLElement>("[data-viewer-body]"));
     },
   }));
@@ -1143,7 +1159,7 @@ export function ChainLayer({
       [...wants].map(([key, want]) => ({ key, top: Math.round(want.top - origin.top), height: height(key) })),
       layout === "margin" ? MARGIN_GAP : MARKER_GAP,
     );
-    const spots = new Map([...tops].map(([n, top]): [ChainN, Spot] => [n, { top, at: wants.get(n)?.quote == null ? "section" : "quote" }]));
+    const spots = new Map([...tops].map(([n, top]): [ChainN, Spot] => [n, { top, at: wants.get(n)?.gone === true ? "gone" : wants.get(n)?.quote == null ? "section" : "quote" }]));
     // A card over the content opens under the words it quotes, or under its marker at the strip's end.
     const open = layout === "markers" && !moved ? now.card : null;
     const openTop = open === null ? undefined : tops.get(open);
@@ -1257,6 +1273,7 @@ export function ChainLayer({
                     chain={chain}
                     onClose={card === chain.n && foldsInMargin(chain) ? closeCard : undefined}
                     chips={false}
+                    gone={spot?.at === "gone"}
                     className="absolute inset-x-0"
                     style={at}
                     {...paints(chain.n)}
@@ -1266,7 +1283,7 @@ export function ChainLayer({
               })}
           </ul>
         )}
-        {opened !== undefined && placed.opened !== null && <ChainCard key={opened.n} chain={opened} at={placed.opened.at} caret={reading !== opened.n} paints={paints(opened.n)} onClose={closeCard} />}
+        {opened !== undefined && placed.opened !== null && <ChainCard key={opened.n} chain={opened} at={placed.opened.at} gone={spots.get(opened.n)?.at === "gone"} caret={reading !== opened.n} paints={paints(opened.n)} onClose={closeCard} />}
         {box !== null && !settled && where(<CommentBox key={box.id} open={box} onConfirm={(text, as) => startFrom(box, text, as)} onTuck={tuck} />, box.surface)}
       </ChainContext.Provider>
       {live}

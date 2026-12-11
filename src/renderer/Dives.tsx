@@ -1141,7 +1141,7 @@ export function DiveLayer({
       n,
       run: () => {
         const next = beside?.isConnected === true ? beside.querySelector<HTMLElement>("[data-dive-toggle], button") : null;
-        const head = scope?.matches("[data-dive-body]") === true ? scope.closest("[data-dive]")?.querySelector<HTMLElement>("[data-dive-toggle]") : scope?.querySelector<HTMLElement>("[data-fold-toggle], [data-section-heading]");
+        const head = scope?.matches("[data-dive-body]") === true ? scope.closest("[data-dive]")?.querySelector<HTMLElement>("[data-dive-toggle]") : (scope?.querySelector<HTMLElement>("[data-fold-toggle], [data-section-heading]") ?? scope?.closest("section")?.querySelector<HTMLElement>("[data-section-heading]"));
         (next ?? head)?.focus({ preventScroll: true });
       },
     };
