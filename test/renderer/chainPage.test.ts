@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AskStatus, ChainEntry, ChoreRound, DisposableThread, ChainN, ChainView, ItemId, ReviewView, RoundChain, RoundN, RoundStatus, RoundView, ThreadN } from "../../src/core/types";
 import {
   aboutWhole,
@@ -338,6 +338,23 @@ describe("conversationOf", () => {
     ]);
   });
 
+  it("draws a settled review's chains whole, each in the state it was left in, with its last entry last", () => {
+    const left = [chainOf(8, [timed(request(1, 3), 1, "Trim it."), timed(reply(2), 2, "Trimmed.")], "waiting"), chainOf(9, [timed(ask(1), 3, "Why?")], "open"), chainOf(10, [timed(request(1, null), 4, "Keep it.")], "approved")];
+    expect(said(left)).toEqual([
+      [8, "Trim it.", true, false, null, null],
+      [8, "Trimmed.", false, true, null, 3],
+      [9, "Why?", true, true, null, null],
+      [10, "Keep it.", true, true, null, null],
+    ]);
+  });
+
+  it("has nothing for a chain with no entries, which the store never writes, and leaves the chains around it as they are", () => {
+    expect(said([chainOf(11, [timed(request(1, null), 1, "Say it once.")]), chainOf(12, []), chainOf(13, [timed(ask(1), 2, "Why twice?")])])).toEqual([
+      [11, "Say it once.", true, true, null, null],
+      [13, "Why twice?", true, true, null, null],
+    ]);
+  });
+
   it("leaves out the chains on a selection, and goes by chain then place for entries at the same moment", () => {
     const onWords: ChainView = { ...chainOf(5, [request(1, null)]), anchor: { kind: "section", item, section: "risk", quote: "x" } };
     expect(conversationOf([chainOf(7, [request(1, null)]), onWords, chainOf(6, [request(1, null), reply(2)])]).map((one) => [one.chain, one.entry.seq])).toEqual([
@@ -375,9 +392,29 @@ describe("entryName and entryTag", () => {
 
 describe("dayOf", () => {
   const NOW = new Date(2026, 11, 11, 15, 30).getTime();
+  const iso = (y: number, m: number, d: number, h = 9, min = 12) => new Date(y, m, d, h, min).toISOString();
   it("names today, yesterday, a day this year and a day of another year", () => {
-    const iso = (y: number, m: number, d: number) => new Date(y, m, d, 9, 12).toISOString();
     expect([dayOf(iso(2026, 11, 11), NOW), dayOf(iso(2026, 11, 10), NOW), dayOf(iso(2026, 10, 3), NOW), dayOf(iso(2025, 11, 31), NOW)]).toEqual(["Today", "Yesterday", "3 November", "31 December 2025"]);
+  });
+
+  it("goes by the calendar across midnight: a minute either side of it are Yesterday and Today, and the day before yesterday is its date", () => {
+    const justAfter = new Date(2026, 11, 11, 0, 5).getTime();
+    expect([dayOf(iso(2026, 11, 10, 23, 59), justAfter), dayOf(iso(2026, 11, 11, 0, 1), justAfter), dayOf(iso(2026, 11, 9, 23, 59), justAfter)]).toEqual(["Yesterday", "Today", "9 December"]);
+  });
+
+  describe("where the clocks change", () => {
+    beforeAll(() => {
+      vi.stubEnv("TZ", "Europe/London");
+    });
+    afterAll(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it("names the 23-hour day Yesterday in the first hour after it, and the day before it by its date", () => {
+      const firstHour = new Date(2026, 2, 30, 0, 30).getTime();
+      expect(new Date(2026, 2, 30).getTime() - new Date(2026, 2, 29).getTime()).toBe(23 * 3_600_000);
+      expect([dayOf(iso(2026, 2, 29, 12, 0), firstHour), dayOf(iso(2026, 2, 28, 23, 30), firstHour)]).toEqual(["Yesterday", "28 March"]);
+    });
   });
 });
 

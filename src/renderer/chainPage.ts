@@ -263,17 +263,19 @@ const at = (entry: ChainEntry): number => Date.parse(entry.at);
 /**
  * Every entry of the chains about a whole thing, oldest first, as one conversation. Two entries at the same moment go by
  * chain, then by their place in it. An entry that follows one of another chain names the entry of its own it answers.
+ * A chain with no entries has nothing here. The store writes a chain with its first entry, so none reaches the page.
  */
 export function conversationOf(chains: readonly Pick<ChainView, "n" | "anchor" | "entries">[]): readonly Said[] {
   const all = chains
     .filter((chain) => aboutWhole(chain.anchor))
-    .flatMap((chain) =>
-      chain.entries.map((entry, i) => {
-        const before = chain.entries[i - 1] ?? null;
-        const asked = entry.kind === "reply" && entry.by.kind === "author" ? chain.entries.slice(0, i).findLast((one) => one.kind === "request" && one.round !== null) : undefined;
-        return { chain: chain.n, entry, before, last: i === chain.entries.length - 1, round: asked?.kind === "request" ? asked.round : null };
-      }),
-    )
+    .flatMap((chain) => {
+      let asked: RoundN | null = null;
+      return chain.entries.map((entry, i) => {
+        const round = entry.kind === "reply" && entry.by.kind === "author" ? asked : null;
+        if (entry.kind === "request" && entry.round !== null) asked = entry.round;
+        return { chain: chain.n, entry, before: chain.entries[i - 1] ?? null, last: i === chain.entries.length - 1, round };
+      });
+    })
     .sort((a, b) => at(a.entry) - at(b.entry) || a.chain - b.chain || a.entry.seq - b.entry.seq);
   return all.map(({ chain, entry, before, last, round }, i) => ({
     chain,
@@ -285,17 +287,24 @@ export function conversationOf(chains: readonly Pick<ChainView, "n" | "anchor" |
   }));
 }
 
-/** The time an entry was written, as its head shows it: hours and minutes on the user's clock. */
-export const clockOf = (iso: string): string => new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+const CLOCK = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
+const DATE = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long" });
+const DATE_AND_YEAR = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric" });
 
-/** The day an entry was written, as the line over the day's first entry names it: Today, Yesterday, or its date. `now` is the time in milliseconds. */
+/** The time an entry was written, as its head shows it: hours and minutes on the user's clock. */
+export const clockOf = (iso: string): string => CLOCK.format(new Date(iso));
+
+/**
+ * The day an entry was written, as the line over the day's first entry names it: Today, Yesterday, or its date. `now` is
+ * the time in milliseconds. Days are the user's calendar days, so a day that loses or gains an hour to the clocks
+ * changing is still one day.
+ */
 export function dayOf(iso: string, now: number): string {
-  const day = (ms: number) => new Date(ms).toDateString();
-  const then = Date.parse(iso);
-  if (day(then) === day(now)) return "Today";
-  if (day(then) === day(now - 86_400_000)) return "Yesterday";
-  const sameYear = new Date(then).getFullYear() === new Date(now).getFullYear();
-  return new Date(then).toLocaleDateString("en-GB", { day: "numeric", month: "long", ...(sameYear ? {} : { year: "numeric" }) });
+  const [then, today] = [new Date(iso), new Date(now)];
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  if (then.toDateString() === today.toDateString()) return "Today";
+  if (then.toDateString() === yesterday.toDateString()) return "Yesterday";
+  return (then.getFullYear() === today.getFullYear() ? DATE : DATE_AND_YEAR).format(then);
 }
 
 /**
