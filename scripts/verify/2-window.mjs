@@ -318,7 +318,7 @@ try {
   step = "the top of an item";
   await openItem("colour-tokens");
   same(await sections(), ["summary", "why", "evidence", "shot", "shots", "steps", "files", "excerpts", "tests", "needs", "risk", "weigh", "ruling", "threads"], "the item's sections, top to bottom");
-  same(await itemPage.locator("[data-section-heading]").allInnerTexts(), ["What it does", "Why it is done this way", "Evidence", "Needs you", "Also on file"], "the item's blocks, top to bottom");
+  same(await itemPage.locator("[data-section-heading]").allInnerTexts(), ["What it does", "Why it is done this way", "Evidence", "Needs you", "Also on file", "Comments", "Threads"], "the item's blocks, top to bottom");
   if (!(await itemPage.locator("[data-item-summary]").innerText()).startsWith("On main the stylesheet had a variable per colour")) throw new Error(`the summary reads "${await itemPage.locator("[data-item-summary]").innerText()}"`);
   if (!(await itemPage.locator("[data-item-why]").innerText()).startsWith("The user ruled that the dark theme comes from the tokens")) throw new Error(`the why reads "${await itemPage.locator("[data-item-why]").innerText()}"`);
   await drawn('[data-item-page] [data-section="shot"] [data-shot="0"]', "the first screenshot pair");
@@ -379,6 +379,7 @@ try {
   ];
   await openItem("button-two-sizes");
   same(await folds(), buttonFolds, "the next item's rows, with What it costs left open");
+  same(await section("risk").locator("li").allInnerTexts(), ["Callers that passed outline now fail to compile until they drop it."], "the cost the next item's open row draws");
   say("a row opened on one item is open on the next, and its button names the body it opens");
 
   step = "an item with no screenshot, and a banner";
@@ -922,8 +923,14 @@ try {
   await openItem("spinner-busy-state");
   same(await sections(), ["summary", "why", "evidence", "files", "tests", "excerpts", "tests", "shot", "steps", "needs", "risk", "weigh", "ruling", "threads"], "a settled item's sections");
   same([await section("needs").locator("[data-question]").count(), await section("needs").locator("[data-answer]").count()], [1, 0], "a settled item's questions and their Answer buttons");
-  // The dive steps left What speaks for it open, and a row stays open on every item.
+  // The step sets the rows it reads: What it costs and What speaks for it open, What you ruled shut. A row the user opens
+  // on one item is open on every item, so earlier steps can leave any of them either way.
+  for (const [id, want] of [["risk", "open"], ["weigh", "open"], ["ruling", "shut"]]) {
+    if ((await section(id).getAttribute("data-fold")) !== want) await toggle(id);
+    await reads(() => section(id).getAttribute("data-fold"), want, `the ${id} row`);
+  }
   same(await folds(), [["risk", "open", null], ["weigh", "open", null], ["ruling", "shut", "1 decided without a ruling"]], "a settled item's rows of Also on file");
+  same([await section("risk").locator("li").count() > 0, await section("weigh").locator("li").count() > 0], [true, true], "the bodies of the settled item's open rows");
   // Git isn't read for a settled review, so no file's row counts lines.
   same(await itemPage.locator("[data-file] [data-lines]").count(), 0, "the line counts on a settled item's file rows");
   await shot("21a-item-settled-top");

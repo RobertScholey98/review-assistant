@@ -229,6 +229,28 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   await reads(async () => firstLine((await sentTo(spareThread, 2))[1]), `[review] review ${seed.review} · dive ${spare} · dropped`, "what Discard sent the dive's thread");
   await say("words sent before T3 answers the start wait for the thread and reach it first, and Discard drops the dive and tells its thread");
 
+  at("a dive started from a test inside a file's row");
+  const testFile = itemPage.locator('[data-file="test/button.test.ts"]');
+  if ((await testFile.getAttribute("data-file-row")) !== "open") await testFile.locator("[data-file-toggle]").click();
+  await testFile.locator('[data-test="0"]').waitFor({ timeout: 5000 });
+  await select('[data-file="test/button.test.ts"] [data-test="0"]');
+  same(await pillFor(), ["tests", null], "a selection in a test inside a file's row");
+  const beforeTest = t3.started().length;
+  await pill.locator("[data-pill-dive]").click();
+  await chat.waitFor({ timeout: 5000 });
+  // A row can be shut, so the dives of the tests it holds sit at the foot of the files.
+  const testDive = itemPage.locator('[data-section-holds] > [data-section="tests"] [data-dive-row]');
+  await testDive.waitFor({ timeout: 10_000 });
+  const fromTest = Number(await testDive.getAttribute("data-dive-row"));
+  const testStart = await startedAfter(beforeTest, "the dive from a test");
+  if (!testStart.message.includes('under "Tests"')) throw new Error(`the dive from a test starts with ${JSON.stringify(testStart.message.slice(0, 200))}`);
+  await chat.locator("[data-chat-discard]").click();
+  await row(fromTest).waitFor({ state: "detached", timeout: 10_000 });
+  await chat.waitFor({ state: "detached" });
+  await testFile.locator("[data-file-toggle]").click();
+  await reads(() => testFile.getAttribute("data-file-row"), "shut", "the test's row shut again");
+  await say("words of a test inside a file's open row start a dive under Tests, whose row waits at the foot of the files");
+
   // ---- 3. the chat, from the click to T3's answer ----
   at("the chat before T3 has answered the start");
   const picked = await select('[data-section="risk"] li');

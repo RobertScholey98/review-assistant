@@ -246,7 +246,20 @@ export async function chainSteps({ app, page, shot, say, at, same, openItem, ope
   await box.waitFor({ state: "detached", timeout: 10_000 });
   const [answered, , answerAt] = await newMarker(beforeAnswer, "the marker of the answer");
   same([answerAt, await offset(answered, inItem('[data-section="needs"] [data-question="0"] p'))], ["quote", 0], "the answer's marker, level with its question");
-  await say("Answer opens the box quoting its question, a tucked box keeps its words, and a refused start shows why with the words still in the box");
+  // A second comment on the same sentence wants the same place, so its marker stacks under the first.
+  const beforeSecond = await markers();
+  await answer.click();
+  await box.waitFor({ timeout: 5000 });
+  await box.locator("[data-chain-words]").fill("Or slow it right down.");
+  await box.locator("[data-chain-confirm]").click();
+  await box.waitFor({ state: "detached", timeout: 10_000 });
+  const [again, , againAt] = await newMarker(beforeSecond, "the marker of the second answer");
+  same(
+    [againAt, await offset(again, inItem('[data-section="needs"] [data-question="0"] p')), await offset(again, `[data-chain-marker="${answered}"]`, true)],
+    ["quote", 28, 28],
+    "the second answer's marker: by the same question, stacked one marker and a gap under the first",
+  );
+  await say("Answer opens the box quoting its question, a tucked box keeps its words, a refused start shows why with the words still in the box, and two markers on one sentence stack");
 
   // ---- 6. a chain in a row of Also on file, and the row shut ----
   at("a chain in a row of Also on file, with the row shut");
@@ -274,7 +287,7 @@ export async function chainSteps({ app, page, shot, say, at, same, openItem, ope
 
   await marginSteps({ app, page, shot, say, at, same, openItem, reads, focusIn });
   same(await page.evaluate(() => [...document.querySelectorAll("[data-chain-words]")].map((el) => el.value).filter((text) => text !== "")), [], "the words left in any box");
-  return { marked: [risk, fromDiff, answered, inFold].sort((a, b) => a - b), whole: [wholeN] };
+  return { marked: [risk, fromDiff, answered, again, inFold].sort((a, b) => a - b), whole: [wholeN] };
 }
 
 /** The item the margin steps comment on, which has no chain before them. Its summary runs over three lines. */

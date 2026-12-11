@@ -1,17 +1,16 @@
-// npm run verify:reading — the reading walk. It seeds the demo review on a temp home, starts the headless server with the
-// fake T3, and opens the window in Chromium at 1707 by 920 CSS pixels in the dark theme. Each scenario in SCENARIOS runs
+// npm run verify:reading runs the reading walk, the eighth check. It seeds the demo review on a temp home, starts the
+// headless server with the fake T3, and opens the window in Chromium at 1707 by 920 CSS pixels in the dark theme. First,
+// J is pressed twenty times, timing each press to the next item's title on screen. Then each scenario in SCENARIOS runs
 // on a page of its own, saves <out>/<slug>.png, and records its measures in <out>/reading.json: the blocks the page
-// starts with, the characters a line of the item's first paragraph, the words and font sizes in view, and whether the
-// page scrolls sideways. First, J is pressed twenty times, timing each press to the next item's title on screen.
+// starts with, the characters a line of the item's what and why, the words and font sizes in view, and whether the page
+// scrolls sideways. A reading rule that does not hold fails its scenario.
 //
-//   node scripts/verify/reading.mjs [--out <dir>] [--assert] [--only <slug,...>] [--app <checkout>] [--baseline <file>]
+//   node scripts/verify/reading.mjs [--out <dir>] [--report] [--only <slug,...>] [--app <checkout>]
 //
 // --out     where the screenshots and reading.json go. reading.json keeps every run, and the first is the baseline.
-// --assert  a reading rule that does not hold fails its scenario. Without it the rules are reported and the run passes.
+// --report  the reading rules are reported and the run passes, for measuring a page built before them.
 // --only    runs only these scenarios. `next-item` names the timing.
 // --app     another checkout whose build and seed run in place of this one's, so this script can measure an older page.
-// --baseline   the reading.json of the walk at trunk, which question-first-screen reads the trunk's page from. By
-//              default test-results/item-page/ip-1/reading.json.
 //
 // A scenario whose own check fails, such as a panel that never opens, fails the run either way.
 import { spawnSync } from "node:child_process";
@@ -24,22 +23,21 @@ import { fakeT3 } from "../../test/fake-t3/control.mjs";
 import { cliJson, git, removeQuietly, requireBuiltIn, root, runEnv, selectIn, sleep, startHeadless, uiClient } from "../lib/harness.mjs";
 import { afterTitle, linesOf, median, RULES, rulesOf, screenOf } from "../lib/reading.mjs";
 
-const USAGE = "usage: node scripts/verify/reading.mjs [--out <dir>] [--assert] [--only <slug,...>] [--app <checkout>] [--baseline <file>]";
+const USAGE = "usage: node scripts/verify/reading.mjs [--out <dir>] [--report] [--only <slug,...>] [--app <checkout>]";
 const args = process.argv.slice(2);
 const option = (flag) => {
   const at = args.indexOf(flag);
   return at === -1 ? null : (args[at + 1] ?? null);
 };
-const known = new Set(["--out", "--assert", "--only", "--app", "--baseline"]);
-if (args.some((a) => a.startsWith("--") && !known.has(a)) || ["--out", "--only", "--app", "--baseline"].some((f) => args.includes(f) && option(f) === null)) {
+const known = new Set(["--out", "--report", "--only", "--app"]);
+if (args.some((a) => a.startsWith("--") && !known.has(a)) || ["--out", "--only", "--app"].some((f) => args.includes(f) && option(f) === null)) {
   console.error(USAGE);
   process.exit(2);
 }
 const out = resolve(option("--out") ?? join(root, "test-results", "item-page", "reading"));
-const assert = args.includes("--assert");
+const assert = !args.includes("--report");
 const only = option("--only")?.split(",") ?? null;
 const app = resolve(option("--app") ?? root);
-const baselineFile = resolve(option("--baseline") ?? join(root, "test-results", "item-page", "ip-1", "reading.json"));
 requireBuiltIn(app, "dist/server/headless.js", "dist/cli/main.js", "dist/renderer/index.html");
 
 /** The user's window: 2560 by 1440 at 150%, less the window's frame. */
@@ -85,25 +83,13 @@ async function until(read, ok, what, timeoutMs = 10_000) {
 
 // ---- the scenarios ----
 
-/** The blocks after the title on trunk's first screen of the question item, from the first run of the baseline walk. */
-function trunkLead() {
-  need(existsSync(baselineFile), `there is no baseline walk at ${baselineFile}`);
-  const first = JSON.parse(readFileSync(baselineFile, "utf8")).runs[0];
-  const blocks = first?.scenarios?.["question-first-screen"]?.measures?.blocks;
-  need(blocks !== undefined, `the first run in ${baselineFile} has no question-first-screen`);
-  return { commit: first.commit, after: afterTitle(blocks).map((b) => b.id) };
-}
-
+/** The question item's first screen: the `lead` rule holds it to the what, the why and Evidence, and it holds few words. */
 async function questionFirstScreen(w) {
-  const trunk = trunkLead();
-  const tags = trunk.after.indexOf("tags");
-  need(tags !== -1 && tags < trunk.after.indexOf("summary"), `trunk's first screen at ${trunk.commit} reads ${trunk.after.join(", ")}, with the summary not after the tags`);
   await w.openItem(QUESTION);
   const m = await w.measure();
   need(m.wordsInView < MAX_WORDS, `the first screen holds ${m.wordsInView} words, against fewer than ${MAX_WORDS}`);
-  return { ...m, trunk };
+  return m;
 }
-
 
 async function questionItem(w) {
   await w.openItem(QUESTION);
@@ -146,6 +132,9 @@ async function noEvidence(w) {
   const { content } = await w.ui.item(w.review, NO_EVIDENCE);
   const said = (await w.page.locator('[data-item-page] [data-section="evidence"] [data-no-evidence]').innerText()).trim();
   need(said === content.noEvidence, `Evidence says "${said}", not the item's noEvidence`);
+  // The item says once that nothing shows it: its word on why it has no picture is not said again under Pictures.
+  const again = await w.page.locator('[data-item-page] [data-evidence="pictures"], [data-item-page] [data-no-shots]').count();
+  need(again === 0, `Evidence draws ${again} Pictures parts or reasons for no picture under the noEvidence sentence`);
   const rows = await fileRows(w.page);
   need(rows.map((row) => row.path).join() === content.files.join() && rows.every((row) => row.diff), `the file rows read ${JSON.stringify(rows)}, against one with Full diff for each of ${content.files.join(", ")}`);
   return { ...m, rows };
@@ -159,13 +148,28 @@ async function oldItem(w) {
   return m;
 }
 
+/** Waits until the control is wholly inside the page scroller's view, and answers how far it sits from the view's top. */
+const keptInView = (control, what) =>
+  until(
+    () =>
+      control.evaluate((el) => {
+        const [view, box] = [document.querySelector("[data-page-scroll]").getBoundingClientRect(), el.getBoundingClientRect()];
+        return { top: Math.round(box.top - view.top), inside: box.top >= view.top - 0.5 && box.bottom <= view.bottom + 0.5 };
+      }),
+    (r) => r.inside,
+    `${what} in the scroller's view`,
+    3000,
+  );
+
 async function panel(w) {
   await w.openItem(PLAIN);
   const row = w.page.locator("[data-item-page] [data-file]").first();
   const path = await row.getAttribute("data-file");
-  await row.locator("[data-diff-open]").click();
+  const button = row.locator("[data-diff-open]");
+  await button.click();
   await w.page.locator('[data-viewer="diff"] [data-diff-view]').waitFor();
   await w.settled();
+  const opened = await keptInView(button, "Full diff after the panel opened");
   const shown = await w.page.locator('[data-viewer="diff"] [data-dive-file]').getAttribute("data-dive-file");
   need(shown === path, `the panel shows the diff of ${shown}, not ${path}`);
   const outline = await w.page.locator("[data-item-page] [data-outline]").isVisible();
@@ -176,18 +180,32 @@ async function panel(w) {
   await w.shot();
   await w.page.keyboard.press("Escape");
   await until(() => w.page.locator("[data-viewer]").count(), (n) => n === 0, "the panel after Esc");
-  return { ...m, path, outline };
+  await w.settled();
+  const closed = await keptInView(button, "Full diff after Esc closed the panel");
+  return { ...m, path, outline, kept: { opened: opened.top, closed: closed.top } };
 }
 
 async function panelShot(w) {
   await w.openItem(QUESTION);
-  await w.page.locator('[data-item-page] [data-section="shot"] [data-shot-open="0"]').first().click();
+  const picture = w.page.locator('[data-item-page] [data-section="shot"] [data-shot-open="0"]').first();
+  await picture.click();
   const sides = () => w.page.locator("[data-viewer='shot'] [data-side]").evaluateAll((all) => all.map((el) => el.dataset.side));
   const first = await until(sides, (s) => s.length > 0, "the panel's screenshot");
+  await w.settled();
+  const opened = await keptInView(picture, "the picture after the panel opened");
+  // The two sides of the pair stay side by side in the narrowed column.
+  const pair = await w.page.locator('[data-item-page] [data-shot="0"] [data-side]').evaluateAll((all) => all.map((el) => Math.round(el.getBoundingClientRect().top)));
+  need(pair.length === 2 && pair[0] === pair[1], `the pair's sides start at ${pair.join(" and ")} px, not level`);
   await w.page.keyboard.press("b");
   const flipped = await until(sides, (s) => s.length > 0 && s.join() !== first.join(), `the panel after B, which showed ${first.join(" and ")}`);
   await w.settled();
-  return { ...(await w.measure()), sides: { first, flipped } };
+  const m = await w.measure();
+  await w.shot();
+  await w.page.keyboard.press("Escape");
+  await until(() => w.page.locator("[data-viewer]").count(), (n) => n === 0, "the panel after Esc");
+  await w.settled();
+  const closed = await keptInView(picture, "the picture after Esc closed the panel");
+  return { ...m, sides: { first, flipped }, kept: { opened: opened.top, closed: closed.top } };
 }
 
 async function comments(w) {
@@ -285,6 +303,44 @@ async function commentOnWhy(w) {
   return { ...(await w.measure()), chain: { n: chain.n, section: chain.anchor.section, level } };
 }
 
+async function commentInRow(w) {
+  await w.openItem(NO_PICTURE);
+  const { content } = await w.ui.item(w.review, NO_PICTURE);
+  const x = content.excerpts[0];
+  const row = w.page.locator(`[data-item-page] [data-file="${x.file}"]`);
+  need((await row.getAttribute("data-file-row")) === "shut", `the row of ${x.file} starts open`);
+  await row.locator("[data-file-toggle]").click();
+  await row.locator("[data-excerpt]").waitFor();
+  const words = x.caption.replace(/\.$/, "");
+  const chain = await commentOn(w, NO_PICTURE, `[data-file="${x.file}"] [data-excerpt]`, words, "Say what a caller that passed a height gets now.");
+  need(chain.anchor.kind === "section" && chain.anchor.section === "excerpts", `the chain is stored about ${JSON.stringify(chain.anchor)}`);
+  const card = w.page.locator(`[data-chain-margin] [data-margin-chain="${chain.n}"]`);
+  await card.waitFor({ timeout: 5000 });
+  await w.settled();
+  const read = () =>
+    w.page.evaluate(
+      ([n, file, words]) => {
+        const top = (el) => Math.round(el.getBoundingClientRect().top);
+        const card = document.querySelector(`[data-margin-chain="${n}"]`);
+        const caption = [...document.querySelectorAll(`[data-item-page] [data-file="${file}"] [data-excerpt] p`)].find((p) => p.textContent.includes(words));
+        return {
+          quote: caption === undefined ? null : top(card) - Math.round(caption.getClientRects()[0].top),
+          files: top(card) - top(document.querySelector("[data-item-page] [data-section-holds]")),
+          frame: top(card) - top(document.querySelector("[data-item-page]")),
+          at: document.querySelector(`[data-chain-marker="${n}"]`)?.dataset.markerAt ?? null,
+        };
+      },
+      [chain.n, x.file, words],
+    );
+  const open = await until(read, (r) => r.quote === 0 && r.frame >= 0, "the card level with its quote in the open row");
+  await w.shot();
+  await row.locator("[data-file-toggle]").click();
+  await until(() => row.getAttribute("data-file-row"), (state) => state === "shut", "the row shut");
+  await w.settled();
+  const shut = await until(read, (r) => r.files === 0 && r.frame >= 0 && r.quote === null, "the card at the top of the files with the row shut");
+  return { ...(await w.measure()), chain: { n: chain.n, open, shut } };
+}
+
 async function diveInSteps(w) {
   await w.openItem(QUESTION);
   const { content } = await w.ui.item(w.review, QUESTION);
@@ -311,6 +367,12 @@ async function oldAnchors(w) {
   const { chain: gone } = await w.ui.startChain(w.review, { about: { kind: "section", item: COSTLY, section: "needs", quote: "Should 403 have its own words?" }, text: "This was asked before." });
   await w.openItem(COSTLY);
   for (const n of [risk, gone]) await w.page.locator(`[data-chain-margin] [data-margin-chain="${n}"]`).waitFor({ timeout: 5000 });
+  // The rows under the costs open, so the card by the costs ends above Comments and the gone card has the top of Comments
+  // to itself. The walk has no scenario after this one to find them open.
+  for (const id of ["weigh", "ruling"]) {
+    const row = w.page.locator(`[data-item-page] [data-section="${id}"]`);
+    if ((await row.getAttribute("data-fold")) !== "open") await row.locator("[data-fold-toggle]").click();
+  }
   await w.settled();
   const read = () =>
     w.page.evaluate(
@@ -320,13 +382,14 @@ async function oldAnchors(w) {
         return {
           risk: top(card(risk)) - top(document.querySelector('[data-item-page] [data-section="risk"]')),
           gone: top(card(gone)) - top(document.querySelector("[data-item-page] [data-comments]")),
+          room: top(document.querySelector("[data-item-page] [data-comments]")) - Math.round(card(risk).getBoundingClientRect().bottom),
           line: card(gone).querySelector("[data-chain-gone]")?.textContent.trim() ?? null,
           riskGone: card(risk).querySelector("[data-chain-gone]") !== null,
         };
       },
       [risk, gone],
     );
-  const at = await until(read, (r) => r.risk === 0 && r.gone >= 0 && r.line === "The section this was about is no longer on the page." && !r.riskGone, "the chain by the costs row and the chain whose section is gone");
+  const at = await until(read, (r) => r.risk === 0 && r.gone === 0 && r.line === "The section this was about is no longer on the page." && !r.riskGone, "the chain by the costs row and the chain whose section is gone");
   await w.page.locator(`[data-margin-chain="${gone}"]`).evaluate((el) => el.scrollIntoView({ block: "center" }));
   await w.settled();
   return { ...(await w.measure()), anchors: at };
@@ -381,9 +444,11 @@ async function keysLight(w) {
     "Evidence at the top of the scroller after the outline's press",
   );
   const current = await until(() => outline.getAttribute("aria-current"), (c) => c === "location", "the outline's mark on Evidence");
-  return { ...(await w.measure()), landed, evidence, current };
+  const m = await w.measure();
+  const canvas = lightCanvas();
+  need(m.background === canvas, `the page's background is ${m.background}, not the light canvas ${canvas}`);
+  return { ...m, landed, evidence, current };
 }
-
 
 /**
  * The walk, in the order it runs. A row is a scenario: the screenshot's name, the reading rules it is held to, the window
@@ -398,11 +463,9 @@ const SCENARIOS = [
   { slug: "question-first-screen", rules: ITEM_RULES, run: questionFirstScreen },
   { slug: "question-item", rules: ITEM_RULES, run: questionItem },
   { slug: "plain-item", rules: [...ITEM_RULES, "why"], run: plainItem },
-  // The banners above this item's head are drawn as they were, in a size of their own, so its first screen is held to no
-  // count of sizes.
-  { slug: "no-picture-item", rules: ["lead", "line", "why", "sideways"], run: noPictureItem },
+  { slug: "no-picture-item", rules: [...ITEM_RULES, "why"], run: noPictureItem },
   { slug: "no-evidence", rules: ITEM_RULES, run: noEvidence },
-  { slug: "old-item", rules: ["lead", "sideways"], run: oldItem },
+  { slug: "old-item", rules: ITEM_RULES, run: oldItem },
   { slug: "light", rules: ITEM_RULES, scheme: "light", run: light },
   { slug: "narrow", rules: ITEM_RULES, width: 1280, run: narrow },
   { slug: "overview-end", rules: ["sideways"], run: overviewEnd },
@@ -411,6 +474,7 @@ const SCENARIOS = [
   { slug: "panel-shot", rules: ["sideways"], run: panelShot },
   { slug: "comments", rules: ["sideways"], run: comments },
   { slug: "comment-on-why", rules: ["sideways"], run: commentOnWhy },
+  { slug: "comment-in-row", rules: ["sideways"], run: commentInRow },
   { slug: "dive-in-steps", rules: ["sideways"], run: diveInSteps },
   { slug: "old-anchors", rules: ["sideways"], run: oldAnchors },
 ];
@@ -432,6 +496,9 @@ if (only !== null) {
 const collect = (page) =>
   page.evaluate(() => {
     const BLOCKS = "h1, [data-item-tags], [data-item-written], [data-section], [data-comments]";
+    // The state banners above an item's head keep the 13 px text of the kit's callout, a sixth size on the page. They are
+    // not the item's reading, so their words count and their size does not.
+    const BANNER = "[data-banner]";
     const scroller = document.querySelector("[data-page-scroll]");
     const root = scroller.querySelector("[data-item-page], [data-overview]") ?? scroller;
     const view = scroller.getBoundingClientRect();
@@ -444,7 +511,7 @@ const collect = (page) =>
       if (text === "" || node.parentElement.closest("[aria-hidden='true'], .sr-only") !== null) continue;
       range.selectNodeContents(node);
       const r = range.getBoundingClientRect();
-      texts.push({ top: r.top, bottom: r.bottom, px: parseFloat(getComputedStyle(node.parentElement).fontSize), words: text.split(/\s+/).length });
+      texts.push({ top: r.top, bottom: r.bottom, px: parseFloat(getComputedStyle(node.parentElement).fontSize), words: text.split(/\s+/).length, banner: node.parentElement.closest(BANNER) !== null });
     }
 
     /** A paragraph's characters as the page lays them out, with its size and width, or null when the page has none. */
@@ -463,7 +530,7 @@ const collect = (page) =>
       return { chars, px: parseFloat(getComputedStyle(paragraph).fontSize), widthPx: Math.round(paragraph.getBoundingClientRect().width) };
     };
     const firstParagraph = laidOut(root.querySelector("[data-item-summary]"));
-    const why = laidOut(root.querySelector("[data-item-why]"));
+    const why = laidOut(root.querySelector("[data-item-why]:not([data-no-why])"));
 
     const name = (el) => (el.matches("h1") ? "title" : el.matches("[data-item-tags]") ? "tags" : el.matches("[data-item-written]") ? "written" : el.matches("[data-comments]") ? "comments" : el.dataset.section);
     const headingOf = (el) => {
@@ -479,6 +546,7 @@ const collect = (page) =>
       });
 
     const viewer = document.querySelector("[data-viewer]");
+    const pair = root.querySelector("[data-shot-pair]")?.getBoundingClientRect() ?? null;
     return {
       window: { width: innerWidth, height: innerHeight },
       view: { top: view.top, bottom: view.bottom, width: Math.round(view.width), height: Math.round(view.height), scrollTop: Math.round(scroller.scrollTop), scrollHeight: scroller.scrollHeight },
@@ -489,6 +557,8 @@ const collect = (page) =>
       why,
       sideways: scroller.scrollWidth > scroller.clientWidth + 1 || document.documentElement.scrollWidth > innerWidth + 1,
       viewer: viewer === null ? null : { kind: viewer.dataset.viewer, width: Math.round(viewer.getBoundingClientRect().width) },
+      // The first screenshot pair, from the view's top, and how much of it the first screen shows.
+      pair: pair === null ? null : { top: Math.round(pair.top - view.top), bottom: Math.round(pair.bottom - view.top), width: Math.round(pair.width), shown: Math.max(0, Math.min(1, (view.bottom - pair.top) / pair.height)) },
       background: getComputedStyle(document.querySelector("[data-review-page]")).backgroundColor,
       comments: [...root.querySelectorAll("[data-comments-list] [data-chain-card]")].map((card) => ({ chain: Number(card.dataset.chainCard), state: card.querySelector("[data-chain-state]")?.textContent ?? null })),
     };
@@ -498,6 +568,10 @@ const collect = (page) =>
 async function measure(page) {
   const { texts, firstParagraph, why, view, ...rest } = await collect(page);
   const screen = screenOf(texts, view);
+  const read = screenOf(
+    texts.filter((text) => !text.banner),
+    view,
+  );
   const lined = (p) => (p === null ? null : { px: p.px, widthPx: p.widthPx, lines: linesOf(p.chars).map((line) => line.length) });
   return {
     ...rest,
@@ -505,7 +579,7 @@ async function measure(page) {
     firstParagraph: lined(firstParagraph),
     why: lined(why),
     wordsInView: screen.words,
-    sizes: screen.sizes,
+    sizes: read.sizes,
   };
 }
 
@@ -645,6 +719,8 @@ try {
       opened = await openWalk({});
       const { items } = await ui.view(seed.review);
       const samples = await timeNext(opened.page, items.length);
+      const threw = opened.logged.filter((line) => !line.startsWith("warning"));
+      need(threw.length === 0, `the window logged ${[...new Set(threw)].join(" | ")}`);
       record.nextItem = { samples, median: median(samples) };
       console.log(`median next-item ${Math.round(record.nextItem.median)} ms`);
     } catch (e) {
@@ -724,4 +800,4 @@ if (problems.length > 0) {
   console.error(`FAILED:\n${problems.join("\n")}`);
   process.exit(1);
 }
-console.log(`VERIFIED${assert ? "" : ", with the reading rules reported and not asserted"}`);
+console.log(`VERIFIED${assert ? "" : ", with the reading rules reported and not asserted (--report)"}`);
