@@ -224,6 +224,9 @@ A dive lands under one section of the item's page. `context` and `review dive` n
 | What you ruled | `ruling` | `quotes` and `notRuled` |
 | How it got here | `history` | `history` |
 | How it fits together | `arch` | `arch` |
+| The section's `title` | `page:<key>` | a section you added with words of its own, by its `key` |
+
+A `Costs`, `Diagram`, `Ruling` or `History` section is the section of the field it draws, `risk`, `arch`, `ruling` or `history`. Where the item no longer has a `page:<key>` section, `context` calls it "a section the agent added".
 
 ## An Ask
 

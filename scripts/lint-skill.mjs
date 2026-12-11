@@ -143,7 +143,7 @@ await build({
 const bundled = (name) => import(`${pathToFileURL(join(bundles, `${name}.mjs`)).href}?${Date.now()}`);
 const { parseWorkingCopy, parseDive, itemChecks, DIVE_MAX } = await bundled("workingCopy");
 const { BANNED_WORDS, LIMITS, WHY_WORDS, DIVE_LIMITS, styleFindings, diveIssues } = await bundled("voice");
-const { SECTION_HEADING } = await bundled("types");
+const { SECTION_HEADING, ADDED_HEADING } = await bundled("types");
 const { formatAskMessage, formatAskSettledMessage, formatDiscussMessage, formatDiveMessage, formatDiveReply, formatDroppedMessage, formatRoundMessage } = await bundled("machines");
 const { QUESTION_MAX, OPTIONS_MAX, OPTION_MAX, WORDS_MAX } = await bundled("dives");
 
@@ -270,8 +270,10 @@ if (SECTION_HEADING !== undefined) {
   const table = /^\| Heading on the page \| Section id \| Holds \|\n\|[-|]+\|\n((?:\|.*\n)*)/m.exec(loop);
   expect(table !== null, "review-loop.md has a table of sections headed | Heading on the page | Section id | Holds |");
   const rows = (table?.[1] ?? "").split("\n").filter(Boolean).map((row) => row.replace(/^(\| [^|]+ \| [^|]+ \|).*$/, "$1"));
-  const expected = Object.entries(SECTION_HEADING).map(([id, heading]) => `| ${heading} | \`${id}\` |`);
+  // The last row is every section the agent added with words of its own, called by its title.
+  const expected = [...Object.entries(SECTION_HEADING).map(([id, heading]) => `| ${heading} | \`${id}\` |`), "| The section's `title` | `page:<key>` |"];
   expect(JSON.stringify(rows) === JSON.stringify(expected), `review-loop.md's table of sections has the rows\n  ${expected.join("\n  ")}\ngot\n  ${rows.join("\n  ")}`);
+  expect(loop.includes(`"${ADDED_HEADING}"`), `review-loop.md names a section the item no longer has "${ADDED_HEADING}"`);
 }
 
 /** A number as the skill writes one, with a comma at the thousands. */
@@ -342,7 +344,7 @@ if (turnFormatters.every((format) => typeof format === "function")) {
     formatDiveReply({ ...to, turn: { kind: "retry" } }),
     formatDroppedMessage(to.review, to.dive),
   ];
-  const asked = { review: to.review, chain: "<n>", question: "words", cli: null, home: null };
+  const asked = { review: to.review, chain: "<n>", question: "words", sections: null, cli: null, home: null };
   const askMessages = [
     formatAskMessage({ ...asked, about: { kind: "section", item: "<item>", section: "summary", quote: "words" } }),
     formatAskMessage({ ...asked, about: { kind: "diff", item: "<item>", diff: { file: "src/app.ts", lines: null }, quote: "words" } }),
@@ -350,11 +352,11 @@ if (turnFormatters.every((format) => typeof format === "function")) {
     formatAskMessage({ ...asked, about: { kind: "review" } }),
     formatAskSettledMessage(to.review, "<n>"),
   ];
-  const discussed = { review: to.review, chain: "<n>", itemTitle: "A title", entries: [], readIn: "Read in the checkout.", cli: null, home: null };
+  const discussed = { review: to.review, chain: "<n>", itemTitle: "A title", sections: [], entries: [], readIn: "Read in the checkout.", cli: null, home: null };
   const discussMessages = [
     formatDiscussMessage({ ...discussed, about: { kind: "section", item: "<item>", section: "summary", quote: "words" } }),
     formatDiscussMessage({ ...discussed, about: { kind: "item", item: "<item>" } }),
-    formatDiscussMessage({ ...discussed, about: { kind: "review" }, itemTitle: null }),
+    formatDiscussMessage({ ...discussed, about: { kind: "review" }, itemTitle: null, sections: null }),
   ];
   const messages = [...roundMessages, ...diveMessages, ...askMessages, ...discussMessages];
   const head = `[review] review ${to.review} `;

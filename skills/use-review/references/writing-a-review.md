@@ -110,6 +110,10 @@ Write every field to [the length and voice rules](voice.md). They give the limit
 - A `Table` has two or three columns, and every row has as many cells as `columns`.
 - No title, point, cell or text is empty.
 
+The page draws the sections after Needs you, in your order, each with the tag "Added by the agent", and the outline lists each one by its title. A section with words of its own is the section `page:<key>`, so a comment or a dive on it keeps its place for as long as the key stays. Keep the key when you rewrite the words. Change the key, or remove the section, and its comments move to the top of Comments with a line that says the part of the page is gone.
+
+`Costs`, `Diagram`, `Ruling` and `History` draw a field and take its row out of Also on file, so the field shows once. Their comments and dives stay with the field. They sit in the section while it is there, and go back to the row when it is removed. A `Costs` that names some of the cons shows those, and the rest stay in Also on file under "Other costs".
+
 ## Screenshots
 
 A visible item shows its screen before and after.
