@@ -23,6 +23,7 @@ import {
   type ChainN,
   type ChainView,
   type Issue,
+  type ItemContent,
   type ItemId,
   type Result,
   type ReviewId,
@@ -62,6 +63,8 @@ export type AsksHost = {
   readonly shown: (thread: ShownThread, shown: Shown) => void;
   /** Starts a T3 thread from the folders a thread on the tip branch starts from, in the same order. */
   readonly start: (review: ReviewSummary, project: ProjectRow, input: Omit<StartInput, "cwd">) => Promise<StartResult>;
+  /** An item's words as the review has them now, or null for an item it doesn't have. */
+  readonly item: (review: ReviewId, item: ItemId) => ItemContent<unknown> | null;
 };
 
 type AskAction = Extract<UserAction, { readonly kind: "ask_chain" | "retry_ask" }>;
@@ -115,9 +118,9 @@ export class Asks {
     return thread === null ? null : this.#store.chainByAsk(review, thread);
   }
 
-  /** What `review context` tells a chain's Ask thread. `titles` names the review's items by id. */
-  agentAsk(chain: ChainRow, tip: TipReading, titles: ReadonlyMap<ItemId, string>): AgentAsk {
-    return { ...agentChainOf(chain, tip, titles), questions: asksOwed(chain.facts.entries).map((ask) => ask.text) };
+  /** What `review context` tells a chain's Ask thread. `items` holds the review's items by id. */
+  agentAsk(chain: ChainRow, tip: TipReading, items: ReadonlyMap<ItemId, ItemContent<unknown>>): AgentAsk {
+    return { ...agentChainOf(chain, tip, items), questions: asksOwed(chain.facts.entries).map((ask) => ask.text) };
   }
 
   // ---- what the user does ----
@@ -213,7 +216,8 @@ export class Asks {
         this.#host.changed(id);
         return;
       }
-      const message = formatAskMessage({ review: id, chain: n, about: row.anchor, question: ask.text, cli: this.#host.cli, home: this.#host.agentHome });
+      const sections = row.anchor.kind === "review" ? null : (this.#host.item(id, row.anchor.item)?.sections ?? null);
+      const message = formatAskMessage({ review: id, chain: n, about: row.anchor, sections, question: ask.text, cli: this.#host.cli, home: this.#host.agentHome });
       const thread = threadOf(row);
       if (thread === null) {
         if (row.ask.kind === "none" && row.ask.error !== null) return;

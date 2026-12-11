@@ -4212,7 +4212,7 @@ describe("dive deeper", () => {
       // Only the clock is faked, so a second landing a minute later would show in the time it landed.
       vi.useFakeTimers({ toFake: ["Date"] });
       try {
-        expect(await good(land(ctx, id, FIRST))).toEqual({ dive: 1, item: "app-constants", section: "risk", topic: "The new value of b", landed: "new", warnings: [] });
+        expect(await good(land(ctx, id, FIRST))).toEqual({ dive: 1, item: "app-constants", section: "risk", sectionHeading: "What it costs", topic: "The new value of b", landed: "new", warnings: [] });
         const landed = await diveOf(ctx, id);
         const landedAt = landed.state === "landed" ? landed.landedAt : "";
         expect(landed).toEqual({
@@ -4238,7 +4238,7 @@ describe("dive deeper", () => {
         expect(reader.shown).toHaveLength(1);
 
         vi.setSystemTime(Date.now() + 60_000);
-        expect(await good(land(ctx, id, FIRST))).toEqual({ dive: 1, item: "app-constants", section: "risk", topic: "The new value of b", landed: "unchanged", warnings: [] });
+        expect(await good(land(ctx, id, FIRST))).toEqual({ dive: 1, item: "app-constants", section: "risk", sectionHeading: "What it costs", topic: "The new value of b", landed: "unchanged", warnings: [] });
         expect(await diveOf(ctx, id)).toEqual(landed);
 
         // New words replace the old ones. A warning never blocks.
@@ -4246,6 +4246,7 @@ describe("dive deeper", () => {
           dive: 1,
           item: "app-constants",
           section: "risk",
+          sectionHeading: "What it costs",
           topic: "The new value of b",
           landed: "replaced",
           warnings: [{ code: "over_limit", severity: "warning", message: "the answer is 3 sentences; a dive's answer is at most 2", file: "dive.json", pointer: "/answer" }],
@@ -4885,6 +4886,23 @@ describe("comment chains", () => {
     expect(await bad(ui(ctx, "POST", `/v1/ui/reviews/${id}/chains`, { about: { kind: "review" } }))).toMatchObject({ status: 400, code: "usage" });
     expect(await bad(ui(ctx, "POST", "/v1/ui/reviews/r_missing1/chains", { about: { kind: "review" }, text: "Why?" }))).toMatchObject({ status: 404, code: "not_found" });
     expect([await chainsOf(ctx, id), rows(ctx, "SELECT n FROM chain"), rows(ctx, "SELECT seq FROM chain_entry")]).toEqual([[], [], []]);
+  });
+
+  it("stores a comment and a dive on a section the agent added under page: and its key, and refuses a key the agent could not have written", async () => {
+    const ctx = await setup();
+    const id = await reviewed(ctx);
+    const change: ChainAnchor = { kind: "section", item: ITEM, section: "page:change", quote: "A banner." };
+    expect(await good(startChain(ctx, id, change, "Show the banner's words."))).toEqual({ chain: 1 });
+    expect(await good(ui<{ dive: number }>(ctx, "POST", `/v1/ui/reviews/${id}/dives`, change))).toEqual({ dive: 1 });
+    await ctx.server.service.idle();
+    expect([rows(ctx, "SELECT section FROM chain"), rows(ctx, "SELECT section FROM dive")]).toEqual([[{ section: "page:change" }], [{ section: "page:change" }]]);
+    expect((await chainsOf(ctx, id)).map(([n, about]) => [n, about])).toEqual([[1, change]]);
+    for (const section of ["page:Bad Key", "page:", "page:change:2"]) {
+      const about = { ...change, section };
+      expect(await bad(ui(ctx, "POST", `/v1/ui/reviews/${id}/chains`, { about, text: "Why?" })), section).toMatchObject({ status: 400, code: "usage" });
+      expect(await bad(ui(ctx, "POST", `/v1/ui/reviews/${id}/dives`, about)), section).toMatchObject({ status: 400, code: "usage" });
+    }
+    expect([rows(ctx, "SELECT n FROM chain"), rows(ctx, "SELECT n FROM dive")]).toEqual([[{ n: 1 }], [{ n: 1 }]]);
   });
 
   it("takes a later request, waits on the user after a reply, and clears an approval at the user's next words", async () => {
@@ -6453,6 +6471,7 @@ describe("Asks", () => {
         n: 1,
         about: ABOUT,
         itemTitle: "Constants grow a fourth",
+        sectionHeading: "What it does",
         entries: [
           { kind: "request", seq: 1, text: "Name the limit.", round: null, at: expect.any(String) },
           { kind: "ask", seq: 2, text: "Why 20?", at: expect.any(String), delivery: { state: "sent", at: expect.any(String) } },
@@ -6738,6 +6757,7 @@ describe("disposable threads", () => {
         n: 1,
         about: ABOUT,
         itemTitle: "Constants grow a fourth",
+        sectionHeading: "What it does",
         entries: [{ kind: "comment", seq: 1, text: "Is 20 the right limit?", at: expect.any(String) }],
         gone: false,
         readIn: { kind: "checkout", path: context.tipCheckout },

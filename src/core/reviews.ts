@@ -182,10 +182,12 @@ const syncOf = (items: readonly Loaded[], fresh: readonly { readonly freshness: 
     live.git.kind === "ok" ? null : live.git.reason,
   );
 
-/** The review's items' titles, by id. */
 /** What a stored chain says of its item, for `commentedItems`. A chain about the whole review says nothing. */
 const standOf = ({ anchor, goneAt, facts }: ChainRow): ItemChainStand[] => (anchor.kind === "review" ? [] : [{ item: anchor.item, gone: goneAt !== null, approved: facts.approvedAt !== null }]);
+/** The review's items' titles, by id. */
 const titlesOf = (items: readonly Loaded[]): ReadonlyMap<ItemId, string> => new Map(items.map(({ row, content }) => [row.id, content.title]));
+/** The review's items' words, by id. */
+const contentsOf = (items: readonly Loaded[]): ReadonlyMap<ItemId, ItemContent<StoredImage>> => new Map(items.map(({ row, content }) => [row.id, content]));
 /** The thread an agent command comes from, as `Caller` names its kind, with what the review stores of it. */
 type CallerOf =
   | { readonly kind: "author" | "thread"; readonly row: ThreadRow }
@@ -326,11 +328,11 @@ export class Reviews {
       settled: (review, closed) => this.#tellSettled(review, [closed]),
       shown: (thread, shown) => this.#shown(thread, shown),
     });
-    this.#asks = new Asks({ ...threads, tells: this.#tells });
+    this.#asks = new Asks({ ...threads, tells: this.#tells, item: (review, item) => this.#itemContent(review, item) });
     this.#disposables = new Disposables({
       ...threads,
       tip: (review, project) => this.#liveUnlessSettled(review, project),
-      itemTitle: (review, item) => this.#itemContent(review, item)?.title ?? null,
+      item: (review, item) => this.#itemContent(review, item),
     });
     this.#cli = options.cli ?? null;
     this.#agentHome = options.agentHome ?? null;
@@ -719,7 +721,7 @@ export class Reviews {
         (chain) => this.#asks.view(review, chain),
         (chain) => (whole.get(chain) ?? []).map((item) => ({ id: item, title: titles.get(item) ?? item })),
       ),
-      itemChains: this.#chains.listed(chains, statuses, (chain) => this.#asks.status(review, chain)),
+      itemChains: this.#chains.listed(chains, statuses, (chain) => this.#asks.status(review, chain), contentsOf(items)),
       sync: { behind: toSync.behind.length, uncovered: toSync.uncovered.length, round: this.#rounds.chore(review, "sync") },
       tighten: this.#rounds.chore(review, "tighten"),
     });
@@ -1443,9 +1445,9 @@ export class Reviews {
     const dive = diveRow === null ? null : this.#dives.agentDive(diveRow, live, items.find((i) => i.row.id === diveRow.item)?.content ?? null);
     const listed = await this.#agentItems(id, project, live, items);
     const toSync = syncOf(items, listed, live);
-    const rounds = row === null ? null : this.#rounds.forAuthor(review, row.n, titlesOf(items), { sync: toSync, tighten: () => this.#tightenWork(id, items) ?? { items: [], hasPath: false } });
-    const ask = caller.kind === "ask" ? this.#asks.agentAsk(caller.chain, live, titlesOf(items)) : null;
-    const discuss = caller.kind === "disposable" ? this.#disposables.agentDiscuss(caller.chain, live, titlesOf(items)) : null;
+    const rounds = row === null ? null : this.#rounds.forAuthor(review, row.n, contentsOf(items), { sync: toSync, tighten: () => this.#tightenWork(id, items) ?? { items: [], hasPath: false } });
+    const ask = caller.kind === "ask" ? this.#asks.agentAsk(caller.chain, live, contentsOf(items)) : null;
+    const discuss = caller.kind === "disposable" ? this.#disposables.agentDiscuss(caller.chain, live, contentsOf(items)) : null;
     const byPath = new Map(live.files.map((f) => [f.path, f]));
     const thread: AgentThread | null =
       row === null

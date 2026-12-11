@@ -223,9 +223,9 @@ describe("chainSection", () => {
 
 describe("startedLine", () => {
   it("names the why, the evidence and the steps by the headings the page gives them", () => {
-    expect(startedLine("request", "why", "margin")).toBe("Comment added. Its card sits by Why it is done this way.");
-    expect(startedLine("request", "evidence", "markers")).toBe("Comment added. Its marker sits by Evidence.");
-    expect(startedLine("ask", "steps", "margin")).toBe("Question asked. Its card sits by See it yourself.");
+    expect(startedLine("request", "Why it is done this way", "margin")).toBe("Comment added. Its card sits by Why it is done this way.");
+    expect(startedLine("request", "Evidence", "markers")).toBe("Comment added. Its marker sits by Evidence.");
+    expect(startedLine("ask", "See it yourself", "margin")).toBe("Question asked. Its card sits by See it yourself.");
   });
 });
 
@@ -313,8 +313,8 @@ describe("CONFIRM", () => {
         c.keys,
         failedTitle(c.start),
         failedTitle({ kind: c.action, chain: 1 as ChainN, text: "Why 20?" }),
-        startedLine(as, "risk", "margin"),
-        startedLine(as, "risk", "markers"),
+        startedLine(as, "What it costs", "margin"),
+        startedLine(as, "What it costs", "markers"),
         startedLine(as, null, "margin"),
         c.addedTo,
       ];
@@ -798,8 +798,8 @@ describe("Discuss in T3", () => {
       DISCUSS.label,
       failedTitle(DISCUSS.start),
       failedTitle({ kind: DISCUSS.action, chain: 1 as ChainN, text: "" }),
-      startedLine("discuss", "risk", "margin"),
-      startedLine("discuss", "risk", "markers"),
+      startedLine("discuss", "What it costs", "margin"),
+      startedLine("discuss", "What it costs", "markers"),
       startedLine("discuss", null, "margin"),
       addedLine("discuss", "Why 20?"),
       addedLine("discuss", ""),

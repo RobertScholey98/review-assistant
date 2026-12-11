@@ -1,4 +1,4 @@
-import { EVIDENCE_KINDS, FOLD_SECTIONS, HAS_EVIDENCE, NO_EVIDENCE, SECTION_HEADING, SECTION_IDS, type ChainN, type EvidenceKind, type Excerpt, type FileChange, type FoldId, type ItemView, type SectionId, type Shot, type Steps, type StoredImage, type TestRef } from "../core/types";
+import { EVIDENCE_KINDS, FOLD_SECTIONS, HAS_EVIDENCE, NO_EVIDENCE, SECTION_HEADING, SECTION_IDS, sectionHeading, type ChainN, type EvidenceKind, type Excerpt, type FileChange, type FoldId, type ItemView, type SectionId, type Shot, type Steps, type StoredImage, type TestRef } from "../core/types";
 import { plainProse } from "../core/voice";
 import { aboutWhole, chainSection } from "./chainPage";
 import { diveCounts } from "./divePage";
@@ -202,7 +202,7 @@ export function pageOf(item: ItemView, settled: boolean): ItemPageView {
   const drawn = drawnOf(evidence, needs, onFile);
   const gone = item.chains.flatMap((chain) => (aboutWhole(chain.anchor) || drawn.has(chainSection(chain.anchor)) ? [] : [chain.n]));
   const comments = !settled || gone.length > 0 || item.chains.some((chain) => aboutWhole(chain.anchor));
-  const block = (id: SectionId): OutlineEntry => ({ target: `[data-section="${id}"]`, label: SECTION_HEADING[id] });
+  const block = (id: SectionId): OutlineEntry => ({ target: `[data-section="${id}"]`, label: sectionHeading(id, item.content.sections) });
   return {
     why: c.why,
     evidence,

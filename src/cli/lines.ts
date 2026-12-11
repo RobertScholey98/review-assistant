@@ -1,7 +1,6 @@
 /** What the `review` command prints for each answer. The commands live in main.ts, and these are the words. */
 import { discussRules, diveSpotText, MODE_LABEL, readInText, syncLeft, tighteningNeeded, behindTurn } from "../core/machines";
 import {
-  SECTION_HEADING,
   type AgentChain,
   type AgentContext,
   type AgentAsk,
@@ -71,7 +70,7 @@ export function askLines(r: AskResult, options: number): string[] {
 export function diveLines(r: DiveResult): string[] {
   const landed =
     r.landed === "new"
-      ? `landed dive ${r.dive} "${r.topic}" under ${SECTION_HEADING[r.section]} of ${r.item}`
+      ? `landed dive ${r.dive} "${r.topic}" under ${r.sectionHeading} of ${r.item}`
       : r.landed === "replaced"
         ? `replaced dive ${r.dive} "${r.topic}"`
         : `dive ${r.dive} is already landed with these words`;
@@ -122,7 +121,7 @@ function diveBlock(c: AgentContext, dive: AgentDive): string[] {
 const inWords = (ns: readonly number[]): string => (ns.length < 2 ? ns.join("") : `${ns.slice(0, -1).join(", ")} and ${ns.at(-1)}`);
 
 /** What a chain is about, as its first line says after its number. */
-function chainAbout(chain: Pick<AgentChain, "about" | "itemTitle">): string {
+function chainAbout(chain: Pick<AgentChain, "about" | "itemTitle" | "sectionHeading">): string {
   const { about } = chain;
   if (about.kind === "review") return "the whole review";
   const item = chain.itemTitle === null ? `item ${about.item}, since removed from the review` : `item ${about.item} "${chain.itemTitle}"`;
@@ -130,7 +129,7 @@ function chainAbout(chain: Pick<AgentChain, "about" | "itemTitle">): string {
     case "item":
       return `${item} · the whole item`;
     case "section":
-      return `${item} · under ${SECTION_HEADING[about.section]}`;
+      return `${item} · under ${chain.sectionHeading}`;
     case "diff":
       return `${item} · in ${diveSpotText(about.diff)}`;
   }

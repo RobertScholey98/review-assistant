@@ -19,6 +19,7 @@ import {
   type AgentBridge,
   type AgentDiscuss,
   type ChainN,
+  type ItemContent,
   type ItemId,
   type Result,
   type ReviewId,
@@ -53,8 +54,8 @@ export type DisposablesHost = {
   readonly shown: (thread: ShownThread, shown: Shown) => void;
   /** Reads git for a review, unless it is settled. A reading a moment old will do. */
   readonly tip: (review: ReviewSummary, project: ProjectRow) => Promise<TipReading>;
-  /** An item's title as the review has it now, or null for an item it doesn't have. */
-  readonly itemTitle: (review: ReviewId, item: ItemId) => string | null;
+  /** An item's words as the review has them now, or null for an item it doesn't have. */
+  readonly item: (review: ReviewId, item: ItemId) => ItemContent<unknown> | null;
   /** Starts a T3 thread from the folders a thread on the tip branch starts from, in the same order. */
   readonly start: (review: ReviewSummary, project: ProjectRow, input: Omit<StartInput, "cwd">) => Promise<StartResult>;
 };
@@ -80,9 +81,9 @@ export class Disposables {
     return thread === null ? null : this.#store.chainByDisposable(review, thread);
   }
 
-  /** What `review context` tells a chain's disposable thread. `titles` names the review's items by id. */
-  agentDiscuss(chain: ChainRow, tip: TipReading, titles: ReadonlyMap<ItemId, string>): AgentDiscuss {
-    return agentChainOf(chain, tip, titles);
+  /** What `review context` tells a chain's disposable thread. `items` holds the review's items by id. */
+  agentDiscuss(chain: ChainRow, tip: TipReading, items: ReadonlyMap<ItemId, ItemContent<unknown>>): AgentDiscuss {
+    return agentChainOf(chain, tip, items);
   }
 
   /**
@@ -144,11 +145,13 @@ export class Disposables {
       return;
     }
     const { anchor, facts } = row;
+    const item = anchor.kind === "review" ? null : this.#host.item(id, anchor.item);
     const message = formatDiscussMessage({
       review: id,
       chain,
       about: anchor,
-      itemTitle: anchor.kind === "review" ? null : this.#host.itemTitle(id, anchor.item),
+      itemTitle: item?.title ?? null,
+      sections: item?.sections ?? null,
       entries: facts.entries,
       readIn: readInText(readInOf(tip), review.tip),
       cli: this.#host.cli,

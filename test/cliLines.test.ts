@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { commitLines, contextLines, replyLines } from "../src/cli/lines";
+import { commitLines, contextLines, diveLines, replyLines } from "../src/cli/lines";
 import { contextTurn, NOTHING_WAITING, type Caller } from "../src/core/machines";
-import type { AgentAsk, AgentChain, AgentDiscuss, AgentContext, AgentThread, ChainN, CommitResult, ChapterN, ItemId, ProjectId, ReplyResult, ReviewId, RoundN, ThreadN } from "../src/core/types";
+import type { AgentAsk, AgentChain, AgentDiscuss, AgentContext, AgentThread, ChainN, CommitResult, ChapterN, DiveN, ItemId, ProjectId, ReplyResult, ReviewId, RoundN, ThreadN } from "../src/core/types";
 
 const ID = "r_8f2k3a" as ReviewId;
 const ITEM = "app-constants" as ItemId;
@@ -49,8 +49,9 @@ const FACTS: Facts = {
     rounds: [2 as RoundN],
     chains: [
       chain(1, {
-        about: { kind: "section", item: ITEM, section: "summary", quote: "b is 20 now" },
+        about: { kind: "section", item: ITEM, section: "page:limits", quote: "b is 20 now" },
         itemTitle: "Constants grow a fourth",
+        sectionHeading: "Where each limit comes from",
         entries: [
           { kind: "comment", seq: 1, text: "Why 20?", at: AT },
           { kind: "request", seq: 2, text: "Say why b changed.", round: 2 as RoundN, at: AT },
@@ -60,12 +61,14 @@ const FACTS: Facts = {
       chain(2, {
         about: { kind: "diff", item: ITEM, diff: { file: "src/app.ts", lines: { side: "after", from: 2, to: 3 } }, quote: "export const b = 20;\nexport const c = 3;" },
         itemTitle: "Constants grow a fourth",
+        sectionHeading: null,
         entries: [{ kind: "request", seq: 1, text: "Name the limit.", round: 2 as RoundN, at: AT }],
         reply: "owed",
       }),
       chain(3, {
         about: { kind: "item", item: "gone-item" as ItemId },
         itemTitle: null,
+        sectionHeading: null,
         entries: [
           { kind: "request", seq: 1, text: "Drop it.", round: 1 as RoundN, at: AT },
           { kind: "reply", seq: 2, text: "Dropped.", by: { kind: "author", thread: 3 as ThreadN }, at: AT },
@@ -75,7 +78,7 @@ const FACTS: Facts = {
         ],
         reply: "replied",
       }),
-      chain(4, { about: { kind: "review" }, itemTitle: null, entries: [{ kind: "request", seq: 1, text: "Order the chapters by risk.", round: 2 as RoundN, at: AT }], reply: "approved" }),
+      chain(4, { about: { kind: "review" }, itemTitle: null, sectionHeading: null, entries: [{ kind: "request", seq: 1, text: "Order the chapters by risk.", round: 2 as RoundN, at: AT }], reply: "approved" }),
     ],
     sync: null,
     tighten: null,
@@ -99,7 +102,7 @@ describe("what review context prints", () => {
       "uncovered files: none",
       "",
       "round 2 asks about 4 comment chains:",
-      'chain 1 · item app-constants "Constants grow a fourth" · under What it does · owes a reply',
+      'chain 1 · item app-constants "Constants grow a fourth" · under Where each limit comes from · owes a reply',
       "  user selected:",
       "    > b is 20 now",
       '  user commented: "Why 20?"',
@@ -318,6 +321,7 @@ describe("what review context prints for an Ask's thread", () => {
     n: 4 as ChainN,
     about: { kind: "section", item: ITEM, section: "summary", quote: "b is 20 now" },
     itemTitle: "Constants grow a fourth",
+    sectionHeading: "What it does",
     entries: [
       { kind: "request", seq: 1, text: "Name the limit.", round: null, at: AT },
       { kind: "ask", seq: 2, text: "Why 20?", at: AT, delivery: { state: "sent", at: AT } },
@@ -453,6 +457,7 @@ describe("what review context prints for a disposable thread", () => {
     n: 4 as ChainN,
     about: { kind: "section", item: ITEM, section: "summary", quote: "b is 20 now" },
     itemTitle: "Constants grow a fourth",
+    sectionHeading: "What it does",
     entries: [
       { kind: "request", seq: 1, text: "Name the limit.", round: null, at: AT },
       { kind: "comment", seq: 2, text: "Is 20 right?", at: AT },
@@ -505,5 +510,13 @@ describe("what review context prints for a disposable thread", () => {
       "The user settled this review. The app reads no git for it, and it takes no commit until the user brings it back.",
       "This thread is for talk, and the user settles it themselves. Answer them here, and change nothing.",
     ]);
+  });
+});
+
+describe("what review dive prints", () => {
+  it("names the section a dive landed under by its heading, an added section by its title", () => {
+    const landed = { dive: 3 as DiveN, item: ITEM, topic: "Why a banner", landed: "new", warnings: [] } as const;
+    expect(diveLines({ ...landed, section: "page:change", sectionHeading: "On screen" })).toEqual(['landed dive 3 "Why a banner" under On screen of app-constants', "Settle this T3 thread now, then stop."]);
+    expect(diveLines({ ...landed, section: "risk", sectionHeading: "What it costs" })[0]).toBe('landed dive 3 "Why a banner" under What it costs of app-constants');
   });
 });

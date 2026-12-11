@@ -85,6 +85,7 @@ import {
   type TurnAt,
 } from "../src/core/machines";
 import { readingOf, sinceOf, T3Watch, type Since, type Watched, type WatchHost } from "../src/core/watch";
+import { parseSectionId, sectionHeading } from "../src/core/types";
 import type {
   AgentRounds,
   Approval,
@@ -898,6 +899,61 @@ describe("sectionText", () => {
     expect(sectionText(empty, "evidence")).toEqual(["Nothing shows this item."]);
     for (const section of ["why", "steps", "needs", "risk", "ruling", "shots", "arch", "excerpts", "weigh", "tests", "files", "history"] as const) expect(sectionText(empty, section), section).toEqual([]);
   });
+
+  const added: ItemContent<string> = {
+    ...full,
+    sections: [
+      { type: "BeforeAfter", key: "change", title: "On screen", before: "A toast for four seconds.", after: "A banner above `Save`." },
+      { type: "Table", key: "statuses", title: "What each status says", columns: ["Status", "Says"], rows: [["401", "You are signed out."], ["404", "It is gone."]] },
+      { type: "Points", key: "left-out", title: "Left out", points: ["403 reads as the general failure.", "429 too."] },
+      { type: "Note", key: "where", title: "Where the words live", text: "Every sentence is in `errors.ts`." },
+      { type: "Costs", key: "costs", cons: [0] },
+    ],
+  };
+
+  it("gives an added section's own words by its page: id, and none once the item no longer has it", () => {
+    expect(sectionText(added, "page:change")).toEqual(["Before: A toast for four seconds.", "After: A banner above `Save`."]);
+    expect(sectionText(added, "page:statuses")).toEqual(["Status | Says", "401 | You are signed out.", "404 | It is gone."]);
+    expect(sectionText(added, "page:left-out")).toEqual(["403 reads as the general failure.", "429 too."]);
+    expect(sectionText(added, "page:where")).toEqual(["Every sentence is in `errors.ts`."]);
+    expect(sectionText(added, "page:gone")).toEqual([]);
+    expect(sectionText(full, "page:change")).toEqual([]);
+    // A Costs section keeps the costs' own id, and the costs are all the item's, wherever the page draws them.
+    expect(sectionText(added, "risk")).toEqual(sectionText(full, "risk"));
+  });
+
+  it("names a section by its heading, an added one by its title while the item has it", () => {
+    expect([
+      sectionHeading("summary", null),
+      sectionHeading("risk", added.sections),
+      sectionHeading("page:change", added.sections),
+      sectionHeading("page:where", added.sections),
+      sectionHeading("page:gone", added.sections),
+      sectionHeading("page:change", null),
+    ]).toEqual(["What it does", "What it costs", "On screen", "Where the words live", "a section the agent added", "a section the agent added"]);
+  });
+
+  it("reads a section id at the boundary: a fixed id, or page: and a key", () => {
+    expect(["summary", "page:change", "page:a1-b", "page:Bad Key", "page:", "page:9lives", "pages:change", `page:${"k".repeat(33)}`].map(parseSectionId)).toEqual([
+      "summary",
+      "page:change",
+      "page:a1-b",
+      null,
+      null,
+      null,
+      null,
+      null,
+    ]);
+  });
+
+  it("names an added section in an Ask's message by its title", () => {
+    const about = { kind: "section", item: "app-constants" as ItemId, section: "page:change", quote: "A toast" } as const;
+    const message = formatAskMessage({ review: "r_8f2k3a" as ReviewId, chain: 4 as ChainN, about, sections: added.sections, question: "Why?", cli: null, home: null });
+    expect(message.split("\n")[1]).toBe('The user selected this under "On screen" in item app-constants:');
+    expect(formatAskMessage({ review: "r_8f2k3a" as ReviewId, chain: 4 as ChainN, about, sections: null, question: "Why?", cli: null, home: null }).split("\n")[1]).toBe(
+      'The user selected this under "a section the agent added" in item app-constants:',
+    );
+  });
 });
 
 describe("a comment chain's state", () => {
@@ -1650,7 +1706,7 @@ describe("an Ask", () => {
 
   it("marks an Ask on a chain on its first line, quotes the selection and the question, and closes like the other messages", () => {
     const about = { kind: "section", item, section: "summary", quote: "b is 20 now" } as const;
-    expect(formatAskMessage({ review, chain: 4 as ChainN, about, question: "Why 20?\nNot 25?", cli: "C:\\Apps\\review\\cli.js", home: "D:\\review-home" }).split("\n")).toEqual([
+    expect(formatAskMessage({ review, chain: 4 as ChainN, about, sections: [], question: "Why 20?\nNot 25?", cli: "C:\\Apps\\review\\cli.js", home: "D:\\review-home" }).split("\n")).toEqual([
       "[review] review r_8f2k3a · chain 4 · ask",
       'The user selected this under "What it does" in item app-constants:',
       "",
@@ -1669,13 +1725,13 @@ describe("an Ask", () => {
 
   it("says where a diff's selection is, or that the Ask is about an item or the review as a whole", () => {
     const diff = { kind: "diff", item, diff: { file: "src/app.ts", lines: { side: "after", from: 2, to: 3 } }, quote: "export const b = 20;" } as const;
-    expect(formatAskMessage({ review, chain: 1 as ChainN, about: diff, question: "Why?", cli: null, home: null })).toBe(
+    expect(formatAskMessage({ review, chain: 1 as ChainN, about: diff, sections: [], question: "Why?", cli: null, home: null })).toBe(
       "[review] review r_8f2k3a · chain 1 · ask\nThe user selected this in the diff of `src/app.ts`, lines 2 to 3 as the tip has them, in item app-constants:\n\n> export const b = 20;\n\nThey ask:\n\n> Why?\n\nHandle with the use-review skill: run `review context r_8f2k3a`.",
     );
-    expect(formatAskMessage({ review, chain: 2 as ChainN, about: { kind: "item", item }, question: "Why?", cli: null, home: null })).toBe(
+    expect(formatAskMessage({ review, chain: 2 as ChainN, about: { kind: "item", item }, sections: [], question: "Why?", cli: null, home: null })).toBe(
       "[review] review r_8f2k3a · chain 2 · ask\nThe user asks about item app-constants as a whole:\n\n> Why?\n\nHandle with the use-review skill: run `review context r_8f2k3a`.",
     );
-    expect(formatAskMessage({ review, chain: 3 as ChainN, about: { kind: "review" }, question: "Why?", cli: null, home: null })).toBe(
+    expect(formatAskMessage({ review, chain: 3 as ChainN, about: { kind: "review" }, sections: null, question: "Why?", cli: null, home: null })).toBe(
       "[review] review r_8f2k3a · chain 3 · ask\nThe user asks about the review as a whole:\n\n> Why?\n\nHandle with the use-review skill: run `review context r_8f2k3a`.",
     );
   });
@@ -1797,6 +1853,7 @@ describe("a disposable thread", () => {
       chain: 4 as ChainN,
       about: { kind: "section", item, section: "summary", quote: "b is 20 now" },
       itemTitle: "Constants grow a fourth",
+      sections: [],
       entries: [comment(1)],
       readIn: "Read in C:\\repo, which has feature out. Change no file.",
       cli: "C:\\Apps\\review\\cli.js",

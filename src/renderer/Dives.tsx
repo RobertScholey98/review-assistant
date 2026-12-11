@@ -11,7 +11,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Hint, TooltipAction, TooltipLabel } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import { diveActions, selectedIn } from "../core/machines";
-import { FOLD_SECTIONS, SECTION_HEADING, type DiveFrom, type DiveN, type DiveSpot, type DiveView, type FoldId, type ItemView, type ReviewView, type UserAction, type SectionId } from "../core/types";
+import { FOLD_SECTIONS, sectionHeading, type DiveFrom, type DiveN, type DiveSpot, type DiveView, type FoldId, type ItemView, type ReviewView, type UserAction, type SectionId } from "../core/types";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import { arrowFocus } from "./arrowFocus";
@@ -990,7 +990,7 @@ export function DiveLayer({
   /** Where a dive sits, as a sentence names it. */
   const placeOf = (dive: DiveView): string => {
     const parent = dive.parent === null ? undefined : state.current.dives.find((other) => other.n === dive.parent);
-    return parent?.state === "landed" ? `the dive "${plainProse(parent.topic)}"` : SECTION_HEADING[dive.section];
+    return parent?.state === "landed" ? `the dive "${plainProse(parent.topic)}"` : sectionHeading(dive.section, item.content.sections);
   };
 
   // ---- the chat ----
@@ -1284,9 +1284,9 @@ export function DiveLayer({
           say(`The agent asks: ${words}${/[.?!]$/.test(words) ? "" : "."}${question.options.length > 0 ? ` Options: ${question.options.join(", ")}.` : ""}`);
           continue;
         }
-        say(`A dive in ${SECTION_HEADING[dive.section]} has a question.`);
+        say(`A dive in ${sectionHeading(dive.section, item.content.sections)} has a question.`);
         if (inView(page.current?.querySelector(`[data-dive-row="${dive.n}"]`))) continue;
-        showNotice({ title: `A dive in ${SECTION_HEADING[dive.section]} has a question`, detail: words, tone: "info", ms: NEWS_MS, action: { label: "Show", run: () => show(dive.n) } });
+        showNotice({ title: `A dive in ${sectionHeading(dive.section, item.content.sections)} has a question`, detail: words, tone: "info", ms: NEWS_MS, action: { label: "Show", run: () => show(dive.n) } });
       }
     }
     tellLeft();

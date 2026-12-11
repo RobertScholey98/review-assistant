@@ -210,6 +210,9 @@ export type Steps = {
 export const EVIDENCE_KINDS = ["shots", "code", "tests", "steps"] as const;
 export type EvidenceKind = (typeof EVIDENCE_KINDS)[number];
 
+/** What an added section's key is: lower-case letters, digits and hyphens, starting with a letter, at most 32 characters. */
+export const SECTION_KEY_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
+
 /** The types of section an item's agent may add, from `src/core/addedSections.ts`. */
 export const ADDED_SECTION_TYPES = ["Costs", "BeforeAfter", "Table", "Points", "Diagram", "Ruling", "History", "Note"] as const;
 export type AddedSectionType = (typeof ADDED_SECTION_TYPES)[number];
@@ -309,14 +312,23 @@ export const HAS_EVIDENCE: Readonly<Record<EvidenceKind, (c: ItemContent<unknown
  * one is drawn.
  */
 export const SECTION_IDS = ["summary", "why", "evidence", "shot", "shots", "steps", "files", "excerpts", "tests", "needs", "risk", "weigh", "ruling", "history", "arch"] as const;
-export type SectionId = (typeof SECTION_IDS)[number];
+export type FixedSectionId = (typeof SECTION_IDS)[number];
+/**
+ * A section the item's agent added with words of its own, by its key in `sections`. One that draws on a field keeps the
+ * field's fixed id instead, so `Costs` is `risk`, `Diagram` is `arch`, and `Ruling` and `History` are theirs.
+ */
+export type AddedSectionId = `page:${string}`;
+export type SectionId = FixedSectionId | AddedSectionId;
 
 /** The rows of Also on file, in their fixed order. Each starts shut, and one the user opens is open on every item. */
-export const FOLD_SECTIONS = ["risk", "weigh", "ruling", "history", "arch"] as const satisfies readonly SectionId[];
+export const FOLD_SECTIONS = ["risk", "weigh", "ruling", "history", "arch"] as const satisfies readonly FixedSectionId[];
 export type FoldId = (typeof FOLD_SECTIONS)[number];
 
-/** What each section is called, on the page and to an agent, in page order. */
-export const SECTION_HEADING: Readonly<Record<SectionId, string>> = {
+/** The id of an added section that has words of its own. */
+export const addedSectionId = (key: string): AddedSectionId => `page:${key}`;
+
+/** What each fixed section is called, on the page and to an agent, in page order. `sectionHeading` reads it. */
+export const SECTION_HEADING: Readonly<Record<FixedSectionId, string>> = {
   summary: "What it does",
   why: "Why it is done this way",
   evidence: "Evidence",
@@ -334,7 +346,22 @@ export const SECTION_HEADING: Readonly<Record<SectionId, string>> = {
   arch: "How it fits together",
 };
 
-const isSectionId = (raw: string): raw is SectionId => Object.hasOwn(SECTION_HEADING, raw);
+export const isFixedSectionId = (raw: string): raw is FixedSectionId => Object.hasOwn(SECTION_HEADING, raw);
+
+/** What a section the item's agent added is called where the item is not at hand, or no longer has it. */
+export const ADDED_HEADING = "a section the agent added";
+
+/**
+ * What a section is called. An added section with words of its own is called by its title, read from `sections`, the
+ * item's added sections, and by `ADDED_HEADING` when the item is not at hand or no longer has it.
+ */
+export function sectionHeading(id: SectionId, sections: readonly AddedSection[] | null): string {
+  if (isFixedSectionId(id)) return SECTION_HEADING[id];
+  const added = sections?.find((section) => addedSectionId(section.key) === id);
+  return added !== undefined && "title" in added ? added.title : ADDED_HEADING;
+}
+
+const isSectionId = (raw: string): raw is SectionId => isFixedSectionId(raw) || (raw.startsWith("page:") && SECTION_KEY_PATTERN.test(raw.slice("page:".length)));
 export const parseSectionId = (raw: string): SectionId | null => (isSectionId(raw) ? raw : null);
 
 /** One run of items in the order to read them, and why they belong together, in at most 5 words. */
@@ -813,6 +840,8 @@ export type ChainView = {
 export type ListedChain = Pick<ChainView, "n" | "anchor" | "state" | "entries"> & {
   /** True once the chain's item was removed from the review. Such a chain shows on no item's page. */
   readonly gone: boolean;
+  /** The heading of the section the user selected words in, as the item is now. Null for any chain not on a selection in an item's words. */
+  readonly sectionHeading: string | null;
 };
 
 /** A chain whose commits changed a file an item lists. `item` is the chain's own item, or null for a chain about the whole review. */
@@ -1161,6 +1190,8 @@ export type AgentChain = {
   readonly about: ChainAnchor;
   /** The title of the chain's item. Null for a chain about the whole review, and once the item was removed. */
   readonly itemTitle: string | null;
+  /** The heading of the section the user selected words in, as the item is now. Null for any chain not on a selection in an item's words. */
+  readonly sectionHeading: string | null;
   /** The chain's log, oldest first. A reply names the thread that wrote it. */
   readonly entries: readonly ChainEntry[];
   /**
@@ -1173,7 +1204,7 @@ export type AgentChain = {
 };
 
 /** The chain the calling thread discusses, when it is a chain's disposable thread. It talks and writes nothing. */
-export type AgentDiscuss = Pick<AgentChain, "n" | "about" | "itemTitle" | "entries"> & {
+export type AgentDiscuss = Pick<AgentChain, "n" | "about" | "itemTitle" | "sectionHeading" | "entries"> & {
   /** Whether the chain's item was removed from the review, which leaves an Ask's thread nothing to answer. */
   readonly gone: boolean;
   readonly readIn: DiveReadIn;
@@ -1265,6 +1296,7 @@ export type DiveResult = {
   readonly dive: DiveN;
   readonly item: ItemId;
   readonly section: SectionId;
+  readonly sectionHeading: string;
   readonly topic: string;
   readonly landed: "new" | "replaced" | "unchanged";
   readonly warnings: readonly Issue[];

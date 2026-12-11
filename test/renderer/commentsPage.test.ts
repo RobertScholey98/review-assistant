@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ChainAnchor, ChainEntry, ChainN, ChainState, ChainView, ItemId, ListedChain, ReviewView, RoundN, SectionId, ThreadN } from "../../src/core/types";
+import { sectionHeading, type ChainAnchor, type ChainEntry, type ChainN, type ChainState, type ChainView, type ItemId, type ListedChain, type ReviewView, type RoundN, type SectionId, type ThreadN } from "../../src/core/types";
 import { chainCounts, commentGroups, copiedLine, copyText, EMPTY_LINE, FILTER_LABEL, filterLine, GONE_LINE, stateCounts, waitingCount, waitingItems, waitingWords } from "../../src/renderer/commentsPage";
 
 const AT = "2026-01-01T00:00:00.000Z";
@@ -13,7 +13,15 @@ const request = (seq: number, text: string, round: number | null = null): ChainE
 const ask = (seq: number, text: string): ChainEntry => ({ kind: "ask", seq, text, at: AT, delivery: { state: "sent", at: AT } });
 const reply = (seq: number, text: string, by: "author" | "ask" = "author"): ChainEntry => ({ kind: "reply", seq, text, at: AT, by: by === "author" ? { kind: "author", thread: 2 as ThreadN } : { kind: "ask" } });
 
-const listed = (n: number, anchor: ChainAnchor, state: ChainState, entries: readonly ChainEntry[], gone = false): ListedChain => ({ n: n as ChainN, anchor, state, entries, gone });
+// The server names a chain's section from its item, as `sectionHeading` does; these items add no sections.
+const listed = (n: number, anchor: ChainAnchor, state: ChainState, entries: readonly ChainEntry[], gone = false): ListedChain => ({
+  n: n as ChainN,
+  anchor,
+  state,
+  entries,
+  gone,
+  sectionHeading: anchor.kind === "section" ? sectionHeading(anchor.section, null) : null,
+});
 const whole = (n: number, state: ChainState, entries: readonly ChainEntry[]): ChainView => ({
   ...listed(n, { kind: "review" }, state, entries),
   round: null,
@@ -175,6 +183,11 @@ describe("Copy all", () => {
     const three = { ...REVIEW, chains: [], itemChains: [on(10, "why"), on(11, "evidence"), on(12, "steps")] };
     expect(commentGroups(three, "all")[0]?.rows.map((row) => row.about)).toEqual(["Under Why it is done this way", "Under Evidence", "Under See it yourself"]);
     expect(copyText(three, "all")).toContain("Colours come from tokens\n\nUnder See it yourself:\n> the words");
+  });
+
+  it("names a chain in a section the item's agent added by the heading the server gives", () => {
+    const added = { ...listed(13, section(TOKENS, "page:change", "the words"), "open", [comment(1, "Why?")]), sectionHeading: "On screen" };
+    expect(commentGroups({ ...REVIEW, chains: [], itemChains: [added] }, "all")[0]?.rows.map((row) => row.about)).toEqual(["Under On screen"]);
   });
 
   it("quotes words with Windows line ends one line at a time", () => {

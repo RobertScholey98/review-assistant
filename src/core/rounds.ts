@@ -9,9 +9,10 @@
  * row, its requests' replies and the poller's last reading of the author's thread, which lives in memory here. A sync or
  * tighten round gets no reply, so the poller stores when the author's run came to rest after it, which ends it.
  */
-import { WORDS_USAGE, wordsOf } from "./chains";
+import { chainItem, WORDS_USAGE, wordsOf } from "./chains";
 import { outsideThread, type TipReading } from "./dives";
 import {
+  anchorHeading,
   asksAbout,
   authorRun,
   chainReply,
@@ -41,6 +42,7 @@ import {
   type AgentBridge,
   type AgentRounds,
   type AskStatus,
+  type ItemContent,
   type ChainFacts,
   type ChainN,
   type ChoreRound,
@@ -231,9 +233,9 @@ export class Rounds {
    * What the rounds ask of a thread while it is the review's author: each changes round sent to it that still owes a
    * reply with every chain those rounds ask about, and each sync and tighten round sent to it that is not over, with
    * `work`, what they ask for as the review stands now. A tighten's work is read only when one is owed. Null for any other
-   * thread, on a settled review, and once no round sent to it owes anything. `titles` names the review's items by id.
+   * thread, on a settled review, and once no round sent to it owes anything. `items` holds the review's items by id.
    */
-  forAuthor(review: ReviewSummary, thread: ThreadN, titles: ReadonlyMap<ItemId, string>, work: { readonly sync: SyncWork; readonly tighten: () => TightenWork }): AgentRounds | null {
+  forAuthor(review: ReviewSummary, thread: ThreadN, items: ReadonlyMap<ItemId, ItemContent<unknown>>, work: { readonly sync: SyncWork; readonly tighten: () => TightenWork }): AgentRounds | null {
     if (review.settledAt !== null || this.#store.author(review.id) !== thread) return null;
     const chains = this.#store.reviewChains(review.id);
     const facts = chains.map((chain) => chain.facts);
@@ -249,10 +251,12 @@ export class Rounds {
       tighten: tighten.length === 0 ? null : { rounds: tighten, ...work.tighten() },
       chains: chains
         .filter((chain) => asksAbout(chain.facts, owing))
-        .map(({ n, anchor, goneAt, facts }) => ({
+        .map((chain) => ({ chain, item: chainItem(chain, items) }))
+        .map(({ chain: { n, anchor, facts }, item }) => ({
           n,
           about: anchor,
-          itemTitle: anchor.kind === "review" || goneAt !== null ? null : (titles.get(anchor.item) ?? null),
+          itemTitle: item?.title ?? null,
+          sectionHeading: anchorHeading(anchor, item),
           entries: facts.entries,
           reply: chainReply(facts, owing),
           trailer: commentTrailer(review.id, n),

@@ -3,9 +3,7 @@
  * item it is in. `AddedSection` in `./types` is the shape; this file is where it is read and checked.
  */
 import { z } from "zod";
-import type { AddedSection, AddedSectionType, ItemContent } from "./types";
-
-export const SECTION_KEY_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
+import { addedSectionId, SECTION_KEY_PATTERN, type AddedSection, type AddedSectionType, type FoldId, type ItemContent, type SectionId } from "./types";
 
 const words = z.string().trim().min(1, "must not be empty");
 const key = z.string().regex(SECTION_KEY_PATTERN, "a key is lower-case letters, digits and hyphens, starting with a letter, at most 32 characters");
@@ -27,13 +25,19 @@ export const addedSection = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("Note"), key, title: words, text: words }),
 ]);
 
-/** The types that draw on the item's own fields, the fields they draw on, and whether the item has anything there. */
-export const DRAWS_ON: Readonly<Partial<Record<AddedSectionType, { readonly field: string; readonly has: (c: ItemContent<unknown>) => boolean }>>> = {
-  Costs: { field: "cons", has: (c) => c.cons.length > 0 },
-  Diagram: { field: "arch", has: (c) => c.arch !== null },
-  Ruling: { field: "quotes and notRuled", has: (c) => c.quotes.length > 0 || c.notRuled.length > 0 },
-  History: { field: "history", has: (c) => c.history !== null },
+/**
+ * The types that draw on the item's own fields: the fields they draw on, whether the item has anything there, and the
+ * section id of the field's row of Also on file, which the type keeps so a comment or a dive made there stays put.
+ */
+export const DRAWS_ON: Readonly<Partial<Record<AddedSectionType, { readonly field: string; readonly has: (c: ItemContent<unknown>) => boolean; readonly id: FoldId }>>> = {
+  Costs: { field: "cons", has: (c) => c.cons.length > 0, id: "risk" },
+  Diagram: { field: "arch", has: (c) => c.arch !== null, id: "arch" },
+  Ruling: { field: "quotes and notRuled", has: (c) => c.quotes.length > 0 || c.notRuled.length > 0, id: "ruling" },
+  History: { field: "history", has: (c) => c.history !== null, id: "history" },
 };
+
+/** The section id an added section is drawn, commented on and dived in under: its field's, or `page:<key>`. */
+export const sectionIdOf = (section: AddedSection): SectionId => DRAWS_ON[section.type]?.id ?? addedSectionId(section.key);
 
 /** What an item's sections get wrong about the item they are in, each with its path from `/sections`. */
 export function sectionProblems(content: ItemContent<unknown>): { readonly path: (string | number)[]; readonly message: string }[] {

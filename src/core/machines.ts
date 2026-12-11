@@ -7,7 +7,10 @@ import {
   EVIDENCE_KINDS,
   HAS_EVIDENCE,
   NO_EVIDENCE,
-  SECTION_HEADING,
+  addedSectionId,
+  isFixedSectionId,
+  sectionHeading,
+  type AddedSection,
   type AgentAsk,
   type AgentDive,
   type AgentRounds,
@@ -716,8 +719,29 @@ const linesOf = (...texts: readonly (string | null)[]): string[] =>
           .filter((line) => line !== ""),
   );
 
+/** An added section's own words as plain lines, its title aside. A section the item no longer has gives none. */
+function addedText(added: AddedSection | undefined): readonly string[] {
+  switch (added?.type) {
+    case "BeforeAfter":
+      return linesOf(`Before: ${added.before}`, `After: ${added.after}`);
+    case "Table":
+      return linesOf(...[added.columns, ...added.rows].map((row) => row.join(" | ")));
+    case "Points":
+      return linesOf(...added.points);
+    case "Note":
+      return linesOf(added.text);
+    default:
+      return [];
+  }
+}
+
+/** The heading of the section a chain's selection was made in, from its item as it is now, or null for any other chain. */
+export const anchorHeading = (about: ChainAnchor, item: Pick<ItemContent<unknown>, "sections"> | null): string | null =>
+  about.kind === "section" ? sectionHeading(about.section, item?.sections ?? null) : null;
+
 /** A section's words as plain lines, for `review context`. A section the item has nothing in gives none. */
 export function sectionText(content: ItemContent<unknown>, section: SectionId): readonly string[] {
+  if (!isFixedSectionId(section)) return addedText(content.sections.find((added) => addedSectionId(added.key) === section));
   switch (section) {
     case "summary":
       return linesOf(content.summary);
@@ -1021,8 +1045,8 @@ function chainThreadTitle(head: string, words: string): string {
 export const askTitle = (words: string): string => chainThreadTitle("COMM - ", words);
 
 /** A selection as a chain's own thread is told of it: where the user made it, then their words, quoted. */
-const selectionLines = (about: Extract<ChainAnchor, { kind: "section" | "diff" }>): string[] => [
-  about.kind === "section" ? `The user selected this under "${SECTION_HEADING[about.section]}" in item ${about.item}:` : `The user selected this in ${diveSpotText(about.diff)}, in item ${about.item}:`,
+const selectionLines = (about: Extract<ChainAnchor, { kind: "section" | "diff" }>, sections: readonly AddedSection[] | null): string[] => [
+  about.kind === "section" ? `The user selected this under "${sectionHeading(about.section, sections)}" in item ${about.item}:` : `The user selected this in ${diveSpotText(about.diff)}, in item ${about.item}:`,
   "",
   ...quoted(about.quote),
 ];
@@ -1036,6 +1060,8 @@ export function formatAskMessage(input: {
   readonly review: ReviewId;
   readonly chain: ChainN;
   readonly about: ChainAnchor;
+  /** The added sections of the chain's item, which name a section the item's agent added. Null when the item is gone. */
+  readonly sections: readonly AddedSection[] | null;
   readonly question: string;
   readonly cli: string | null;
   readonly home: string | null;
@@ -1046,7 +1072,7 @@ export function formatAskMessage(input: {
       ? ["The user asks about the review as a whole:"]
       : about.kind === "item"
         ? [`The user asks about item ${about.item} as a whole:`]
-        : [...selectionLines(about), "", "They ask:"];
+        : [...selectionLines(about, input.sections), "", "They ask:"];
   return [
     `[review] review ${input.review} · chain ${input.chain} · ask`,
     ...where,
@@ -1124,6 +1150,8 @@ export function formatDiscussMessage(input: {
   readonly about: ChainAnchor;
   /** The title of the chain's item, or null for a chain about the whole review or one whose item was removed. */
   readonly itemTitle: string | null;
+  /** The added sections of the chain's item, which name a section the item's agent added. Null as `itemTitle` is. */
+  readonly sections: readonly AddedSection[] | null;
   readonly entries: readonly ChainEntry[];
   readonly readIn: string;
   readonly cli: string | null;
@@ -1136,7 +1164,7 @@ export function formatDiscussMessage(input: {
       ? ["The chain is about the review as a whole."]
       : about.kind === "item"
         ? [`The chain is about ${item} as a whole.`]
-        : [`The chain is about ${item}.`, ...selectionLines(about)];
+        : [`The chain is about ${item}.`, ...selectionLines(about, input.sections)];
   let room = DISCUSS_QUOTE_MAX;
   let from = entries.length;
   // The newest entry is always quoted. No entry is longer than a chain's words may be, which is half the room.

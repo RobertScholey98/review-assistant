@@ -6,7 +6,6 @@
  */
 import { noTipCheckout, roundRetries, roundWords, tighteningNeeded } from "../core/machines";
 import {
-  SECTION_HEADING,
   type AskStatus,
   type ChainAnchor,
   type ChainEntry,
@@ -203,10 +202,10 @@ export function chordOf(keys: Pick<KeyboardEvent, "key" | "shiftKey" | "altKey" 
   return ctrl ? "request" : null;
 }
 
-/** What a screen reader is told once a chain starts: where its card or marker sits, or that it sits under Comments. */
-export function startedLine(as: Press, section: SectionId | null, layout: ChainLayout): string {
+/** What a screen reader is told once a chain starts: by the heading of the section its card or marker sits by, or that it sits under Comments. */
+export function startedLine(as: Press, heading: string | null, layout: ChainLayout): string {
   const { added } = pressWords(as);
-  const placed = section === null ? `${added} under Comments.` : `${added}. Its ${layout === "margin" ? "card" : "marker"} sits by ${SECTION_HEADING[section]}.`;
+  const placed = heading === null ? `${added} under Comments.` : `${added}. Its ${layout === "margin" ? "card" : "marker"} sits by ${heading}.`;
   return as === "discuss" ? `${placed} ${DISCUSS.starting}` : placed;
 }
 
