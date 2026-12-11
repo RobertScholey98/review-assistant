@@ -399,14 +399,42 @@ describe("pageOf: the sections the agent added", () => {
     expect([removed.gone, removed.goneDives, removed.comments, removed.outline.at(-1)?.label]).toEqual([[1, 2], ["page:change"], true, "Comments"]);
   });
 
+  it("finds a section's chains and dives gone once the agent renames its key, and keeps none of them under the new key", () => {
+    const fields = { chains: [chain(1, on("page:change"))], dives: [landed(1, "page:change")] };
+    const renamed = pageOf(view({ sections: [{ type: "BeforeAfter", key: "on-screen", title: "On screen", before: "A toast.", after: "A banner." }] }, fields), false);
+    expect(renamed.added.map((added) => added.id)).toEqual(["page:on-screen"]);
+    expect([renamed.gone, renamed.goneDives]).toEqual([[1], ["page:change"]]);
+  });
+
   it("keeps every fixed id an item could store drawn or gone, whichever sections the agent added", () => {
     const every = SECTION_IDS.map((id, i) => chain(i + 1, on(id)));
     const variants: readonly ItemContent<StoredImage>["sections"][] = [[], own, [{ type: "Ruling", key: "ruled" }, { type: "Costs", key: "costs", cons: [1] }, { type: "Diagram", key: "fit" }], [{ type: "History", key: "route" }, { type: "Costs", key: "costs", cons: null }]];
+    // With the evidence and a question too, Needs you and every part of Evidence are drawn, so the sweep can fail for them.
+    const evidence: Partial<ItemContent<StoredImage>> = { open: ["Should it say to try again?"], shots: [shot("The banner."), shot("The form after.")], steps, files: FILES, excerpts: [excerpt(FILES[0]!)], tests: [test(FILES[1]!)] };
+    const seen = new Map<SectionId, Set<boolean>>();
     for (const sections of variants) {
-      const page = pageOf(view({ ...FIELDS, sections }, { chains: every }), false);
-      const drawn = new Set<SectionId>(["summary", "why", "evidence", ...page.added.map((added) => added.id), ...page.onFile.map((fold) => fold.id)]);
-      for (const [i, id] of SECTION_IDS.entries()) expect(drawn.has(id) !== page.gone.includes((i + 1) as ChainN), `${id} with ${sections.map((s) => s.type).join(", ")}`).toBe(true);
+      for (const more of [{}, evidence]) {
+        const page = pageOf(view({ ...FIELDS, ...more, sections }, { chains: every }), false);
+        const parts = page.evidence.parts;
+        const drawn = new Set<SectionId>([
+          "summary",
+          "why",
+          "evidence",
+          ...page.added.map((added) => added.id),
+          ...page.onFile.map((fold) => fold.id),
+          ...(page.needs === null ? [] : (["needs"] as const)),
+          ...(parts.includes("pictures") ? (["shot"] as const) : []),
+          ...(parts.includes("pictures") && page.evidence.showMore ? (["shots"] as const) : []),
+          ...(parts.includes("steps") ? (["steps"] as const) : []),
+          ...(parts.includes("files") ? (["files", ...IN_FILE_ROWS] as const) : []),
+        ]);
+        for (const [i, id] of SECTION_IDS.entries()) {
+          expect(drawn.has(id) !== page.gone.includes((i + 1) as ChainN), `${id} with ${sections.map((s) => s.type).join(", ")}`).toBe(true);
+          seen.set(id, (seen.get(id) ?? new Set()).add(drawn.has(id)));
+        }
+      }
     }
+    for (const id of ["needs", "shot", "shots", "steps", "files"] as const) expect([id, [...(seen.get(id) ?? [])].sort()]).toEqual([id, [false, true]]);
   });
 
   it("lists each added section in the outline by its title, after Needs you and before Also on file", () => {
@@ -414,7 +442,6 @@ describe("pageOf: the sections the agent added", () => {
     expect(page.outline.map((entry) => entry.label)).toEqual(["What it does", "Why", "Evidence", "Needs you", "On screen", "What it costs", "Where errors.ts sits", "Also on file", "Comments"]);
     expect(page.outline.slice(4, 7).map((entry) => entry.target)).toEqual(['[data-section="page:change"]', '[data-section="risk"]', '[data-section="page:where"]']);
   });
-});
 
   it("names an added section in plain text without the backticks of a code span in its title, as a sentence or a notice says it", () => {
     const sections: ItemContent<StoredImage>["sections"] = [{ type: "Note", key: "where", title: "Where `errors.ts` sits", text: "Here." }];
@@ -423,3 +450,4 @@ describe("pageOf: the sections the agent added", () => {
     expect(plainHeading("page:gone", sections)).toBe("a section the agent added");
     expect(plainHeading("risk", sections)).toBe("What it costs");
   });
+});
