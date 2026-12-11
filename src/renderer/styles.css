@@ -65,7 +65,7 @@
   /* The most of a tall screenshot an item page shows before the panel opens it whole. */
   --spacing-thumb: 400px;
   /* The longest line of an item's what and why: 70 characters of the element's own size. */
-  --spacing-measure: 58ch;
+  --spacing-measure: 54ch;
   /* The outline of an item page's blocks, left of the blocks inside the page's column. */
   --spacing-outline: 148px;
   --container-xs: 20rem;
