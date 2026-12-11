@@ -22,6 +22,7 @@ import type {
   ItemChainStand,
   ItemId,
   PathGroup,
+  PrDescription,
   ProjectId,
   ReplyBy,
   ReviewId,
@@ -263,6 +264,10 @@ const MIGRATIONS: readonly Migration[] = [
   ALTER TABLE round ADD COLUMN prior_known INTEGER NOT NULL DEFAULT 0 CHECK(prior_known IN (0, 1) AND (prior_known = 0 OR sent_at IS NOT NULL));
   ALTER TABLE round ADD COLUMN prior_run TEXT CHECK(prior_run IS NULL OR prior_known = 1);
   ALTER TABLE round ADD COLUMN ran_at TEXT CHECK(ran_at IS NULL OR sent_at IS NOT NULL);
+  `,
+  // The PR description the review's author writes last. A review from before has none.
+  `
+  ALTER TABLE review ADD COLUMN pr_json TEXT;
   `,
 ];
 
@@ -692,6 +697,14 @@ export class Store {
   }
   setPath(id: ReviewId, path: readonly PathGroup[] | null): void {
     this.#run("UPDATE review SET path_json = ? WHERE id = ?", path === null ? null : JSON.stringify(path), id);
+  }
+  /** The PR description an agent last committed, or null when the review has none. */
+  pr(id: ReviewId): PrDescription | null {
+    const json = strOrNull(this.#get("SELECT pr_json FROM review WHERE id = ?", id)?.pr_json);
+    return json === null ? null : (JSON.parse(json) as PrDescription);
+  }
+  setPr(id: ReviewId, pr: PrDescription): void {
+    this.#run("UPDATE review SET pr_json = ? WHERE id = ?", JSON.stringify(pr), id);
   }
   /** Every row the review has, in each table that holds any. Its project stays, and so do the images. */
   deleteReview(id: ReviewId): void {

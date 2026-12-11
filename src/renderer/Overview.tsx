@@ -9,7 +9,7 @@ import { Code, Kbd } from "@/components/ui/kbd";
 import { PageHeader } from "@/components/ui/page-header";
 import { isOpen, tally as tallyOf, unreviewed } from "../core/machines";
 import type { ChainN, ItemId, ReviewView, ThreadPurpose, ThreadView, UserAction } from "../core/types";
-import { plainProse } from "../core/voice";
+import { plainProse, prStanding } from "../core/voice";
 import type { Api } from "./api";
 import { tightenOffer } from "./chainPage";
 import { ReviewComments } from "./Chains";
@@ -159,7 +159,7 @@ export function Overview({
   /** Whether a thread with this purpose was started and is still open. Whether its agent is still at work, only T3 knows. */
   const startedFor = (purpose: ThreadPurpose) => open.some((th) => th.phase.kind !== "start_failed" && th.scope.kind === "review" && th.scope.purpose === purpose);
   const writerStarted = review.items.length === 0 && startedFor("generate");
-  const tighten = tightenOffer({ settled, items: review.items.length, needsTightening: review.needsTightening, hasPath: review.path !== null, round: review.tighten, writerOpen: startedFor("generate") });
+  const tighten = tightenOffer({ settled, items: review.items.length, needsTightening: review.needsTightening, hasPath: review.path !== null, pr: prStanding(review.pr), round: review.tighten, writerOpen: startedFor("generate") });
   const sendTighten = () =>
     void runTighten(async () => {
       if (!(await act({ kind: "send_tighten" }))) return;

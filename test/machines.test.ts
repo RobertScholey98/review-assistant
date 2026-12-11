@@ -374,12 +374,22 @@ describe("a review's reading order", () => {
   });
 
   it("says what a thread to tighten the review would fix, or null when nothing is wrong", () => {
-    expect(tighteningNeeded(38, false)).toBe("38 items need tightening, and there is no reading order");
-    expect(tighteningNeeded(38, true)).toBe("38 items need tightening");
-    expect(tighteningNeeded(1, true)).toBe("1 item needs tightening");
-    expect(tighteningNeeded(1, false)).toBe("1 item needs tightening, and there is no reading order");
-    expect(tighteningNeeded(0, false)).toBe("This review has no reading order");
-    expect(tighteningNeeded(0, true)).toBeNull();
+    expect(tighteningNeeded(38, false, "ok")).toBe("38 items need tightening, and there is no reading order");
+    expect(tighteningNeeded(38, true, "ok")).toBe("38 items need tightening");
+    expect(tighteningNeeded(1, true, "ok")).toBe("1 item needs tightening");
+    expect(tighteningNeeded(1, false, "ok")).toBe("1 item needs tightening, and there is no reading order");
+    expect(tighteningNeeded(0, false, "ok")).toBe("This review has no reading order");
+    expect(tighteningNeeded(0, true, "ok")).toBeNull();
+  });
+
+  it("names the PR description beside the reading order, missing or drawing a warning", () => {
+    expect(tighteningNeeded(0, true, "missing")).toBe("This review has no PR description");
+    expect(tighteningNeeded(0, false, "missing")).toBe("This review has no reading order or PR description");
+    expect(tighteningNeeded(2, true, "missing")).toBe("2 items need tightening, and there is no PR description");
+    expect(tighteningNeeded(1, false, "missing")).toBe("1 item needs tightening, and there is no reading order or PR description");
+    expect(tighteningNeeded(0, true, "warned")).toBe("The PR description needs tightening");
+    expect(tighteningNeeded(1, true, "warned")).toBe("1 item and the PR description need tightening");
+    expect(tighteningNeeded(3, false, "warned")).toBe("3 items and the PR description need tightening, and there is no reading order");
   });
 });
 
@@ -1303,7 +1313,7 @@ describe("a round's message", () => {
   });
 
   it("sends a tighten with what is wrong and what tightening asks for", () => {
-    expect(formatRoundMessage({ ...common, round: 4 as RoundN, kind: "tighten", items: 2, hasPath: false })).toBe(
+    expect(formatRoundMessage({ ...common, round: 4 as RoundN, kind: "tighten", items: 2, hasPath: false, pr: "ok" })).toBe(
       [
         "[review] review r_8f2k3a · round 4 · tighten",
         "2 items need tightening, and there is no reading order.",
@@ -1312,7 +1322,7 @@ describe("a round's message", () => {
         "Handle with the use-review skill: run `review context r_8f2k3a`.",
       ].join("\n"),
     );
-    expect(formatRoundMessage({ review, round: 1 as RoundN, kind: "tighten", items: 1, hasPath: true, cli: null, home: "D:\\review-home" }).split("\n")).toEqual([
+    expect(formatRoundMessage({ review, round: 1 as RoundN, kind: "tighten", items: 1, hasPath: true, pr: "ok", cli: null, home: "D:\\review-home" }).split("\n")).toEqual([
       "[review] review r_8f2k3a · round 1 · tighten",
       "1 item needs tightening.",
       "Tighten this review: rewrite each item that review validate warns about, leaving its files as they are. Keep the reading order, and place any item it leaves out. Change no code.",
@@ -1320,9 +1330,13 @@ describe("a round's message", () => {
       "Handle with the use-review skill: run `review context r_8f2k3a`.",
       "Set REVIEW_HOME=D:\\review-home on every review command.",
     ]);
-    expect(formatRoundMessage({ ...common, round: 2 as RoundN, kind: "tighten", items: 0, hasPath: false }).split("\n").slice(1, 3)).toEqual([
+    expect(formatRoundMessage({ ...common, round: 2 as RoundN, kind: "tighten", items: 0, hasPath: false, pr: "ok" }).split("\n").slice(1, 3)).toEqual([
       "This review has no reading order.",
       "Tighten this review: write the reading order. Change no code.",
+    ]);
+    expect(formatRoundMessage({ ...common, round: 3 as RoundN, kind: "tighten", items: 0, hasPath: true, pr: "missing" }).split("\n").slice(1, 3)).toEqual([
+      "This review has no PR description.",
+      "Tighten this review: keep the reading order, and place any item it leaves out. Last, write the PR description in review.json's pr, from what the items say. Change no code.",
     ]);
   });
 
@@ -1380,11 +1394,16 @@ describe("a sync or a tighten round", () => {
   });
 
   it("asks for what tightening needs, by what is wrong with the review", () => {
-    expect([tightenAsk(2, true), tightenAsk(1, false), tightenAsk(0, false), tightenAsk(0, true)]).toEqual([
+    expect([tightenAsk(2, true, "ok"), tightenAsk(1, false, "ok"), tightenAsk(0, false, "ok"), tightenAsk(0, true, "ok")]).toEqual([
       "Tighten this review: rewrite each item that review validate warns about, leaving its files as they are. Keep the reading order, and place any item it leaves out. Change no code.",
       "Tighten this review: rewrite each item that review validate warns about, leaving its files as they are. Then write the reading order. Change no code.",
       "Tighten this review: write the reading order. Change no code.",
       "Tighten this review: keep the reading order, and place any item it leaves out. Change no code.",
+    ]);
+    expect([tightenAsk(2, false, "missing"), tightenAsk(0, false, "missing"), tightenAsk(0, true, "warned")]).toEqual([
+      "Tighten this review: rewrite each item that review validate warns about, leaving its files as they are. Then write the reading order. Last, write the PR description in review.json's pr, from what the items say. Change no code.",
+      "Tighten this review: write the reading order. Last, write the PR description in review.json's pr, from what the items say. Change no code.",
+      "Tighten this review: keep the reading order, and place any item it leaves out. Rewrite the PR description in review.json's pr until review validate no longer warns about it. Change no code.",
     ]);
   });
 
@@ -1434,7 +1453,7 @@ describe("a sync or a tighten round", () => {
 
   describe("what review context tells its author", () => {
     const sync = (behind: readonly ItemId[], uncovered: readonly string[] = [], unread: string | null = null) => ({ behind, uncovered, unread, rounds: [3 as RoundN] });
-    const tighten = { items: [toast], hasPath: true, rounds: [4 as RoundN] };
+    const tighten = { items: [toast], hasPath: true, pr: "ok" as const, rounds: [4 as RoundN] };
     const rounds = (fields: Partial<AgentRounds>): AgentRounds => ({ rounds: [], chains: [], sync: null, tighten: null, ...fields });
     const at = (fields: Partial<TurnAt> = {}): TurnAt => ({
       settled: false,
@@ -1446,6 +1465,7 @@ describe("a sync or a tighten round", () => {
       thread: { scope: { kind: "review", purpose: "rounds" }, roundsSent: true, settles: false },
       tip: "feature/x",
       hasPath: true,
+      pr: "ok",
       behind: [],
       ...fields,
     });

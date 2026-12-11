@@ -25,13 +25,14 @@ import {
   type ItemContent,
   type ItemId,
   type PathGroup,
+  type PrDescription,
   type ReviewId,
   type ReviewSummary,
   type StoredImage,
   type WireFile,
   type WireFiles,
 } from "./types";
-import { chapterVoiceIssues, LIMITS, styleFindings, voiceIssues, WHY_WORDS, wordCount } from "./voice";
+import { chapterVoiceIssues, LIMITS, prIssues, styleFindings, voiceIssues, WHY_WORDS, wordCount } from "./voice";
 
 export const MANIFEST_FILE = "review.json";
 export const GUIDE_FILE = "GUIDE.md";
@@ -169,12 +170,14 @@ const chapterShape = z.strictObject({ n: zBranded(z.number(), parseChapterN, "ch
 const itemId = zBranded(z.string(), parseItemId, "item id");
 /** A group's own rules are checked by `pathIssues`, so each break of one is an `invalid_path` with its pointer. */
 const pathGroupShape = z.strictObject({ why: z.string().trim(), items: z.array(itemId) });
+const prShape = z.strictObject({ title: text.refine((title) => !/[\r\n]/.test(title), "the title is one line; put the rest in body"), body: text });
 const manifestShape = z.object({
   format: z.literal(1),
   review: z.string(),
   chapters: z.array(chapterShape).default([]),
   items: z.array(itemId).default([]),
   path: z.array(pathGroupShape).optional(),
+  pr: prShape.optional(),
 });
 
 export type ParsedItem = { readonly id: ItemId; readonly content: ItemContent<StoredImage>; readonly hash: string };
@@ -188,6 +191,8 @@ export type ParsedCopy = {
    * It may name items the working copy doesn't hold, and whether the review has each is for the caller to check.
    */
   readonly path: readonly PathGroup[] | null;
+  /** The PR description `review.json` gives, or null when it leaves `pr` out. */
+  readonly pr: PrDescription | null;
   readonly items: readonly ParsedItem[];
   /** Every image the items name, for the server to check it holds. */
   readonly blobs: readonly BlobHash[];
@@ -259,6 +264,7 @@ export function parseWorkingCopy(files: WireFiles, expect: ReviewId | null): Par
   let chapters: Chapter[] = [];
   let order: ItemId[] = [];
   let path: readonly PathGroup[] | null = null;
+  let pr: PrDescription | null = null;
   // An item's chapter is only checked against a review.json that was read. One that could not be has its own issue, and
   // every item would otherwise draw a second one for a chapter list nobody could see.
   let manifestRead = false;
@@ -286,6 +292,8 @@ export function parseWorkingCopy(files: WireFiles, expect: ReviewId | null): Par
         warnings.push(...chapterVoiceIssues(chapters, MANIFEST_FILE));
         path = parsed.data.path ?? null;
         for (const found of pathIssues(path ?? [])) (found.severity === "error" ? issues : warnings).push(found);
+        pr = parsed.data.pr ?? null;
+        if (pr !== null) warnings.push(...prIssues(pr, MANIFEST_FILE));
       }
     }
   }
@@ -346,7 +354,7 @@ export function parseWorkingCopy(files: WireFiles, expect: ReviewId | null): Par
     if (!broken) items.push({ id, content: stored, hash: contentHash(stored) });
   }
 
-  return issues.length > 0 ? { ok: false, issues } : { ok: true, value: { chapters, order, path, items, blobs: [...blobs], warnings } };
+  return issues.length > 0 ? { ok: false, issues } : { ok: true, value: { chapters, order, path, pr, items, blobs: [...blobs], warnings } };
 }
 
 /**
@@ -418,13 +426,15 @@ export function diveHash(content: DiveContent): string {
 
 /**
  * The working copy `pull` writes: the manifest, each item's JSON with its images by name, and the generated guide.
- * `path` is the review's reading order, or null when it has none, and then the manifest has no `path`.
+ * `path` is the review's reading order, or null when it has none, and then the manifest has no `path`. `pr` is the same
+ * for the PR description.
  */
 export function emitWorkingCopy(input: {
   readonly review: ReviewSummary;
   readonly chapters: readonly Chapter[];
   readonly order: readonly ItemId[];
   readonly path: readonly PathGroup[] | null;
+  readonly pr: PrDescription | null;
   readonly items: readonly { readonly id: ItemId; readonly content: ItemContent<StoredImage> }[];
 }): WireFiles {
   const files: Record<string, WireFile> = {
@@ -442,6 +452,7 @@ export function emitWorkingCopy(input: {
             chapters: input.chapters,
             items: input.order,
             ...(input.path === null ? {} : { path: input.path }),
+            ...(input.pr === null ? {} : { pr: input.pr }),
           },
           null,
           2,
@@ -484,7 +495,7 @@ This folder is a working copy of one review. Edit the files, then run \`review c
 ## Layout
 
 \`\`\`
-review.json                   the review's chapters, its items in order, and the order to read them in
+review.json                   the review's chapters, its items in order, the order to read them in, and the PR description
 items/<item-id>/item.json     one item; the folder name is its id
 items/<item-id>/<image>       screenshots and diagrams that item.json names
 \`\`\`
@@ -504,7 +515,8 @@ are not in this folder are left alone, so a pull of one item (\`review pull <rev
   "tip": "search/back",
   "chapters": [ { "n": 1, "title": "Search", "blurb": "Results, filters and going back." } ],
   "items": [ "search-back-position", "search-empty-results" ],
-  "path": [ { "why": "Back keeps your place", "items": [ "search-back-position", "search-empty-results" ] } ]
+  "path": [ { "why": "Back keeps your place", "items": [ "search-back-position", "search-empty-results" ] } ],
+  "pr": { "title": "Keep the shopper's place in search results", "body": "Going back from a product now returns to the same row.\\n\\nChecked with the results tests and by hand." }
 }
 \`\`\`
 
@@ -516,6 +528,12 @@ are not in this folder are left alone, so a pull of one item (\`review pull <rev
   A \`why\` that is empty or too long, a group with no items, an item named twice and an id the review doesn't have are
   each an \`invalid_path\` error. An item no group names draws an \`unplaced_item\` warning.
 - Leave \`path\` out and the review keeps the reading order it has. \`"path": []\` says it has none.
+- \`pr\` is the PR description the user copies from the end of the overview: a \`title\` of one line, at most
+  ${LIMITS.prTitle} characters, and a \`body\` of Markdown, at most ${LIMITS.prBodyWords} words. Write it last, from what the items say:
+  what the branch does and why, in the user's terms, then how it was checked, with no list of files. Rewrite it when a
+  round changes what the branch does. A title with a line break is an \`invalid_manifest\` error, and past a limit is an
+  \`over_limit\` warning. A review with items and no \`pr\` draws a \`no_pr_description\` warning. Leave \`pr\` out and
+  the review keeps the description it has.
 - \`title\`, \`base\` and \`tip\` are for you to read. A commit never changes them.
 
 ## item.json

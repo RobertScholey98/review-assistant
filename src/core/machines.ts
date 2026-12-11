@@ -43,6 +43,7 @@ import {
   type OpenDivePhase,
   type OpenThreadPhase,
   type PathGroup,
+  type PrStanding,
   type ReadingPath,
   type ReplyBy,
   type ReviewId,
@@ -200,23 +201,38 @@ export function walkOrder<T extends { readonly id: ItemId }>(items: readonly T[]
 }
 
 /**
- * What is wrong with a review's words and order, as the heading of the overview's offer to tighten it. `items` is how
- * many items draw a length or voice warning. Null when no item does and the review has a reading order.
+ * What is wrong with a review's words, order and PR description, as the heading of the overview's offer to tighten it.
+ * `items` is how many items draw a length or voice warning. Null when no item does, the review has a reading order, and
+ * its PR description is written and draws no warning.
  */
-export function tighteningNeeded(items: number, hasPath: boolean): string | null {
-  if (items === 0) return hasPath ? null : "This review has no reading order";
-  const words = `${items} item${items === 1 ? " needs" : "s need"} tightening`;
-  return hasPath ? words : `${words}, and there is no reading order`;
+export function tighteningNeeded(items: number, hasPath: boolean, pr: PrStanding): string | null {
+  const missing = [...(hasPath ? [] : ["reading order"]), ...(pr === "missing" ? ["PR description"] : [])].join(" or ");
+  const rewrite = [...(items === 0 ? [] : [`${items} item${items === 1 ? "" : "s"}`]), ...(pr === "warned" ? ["the PR description"] : [])];
+  if (rewrite.length === 0) return missing === "" ? null : `This review has no ${missing}`;
+  const said = rewrite.join(" and ");
+  const words = `${said.charAt(0).toUpperCase()}${said.slice(1)} ${rewrite.length > 1 || items > 1 ? "need" : "needs"} tightening`;
+  return missing === "" ? words : `${words}, and there is no ${missing}`;
 }
+
+/** What a tighten asks of the PR description, by how it stands. One written that draws no warning is left as it is. */
+const PR_ASK: Readonly<Record<PrStanding, string | null>> = {
+  ok: null,
+  missing: "Last, write the PR description in review.json's pr, from what the items say.",
+  warned: "Rewrite the PR description in review.json's pr until review validate no longer warns about it.",
+};
 
 /**
  * What tightening a review asks for, by what is wrong with it: a tighten round's words, which `review context` repeats.
- * A review with a reading order keeps it, and the items its groups leave out are placed.
+ * A review with a reading order keeps it, and the items its groups leave out are placed. The PR description is named
+ * only when it is missing or draws a warning.
  */
-export function tightenAsk(items: number, hasPath: boolean): string {
+export function tightenAsk(items: number, hasPath: boolean, pr: PrStanding): string {
   const order = hasPath ? "Keep the reading order, and place any item it leaves out." : "Then write the reading order.";
-  if (items === 0) return `Tighten this review: ${hasPath ? "keep the reading order, and place any item it leaves out" : "write the reading order"}. Change no code.`;
-  return `Tighten this review: rewrite each item that review validate warns about, leaving its files as they are. ${order} Change no code.`;
+  const asked =
+    items === 0
+      ? `Tighten this review: ${hasPath ? "keep the reading order, and place any item it leaves out" : "write the reading order"}.`
+      : `Tighten this review: rewrite each item that review validate warns about, leaving its files as they are. ${order}`;
+  return [asked, PR_ASK[pr], "Change no code."].filter((sentence) => sentence !== null).join(" ");
 }
 
 /// ---- what Sync asks for ----
@@ -961,14 +977,14 @@ export function roundWords(text: string): string {
 export type RoundBody =
   | { readonly kind: "changes"; readonly chains: number }
   | { readonly kind: "sync"; readonly behind: number; readonly uncovered: number }
-  | { readonly kind: "tighten"; readonly items: number; readonly hasPath: boolean };
+  | { readonly kind: "tighten"; readonly items: number; readonly hasPath: boolean; readonly pr: PrStanding };
 
 const ROUND_BODY: { readonly [K in RoundKind]: (body: Extract<RoundBody, { readonly kind: K }>) => readonly string[] } = {
   // The chains, since one reply answers every request of a chain. The requests themselves are in `review context`.
   changes: ({ chains }) => [`The user asks for changes in ${chains} comment chain${chains === 1 ? "" : "s"}.`],
   // The counts as the review stood when it was sent. `review context` lists both live.
   sync: ({ behind, uncovered }) => [`The tip's code moved since the review last matched it. ${sentence(`${itemsBehind(behind, "")}, and ${filesUncovered(uncovered)}`)}`, syncAsk()],
-  tighten: ({ items, hasPath }) => [`${tighteningNeeded(items, hasPath) ?? "Nothing in this review needs tightening now"}.`, tightenAsk(items, hasPath)],
+  tighten: ({ items, hasPath, pr }) => [`${tighteningNeeded(items, hasPath, pr) ?? "Nothing in this review needs tightening now"}.`, tightenAsk(items, hasPath, pr)],
 };
 
 /**
@@ -1297,6 +1313,7 @@ export type TurnAt = {
   readonly thread: { readonly scope: ThreadScope; readonly roundsSent: boolean; readonly settles: boolean } | null;
   readonly tip: string;
   readonly hasPath: boolean;
+  readonly pr: PrStanding;
   /** The items whose words read behind the code. */
   readonly behind: readonly ItemId[];
 };
@@ -1360,7 +1377,7 @@ function syncTodo(tip: string, sync: NonNullable<AgentRounds["sync"]>): string[]
  */
 function tightenTodo(rounds: AgentRounds, tighten: NonNullable<AgentRounds["tighten"]>): string[] {
   return [
-    tightenAsk(tighten.items.length, tighten.hasPath),
+    tightenAsk(tighten.items.length, tighten.hasPath, tighten.pr),
     readsNoCode(owesOf(rounds))
       ? "You read no code for this round. An item whose files you leave as they are keeps the mark of the code its words were written against, so one behind the code still reads behind after you rewrite it."
       : "A changes or a sync round is open too, so read an item's files before you commit it: a commit says its words match the code.",
@@ -1394,7 +1411,8 @@ function threadTodo(at: TurnAt): string[] {
   if (scope?.kind === "review" && scope.purpose === "generate") return ["Write the review: its chapters in review.json and one folder per item. Commit a chapter at a time, so the user sees it fill in."];
   if (scope?.kind === "review" && scope.purpose === "cover") return ["Cover the uncovered files below: add each to the item it belongs to, or write a new item for it."];
   if (scope?.kind === "review" && scope.purpose === "tighten") {
-    return [`Tighten the review: rewrite each item review validate warns about, leaving its files as they are. ${at.hasPath ? "Keep the reading order, and add each item it leaves out to a group." : "Then write the reading order in review.json's path."} Change no code.`];
+    const order = at.hasPath ? "Keep the reading order, and add each item it leaves out to a group." : "Then write the reading order in review.json's path.";
+    return [["Tighten the review: rewrite each item review validate warns about, leaving its files as they are.", order, PR_ASK[at.pr], "Change no code."].filter((sentence) => sentence !== null).join(" ")];
   }
   if (at.item !== null && at.thread?.settles === true) {
     return [

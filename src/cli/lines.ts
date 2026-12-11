@@ -35,6 +35,9 @@ export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n ==
 const changeText = (change: FileChange | null): string =>
   change === null ? "not in the diff" : change.binary ? `binary (${change.status})` : `+${change.added} -${change.removed} (${change.status}${change.from === null ? "" : ` from ${change.from}`})`;
 
+/** What a tighten round's lines say of the review's PR description, by how it stands. */
+const PR_TEXT = { ok: "keep it", missing: "none yet, so write one last", warned: "rewrite it until review validate no longer warns about it" } as const;
+
 const FRESHNESS_TEXT = {
   current: "its words match the code",
   pending: "its words describe a thread's branch that isn't in the tip yet",
@@ -48,9 +51,10 @@ export function commitLines(r: CommitResult, wrote: boolean): string[] {
     ...(r.changed.length > 0 ? [`${wrote ? "rewrote" : "would rewrite"} ${r.changed.join(", ")}`] : []),
     ...(r.chapters ? [wrote ? "chapters updated" : "chapters would change"] : []),
     ...(r.path ? [wrote ? "reading order updated" : "reading order would change"] : []),
+    ...(r.pr ? [wrote ? "PR description updated" : "PR description would change"] : []),
     ...(r.unchanged > 0 ? [`${plural(r.unchanged, "item")} unchanged`] : []),
   ];
-  const nothing = r.created.length === 0 && r.changed.length === 0 && !r.chapters && !r.path;
+  const nothing = r.created.length === 0 && r.changed.length === 0 && !r.chapters && !r.path && !r.pr;
   return [
     ...r.warnings.map(issueLine),
     nothing ? `${wrote ? "nothing changed" : "ok: nothing would change"}${r.unchanged > 0 ? `; ${plural(r.unchanged, "item")} unchanged` : ""}` : `${wrote ? "" : "ok: "}${parts.join(" · ")}`,
@@ -174,9 +178,10 @@ function roundLines(rounds: AgentRounds): string[] {
     ...(tighten === null
       ? []
       : [
-          `${roundsText(tighten.rounds)} · tighten · ${tighteningNeeded(tighten.items.length, tighten.hasPath) ?? "nothing needs tightening now"}:`,
+          `${roundsText(tighten.rounds)} · tighten · ${tighteningNeeded(tighten.items.length, tighten.hasPath, tighten.pr) ?? "nothing needs tightening now"}:`,
           `  items that draw a warning: ${tighten.items.length === 0 ? "none" : tighten.items.join(", ")}`,
           `  reading order: ${tighten.hasPath ? "keep it, and place each item it leaves out" : "none yet, so write one"}`,
+          `  PR description: ${PR_TEXT[tighten.pr]}`,
         ]),
   ];
 }

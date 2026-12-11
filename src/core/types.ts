@@ -97,6 +97,8 @@ export type IssueCode =
   | "invalid_path"
   /** The review has a reading order, and no group of it names this item. Always a warning. */
   | "unplaced_item"
+  /** The review has items and no PR description. Always a warning. */
+  | "no_pr_description"
   /** `dive.json` breaks its shape, or a snippet of it is not code the tip has. Always an error. */
   | "invalid_dive"
   /** An item has no `why`. An error on a new item, and a warning on one the review already has. */
@@ -373,6 +375,18 @@ export type PathGroup = { readonly why: string; readonly items: readonly ItemId[
  */
 export type ReadingPath = { readonly groups: readonly PathGroup[]; readonly unplaced: readonly ItemId[] };
 
+/**
+ * The pull request description the review's author writes last, for the user to copy: a title of one line, and a body
+ * of Markdown. Both are kept as the author wrote them, so a copy pastes them as they are.
+ */
+export type PrDescription = { readonly title: string; readonly body: string };
+
+/**
+ * How a review's PR description stands, as Tighten reads it: written and drawing no warning, not written, or drawing a
+ * length or voice warning.
+ */
+export type PrStanding = "ok" | "missing" | "warned";
+
 /** A working copy's `review.json`. */
 export type ReviewManifest = {
   readonly format: 1;
@@ -388,6 +402,8 @@ export type ReviewManifest = {
   readonly items: readonly ItemId[];
   /** The order to read the items in, as groups. A commit that leaves it out keeps the stored one, and an empty list clears it. */
   readonly path?: readonly PathGroup[];
+  /** The PR description. A commit that leaves it out keeps the stored one. */
+  readonly pr?: PrDescription;
 };
 
 /** A file moving between the CLI and the server: text inline, an image by the hash it was uploaded under. */
@@ -882,8 +898,11 @@ export type SyncWork = {
   readonly unread: string | null;
 };
 
-/** What a tighten round asks the author for, as the review stands now: the items whose words draw a length or voice warning, and whether the review has a reading order. */
-export type TightenWork = { readonly items: readonly ItemId[]; readonly hasPath: boolean };
+/**
+ * What a tighten round asks the author for, as the review stands now: the items whose words draw a length or voice
+ * warning, whether the review has a reading order, and how its PR description stands.
+ */
+export type TightenWork = { readonly items: readonly ItemId[]; readonly hasPath: boolean; readonly pr: PrStanding };
 
 export type ReviewRounds = {
   /** The open round: each chain with a request no send has taken, by chain number. */
@@ -1001,6 +1020,8 @@ export type ReviewView = {
   readonly path: ReadingPath | null;
   /** How many items' words draw an `over_limit` or `style` warning. Read from the stored words each time, never stored. */
   readonly needsTightening: number;
+  /** The PR description the author wrote, which the overview ends with. Null when it has written none. */
+  readonly pr: PrDescription | null;
   /** Every file the diff changes, by path. Empty when git is unavailable. */
   readonly files: readonly FileView[];
   /** Every thread of the review, newest first. */
@@ -1280,6 +1301,8 @@ export type CommitResult = {
   readonly chapters: boolean;
   /** Whether the reading order changed. */
   readonly path: boolean;
+  /** Whether the PR description changed. */
+  readonly pr: boolean;
   readonly warnings: readonly Issue[];
   /**
    * What a sync round sent to the committing thread still asks for once the commit is written. Null unless the thread is

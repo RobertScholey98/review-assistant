@@ -5,7 +5,7 @@
  */
 import { sectionWords } from "./addedSections";
 import { toPointer } from "./parse";
-import { issue, type Chapter, type DiveContent, type Issue, type ItemContent } from "./types";
+import { issue, type Chapter, type DiveContent, type Issue, type ItemContent, type PrDescription, type PrStanding } from "./types";
 
 /** The words `style` warns about. `skills/use-review/references/voice.md` must list the same words. */
 export const BANNED_WORDS: readonly string[] = [
@@ -29,8 +29,11 @@ export const BANNED_WORDS: readonly string[] = [
   "vibrant",
 ];
 
-/** The limits `over_limit` warns about. Past `sections` an item is refused, since the page has room for no more. */
-export const LIMITS = { title: 90, summarySentences: 3, whySentences: 3, open: 3, excerpts: 3, sections: 3 } as const;
+/**
+ * The limits `over_limit` warns about. Past `sections` an item is refused, since the page has room for no more. `prTitle`
+ * and `prBodyWords` hold the review's PR description, whose title is counted in characters as it is pasted.
+ */
+export const LIMITS = { title: 90, summarySentences: 3, whySentences: 3, open: 3, excerpts: 3, sections: 3, prTitle: 72, prBodyWords: 150 } as const;
 
 /** The most words the `why` of a reading-order group may hold. A longer one is an error, so the commit is refused. */
 export const WHY_WORDS = 5;
@@ -303,6 +306,27 @@ export function diveIssues(content: DiveContent, file: string): Issue[] {
   }
   return issues;
 }
+
+/**
+ * The length and voice warnings for a review's PR description. The title is counted as it is pasted, backticks and all.
+ * Fenced code in the body is neither counted nor checked, and inline code is not checked. `file` is the manifest's path.
+ */
+export function prIssues(pr: PrDescription, file: string): Issue[] {
+  const warn = (code: "over_limit" | "style", message: string, pointer: string): Issue => issue(code, message, { file, pointer, severity: "warning" });
+  const issues: Issue[] = [];
+  const body = withoutFences(pr.body);
+  const characters = Array.from(pr.title).length;
+  if (characters > LIMITS.prTitle) issues.push(warn("over_limit", `the PR title is ${characters} characters, over the limit of ${LIMITS.prTitle}; cut it`, "/pr/title"));
+  const words = wordCount(body);
+  if (words > LIMITS.prBodyWords) issues.push(warn("over_limit", `the PR body is ${words} words, over the limit of ${LIMITS.prBodyWords}; say what the branch does and why, then how it was checked`, "/pr/body"));
+  for (const [pointer, text] of [["/pr/title", pr.title], ["/pr/body", body]] as const) {
+    for (const finding of styleFindings(text)) issues.push(warn("style", finding.message, pointer));
+  }
+  return issues;
+}
+
+/** How a review's PR description stands for Tighten, from the stored words. `null` is a review whose author wrote none. */
+export const prStanding = (pr: PrDescription | null): PrStanding => (pr === null ? "missing" : prIssues(pr, "review.json").length > 0 ? "warned" : "ok");
 
 /**
  * The voice warnings for an agent's reply on a comment chain. No length limit applies, and fenced and inline code are not

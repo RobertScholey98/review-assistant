@@ -10,5 +10,9 @@
   "items": ["order-save-banner"],
   "path": [
     { "why": "Same failed-save path", "items": ["order-save-banner"] }
-  ]
+  ],
+  "pr": {
+    "title": "Say why an order didn't save, and keep what the user typed",
+    "body": "When saving an order fails, the form now keeps every field as typed, and a banner above Save names the fault, so one correction and a second press saves it. Before, a toast said `Something went wrong` and the form cleared four seconds later.\n\nChecked with the order form's tests, and by hand with a delivery date in the past."
+  }
 }

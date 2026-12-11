@@ -16,6 +16,7 @@ import {
   type DiveSpot,
   type ItemAnchor,
   type ItemId,
+  type PrStanding,
   type ReviewView,
   type RoundChain,
   type RoundKind,
@@ -628,9 +629,15 @@ const TIGHTEN_WHY = {
   words: "Some items run past the length limits or use words the review's writing rules ban. Tighten asks the author to rewrite them.",
   order: "Nothing says what order to read its items in. Tighten asks the author to write the order, and you read by it with In order in the sidebar.",
 } as const;
+/** What the offer adds about the PR description, by how it stands. */
+const TIGHTEN_PR_WHY = {
+  ok: null,
+  missing: "No PR description has been written, so the end of the overview has none to copy. Tighten asks the author to write one from the items.",
+  warned: "The PR description runs past its limits or uses words the review's writing rules ban. Tighten asks the author to rewrite it.",
+} as const;
 const TIGHTEN_AT_WORK = "The author is tightening this review";
 const TIGHTEN_KEEPS = "It changes no code, and an item whose files stay the same keeps your approval.";
-const TIGHTEN_WAIT = "The author is still writing this review, and writes the reading order last. If it is still at work, let it finish before you tighten.";
+const TIGHTEN_WAIT = "The author is still writing this review, and writes the reading order and the PR description last. If it is still at work, let it finish before you tighten.";
 
 /**
  * The overview's banner about tightening the review. While the author tightens it, the banner says so and what a
@@ -654,6 +661,7 @@ export function tightenOffer({
   items,
   needsTightening,
   hasPath,
+  pr,
   round,
   writerOpen,
 }: {
@@ -661,15 +669,17 @@ export function tightenOffer({
   readonly items: number;
   readonly needsTightening: number;
   readonly hasPath: boolean;
+  readonly pr: PrStanding;
   readonly round: ChoreRound | null;
   /** Whether the thread that writes the review is open. Whether its agent is still at work, only T3 knows. */
   readonly writerOpen: boolean;
 }): TightenOffer | null {
   if (settled || items === 0) return null;
   if (atWork(round)) return { heading: TIGHTEN_AT_WORK, why: null, button: false, keeps: TIGHTEN_KEEPS, wait: null };
-  const wrong = tighteningNeeded(needsTightening, hasPath);
+  const wrong = tighteningNeeded(needsTightening, hasPath, pr);
   if (wrong === null) return null;
-  const why = TIGHTEN_WHY[needsTightening > 0 ? (hasPath ? "words" : "both") : "order"];
+  const words = needsTightening > 0 ? TIGHTEN_WHY[hasPath ? "words" : "both"] : hasPath ? null : TIGHTEN_WHY.order;
+  const why = [words, TIGHTEN_PR_WHY[pr]].filter((sentence) => sentence !== null).join(" ");
   return { heading: wrong, why, button: true, keeps: TIGHTEN_KEEPS, wait: writerOpen ? TIGHTEN_WAIT : null };
 }
 

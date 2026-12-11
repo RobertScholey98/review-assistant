@@ -818,13 +818,15 @@ describe("syncRow", () => {
 
 describe("tightenOffer", () => {
   const KEEPS = "It changes no code, and an item whose files stay the same keeps your approval.";
-  const WAIT = "The author is still writing this review, and writes the reading order last. If it is still at work, let it finish before you tighten.";
+  const WAIT = "The author is still writing this review, and writes the reading order and the PR description last. If it is still at work, let it finish before you tighten.";
   const WORDS = "Some items run past the length limits or use words the review's writing rules ban. Tighten asks the author to rewrite them.";
   const BOTH = "Some items run past the length limits or use words the review's writing rules ban, and nothing says what order to read them in. Tighten asks the author to rewrite those items and write the order.";
   const ORDER = "Nothing says what order to read its items in. Tighten asks the author to write the order, and you read by it with In order in the sidebar.";
+  const NO_PR = "No PR description has been written, so the end of the overview has none to copy. Tighten asks the author to write one from the items.";
+  const PR_WARNED = "The PR description runs past its limits or uses words the review's writing rules ban. Tighten asks the author to rewrite it.";
   const AT_WORK = { heading: "The author is tightening this review", why: null, button: false, keeps: KEEPS, wait: null };
   const round = (kind: "sending" | "working" | "stopped" | "failed"): ChoreRound => ({ n: 2 as RoundN, status: { kind } });
-  const offer = (patch: Partial<Parameters<typeof tightenOffer>[0]>) => tightenOffer({ settled: false, items: 5, needsTightening: 2, hasPath: true, round: null, writerOpen: false, ...patch });
+  const offer = (patch: Partial<Parameters<typeof tightenOffer>[0]>) => tightenOffer({ settled: false, items: 5, needsTightening: 2, hasPath: true, pr: "ok", round: null, writerOpen: false, ...patch });
 
   it.each([
     ["nothing wrong and no tighten at work", { needsTightening: 0 }, null],
@@ -840,6 +842,12 @@ describe("tightenOffer", () => {
     ["a tighten at work while the writer's thread is open", { hasPath: false, round: round("working"), writerOpen: true }, AT_WORK],
     ["a settled review", { settled: true, round: round("working") }, null],
     ["a review with no items", { items: 0, hasPath: false, writerOpen: true }, null],
+    ["no PR description, idle", { needsTightening: 0, pr: "missing" }, { heading: "This review has no PR description", why: NO_PR, button: true, keeps: KEEPS, wait: null }],
+    ["no order and no PR description", { needsTightening: 0, hasPath: false, pr: "missing" }, { heading: "This review has no reading order or PR description", why: `${ORDER} ${NO_PR}`, button: true, keeps: KEEPS, wait: null }],
+    ["items to tighten and a PR description that draws a warning", { pr: "warned" }, { heading: "2 items and the PR description need tightening", why: `${WORDS} ${PR_WARNED}`, button: true, keeps: KEEPS, wait: null }],
+    ["no PR description while a tighten is at work", { needsTightening: 0, pr: "missing", round: round("working") }, AT_WORK],
+    ["no PR description on a settled review", { needsTightening: 0, pr: "missing", settled: true }, null],
+    ["no PR description on a review with no items", { needsTightening: 0, pr: "missing", items: 0 }, null],
   ] as const)("%s", (_, patch, want) => {
     expect(offer(patch)).toEqual(want);
   });

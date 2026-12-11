@@ -82,7 +82,7 @@ const REPLACED: Readonly<Record<Exclude<RoundKind, "changes">, string>> = {
 const NOTHING_TO_SYNC = "Every item matches the code, and every changed file has an item, so there is nothing to sync.";
 /** What Sync is told while the review is still being written: each changed file counts as one with no item until then. */
 const NO_ITEMS_TO_SYNC = "This review has no items yet, so there is nothing to sync. The agent that writes it covers every changed file.";
-const NOTHING_TO_TIGHTEN = "No item's words draw a warning, and the review has a reading order, so there is nothing to tighten.";
+const NOTHING_TO_TIGHTEN = "No item's words draw a warning, the review has a reading order, and its PR description is written and draws none, so there is nothing to tighten.";
 /** What a second press is told while the author has the last one, by the kind of round. */
 const UNDERWAY: Readonly<Record<Exclude<RoundKind, "changes">, string>> = {
   sync: "A sync round is still being sent or worked on. Send another once the author has finished.",
@@ -338,7 +338,7 @@ export class Rounds {
       if (work.behind.length === 0 && work.uncovered.length === 0) return fail("invalid_action", NOTHING_TO_SYNC);
     } else {
       const work = this.#host.tighten(review);
-      if (work === null || tighteningNeeded(work.items.length, work.hasPath) === null) return fail("invalid_action", NOTHING_TO_TIGHTEN);
+      if (work === null || tighteningNeeded(work.items.length, work.hasPath, work.pr) === null) return fail("invalid_action", NOTHING_TO_TIGHTEN);
     }
     const at = this.#at();
     return this.#queued(id, () => this.#store.addRound(id, kind, at));
@@ -382,7 +382,7 @@ export class Rounds {
     if (round.kind === "changes") return { text: formatRoundMessage({ ...common, kind: "changes", chains: this.#store.roundChains(review.id, round.n) }) };
     if (round.kind === "tighten") {
       const work = this.#host.tighten(review);
-      return { text: formatRoundMessage({ ...common, kind: "tighten", items: work?.items.length ?? 0, hasPath: work?.hasPath ?? false }) };
+      return { text: formatRoundMessage({ ...common, kind: "tighten", items: work?.items.length ?? 0, hasPath: work?.hasPath ?? false, pr: work?.pr ?? "missing" }) };
     }
     const { git, work } = await this.#host.sync(review, project);
     return git.kind === "ok" ? { text: formatRoundMessage({ ...common, kind: "sync", behind: work.behind.length, uncovered: work.uncovered.length }) } : { error: git.reason };

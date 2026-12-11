@@ -23,6 +23,7 @@ const turned = (c: Facts, caller: Caller = "author"): AgentContext => ({
     thread: c.thread === null ? null : { scope: c.thread.scope, roundsSent: c.thread.roundsSent, settles: c.thread.settles },
     tip: c.review.tip,
     hasPath: c.path !== null,
+    pr: "ok",
     behind: c.items.flatMap((item) => (item.freshness === "behind" ? [item.id] : [])),
   }),
 });
@@ -258,13 +259,14 @@ describe("what review context prints for a sync or a tighten round", () => {
   });
 
   it("gives the author of a tighten round what draws a warning and what to do with the reading order", () => {
-    const tighten = { items: [ITEM, "rename-helper" as ItemId], hasPath: false, rounds: [4 as RoundN, 5 as RoundN] };
+    const tighten = { items: [ITEM, "rename-helper" as ItemId], hasPath: false, pr: "ok" as const, rounds: [4 as RoundN, 5 as RoundN] };
     const lines = contextLines(turned({ ...FACTS, rounds: { rounds: [], chains: [], sync: null, tighten } }));
     expect(lines.slice(lines.indexOf("uncovered files: none") + 1)).toEqual([
       "",
       "rounds 4 and 5 · tighten · 2 items need tightening, and there is no reading order:",
       "  items that draw a warning: app-constants, rename-helper",
       "  reading order: none yet, so write one",
+      "  PR description: keep it",
       "",
       "Tighten this review: rewrite each item that review validate warns about, leaving its files as they are. Then write the reading order. Change no code.",
       "You read no code for this round. An item whose files you leave as they are keeps the mark of the code its words were written against, so one behind the code still reads behind after you rewrite it.",
@@ -274,16 +276,34 @@ describe("what review context prints for a sync or a tighten round", () => {
       "  review validate r_8f2k3a",
       '  review commit r_8f2k3a --note "<what changed>"',
     ]);
-    const kept = contextLines(turned({ ...FACTS, rounds: { rounds: [], chains: [], sync: null, tighten: { items: [], hasPath: true, rounds: [4 as RoundN] } } }));
-    expect(kept.filter((line) => line.startsWith("round 4") || line.startsWith("  reading order") || line.startsWith("  items that"))).toEqual([
+    const kept = contextLines(turned({ ...FACTS, rounds: { rounds: [], chains: [], sync: null, tighten: { items: [], hasPath: true, pr: "ok", rounds: [4 as RoundN] } } }));
+    expect(kept.filter((line) => line.startsWith("round 4") || line.startsWith("  reading order") || line.startsWith("  items that") || line.startsWith("  PR"))).toEqual([
       "round 4 · tighten · nothing needs tightening now:",
       "  items that draw a warning: none",
       "  reading order: keep it, and place each item it leaves out",
+      "  PR description: keep it",
+    ]);
+  });
+
+  it("asks the author of a tighten round for the PR description beside the reading order, written last or rewritten", () => {
+    const at = (pr: "missing" | "warned") => {
+      const lines = contextLines(turned({ ...FACTS, rounds: { rounds: [], chains: [], sync: null, tighten: { items: [], hasPath: true, pr, rounds: [4 as RoundN] } } }));
+      return lines.filter((line) => line.startsWith("round 4") || line.startsWith("  PR") || line.startsWith("Tighten this review"));
+    };
+    expect(at("missing")).toEqual([
+      "round 4 · tighten · This review has no PR description:",
+      "  PR description: none yet, so write one last",
+      "Tighten this review: keep the reading order, and place any item it leaves out. Last, write the PR description in review.json's pr, from what the items say. Change no code.",
+    ]);
+    expect(at("warned")).toEqual([
+      "round 4 · tighten · The PR description needs tightening:",
+      "  PR description: rewrite it until review validate no longer warns about it",
+      "Tighten this review: keep the reading order, and place any item it leaves out. Rewrite the PR description in review.json's pr until review validate no longer warns about it. Change no code.",
     ]);
   });
 
   it("lists a changes round first, then a sync round, then a tighten round", () => {
-    const rounds = { ...(FACTS.rounds as NonNullable<AgentContext["rounds"]>), sync: { behind: [], uncovered: [], unread: null, rounds: [3 as RoundN] }, tighten: { items: [ITEM], hasPath: true, rounds: [4 as RoundN] } };
+    const rounds = { ...(FACTS.rounds as NonNullable<AgentContext["rounds"]>), sync: { behind: [], uncovered: [], unread: null, rounds: [3 as RoundN] }, tighten: { items: [ITEM], hasPath: true, pr: "ok" as const, rounds: [4 as RoundN] } };
     const lines = contextLines(turned({ ...FACTS, rounds }));
     const heads = ["round 2 asks about 4 comment chains:", "round 3 · sync · bring the review up to the code:", "round 4 · tighten · 1 item needs tightening:"].map((head) => lines.indexOf(head));
     expect(heads.every((at, i) => at > (heads[i - 1] ?? -1))).toBe(true);
@@ -297,7 +317,13 @@ describe("what review context prints for a sync or a tighten round", () => {
 });
 
 describe("what review commit prints", () => {
-  const WROTE: CommitResult = { created: [], changed: [ITEM], unchanged: 1, chapters: false, path: false, warnings: [], sync: null };
+  const WROTE: CommitResult = { created: [], changed: [ITEM], unchanged: 1, chapters: false, path: false, pr: false, warnings: [], sync: null };
+
+  it("says the PR description changed, alone or beside what else did", () => {
+    const described = { ...WROTE, changed: [], unchanged: 2, pr: true };
+    expect([commitLines(described, true), commitLines(described, false)]).toEqual([["PR description updated · 2 items unchanged"], ["ok: PR description would change · 2 items unchanged"]]);
+    expect(commitLines({ ...WROTE, pr: true }, true)).toEqual(["rewrote app-constants · PR description updated · 1 item unchanged"]);
+  });
 
   it("says what a sync round still asks for once the commit is written, that the review is up to date, or that git can't be read", () => {
     expect(commitLines(WROTE, true)).toEqual(["rewrote app-constants · 1 item unchanged"]);
