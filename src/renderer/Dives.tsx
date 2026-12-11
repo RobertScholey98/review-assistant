@@ -134,8 +134,9 @@ const lineNumber = (raw: string | undefined): number | null => (raw === undefine
 
 /**
  * Reads a selection in the viewer's diff of one file, which the viewer offers only while an item is on the page. Its
- * dive lands under the item's Files. Side by side, the words come from the column the selection starts in, so a drag
- * down the page never mixes the before and after of a line. Line numbers, signs and hunk headers are no words.
+ * dive lands under The files in the item's Evidence. Side by side, the words come from the column the selection starts
+ * in, so a drag down the page never mixes the before and after of a line. Line numbers, signs and hunk headers are no
+ * words.
  */
 function readDiffSelection(range: Range, start: Element): Picked | null {
   const surface = start.closest<HTMLElement>("[data-dive-surface]");

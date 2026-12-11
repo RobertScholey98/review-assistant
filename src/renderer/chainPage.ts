@@ -40,7 +40,7 @@ export type Commenting = Selected & { readonly box: DOMRect; readonly surface: H
 export const anchorOf = (item: ItemId, from: Selected): SelectionAnchor =>
   from.diff === null ? { kind: "section", item, section: from.section, quote: from.quote } : { kind: "diff", item, diff: from.diff, quote: from.quote };
 
-/** The section a chain's marker sits by. A chain from the diff sits under Files, as a dive from the diff does. */
+/** The section a chain's marker sits by. A chain from the diff sits under The files, as a dive from the diff does. */
 export const chainSection = (anchor: SelectionAnchor): SectionId => (anchor.kind === "diff" ? "files" : anchor.section);
 
 /** A character of a section's words: which of its texts, in page order, and the offset into that text. */

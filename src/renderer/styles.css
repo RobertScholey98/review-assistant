@@ -64,7 +64,9 @@
   --spacing-meter: 120px;
   /* The most of a tall screenshot an item page shows before the panel opens it whole. */
   --spacing-thumb: 400px;
-  /* The longest line of an item's what and why: 70 characters of the element's own size. */
+  /* A screenshot pair on an item page, before and after together. */
+  --spacing-pair: 440px;
+  /* The longest line of an item's what and why: the width of 54 zeros at the paragraph's own size, about 59 to 68 characters of prose. */
   --spacing-measure: 54ch;
   /* The outline of an item page's blocks, left of the blocks inside the page's column. */
   --spacing-outline: 148px;
@@ -73,6 +75,8 @@
   --container-md: 28rem;
   /* The narrowest page column that keeps the outline beside the blocks. */
   --container-outline: 860px;
+  /* The narrowest block that keeps a screenshot pair's label and note beside the pair rather than under it. */
+  --container-pair: 660px;
 
   /* Type. Each size carries its line height. 2xs is for numerals in badges only; title is the page heading, which only the kit's PageHeader sets. */
   --text-2xs: 11px;
@@ -213,7 +217,7 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
 }
 
-/* A before and after pair, of pictures or of code: side by side while each keeps 320 px, else one under the other. */
+/* A before and after pair of code: side by side while each keeps 320 px, else one under the other. */
 @utility grid-pair {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
 }

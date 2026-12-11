@@ -4,6 +4,9 @@
  */
 import {
   COMMENT_TRAILER,
+  EVIDENCE_KINDS,
+  HAS_EVIDENCE,
+  NO_EVIDENCE,
   SECTION_HEADING,
   type AgentAsk,
   type AgentDive,
@@ -721,7 +724,8 @@ export function sectionText(content: ItemContent<unknown>, section: SectionId): 
     case "why":
       return linesOf(content.why);
     case "evidence":
-      return linesOf(content.noEvidence);
+      // The page says why nothing shows the item only while it has none of the four kinds.
+      return EVIDENCE_KINDS.some((kind) => HAS_EVIDENCE[kind](content)) ? [] : linesOf(content.noEvidence ?? NO_EVIDENCE);
     case "shot":
       return linesOf(content.shots[0]?.label ?? null, content.shots[0]?.note ?? null, content.noShots);
     case "shots":

@@ -751,7 +751,7 @@ describe("a dive's thread in T3", () => {
   });
 
   it("says where in the review's diff a selection was made, with the side its lines are numbered on", () => {
-    const fromDiff = { ...first, sectionHeading: "Files", quote: "export const b = 20;", diff: { file: "src/app.ts", lines: { side: "after" as const, from: 2, to: 4 } } };
+    const fromDiff = { ...first, sectionHeading: "The files", quote: "export const b = 20;", diff: { file: "src/app.ts", lines: { side: "after" as const, from: 2, to: 4 } } };
     expect(formatDiveMessage(fromDiff).split("\n").slice(0, 4)).toEqual([
       "[review] review r_8f2k3a · dive 3 · dive item order-save-banner",
       "The user selected this in the diff of `src/app.ts`, lines 2 to 4 as the tip has them, and wants to dive deeper:",
@@ -763,7 +763,7 @@ describe("a dive's thread in T3", () => {
     expect(diveSpotText({ file: "src/old.ts", lines: { side: "before", from: 1, to: 3 } })).toBe("the diff of `src/old.ts`, lines 1 to 3 as the merge base had them");
     expect(diveSpotText({ file: "src/app.ts", lines: null })).toBe("the diff of `src/app.ts`");
     // A dive nested in a diff's dive, and Ask again of one, say what they always say.
-    expect(formatDiveMessage({ ...fromDiff, parentTopic: "The new value of b" }).split("\n")[1]).toBe('The user selected this inside the dive "The new value of b", under "Files", and wants to dive deeper:');
+    expect(formatDiveMessage({ ...fromDiff, parentTopic: "The new value of b" }).split("\n")[1]).toBe('The user selected this inside the dive "The new value of b", under "The files", and wants to dive deeper:');
     expect(formatDiveMessage({ ...fromDiff, previous: { n: 2 as DiveN, topic: "The new value of b" } }).split("\n")[1]).toBe(
       'The user asked this before as dive 2, "The new value of b". The code has changed since. Answer it again for the code as it is now:',
     );
@@ -888,12 +888,15 @@ describe("sectionText", () => {
     expect(sectionText(more, "why")).toEqual(["The user ruled that a failed save keeps the form."]);
     expect(sectionText(more, "steps")).toEqual(["npm run seed", "Open an order.", "Save it offline.", "You should see: The banner names the reason."]);
     expect(sectionText(more, "files")).toEqual(["src/orders/saveFailure.ts", "src/orders/OrderForm.tsx: Draws the banner."]);
-    expect(sectionText(more, "evidence")).toEqual(["The change is to a log line."]);
+    // The page shows the reason nothing shows an item only while the item has none of the four kinds.
+    expect(sectionText(more, "evidence")).toEqual([]);
+    expect(sectionText({ ...more, shots: [], excerpts: [], tests: [], steps: null }, "evidence")).toEqual(["The change is to a log line."]);
   });
 
   it("gives no line for a section the item has nothing in, and the reason an item has no screenshot", () => {
     expect(sectionText(empty, "shot")).toEqual(["Nothing a user sees changed."]);
-    for (const section of ["why", "evidence", "steps", "needs", "risk", "ruling", "shots", "arch", "excerpts", "weigh", "tests", "files", "history"] as const) expect(sectionText(empty, section), section).toEqual([]);
+    expect(sectionText(empty, "evidence")).toEqual(["Nothing shows this item."]);
+    for (const section of ["why", "steps", "needs", "risk", "ruling", "shots", "arch", "excerpts", "weigh", "tests", "files", "history"] as const) expect(sectionText(empty, section), section).toEqual([]);
   });
 });
 

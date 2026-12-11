@@ -1,4 +1,4 @@
-import { EVIDENCE_KINDS, FOLD_SECTIONS, HAS_EVIDENCE, SECTION_HEADING, SECTION_IDS, type EvidenceKind, type Excerpt, type FileChange, type FoldId, type ItemView, type SectionId, type Shot, type Steps, type StoredImage, type TestRef } from "../core/types";
+import { EVIDENCE_KINDS, FOLD_SECTIONS, HAS_EVIDENCE, NO_EVIDENCE, SECTION_HEADING, SECTION_IDS, type ChainN, type EvidenceKind, type Excerpt, type FileChange, type FoldId, type ItemView, type SectionId, type Shot, type Steps, type StoredImage, type TestRef } from "../core/types";
 import { plainProse } from "../core/voice";
 import { aboutWhole, chainSection } from "./chainPage";
 import { diveCounts } from "./divePage";
@@ -8,7 +8,7 @@ import { diveCounts } from "./divePage";
  * excerpts and tests sit in the rows of the files they show, inside Evidence. Needs you is a block when the item asks.
  * Also on file is one quiet list of rows.
  */
-export type Place = "what" | "why" | "evidence" | "file rows" | "needs" | "on file";
+type Place = "what" | "why" | "evidence" | "file rows" | "needs" | "on file";
 
 /** The one table of where each section is drawn. */
 export const PLACE: Readonly<Record<SectionId, Place>> = {
@@ -28,6 +28,9 @@ export const PLACE: Readonly<Record<SectionId, Place>> = {
   history: "on file",
   arch: "on file",
 };
+
+/** The sections drawn in the files' rows. A row can be shut, so their chains sit at the files' top while it is, and their dives at the files' foot. */
+export const IN_FILE_ROWS: readonly SectionId[] = SECTION_IDS.filter((id) => PLACE[id] === "file rows");
 
 /** One row of Also on file, as it reads while it is shut. */
 export type Fold = {
@@ -59,8 +62,6 @@ export type EvidencePart = "pictures" | "steps" | "files";
 
 /** The evidence block: its parts in the order the page draws them, and what each holds. */
 export type EvidenceView = {
-  /** The kind the page leads with: the item's `evidenceLead`, or the first kind it has. Null when it has none. */
-  readonly lead: EvidenceKind | null;
   /** What the block holds, as one line: "2 pictures · 3 steps · 2 tests · 4 files". */
   readonly meta: string;
   /** Why nothing shows the item, when it has none of the four kinds. */
@@ -77,8 +78,6 @@ export type EvidenceView = {
   readonly files: readonly FileRow[];
   /** The row that starts open: the file of the lead excerpt or test. */
   readonly open: string | null;
-  /** The sections drawn in the files' rows. A row can be shut, so their chains sit at the files' top while it is, and their dives at the files' foot. */
-  readonly holds: readonly SectionId[];
 };
 
 /** A block the outline names, and the attribute that finds it on the page. */
@@ -91,6 +90,10 @@ export type ItemPageView = {
   /** The questions of Needs you, or null when the page has no Needs you. */
   readonly needs: readonly string[] | null;
   readonly onFile: readonly Fold[];
+  /** The chains on a selection whose section the page doesn't draw, which sit at the top of Comments. */
+  readonly gone: readonly ChainN[];
+  /** The page draws Comments: while the review is open, or for a chain about the whole item or one whose section is gone. */
+  readonly comments: boolean;
   readonly outline: readonly OutlineEntry[];
 };
 
@@ -137,21 +140,22 @@ function evidenceOf(item: ItemView, has: (id: SectionId) => boolean): EvidenceVi
   const lead = leadOf(item);
   const files = fileRows(item);
   const reason = c.noShots;
-  const pictures = c.shots.length > 0 || reason !== null || has("shot") || has("shots");
+  // An item nothing shows says so once, in its own words, so its word on why it has no picture is not said again.
+  const pictures = c.shots.length > 0 || (reason !== null && lead !== null) || has("shot") || has("shots");
   const steps = c.steps !== null || has("steps");
   const order: readonly EvidencePart[] = lead === "steps" ? ["steps", "pictures", "files"] : lead === "code" || lead === "tests" ? ["files", "pictures", "steps"] : ["pictures", "steps", "files"];
   const shownBy = lead === "code" ? c.excerpts[0]?.file : lead === "tests" ? c.tests[0]?.file : undefined;
+  const sides = c.shots.reduce((n, shot) => n + (shot.before === null ? 0 : 1) + (shot.after === null ? 0 : 1), 0);
   return {
-    lead,
     meta:
       parts(
-        c.shots.length > 0 ? count(c.shots.length * 2 - c.shots.filter((s) => s.before === null || s.after === null).length, "picture") : null,
+        sides > 0 ? count(sides, "picture") : null,
         c.steps === null ? null : count(c.steps.do.length, "step"),
         c.tests.length > 0 ? count(c.tests.length, "test") : null,
         files.length > 0 ? count(files.length, "file") : null,
       ) ?? "",
-    none: lead === null ? (c.noEvidence ?? "Nothing shows this item.") : null,
-    parts: order.filter((part) => (part === "pictures" ? pictures : part === "steps" ? steps : files.length > 0 || has("files") || SECTION_IDS.some((id) => PLACE[id] === "file rows" && has(id)))),
+    none: lead === null ? (c.noEvidence ?? NO_EVIDENCE) : null,
+    parts: order.filter((part) => (part === "pictures" ? pictures : part === "steps" ? steps : files.length > 0 || has("files") || IN_FILE_ROWS.some(has))),
     first: c.shots[0] ?? null,
     reason,
     more: c.shots.slice(1),
@@ -159,16 +163,28 @@ function evidenceOf(item: ItemView, has: (id: SectionId) => boolean): EvidenceVi
     steps: c.steps,
     files,
     open: shownBy ?? null,
-    holds: SECTION_IDS.filter((id) => PLACE[id] === "file rows"),
   };
+}
+
+/** The sections the page draws, from what each block holds. */
+function drawnOf(evidence: EvidenceView, needs: readonly string[] | null, onFile: readonly Fold[]): ReadonlySet<SectionId> {
+  const drawn = new Set<SectionId>(["summary", "why", "evidence", ...onFile.map((fold) => fold.id)]);
+  if (needs !== null) drawn.add("needs");
+  if (evidence.parts.includes("pictures")) {
+    drawn.add("shot");
+    if (evidence.showMore) drawn.add("shots");
+  }
+  if (evidence.parts.includes("steps")) drawn.add("steps");
+  if (evidence.parts.includes("files")) for (const id of ["files", ...IN_FILE_ROWS] as const) drawn.add(id);
+  return drawn;
 }
 
 /**
  * The page an item reads as. A section is drawn when the item has words for it, and also when a dive sits in it, since a
  * dive shows only where its section is drawn. A row of Also on file shows for a comment on it too. A comment whose
- * section the page doesn't draw shows at the top of Comments. The outline lists the blocks in page order. Also on file is
- * always there, since it holds the tags and who wrote the item. Comments shows while the page has them, and Threads
- * while the item has any.
+ * section the page doesn't draw is gone, and shows at the top of Comments. The outline lists the blocks in page order.
+ * Also on file is always there, since it holds the tags and who wrote the item. Comments shows while the review is open
+ * or a chain sits in it, and Threads while the item has any.
  */
 export function pageOf(item: ItemView, settled: boolean): ItemPageView {
   const c = item.content;
@@ -182,20 +198,25 @@ export function pageOf(item: ItemView, settled: boolean): ItemPageView {
     const preview = parts(own, dives.total > 0 ? count(dives.total, "dive") : null, dives.asking > 0 ? `${dives.asking} waiting on you` : null, comments > 0 ? count(comments, "comment") : null);
     return preview === null ? [] : [{ id, heading: SECTION_HEADING[id], preview, empty: own === null, asking: dives.asking > 0 }];
   });
-  const whole = item.chains.some((chain) => aboutWhole(chain.anchor));
+  const evidence = evidenceOf(item, has);
+  const drawn = drawnOf(evidence, needs, onFile);
+  const gone = item.chains.flatMap((chain) => (aboutWhole(chain.anchor) || drawn.has(chainSection(chain.anchor)) ? [] : [chain.n]));
+  const comments = !settled || gone.length > 0 || item.chains.some((chain) => aboutWhole(chain.anchor));
   const block = (id: SectionId): OutlineEntry => ({ target: `[data-section="${id}"]`, label: SECTION_HEADING[id] });
   return {
     why: c.why,
-    evidence: evidenceOf(item, has),
+    evidence,
     needs,
     onFile,
+    gone,
+    comments,
     outline: [
       block("summary"),
       { ...block("why"), label: "Why" },
       block("evidence"),
       ...(needs === null ? [] : [block("needs")]),
       { target: "[data-on-file]", label: "Also on file" },
-      ...(!settled || whole ? [{ target: "[data-comments]", label: "Comments" }] : []),
+      ...(comments ? [{ target: "[data-comments]", label: "Comments" }] : []),
       ...(item.threads.length > 0 ? [{ target: '[data-section="threads"]', label: "Threads" }] : []),
     ],
   };

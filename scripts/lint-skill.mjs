@@ -336,7 +336,7 @@ if (turnFormatters.every((format) => typeof format === "function")) {
     formatDiveMessage(first),
     formatDiveMessage({ ...first, parentTopic: "a topic" }),
     formatDiveMessage({ ...first, previous: { n: "<n>", topic: "a topic" } }),
-    formatDiveMessage({ ...first, sectionHeading: "Files", diff: { file: "src/app.ts", lines: { side: "after", from: 1, to: 2 } } }),
+    formatDiveMessage({ ...first, sectionHeading: "The files", diff: { file: "src/app.ts", lines: { side: "after", from: 1, to: 2 } } }),
     formatDiveReply({ ...to, turn: { kind: "words", text: "words", question: "<q>" } }),
     formatDiveReply({ ...to, turn: { kind: "words", text: "words", question: null } }),
     formatDiveReply({ ...to, turn: { kind: "retry" } }),

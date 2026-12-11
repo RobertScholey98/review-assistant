@@ -10,7 +10,7 @@ export type UiPrefs = {
   readonly panes: { readonly sidebar: number | null; readonly viewer: number | null };
   /** How a file's diff is laid out, and whether a unified diff wraps. */
   readonly diff: DiffPrefs;
-  /** The folds of an item page the user has open, in page order. A fold they open on one item is open on every item. */
+  /** The rows of Also on file the user has open, in page order. A row they open on one item is open on every item. */
   readonly folds: readonly FoldId[];
   /** Whether the sidebar lists a review's items by its reading order, and J, K and Next unreviewed follow it. A review with no reading order ignores it. */
   readonly inOrder: boolean;

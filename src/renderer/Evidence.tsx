@@ -1,36 +1,40 @@
 import { ChevronRight, Code2, Footprints, ImageIcon, ImageOff } from "lucide-react";
-import { useMemo, useState, type ReactNode } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Count } from "@/components/ui/count";
-import type { Excerpt, ReviewView, SectionId, Shot, Steps, StoredImage, TestRef } from "../core/types";
+import type { Excerpt, ReviewView, Shot, Steps, StoredImage, TestRef } from "../core/types";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import { lineDiff } from "./diff";
 import { SectionDives } from "./Dives";
 import { Absent, BlobImage, CodeBox, Lines, PageSection, PathText, Prose } from "./page";
-import { sectionAttr, type EvidencePart, type EvidenceView, type FileRow } from "./sections";
+import { IN_FILE_ROWS, sectionAttr, type EvidencePart, type EvidenceView, type FileRow } from "./sections";
 import { Tag } from "./status";
 import type { Side } from "./Viewer";
 
-/** A screenshot pair: the label, before and after side by side, each a press that shows it in the panel, and the note. */
-function ShotPair({ api, shot, index, viewing, onOpen, base, tip }: { api: Api; shot: Shot<StoredImage>; index: number; viewing: Side | null; onOpen: (index: number, side: Side) => void; base: string; tip: string }) {
+/**
+ * A screenshot pair as the design draws it: before and after side by side in one block of a capped width, each a press
+ * that shows it in the panel, with the label and the note beside the pair. Where the block is too narrow to keep the
+ * words beside it, they go under it, and the two pictures stay side by side.
+ */
+function ShotPair({ api, shot, index, viewing, onOpen, base, tip }: { api: Api; shot: Shot<StoredImage>; index: number; viewing: Side | null; onOpen: (index: number, side: Side, from: HTMLElement) => void; base: string; tip: string }) {
   const label = plainProse(shot.label);
   const figure = (side: "before" | "after") => {
     const image = shot[side];
     const on = viewing !== null && (viewing === side || viewing === "both");
     return (
-      <figure className="grid min-w-0 content-start gap-1.5" data-side={side}>
-        <figcaption className="text-xs font-medium text-fg-muted">{side === "before" ? `Before · ${base}` : `After · ${tip}`}</figcaption>
+      <figure className="grid min-w-0 flex-1 content-start gap-1" data-side={side}>
+        <figcaption className="text-xs text-fg-muted wrap-anywhere">{side === "before" ? `Before · ${base}` : `After · ${tip}`}</figcaption>
         {image === null ? (
           <Absent>{side === "before" ? `No picture of this on ${base}.` : "No screenshot."}</Absent>
         ) : (
           <button
             type="button"
-            onClick={() => onOpen(index, side)}
+            onClick={(e) => onOpen(index, side, e.currentTarget)}
             aria-pressed={on}
             aria-label={`Open ${side}: ${label}`}
-            className="block max-h-thumb cursor-zoom-in overflow-hidden rounded-md ring-1 ring-border outline-none hover:ring-border-strong focus-visible:ring-2 focus-visible:ring-ring aria-pressed:ring-2 aria-pressed:ring-accent"
+            className="block max-h-thumb w-full cursor-zoom-in overflow-hidden rounded-md ring-1 ring-border outline-none hover:ring-border-strong focus-visible:ring-2 focus-visible:ring-ring aria-pressed:ring-2 aria-pressed:ring-accent"
             data-shot-open={index}
           >
             <BlobImage api={api} image={image} alt={`${side === "before" ? "Before" : "After"}: ${label}`} className="block h-auto w-full" />
@@ -40,22 +44,26 @@ function ShotPair({ api, shot, index, viewing, onOpen, base, tip }: { api: Api; 
     );
   };
   return (
-    <div className="grid min-w-0 gap-2" data-shot={index}>
-      <p className="flex min-w-0 flex-wrap items-center gap-2 text-base">
-        <span className="min-w-0 wrap-anywhere">
-          <Prose text={shot.label} />
-        </span>
-        {shot.same && <Tag>No pixel differs</Tag>}
-      </p>
-      <div className="grid-pair grid gap-3">
-        {figure("before")}
-        {figure("after")}
+    <div className="@container min-w-0" data-shot={index}>
+      <div className="grid min-w-0 gap-3 @pair:flex @pair:items-start">
+        <div className="flex w-pair max-w-full min-w-0 flex-none gap-2" data-shot-pair>
+          {figure("before")}
+          {figure("after")}
+        </div>
+        <div className="grid min-w-0 flex-1 content-start gap-1" data-shot-words>
+          <p className="flex min-w-0 flex-wrap items-center gap-2 text-base">
+            <span className="min-w-0 wrap-anywhere">
+              <Prose text={shot.label} />
+            </span>
+            {shot.same && <Tag>No pixel differs</Tag>}
+          </p>
+          {shot.note !== null && (
+            <p className="text-xs text-fg-muted wrap-anywhere">
+              <Prose text={shot.note} />
+            </p>
+          )}
+        </div>
       </div>
-      {shot.note !== null && (
-        <p className="text-xs text-fg-muted">
-          <Prose text={shot.note} />
-        </p>
-      )}
     </div>
   );
 }
@@ -140,9 +148,9 @@ function StepsList({ steps }: { steps: Steps }) {
  * One of the item's files: its path, its line counts, what shows it and Full diff on one line, its note under them, and
  * the excerpts and tests that show it when the row is open. A row that nothing shows has nothing to open.
  */
-function FileLine({ row, base, gitLine, open, onOpen, viewing, onDiff }: { row: FileRow; base: string; gitLine: boolean; open: boolean; onOpen: (open: boolean) => void; viewing: boolean; onDiff: (path: string) => void }) {
+function FileLine({ row, base, gitLine, open, onOpen, viewing, onDiff }: { row: FileRow; base: string; gitLine: boolean; open: boolean; onOpen: (open: boolean) => void; viewing: boolean; onDiff: (path: string, from: HTMLElement) => void }) {
   const opens = row.excerpts.length + row.tests.length > 0;
-  const body = `file-body-${row.path}`;
+  const body = useId();
   return (
     <li className="grid min-w-0 gap-1 border-t border-border py-3 first:border-t-0 first:pt-0 last:pb-0" data-file={row.path} data-file-row={open ? "open" : "shut"}>
       <div className="flex min-w-0 items-center gap-3">
@@ -167,7 +175,7 @@ function FileLine({ row, base, gitLine, open, onOpen, viewing, onDiff }: { row: 
         {row.change !== null ? <Lines change={row.change} /> : row.listed && gitLine && <span className="shrink-0 text-xs text-fg-muted">No longer changed</span>}
         <Tag tone={row.shownBy === null ? "warning" : "plain"}>{row.shownBy === null ? "no evidence shown" : `shown by ${row.shownBy}`}</Tag>
         {row.change !== null && (
-          <Button size="xs" aria-pressed={viewing} aria-label={`Full diff of ${row.path}`} onClick={() => onDiff(row.path)} data-diff-open={row.path}>
+          <Button size="xs" aria-pressed={viewing} aria-label={`Full diff of ${row.path}`} onClick={(e) => onDiff(row.path, e.currentTarget)} data-diff-open={row.path}>
             Full diff
           </Button>
         )}
@@ -218,9 +226,9 @@ export function Evidence({
   evidence: EvidenceView;
   /** The side the panel shows of a pair, by the pair's index. */
   shotViewing: (index: number) => Side | null;
-  onShot: (index: number, side: Side) => void;
+  onShot: (index: number, side: Side, from: HTMLElement) => void;
   diffOn: (path: string) => boolean;
-  onDiff: (path: string) => void;
+  onDiff: (path: string, from: HTMLElement) => void;
 }) {
   const { base, tip } = review.review;
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set(e.open === null ? [] : [e.open]));
@@ -259,7 +267,7 @@ export function Evidence({
     ),
     files: (
       <Part key="files" icon={<Code2 aria-hidden className="size-3.5" />} title="The files" count={e.files.length} data-evidence="files">
-        <div className="grid min-w-0 gap-3" {...sectionAttr("files")} data-section-holds={e.holds.join(" ")}>
+        <div className="grid min-w-0 gap-3" {...sectionAttr("files")} data-section-holds={IN_FILE_ROWS.join(" ")}>
           {review.git.kind !== "ok" && (
             <p className="text-xs text-fg-muted">{settled ? "This review is settled, so git isn't read for it, and line counts and diffs are missing." : "Git can't be read just now, so line counts and diffs are missing."}</p>
           )}
@@ -277,7 +285,7 @@ export function Evidence({
               />
             ))}
           </ul>
-          {e.holds.map((id: SectionId) => (
+          {IN_FILE_ROWS.map((id) => (
             <div key={id} className="grid min-w-0 empty:hidden" {...sectionAttr(id)}>
               <SectionDives section={id} />
             </div>

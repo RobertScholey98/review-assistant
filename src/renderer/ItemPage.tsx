@@ -1,5 +1,5 @@
 import { ChevronRight, FileDiff, GitCommitHorizontal, MessageCircleQuestion } from "lucide-react";
-import { useEffect, useId, useRef, useState, type ReactNode, type Ref } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -252,6 +252,48 @@ function Outline({ entries }: { entries: readonly OutlineEntry[] }) {
 }
 
 /**
+ * Keeps the control whose press opened or closed the panel inside the page scroller's view. The panel takes its width
+ * from the page's column, so the page reflows under the control. One that was in view when the panel opened or closed
+ * is scrolled to the nearest edge of the view after, and one the user has since scrolled away from is left where it is.
+ * `press` names the control as it is pressed, and `open` is whether the panel is open.
+ */
+function useKeepPressed(open: boolean): (from: HTMLElement | null) => void {
+  const pressed = useRef<{ readonly el: HTMLElement; seen: boolean; readonly watch: IntersectionObserver } | null>(null);
+  const press = (from: HTMLElement | null) => {
+    pressed.current?.watch.disconnect();
+    pressed.current = null;
+    const scroller = from?.closest("[data-page-scroll]") ?? null;
+    if (from === null || scroller === null) return;
+    // Pressed, it is in view. The watch keeps that true until the user scrolls it away.
+    const watch = new IntersectionObserver(
+      (entries) => {
+        const last = entries.at(-1);
+        if (last !== undefined && pressed.current !== null) pressed.current.seen = last.isIntersecting;
+      },
+      { root: scroller },
+    );
+    pressed.current = { el: from, seen: true, watch };
+    watch.observe(from);
+  };
+  useLayoutEffect(() => {
+    const at = pressed.current;
+    const scroller = at?.el.closest<HTMLElement>("[data-page-scroll]") ?? null;
+    if (at === null || !at.seen || !at.el.isConnected || scroller === null) return;
+    const bring = () => {
+      const [view, box] = [scroller.getBoundingClientRect(), at.el.getBoundingClientRect()];
+      const by = box.top < view.top ? box.top - view.top : box.bottom > view.bottom ? box.bottom - view.bottom : 0;
+      if (by !== 0) scroller.scrollBy({ top: by, behavior: "instant" });
+    };
+    bring();
+    // A picture that loads or a margin that moves can shift the page once more before the next paint.
+    const frame = requestAnimationFrame(bring);
+    return () => cancelAnimationFrame(frame);
+  }, [open]);
+  useEffect(() => () => pressed.current?.watch.disconnect(), []);
+  return press;
+}
+
+/**
  * One review item, read top down as named blocks: what it does, why it is done this way and its evidence, numbered on
  * every item, then Needs you when the item asks, then Also on file, Comments and Threads. `pageOf` decides what each
  * block holds and which blocks the item has, and the outline names them. Each section ends with the dives the user
@@ -318,11 +360,17 @@ export function ItemPage({
   const closed = item.threads.filter((t) => !isOpen(t.phase.kind));
   const changes = new Map(item.files.map((f) => [f.path, f.change]));
   const diffOn = (path: string) => viewer?.kind === "diff" && viewer.thread === null && viewer.path === path;
-  // A dive's snippet can name a file the item doesn't cover, and then the diff steps through no item's files.
-  const openDiff = (path: string) => onViewer(diffOn(path) ? null : { kind: "diff", path, thread: null, item: changes.has(path) ? item.id : null });
+  const press = useKeepPressed(viewer !== null);
+  // A dive's snippet names no control, so the one with the focus stands for it. It can name a file the item doesn't
+  // cover, and then the diff steps through no item's files.
+  const openDiff = (path: string, from?: HTMLElement) => {
+    press(from ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null));
+    onViewer(diffOn(path) ? null : { kind: "diff", path, thread: null, item: changes.has(path) ? item.id : null });
+  };
   const openBranch: OpenBranchDiff = (path, thread) =>
     onViewer(viewer?.kind === "diff" && viewer.thread === thread && viewer.path === path ? null : { kind: "diff", path, thread, item: item.id });
-  const openShot = (index: number, side: Side) => {
+  const openShot = (index: number, side: Side, from: HTMLElement) => {
+    press(from);
     const shot = c.shots[index];
     const both = shot !== undefined && shot.before !== null && shot.after !== null;
     onViewer({ kind: "shot", item: item.id, index, side: both && viewer?.kind === "shot" ? viewer.side : side });
@@ -387,7 +435,7 @@ export function ItemPage({
       onFold={onFold}
       onComment={(from) => chains.current?.comment(from)}
     >
-      <ChainLayer ref={chains} api={api} review={review} item={item} act={act} tell={tell} refresh={refresh} showNotice={showNotice} asked={chainAsked} onAsked={onChainAsked} onShow={(n) => onChain(item.id, n)} onShowWhole={(n) => onChain(null, n)} onItem={onItem} onShift={onShift}>
+      <ChainLayer ref={chains} api={api} review={review} item={item} act={act} tell={tell} refresh={refresh} showNotice={showNotice} asked={chainAsked} onAsked={onChainAsked} onShow={(n) => onChain(item.id, n)} onShowWhole={(n) => onChain(null, n)} onItem={onItem} onShift={onShift} gone={page.gone}>
         <div className="grid min-w-0 gap-8 @outline:grid-outline">
           <Outline entries={page.outline} />
           <div className="grid min-w-0 gap-4" data-item-blocks>
@@ -534,7 +582,7 @@ export function ItemPage({
               </div>
             </PageSection>
 
-            <CommentsFoot item={item} />
+            <CommentsFoot item={item} shown={page.comments} />
 
             {item.threads.length > 0 && (
               <Section heading="Threads" aside={<Count>{open.length === 0 ? "none open" : `${open.length} open`}</Count>} data-section="threads" data-no-dive>

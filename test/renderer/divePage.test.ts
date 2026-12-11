@@ -118,6 +118,10 @@ describe("diveTarget", () => {
     expect(diveTarget(read({ section: "summary" }))).toEqual({ section: "summary", parent: null });
   });
 
+  it("lands a selection in the why, the evidence or the steps there", () => {
+    for (const section of ["why", "evidence", "steps"] as const) expect(diveTarget(read({ section }))).toEqual({ section, parent: null });
+  });
+
   it("nests a selection inside a landed dive in that dive", () => {
     expect(diveTarget(read({ section: "tests", parent: "3" }))).toEqual({ section: "tests", parent: 3 });
   });

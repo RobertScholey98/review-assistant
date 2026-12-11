@@ -10,7 +10,7 @@ import { useBlob } from "./useBlob";
 
 /**
  * One section of a review page: a card on the page's canvas, under its heading. `aside` sits at the heading's end, such
- * as a count or one action.
+ * as a count or one action. The heading takes the focus as a PageSection's does, so the outline can move the focus to it.
  */
 export function Section({
   heading,
@@ -29,7 +29,9 @@ export function Section({
     <section className="grid min-w-0 gap-3 rounded-lg bg-card p-4 shadow-xs ring-1 ring-border" {...data}>
       <div className="grid gap-1">
         <div className="flex min-w-0 items-center gap-2">
-          <h2 className="min-w-0 text-base font-semibold">{heading}</h2>
+          <h2 className="min-w-0 rounded-sm text-base font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring" tabIndex={-1} data-section-heading>
+            {heading}
+          </h2>
           {aside !== undefined && <div className="ml-auto flex shrink-0 items-center gap-2">{aside}</div>}
         </div>
         {note !== undefined && <p className="text-xs text-fg-muted">{note}</p>}

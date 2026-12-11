@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { BlobHash, ChainAnchor, ChainN, ChainView, ChapterN, DiveN, DiveView, FileChange, ItemContent, ItemId, ItemView, SectionId, Shot, StoredImage, ThreadN } from "../../src/core/types";
-import { pageOf } from "../../src/renderer/sections";
+import { FOLD_SECTIONS, SECTION_IDS, type BlobHash, type ChainAnchor, type ChainN, type ChainView, type ChapterN, type DiveN, type DiveView, type FileChange, type ItemContent, type ItemId, type ItemView, type SectionId, type Shot, type StoredImage, type ThreadN } from "../../src/core/types";
+import { IN_FILE_ROWS, pageOf, PLACE } from "../../src/renderer/sections";
 
 const ITEM = "order-save-banner" as ItemId;
 const image = (name: string): StoredImage => ({ blob: "0".repeat(64) as BlobHash, name });
@@ -98,13 +98,13 @@ describe("pageOf: the evidence", () => {
   it("draws an old item with no why and no evidence fields from what it has", () => {
     const page = pageOf(view({ why: null, shots: [shot("The banner.")], files: ["src/orders/OrderForm.tsx"] }), false);
     expect(page.why).toBeNull();
-    expect(page.evidence).toMatchObject({ lead: "shots", meta: "2 pictures · 1 file", none: null, parts: ["pictures", "files"], open: null, steps: null });
+    expect(page.evidence).toMatchObject({ meta: "2 pictures · 1 file", none: null, parts: ["pictures", "files"], open: null, steps: null });
     expect(page.evidence.files).toEqual([{ path: "src/orders/OrderForm.tsx", change: change("src/orders/OrderForm.tsx", 10, 2), listed: true, note: null, shownBy: null, excerpts: [], tests: [] }]);
   });
 
   it("says why nothing shows an item that has none of the four kinds, and keeps its file rows", () => {
     const page = pageOf(view({ noEvidence: "The harness can't fail a request.", files: ["src/pages/Dashboard.tsx"] }), false);
-    expect(page.evidence).toMatchObject({ lead: null, none: "The harness can't fail a request.", parts: ["files"], meta: "1 file", open: null });
+    expect(page.evidence).toMatchObject({ none: "The harness can't fail a request.", parts: ["files"], meta: "1 file", open: null });
     expect(pageOf(view({ files: ["src/pages/Dashboard.tsx"] }), false).evidence.none).toBe("Nothing shows this item.");
   });
 
@@ -112,19 +112,24 @@ describe("pageOf: the evidence", () => {
     const all = { shots: [shot("The banner.")], steps, excerpts: [excerpt(FILES[0]!)], tests: [test(FILES[1]!)], files: FILES };
     const lead = (evidenceLead: ItemContent<StoredImage>["evidenceLead"]) => {
       const { evidence } = pageOf(view({ ...all, evidenceLead }), false);
-      return [evidence.lead, evidence.parts.join(" "), evidence.open];
+      return [evidence.parts.join(" "), evidence.open];
     };
-    expect(lead("shots")).toEqual(["shots", "pictures steps files", null]);
-    expect(lead("steps")).toEqual(["steps", "steps pictures files", null]);
-    expect(lead("code")).toEqual(["code", "files pictures steps", FILES[0]]);
-    expect(lead("tests")).toEqual(["tests", "files pictures steps", FILES[1]]);
+    expect(lead("shots")).toEqual(["pictures steps files", null]);
+    expect(lead("steps")).toEqual(["steps pictures files", null]);
+    expect(lead("code")).toEqual(["files pictures steps", FILES[0]]);
+    expect(lead("tests")).toEqual(["files pictures steps", FILES[1]]);
     // With no choice, the page leads with the first kind the item has, in the order shots, code, tests and steps.
-    expect(lead(null)).toEqual(["shots", "pictures steps files", null]);
-    expect(pageOf(view({ tests: [test(FILES[1]!)], steps, files: FILES }), false).evidence).toMatchObject({ lead: "tests", parts: ["files", "steps"], open: FILES[1] });
+    expect(lead(null)).toEqual(["pictures steps files", null]);
+    expect(pageOf(view({ tests: [test(FILES[1]!)], steps, files: FILES }), false).evidence).toMatchObject({ parts: ["files", "steps"], open: FILES[1] });
   });
 
   it("follows the first kind the item has when its lead names a kind it no longer has", () => {
-    expect(pageOf(view({ evidenceLead: "shots", tests: [test(FILES[1]!)], files: FILES }), false).evidence).toMatchObject({ lead: "tests", open: FILES[1] });
+    expect(pageOf(view({ evidenceLead: "shots", tests: [test(FILES[1]!)], files: FILES }), false).evidence).toMatchObject({ parts: ["files"], open: FILES[1] });
+    // Code named and gone, with pictures and steps: the pictures lead, and no row starts open.
+    expect(pageOf(view({ evidenceLead: "code", steps, shots: [shot("The banner.")], files: FILES }), false).evidence).toMatchObject({ parts: ["pictures", "steps", "files"], open: null });
+    // Steps named and gone: the first kind the item has leads.
+    expect(pageOf(view({ evidenceLead: "steps", tests: [test(FILES[1]!)], shots: [shot("The banner.")], files: FILES }), false).evidence).toMatchObject({ parts: ["pictures", "files"], open: null });
+    expect(pageOf(view({ evidenceLead: "steps", excerpts: [excerpt(FILES[0]!)], files: FILES }), false).evidence).toMatchObject({ parts: ["files"], open: FILES[0] });
   });
 
   it("says what shows each file, a file no evidence names, and a file only an excerpt names", () => {
@@ -144,23 +149,50 @@ describe("pageOf: the evidence", () => {
       ["src/orders/Banner.tsx", false, "an excerpt", null, 1, 0],
     ]);
     expect(page.evidence.files[3]?.change).toBeNull();
-    expect(page.evidence.holds).toEqual(["excerpts", "tests"]);
+    expect(IN_FILE_ROWS).toEqual(["excerpts", "tests"]);
+  });
+
+  it("gives a listed file the review's diff no longer changes no line counts", () => {
+    const page = pageOf(view({ files: FILES }, { files: [{ path: FILES[0]!, change: change(FILES[0]!, 3, 1) }, { path: FILES[1]!, change: null }, { path: FILES[2]!, change: null }] }), false);
+    expect(page.evidence.files.map((row) => [row.path, row.listed, row.change?.added ?? null])).toEqual([
+      [FILES[0], true, 3],
+      [FILES[1], true, null],
+      [FILES[2], true, null],
+    ]);
   });
 
   it("counts the pictures by the sides they have, and the steps", () => {
     const half = { ...shot("New screen."), before: null };
-    expect(pageOf(view({ shots: [shot("The banner."), half], steps, tests: [test(FILES[1]!)], files: FILES }), false).evidence.meta).toBe("3 pictures · 2 steps · 1 test · 3 files");
+    const none = { ...shot("Lost."), before: null, after: null };
+    expect(pageOf(view({ shots: [shot("The banner."), half, none], steps, tests: [test(FILES[1]!)], files: FILES }), false).evidence.meta).toBe("3 pictures · 2 steps · 1 test · 3 files");
+    expect(pageOf(view({ shots: [none], files: FILES }), false).evidence.meta).toBe("3 files");
   });
 
-  it("draws pictures for the reason an item has none, and the more pictures for a dive in them", () => {
-    expect(pageOf(view({ noShots: "Motion shows nothing in a still." }), false).evidence).toMatchObject({ parts: ["pictures"], first: null, reason: "Motion shows nothing in a still.", showMore: false });
+  it("draws pictures for the reason an item with other evidence has none, and the more pictures for a dive in them", () => {
+    expect(pageOf(view({ noShots: "Motion shows nothing in a still.", steps }), false).evidence).toMatchObject({ parts: ["steps", "pictures"], first: null, reason: "Motion shows nothing in a still.", showMore: false });
     expect(pageOf(view({ shots: [shot("The banner.")] }, { dives: [landed(1, "shots")] }), false).evidence).toMatchObject({ parts: ["pictures"], more: [], showMore: true });
+  });
+
+  it("says once that nothing shows an item, with no Pictures part for its reason unless a dive sits in the pictures", () => {
+    const bare = { noEvidence: "The harness can't fail a request.", noShots: "Nothing on screen changes.", files: FILES };
+    expect(pageOf(view(bare), false).evidence).toMatchObject({ none: "The harness can't fail a request.", parts: ["files"] });
+    expect(pageOf(view(bare, { dives: [landed(1, "shot")] }), false).evidence).toMatchObject({ none: "The harness can't fail a request.", parts: ["pictures", "files"], reason: "Nothing on screen changes." });
+    expect(pageOf(view(bare, { dives: [landed(1, "shots")] }), false).evidence.parts).toEqual(["pictures", "files"]);
   });
 
   it("keeps a part alive for its dive alone", () => {
     expect(pageOf(view({}, { dives: [landed(1, "steps")] }), false).evidence.parts).toEqual(["steps"]);
     expect(pageOf(view({}, { dives: [landed(1, "tests")] }), false).evidence.parts).toEqual(["files"]);
+    expect(pageOf(view({}, { dives: [landed(1, "excerpts")] }), false).evidence.parts).toEqual(["files"]);
+    expect(pageOf(view({}, { dives: [landed(1, "files")] }), false).evidence.parts).toEqual(["files"]);
     expect(pageOf(view({}, { dives: [landed(1, "shot")] }), false).evidence.parts).toEqual(["pictures"]);
+  });
+
+  it("draws the blocks every item has for a dive in them on an item with nothing for them", () => {
+    const page = pageOf(view({ why: null }, { dives: [landed(1, "evidence"), landed(2, "why")] }), false);
+    expect(page.why).toBeNull();
+    expect(page.evidence).toMatchObject({ none: "Nothing shows this item.", parts: [] });
+    expect(page.gone).toEqual([]);
   });
 });
 
@@ -199,6 +231,17 @@ describe("pageOf: Needs you and Also on file", () => {
     expect(pageOf(view({ arch: { caption: null, before: null, after: null } }), false).onFile).toEqual([]);
   });
 
+  it("keeps a row for a dive in how it got here or how it fits together on an item with nothing for them", () => {
+    expect(pageOf(view({}, { dives: [landed(1, "history"), asking(2, "arch")] }), false).onFile).toEqual([
+      { id: "history", heading: "How it got here", preview: "1 dive", empty: true, asking: false },
+      { id: "arch", heading: "How it fits together", preview: "1 dive · 1 waiting on you", empty: true, asking: true },
+    ]);
+  });
+
+  it("draws the rows of Also on file in the order of FOLD_SECTIONS, which are the sections PLACE puts on file", () => {
+    expect(SECTION_IDS.filter((id) => PLACE[id] === "on file")).toEqual([...FOLD_SECTIONS]);
+  });
+
   it("keeps a row the item gives nothing for while a dive or a comment is in it, and counts them", () => {
     const page = pageOf(view({ cons: ["No end-to-end test fails a save."] }, { dives: [landed(1, "risk"), landed(2, "risk", 1), asking(3, "ruling")], chains: [chain(1, on("weigh")), chain(2, on("risk"))] }), false);
     expect(page.onFile).toEqual([
@@ -211,6 +254,32 @@ describe("pageOf: Needs you and Also on file", () => {
   it("keeps no evidence part alive for a comment, so the comment shows at the top of Comments", () => {
     const page = pageOf(view({}, { chains: [chain(1, on("shot")), chain(2, on("steps"))] }), false);
     expect(page.evidence.parts).toEqual([]);
+    expect(page.gone).toEqual([1, 2]);
+  });
+});
+
+describe("pageOf: the chains whose section is gone", () => {
+  const fromDiff = (n: number): ChainView => chain(n, { kind: "diff", item: ITEM, diff: { file: FILES[0]!, side: "new", line: 1 }, quote: "keeps the form" } as unknown as ChainAnchor);
+
+  it("finds a chain gone only when the page draws none of its section", () => {
+    const item = view(
+      { shots: [shot("The banner.")], files: FILES, excerpts: [excerpt(FILES[0]!)] },
+      { chains: [chain(1, on("needs")), chain(2, on("shots")), chain(3, on("shot")), chain(4, on("excerpts")), chain(5, on("tests")), chain(6, on("risk")), chain(7, { kind: "item", item: ITEM }), fromDiff(8)] },
+    );
+    // Needs you is gone with no question, and the more pictures with one pair. A comment keeps its row of Also on file.
+    expect(pageOf(item, false).gone).toEqual([1, 2]);
+  });
+
+  it("finds the excerpts, the tests, the files and the diff gone with the files' part", () => {
+    const item = view({}, { chains: [chain(1, on("excerpts")), chain(2, on("tests")), chain(3, on("files")), fromDiff(4), chain(5, on("summary")), chain(6, on("why")), chain(7, on("evidence"))] });
+    expect(pageOf(item, false).gone).toEqual([1, 2, 3, 4]);
+  });
+
+  it("draws Comments on a settled review for a gone chain, and lists it in the outline", () => {
+    const settled = pageOf(view({}, { chains: [chain(1, on("needs"))] }), true);
+    expect([settled.gone, settled.comments, settled.outline.at(-1)?.label]).toEqual([[1], true, "Comments"]);
+    const none = pageOf(view({}, { chains: [chain(1, on("summary"))] }), true);
+    expect([none.gone, none.comments, none.outline.at(-1)?.label]).toEqual([[], false, "Also on file"]);
   });
 });
 

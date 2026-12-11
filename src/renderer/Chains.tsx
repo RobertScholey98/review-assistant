@@ -694,16 +694,17 @@ const WHOLE = {
 
 /**
  * Comments: each chain about the whole item or the whole review as a card, then a box that starts a new one. A settled
- * review shows its chains here and no box, and leaves the section out when there are none.
+ * review shows its chains here and no box. `shown` says whether the section is drawn: on an item, `pageOf` says, since a
+ * chain whose section is gone sits at its top. The review's Comments is drawn while it is open or has chains.
  */
-function WholeComments({ about, chains: all }: { about: Extract<ChainAnchor, { readonly kind: "item" | "review" }>; chains: readonly ChainView[] }) {
+function WholeComments({ about, chains: all, shown }: { about: Extract<ChainAnchor, { readonly kind: "item" | "review" }>; chains: readonly ChainView[]; shown?: boolean }) {
   const chains = useContext(ChainContext);
   if (chains === null) return null;
   const whole = all.filter((chain) => aboutWhole(chain.anchor));
-  if (chains.settled && whole.length === 0) return null;
+  if (!(shown ?? (!chains.settled || whole.length > 0))) return null;
   const words = WHOLE[about.kind];
   return (
-    <Section heading="Comments" note={chains.settled ? undefined : words.note} data-comments={about.kind} data-no-dive>
+    <Section heading="Comments" note={chains.settled ? (whole.length === 0 ? "A comment on a section the page no longer draws sits here." : undefined) : words.note} data-comments={about.kind} data-no-dive>
       {whole.length > 0 && (
         <ul className="grid min-w-0 gap-2" data-comments-list>
           {whole.map((chain) => (
@@ -720,9 +721,9 @@ function WholeComments({ about, chains: all }: { about: Extract<ChainAnchor, { r
   );
 }
 
-/** The foot of the item's content, after the folds and before Threads: the chains about the whole item, and a box for a new one. */
-export function CommentsFoot({ item }: { item: ItemView }) {
-  return <WholeComments about={{ kind: "item", item: item.id }} chains={item.chains} />;
+/** The item's Comments, after Also on file and before Threads: the chains about the whole item, and a box for a new one. `shown` is `pageOf`'s word on whether it is drawn. */
+export function CommentsFoot({ item, shown }: { item: ItemView; shown: boolean }) {
+  return <WholeComments about={{ kind: "item", item: item.id }} chains={item.chains} shown={shown} />;
 }
 
 /**
@@ -824,29 +825,38 @@ function textsIn(section: Element): Text[] {
 /** Where a chain on a selection wants to sit, in viewport pixels, the words it quotes when the page draws them, and whether its section is gone. */
 type Want = { readonly top: number; readonly quote: Range | null; readonly gone: boolean };
 
+/** Whether the page lays an element out. A hidden one has no box, and its top reads as if it sat above the page. */
+const laidOut = (el: Element): boolean => el.getClientRects().length > 0;
+
 /**
  * Where each chain on a selection in one section wants to sit: level with the first line of its words while the
  * section draws them, or else at the section's top. A section can be drawn in several places, as the code and tests are
- * in each file's row, so its words are read across all of them, once for every chain in it. A section drawn nowhere sits
- * at the top of the block that holds it while that block is shut, and at the top of Comments when nothing holds it.
+ * in each file's row, so its words are read across all of them, once for every chain in it. A section held in the rows
+ * of the files has its top at the top of the files, since a row that is shut draws none of it. A chain in `gone`, whose
+ * section the page doesn't draw, sits at the top of Comments.
  */
-function wantsIn(root: HTMLElement, id: SectionId, abouts: readonly (readonly [ChainN, SelectionAnchor])[]): [ChainN, Want][] {
-  const nodes = [...root.querySelectorAll(`[data-section="${id}"]`)];
-  const holder = nodes[0] ?? root.querySelector(`[data-section-holds~="${id}"]`);
-  const gone = holder === null;
-  const top = (holder ?? root.querySelector("[data-comments]") ?? root).getBoundingClientRect().top;
-  if (nodes.length === 0) return abouts.map(([n]) => [n, { top, quote: null, gone }]);
+function wantsIn(root: HTMLElement, id: SectionId, abouts: readonly (readonly [ChainN, SelectionAnchor])[], gone: ReadonlySet<ChainN>): [ChainN, Want][] {
+  const comments = (root.querySelector("[data-comments]") ?? root).getBoundingClientRect().top;
+  const nodes = [...root.querySelectorAll(`[data-section="${id}"]`)].filter(laidOut);
+  const holder = [...root.querySelectorAll(`[data-section-holds~="${id}"]`)].find(laidOut) ?? nodes[0] ?? null;
+  const top = holder?.getBoundingClientRect().top ?? comments;
+  const here = abouts.filter(([n]) => !gone.has(n));
+  const away: [ChainN, Want][] = abouts.filter(([n]) => gone.has(n)).map(([n]) => [n, { top: comments, quote: null, gone: true }]);
+  if (nodes.length === 0) return [...away, ...here.map(([n]): [ChainN, Want] => [n, { top, quote: null, gone: false }])];
   const texts = nodes.flatMap(textsIn);
   const index = indexWords(texts.map((text) => text.data));
-  return abouts.map(([n, about]) => {
-    const hit = about.kind === "section" ? findQuote(index, about.quote) : null;
-    const [first, last] = hit === null ? [undefined, undefined] : [texts[hit.start.text], texts[hit.end.text]];
-    if (hit === null || first === undefined || last === undefined) return [n, { top, quote: null, gone }];
-    const range = document.createRange();
-    range.setStart(first, hit.start.offset);
-    range.setEnd(last, hit.end.offset + 1);
-    return [n, { top: (range.getClientRects()[0] ?? range.getBoundingClientRect()).top, quote: range, gone }];
-  });
+  return [
+    ...away,
+    ...here.map(([n, about]): [ChainN, Want] => {
+      const hit = about.kind === "section" ? findQuote(index, about.quote) : null;
+      const [first, last] = hit === null ? [undefined, undefined] : [texts[hit.start.text], texts[hit.end.text]];
+      if (hit === null || first === undefined || last === undefined) return [n, { top, quote: null, gone: false }];
+      const range = document.createRange();
+      range.setStart(first, hit.start.offset);
+      range.setEnd(last, hit.end.offset + 1);
+      return [n, { top: (range.getClientRects()[0] ?? range.getBoundingClientRect()).top, quote: range, gone: false }];
+    }),
+  ];
 }
 
 /** Whether the margin fits beside the page, and how far the page moves for it, from the width of the pane's column. */
@@ -900,6 +910,7 @@ export function ChainLayer({
   onShowWhole,
   onItem,
   onShift,
+  gone,
   ref,
   children,
 }: {
@@ -925,9 +936,13 @@ export function ChainLayer({
    * setter that stays the same.
    */
   onShift: (shift: PageShift) => void;
+  /** The chains whose section the page doesn't draw, from `pageOf`, which sit at the top of Comments. */
+  gone: readonly ChainN[];
   ref?: Ref<ChainHandle>;
   children: ReactNode;
 }) {
+  const goneNow = useRef<ReadonlySet<ChainN>>(new Set());
+  goneNow.current = new Set(gone);
   const frame = useRef<HTMLDivElement>(null);
   const settled = review.review.settledAt !== null;
   const marked = item.chains.flatMap((chain) => (aboutWhole(chain.anchor) ? [] : [{ chain, about: chain.anchor }]));
@@ -1150,7 +1165,7 @@ export function ChainLayer({
       const id = chainSection(about);
       bySection.set(id, [...(bySection.get(id) ?? []), [chain.n, about]]);
     }
-    const wants = new Map([...bySection].flatMap(([id, abouts]) => wantsIn(root, id, abouts)));
+    const wants = new Map([...bySection].flatMap(([id, abouts]) => wantsIn(root, id, abouts, goneNow.current)));
     quotes.current = new Map([...wants].flatMap(([n, want]) => (want.quote === null ? [] : [[n, want.quote] as const])));
     // In the margin each chain is as tall as its card or marker was drawn. One not drawn yet counts as a marker, and the
     // measure after it is drawn stacks it by its own height.

@@ -170,6 +170,13 @@ describe("Copy all", () => {
     );
   });
 
+  it("names a chain on the why, the evidence or the steps by the section's heading", () => {
+    const on = (n: number, at: SectionId) => listed(n, section(TOKENS, at, "the words"), "open", [comment(1, "Why?")]);
+    const three = { ...REVIEW, chains: [], itemChains: [on(10, "why"), on(11, "evidence"), on(12, "steps")] };
+    expect(commentGroups(three, "all")[0]?.rows.map((row) => row.about)).toEqual(["Under Why it is done this way", "Under Evidence", "Under See it yourself"]);
+    expect(copyText(three, "all")).toContain("Colours come from tokens\n\nUnder See it yourself:\n> the words");
+  });
+
   it("quotes words with Windows line ends one line at a time", () => {
     const crlf = { ...REVIEW, chains: [], itemChains: [listed(8, section(TOKENS, "risk", "one\r\ntwo"), "open", [comment(1, "Both?")])] };
     expect(copyText(crlf, "all")).toBe("Colours come from tokens\n\nUnder What it costs:\n> one\n> two\n\nCommented:\nBoth?\n");

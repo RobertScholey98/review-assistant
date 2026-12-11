@@ -305,7 +305,7 @@ export class Dives {
     } else if (from.kind === "diff") {
       const { lines } = from.diff;
       if (lines !== null && lines.from > lines.to) return fail("usage", `a dive's lines run from the first to the last, and ${lines.from} is after ${lines.to}`);
-      // A diff belongs to no section of the item, so its dives land under Files, beside the item's own files.
+      // A diff belongs to no section of the item, so its dives land under The files, beside the item's own files.
       anchor = { item: from.item, section: "files", parent: null, quote: from.quote, diff: from.diff, againOf: null };
     } else {
       anchor = { item: from.item, section: from.section, parent: null, quote: from.quote, diff: null, againOf: null };

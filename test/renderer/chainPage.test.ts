@@ -215,6 +215,18 @@ describe("chainSection", () => {
     expect(chainSection({ kind: "section", item, section: "risk", quote: "x" })).toBe("risk");
     expect(chainSection({ kind: "diff", item, diff: { file: "src/a.ts", lines: null }, quote: "x" })).toBe("files");
   });
+
+  it("keeps the why, the evidence and the steps as the sections they were made in", () => {
+    for (const section of ["why", "evidence", "steps"] as const) expect(chainSection({ kind: "section", item, section, quote: "x" })).toBe(section);
+  });
+});
+
+describe("startedLine", () => {
+  it("names the why, the evidence and the steps by the headings the page gives them", () => {
+    expect(startedLine("request", "why", "margin")).toBe("Comment added. Its card sits by Why it is done this way.");
+    expect(startedLine("request", "evidence", "markers")).toBe("Comment added. Its marker sits by Evidence.");
+    expect(startedLine("ask", "steps", "margin")).toBe("Question asked. Its card sits by See it yourself.");
+  });
 });
 
 describe("chainName", () => {

@@ -104,6 +104,11 @@ describe("rulesOf", () => {
     expect(said(measures(), "why")).toEqual([["why", true, "the why runs 62 characters a line, against 55 to 80"]]);
     expect(said(measures({ why: { lines: [84, 90, 30] } }), "why")).toEqual([["why", false, "the why runs 84 to 90 characters a line, against 55 to 80"]]);
     expect(said(measures({ why: null }), "why")).toEqual([["why", false, "the page has no why"]]);
+    // A full line that runs short fails, though the last line may be as short as it likes.
+    expect(said(measures({ why: { lines: [70, 40, 12] } }), "why")).toEqual([["why", false, "the why runs 40 to 70 characters a line, against 55 to 80"]]);
+    // A why of one line is held only to the most a line may run.
+    expect(said(measures({ why: { lines: [30] } }), "why")).toEqual([["why", true, "the why runs 30 characters a line, against 55 to 80"]]);
+    expect(said(measures({ why: { lines: [86] } }), "why")).toEqual([["why", false, "the why runs 86 characters a line, against 55 to 80"]]);
   });
 
   it("fails a first screen with six font sizes, and a page that scrolls sideways", () => {

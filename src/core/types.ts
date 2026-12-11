@@ -292,6 +292,9 @@ export const NOT_WRITTEN = Object.freeze({
   sections: Object.freeze([]),
 } as const) satisfies Partial<ItemContent<never>>;
 
+/** What Evidence says of an item with none of the four kinds that gives no reason. */
+export const NO_EVIDENCE = "Nothing shows this item.";
+
 /** Whether an item has each kind of evidence it can lead with. */
 export const HAS_EVIDENCE: Readonly<Record<EvidenceKind, (c: ItemContent<unknown>) => boolean>> = {
   shots: (c) => c.shots.length > 0,
@@ -644,7 +647,7 @@ type DiveCommon = {
   readonly parent: DiveN | null;
   /** The words the user selected. */
   readonly quote: string;
-  /** Where in the review's diff they selected them, for a dive started from a diff, which lands under Files. */
+  /** Where in the review's diff they selected them, for a dive started from a diff, which lands under The files. */
   readonly diff: DiveSpot | null;
   /** The stale dive this one asks again. */
   readonly againOf: DiveN | null;
