@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FOLD_SECTIONS, SECTION_IDS, type BlobHash, type ChainAnchor, type ChainN, type ChainView, type ChapterN, type DiveN, type DiveView, type FileChange, type ItemContent, type ItemId, type ItemView, type SectionId, type Shot, type StoredImage, type ThreadN } from "../../src/core/types";
-import { IN_FILE_ROWS, pageOf, PLACE } from "../../src/renderer/sections";
+import { IN_FILE_ROWS, pageOf, plainHeading, PLACE } from "../../src/renderer/sections";
 
 const ITEM = "order-save-banner" as ItemId;
 const image = (name: string): StoredImage => ({ blob: "0".repeat(64) as BlobHash, name });
@@ -415,3 +415,11 @@ describe("pageOf: the sections the agent added", () => {
     expect(page.outline.slice(4, 7).map((entry) => entry.target)).toEqual(['[data-section="page:change"]', '[data-section="risk"]', '[data-section="page:where"]']);
   });
 });
+
+  it("names an added section in plain text without the backticks of a code span in its title, as a sentence or a notice says it", () => {
+    const sections: ItemContent<StoredImage>["sections"] = [{ type: "Note", key: "where", title: "Where `errors.ts` sits", text: "Here." }];
+    expect(pageOf(view({ sections }), false).added[0]?.heading).toBe("Where `errors.ts` sits");
+    expect(plainHeading("page:where", sections)).toBe("Where errors.ts sits");
+    expect(plainHeading("page:gone", sections)).toBe("a section the agent added");
+    expect(plainHeading("risk", sections)).toBe("What it costs");
+  });

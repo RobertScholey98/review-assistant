@@ -7,7 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Hint } from "@/components/ui/tooltip";
 import { cn } from "cn";
 import { CHAIN_STATE_LABEL } from "../core/machines";
-import { sectionHeading, type AddedSection, type ChainAnchor, type ChainN, type ChainView, type DisposableThread, type ItemId, type ItemView, type ReviewView, type RoundN, type SectionId, type UserAction } from "../core/types";
+import { type AddedSection, type ChainAnchor, type ChainN, type ChainView, type DisposableThread, type ItemId, type ItemView, type ReviewView, type RoundN, type SectionId, type UserAction } from "../core/types";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import { commentDraftsOf } from "./chainDrafts";
@@ -52,6 +52,7 @@ import { useSay } from "./hooks";
 import { Markdown } from "./Markdown";
 import { failedTitle, NEWS_MS, type Notice } from "./notice";
 import { Section } from "./page";
+import { plainHeading } from "./sections";
 import { RetryButton } from "./Rounds";
 import { CHAIN_LOOK, ChainStateTag, TONE_TEXT } from "./status";
 import type { Act } from "./Threads";
@@ -111,7 +112,7 @@ type ChainHost = {
 async function beginChain(host: ChainHost, about: ChainAnchor, text: string, as: Press): Promise<{ readonly refused: string } | { readonly chain: ChainN }> {
   const result = await host.api[pressWords(as).starts](host.review.review.id, { about, text });
   if (!result.ok) return { refused: result.error.message };
-  host.say(startedLine(as, about.kind === "section" || about.kind === "diff" ? sectionHeading(chainSection(about), host.sections) : null, host.layout()));
+  host.say(startedLine(as, about.kind === "section" || about.kind === "diff" ? plainHeading(chainSection(about), host.sections) : null, host.layout()));
   host.refresh();
   return { chain: result.data.chain };
 }

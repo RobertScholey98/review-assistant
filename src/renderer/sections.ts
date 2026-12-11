@@ -117,6 +117,9 @@ export type ItemPageView = {
 /** The attribute a section of the page is found by: by the dive layer, to place a selection, and by the verify scripts. */
 export const sectionAttr = (id: SectionId): { readonly "data-section": SectionId } => ({ "data-section": id });
 
+/** What a section is called where it shows as plain text, as a sentence or a notice does: an added section's title without its backticks. */
+export const plainHeading = (id: SectionId, sections: readonly AddedSection[] | null): string => plainProse(sectionHeading(id, sections));
+
 const count = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 const parts = (...all: readonly (string | null)[]): string | null => all.filter((part) => part !== null).join(" · ") || null;
 /** "an excerpt" for one, "2 excerpts" for more, null for none. */
