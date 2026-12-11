@@ -317,8 +317,10 @@ try {
 
   step = "the top of an item";
   await openItem("colour-tokens");
-  same(await sections(), ["summary", "why", "evidence", "shot", "shots", "steps", "files", "excerpts", "tests", "needs", "risk", "weigh", "ruling", "threads"], "the item's sections, top to bottom");
-  same(await itemPage.locator("[data-section-heading]").allInnerTexts(), ["What it does", "Why it is done this way", "Evidence", "Needs you", "Also on file", "Comments", "Threads"], "the item's blocks, top to bottom");
+  // The item's agent added three sections: a BeforeAfter, a Costs that names two of the three costs, and a Ruling. They
+  // follow Needs you, and the costs the Costs leaves out stay in Also on file, in a row that is the section risk too.
+  same(await sections(), ["summary", "why", "evidence", "shot", "shots", "steps", "files", "excerpts", "tests", "needs", "page:change", "risk", "ruling", "risk", "weigh", "threads"], "the item's sections, top to bottom");
+  same(await itemPage.locator("[data-section-heading]").allInnerTexts(), ["What it does", "Why it is done this way", "Evidence", "Needs you", "The dark theme", "What it costs", "What you ruled", "Also on file", "Comments", "Threads"], "the item's blocks, top to bottom");
   if (!(await itemPage.locator("[data-item-summary]").innerText()).startsWith("On main the stylesheet had a variable per colour")) throw new Error(`the summary reads "${await itemPage.locator("[data-item-summary]").innerText()}"`);
   if (!(await itemPage.locator("[data-item-why]").innerText()).startsWith("The user ruled that the dark theme comes from the tokens")) throw new Error(`the why reads "${await itemPage.locator("[data-item-why]").innerText()}"`);
   await drawn('[data-item-page] [data-section="shot"] [data-shot="0"]', "the first screenshot pair");
@@ -337,14 +339,13 @@ try {
   same(
     await folds(),
     [
-      ["risk", "shut", "3 costs"],
+      ["risk", "shut", "1 cost"],
       ["weigh", "shut", "2 reasons"],
-      ["ruling", "shut", "2 quotes · 2 decided without a ruling"],
     ],
-    "the item's rows of Also on file on first sight",
+    "the item's rows of Also on file on first sight, with What you ruled and two costs drawn in the sections the agent added",
   );
   if ((await section("arch").count()) + (await section("history").count()) !== 0) throw new Error("a row with nothing in it shows");
-  if ((await itemPage.locator('[data-section="risk"] li, [data-quote], [data-test], [data-excerpt]').count()) !== 0) throw new Error("a shut row or file shows its body");
+  if ((await itemPage.locator('[data-section][data-fold] li, [data-section][data-fold] [data-quote], [data-test], [data-excerpt]').count()) !== 0) throw new Error("a shut row or file shows its body");
   same(
     await itemPage.locator("[data-file]").evaluateAll((all) => all.map((li) => [li.dataset.file, li.dataset.fileRow, li.querySelector("[data-lines]")?.textContent ?? null])),
     [
@@ -363,8 +364,8 @@ try {
   const controls = await riskToggle.getAttribute("aria-controls");
   same(
     [await riskToggle.evaluate((el) => el.tagName), await riskToggle.getAttribute("aria-expanded"), controls !== null && (await page.locator(`[id="${controls}"] li`).count()), await section("risk").locator("[data-fold-preview]").count()],
-    ["BUTTON", "true", 3, 0],
-    "the open row",
+    ["BUTTON", "true", 1, 0],
+    "the open row, which holds the one cost the agent's Costs section leaves out",
   );
   same(
     (await section("risk").locator("li").allInnerTexts()).slice(0, 2),
@@ -424,6 +425,9 @@ try {
 
   const archPreview = await section("arch").locator("[data-fold-preview]").innerText();
   if (archPreview !== "On main each page drew its own heading inside the card. Now the card owns its header and every page goes through it.") throw new Error(`the diagram's row says "${archPreview}"`);
+  step = "a shut row's button";
+  same(await buttonsNamed("How it fits together"), [[false, archPreview]], "the buttons named How it fits together");
+  say("a shut row's button is named by its heading alone, and the preview is its description");
   await toggle("arch");
   await section("arch").scrollIntoViewIfNeeded();
   await drawn('[data-section="arch"]', "the SVG diagram");
@@ -477,15 +481,10 @@ try {
   await page.locator("[data-viewer]").waitFor({ state: "detached" });
   say("the viewer draws the code in a screenshot's label and note, and its picture's alt text is one plain line");
 
+  // retry-with-backoff's agent draws How it got here in a section of its own, so the item has no row of it to read here.
+  // A shut row's button is read on card-own-header's diagram row above.
   await openItem("retry-with-backoff");
-  step = "a shut row's button";
-  same(
-    await buttonsNamed("How it got here"),
-    [[false, "An earlier commit on this branch retried forever; it was cut to three after the dashboard hung on a server that was down. · 1 earlier version"]],
-    "the buttons named How it got here",
-  );
-  say("a shut row's button is named by its heading alone, and the preview is its description");
-
+  step = "a branch that is ahead";
   await foot.locator('[data-thread][data-thread-work="ahead"]').waitFor();
   await foot.locator("[data-thread-files]").click();
   const branchFiles = await foot.locator("[data-branch-file]").evaluateAll((rows) => rows.map((r) => r.getAttribute("data-branch-file")));

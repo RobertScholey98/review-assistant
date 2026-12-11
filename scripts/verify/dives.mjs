@@ -140,9 +140,9 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   await openItem(DIVE_ITEM);
   same(await sidebarRow.getAttribute("data-status"), "approved", "the item's status before any dive");
   const firstCost = "Anything that still reads --indigo or --grey-700 gets nothing; no alias catches it.";
-  // The costs sit in a row of Also on file, which a dive needs open to select from.
-  if ((await section("risk").getAttribute("data-fold")) !== "open") await section("risk").locator("[data-fold-toggle]").click();
-  await section("risk").locator("li").first().waitFor();
+  // The item's agent added a Costs section that names the first costs, so they sit after Needs you with no row to open.
+  // It is the section risk, as the row of the other costs is, and comes first on the page.
+  await itemPage.locator('[data-added="Costs"] li').first().waitFor();
   const question = "In dark, the chart bars use the lighter indigo that was meant for text. Should charts have a token of their own?";
 
   // ---- 1. a real drag over a sentence under What it costs ----
