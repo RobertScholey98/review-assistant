@@ -26,11 +26,12 @@ function Kbd({ tone, disabled, children }: VariantProps<typeof kbdVariants> & { 
 
 /**
  * A send button with its key before it: 4 px off the button it presses and 12 px after the Cancel beside it, in a row
- * of 6 px gaps, so the key reads as the send's and never as Cancel's.
+ * of 6 px gaps, so the key reads as the send's and never as Cancel's. First in its row it has no Cancel to stand off,
+ * and the gap before the row sets it apart.
  */
 function SubmitKey({ shortcut = "Ctrl+Enter", disabled, children }: { shortcut?: string; disabled?: boolean; children: ReactElement }) {
   return (
-    <span className="ml-1.5 flex items-center gap-1" data-submit-key>
+    <span className="ml-1.5 flex items-center gap-1 first:ml-0" data-submit-key>
       <Kbd disabled={disabled}>{shortcut}</Kbd>
       {children}
     </span>

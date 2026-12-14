@@ -16,7 +16,7 @@ import type { Side } from "./Viewer";
 /**
  * A screenshot pair as the design draws it: before and after side by side in one block of a capped width, each a press
  * that shows it in the panel, with the label and the note beside the pair. Where the block is too narrow to keep the
- * words beside it, they go under it, and the two pictures stay side by side.
+ * words beside it, they go under it, and the two pictures stay side by side, narrowed to the column where it is narrower than the pair.
  */
 function ShotPair({ api, shot, index, viewing, onOpen, base, tip }: { api: Api; shot: Shot<StoredImage>; index: number; viewing: Side | null; onOpen: (index: number, side: Side, from: HTMLElement) => void; base: string; tip: string }) {
   const label = plainProse(shot.label);
@@ -45,7 +45,7 @@ function ShotPair({ api, shot, index, viewing, onOpen, base, tip }: { api: Api; 
   };
   return (
     <div className="@container min-w-0" data-shot={index}>
-      <div className="grid min-w-0 gap-3 @pair:flex @pair:items-start">
+      <div className="grid min-w-0 grid-cols-1 gap-3 @pair:flex @pair:items-start">
         <div className="flex w-pair max-w-full min-w-0 flex-none gap-2" data-shot-pair>
           {figure("before")}
           {figure("after")}

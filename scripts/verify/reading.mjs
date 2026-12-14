@@ -330,21 +330,20 @@ async function commentInRow(w) {
   const card = w.page.locator(`[data-chain-margin] [data-margin-chain="${chain.n}"]`);
   await card.waitFor({ timeout: 5000 });
   await w.settled();
-  const read = () =>
-    w.page.evaluate(
-      ([n, file, words]) => {
-        const top = (el) => Math.round(el.getBoundingClientRect().top);
-        const card = document.querySelector(`[data-margin-chain="${n}"]`);
-        const caption = [...document.querySelectorAll(`[data-item-page] [data-file="${file}"] [data-excerpt] p`)].find((p) => p.textContent.includes(words));
-        return {
-          quote: caption === undefined ? null : top(card) - Math.round(caption.getClientRects()[0].top),
-          files: top(card) - top(document.querySelector("[data-item-page] [data-section-holds]")),
-          frame: top(card) - top(document.querySelector("[data-item-page]")),
-          at: document.querySelector(`[data-chain-marker="${n}"]`)?.dataset.markerAt ?? null,
-        };
-      },
-      [chain.n, x.file, words],
-    );
+  // The quote is measured at its words' first line, as the margin places a card, and not at the caption's box, whose
+  // line height puts its top above the words.
+  const read = async () => ({
+    quote: await cardFromQuote(w, chain.n, `[data-file="${x.file}"] [data-excerpt]`, words),
+    ...(await w.page.evaluate((n) => {
+      const top = (el) => Math.round(el.getBoundingClientRect().top);
+      const card = document.querySelector(`[data-margin-chain="${n}"]`);
+      return {
+        files: top(card) - top(document.querySelector("[data-item-page] [data-section-holds]")),
+        frame: top(card) - top(document.querySelector("[data-item-page]")),
+        at: document.querySelector(`[data-chain-marker="${n}"]`)?.dataset.markerAt ?? null,
+      };
+    }, chain.n)),
+  });
   const open = await until(read, (r) => r.quote === 0 && r.frame >= 0, "the card level with its quote in the open row");
   await w.shot();
   await row.locator("[data-file-toggle]").click();
@@ -1920,9 +1919,7 @@ const SCENARIOS = [
   { slug: "light", rules: ITEM_RULES, scheme: "light", run: light },
   { slug: "narrow", rules: ITEM_RULES, width: 1280, run: narrow },
   { slug: "needs-jump", rules: ["sideways"], run: needsJump },
-  // A screenshot pair keeps its own width, wider than the 380 px column the viewer leaves at 1,100 px, so this row holds
-  // the item bar to fitting whole and leaves the page's sideways rule to the rows that read the page.
-  { slug: "needs-narrow", rules: [], width: 1100, run: needsNarrow },
+  { slug: "needs-narrow", rules: ["sideways"], width: 1100, run: needsNarrow },
   { slug: "needs-dismiss", rules: ["sideways"], scheme: "light", width: 1280, run: needsDismiss },
   { slug: "needs-guards", rules: ["sideways"], run: needsGuards },
   { slug: "question-sections", rules: ["sizes", "sideways"], run: questionSections },
