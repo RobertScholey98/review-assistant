@@ -53,6 +53,12 @@ describe("parseWorkingCopy", () => {
       arch: null,
       shots: [],
       noShots: null,
+      why: null,
+      steps: null,
+      evidenceLead: null,
+      noEvidence: null,
+      fileNotes: {},
+      sections: [],
       files: ["src/colors.css"],
     });
     expect(copy.warnings).toEqual([]);
@@ -227,6 +233,145 @@ describe("a reading order in review.json", () => {
   });
 });
 
+describe("a PR description in review.json", () => {
+  const SUMMARY: ReviewSummary = { id: REVIEW, projectId: "p_000000000000" as never, title: "Storefront", base: "main", tip: "ui/refresh", createdAt: "t", settledAt: null };
+  const PR = { title: "Name each colour for its job", body: "Each colour token is named for what it does, so a theme swaps them in one place.\n\n- Checked with `npm test`." };
+  const copyWith = (pr: unknown): Record<string, WireFile> => ({ "review.json": manifest(pr === undefined ? {} : { pr }), "items/colours/item.json": item() });
+  const warnings = (pr: unknown) => parsed(copyWith(pr)).warnings.map((w) => [w.code, w.severity, w.file, w.pointer, w.message]);
+
+  it("is kept as written inside, trimmed at its ends, and is null when review.json gives none", () => {
+    expect(parsed(copyWith({ title: `  ${PR.title} `, body: `\n${PR.body}\n\n` })).pr).toEqual(PR);
+    expect(parsed(copyWith(undefined)).pr).toBeNull();
+    expect(warnings(PR)).toEqual([]);
+  });
+
+  it("refuses a title with a line break, an empty part and a field it doesn't know", () => {
+    const refused = (pr: unknown) => {
+      const result = parseWorkingCopy(copyWith(pr), REVIEW);
+      return result.ok ? [] : result.issues.map((i) => [i.code, i.file, i.pointer, i.message]);
+    };
+    expect(refused({ ...PR, title: "Name each colour\nfor its job" })).toEqual([["invalid_manifest", "review.json", "/pr/title", "the title is one line; put the rest in body"]]);
+    expect(refused({ ...PR, body: "   " }).map(([code, , pointer]) => [code, pointer])).toEqual([["invalid_manifest", "/pr/body"]]);
+    expect(refused({ title: PR.title }).map(([code, , pointer]) => [code, pointer])).toEqual([["invalid_manifest", "/pr/body"]]);
+    expect(refused({ ...PR, url: "https://example.com" }).map(([code]) => code)).toEqual(["invalid_manifest"]);
+  });
+
+  it("warns over_limit past 72 characters of title and 150 words of body, and takes the description", () => {
+    const title = "t".repeat(73);
+    const body = Array.from({ length: 151 }, () => "word").join(" ");
+    expect(warnings({ title: "t".repeat(72), body: Array.from({ length: 150 }, () => "word").join(" ") })).toEqual([]);
+    expect(warnings({ title, body })).toEqual([
+      ["over_limit", "warning", "review.json", "/pr/title", "the PR title is 73 characters, over the limit of 72; cut it"],
+      ["over_limit", "warning", "review.json", "/pr/body", "the PR body is 151 words, over the limit of 150; say what the branch does and why, then how it was checked"],
+    ]);
+    expect(parsed(copyWith({ title, body })).pr).toEqual({ title, body });
+  });
+
+  it("counts no word of fenced code, and checks the rest against the voice rules", () => {
+    const fenced = `One line of prose.\n\n\`\`\`\n${Array.from({ length: 200 }, () => "code").join(" ")}\n\`\`\``;
+    expect(warnings({ title: "A title", body: fenced })).toEqual([]);
+    expect(warnings({ title: "We leverage colours", body: "A tapestry of `tokens`." }).map(([code, , , pointer]) => [code, pointer])).toEqual([
+      ["style", "/pr/title"],
+      ["style", "/pr/body"],
+    ]);
+  });
+
+  it("is written into review.json by a pull, and left out when there is none", () => {
+    const source = parsed(copyWith(PR));
+    const files = emitWorkingCopy({ review: SUMMARY, chapters: source.chapters, order: ["colours" as ItemId], path: null, pr: PR, items: source.items });
+    expect(JSON.parse((files["review.json"] as { text: string }).text).pr).toEqual(PR);
+    expect(parsed(files).pr).toEqual(PR);
+    const none = emitWorkingCopy({ review: SUMMARY, chapters: source.chapters, order: ["colours" as ItemId], path: null, pr: null, items: source.items });
+    expect("pr" in JSON.parse((none["review.json"] as { text: string }).text)).toBe(false);
+  });
+});
+
+describe("an item's why, evidence and added sections", () => {
+  const steps = { setup: "npm run seed", do: ["Open the dashboard.", "Switch to dark."], see: "The cards keep their colours." };
+  const sections = [
+    { type: "Costs", key: "costs", cons: [1] },
+    { type: "Table", key: "names", title: "Old and new names", columns: ["Old", "New"], rows: [["--indigo", "--accent"]] },
+    { type: "Note", key: "aside", title: "One more thing", text: "The print stylesheet keeps its own colours." },
+  ];
+  const full = {
+    why: "Two greys one step apart read as one colour. A token per job stops a component picking a near miss.",
+    cons: ["Old names get nothing.", "No contrast test."],
+    steps,
+    evidenceLead: "steps",
+    noEvidence: null,
+    files: ["src/colors.css", "src/tokens.ts"],
+    fileNotes: { "src/tokens.ts": "Each token gets a name a component can import." },
+    sections,
+  };
+  const at = (fields: Record<string, unknown>) => issuesOf({ "review.json": manifest(), "items/colours/item.json": item(fields) }).map((i) => [i.code, i.pointer]);
+
+  it("reads each new key as written", () => {
+    const content = parsed({ "review.json": manifest(), "items/colours/item.json": item(full) }).items[0]?.content;
+    expect(content && [content.why, content.steps, content.evidenceLead, content.noEvidence, content.fileNotes, content.sections]).toEqual([
+      "Two greys one step apart read as one colour. A token per job stops a component picking a near miss.",
+      steps,
+      "steps",
+      null,
+      { "src/tokens.ts": "Each token gets a name a component can import." },
+      sections,
+    ]);
+  });
+
+  it("reads an item that leaves them out with each one empty", () => {
+    const content = parsed({ "review.json": manifest(), "items/colours/item.json": item() }).items[0]?.content;
+    expect(content && [content.why, content.steps, content.evidenceLead, content.noEvidence, content.fileNotes, content.sections]).toEqual([null, null, null, null, {}, []]);
+  });
+
+  it("refuses a fourth section, at the list", () => {
+    expect(at({ ...full, sections: [...sections, { type: "Points", key: "more", title: "More", points: ["One."] }] })).toEqual([["invalid_item", "/sections"]]);
+  });
+
+  it("refuses a section type the catalog lacks, at its type", () => {
+    expect(at({ sections: [{ type: "Chart", key: "bars" }] })).toEqual([["invalid_item", "/sections/0/type"]]);
+  });
+
+  it("refuses a key used twice, and a key that could not name a section", () => {
+    expect(at({ ...full, sections: [sections[1], { ...sections[2], key: "names" }] })).toEqual([["invalid_item", "/sections/1/key"]]);
+    expect(at({ ...full, sections: [{ ...sections[2], key: "Aside Two" }] })).toEqual([["invalid_item", "/sections/0/key"]]);
+  });
+
+  it("refuses a section that shows a field the item lacks, a cost it doesn't have, and a type twice", () => {
+    expect(at({ sections: [{ type: "Diagram", key: "fit" }] })).toEqual([["invalid_item", "/sections/0/type"]]);
+    expect(at({ ...full, sections: [{ type: "Costs", key: "costs", cons: [0, 2] }] })).toEqual([["invalid_item", "/sections/0/cons/1"]]);
+    expect(at({ ...full, sections: [sections[0], { type: "Costs", key: "more-costs", cons: null }] })).toEqual([["invalid_item", "/sections/1/type"]]);
+  });
+
+  it("refuses a cost named twice, at its second place", () => {
+    const result = parseWorkingCopy({ "review.json": manifest(), "items/colours/item.json": item({ ...full, sections: [{ type: "Costs", key: "costs", cons: [1, 0, 1] }] }) }, REVIEW);
+    expect(!result.ok && result.issues.map((i) => [i.code, i.pointer, i.message])).toEqual([["invalid_item", "/sections/0/cons/2", "cons 1 is already at /sections/0/cons/0; name each once"]]);
+  });
+
+  it("refuses a table row that doesn't match its columns", () => {
+    expect(at({ sections: [{ ...sections[1], rows: [["--indigo"]] }] })).toEqual([["invalid_item", "/sections/0/rows/0"]]);
+  });
+
+  it("refuses a note on a file the item doesn't list, and a lead it has none of", () => {
+    expect(at({ ...full, fileNotes: { "src/app/main.ts": "Not one of the item's files." } })).toEqual([["invalid_item", "/fileNotes/src~1app~1main.ts"]]);
+    expect(at({ evidenceLead: "tests" })).toEqual([["invalid_item", "/evidenceLead"]]);
+  });
+
+  it("reads a note's path as it reads the same path in files", () => {
+    const content = parsed({ "review.json": manifest(), "items/colours/item.json": item({ files: ["./src/colors.css", "src\\tokens.ts"], fileNotes: { "./src/colors.css": "The greys.", "src\\tokens.ts": "The names." } }) }).items[0]?.content;
+    expect(content && [content.files, content.fileNotes]).toEqual([
+      ["src/colors.css", "src/tokens.ts"],
+      { "src/colors.css": "The greys.", "src/tokens.ts": "The names." },
+    ]);
+  });
+
+  it("hashes an item written before these fields as a build from then did, with them left out or written empty", () => {
+    const before = parsed({ "review.json": manifest(), "items/colours/item.json": item() }).items[0]!;
+    const empty = parsed({ "review.json": manifest(), "items/colours/item.json": item({ why: null, steps: null, evidenceLead: null, noEvidence: null, fileNotes: {}, sections: [] }) }).items[0]!;
+    // The hash `contentHash` at commit f8fd3de gave this item.
+    expect([before.hash, empty.hash]).toEqual(["4d2f645c445b45015e8fa8f5cc5eea015a28b15ae857f171d0d5f4d96079f2d3", "4d2f645c445b45015e8fa8f5cc5eea015a28b15ae857f171d0d5f4d96079f2d3"]);
+    expect(parsed({ "review.json": manifest(), "items/colours/item.json": item({ why: "A reason." }) }).items[0]!.hash).not.toBe(before.hash);
+  });
+});
+
 describe("emitWorkingCopy", () => {
   const review: ReviewSummary = { id: REVIEW, projectId: "p_000000000000" as never, title: "Storefront", base: "main", tip: "ui/refresh", createdAt: "t", settledAt: null };
 
@@ -237,7 +382,7 @@ describe("emitWorkingCopy", () => {
       "items/colours/after.png": { blob: blob(5) },
     });
     const original = source.items[0]!;
-    const files = emitWorkingCopy({ review, chapters: source.chapters, order: ["colours" as ItemId, "other" as ItemId], path: null, items: [{ id: original.id, content: original.content }] });
+    const files = emitWorkingCopy({ review, chapters: source.chapters, order: ["colours" as ItemId, "other" as ItemId], path: null, pr: null, items: [{ id: original.id, content: original.content }] });
     expect(Object.keys(files).sort()).toEqual([".gitignore", "GUIDE.md", "items/colours/after.png", "items/colours/item.json", "review.json"]);
     expect(files["items/colours/after.png"]).toEqual({ blob: blob(5) });
     expect(files["GUIDE.md"]).toEqual({ text: GUIDE });
@@ -248,15 +393,16 @@ describe("emitWorkingCopy", () => {
     expect(again.items[0]?.hash).toBe(original.hash);
     expect(again.order).toEqual(["colours", "other"]);
     expect(again.path).toBeNull();
+    expect(again.pr).toBeNull();
   });
 
   it("writes a reading order into review.json, and leaves the key out when there is none", () => {
     const source = parsed({ "review.json": manifest(), "items/colours/item.json": item() });
     const path = [{ why: "Colour tokens by job", items: ["colours" as ItemId] }];
-    const files = emitWorkingCopy({ review, chapters: source.chapters, order: ["colours" as ItemId], path, items: source.items });
+    const files = emitWorkingCopy({ review, chapters: source.chapters, order: ["colours" as ItemId], path, pr: null, items: source.items });
     expect(JSON.parse((files["review.json"] as { text: string }).text).path).toEqual([{ why: "Colour tokens by job", items: ["colours"] }]);
     expect(parsed(files).path).toEqual(path);
-    const none = emitWorkingCopy({ review, chapters: source.chapters, order: ["colours" as ItemId], path: null, items: source.items });
+    const none = emitWorkingCopy({ review, chapters: source.chapters, order: ["colours" as ItemId], path: null, pr: null, items: source.items });
     expect("path" in JSON.parse((none["review.json"] as { text: string }).text)).toBe(false);
   });
 
@@ -271,6 +417,18 @@ describe("emitWorkingCopy", () => {
     expect(reordered.hash).toBe(a.hash);
     expect(repainted.hash).not.toBe(a.hash);
     expect(contentHash(a.content)).toBe(a.hash);
+  });
+
+  it("writes every field of an item, the newer ones empty, in the order the guide gives them", () => {
+    const source = parsed({ "review.json": manifest(), "items/colours/item.json": item() });
+    const files = emitWorkingCopy({ review, chapters: source.chapters, order: ["colours" as ItemId], path: null, pr: null, items: source.items });
+    const written = JSON.parse((files["items/colours/item.json"] as { text: string }).text) as Record<string, unknown>;
+    expect(Object.keys(written)).toEqual([
+      "chapter", "title", "visible", "ruling", "partly", "summary", "why", "history", "quotes", "notRuled", "pros", "cons", "open", "excerpts",
+      "tests", "arch", "shots", "noShots", "steps", "evidenceLead", "noEvidence", "files", "fileNotes", "sections",
+    ]);
+    expect([written.why, written.steps, written.evidenceLead, written.noEvidence, written.fileNotes, written.sections]).toEqual([null, null, null, null, {}, []]);
+    expect(parsed(files).items[0]?.hash).toBe("4d2f645c445b45015e8fa8f5cc5eea015a28b15ae857f171d0d5f4d96079f2d3");
   });
 
   it("knows which paths a pull replaces", () => {

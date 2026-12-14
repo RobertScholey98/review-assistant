@@ -10,7 +10,7 @@ import { useBlob } from "./useBlob";
 
 /**
  * One section of a review page: a card on the page's canvas, under its heading. `aside` sits at the heading's end, such
- * as a count or one action.
+ * as a count or one action. The heading takes the focus as a PageSection's does, so the outline can move the focus to it.
  */
 export function Section({
   heading,
@@ -29,10 +29,69 @@ export function Section({
     <section className="grid min-w-0 gap-3 rounded-lg bg-card p-4 shadow-xs ring-1 ring-border" {...data}>
       <div className="grid gap-1">
         <div className="flex min-w-0 items-center gap-2">
-          <h2 className="min-w-0 text-base font-semibold">{heading}</h2>
+          <h2 className="min-w-0 rounded-sm text-base font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring" tabIndex={-1} data-section-heading>
+            {heading}
+          </h2>
           {aside !== undefined && <div className="ml-auto flex shrink-0 items-center gap-2">{aside}</div>}
         </div>
         {note !== undefined && <p className="text-xs text-fg-muted">{note}</p>}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+/** How a block of an item page stands out: a card, the one block that takes the accent, or a quiet outline. */
+const PAGE_SECTION_TONE = {
+  plain: "bg-card shadow-xs ring-1 ring-border",
+  accent: "accent-wash ring-1 ring-accent",
+  quiet: "ring-1 ring-border",
+} as const;
+
+/**
+ * A named block of an item page: its heading, numbered on the three blocks every item has, over a rule, then its body.
+ * `tag` sits right after the heading, as "Added by the agent" does, and `meta` at the heading's end in small print, or under
+ * the heading where the column has no room for both. The heading takes the focus when the dive the user removed was the
+ * last thing in the block, so it can hold the focus without a key reaching it.
+ */
+export function PageSection({
+  heading,
+  n,
+  icon,
+  tag,
+  meta,
+  tone = "plain",
+  children,
+  ...data
+}: {
+  heading: ReactNode;
+  n?: number;
+  icon?: ReactNode;
+  tag?: ReactNode;
+  meta?: ReactNode;
+  tone?: keyof typeof PAGE_SECTION_TONE;
+  children: ReactNode;
+} & { [attr: `data-${string}`]: unknown }) {
+  return (
+    <section className={cn("grid min-w-0 gap-4 rounded-lg px-5 pt-4 pb-5", PAGE_SECTION_TONE[tone])} {...data}>
+      <div className={cn("flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 border-b pb-3", tone === "accent" ? "border-accent" : "border-border")}>
+        <div className="flex min-w-fit grow basis-0 items-center gap-3" data-section-title>
+          {n !== undefined && (
+            <span aria-hidden className="grid size-5 shrink-0 place-items-center rounded-full bg-fg text-xs font-semibold text-canvas">
+              {n}
+            </span>
+          )}
+          {icon}
+          <h2 className={cn("min-w-0 rounded-sm text-lg font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring", tone === "quiet" && "text-fg-muted")} tabIndex={-1} data-section-heading>
+            {heading}
+          </h2>
+          {tag}
+        </div>
+        {meta !== undefined && (
+          <span className="min-w-0 text-xs text-fg-muted" data-section-meta>
+            {meta}
+          </span>
+        )}
       </div>
       {children}
     </section>
@@ -101,10 +160,10 @@ export function Prose({ text }: { text: string }): ReactNode {
   return proseSpans(text).map((span, i) => (span.code ? <Code key={i}>{span.text}</Code> : span.text));
 }
 
-/** A plain list of sentences, as For, Against and the questions are. */
-export function Points({ items, className }: { items: readonly string[]; className?: string }) {
+/** A list of sentences at the body's size, as costs, what speaks for the item and an agent's points are. `mark` colours the markers when they carry a meaning. */
+export function Points({ items, mark }: { items: readonly string[]; mark?: "warning" }) {
   return (
-    <ul className={cn("grid min-w-0 list-disc gap-1.5 pl-5 text-sm/relaxed", className)}>
+    <ul className={cn("grid max-w-measure min-w-0 list-disc gap-1.5 pl-5 text-base/relaxed", mark === "warning" && "marker:text-warning")}>
       {items.map((text, i) => (
         <li key={i} className="min-w-0 wrap-anywhere">
           <Prose text={text} />

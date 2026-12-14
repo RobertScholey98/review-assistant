@@ -4,17 +4,18 @@ The user reads an item from the top and stops as soon as they can decide. Write 
 
 ## What the user reads first
 
-The item page opens on four things, in this order. Everything else is a fold that stays shut until they open it.
+The item page reads from the top in this order. The rest of the item waits in Also on file, as rows that stay shut until the user opens them.
 
-1. The `summary`.
-2. The first screenshot pair in `shots`, or the `noShots` reason.
-3. Needs you, which lists every question in `open` with an Answer button.
-4. Risk, which lists the first two `cons`.
+1. What it does, which is the `summary`.
+2. Why it is done this way, which is the `why`.
+3. Evidence, which leads with the kind `evidenceLead` names: the first screenshot pair or the `noShots` reason, the steps, or the file whose code or test shows the change.
+4. Needs you, which lists every question in `open` with a box under each for the user's answer. The bar over the page counts the questions, and a reply never lowers the count.
 
 Order the item for that page:
 
-- Put the costliest con first and the next costliest second. A third con waits in a fold.
+- Name in `evidenceLead` the kind that shows the change best.
 - Put the most telling screenshot pair first.
+- Put the costliest con first. Every con waits under What it costs in Also on file.
 - Keep `open` for a question the user must answer before they can approve. Settle every other question yourself, or leave it out.
 
 ## Limits
@@ -23,10 +24,14 @@ Order the item for that page:
 |---|---|
 | `title` | 90 characters |
 | `summary` | 3 sentences |
+| `why` | 3 sentences |
 | `open` | 3 questions |
 | `excerpts` | 3 excerpts |
+| `sections` | 3 sections |
+| `pr.title` | 72 characters |
+| `pr.body` | 150 words |
 
-A title is counted as the user reads it, without the backticks around its code.
+A title is counted as the user reads it, without the backticks around its code. An item with more than 3 `sections` is refused, and the others only draw a warning. The last two rows hold the review's PR description in `review.json`. Its title is counted as it is pasted, backticks and all, and a code block in its body counts toward no limit.
 
 Cut an item that runs over a limit. If the cut would lose something the user needs, the item holds two decisions, so split it into two items.
 
@@ -49,7 +54,7 @@ additionally, crucial, delve, enduring, enhance, facilitate, foster, garner, int
 intricate, leverage, numerous, pivotal, showcase, tapestry, testament, utilize, vibrant
 ```
 
-A chapter's `title` and `blurb` in `review.json` follow the same voice rules, with no limit on their length.
+A chapter's `title` and `blurb` in `review.json` follow the same voice rules, with no limit on their length. So do the PR description's `title` and `body`, within the limits above.
 
 ## Code and exact strings
 
@@ -79,8 +84,9 @@ The voice rules above hold for the `topic`, the `answer`, the `detail` and each 
 
 `review validate` and `review commit` print two warnings for these rules:
 
-- `over_limit` says a title, a summary, `open` or `excerpts` is past its limit.
+- `over_limit` says a title, a summary, a `why`, `open`, `excerpts` or a part of the PR description is past its limit.
 - `style` says a field holds an em dash, an en dash used as a dash, a curly quote, a banned word or a bold label that opens a line. The message names what it found, and the pointer names the field. A field draws one `style` warning for each rule it breaks, and the warning names the first break. Fix it and validate again to see the next.
+- `style` also says the `why` or an added section repeats a sentence of the summary, the `why` or a section before it. It compares each sentence of four words or more, and finds a repeat only when the two are the same once lower-cased and with the closing mark dropped, so it misses a reworded sentence. Titles and table cells are left out. Say each thing once, in the place it belongs, reworded or not.
 
 `review dive` prints the same two warnings for a dive, with `over_limit` for a part past its limit in **A dive** above. A warning never blocks a landing either. Fix the file and run `review dive` again, which replaces the dive.
 

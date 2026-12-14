@@ -103,7 +103,8 @@ export async function askSteps({ app, page, t3, seed, env, shot, say, at, same, 
   // The buttons turn on as the first word is typed, and fade in as they do.
   await box.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished.catch(() => undefined))));
   await shot("ask-box");
-  await page.keyboard.press("Control+a");
+  // Select all is Meta+A on a Mac and Ctrl+A elsewhere.
+  await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.press("Delete");
   await say("a comment box shows Ask with Alt+Enter beside Request change with Ctrl+Enter");
 
@@ -121,7 +122,7 @@ export async function askSteps({ app, page, t3, seed, env, shot, say, at, same, 
   const start = t3.started().at(-1);
   same(
     [start.title, start.worktree, start.message.split("\n").slice(0, 2), start.message.includes(`They ask:\n\n> ${firstQuestion}`)],
-    [`COMM - ${firstQuestion}`, null, [askHead(asked), "The user selected this under \"Summary\" in item retry-with-backoff:"], true],
+    [`COMM - ${firstQuestion}`, null, [askHead(asked), "The user selected this under \"What it does\" in item retry-with-backoff:"], true],
     "the thread the fake T3 was asked to start",
   );
   await say("Alt+Enter asks: the chain reads Working with the question and a line that it is being answered with a clock, and the fake T3 started a COMM thread with no worktree");
@@ -268,15 +269,15 @@ export async function askSteps({ app, page, t3, seed, env, shot, say, at, same, 
   await footWords.press("Alt+Enter");
   await reads(() => footWords.inputValue(), "", "the box once the Ask is taken");
   const whole = itemPage.locator("[data-comments-list] [data-chain-card]").last();
-  await reads(() => whole.evaluate((el) => [el.querySelector("[data-chain-state]").textContent, el.querySelector("[data-chain-ask-line]")?.textContent ?? null, [...el.querySelectorAll("[data-chain-who]")].map((who) => who.textContent)]), ["Working", "Your question is being answered", ["You asked"]], "the chain about the whole item", 30_000);
+  await reads(() => whole.evaluate((el) => [el.querySelector("[data-chain-state]").textContent, el.querySelector("[data-chain-answering] [data-chain-ask-line]")?.textContent ?? null, [...el.closest("[data-comments-list]").querySelectorAll(`[data-entry-chain="${el.dataset.chainCard}"] [data-chain-who]`)].map((who) => who.textContent)]), ["Working", "Your question is being answered", ["You asked"]], "the chain about the whole item, with the line that its question is being answered on the left", 30_000);
   const wholeStart = await startedAfter(wholeStarts, "the whole item's Ask thread to start");
   same(wholeStart.message.split("\n")[1], "The user asks about item retry-with-backoff as a whole:", "the whole item's Ask as its thread reads it");
   const wholeN = Number(await whole.getAttribute("data-chain-card"));
   reply(wholeStart.thread, wholeN, "No. Only `get` calls it.");
   t3.finish(wholeStart.thread);
-  await reads(() => whole.evaluate((el) => [el.querySelector("[data-chain-state]").textContent, [...el.querySelectorAll("[data-chain-who]")].map((who) => who.textContent)]), ["Waiting", ["You asked", "Answer"]], "the chain about the whole item once it is answered");
+  await reads(() => whole.evaluate((el) => [el.querySelector("[data-chain-state]").textContent, el.querySelector("[data-chain-answering]") === null, [...el.closest("[data-comments-list]").querySelectorAll(`[data-entry-chain="${el.dataset.chainCard}"] [data-chain-who]`)].map((who) => who.textContent)]), ["Waiting", true, ["You asked", "Answer"]], "the chain about the whole item once it is answered");
   await closeNotices();
-  await say("the Comments box refuses an Ask that is too long and keeps its words, then asks about the whole item, and the answer lands in its card");
+  await say("the Comments box refuses an Ask that is too long and keeps its words, then asks about the whole item, and the answer lands on the left of the conversation");
 
   at("an Ask in a chain whose request waits in the open round");
   await select(unsentWords);

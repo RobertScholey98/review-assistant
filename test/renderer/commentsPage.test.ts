@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ChainAnchor, ChainEntry, ChainN, ChainState, ChainView, ItemId, ListedChain, ReviewView, RoundN, SectionId, ThreadN } from "../../src/core/types";
+import { sectionHeading, type ChainAnchor, type ChainEntry, type ChainN, type ChainState, type ChainView, type ItemId, type ListedChain, type ReviewView, type RoundN, type SectionId, type ThreadN } from "../../src/core/types";
 import { chainCounts, commentGroups, copiedLine, copyText, EMPTY_LINE, FILTER_LABEL, filterLine, GONE_LINE, stateCounts, waitingCount, waitingItems, waitingWords } from "../../src/renderer/commentsPage";
 
 const AT = "2026-01-01T00:00:00.000Z";
@@ -13,7 +13,15 @@ const request = (seq: number, text: string, round: number | null = null): ChainE
 const ask = (seq: number, text: string): ChainEntry => ({ kind: "ask", seq, text, at: AT, delivery: { state: "sent", at: AT } });
 const reply = (seq: number, text: string, by: "author" | "ask" = "author"): ChainEntry => ({ kind: "reply", seq, text, at: AT, by: by === "author" ? { kind: "author", thread: 2 as ThreadN } : { kind: "ask" } });
 
-const listed = (n: number, anchor: ChainAnchor, state: ChainState, entries: readonly ChainEntry[], gone = false): ListedChain => ({ n: n as ChainN, anchor, state, entries, gone });
+// The server names a chain's section from its item, as `sectionHeading` does; these items add no sections.
+const listed = (n: number, anchor: ChainAnchor, state: ChainState, entries: readonly ChainEntry[], gone = false): ListedChain => ({
+  n: n as ChainN,
+  anchor,
+  state,
+  entries,
+  gone,
+  sectionHeading: anchor.kind === "section" ? sectionHeading(anchor.section, null) : null,
+});
 const whole = (n: number, state: ChainState, entries: readonly ChainEntry[]): ChainView => ({
   ...listed(n, { kind: "review" }, state, entries),
   round: null,
@@ -99,9 +107,9 @@ describe("a row of the Comments page", () => {
   });
 
   it("of a chain about a selection gives its section and the start of its quote on one line, and starts the first words", () => {
-    expect(rows.get(3)).toMatchObject({ about: "Under Summary", quote: "Every button is 8px round", first: { who: "You commented", words: "Why 8?" }, reply: null, entries: "2 entries" });
+    expect(rows.get(3)).toMatchObject({ about: "Under What it does", quote: "Every button is 8px round", first: { who: "You commented", words: "Why 8?" }, reply: null, entries: "2 entries" });
     expect(rows.get(4)).toMatchObject({
-      about: "Under Risk",
+      about: "Under What it costs",
       first: { who: "You asked", words: "Is 20 the right limit for the retries, or should it follow the server's Retry-A…" },
       reply: { who: "Answer", words: "Twenty is the most the server takes. See retry.ts." },
       name: "the comment on Colours come from tokens: Is 20 the right limit for the retries, or should it follow…",
@@ -162,17 +170,29 @@ describe("Copy all", () => {
       [
         "The whole review\n\nAsked for a change:\nOrder the chapters by risk.",
         "Colours come from tokens\n\nSelected in the diff of src/theme.ts, lines 2 to 4 as the tip has them:\n> export const accent = blue;\n\nAsked for a change:\nName it brand.\n\nThe author replied:\nRenamed it.",
-        "Colours come from tokens\n\nUnder Risk:\n> b is 20 now\n\nAsked:\n" + LONG + "\n\nAnswer:\nTwenty is the most the server takes.\n\nSee `retry.ts`.",
-        "Buttons have one shape\n\nUnder Summary:\n> Every button\n> is 8px round\n\nCommented:\nWhy 8?\n\nAsked for a change:\nMake it 6.",
+        "Colours come from tokens\n\nUnder What it costs:\n> b is 20 now\n\nAsked:\n" + LONG + "\n\nAnswer:\nTwenty is the most the server takes.\n\nSee `retry.ts`.",
+        "Buttons have one shape\n\nUnder What it does:\n> Every button\n> is 8px round\n\nCommented:\nWhy 8?\n\nAsked for a change:\nMake it 6.",
         "Buttons have one shape\n\nAbout the whole item\n\nAsked for a change:\nAdd a test.\n\nThe author replied:\nAdded one.",
         "A removed item (old-banner)\n\nAbout the whole item\n\nCommented:\nIs this banner still needed?",
       ].join("\n\n---\n\n") + "\n",
     );
   });
 
+  it("names a chain on the why, the evidence or the steps by the section's heading", () => {
+    const on = (n: number, at: SectionId) => listed(n, section(TOKENS, at, "the words"), "open", [comment(1, "Why?")]);
+    const three = { ...REVIEW, chains: [], itemChains: [on(10, "why"), on(11, "evidence"), on(12, "steps")] };
+    expect(commentGroups(three, "all")[0]?.rows.map((row) => row.about)).toEqual(["Under Why it is done this way", "Under Evidence", "Under See it yourself"]);
+    expect(copyText(three, "all")).toContain("Colours come from tokens\n\nUnder See it yourself:\n> the words");
+  });
+
+  it("names a chain in a section the item's agent added by the heading the server gives", () => {
+    const added = { ...listed(13, section(TOKENS, "page:change", "the words"), "open", [comment(1, "Why?")]), sectionHeading: "On screen" };
+    expect(commentGroups({ ...REVIEW, chains: [], itemChains: [added] }, "all")[0]?.rows.map((row) => row.about)).toEqual(["Under On screen"]);
+  });
+
   it("quotes words with Windows line ends one line at a time", () => {
     const crlf = { ...REVIEW, chains: [], itemChains: [listed(8, section(TOKENS, "risk", "one\r\ntwo"), "open", [comment(1, "Both?")])] };
-    expect(copyText(crlf, "all")).toBe("Colours come from tokens\n\nUnder Risk:\n> one\n> two\n\nCommented:\nBoth?\n");
+    expect(copyText(crlf, "all")).toBe("Colours come from tokens\n\nUnder What it costs:\n> one\n> two\n\nCommented:\nBoth?\n");
   });
 
   it("copies only what the filter shows, and nothing when it shows none", () => {

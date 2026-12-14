@@ -22,6 +22,7 @@ import type {
   ItemChainStand,
   ItemId,
   PathGroup,
+  PrDescription,
   ProjectId,
   ReplyBy,
   ReviewId,
@@ -36,6 +37,7 @@ import type {
   ThreadPurpose,
   ThreadState,
 } from "./types";
+import { NOT_WRITTEN } from "./types";
 
 type Migration = string;
 
@@ -263,6 +265,10 @@ const MIGRATIONS: readonly Migration[] = [
   ALTER TABLE round ADD COLUMN prior_run TEXT CHECK(prior_run IS NULL OR prior_known = 1);
   ALTER TABLE round ADD COLUMN ran_at TEXT CHECK(ran_at IS NULL OR sent_at IS NOT NULL);
   `,
+  // The PR description the review's author writes last. A review from before has none.
+  `
+  ALTER TABLE review ADD COLUMN pr_json TEXT;
+  `,
 ];
 
 type Row = Record<string, unknown>;
@@ -270,6 +276,8 @@ const str = (v: unknown): string => String(v);
 const strOrNull = (v: unknown): string | null => (v === null || v === undefined ? null : String(v));
 const num = (v: unknown): number => Number(v);
 const numOrNull = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
+/** A revision's stored words. A revision written before an item had a why reads with those fields empty. */
+const itemContentOf = (json: string): ItemContent<StoredImage> => ({ ...NOT_WRITTEN, ...(JSON.parse(json) as Partial<ItemContent<StoredImage>>) }) as ItemContent<StoredImage>;
 
 export type ProjectRow = { readonly id: ProjectId; readonly repoGit: string; readonly repoPath: string; readonly name: string };
 
@@ -690,6 +698,14 @@ export class Store {
   setPath(id: ReviewId, path: readonly PathGroup[] | null): void {
     this.#run("UPDATE review SET path_json = ? WHERE id = ?", path === null ? null : JSON.stringify(path), id);
   }
+  /** The PR description an agent last committed, or null when the review has none. */
+  pr(id: ReviewId): PrDescription | null {
+    const json = strOrNull(this.#get("SELECT pr_json FROM review WHERE id = ?", id)?.pr_json);
+    return json === null ? null : (JSON.parse(json) as PrDescription);
+  }
+  setPr(id: ReviewId, pr: PrDescription): void {
+    this.#run("UPDATE review SET pr_json = ? WHERE id = ?", JSON.stringify(pr), id);
+  }
   /** Every row the review has, in each table that holds any. Its project stays, and so do the images. */
   deleteReview(id: ReviewId): void {
     // A log's rows go before what they belong to, and those before the review, as their foreign keys ask.
@@ -718,7 +734,7 @@ export class Store {
   }
   content(review: ReviewId, item: ItemId, n: number): ItemContent<StoredImage> | null {
     const r = this.#get("SELECT content_json FROM item_revision WHERE review_id = ? AND item_id = ? AND n = ?", review, item, n);
-    return r === undefined ? null : (JSON.parse(str(r.content_json)) as ItemContent<StoredImage>);
+    return r === undefined ? null : itemContentOf(str(r.content_json));
   }
   revisions(review: ReviewId, item: ItemId): RevisionMeta[] {
     return this.#all("SELECT n, created_at, thread_n, note, described_rev FROM item_revision WHERE review_id = ? AND item_id = ? ORDER BY n DESC", review, item).map((r) => ({
@@ -780,7 +796,7 @@ export class Store {
   /** What every revision says, a removed item's included: one review's, or with null every review's. */
   revisionContents(review: ReviewId | null): ItemContent<StoredImage>[] {
     const rows = review === null ? this.#all("SELECT content_json FROM item_revision") : this.#all("SELECT content_json FROM item_revision WHERE review_id = ?", review);
-    return rows.map((r) => JSON.parse(str(r.content_json)) as ItemContent<StoredImage>);
+    return rows.map((r) => itemContentOf(str(r.content_json)));
   }
   latestRevisionAt(review: ReviewId): string | null {
     return strOrNull(this.#get("SELECT MAX(created_at) AS at FROM item_revision WHERE review_id = ?", review)?.at);

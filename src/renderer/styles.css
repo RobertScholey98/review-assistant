@@ -64,9 +64,21 @@
   --spacing-meter: 120px;
   /* The most of a tall screenshot an item page shows before the panel opens it whole. */
   --spacing-thumb: 400px;
+  /* A screenshot pair on an item page, before and after together. */
+  --spacing-pair: 440px;
+  /* The longest line of an item's what and why: the width of 54 zeros at the paragraph's own size, about 59 to 68 characters of prose. */
+  --spacing-measure: 54ch;
+  /* The outline of an item page's blocks, left of the blocks inside the page's column. */
+  --spacing-outline: 148px;
+  /* The least a file's path takes in its row of The files before what shows it and Full diff move under it. */
+  --spacing-path: 160px;
   --container-xs: 20rem;
   --container-sm: 24rem;
   --container-md: 28rem;
+  /* The narrowest page column that keeps the outline beside the blocks. */
+  --container-outline: 860px;
+  /* The narrowest block that keeps a screenshot pair's label and note beside the pair rather than under it. */
+  --container-pair: 660px;
 
   /* Type. Each size carries its line height. 2xs is for numerals in badges only; title is the page heading, which only the kit's PageHeader sets. */
   --text-2xs: 11px;
@@ -79,6 +91,9 @@
   --text-base--line-height: 20px;
   --text-lg: 16px;
   --text-lg--line-height: 22px;
+  /* An item's what, and nothing else: the largest running text on its page. */
+  --text-what: 17px;
+  --text-what--line-height: 26px;
   --text-title: 22px;
   --text-title--line-height: 28px;
   --font-weight-normal: 400;
@@ -204,9 +219,34 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
 }
 
-/* A before and after pair, of pictures or of code: side by side while each keeps 320 px, else one under the other. */
+/* A before and after pair of code: side by side while each keeps 320 px, else one under the other. */
 @utility grid-pair {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+}
+
+/* An item page with its outline: the outline's column, then the blocks. */
+@utility grid-outline {
+  grid-template-columns: var(--spacing-outline) minmax(0, 1fr);
+}
+
+/* A section that sets the base beside the tip: the before, an arrow, then the after, sharing the width. */
+@utility grid-sides {
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+}
+
+/* Needs you, the one block of an item page that takes the accent: the card washed with it, so the text keeps its contrast in both themes. */
+@utility accent-wash {
+  background-color: color-mix(in oklab, var(--accent) 10%, var(--card));
+}
+
+/* The user's words in a chain: a bubble washed with the accent twice as strongly as Needs you, so it reads as theirs beside an agent's muted one. */
+@utility mine-wash {
+  background-color: color-mix(in oklab, var(--accent) 20%, var(--card));
+}
+
+/* A bubble of a chain's conversation: at most four fifths of its column, and never past a comfortable line. */
+@utility max-w-bubble {
+  max-width: min(80%, 66ch);
 }
 
 /* A table of two columns: a name as wide as it needs, up to two fifths, then what is said about it. */

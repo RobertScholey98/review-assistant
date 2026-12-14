@@ -1,7 +1,6 @@
 /** What the `review` command prints for each answer. The commands live in main.ts, and these are the words. */
 import { discussRules, diveSpotText, MODE_LABEL, readInText, syncLeft, tighteningNeeded, behindTurn } from "../core/machines";
 import {
-  SECTION_HEADING,
   type AgentChain,
   type AgentContext,
   type AgentAsk,
@@ -36,6 +35,9 @@ export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n ==
 const changeText = (change: FileChange | null): string =>
   change === null ? "not in the diff" : change.binary ? `binary (${change.status})` : `+${change.added} -${change.removed} (${change.status}${change.from === null ? "" : ` from ${change.from}`})`;
 
+/** What a tighten round's lines say of the review's PR description, by how it stands. */
+const PR_TEXT = { ok: "keep it", missing: "none yet, so write one last", warned: "rewrite it until review validate no longer warns about it" } as const;
+
 const FRESHNESS_TEXT = {
   current: "its words match the code",
   pending: "its words describe a thread's branch that isn't in the tip yet",
@@ -49,9 +51,10 @@ export function commitLines(r: CommitResult, wrote: boolean): string[] {
     ...(r.changed.length > 0 ? [`${wrote ? "rewrote" : "would rewrite"} ${r.changed.join(", ")}`] : []),
     ...(r.chapters ? [wrote ? "chapters updated" : "chapters would change"] : []),
     ...(r.path ? [wrote ? "reading order updated" : "reading order would change"] : []),
+    ...(r.pr ? [wrote ? "PR description updated" : "PR description would change"] : []),
     ...(r.unchanged > 0 ? [`${plural(r.unchanged, "item")} unchanged`] : []),
   ];
-  const nothing = r.created.length === 0 && r.changed.length === 0 && !r.chapters && !r.path;
+  const nothing = r.created.length === 0 && r.changed.length === 0 && !r.chapters && !r.path && !r.pr;
   return [
     ...r.warnings.map(issueLine),
     nothing ? `${wrote ? "nothing changed" : "ok: nothing would change"}${r.unchanged > 0 ? `; ${plural(r.unchanged, "item")} unchanged` : ""}` : `${wrote ? "" : "ok: "}${parts.join(" · ")}`,
@@ -71,7 +74,7 @@ export function askLines(r: AskResult, options: number): string[] {
 export function diveLines(r: DiveResult): string[] {
   const landed =
     r.landed === "new"
-      ? `landed dive ${r.dive} "${r.topic}" under ${SECTION_HEADING[r.section]} of ${r.item}`
+      ? `landed dive ${r.dive} "${r.topic}" under ${r.sectionHeading} of ${r.item}`
       : r.landed === "replaced"
         ? `replaced dive ${r.dive} "${r.topic}"`
         : `dive ${r.dive} is already landed with these words`;
@@ -122,7 +125,7 @@ function diveBlock(c: AgentContext, dive: AgentDive): string[] {
 const inWords = (ns: readonly number[]): string => (ns.length < 2 ? ns.join("") : `${ns.slice(0, -1).join(", ")} and ${ns.at(-1)}`);
 
 /** What a chain is about, as its first line says after its number. */
-function chainAbout(chain: Pick<AgentChain, "about" | "itemTitle">): string {
+function chainAbout(chain: Pick<AgentChain, "about" | "itemTitle" | "sectionHeading">): string {
   const { about } = chain;
   if (about.kind === "review") return "the whole review";
   const item = chain.itemTitle === null ? `item ${about.item}, since removed from the review` : `item ${about.item} "${chain.itemTitle}"`;
@@ -130,7 +133,7 @@ function chainAbout(chain: Pick<AgentChain, "about" | "itemTitle">): string {
     case "item":
       return `${item} · the whole item`;
     case "section":
-      return `${item} · under ${SECTION_HEADING[about.section]}`;
+      return `${item} · under ${chain.sectionHeading}`;
     case "diff":
       return `${item} · in ${diveSpotText(about.diff)}`;
   }
@@ -175,9 +178,10 @@ function roundLines(rounds: AgentRounds): string[] {
     ...(tighten === null
       ? []
       : [
-          `${roundsText(tighten.rounds)} · tighten · ${tighteningNeeded(tighten.items.length, tighten.hasPath) ?? "nothing needs tightening now"}:`,
+          `${roundsText(tighten.rounds)} · tighten · ${tighteningNeeded(tighten.items.length, tighten.hasPath, tighten.pr) ?? "nothing needs tightening now"}:`,
           `  items that draw a warning: ${tighten.items.length === 0 ? "none" : tighten.items.join(", ")}`,
           `  reading order: ${tighten.hasPath ? "keep it, and place each item it leaves out" : "none yet, so write one"}`,
+          `  PR description: ${PR_TEXT[tighten.pr]}`,
         ]),
   ];
 }

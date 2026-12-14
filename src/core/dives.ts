@@ -32,7 +32,7 @@ import {
   issue,
   ok,
   reason,
-  SECTION_HEADING,
+  sectionHeading,
   type AgentBridge,
   type AgentDive,
   type AskResult,
@@ -266,7 +266,7 @@ export class Dives {
       state: row.facts.kind === "landed" || row.facts.kind === "dropped" ? row.facts.kind : "open",
       item: row.item,
       section: row.section,
-      sectionHeading: SECTION_HEADING[row.section],
+      sectionHeading: sectionHeading(row.section, content?.sections ?? null),
       sectionText: content === null ? [] : sectionText(content, row.section),
       quote: row.quote,
       diff: row.diff,
@@ -305,7 +305,7 @@ export class Dives {
     } else if (from.kind === "diff") {
       const { lines } = from.diff;
       if (lines !== null && lines.from > lines.to) return fail("usage", `a dive's lines run from the first to the last, and ${lines.from} is after ${lines.to}`);
-      // A diff belongs to no section of the item, so its dives land under Files, beside the item's own files.
+      // A diff belongs to no section of the item, so its dives land under The files, beside the item's own files.
       anchor = { item: from.item, section: "files", parent: null, quote: from.quote, diff: from.diff, againOf: null };
     } else {
       anchor = { item: from.item, section: from.section, parent: null, quote: from.quote, diff: null, againOf: null };
@@ -385,7 +385,7 @@ export class Dives {
         review: id,
         dive: n,
         item: row.item,
-        sectionHeading: SECTION_HEADING[row.section],
+        sectionHeading: sectionHeading(row.section, content?.sections ?? null),
         quote: row.quote,
         diff: row.diff,
         parentTopic: parent?.facts.kind === "landed" ? parent.facts.content.topic : null,
@@ -635,7 +635,7 @@ export class Dives {
       const now = standing();
       if (!now.ok) return now;
       const { row, itemFiles } = now.data;
-      const result = { dive: row.n, item: row.item, section: row.section, topic: content.topic, warnings: diveIssues(content, DIVE_FILE) };
+      const result = { dive: row.n, item: row.item, section: row.section, sectionHeading: sectionHeading(row.section, this.#host.item(id, row.item)?.sections ?? null), topic: content.topic, warnings: diveIssues(content, DIVE_FILE) };
       if (row.facts.kind === "landed" && diveHash(row.facts.content) === diveHash(content)) return ok({ ...result, landed: "unchanged" });
       // The code the dive was written against: the item's files and the snippets' files, each path once. Storing the
       // paths keeps a later change to the item's own list from turning the dive stale.

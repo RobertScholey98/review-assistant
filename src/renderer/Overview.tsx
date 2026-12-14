@@ -1,5 +1,5 @@
-import { ArrowRight, CircleCheck, FileSearch } from "lucide-react";
-import { Fragment, useLayoutEffect, useRef, useState } from "react";
+import { ArrowRight, Check, CircleCheck, Copy, FileSearch } from "lucide-react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -9,12 +9,13 @@ import { Code, Kbd } from "@/components/ui/kbd";
 import { PageHeader } from "@/components/ui/page-header";
 import { isOpen, tally as tallyOf, unreviewed } from "../core/machines";
 import type { ChainN, ItemId, ReviewView, ThreadPurpose, ThreadView, UserAction } from "../core/types";
-import { plainProse } from "../core/voice";
+import { plainProse, prStanding } from "../core/voice";
 import type { Api } from "./api";
-import { tightenOffer } from "./chainPage";
+import { noPrDescription, tightenOffer } from "./chainPage";
 import { ReviewComments } from "./Chains";
 import { stateCounts, type ChainFilter } from "./commentsPage";
 import { EditReview } from "./EditReview";
+import { Markdown } from "./Markdown";
 import { useBusy, useSay } from "./hooks";
 import { Meter, tallyCounts } from "./Meter";
 import { ChainStateIcon } from "./status";
@@ -29,6 +30,7 @@ const KEYS: readonly (readonly [string, string])[] = [
   ["A", "Approve the item and go to the next you haven't reviewed"],
   ["J  K", "Next and previous item"],
   ["N", "Next item you haven't reviewed"],
+  ["Q", "Go to the item's questions, and Back in the item bar returns you"],
   ["Alt+←", "Back to the page you were on"],
   ["C", "Comment on the words you selected, or put the caret in the Comments box"],
   ["Ctrl+Enter", "Request the change in a comment, or send your words to a dive"],
@@ -79,6 +81,71 @@ function CommentCounts({ review, onComments }: { review: ReviewView; onComments:
         ),
       )}
     </div>
+  );
+}
+
+/** How long a copy button reads "Copied". */
+const COPIED_MS = 2000;
+
+/** Each part of the PR description a button copies, with the button's words, what a screen reader is told, and what a failure says. */
+const PR_PARTS = {
+  title: { copy: "Copy title", copied: "Copied the title", said: "Copied the PR title.", failed: "Couldn't copy the PR title" },
+  body: { copy: "Copy description", copied: "Copied the description", said: "Copied the PR description.", failed: "Couldn't copy the PR description" },
+} as const;
+type PrPart = keyof typeof PR_PARTS;
+
+/**
+ * The overview's last section: the PR description the author wrote, for the user to paste into a pull request. Each
+ * button puts its part on the clipboard as the author wrote it, the body as Markdown, and reads "Copied" for a moment.
+ * Only the button last pressed reads so, and a press again starts its moment over. With no description it says so.
+ */
+function PrDescriptionSection({ review, say, showNotice }: { review: ReviewView; say: (text: string) => void; showNotice: (notice: Notice) => void }) {
+  const { pr } = review;
+  const [copied, setCopied] = useState<{ readonly part: PrPart } | null>(null);
+  useEffect(() => {
+    if (copied === null) return;
+    const timer = setTimeout(() => setCopied(null), COPIED_MS);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  const copy = (part: PrPart, text: string) =>
+    void navigator.clipboard.writeText(text).then(
+      () => {
+        setCopied({ part });
+        say(PR_PARTS[part].said);
+      },
+      (e: unknown) => {
+        setCopied(null);
+        showNotice({ title: PR_PARTS[part].failed, detail: e instanceof Error ? e.message : String(e) });
+      },
+    );
+  const button = (part: PrPart, text: string) => {
+    const done = copied?.part === part;
+    return (
+      <Button variant="ghost" size="xs" className="shrink-0" onClick={() => copy(part, text)} aria-label={done ? PR_PARTS[part].copied : undefined} data-pr-copy={part} data-copied={done || undefined}>
+        {done ? <Check aria-hidden /> : <Copy aria-hidden />}
+        {done ? "Copied" : PR_PARTS[part].copy}
+      </Button>
+    );
+  };
+  return (
+    <Section heading="PR description" note={pr === null ? undefined : "A title and a short body for the pull request, as the author wrote them."} data-section="pr">
+      {pr === null ? (
+        <p className="text-base text-fg-muted" data-pr-none>
+          {noPrDescription(review.review.settledAt !== null, review.items.length)}
+        </p>
+      ) : (
+        <>
+          <div className="flex min-w-0 items-start gap-3">
+            <p className="min-w-0 flex-1 text-base font-semibold wrap-anywhere" data-pr-title>
+              {pr.title}
+            </p>
+            {button("title", pr.title)}
+          </div>
+          <Markdown source={pr.body} className="max-w-sheet text-base/relaxed" />
+          <div>{button("body", pr.body)}</div>
+        </>
+      )}
+    </Section>
   );
 }
 
@@ -159,7 +226,7 @@ export function Overview({
   /** Whether a thread with this purpose was started and is still open. Whether its agent is still at work, only T3 knows. */
   const startedFor = (purpose: ThreadPurpose) => open.some((th) => th.phase.kind !== "start_failed" && th.scope.kind === "review" && th.scope.purpose === purpose);
   const writerStarted = review.items.length === 0 && startedFor("generate");
-  const tighten = tightenOffer({ settled, items: review.items.length, needsTightening: review.needsTightening, hasPath: review.path !== null, round: review.tighten, writerOpen: startedFor("generate") });
+  const tighten = tightenOffer({ settled, items: review.items.length, needsTightening: review.needsTightening, hasPath: review.path !== null, pr: prStanding(review.pr), round: review.tighten, writerOpen: startedFor("generate") });
   const sendTighten = () =>
     void runTighten(async () => {
       if (!(await act({ kind: "send_tighten" }))) return;
@@ -424,6 +491,8 @@ export function Overview({
           ))}
         </dl>
       </Section>
+
+      <PrDescriptionSection review={review} say={say} showNotice={showNotice} />
       {live}
     </div>
   );

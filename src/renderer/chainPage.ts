@@ -6,7 +6,6 @@
  */
 import { noTipCheckout, roundRetries, roundWords, tighteningNeeded } from "../core/machines";
 import {
-  SECTION_HEADING,
   type AskStatus,
   type ChainAnchor,
   type ChainEntry,
@@ -17,9 +16,11 @@ import {
   type DiveSpot,
   type ItemAnchor,
   type ItemId,
+  type PrStanding,
   type ReviewView,
   type RoundChain,
   type RoundKind,
+  type RoundN,
   type RoundStatus,
   type RoundView,
   type SectionId,
@@ -40,7 +41,7 @@ export type Commenting = Selected & { readonly box: DOMRect; readonly surface: H
 export const anchorOf = (item: ItemId, from: Selected): SelectionAnchor =>
   from.diff === null ? { kind: "section", item, section: from.section, quote: from.quote } : { kind: "diff", item, diff: from.diff, quote: from.quote };
 
-/** The section a chain's marker sits by. A chain from the diff sits under Files, as a dive from the diff does. */
+/** The section a chain's marker sits by. A chain from the diff sits under The files, as a dive from the diff does. */
 export const chainSection = (anchor: SelectionAnchor): SectionId => (anchor.kind === "diff" ? "files" : anchor.section);
 
 /** A character of a section's words: which of its texts, in page order, and the offset into that text. */
@@ -203,10 +204,10 @@ export function chordOf(keys: Pick<KeyboardEvent, "key" | "shiftKey" | "altKey" 
   return ctrl ? "request" : null;
 }
 
-/** What a screen reader is told once a chain starts: where its card or marker sits, or that it sits under Comments. */
-export function startedLine(as: Press, section: SectionId | null, layout: ChainLayout): string {
+/** What a screen reader is told once a chain starts: by the heading of the section its card or marker sits by, or that it sits under Comments. */
+export function startedLine(as: Press, heading: string | null, layout: ChainLayout): string {
   const { added } = pressWords(as);
-  const placed = section === null ? `${added} under Comments.` : `${added}. Its ${layout === "margin" ? "card" : "marker"} sits by ${SECTION_HEADING[section]}.`;
+  const placed = heading === null ? `${added} under Comments.` : `${added}. Its ${layout === "margin" ? "card" : "marker"} sits by ${heading}.`;
   return as === "discuss" ? `${placed} ${DISCUSS.starting}` : placed;
 }
 
@@ -224,6 +225,89 @@ export function entryWho(entry: ChainEntry): string {
   }
 }
 
+/** Who wrote an entry, as the head over its words names them. */
+export function entryName(entry: ChainEntry): string {
+  if (entry.kind !== "reply") return "You";
+  return entry.by.kind === "author" ? "The author" : "Answer";
+}
+
+/** What kind of words the user wrote, as the tag in the head over them names it. A reply has none. */
+export function entryTag(entry: ChainEntry): string | null {
+  switch (entry.kind) {
+    case "comment":
+      return "Comment";
+    case "ask":
+      return "Question";
+    case "request":
+      return "Change request";
+    case "reply":
+      return null;
+  }
+}
+
+/** One entry of the conversation that Comments draws, from the chains about the whole item or the whole review. */
+export type Said = {
+  readonly chain: ChainN;
+  readonly entry: ChainEntry;
+  /** The user wrote it, so it sits on the right. An agent's reply sits on the left. */
+  readonly mine: boolean;
+  /** It is its chain's last entry, so the chain's state, lines and buttons sit under it. */
+  readonly last: boolean;
+  /** The entry of its own chain it follows, when the entry before it in the conversation is of another chain. Null for a chain's first entry. */
+  readonly answers: ChainEntry | null;
+  /** The round of the request an author's reply follows. Null for every other entry. */
+  readonly round: RoundN | null;
+};
+
+const at = (entry: ChainEntry): number => Date.parse(entry.at);
+
+/**
+ * Every entry of the chains about a whole thing, oldest first, as one conversation. Two entries at the same moment go by
+ * chain, then by their place in it. An entry that follows one of another chain names the entry of its own it answers.
+ * A chain with no entries has nothing here. The store writes a chain with its first entry, so none reaches the page.
+ */
+export function conversationOf(chains: readonly Pick<ChainView, "n" | "anchor" | "entries">[]): readonly Said[] {
+  const all = chains
+    .filter((chain) => aboutWhole(chain.anchor))
+    .flatMap((chain) => {
+      let asked: RoundN | null = null;
+      return chain.entries.map((entry, i) => {
+        const round = entry.kind === "reply" && entry.by.kind === "author" ? asked : null;
+        if (entry.kind === "request" && entry.round !== null) asked = entry.round;
+        return { chain: chain.n, entry, before: chain.entries[i - 1] ?? null, last: i === chain.entries.length - 1, round };
+      });
+    })
+    .sort((a, b) => at(a.entry) - at(b.entry) || a.chain - b.chain || a.entry.seq - b.entry.seq);
+  return all.map(({ chain, entry, before, last, round }, i) => ({
+    chain,
+    entry,
+    mine: entry.kind !== "reply",
+    last,
+    answers: i > 0 && all[i - 1]?.chain !== chain ? before : null,
+    round,
+  }));
+}
+
+const CLOCK = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
+const DATE = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long" });
+const DATE_AND_YEAR = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric" });
+
+/** The time an entry was written, as its head shows it: hours and minutes on the user's clock. */
+export const clockOf = (iso: string): string => CLOCK.format(new Date(iso));
+
+/**
+ * The day an entry was written, as the line over the day's first entry names it: Today, Yesterday, or its date. `now` is
+ * the time in milliseconds. Days are the user's calendar days, so a day that loses or gains an hour to the clocks
+ * changing is still one day.
+ */
+export function dayOf(iso: string, now: number): string {
+  const [then, today] = [new Date(iso), new Date(now)];
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  if (then.toDateString() === today.toDateString()) return "Today";
+  if (then.toDateString() === yesterday.toDateString()) return "Yesterday";
+  return (then.getFullYear() === today.getFullYear() ? DATE : DATE_AND_YEAR).format(then);
+}
+
 /**
  * What follows an Ask in its chain, as a dive's chat words a message's delivery, or null once T3 has it. It is "sending"
  * only while the app is sending it. One T3 refused, and one waiting behind it, are not sent.
@@ -238,7 +322,7 @@ export type DraftFor = { readonly kind: "chain"; readonly n: ChainN } | ChainAnc
 
 /**
  * The key a box's unsent words are kept under for the review. A new chain's words are kept by what it would be about,
- * so the same selection, or Answer on the same question, opens its box with them again.
+ * so the same selection, or the box under the same question, opens with them again.
  */
 export function draftKey(about: DraftFor): string {
   switch (about.kind) {
@@ -255,6 +339,15 @@ export function draftKey(about: DraftFor): string {
       return `diff ${about.item} ${file} ${lines === null ? "file" : `${lines.side} ${lines.from}-${lines.to}`} ${about.quote}`;
     }
   }
+}
+
+/** What an open chain says under its last entry while the user's latest words in it are a request that waits in the open round. */
+export const IN_OPEN_ROUND = "In the open round. Send changes sends it to the author.";
+
+/** Whether an open chain's latest words from the user are a request no round has taken yet. */
+export function inOpenRound(chain: Pick<ChainView, "state" | "entries">): boolean {
+  const latest = chain.entries.findLast((entry) => entry.kind !== "reply");
+  return chain.state === "open" && latest?.kind === "request" && latest.round === null;
 }
 
 /**
@@ -536,9 +629,15 @@ const TIGHTEN_WHY = {
   words: "Some items run past the length limits or use words the review's writing rules ban. Tighten asks the author to rewrite them.",
   order: "Nothing says what order to read its items in. Tighten asks the author to write the order, and you read by it with In order in the sidebar.",
 } as const;
+/** What the offer adds about the PR description, by how it stands. */
+const TIGHTEN_PR_WHY = {
+  ok: null,
+  missing: "No PR description has been written, so the end of the overview has none to copy. Tighten asks the author to write one from the items.",
+  warned: "The PR description runs past its limits or uses words the review's writing rules ban. Tighten asks the author to rewrite it.",
+} as const;
 const TIGHTEN_AT_WORK = "The author is tightening this review";
 const TIGHTEN_KEEPS = "It changes no code, and an item whose files stay the same keeps your approval.";
-const TIGHTEN_WAIT = "The author is still writing this review, and writes the reading order last. If it is still at work, let it finish before you tighten.";
+const TIGHTEN_WAIT = "The author is still writing this review, and writes the reading order and the PR description last. If it is still at work, let it finish before you tighten.";
 
 /**
  * The overview's banner about tightening the review. While the author tightens it, the banner says so and what a
@@ -562,6 +661,7 @@ export function tightenOffer({
   items,
   needsTightening,
   hasPath,
+  pr,
   round,
   writerOpen,
 }: {
@@ -569,16 +669,29 @@ export function tightenOffer({
   readonly items: number;
   readonly needsTightening: number;
   readonly hasPath: boolean;
+  readonly pr: PrStanding;
   readonly round: ChoreRound | null;
   /** Whether the thread that writes the review is open. Whether its agent is still at work, only T3 knows. */
   readonly writerOpen: boolean;
 }): TightenOffer | null {
   if (settled || items === 0) return null;
   if (atWork(round)) return { heading: TIGHTEN_AT_WORK, why: null, button: false, keeps: TIGHTEN_KEEPS, wait: null };
-  const wrong = tighteningNeeded(needsTightening, hasPath);
+  const wrong = tighteningNeeded(needsTightening, hasPath, pr);
   if (wrong === null) return null;
-  const why = TIGHTEN_WHY[needsTightening > 0 ? (hasPath ? "words" : "both") : "order"];
+  const words = needsTightening > 0 ? TIGHTEN_WHY[hasPath ? "words" : "both"] : hasPath ? null : TIGHTEN_WHY.order;
+  const why = [words, TIGHTEN_PR_WHY[pr]].filter((sentence) => sentence !== null).join(" ");
   return { heading: wrong, why, button: true, keeps: TIGHTEN_KEEPS, wait: writerOpen ? TIGHTEN_WAIT : null };
+}
+
+/**
+ * What the overview's last section says when the author has written no PR description: that none has, then how one
+ * comes. Tighten asks for one on a review with items that is not settled, and the author writes one last on a review
+ * still being written.
+ */
+export function noPrDescription(settled: boolean, items: number): string {
+  const none = "No PR description has been written.";
+  if (settled) return none;
+  return `${none} ${items === 0 ? "The author writes one last, once the items are in." : "Tighten, above, asks the author for one."}`;
 }
 
 /** Why Send changes is off, or null when it sends: the review is settled, the open round holds no request, or `roundBlocked`. */

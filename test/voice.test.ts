@@ -22,6 +22,12 @@ const item = (fields: Partial<ItemContent<string>> = {}): ItemContent<string> =>
   arch: null,
   shots: [],
   noShots: null,
+  why: null,
+  steps: null,
+  evidenceLead: null,
+  noEvidence: null,
+  fileNotes: {},
+  sections: [],
   files: ["src/orders/OrderForm.tsx"],
   ...fields,
 });
@@ -63,10 +69,63 @@ describe("over_limit", () => {
     ]);
   });
 
+  it("warns about a why over 3 sentences", () => {
+    expect(found({ why: "One. Two. Three." })).toEqual([]);
+    expect(found({ why: "One. Two. Three. Four." })).toEqual([["over_limit", "/why", "the why is 4 sentences, over the limit of 3; keep the reason that decided it"]]);
+  });
+
   it("is a warning that names the item's file", () => {
     expect(voiceIssues(item({ title: "a".repeat(91) }), FILE)).toEqual([
       { code: "over_limit", severity: "warning", message: "the title is 91 characters, over the limit of 90; cut it", file: FILE, pointer: "/title" },
     ]);
+  });
+});
+
+describe("a repeated sentence", () => {
+  const summary = "The form keeps what you typed. A failed save shows a banner.";
+
+  it("warns when the why says again a sentence of the summary, in any case and spacing", () => {
+    expect(found({ summary, why: "A failed  save shows a BANNER! Nothing typed should be lost." })).toEqual([
+      ["style", "/why", '"A failed  save shows a BANNER!" says again what the summary says; say it once'],
+    ]);
+  });
+
+  it("warns when a section says again a sentence of the summary, the why or a section before it, once for each section", () => {
+    const why = "Retyping an order is what users complained about most.";
+    expect(
+      found({
+        summary,
+        why,
+        sections: [
+          { type: "Note", key: "aside", title: "Aside", text: `${why} It came up twice.` },
+          { type: "BeforeAfter", key: "change", title: "Change", before: "The form cleared itself.", after: "The form keeps what you typed." },
+          { type: "Points", key: "points", title: "Points", points: ["It came up twice in support tickets.", "The form cleared itself."] },
+        ],
+      }),
+    ).toEqual([
+      ["style", "/sections/0", `"${why}" says again what the why says; say it once`],
+      ["style", "/sections/1", '"The form keeps what you typed." says again what the summary says; say it once'],
+      ["style", "/sections/2", '"The form cleared itself." says again what the section at /sections/1 says; say it once'],
+    ]);
+  });
+
+  it("splits a sentence as sentenceCount does, so a full stop inside code ends none", () => {
+    const said = "The banner reads `Save failed. Try again` in red.";
+    expect(sentenceCount(said)).toBe(1);
+    expect(found({ summary: said, why: said })).toEqual([["style", "/why", `"${said}" says again what the summary says; say it once`]]);
+  });
+
+  it("leaves a short sentence, a title, a table cell and a different sentence alone", () => {
+    expect(
+      found({
+        summary: "It works. The form keeps what you typed.",
+        why: "It works. The banner says what failed.",
+        sections: [
+          { type: "Note", key: "aside", title: "The form keeps what you typed.", text: "Nothing else changed here." },
+          { type: "Table", key: "cases", title: "Cases", columns: ["Case", "What happens"], rows: [["A failed save", "The form keeps what you typed."]] },
+        ],
+      }),
+    ).toEqual([]);
   });
 });
 
@@ -231,6 +290,41 @@ describe("style", () => {
       ["style", "/shots/0/label"],
       ["style", "/shots/0/note"],
       ["style", "/noShots"],
+    ]);
+  });
+
+  it("reads the why, the steps, the evidence fields and the words of each added section", () => {
+    const mark = "Stays — put.";
+    const issues = voiceIssues(
+      item({
+        why: mark,
+        steps: { setup: mark, do: ["Open the form.", mark], see: mark },
+        noEvidence: mark,
+        files: ["src/orders/OrderForm.tsx"],
+        fileNotes: { "src/orders/OrderForm.tsx": mark },
+        sections: [
+          { type: "Costs", key: "costs", cons: null },
+          { type: "BeforeAfter", key: "change", title: mark, before: mark, after: "Plain." },
+          { type: "Table", key: "names", title: "Names", columns: ["Old", mark], rows: [["a", mark]] },
+          { type: "Points", key: "points", title: "Points", points: [mark] },
+          { type: "Note", key: "aside", title: "Aside", text: mark },
+        ],
+      }),
+      FILE,
+    );
+    expect(issues.map((i) => [i.code, i.pointer])).toEqual([
+      ["style", "/why"],
+      ["style", "/steps/setup"],
+      ["style", "/steps/do/1"],
+      ["style", "/steps/see"],
+      ["style", "/noEvidence"],
+      ["style", "/fileNotes/src~1orders~1OrderForm.tsx"],
+      ["style", "/sections/1/title"],
+      ["style", "/sections/1/before"],
+      ["style", "/sections/2/columns/1"],
+      ["style", "/sections/2/rows/0/1"],
+      ["style", "/sections/3/points/0"],
+      ["style", "/sections/4/text"],
     ]);
   });
 

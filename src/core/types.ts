@@ -97,8 +97,18 @@ export type IssueCode =
   | "invalid_path"
   /** The review has a reading order, and no group of it names this item. Always a warning. */
   | "unplaced_item"
+  /** The review has items and no PR description. Always a warning. */
+  | "no_pr_description"
   /** `dive.json` breaks its shape, or a snippet of it is not code the tip has. Always an error. */
-  | "invalid_dive";
+  | "invalid_dive"
+  /** An item has no `why`. An error on a new item, and a warning on one the review already has. */
+  | "missing_why"
+  /** An item has no excerpt, test, screenshot or steps, and no `noEvidence` to say why. An error on a new item, and a warning on one the review already has. */
+  | "no_evidence"
+  /** A visible item has no `steps`. Always a warning. */
+  | "no_steps"
+  /** No excerpt and no test of an item names one of its files. Always a warning. */
+  | "file_without_evidence";
 
 export type Issue = {
   readonly code: IssueCode;
@@ -188,6 +198,50 @@ export type Diagram<I> = { readonly caption: string | null; readonly before: Dia
 /** A screen before and after. `same` says no pixel differs, which is itself worth showing. */
 export type Shot<I> = { readonly label: string; readonly before: I | null; readonly after: I | null; readonly same: boolean; readonly note: string | null };
 
+/** How a person sees the change for themselves, from a clean checkout. */
+export type Steps = {
+  /** What to do once before the steps, such as a command that seeds data, or null. */
+  readonly setup: string | null;
+  /** The steps, in order. */
+  readonly do: readonly string[];
+  /** What the person should then see. */
+  readonly see: string;
+};
+
+/** The kinds of evidence an item can lead with: its screenshots, its excerpts, its tests or its steps. */
+export const EVIDENCE_KINDS = ["shots", "code", "tests", "steps"] as const;
+export type EvidenceKind = (typeof EVIDENCE_KINDS)[number];
+
+/** What an added section's key is: lower-case letters, digits and hyphens, starting with a letter, at most 32 characters. */
+export const SECTION_KEY_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
+
+/** The types of section an item's agent may add, from `src/core/addedSections.ts`. */
+export const ADDED_SECTION_TYPES = ["Costs", "BeforeAfter", "Table", "Points", "Diagram", "Ruling", "History", "Note"] as const;
+export type AddedSectionType = (typeof ADDED_SECTION_TYPES)[number];
+
+/**
+ * A section an item's agent adds to its page. `key` names it within the item, and stays when the section is rewritten,
+ * since comments and dives find their place by it. `Costs`, `Diagram`, `Ruling` and `History` draw on the item's own
+ * fields and carry no words of their own; the rest carry theirs.
+ */
+export type AddedSection =
+  /** The item's `cons`: those at the indexes in `cons`, or all of them when it is null. */
+  | { readonly type: "Costs"; readonly key: string; readonly cons: readonly number[] | null }
+  /** Two short statements side by side, the base and the tip. */
+  | { readonly type: "BeforeAfter"; readonly key: string; readonly title: string; readonly before: string; readonly after: string }
+  /** Rows of two or three columns, each row as long as `columns`. */
+  | { readonly type: "Table"; readonly key: string; readonly title: string; readonly columns: readonly string[]; readonly rows: readonly (readonly string[])[] }
+  /** A titled list. */
+  | { readonly type: "Points"; readonly key: string; readonly title: string; readonly points: readonly string[] }
+  /** The item's `arch`. */
+  | { readonly type: "Diagram"; readonly key: string }
+  /** The item's `quotes` and `notRuled`. */
+  | { readonly type: "Ruling"; readonly key: string }
+  /** The item's `history`. */
+  | { readonly type: "History"; readonly key: string }
+  /** One or two sentences that fit nowhere else. */
+  | { readonly type: "Note"; readonly key: string; readonly title: string; readonly text: string };
+
 /** Everything an item says. `I` is how its images are named: file names in a working copy, stored blobs in the window. */
 export type ItemContent<I> = {
   readonly chapter: ChapterN;
@@ -197,7 +251,10 @@ export type ItemContent<I> = {
   readonly ruling: Ruling;
   /** With `ruled`: only part of the item was ruled on. */
   readonly partly: boolean;
+  /** What the item does. */
   readonly summary: string;
+  /** Why it is done this way and not another. Null on an item written before items had one. */
+  readonly why: string | null;
   /** How the item got to where it is, when that isn't obvious from the change. */
   readonly history: string | null;
   readonly quotes: readonly Quote[];
@@ -213,42 +270,101 @@ export type ItemContent<I> = {
   readonly shots: readonly Shot<I>[];
   /** Why there are no screenshots, when a reader would expect some. */
   readonly noShots: string | null;
+  /** How to see the change running, or null when it can't be seen running. */
+  readonly steps: Steps | null;
+  /** Which evidence the page leads with, or null to leave it to the page. */
+  readonly evidenceLead: EvidenceKind | null;
+  /** Why nothing shows the item, when it has no excerpt, test, screenshot or steps. */
+  readonly noEvidence: string | null;
   /** The repo-relative POSIX paths the item covers. Their line counts and diffs are read from git, never stored. */
   readonly files: readonly string[];
+  /** One sentence for a path in `files` on what changed in it. */
+  readonly fileNotes: Readonly<Record<string, string>>;
+  /** The sections the item's agent added, at most `LIMITS.sections`, in the order the page shows them. */
+  readonly sections: readonly AddedSection[];
 };
 
-/** The folds of an item page, in their fixed order. They sit under the skim layer and start shut. */
-export const FOLD_SECTIONS = ["ruling", "shots", "arch", "excerpts", "weigh", "tests", "files", "history"] as const;
+/**
+ * The fields an item written before why and evidence lacks, as they read when nothing was written. A stored item is read
+ * with these under it, and an item's hash leaves each out while it is still this, so an old item hashes as it did.
+ */
+export const NOT_WRITTEN = Object.freeze({
+  why: null,
+  steps: null,
+  evidenceLead: null,
+  noEvidence: null,
+  fileNotes: Object.freeze({}),
+  sections: Object.freeze([]),
+} as const) satisfies Partial<ItemContent<never>>;
+
+/** What Evidence says of an item with none of the four kinds that gives no reason. */
+export const NO_EVIDENCE = "Nothing shows this item.";
+
+/** Whether an item has each kind of evidence it can lead with. */
+export const HAS_EVIDENCE: Readonly<Record<EvidenceKind, (c: ItemContent<unknown>) => boolean>> = {
+  shots: (c) => c.shots.length > 0,
+  code: (c) => c.excerpts.length > 0,
+  tests: (c) => c.tests.length > 0,
+  steps: (c) => c.steps !== null,
+};
+
+/**
+ * The places on an item page that hold an agent's words, in page order. A comment or a dive stores the one it was made
+ * in, so an id stays valid after the page stops drawing it. `pageOf` in `src/renderer/sections.ts` decides where each
+ * one is drawn.
+ */
+export const SECTION_IDS = ["summary", "why", "evidence", "shot", "shots", "steps", "files", "excerpts", "tests", "needs", "risk", "weigh", "ruling", "history", "arch"] as const;
+export type FixedSectionId = (typeof SECTION_IDS)[number];
+/**
+ * A section the item's agent added with words of its own, by its key in `sections`. One that draws on a field keeps the
+ * field's fixed id instead, so `Costs` is `risk`, `Diagram` is `arch`, and `Ruling` and `History` are theirs.
+ */
+export type AddedSectionId = `page:${string}`;
+export type SectionId = FixedSectionId | AddedSectionId;
+
+/** The rows of Also on file, in their fixed order. Each starts shut, and one the user opens is open on every item. */
+export const FOLD_SECTIONS = ["risk", "weigh", "ruling", "history", "arch"] as const satisfies readonly FixedSectionId[];
 export type FoldId = (typeof FOLD_SECTIONS)[number];
 
-/** The parts of an item page's skim layer that hold an agent's words, in page order. */
-export const SKIM_SECTIONS = ["summary", "shot", "needs", "risk"] as const;
-export type SkimId = (typeof SKIM_SECTIONS)[number];
+/** The id of an added section that has words of its own. */
+export const addedSectionId = (key: string): AddedSectionId => `page:${key}`;
 
-/** A place on an item page that holds an agent's words: a part of the skim layer, or a fold. A dive lands in one. */
-export type SectionId = SkimId | FoldId;
-
-/** What each section is called, on the page and to an agent. */
-export const SECTION_HEADING: Readonly<Record<SectionId, string>> = {
-  summary: "Summary",
-  shot: "Screenshot",
-  needs: "Needs you",
-  risk: "Risk",
-  ruling: "What you ruled",
-  shots: "Before and after",
-  arch: "How it fits together",
+/** What each fixed section is called, on the page and to an agent, in page order. `sectionHeading` reads it. */
+export const SECTION_HEADING: Readonly<Record<FixedSectionId, string>> = {
+  summary: "What it does",
+  why: "Why it is done this way",
+  evidence: "Evidence",
+  shot: "Pictures",
+  shots: "More pictures",
+  steps: "See it yourself",
+  files: "The files",
   excerpts: "The code",
-  weigh: "For and against",
   tests: "Tests",
-  files: "Files",
+  needs: "Needs you",
+  risk: "What it costs",
+  weigh: "What speaks for it",
+  ruling: "What you ruled",
   history: "How it got here",
+  arch: "How it fits together",
 };
 
-const isSectionId = (raw: string): raw is SectionId => Object.hasOwn(SECTION_HEADING, raw);
-export const parseSectionId = (raw: string): SectionId | null => (isSectionId(raw) ? raw : null);
+export const isFixedSectionId = (raw: string): raw is FixedSectionId => Object.hasOwn(SECTION_HEADING, raw);
 
-/** How many of an item's costs the Risk section shows. The rest are under For and against. */
-export const RISK_SHOWN = 2;
+/** What a section the item's agent added is called where the item is not at hand, or no longer has it. */
+export const ADDED_HEADING = "a section the agent added";
+
+/**
+ * What a section is called. An added section with words of its own is called by its title, read from `sections`, the
+ * item's added sections, and by `ADDED_HEADING` when the item is not at hand or no longer has it.
+ */
+export function sectionHeading(id: SectionId, sections: readonly AddedSection[] | null): string {
+  if (isFixedSectionId(id)) return SECTION_HEADING[id];
+  const added = sections?.find((section) => addedSectionId(section.key) === id);
+  return added !== undefined && "title" in added ? added.title : ADDED_HEADING;
+}
+
+const isSectionId = (raw: string): raw is SectionId => isFixedSectionId(raw) || (raw.startsWith("page:") && SECTION_KEY_PATTERN.test(raw.slice("page:".length)));
+export const parseSectionId = (raw: string): SectionId | null => (isSectionId(raw) ? raw : null);
 
 /** One run of items in the order to read them, and why they belong together, in at most 5 words. */
 export type PathGroup = { readonly why: string; readonly items: readonly ItemId[] };
@@ -258,6 +374,18 @@ export type PathGroup = { readonly why: string; readonly items: readonly ItemId[
  * none is not in the list. `unplaced` are the review's items in no group, in the review's own order.
  */
 export type ReadingPath = { readonly groups: readonly PathGroup[]; readonly unplaced: readonly ItemId[] };
+
+/**
+ * The pull request description the review's author writes last, for the user to copy: a title of one line, and a body
+ * of Markdown. Both are kept as the author wrote them, so a copy pastes them as they are.
+ */
+export type PrDescription = { readonly title: string; readonly body: string };
+
+/**
+ * How a review's PR description stands, as Tighten reads it: written and drawing no warning, not written, or drawing a
+ * length or voice warning.
+ */
+export type PrStanding = "ok" | "missing" | "warned";
 
 /** A working copy's `review.json`. */
 export type ReviewManifest = {
@@ -274,6 +402,8 @@ export type ReviewManifest = {
   readonly items: readonly ItemId[];
   /** The order to read the items in, as groups. A commit that leaves it out keeps the stored one, and an empty list clears it. */
   readonly path?: readonly PathGroup[];
+  /** The PR description. A commit that leaves it out keeps the stored one. */
+  readonly pr?: PrDescription;
 };
 
 /** A file moving between the CLI and the server: text inline, an image by the hash it was uploaded under. */
@@ -560,7 +690,7 @@ type DiveCommon = {
   readonly parent: DiveN | null;
   /** The words the user selected. */
   readonly quote: string;
-  /** Where in the review's diff they selected them, for a dive started from a diff, which lands under Files. */
+  /** Where in the review's diff they selected them, for a dive started from a diff, which lands under The files. */
   readonly diff: DiveSpot | null;
   /** The stale dive this one asks again. */
   readonly againOf: DiveN | null;
@@ -726,6 +856,8 @@ export type ChainView = {
 export type ListedChain = Pick<ChainView, "n" | "anchor" | "state" | "entries"> & {
   /** True once the chain's item was removed from the review. Such a chain shows on no item's page. */
   readonly gone: boolean;
+  /** The heading of the section the user selected words in, as the item is now. Null for any chain not on a selection in an item's words. */
+  readonly sectionHeading: string | null;
 };
 
 /** A chain whose commits changed a file an item lists. `item` is the chain's own item, or null for a chain about the whole review. */
@@ -766,8 +898,11 @@ export type SyncWork = {
   readonly unread: string | null;
 };
 
-/** What a tighten round asks the author for, as the review stands now: the items whose words draw a length or voice warning, and whether the review has a reading order. */
-export type TightenWork = { readonly items: readonly ItemId[]; readonly hasPath: boolean };
+/**
+ * What a tighten round asks the author for, as the review stands now: the items whose words draw a length or voice
+ * warning, whether the review has a reading order, and how its PR description stands.
+ */
+export type TightenWork = { readonly items: readonly ItemId[]; readonly hasPath: boolean; readonly pr: PrStanding };
 
 export type ReviewRounds = {
   /** The open round: each chain with a request no send has taken, by chain number. */
@@ -885,6 +1020,8 @@ export type ReviewView = {
   readonly path: ReadingPath | null;
   /** How many items' words draw an `over_limit` or `style` warning. Read from the stored words each time, never stored. */
   readonly needsTightening: number;
+  /** The PR description the author wrote, which the overview ends with. Null when it has written none. */
+  readonly pr: PrDescription | null;
   /** Every file the diff changes, by path. Empty when git is unavailable. */
   readonly files: readonly FileView[];
   /** Every thread of the review, newest first. */
@@ -1074,6 +1211,8 @@ export type AgentChain = {
   readonly about: ChainAnchor;
   /** The title of the chain's item. Null for a chain about the whole review, and once the item was removed. */
   readonly itemTitle: string | null;
+  /** The heading of the section the user selected words in, as the item is now. Null for any chain not on a selection in an item's words. */
+  readonly sectionHeading: string | null;
   /** The chain's log, oldest first. A reply names the thread that wrote it. */
   readonly entries: readonly ChainEntry[];
   /**
@@ -1086,7 +1225,7 @@ export type AgentChain = {
 };
 
 /** The chain the calling thread discusses, when it is a chain's disposable thread. It talks and writes nothing. */
-export type AgentDiscuss = Pick<AgentChain, "n" | "about" | "itemTitle" | "entries"> & {
+export type AgentDiscuss = Pick<AgentChain, "n" | "about" | "itemTitle" | "sectionHeading" | "entries"> & {
   /** Whether the chain's item was removed from the review, which leaves an Ask's thread nothing to answer. */
   readonly gone: boolean;
   readonly readIn: DiveReadIn;
@@ -1162,6 +1301,8 @@ export type CommitResult = {
   readonly chapters: boolean;
   /** Whether the reading order changed. */
   readonly path: boolean;
+  /** Whether the PR description changed. */
+  readonly pr: boolean;
   readonly warnings: readonly Issue[];
   /**
    * What a sync round sent to the committing thread still asks for once the commit is written. Null unless the thread is
@@ -1178,6 +1319,7 @@ export type DiveResult = {
   readonly dive: DiveN;
   readonly item: ItemId;
   readonly section: SectionId;
+  readonly sectionHeading: string;
   readonly topic: string;
   readonly landed: "new" | "replaced" | "unchanged";
   readonly warnings: readonly Issue[];

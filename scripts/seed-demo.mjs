@@ -164,6 +164,11 @@ const ITEMS = {
       { label: "The dashboard in light, where only the greys shifted.", before: "dashboard-light-before.png", after: "dashboard-light-after.png" },
     ],
     files: ["src/theme/colors.css", "src/theme/tokens.ts"],
+    why: "The user ruled that the dark theme comes from the tokens and not from a second stylesheet. A token named for its job lets a component ask once and get both themes. Aliases for the old names were turned down, so a stale name shows up where it is read.",
+    steps: {"setup":"npm run dev","do":["Open the dashboard.","Switch the theme to dark."],"see":"The logo, the cards and the chart change together, with no light panel left behind."},
+    evidenceLead: "shots",
+    fileNotes: {"src/theme/tokens.ts":"Exports the tokens a component reads by name."},
+    sections: [{"type":"BeforeAfter","key":"change","title":"The dark theme","before":"A dark class overrode two variables, and every other colour stayed light.","after":"Each token has a dark value, so the whole page turns dark at once."},{"type":"Costs","key":"costs","cons":[0,1]},{"type":"Ruling","key":"ruled"}],
     images: { "dashboard-dark-before.png": screen("dark", "before"), "dashboard-dark-after.png": screen("dark", "after"), "dashboard-light-before.png": screen("light", "before"), "dashboard-light-after.png": screen("light", "after") },
   },
   "button-two-sizes": {
@@ -182,6 +187,9 @@ const ITEMS = {
     ],
     noShots: "The buttons show in every other item's screenshots.",
     files: ["src/components/Button.tsx", "test/button.test.ts"],
+    why: "The user ruled out the outline style, so an action that isn't the main one is a link. Two fixed heights stop each caller choosing its own. A busy button refuses a second press, so a form can't be sent twice.",
+    steps: {"setup":"npm run dev","do":["Open the sign-in page.","Set the network to slow in the browser's tools.","Press Sign in twice."],"see":"The button shows a spinner before its label, and the second press does nothing."},
+    evidenceLead: "tests",
   },
   "card-own-header": {
     chapter: 1,
@@ -197,6 +205,9 @@ const ITEMS = {
     excerpts: [{ file: "src/components/Card.tsx", caption: "The header belongs to the card.", before: '<section className="card shadow">\n  <h2 style={{ fontSize: 20 }}>{title}</h2>', after: '<section className="card card-bordered">\n  <header className="card-header">\n    <h2 style={{ fontSize: 16 }}>{title}</h2>\n  </header>' }],
     shots: [{ label: "A card on the dashboard, in light.", before: "dashboard-light-before.png", after: "dashboard-light-after.png" }],
     files: ["src/components/Card.tsx"],
+    why: "The UI review settled on a 16px title in a header with a hairline under it. With the header inside the card, a page can't leave the heading out or style it its own way. A border keeps a card's edge on the dark panel, where the shadow was hard to see.",
+    steps: {"setup":"npm run dev","do":["Open the dashboard."],"see":"Each card has a 16px title over a hairline, and a 1px border where the shadow was."},
+    evidenceLead: "shots",
     images: {
       "arch-before.light.svg": diagram("light", ARCH_BEFORE.boxes, ARCH_BEFORE.arrows),
       "arch-before.dark.svg": diagram("dark", ARCH_BEFORE.boxes, ARCH_BEFORE.arrows),
@@ -218,6 +229,9 @@ const ITEMS = {
     tests: [{ file: "test/button.test.ts", name: "shows a spinner and is disabled while busy", kind: "unit", proves: "The button uses this spinner.", mutation: null }],
     noShots: "A spinner is motion; a still shows nothing useful.",
     files: ["src/components/Spinner.tsx"],
+    why: "One busy mark means a screen reader says the same word everywhere. Working was chosen over Loading because the spinner also shows while a form saves.",
+    steps: {"setup":"npm run dev","do":["Turn on a screen reader.","Press Sign in."],"see":"The reader says Working while the request is in flight."},
+    evidenceLead: "tests",
   },
   "retry-with-backoff": {
     chapter: 2,
@@ -237,6 +251,10 @@ const ITEMS = {
       { file: "test/client.test.ts", name: "retries a failed get", kind: "unit", proves: "get() goes through withRetry.", mutation: null },
     ],
     files: ["src/http/retry.ts", "src/http/client.ts", "test/retry.test.ts"],
+    why: "The user ruled three retries, then tell them. Waits that grow four times over give a brief drop time to pass, without holding a dead server for long.",
+    evidenceLead: "tests",
+    fileNotes: {"src/http/client.ts":"get() wraps its fetch in withRetry."},
+    sections: [{"type":"History","key":"route"},{"type":"Diagram","key":"fit"}],
   },
   "errors-say-what-failed": {
     chapter: 2,
@@ -249,6 +267,11 @@ const ITEMS = {
     cons: ["Only three statuses have their own words; 403 and 429 fall to the general one."],
     excerpts: [{ file: "src/http/errors.ts", caption: "A sentence per status.", before: "export const describe = (e: unknown) => 'Something went wrong';", after: "const WHY: Record<number, string> = { 401: 'You are signed out.', 404: 'It is no longer there.', 500: 'The server had a problem.' };" }],
     files: ["src/http/errors.ts", "docs/when-requests-fail.md"],
+    why: "The guide in docs/when-requests-fail.md says to name what failed and give the reason when it is known. One table of sentences keeps every screen's words alike, where a sentence at each call site would drift.",
+    steps: {"setup":"npm run dev","do":["Sign out in another tab.","Reload the orders page."],"see":"The page says \"You are signed out.\" where it said \"Something went wrong\"."},
+    evidenceLead: "code",
+    fileNotes: {"docs/when-requests-fail.md":"The guide the sentences follow."},
+    sections: [{"type":"Table","key":"statuses","title":"What each status says","columns":["Status","Says"],"rows":[["401","You are signed out."],["404","It is no longer there."],["500","The server had a problem."],["Any other","The request failed."]]},{"type":"Points","key":"left-out","title":"Statuses with no sentence of their own","points":["403 reads as the general failure.","429 reads as the general failure too, so a user can't tell they should wait."]},{"type":"Note","key":"one-place","title":"Where the words live","text":"Every sentence is in `errors.ts`, so a change of wording is one edit."}],
   },
   "toast-becomes-notice": {
     chapter: 2,
@@ -260,6 +283,7 @@ const ITEMS = {
     cons: ["Its CSS classes still say toast."],
     shots: [{ label: "A saved `Notice`, before and after the rename.", before: "notice-before.png", after: "notice-after.png", same: true, note: "No pixel differs, as a rename of `Toast.tsx` should leave it." }],
     files: ["src/components/Notice.tsx"],
+    why: "The design calls this component a notice, and the code now uses the same word.",
     images: { "notice-before.png": mockPng(320, 80, "#f1f5f9", [{ x: 16, y: 16, w: 288, h: 48, fill: "#ffffff" }, { x: 28, y: 32, w: 16, h: 16, fill: "#16a34a" }, { x: 56, y: 36, w: 160, h: 8, fill: "#64748b" }]), "notice-after.png": mockPng(320, 80, "#f1f5f9", [{ x: 16, y: 16, w: 288, h: 48, fill: "#ffffff" }, { x: 28, y: 32, w: 16, h: 16, fill: "#16a34a" }, { x: 56, y: 36, w: 160, h: 8, fill: "#64748b" }]) },
   },
   "dashboard-loading-and-failure": {
@@ -271,9 +295,10 @@ const ITEMS = {
     pros: ["The page keeps its shape through loading and failure."],
     cons: ["The message tells the user to retry and gives them nothing to press."],
     open: ["Is a Retry button in scope for this branch?"],
-    excerpts: [{ file: "src/pages/Dashboard.tsx", caption: "Failure and loading both stay inside the card.", before: "if (orders === null) return <p>Loading...</p>;", after: "if (failed) return <Card title=\"Orders\"><p role=\"alert\">Orders didn't load. Check your connection, then retry.</p></Card>;\nif (orders === null) return <Card title=\"Orders\"><div className=\"skeleton\" /></Card>;" }],
     noShots: "The test harness can't yet fail a request, so there is no picture of the failure.",
     files: ["src/pages/Dashboard.tsx"],
+    why: "A blank page after a failed request reads as a crash. Keeping the card tells the user which part failed, and the rest of the dashboard stays usable.",
+    noEvidence: "The test harness can't yet fail a request, and no test covers the failure, so nothing here shows it.",
   },
 };
 
@@ -309,13 +334,28 @@ writeItems(copy, order.filter((item) => ITEMS[item].chapter === 1));
 must(cliJson(env, ["commit", id, "--from", copy, "--thread", WRITER, "--note", "Chapter 1"]), "the first commit");
 writeItems(copy, order.filter((item) => ITEMS[item].chapter === 2));
 must(cliJson(env, ["commit", id, "--from", copy, "--thread", WRITER, "--note", "Chapter 2"]), "the second commit");
-// The reading order comes last, once every chapter is written. It crosses the chapters: what the rest builds on first.
+// An item in the shape a build from before items said why left it: the same words with no why, and nothing else new.
+const oldShape = join(copy, "items", "toast-becomes-notice", "item.json");
+const { why: _why, ...unsaid } = readJson(oldShape);
+writeFileSync(oldShape, JSON.stringify(unsaid, null, 2));
+must(cliJson(env, ["commit", id, "--from", copy, "--thread", WRITER, "--note", "Written before items said why"]), "the old-shape item");
+// The reading order and the PR description come last, once every chapter is written. The order crosses the chapters:
+// what the rest builds on first. The description says what the items say, for the user to paste into the pull request.
 const path = [
   { why: "Tokens the rest uses", items: ["colour-tokens", "spinner-busy-state"] },
   { why: "Components built on them", items: ["button-two-sizes", "card-own-header", "toast-becomes-notice"] },
   { why: "Same failed-request path", items: ["retry-with-backoff", "errors-say-what-failed", "dashboard-loading-and-failure"] },
 ];
-writeFileSync(join(copy, "review.json"), JSON.stringify({ ...readJson(join(copy, "review.json")), path }, null, 2));
+const pr = {
+  title: "Refresh the storefront UI, and say what failed when a request fails",
+  body: [
+    "Every screen now draws its colours, buttons, cards and spinner from one set of tokens, so the dark theme and the new sizes hold everywhere.",
+    "When `get()` fails, the screen says which request failed and keeps the rest usable:",
+    "- A failed request is tried three times, with a longer wait each time.\n- A dashboard card that fails keeps its place and says what failed.\n- The error message names the request, not a status code.",
+    "Checked with `npm test`, and by hand in both themes.",
+  ].join("\n\n"),
+};
+writeFileSync(join(copy, "review.json"), JSON.stringify({ ...readJson(join(copy, "review.json")), path, pr }, null, 2));
 must(cliJson(env, ["commit", id, "--from", copy, "--thread", WRITER, "--note", "The reading order"]), "the reading order");
 
 // ---- the user reviews: approvals, and a thread in each state the window shows ----
@@ -382,7 +422,7 @@ t3.setFail(false);
 // In a thread that owns a branch cut from the tip as it now is, which verify:2 commits to and merges.
 await start("dashboard-loading-and-failure", "The message says retry and there's nothing to press. Add the button.");
 
-// A dive that landed. The user selected the cost under Risk, and the agent answered from the code at the tip, in the dive's
+// A dive that landed. The user selected the cost under What it costs, and the agent answered from the code at the tip, in the dive's
 // own thread.
 const cost = "Worst case, a failure takes 4.2 s longer to show.";
 const { dive } = await ui.startDive(id, { kind: "section", item: "retry-with-backoff", section: "risk", quote: cost });

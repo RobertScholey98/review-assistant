@@ -85,6 +85,7 @@ import {
   type TurnAt,
 } from "../src/core/machines";
 import { readingOf, sinceOf, T3Watch, type Since, type Watched, type WatchHost } from "../src/core/watch";
+import { parseSectionId, sectionHeading } from "../src/core/types";
 import type {
   AgentRounds,
   Approval,
@@ -373,12 +374,22 @@ describe("a review's reading order", () => {
   });
 
   it("says what a thread to tighten the review would fix, or null when nothing is wrong", () => {
-    expect(tighteningNeeded(38, false)).toBe("38 items need tightening, and there is no reading order");
-    expect(tighteningNeeded(38, true)).toBe("38 items need tightening");
-    expect(tighteningNeeded(1, true)).toBe("1 item needs tightening");
-    expect(tighteningNeeded(1, false)).toBe("1 item needs tightening, and there is no reading order");
-    expect(tighteningNeeded(0, false)).toBe("This review has no reading order");
-    expect(tighteningNeeded(0, true)).toBeNull();
+    expect(tighteningNeeded(38, false, "ok")).toBe("38 items need tightening, and there is no reading order");
+    expect(tighteningNeeded(38, true, "ok")).toBe("38 items need tightening");
+    expect(tighteningNeeded(1, true, "ok")).toBe("1 item needs tightening");
+    expect(tighteningNeeded(1, false, "ok")).toBe("1 item needs tightening, and there is no reading order");
+    expect(tighteningNeeded(0, false, "ok")).toBe("This review has no reading order");
+    expect(tighteningNeeded(0, true, "ok")).toBeNull();
+  });
+
+  it("names the PR description beside the reading order, missing or drawing a warning", () => {
+    expect(tighteningNeeded(0, true, "missing")).toBe("This review has no PR description");
+    expect(tighteningNeeded(0, false, "missing")).toBe("This review has no reading order or PR description");
+    expect(tighteningNeeded(2, true, "missing")).toBe("2 items need tightening, and there is no PR description");
+    expect(tighteningNeeded(1, false, "missing")).toBe("1 item needs tightening, and there is no reading order or PR description");
+    expect(tighteningNeeded(0, true, "warned")).toBe("The PR description needs tightening");
+    expect(tighteningNeeded(1, true, "warned")).toBe("1 item and the PR description need tightening");
+    expect(tighteningNeeded(3, false, "warned")).toBe("3 items and the PR description need tightening, and there is no reading order");
   });
 });
 
@@ -696,7 +707,7 @@ describe("a dive's thread in T3", () => {
   const dive = 3 as DiveN;
   const item = "order-save-banner" as ItemId;
   const QUOTE = "The banner falls back to a generic message when the error has no body.";
-  const first = { review, dive, item, sectionHeading: "Risk", quote: QUOTE, diff: null, parentTopic: null, previous: null, cli: null, home: null };
+  const first = { review, dive, item, sectionHeading: "What it costs", quote: QUOTE, diff: null, parentTopic: null, previous: null, cli: null, home: null };
 
   it("titles the thread by chapter and item, and numbers an item's dives from the second", () => {
     expect(diveTitle("Search", "search-back-position" as ItemId, 1)).toBe("DEEP_DIVE_Search - search-back-position");
@@ -716,7 +727,7 @@ describe("a dive's thread in T3", () => {
   it("writes the first message for a selection under a section, with its first line ending in the item", () => {
     expect(formatDiveMessage(first).split("\n")).toEqual([
       "[review] review r_8f2k3a · dive 3 · dive item order-save-banner",
-      'The user selected this under "Risk" and wants to dive deeper:',
+      'The user selected this under "What it costs" and wants to dive deeper:',
       "",
       "> The banner falls back to a generic message when the error has no body.",
       "",
@@ -727,7 +738,7 @@ describe("a dive's thread in T3", () => {
   it("names the command's path and the app's home when the app has them", () => {
     expect(formatDiveMessage({ ...first, cli: "C:\\app\\bin\\review.mjs", home: "C:\\tmp\\home" }).split("\n")).toEqual([
       "[review] review r_8f2k3a · dive 3 · dive item order-save-banner",
-      'The user selected this under "Risk" and wants to dive deeper:',
+      'The user selected this under "What it costs" and wants to dive deeper:',
       "",
       "> The banner falls back to a generic message when the error has no body.",
       "",
@@ -740,7 +751,7 @@ describe("a dive's thread in T3", () => {
   it("says which dive a nested selection is inside, and quotes each line of a selection", () => {
     expect(formatDiveMessage({ ...first, parentTopic: "No-reason failures", quote: "reasonOf returns null.\r\n\r\nThe banner then says so." }).split("\n")).toEqual([
       "[review] review r_8f2k3a · dive 3 · dive item order-save-banner",
-      'The user selected this inside the dive "No-reason failures", under "Risk", and wants to dive deeper:',
+      'The user selected this inside the dive "No-reason failures", under "What it costs", and wants to dive deeper:',
       "",
       "> reasonOf returns null.",
       ">",
@@ -751,7 +762,7 @@ describe("a dive's thread in T3", () => {
   });
 
   it("says where in the review's diff a selection was made, with the side its lines are numbered on", () => {
-    const fromDiff = { ...first, sectionHeading: "Files", quote: "export const b = 20;", diff: { file: "src/app.ts", lines: { side: "after" as const, from: 2, to: 4 } } };
+    const fromDiff = { ...first, sectionHeading: "The files", quote: "export const b = 20;", diff: { file: "src/app.ts", lines: { side: "after" as const, from: 2, to: 4 } } };
     expect(formatDiveMessage(fromDiff).split("\n").slice(0, 4)).toEqual([
       "[review] review r_8f2k3a · dive 3 · dive item order-save-banner",
       "The user selected this in the diff of `src/app.ts`, lines 2 to 4 as the tip has them, and wants to dive deeper:",
@@ -763,7 +774,7 @@ describe("a dive's thread in T3", () => {
     expect(diveSpotText({ file: "src/old.ts", lines: { side: "before", from: 1, to: 3 } })).toBe("the diff of `src/old.ts`, lines 1 to 3 as the merge base had them");
     expect(diveSpotText({ file: "src/app.ts", lines: null })).toBe("the diff of `src/app.ts`");
     // A dive nested in a diff's dive, and Ask again of one, say what they always say.
-    expect(formatDiveMessage({ ...fromDiff, parentTopic: "The new value of b" }).split("\n")[1]).toBe('The user selected this inside the dive "The new value of b", under "Files", and wants to dive deeper:');
+    expect(formatDiveMessage({ ...fromDiff, parentTopic: "The new value of b" }).split("\n")[1]).toBe('The user selected this inside the dive "The new value of b", under "The files", and wants to dive deeper:');
     expect(formatDiveMessage({ ...fromDiff, previous: { n: 2 as DiveN, topic: "The new value of b" } }).split("\n")[1]).toBe(
       'The user asked this before as dive 2, "The new value of b". The code has changed since. Answer it again for the code as it is now:',
     );
@@ -846,26 +857,26 @@ describe("sectionText", () => {
       { label: "The banner on a phone", before: null, after: "c.png", same: false, note: null },
     ],
     noShots: null,
+    why: null,
+    steps: null,
+    evidenceLead: null,
+    noEvidence: null,
+    fileNotes: {},
+    sections: [],
     files: ["src/orders/saveFailure.ts", "src/orders/OrderForm.tsx"],
   };
   const empty: ItemContent<string> = { ...full, history: null, quotes: [], notRuled: [], pros: [], cons: [], open: [], excerpts: [], tests: [], arch: null, shots: [], noShots: "Nothing a user sees changed.", files: [] };
 
-  it("gives each of the twelve sections as plain lines", () => {
+  it("gives each section as plain lines", () => {
     expect(sectionText(full, "summary")).toEqual(["The banner names the reason a save failed.", "It keeps what you typed."]);
     expect(sectionText(full, "shot")).toEqual(["The banner", "It sits above the form."]);
     expect(sectionText(full, "needs")).toEqual(["Should the banner close by itself?"]);
-    // Risk shows the first two things against, and no more.
-    expect(sectionText(full, "risk")).toEqual(["The banner falls back to a generic message.", "A retry repeats the request without a delay."]);
+    expect(sectionText(full, "risk")).toEqual(["The banner falls back to a generic message.", "A retry repeats the request without a delay.", "The banner hides the toolbar."]);
     expect(sectionText(full, "ruling")).toEqual(["Should a failed save keep the form?", "Yes, always.", "The banner's colour."]);
     expect(sectionText(full, "shots")).toEqual(["The banner on a phone"]);
     expect(sectionText(full, "arch")).toEqual(["The error's path", "form -> toast"]);
     expect(sectionText(full, "excerpts")).toEqual(["The reason is read here (src/orders/saveFailure.ts)", "src/orders/OrderForm.tsx"]);
-    expect(sectionText(full, "weigh")).toEqual([
-      "for: Nothing typed is lost.",
-      "against: The banner falls back to a generic message.",
-      "against: A retry repeats the request without a delay.",
-      "against: The banner hides the toolbar.",
-    ]);
+    expect(sectionText(full, "weigh")).toEqual(["Nothing typed is lost."]);
     expect(sectionText(full, "tests")).toEqual([
       "names the reason (test/orders.test.ts)",
       "The banner shows the server's words.",
@@ -877,9 +888,81 @@ describe("sectionText", () => {
     expect(sectionText(full, "history")).toEqual(["The first version used a toast."]);
   });
 
+  it("gives the why, the steps, each file's note, and the reason nothing shows the item", () => {
+    const more = {
+      ...full,
+      why: "The user ruled that a failed save keeps the form.",
+      steps: { setup: "npm run seed", do: ["Open an order.", "Save it offline."], see: "The banner names the reason." },
+      fileNotes: { "src/orders/OrderForm.tsx": "Draws the banner." },
+      noEvidence: "The change is to a log line.",
+    };
+    expect(sectionText(more, "why")).toEqual(["The user ruled that a failed save keeps the form."]);
+    expect(sectionText(more, "steps")).toEqual(["npm run seed", "Open an order.", "Save it offline.", "You should see: The banner names the reason."]);
+    expect(sectionText(more, "files")).toEqual(["src/orders/saveFailure.ts", "src/orders/OrderForm.tsx: Draws the banner."]);
+    // The page shows the reason nothing shows an item only while the item has none of the four kinds.
+    expect(sectionText(more, "evidence")).toEqual([]);
+    expect(sectionText({ ...more, shots: [], excerpts: [], tests: [], steps: null }, "evidence")).toEqual(["The change is to a log line."]);
+  });
+
   it("gives no line for a section the item has nothing in, and the reason an item has no screenshot", () => {
     expect(sectionText(empty, "shot")).toEqual(["Nothing a user sees changed."]);
-    for (const section of ["needs", "risk", "ruling", "shots", "arch", "excerpts", "weigh", "tests", "files", "history"] as const) expect(sectionText(empty, section), section).toEqual([]);
+    expect(sectionText(empty, "evidence")).toEqual(["Nothing shows this item."]);
+    for (const section of ["why", "steps", "needs", "risk", "ruling", "shots", "arch", "excerpts", "weigh", "tests", "files", "history"] as const) expect(sectionText(empty, section), section).toEqual([]);
+  });
+
+  const added: ItemContent<string> = {
+    ...full,
+    sections: [
+      { type: "BeforeAfter", key: "change", title: "On screen", before: "A toast for four seconds.", after: "A banner above `Save`." },
+      { type: "Table", key: "statuses", title: "What each status says", columns: ["Status", "Says"], rows: [["401", "You are signed out."], ["404", "It is gone."]] },
+      { type: "Points", key: "left-out", title: "Left out", points: ["403 reads as the general failure.", "429 too."] },
+      { type: "Note", key: "where", title: "Where the words live", text: "Every sentence is in `errors.ts`." },
+      { type: "Costs", key: "costs", cons: [0] },
+    ],
+  };
+
+  it("gives an added section's own words by its page: id, and none once the item no longer has it", () => {
+    expect(sectionText(added, "page:change")).toEqual(["Before: A toast for four seconds.", "After: A banner above `Save`."]);
+    expect(sectionText(added, "page:statuses")).toEqual(["Status | Says", "401 | You are signed out.", "404 | It is gone."]);
+    expect(sectionText(added, "page:left-out")).toEqual(["403 reads as the general failure.", "429 too."]);
+    expect(sectionText(added, "page:where")).toEqual(["Every sentence is in `errors.ts`."]);
+    expect(sectionText(added, "page:gone")).toEqual([]);
+    expect(sectionText(full, "page:change")).toEqual([]);
+    // A Costs section keeps the costs' own id, and the costs are all the item's, wherever the page draws them.
+    expect(sectionText(added, "risk")).toEqual(sectionText(full, "risk"));
+  });
+
+  it("names a section by its heading, an added one by its title while the item has it", () => {
+    expect([
+      sectionHeading("summary", null),
+      sectionHeading("risk", added.sections),
+      sectionHeading("page:change", added.sections),
+      sectionHeading("page:where", added.sections),
+      sectionHeading("page:gone", added.sections),
+      sectionHeading("page:change", null),
+    ]).toEqual(["What it does", "What it costs", "On screen", "Where the words live", "a section the agent added", "a section the agent added"]);
+  });
+
+  it("reads a section id at the boundary: a fixed id, or page: and a key", () => {
+    expect(["summary", "page:change", "page:a1-b", "page:Bad Key", "page:", "page:9lives", "pages:change", `page:${"k".repeat(33)}`].map(parseSectionId)).toEqual([
+      "summary",
+      "page:change",
+      "page:a1-b",
+      null,
+      null,
+      null,
+      null,
+      null,
+    ]);
+  });
+
+  it("names an added section in an Ask's message by its title", () => {
+    const about = { kind: "section", item: "app-constants" as ItemId, section: "page:change", quote: "A toast" } as const;
+    const message = formatAskMessage({ review: "r_8f2k3a" as ReviewId, chain: 4 as ChainN, about, sections: added.sections, question: "Why?", cli: null, home: null });
+    expect(message.split("\n")[1]).toBe('The user selected this under "On screen" in item app-constants:');
+    expect(formatAskMessage({ review: "r_8f2k3a" as ReviewId, chain: 4 as ChainN, about, sections: null, question: "Why?", cli: null, home: null }).split("\n")[1]).toBe(
+      'The user selected this under "a section the agent added" in item app-constants:',
+    );
   });
 });
 
@@ -1230,7 +1313,7 @@ describe("a round's message", () => {
   });
 
   it("sends a tighten with what is wrong and what tightening asks for", () => {
-    expect(formatRoundMessage({ ...common, round: 4 as RoundN, kind: "tighten", items: 2, hasPath: false })).toBe(
+    expect(formatRoundMessage({ ...common, round: 4 as RoundN, kind: "tighten", items: 2, hasPath: false, pr: "ok" })).toBe(
       [
         "[review] review r_8f2k3a · round 4 · tighten",
         "2 items need tightening, and there is no reading order.",
@@ -1239,7 +1322,7 @@ describe("a round's message", () => {
         "Handle with the use-review skill: run `review context r_8f2k3a`.",
       ].join("\n"),
     );
-    expect(formatRoundMessage({ review, round: 1 as RoundN, kind: "tighten", items: 1, hasPath: true, cli: null, home: "D:\\review-home" }).split("\n")).toEqual([
+    expect(formatRoundMessage({ review, round: 1 as RoundN, kind: "tighten", items: 1, hasPath: true, pr: "ok", cli: null, home: "D:\\review-home" }).split("\n")).toEqual([
       "[review] review r_8f2k3a · round 1 · tighten",
       "1 item needs tightening.",
       "Tighten this review: rewrite each item that review validate warns about, leaving its files as they are. Keep the reading order, and place any item it leaves out. Change no code.",
@@ -1247,9 +1330,13 @@ describe("a round's message", () => {
       "Handle with the use-review skill: run `review context r_8f2k3a`.",
       "Set REVIEW_HOME=D:\\review-home on every review command.",
     ]);
-    expect(formatRoundMessage({ ...common, round: 2 as RoundN, kind: "tighten", items: 0, hasPath: false }).split("\n").slice(1, 3)).toEqual([
+    expect(formatRoundMessage({ ...common, round: 2 as RoundN, kind: "tighten", items: 0, hasPath: false, pr: "ok" }).split("\n").slice(1, 3)).toEqual([
       "This review has no reading order.",
       "Tighten this review: write the reading order. Change no code.",
+    ]);
+    expect(formatRoundMessage({ ...common, round: 3 as RoundN, kind: "tighten", items: 0, hasPath: true, pr: "missing" }).split("\n").slice(1, 3)).toEqual([
+      "This review has no PR description.",
+      "Tighten this review: keep the reading order, and place any item it leaves out. Last, write the PR description in review.json's pr, from what the items say. Change no code.",
     ]);
   });
 
@@ -1307,11 +1394,16 @@ describe("a sync or a tighten round", () => {
   });
 
   it("asks for what tightening needs, by what is wrong with the review", () => {
-    expect([tightenAsk(2, true), tightenAsk(1, false), tightenAsk(0, false), tightenAsk(0, true)]).toEqual([
+    expect([tightenAsk(2, true, "ok"), tightenAsk(1, false, "ok"), tightenAsk(0, false, "ok"), tightenAsk(0, true, "ok")]).toEqual([
       "Tighten this review: rewrite each item that review validate warns about, leaving its files as they are. Keep the reading order, and place any item it leaves out. Change no code.",
       "Tighten this review: rewrite each item that review validate warns about, leaving its files as they are. Then write the reading order. Change no code.",
       "Tighten this review: write the reading order. Change no code.",
       "Tighten this review: keep the reading order, and place any item it leaves out. Change no code.",
+    ]);
+    expect([tightenAsk(2, false, "missing"), tightenAsk(0, false, "missing"), tightenAsk(0, true, "warned")]).toEqual([
+      "Tighten this review: rewrite each item that review validate warns about, leaving its files as they are. Then write the reading order. Last, write the PR description in review.json's pr, from what the items say. Change no code.",
+      "Tighten this review: write the reading order. Last, write the PR description in review.json's pr, from what the items say. Change no code.",
+      "Tighten this review: keep the reading order, and place any item it leaves out. Rewrite the PR description in review.json's pr until review validate no longer warns about it. Change no code.",
     ]);
   });
 
@@ -1361,7 +1453,7 @@ describe("a sync or a tighten round", () => {
 
   describe("what review context tells its author", () => {
     const sync = (behind: readonly ItemId[], uncovered: readonly string[] = [], unread: string | null = null) => ({ behind, uncovered, unread, rounds: [3 as RoundN] });
-    const tighten = { items: [toast], hasPath: true, rounds: [4 as RoundN] };
+    const tighten = { items: [toast], hasPath: true, pr: "ok" as const, rounds: [4 as RoundN] };
     const rounds = (fields: Partial<AgentRounds>): AgentRounds => ({ rounds: [], chains: [], sync: null, tighten: null, ...fields });
     const at = (fields: Partial<TurnAt> = {}): TurnAt => ({
       settled: false,
@@ -1373,6 +1465,7 @@ describe("a sync or a tighten round", () => {
       thread: { scope: { kind: "review", purpose: "rounds" }, roundsSent: true, settles: false },
       tip: "feature/x",
       hasPath: true,
+      pr: "ok",
       behind: [],
       ...fields,
     });
@@ -1633,9 +1726,9 @@ describe("an Ask", () => {
 
   it("marks an Ask on a chain on its first line, quotes the selection and the question, and closes like the other messages", () => {
     const about = { kind: "section", item, section: "summary", quote: "b is 20 now" } as const;
-    expect(formatAskMessage({ review, chain: 4 as ChainN, about, question: "Why 20?\nNot 25?", cli: "C:\\Apps\\review\\cli.js", home: "D:\\review-home" }).split("\n")).toEqual([
+    expect(formatAskMessage({ review, chain: 4 as ChainN, about, sections: [], question: "Why 20?\nNot 25?", cli: "C:\\Apps\\review\\cli.js", home: "D:\\review-home" }).split("\n")).toEqual([
       "[review] review r_8f2k3a · chain 4 · ask",
-      'The user selected this under "Summary" in item app-constants:',
+      'The user selected this under "What it does" in item app-constants:',
       "",
       "> b is 20 now",
       "",
@@ -1652,13 +1745,13 @@ describe("an Ask", () => {
 
   it("says where a diff's selection is, or that the Ask is about an item or the review as a whole", () => {
     const diff = { kind: "diff", item, diff: { file: "src/app.ts", lines: { side: "after", from: 2, to: 3 } }, quote: "export const b = 20;" } as const;
-    expect(formatAskMessage({ review, chain: 1 as ChainN, about: diff, question: "Why?", cli: null, home: null })).toBe(
+    expect(formatAskMessage({ review, chain: 1 as ChainN, about: diff, sections: [], question: "Why?", cli: null, home: null })).toBe(
       "[review] review r_8f2k3a · chain 1 · ask\nThe user selected this in the diff of `src/app.ts`, lines 2 to 3 as the tip has them, in item app-constants:\n\n> export const b = 20;\n\nThey ask:\n\n> Why?\n\nHandle with the use-review skill: run `review context r_8f2k3a`.",
     );
-    expect(formatAskMessage({ review, chain: 2 as ChainN, about: { kind: "item", item }, question: "Why?", cli: null, home: null })).toBe(
+    expect(formatAskMessage({ review, chain: 2 as ChainN, about: { kind: "item", item }, sections: [], question: "Why?", cli: null, home: null })).toBe(
       "[review] review r_8f2k3a · chain 2 · ask\nThe user asks about item app-constants as a whole:\n\n> Why?\n\nHandle with the use-review skill: run `review context r_8f2k3a`.",
     );
-    expect(formatAskMessage({ review, chain: 3 as ChainN, about: { kind: "review" }, question: "Why?", cli: null, home: null })).toBe(
+    expect(formatAskMessage({ review, chain: 3 as ChainN, about: { kind: "review" }, sections: null, question: "Why?", cli: null, home: null })).toBe(
       "[review] review r_8f2k3a · chain 3 · ask\nThe user asks about the review as a whole:\n\n> Why?\n\nHandle with the use-review skill: run `review context r_8f2k3a`.",
     );
   });
@@ -1780,6 +1873,7 @@ describe("a disposable thread", () => {
       chain: 4 as ChainN,
       about: { kind: "section", item, section: "summary", quote: "b is 20 now" },
       itemTitle: "Constants grow a fourth",
+      sections: [],
       entries: [comment(1)],
       readIn: "Read in C:\\repo, which has feature out. Change no file.",
       cli: "C:\\Apps\\review\\cli.js",
@@ -1800,7 +1894,7 @@ describe("a disposable thread", () => {
       "The user wants to talk this chain through with you before they decide what to ask for.",
       "",
       'The chain is about item app-constants, "Constants grow a fourth".',
-      'The user selected this under "Summary" in item app-constants:',
+      'The user selected this under "What it does" in item app-constants:',
       "",
       "> b is 20 now",
       "",

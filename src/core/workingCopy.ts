@@ -4,11 +4,15 @@
  */
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { addedSection, sectionProblems } from "./addedSections";
 import { parseWith, zBranded } from "./parse";
 import {
+  EVIDENCE_KINDS,
+  HAS_EVIDENCE,
   IMAGE_NAME_PATTERN,
   imageType,
   issue,
+  NOT_WRITTEN,
   parseBlobHash,
   parseChapterN,
   parseItemId,
@@ -21,13 +25,14 @@ import {
   type ItemContent,
   type ItemId,
   type PathGroup,
+  type PrDescription,
   type ReviewId,
   type ReviewSummary,
   type StoredImage,
   type WireFile,
   type WireFiles,
 } from "./types";
-import { chapterVoiceIssues, LIMITS, styleFindings, voiceIssues, WHY_WORDS, wordCount } from "./voice";
+import { chapterVoiceIssues, LIMITS, prIssues, styleFindings, voiceIssues, WHY_WORDS, wordCount } from "./voice";
 
 export const MANIFEST_FILE = "review.json";
 export const GUIDE_FILE = "GUIDE.md";
@@ -71,9 +76,13 @@ function stable(value: unknown): unknown {
   return value;
 }
 
-/** The hash of everything an item says, its images' own hashes included, so a commit that changes nothing writes nothing. */
+/**
+ * The hash of everything an item says, its images' own hashes included, so a commit that changes nothing writes nothing.
+ * A field of `NOT_WRITTEN` still empty is left out, so an item written before those fields hashes as it did then.
+ */
 export function contentHash(content: ItemContent<StoredImage>): string {
-  return createHash("sha256").update(JSON.stringify(stable(content))).digest("hex");
+  const said = Object.entries(content).filter(([field, value]) => !(Object.hasOwn(NOT_WRITTEN, field) && JSON.stringify(value) === JSON.stringify(NOT_WRITTEN[field as keyof typeof NOT_WRITTEN])));
+  return createHash("sha256").update(JSON.stringify(stable(Object.fromEntries(said)))).digest("hex");
 }
 
 // ---- item.json and review.json ----
@@ -117,37 +126,58 @@ const shot = z.strictObject({
   note: optionalText,
 });
 
-const itemShape = z.strictObject({
-  chapter: zBranded(z.number(), parseChapterN, "chapter number"),
-  title: text,
-  visible: z.boolean().default(false),
-  ruling: z.enum(["ruled", "attributed", "not-ruled"]).default("not-ruled"),
-  partly: z.boolean().default(false),
-  summary: text,
-  history: optionalText,
-  quotes: z.array(quote).default([]),
-  notRuled: lines,
-  pros: lines,
-  cons: lines,
-  open: lines,
-  excerpts: z.array(excerpt).default([]),
-  tests: z.array(testRef).default([]),
-  arch: diagram.nullable().default(null),
-  shots: z.array(shot).default([]),
-  noShots: optionalText,
-  files: z.array(repoPath).transform((paths) => [...new Set(paths)]),
-});
+const steps = z.strictObject({ setup: optionalText, do: z.array(text).min(1, "give at least one step"), see: text });
+
+const itemShape = z
+  .strictObject({
+    chapter: zBranded(z.number(), parseChapterN, "chapter number"),
+    title: text,
+    visible: z.boolean().default(false),
+    ruling: z.enum(["ruled", "attributed", "not-ruled"]).default("not-ruled"),
+    partly: z.boolean().default(false),
+    summary: text,
+    why: optionalText,
+    history: optionalText,
+    quotes: z.array(quote).default([]),
+    notRuled: lines,
+    pros: lines,
+    cons: lines,
+    open: lines,
+    excerpts: z.array(excerpt).default([]),
+    tests: z.array(testRef).default([]),
+    arch: diagram.nullable().default(null),
+    shots: z.array(shot).default([]),
+    noShots: optionalText,
+    steps: steps.nullable().default(null),
+    evidenceLead: z.enum(EVIDENCE_KINDS).nullable().default(null),
+    noEvidence: optionalText,
+    files: z.array(repoPath).transform((paths) => [...new Set(paths)]),
+    fileNotes: z.record(repoPath, text).default({}),
+    sections: z.array(addedSection).max(LIMITS.sections, `an item adds at most ${LIMITS.sections} sections`).default([]),
+  })
+  .superRefine((item, ctx) => {
+    for (const path of Object.keys(item.fileNotes)) {
+      if (!item.files.includes(path)) ctx.addIssue({ code: "custom", path: ["fileNotes", path], message: `${path} is not in files; a note is about one of the item's files` });
+    }
+    if (item.evidenceLead !== null && !HAS_EVIDENCE[item.evidenceLead](item)) {
+      ctx.addIssue({ code: "custom", path: ["evidenceLead"], message: `the item leads with ${item.evidenceLead}, and has none` });
+    }
+    for (const problem of sectionProblems(item)) ctx.addIssue({ code: "custom", path: ["sections", ...problem.path], message: problem.message });
+  });
+const ITEM_FIELDS = Object.keys(itemShape.shape) as (keyof ItemContent<string>)[];
 
 const chapterShape = z.strictObject({ n: zBranded(z.number(), parseChapterN, "chapter number"), title: text, blurb: z.string().default("") });
 const itemId = zBranded(z.string(), parseItemId, "item id");
 /** A group's own rules are checked by `pathIssues`, so each break of one is an `invalid_path` with its pointer. */
 const pathGroupShape = z.strictObject({ why: z.string().trim(), items: z.array(itemId) });
+const prShape = z.strictObject({ title: text.refine((title) => !/[\r\n]/.test(title), "the title is one line; put the rest in body"), body: text });
 const manifestShape = z.object({
   format: z.literal(1),
   review: z.string(),
   chapters: z.array(chapterShape).default([]),
   items: z.array(itemId).default([]),
   path: z.array(pathGroupShape).optional(),
+  pr: prShape.optional(),
 });
 
 export type ParsedItem = { readonly id: ItemId; readonly content: ItemContent<StoredImage>; readonly hash: string };
@@ -161,6 +191,8 @@ export type ParsedCopy = {
    * It may name items the working copy doesn't hold, and whether the review has each is for the caller to check.
    */
   readonly path: readonly PathGroup[] | null;
+  /** The PR description `review.json` gives, or null when it leaves `pr` out. */
+  readonly pr: PrDescription | null;
   readonly items: readonly ParsedItem[];
   /** Every image the items name, for the server to check it holds. */
   readonly blobs: readonly BlobHash[];
@@ -232,6 +264,7 @@ export function parseWorkingCopy(files: WireFiles, expect: ReviewId | null): Par
   let chapters: Chapter[] = [];
   let order: ItemId[] = [];
   let path: readonly PathGroup[] | null = null;
+  let pr: PrDescription | null = null;
   // An item's chapter is only checked against a review.json that was read. One that could not be has its own issue, and
   // every item would otherwise draw a second one for a chapter list nobody could see.
   let manifestRead = false;
@@ -259,6 +292,8 @@ export function parseWorkingCopy(files: WireFiles, expect: ReviewId | null): Par
         warnings.push(...chapterVoiceIssues(chapters, MANIFEST_FILE));
         path = parsed.data.path ?? null;
         for (const found of pathIssues(path ?? [])) (found.severity === "error" ? issues : warnings).push(found);
+        pr = parsed.data.pr ?? null;
+        if (pr !== null) warnings.push(...prIssues(pr, MANIFEST_FILE));
       }
     }
   }
@@ -319,7 +354,36 @@ export function parseWorkingCopy(files: WireFiles, expect: ReviewId | null): Par
     if (!broken) items.push({ id, content: stored, hash: contentHash(stored) });
   }
 
-  return issues.length > 0 ? { ok: false, issues } : { ok: true, value: { chapters, order, path, items, blobs: [...blobs], warnings } };
+  return issues.length > 0 ? { ok: false, issues } : { ok: true, value: { chapters, order, path, pr, items, blobs: [...blobs], warnings } };
+}
+
+/**
+ * What a commit asks of an item besides its shape: why it is done this way, and what shows it. Either missing is an
+ * error on a new item, and only a warning on one the review already has, since writing either needs the code and a
+ * tighten reads none. `file` is the working copy path the issues name.
+ */
+export function itemChecks(content: ItemContent<unknown>, file: string, isNew: boolean): Issue[] {
+  const at = (pointer: string, severity: Issue["severity"]) => ({ file, pointer, severity });
+  const missing = isNew ? "error" : "warning";
+  const issues: Issue[] = [];
+  if (content.why === null) {
+    issues.push(issue("missing_why", `the item doesn't say why it is done this way; write a why of at most ${LIMITS.whySentences} sentences`, at("/why", missing)));
+  }
+  if (!EVIDENCE_KINDS.some((kind) => HAS_EVIDENCE[kind](content)) && content.noEvidence === null) {
+    issues.push(issue("no_evidence", "nothing shows this item; give an excerpt, a test, a screenshot or steps, or say in noEvidence why nothing can", at("/noEvidence", missing)));
+  }
+  if (content.visible && content.steps === null) {
+    issues.push(issue("no_steps", "a user would see this change, and the item gives no steps to see it; write steps a person can follow from a clean checkout, or leave this warning when the change can't be run from one", at("/steps", "warning")));
+  }
+  if (content.noEvidence === null) {
+    const named = new Set([...content.excerpts, ...content.tests].map((evidence) => evidence.file));
+    const bare = content.files.filter((path) => !named.has(path));
+    if (bare.length > 0) {
+      const list = `${bare.slice(0, 5).join(", ")}${bare.length > 5 ? ` and ${bare.length - 5} more` : ""}`;
+      issues.push(issue("file_without_evidence", `no excerpt or test names ${list}; show what changed in each with an excerpt or a test`, at("/files", "warning")));
+    }
+  }
+  return issues;
 }
 
 // ---- dive.json ----
@@ -362,13 +426,15 @@ export function diveHash(content: DiveContent): string {
 
 /**
  * The working copy `pull` writes: the manifest, each item's JSON with its images by name, and the generated guide.
- * `path` is the review's reading order, or null when it has none, and then the manifest has no `path`.
+ * `path` is the review's reading order, or null when it has none, and then the manifest has no `path`. `pr` is the same
+ * for the PR description.
  */
 export function emitWorkingCopy(input: {
   readonly review: ReviewSummary;
   readonly chapters: readonly Chapter[];
   readonly order: readonly ItemId[];
   readonly path: readonly PathGroup[] | null;
+  readonly pr: PrDescription | null;
   readonly items: readonly { readonly id: ItemId; readonly content: ItemContent<StoredImage> }[];
 }): WireFiles {
   const files: Record<string, WireFile> = {
@@ -386,6 +452,7 @@ export function emitWorkingCopy(input: {
             chapters: input.chapters,
             items: input.order,
             ...(input.path === null ? {} : { path: input.path }),
+            ...(input.pr === null ? {} : { pr: input.pr }),
           },
           null,
           2,
@@ -393,7 +460,10 @@ export function emitWorkingCopy(input: {
     },
   };
   for (const item of input.items) {
-    files[`items/${item.id}/item.json`] = { text: JSON.stringify(mapImages(item.content, (image) => image.name), null, 2) + "\n" };
+    const named = mapImages(item.content, (image) => image.name);
+    // In the order the guide gives, so an item written before the newer fields shows them where they belong.
+    const ordered = Object.fromEntries(ITEM_FIELDS.map((field) => [field, named[field]]));
+    files[`items/${item.id}/item.json`] = { text: JSON.stringify(ordered, null, 2) + "\n" };
     for (const image of imagesOf(item.content)) files[`items/${item.id}/${image.name}`] = { blob: image.blob };
   }
   return files;
@@ -425,7 +495,7 @@ This folder is a working copy of one review. Edit the files, then run \`review c
 ## Layout
 
 \`\`\`
-review.json                   the review's chapters, its items in order, and the order to read them in
+review.json                   the review's chapters, its items in order, the order to read them in, and the PR description
 items/<item-id>/item.json     one item; the folder name is its id
 items/<item-id>/<image>       screenshots and diagrams that item.json names
 \`\`\`
@@ -445,7 +515,8 @@ are not in this folder are left alone, so a pull of one item (\`review pull <rev
   "tip": "search/back",
   "chapters": [ { "n": 1, "title": "Search", "blurb": "Results, filters and going back." } ],
   "items": [ "search-back-position", "search-empty-results" ],
-  "path": [ { "why": "Back keeps your place", "items": [ "search-back-position", "search-empty-results" ] } ]
+  "path": [ { "why": "Back keeps your place", "items": [ "search-back-position", "search-empty-results" ] } ],
+  "pr": { "title": "Keep the shopper's place in search results", "body": "Going back from a product now returns to the same row.\\n\\nChecked with the results tests and by hand." }
 }
 \`\`\`
 
@@ -457,12 +528,18 @@ are not in this folder are left alone, so a pull of one item (\`review pull <rev
   A \`why\` that is empty or too long, a group with no items, an item named twice and an id the review doesn't have are
   each an \`invalid_path\` error. An item no group names draws an \`unplaced_item\` warning.
 - Leave \`path\` out and the review keeps the reading order it has. \`"path": []\` says it has none.
+- \`pr\` is the PR description the user copies from the end of the overview: a \`title\` of one line, at most
+  ${LIMITS.prTitle} characters, and a \`body\` of Markdown, at most ${LIMITS.prBodyWords} words. Write it last, from what the items say:
+  what the branch does and why, in the user's terms, then how it was checked, with no list of files. Rewrite it when a
+  round changes what the branch does. A title with a line break is an \`invalid_manifest\` error, and past a limit is an
+  \`over_limit\` warning. A review with items and no \`pr\` draws a \`no_pr_description\` warning. Leave \`pr\` out and
+  the review keeps the description it has.
 - \`title\`, \`base\` and \`tip\` are for you to read. A commit never changes them.
 
 ## item.json
 
-An item is one behaviour or decision the user can say yes or no to. Only \`chapter\`, \`title\`, \`summary\` and \`files\`
-are required.
+An item is one behaviour or decision the user can say yes or no to. \`chapter\`, \`title\`, \`summary\` and \`files\` are
+required, and a new item also needs a \`why\` and its evidence.
 
 \`\`\`jsonc
 {
@@ -472,8 +549,9 @@ are required.
   "ruling": "ruled",               // "ruled": the user's own words are quoted. "attributed": a record says they decided,
                                    // without their words. "not-ruled" (the default): nobody recorded a decision of theirs.
   "partly": true,                  // with "ruled": only part of the item was ruled on
-  "summary": "What changed and what it is like now, in plain words.",
-  "history": null,                 // how it got here, when the change alone doesn't say
+  "summary": "What it does now and what it did before, in plain words.",
+  "why": "Why this way and not another: the option turned down, the constraint, or the ruling it follows.",
+  "history": null,               // how it got here, when the change alone doesn't say
   "quotes": [                      // answer null: recorded as their decision, without their words
     { "question": "Should Back restore the scroll position or only the page number?", "answer": "The position. I lose my place every time.", "date": "2026-03-02", "source": "docs/decisions.md" }
   ],
@@ -497,7 +575,18 @@ are required.
     { "label": "The results after going back.", "before": "results-before.webp", "after": "results-after.webp", "same": false, "note": null }
   ],
   "noShots": null,                 // why there are no screenshots, when a reader would expect some
-  "files": [ "src/search/results.ts", "src/search/place.ts" ]
+  "steps": {                       // how to see it running from a clean checkout; null when it can't be seen
+    "setup": "npm run seed",       // one line to run first, or null
+    "do": [ "Search for lamp.", "Open the fourth result.", "Press Back." ],
+    "see": "The fourth result is at the top of the list."
+  },
+  "evidenceLead": "steps",         // what the page leads with: "shots", "code", "tests" or "steps"; null leaves it to the page
+  "noEvidence": null,              // one sentence on why nothing shows the item, when it has no excerpt, test, shot or steps
+  "files": [ "src/search/results.ts", "src/search/place.ts" ],
+  "fileNotes": { "src/search/place.ts": "New: holds the place while a product is open." },   // keyed by a path in files
+  "sections": [                    // at most ${LIMITS.sections}, in the order the page shows them; see Added sections
+    { "type": "Costs", "key": "costs", "cons": [ 0 ] }
+  ]
 }
 \`\`\`
 
@@ -508,10 +597,44 @@ are required.
 - An image is a file in the item's folder, named in item.json by its bare file name: png, webp, jpg, gif or svg. Every
   image item.json names must be there. An image nothing names draws a warning and isn't kept.
 - \`same: true\` on a shot says no pixel differs, which is worth showing when a reader would expect a change.
+- A new item with no \`why\` is a \`missing_why\` error. One with no excerpt, test, screenshot or steps, and no \`noEvidence\`,
+  is a \`no_evidence\` error. An item the review already has draws each as a warning, and only when the commit changes
+  it, so an older item still commits and one left as it was draws nothing.
+- A visible item with no \`steps\` draws a \`no_steps\` warning. A file that no excerpt and no test names draws a
+  \`file_without_evidence\` warning, unless the item has a \`noEvidence\`. Each comes only for an item the commit creates
+  or changes.
 - Write for the user: plain words, what a user of the reviewed app sees first, no praise. Quote them only from a record
   you can name in \`source\`. If nobody recorded their decision, the item is "not-ruled" and the choices go in \`notRuled\`.
-- Keep it short: a title of at most ${LIMITS.title} characters, a summary of at most ${LIMITS.summarySentences} sentences, at most ${LIMITS.open} \`open\`
-  questions and at most ${LIMITS.excerpts} excerpts. Past those, validate and commit warn \`over_limit\`. They warn \`style\` for an em
-  dash, an en dash used as a dash, a curly quote, a banned word such as "leverage", and a bold label that opens a
-  line. Neither warning blocks a commit. Text between backticks is code, and the checks skip it.
+- Keep it short: a title of at most ${LIMITS.title} characters, a summary of at most ${LIMITS.summarySentences} sentences, a why of at most
+  ${LIMITS.whySentences} sentences, at most ${LIMITS.open} \`open\` questions and at most ${LIMITS.excerpts} excerpts. Past those, validate and commit warn
+  \`over_limit\`. They warn \`style\` for an em dash, an en dash used as a dash, a curly quote, a banned word such as
+  "leverage", a bold label that opens a line, and a why or a section that repeats a sentence said above it. Neither
+  warning blocks a commit. Text between backticks is code, and the checks skip it.
+- The repeat check takes each sentence of four words or more in the why and in each section's own words, and compares
+  it with the summary, the why and each section before it. A sentence matches only when it is the same once lower-cased
+  and with its closing mark dropped, so a reworded sentence is not caught. Titles and table cells are left out.
+
+## Added sections
+
+Add a section only when it would change what the user decides or where they look. Each has a \`type\` from this catalog
+and a \`key\` of lower-case letters, digits and hyphens, unique in the item. Keep a section's key when you rewrite it,
+since comments and dives find their place by it.
+
+\`\`\`jsonc
+{ "type": "Costs", "key": "costs", "cons": null }      // the item's cons: those at the indexes in cons, or null for all
+{ "type": "BeforeAfter", "key": "change", "title": "What Back does", "before": "Back opens page 1.", "after": "Back opens the same place." }
+{ "type": "Table", "key": "codes", "title": "Each status", "columns": [ "Status", "Says" ], "rows": [ [ "404", "It is gone." ] ] }
+{ "type": "Points", "key": "cases", "title": "Cases it covers", "points": [ "A result removed while you were away." ] }
+{ "type": "Diagram", "key": "fit" }                    // the item's arch
+{ "type": "Ruling", "key": "ruled" }                   // the item's quotes and notRuled
+{ "type": "History", "key": "route" }                  // the item's history
+{ "type": "Note", "key": "aside", "title": "One more thing", "text": "One or two sentences that fit nowhere else." }
+\`\`\`
+
+- A type that shows a field carries no words of its own, the field must have something in it, and an item has it once.
+- A table has two or three columns, and each row is as long as \`columns\`.
+- \`Costs\` names at least one index when \`cons\` is not null, each below the number of the item's \`cons\` and none twice.
+- More than ${LIMITS.sections} sections, a type the catalog lacks, a key used twice, a type that shows a field used twice, a
+  \`Costs\` index past the end or named twice, a table row of the wrong length, a \`fileNotes\` path not in \`files\` and
+  an \`evidenceLead\` the item has none of are each an \`invalid_item\` error.
 `;

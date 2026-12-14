@@ -52,7 +52,7 @@ Handle with the use-review skill: run `review context r_8f2k3a`.
 |---|---|
 | `· round <n>` | The user's requests from comment chains, sent together. Answer them as the skill's **Answer a round** says. |
 | `· round <n> · sync` | The tip's code moved. Bring each item behind the code up to date, and cover each changed file with no item. It takes no reply. |
-| `· round <n> · tighten` | Rewrite the items whose words draw a warning, and write or keep the reading order. It takes no reply. |
+| `· round <n> · tighten` | Rewrite the items whose words draw a warning, write or keep the reading order, and write the PR description when there is none. It takes no reply. |
 
 **A round** below says what it asks of you.
 
@@ -107,7 +107,7 @@ A thread runs in one of two modes, and `context` says which this thread has. The
 .review/<review>/
   .gitignore                    written by pull
   GUIDE.md                      generated format reference
-  review.json                   edit "chapters", "items" and "path"
+  review.json                   edit "chapters", "items", "path" and "pr"
   items/<item-id>/item.json     one item; the folder name is its id
   items/<item-id>/<image>       the screenshots and diagrams item.json names
 ```
@@ -119,6 +119,7 @@ A thread runs in one of two modes, and `context` says which this thread has. The
 - `chapters` is the whole list. A chapter you leave out is removed, and a chapter with an item in it can't be removed.
 - `items` is the order of every item in the review, chapter by chapter, whichever items the copy holds. Add a new item's id where it belongs.
 - `path` is the reading order: groups of items, each with a `why`. Leave it out, or leave it as `pull` wrote it, and the review keeps the order it has. `"path": []` removes it. [A reading order](writing-a-review.md#a-reading-order) says how to write one.
+- `pr` is the PR description: a `title` and a `body`. Leave it out and the review keeps the one it has. [A PR description](writing-a-review.md#a-pr-description) says how to write one.
 - An item's id is its folder name, and it never changes: the user's approval, their threads and the item's history hang off it. To call an item something else, change its `title`.
 - An image is a file in the item's folder, named in `item.json` by its bare file name. `commit` uploads it.
 - A commit that changes nothing saves nothing.
@@ -173,7 +174,7 @@ The user comments on a selection in an item's words or in its diff, on a whole i
 - `review reply` prints the chain it replied on. Then it prints the chains still owed a reply. Once none is, it prints the items behind the code with what `context` then says: pull each alone, read its files, rewrite it or leave it, and commit it, with a pull of each in `next`. It prints "The round is finished" once there are neither.
 - `review reply` runs only in the review's author thread, on a chain a round sent to that thread. **Responses** below has what it refuses.
 
-Sync and Tighten send the author a round too, with no chains. `context` prints the latest of each kind while it is not over, by number and kind, with what it asks for as the review stands now: for a sync, the items behind the code and the changed files with no item, and for a tighten, the items that draw a warning and what to do with the reading order. For a sync, `next` has a `review pull <id> --item <item>` line for each of the first five items behind the code, and `review pull <id>` when a changed file has no item. For a tighten, `next` has `review validate`. With `--json`, they are `rounds.sync` and `rounds.tighten`. The skill's **Do a sync or a tighten** has the steps.
+Sync and Tighten send the author a round too, with no chains. `context` prints the latest of each kind while it is not over, by number and kind, with what it asks for as the review stands now: for a sync, the items behind the code and the changed files with no item, and for a tighten, the items that draw a warning and what to do with the reading order and the PR description. For a sync, `next` has a `review pull <id> --item <item>` line for each of the first five items behind the code, and `review pull <id>` when a changed file has no item. For a tighten, `next` has `review validate`. With `--json`, they are `rounds.sync` and `rounds.tighten`. The skill's **Do a sync or a tighten** has the steps.
 
 - Neither takes a reply. The round is over once the author shows a run that began after the round reached it, and that run comes to rest without failing. Then `context` prints it no more. An author that shows no run for about half a minute leaves the round stopped, not over, and the user can send it again.
 - During a sync, `review commit` from the author prints what the sync still asks for, or that the review is up to date. While git can't be read, it says so, and that what is left is unknown, and `next` in `context` ends with `review context <id>`.
@@ -183,7 +184,7 @@ Sync and Tighten send the author a round too, with no chains. `context` prints t
 
 ## A dive
 
-The user selects words on an item's page, or in a file's diff beside it, and asks to dive deeper. The app starts one T3 thread for that question, with no worktree. The thread asks the user with `review ask`, reads the code, and lands its answer with `review dive`. The item's page then shows the answer in a fold, under the section they selected in, or under Files for a selection in a diff. The skill's **Answer a dive** has the steps.
+The user selects words on an item's page, or in a file's diff beside it, and asks to dive deeper. The app starts one T3 thread for that question, with no worktree. The thread asks the user with `review ask`, reads the code, and lands its answer with `review dive`. The item's page then shows the answer in a fold, under the section they selected in, or under The files for a selection in a diff. The skill's **Answer a dive** has the steps.
 
 `context` from a dive's thread prints the dive where a thread's line stands. The block gives the dive's item and section, where to read the code, the user's selection with the file and lines of a diff they selected it in, each dive this one is nested in, the section's words, and the question that waits on the user when there is one. It prints no chapters, items or uncovered files. With `--json`, the block is `dive`.
 
@@ -209,18 +210,24 @@ A dive lands under one section of the item's page. `context` and `review dive` n
 
 | Heading on the page | Section id | Holds |
 |---|---|---|
-| Summary | `summary` | `summary` |
-| Screenshot | `shot` | the first pair of `shots`, or `noShots` |
+| What it does | `summary` | `summary` |
+| Why it is done this way | `why` | `why` |
+| Evidence | `evidence` | the parts below, or `noEvidence` |
+| Pictures | `shot` | the first pair of `shots`, or `noShots` |
+| More pictures | `shots` | the other pairs of `shots` |
+| See it yourself | `steps` | `steps` |
+| The files | `files` | `files`, each with the code and tests on it |
+| The code | `excerpts` | `excerpts`, in their file's row |
+| Tests | `tests` | `tests`, in their file's row |
 | Needs you | `needs` | `open` |
-| Risk | `risk` | the first two `cons` |
+| What it costs | `risk` | `cons` |
+| What speaks for it | `weigh` | `pros` |
 | What you ruled | `ruling` | `quotes` and `notRuled` |
-| Before and after | `shots` | the other pairs of `shots` |
-| How it fits together | `arch` | `arch` |
-| The code | `excerpts` | `excerpts` |
-| For and against | `weigh` | `pros` and `cons` |
-| Tests | `tests` | `tests` |
-| Files | `files` | `files` |
 | How it got here | `history` | `history` |
+| How it fits together | `arch` | `arch` |
+| The section's `title` | `page:<key>` | a section you added with words of its own, by its `key` |
+
+A `Costs`, `Diagram`, `Ruling` or `History` section is the section of the field it draws, `risk`, `arch`, `ruling` or `history`. Where the item no longer has a `page:<key>` section, `context` calls it "a section the agent added".
 
 ## An Ask
 
@@ -279,13 +286,15 @@ Each issue names its file, and a JSON pointer when it is about one field:
 |---|---|
 | `invalid_json` | Fix the file's JSON syntax. |
 | `invalid_manifest` | `review.json` is missing, has a field of the wrong type, or lists a chapter twice. Pull again if you deleted it. |
-| `invalid_item` | A field of `item.json` is missing, misspelt or of the wrong type, or the folder's name is not an item id. A field `GUIDE.md` doesn't list is an error, so delete it. |
+| `invalid_item` | A field of `item.json` is missing, misspelt or of the wrong type, or the folder's name is not an item id. A field `GUIDE.md` doesn't list is an error, so delete it. In `sections` the pointer names the place: more than 3 sections, a type the catalog lacks, a key used twice, a type that shows a field used twice, a section that shows a field the item leaves empty, a `Costs` index past the end of `cons` or given twice, or a table row with more or fewer cells than `columns`. A `fileNotes` path must be in `files`, and `evidenceLead` must name evidence the item has. |
 | `unknown_chapter` | The item's `chapter` is not in `review.json`. Add the chapter there, or correct the number. |
 | `missing_image` | `item.json` names an image that is not in the item's folder. Add the file, or take the name out. |
 | `bad_image` | The file is not an image the review can hold. Save it as png, webp, jpg, gif or svg. |
 | `unexpected_file` | Delete it. A working copy holds `review.json`, and in each item's folder `item.json` and its images. |
 | `review_mismatch` | The copy belongs to another review. Pull this review into its own folder. |
 | `invalid_path` | A group of `review.json`'s `path` breaks a rule, and the pointer names the place. Give the group a `why` of at most 5 words and at least one item. Name each item once in the whole `path`, and only items the review has or this copy adds. |
+| `missing_why` | A new item has no `why`. Write why it is done this way, as [Write each field](writing-a-review.md#write-each-field) says. An item the review already has draws a warning instead, and only when the commit changes it. |
+| `no_evidence` | A new item has no excerpt, test, screenshot or `steps`, and no `noEvidence`. Point at what shows it, or say in `noEvidence` in one sentence why nothing can. An item the review already has draws a warning instead, and only when the commit changes it. |
 | `invalid_dive` | `dive.json` lacks a `topic` or an `answer`, has a field the shape doesn't list, runs past a cap, or holds a snippet the tip doesn't have. The message says which, and the pointer names the place. For a snippet, copy whole lines that sit next to each other in the file as the tip has it, with no ellipsis. Then run `review dive` again. |
 
 Warnings arrive with a saved commit, or from `validate` before one. Fix the ones you caused and commit again:
@@ -293,10 +302,15 @@ Warnings arrive with a saved commit, or from `validate` before one. Fix the ones
 | Warning | Do this |
 |---|---|
 | `file_not_in_diff` | A path in `files` that the review's diff doesn't change. Correct the path, or take it out if the tip no longer changes that file. |
+| `missing_why` | An item the review already had is changed by the commit and has no `why`. An item the commit leaves as it was draws none. Write one when you rewrite the item from the code. A tighten leaves it, since it reads no code. |
+| `no_evidence` | An item the review already had is changed by the commit, shows nothing and has no `noEvidence`. An item the commit leaves as it was draws none. Add evidence when you rewrite it from the code. A tighten leaves it. |
+| `no_steps` | A visible item the commit creates or changes gives no `steps`. Write steps a person can follow from a clean checkout, and end them with what they will see. When the change is visible but can't be run from a checkout, leave the warning standing and keep `visible` true. A tighten leaves it. |
+| `file_without_evidence` | No excerpt and no test names one of the item's files, and the item has no `noEvidence`. Only an item the commit creates or changes draws it. Add an excerpt or a test that shows what changed in it. A tighten leaves it. |
 | `no_files` | The item lists no files, so the review can't tell when its code changes. List them. Leave the warning only for a decision that touches no file. |
 | `unused_image` | An image no `item.json` names, which is not kept. Name it, or delete it. |
 | `out_of_scope` | An item thread rewrote an item other than its own. Keep the rewrite when your code change touched that item's files or the user asked for it. Otherwise delete that item's folder from the copy before you commit, which leaves the item as it was. |
 | `empty_review` | The review has no items and this commit adds none. Write the first chapter's items before you commit. |
-| `over_limit` | A title, a summary, `open` or `excerpts` runs past its limit. Cut it, or split the item, as [the limits](voice.md#limits) say. From `review dive`, a dive's `topic`, `answer`, `detail` or `snippets` runs past [a dive's limits](voice.md#a-dive). Cut it and run `review dive` again. |
+| `over_limit` | A title, a summary, a `why`, `open` or `excerpts` runs past its limit. Cut it, or split the item, as [the limits](voice.md#limits) say. From `review dive`, a dive's `topic`, `answer`, `detail` or `snippets` runs past [a dive's limits](voice.md#a-dive). Cut it and run `review dive` again. |
 | `unplaced_item` | The review has a reading order, and no group of it names this item. Add the item to the group it belongs with in `path`, or to a new group. |
-| `style` | A field holds an em dash, an en dash used as a dash, a curly quote, a banned word or a bold label that opens a line. The message names what it found. Rewrite the sentence as [the voice rules](voice.md#voice) say. A group's `why` is checked the same way, and so are a dive's `topic`, `answer`, `detail` and captions. From `review reply`, the reply is saved, so write the next one without it. |
+| `no_pr_description` | The review has items and no PR description. Write `pr` in `review.json` last, from what the items say, as [A PR description](writing-a-review.md#a-pr-description) says. |
+| `style` | A field holds an em dash, an en dash used as a dash, a curly quote, a banned word or a bold label that opens a line, or the `why` or an added section repeats a sentence said above it. The message names what it found. Rewrite the sentence as [the voice rules](voice.md#voice) say. A group's `why` is checked the same way, and so are a dive's `topic`, `answer`, `detail` and captions. From `review reply`, the reply is saved, so write the next one without it. |

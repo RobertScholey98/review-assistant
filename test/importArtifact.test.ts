@@ -94,6 +94,12 @@ describe("readArtifact", () => {
         { label: "The empty basket, which did not move.", before: "shot-2-before.webp", after: "shot-2-after.webp", same: true, note: null },
       ],
       noShots: null,
+      why: null,
+      steps: null,
+      evidenceLead: null,
+      noEvidence: null,
+      fileNotes: {},
+      sections: [],
       // Its own two, then the one only the guide's file map gives it.
       files: ["src/basket/total.ts", "src/basket/total.test.ts", "src/basket/api.ts"],
     });

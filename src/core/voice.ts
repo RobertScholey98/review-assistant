@@ -3,7 +3,9 @@
  * as pure checks on text. `review validate` and `review commit` report what they find as warnings.
  * `skills/use-review/references/voice.md` teaches the same rules.
  */
-import { issue, type Chapter, type DiveContent, type Issue, type ItemContent } from "./types";
+import { sectionWords } from "./addedSections";
+import { toPointer } from "./parse";
+import { issue, type Chapter, type DiveContent, type Issue, type ItemContent, type PrDescription, type PrStanding } from "./types";
 
 /** The words `style` warns about. `skills/use-review/references/voice.md` must list the same words. */
 export const BANNED_WORDS: readonly string[] = [
@@ -27,8 +29,11 @@ export const BANNED_WORDS: readonly string[] = [
   "vibrant",
 ];
 
-/** The limits `over_limit` warns about. */
-export const LIMITS = { title: 90, summarySentences: 3, open: 3, excerpts: 3 } as const;
+/**
+ * The limits `over_limit` warns about. Past `sections` an item is refused, since the page has room for no more. `prTitle`
+ * and `prBodyWords` hold the review's PR description, whose title is counted in characters as it is pasted.
+ */
+export const LIMITS = { title: 90, summarySentences: 3, whySentences: 3, open: 3, excerpts: 3, sections: 3, prTitle: 72, prBodyWords: 150 } as const;
 
 /** The most words the `why` of a reading-order group may hold. A longer one is an error, so the commit is refused. */
 export const WHY_WORDS = 5;
@@ -80,16 +85,33 @@ function withoutCode(text: string): string {
  */
 const SENTENCE_END = /(?<![.!?])[.!?]+["')\]\u201D\u2019]*(?=\s+[\p{Lu}\d"'`\u201C\u2018]|\s*$)/gu;
 
+/**
+ * The sentences `text` holds, each trimmed. A mark inside inline code ends no sentence, and the code stays in the
+ * sentence it sits in. Text that ends without a full stop is one more.
+ */
+function sentences(text: string): string[] {
+  const code: [number, number][] = [];
+  let at = 0;
+  for (const span of proseSpans(text)) {
+    const length = span.code ? span.text.length + 2 : span.text.length;
+    if (span.code) code.push([at, at + length]);
+    at += length;
+  }
+  const found: string[] = [];
+  let start = 0;
+  for (const match of text.matchAll(SENTENCE_END)) {
+    if (code.some(([from, to]) => match.index >= from && match.index < to)) continue;
+    const end = match.index + match[0].length;
+    found.push(text.slice(start, end).trim());
+    start = end;
+  }
+  const rest = text.slice(start).trim();
+  return rest === "" ? found : [...found, rest];
+}
+
 /** How many sentences `text` holds, inline code aside. Text that ends without a full stop still counts as one. */
 export function sentenceCount(text: string): number {
-  const prose = withoutCode(text).trim();
-  let count = 0;
-  let end = 0;
-  for (const match of prose.matchAll(SENTENCE_END)) {
-    count += 1;
-    end = match.index + match[0].length;
-  }
-  return prose.slice(end).trim() === "" ? count : count + 1;
+  return sentences(text).length;
 }
 
 /** How many words `text` holds, split on whitespace. */
@@ -148,8 +170,54 @@ function proseFields(c: ItemContent<unknown>): { readonly pointer: string; reado
     ["/arch/caption", c.arch?.caption ?? null],
     ...c.shots.flatMap((s, i) => [[`/shots/${i}/label`, s.label] as const, [`/shots/${i}/note`, s.note] as const]),
     ["/noShots", c.noShots],
+    ["/why", c.why],
+    ["/steps/setup", c.steps?.setup ?? null],
+    ...(c.steps?.do ?? []).map((text, i) => [`/steps/do/${i}`, text] as const),
+    ["/steps/see", c.steps?.see ?? null],
+    ["/noEvidence", c.noEvidence],
+    ...Object.entries(c.fileNotes).map(([path, text]) => [toPointer(["fileNotes", path]), text] as const),
+    ...c.sections.flatMap((section, i) => sectionWords(section).map(({ pointer, text }) => [`/sections/${i}${pointer}`, text] as const)),
   ];
   return fields.flatMap(([pointer, text]) => (text === null ? [] : [{ pointer, text }]));
+}
+
+/** A sentence as it is compared with another: its words in lower case, without the mark that ends it. */
+const asSaid = (sentence: string): string =>
+  sentence
+    .toLowerCase()
+    .replace(/[.!?"')\]]+$/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/** Shorter sentences say too little for one to repeat another. */
+const REPEAT_WORDS = 4;
+
+/**
+ * A `style` warning for the why, and for each added section, that says again a sentence of the summary, the why or a
+ * section before it. Each place is named once, at the first sentence it repeats.
+ */
+function repeatIssues(c: ItemContent<unknown>, warn: (message: string, pointer: string) => Issue): Issue[] {
+  const places: { readonly pointer: string; readonly name: string; readonly said: readonly string[] }[] = [
+    { pointer: "/summary", name: "the summary", said: sentences(c.summary) },
+    { pointer: "/why", name: "the why", said: c.why === null ? [] : sentences(c.why) },
+    ...c.sections.map((section, i) => ({
+      pointer: `/sections/${i}`,
+      name: `the section at /sections/${i}`,
+      // A title names the section, and a table cell is a value, so neither is a sentence that could repeat one.
+      said: sectionWords(section).flatMap(({ pointer, text }) => (/^\/(?:title|columns|rows)\b/.test(pointer) ? [] : sentences(text))),
+    })),
+  ];
+  const issues: Issue[] = [];
+  places.forEach((place, i) => {
+    for (const sentence of place.said) {
+      if (wordCount(sentence) < REPEAT_WORDS) continue;
+      const other = places.slice(0, i).find((p) => p.said.some((s) => asSaid(s) === asSaid(sentence)));
+      if (other === undefined) continue;
+      issues.push(warn(`"${sentence}" says again what ${other.name} says; say it once`, place.pointer));
+      return;
+    }
+  });
+  return issues;
 }
 
 /** The length and voice warnings for one item's words. `file` is the working copy path the issues name. */
@@ -164,6 +232,10 @@ export function voiceIssues(content: ItemContent<unknown>, file: string): Issue[
   if (sentences > LIMITS.summarySentences) {
     issues.push(warn("over_limit", `the summary is ${sentences} sentences, over the limit of ${LIMITS.summarySentences}; cut it, or split the item`, "/summary"));
   }
+  const whySentences = content.why === null ? 0 : sentenceCount(content.why);
+  if (whySentences > LIMITS.whySentences) {
+    issues.push(warn("over_limit", `the why is ${whySentences} sentences, over the limit of ${LIMITS.whySentences}; keep the reason that decided it`, "/why"));
+  }
   if (content.open.length > LIMITS.open) {
     issues.push(warn("over_limit", `the item asks ${content.open.length} open questions, over the limit of ${LIMITS.open}; keep the ones the user must answer, or split the item`, "/open"));
   }
@@ -174,6 +246,7 @@ export function voiceIssues(content: ItemContent<unknown>, file: string): Issue[
   for (const { pointer, text } of proseFields(content)) {
     for (const finding of styleFindings(text)) issues.push(warn("style", finding.message, pointer));
   }
+  issues.push(...repeatIssues(content, (message, pointer) => warn("style", message, pointer)));
   return issues;
 }
 
@@ -233,6 +306,27 @@ export function diveIssues(content: DiveContent, file: string): Issue[] {
   }
   return issues;
 }
+
+/**
+ * The length and voice warnings for a review's PR description. The title is counted as it is pasted, backticks and all.
+ * Fenced code in the body is neither counted nor checked, and inline code is not checked. `file` is the manifest's path.
+ */
+export function prIssues(pr: PrDescription, file: string): Issue[] {
+  const warn = (code: "over_limit" | "style", message: string, pointer: string): Issue => issue(code, message, { file, pointer, severity: "warning" });
+  const issues: Issue[] = [];
+  const body = withoutFences(pr.body);
+  const characters = Array.from(pr.title).length;
+  if (characters > LIMITS.prTitle) issues.push(warn("over_limit", `the PR title is ${characters} characters, over the limit of ${LIMITS.prTitle}; cut it`, "/pr/title"));
+  const words = wordCount(body);
+  if (words > LIMITS.prBodyWords) issues.push(warn("over_limit", `the PR body is ${words} words, over the limit of ${LIMITS.prBodyWords}; say what the branch does and why, then how it was checked`, "/pr/body"));
+  for (const [pointer, text] of [["/pr/title", pr.title], ["/pr/body", body]] as const) {
+    for (const finding of styleFindings(text)) issues.push(warn("style", finding.message, pointer));
+  }
+  return issues;
+}
+
+/** How a review's PR description stands for Tighten, from the stored words. `null` is a review whose author wrote none. */
+export const prStanding = (pr: PrDescription | null): PrStanding => (pr === null ? "missing" : prIssues(pr, "review.json").length > 0 ? "warned" : "ok");
 
 /**
  * The voice warnings for an agent's reply on a comment chain. No length limit applies, and fenced and inline code are not

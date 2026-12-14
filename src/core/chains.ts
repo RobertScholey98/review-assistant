@@ -5,7 +5,7 @@
  * (`asks.ts`), and Discuss in T3 starts a disposable thread (`disposables.ts`). A chain's rows store facts only, and `chainState` derives its state on each read.
  */
 import { readInOf, SETTLED_REFUSAL, WORDS_MAX, type TipReading } from "./dives";
-import { chainRound, chainState, disposableThread } from "./machines";
+import { anchorHeading, chainRound, chainState, disposableThread } from "./machines";
 import type { ChainRow, ProjectRow, Store } from "./store";
 import {
   DIVE_QUOTE_MAX,
@@ -32,16 +32,21 @@ import {
 export const WORDS_USAGE = `words in a chain are 1 to ${WORDS_MAX.toLocaleString("en-GB")} characters`;
 export const ITEM_GONE = "This chain's item was removed from the review, so the chain takes no more words.";
 
-/** What `review context` tells a chain's own thread of its chain, an Ask's or a disposable one. `titles` names the review's items by id. */
-export function agentChainOf(chain: ChainRow, tip: TipReading, titles: ReadonlyMap<ItemId, string>): AgentDiscuss {
+/** A chain's item as the review has it now, or null for a chain about the whole review or one whose item was removed. */
+export const chainItem = <C>({ anchor, goneAt }: Pick<ChainRow, "anchor" | "goneAt">, items: ReadonlyMap<ItemId, C>): C | null =>
+  anchor.kind === "review" || goneAt !== null ? null : (items.get(anchor.item) ?? null);
+
+/** What `review context` tells a chain's own thread of its chain, an Ask's or a disposable one. `items` holds the review's items by id. */
+export function agentChainOf(chain: ChainRow, tip: TipReading, items: ReadonlyMap<ItemId, ItemContent<unknown>>): AgentDiscuss {
   const { anchor } = chain;
-  const gone = chain.goneAt !== null;
+  const item = chainItem(chain, items);
   return {
     n: chain.n,
     about: anchor,
-    itemTitle: anchor.kind === "review" || gone ? null : (titles.get(anchor.item) ?? null),
+    itemTitle: item?.title ?? null,
+    sectionHeading: anchorHeading(anchor, item),
     entries: chain.facts.entries,
-    gone,
+    gone: chain.goneAt !== null,
     readIn: readInOf(tip),
   };
 }
@@ -121,11 +126,11 @@ export class Chains {
    * Every chain about an item as the Comments page lists it, by number, picked from `rows`, every chain of the review.
    * A chain whose item was removed is listed too, and says so. Each state is read as `views` reads it.
    */
-  listed(rows: readonly ChainRow[], rounds: ReadonlyMap<RoundN, RoundStatus>, ask: (chain: ChainRow) => AskStatus | null): ListedChain[] {
+  listed(rows: readonly ChainRow[], rounds: ReadonlyMap<RoundN, RoundStatus>, ask: (chain: ChainRow) => AskStatus | null, items: ReadonlyMap<ItemId, ItemContent<unknown>>): ListedChain[] {
     return rows.flatMap((chain): ListedChain[] => {
       const { n, anchor, facts, goneAt } = chain;
       if (anchor.kind === "review") return [];
-      return [{ n, anchor, state: chainState(facts, roundOf(chain, rounds)?.status ?? null, ask(chain)), entries: facts.entries, gone: goneAt !== null }];
+      return [{ n, anchor, state: chainState(facts, roundOf(chain, rounds)?.status ?? null, ask(chain)), entries: facts.entries, gone: goneAt !== null, sectionHeading: anchorHeading(anchor, chainItem(chain, items)) }];
     });
   }
 

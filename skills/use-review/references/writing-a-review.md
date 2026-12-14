@@ -49,13 +49,37 @@ Chapters sort the items by area. The reading order sorts them for reading: the u
 - When the review has a reading order, a `cover` thread adds each item it writes to the group it belongs with, or to a new group. When it has none, the thread leaves `path` out.
 - A commit that leaves `path` out keeps the order the review has.
 
+## A PR description
+
+The overview ends with a PR description the user copies into the pull request: a title, and a short body in Markdown. `pr` in `review.json` holds it. Each part has its own copy button, and the user pastes it as you wrote it.
+
+```json
+"pr": {
+  "title": "Say why an order didn't save, and keep what the user typed",
+  "body": "When saving an order fails, the form now keeps every field as typed, and a banner above Save names the fault.\n\nChecked with the order form's tests, and by hand with a delivery date in the past."
+}
+```
+
+- Write it last, with the reading order, from what the items say. It needs no code you haven't read for the items.
+- The title is one line of 72 characters or fewer. A line break in it is an `invalid_manifest` error, and a longer one draws an `over_limit` warning.
+- The body is 150 words or fewer, fenced code aside, and draws an `over_limit` warning past that. Say what the branch does and why, in the user's terms, then how it was checked. Leave out the list of files, since the pull request shows them.
+- It follows [the voice rules](voice.md#voice), and a break of one draws a `style` warning.
+- A review with items and no `pr` draws a `no_pr_description` warning, and the app's Tighten asks for one. A warning never refuses a commit, so commit chapters before the description exists.
+- A commit that leaves `pr` out keeps the description the review has. When a round changes what the branch does, rewrite `pr` so it still says what the branch does.
+
 ## Write each field
 
 `GUIDE.md` in the working copy gives each field's type. This is what to put in it. [The worked example](example/items/order-save-banner/item.json) shows one item written this way.
 
-Write every field to [the length and voice rules](voice.md). They give the limits, the plain voice an item is written in, and the warnings `review validate` prints for a break. The user decides from the top of the item page, which shows the summary, the first screenshot pair, the `open` questions and the first two `cons`.
+Write every field to [the length and voice rules](voice.md). They give the limits, the plain voice an item is written in, and the warnings `review validate` prints for a break. The user decides from the top of the item page, which shows the summary, the why, the evidence and the `open` questions.
 
-**`summary`.** Say what the reviewed app did on the base and what it does on the tip, in the terms of someone using it: the words on screen, the sizes, the order things happen in. Name files only in an under-the-hood item. Stay within [the limit](voice.md#limits).
+**`summary`.** This is what the item does. Say what the reviewed app did on the base and what it does on the tip, in the terms of someone using it: the words on screen, the sizes, the order things happen in. Name files only in an under-the-hood item. Stay within [the limit](voice.md#limits).
+
+**`why`.** Say why it is done this way and not another. Name the option you turned down, the constraint that forced it, or the ruling it follows. Do not say again what it does. A new item without a `why` is refused. Stay within [the limit](voice.md#limits).
+
+**Evidence.** For each thing the summary claims, point at something that shows it: an excerpt, a test, a screenshot pair or `steps`. Pick the one that shows it best in `evidenceLead`: `"shots"`, `"code"`, `"tests"` or `"steps"`. If nothing shows the item, say so in one sentence in `noEvidence`, and leave `steps` null. A new item with no evidence and no `noEvidence` is refused.
+
+**`steps`.** Write steps a person can follow from a clean checkout, and end them with what they will see. `setup` is one line to run first, or null. `do` lists the steps in order. `see` says what the person should then see. A visible item with no `steps` draws a `no_steps` warning. Leave `steps` null when the change can't be seen running. When a user would see the change but it can't be run from a checkout, leave `steps` null and the warning standing, and keep `visible` true.
 
 **`visible`.** True when a user of the reviewed app would see the change.
 
@@ -69,7 +93,7 @@ Write every field to [the length and voice rules](voice.md). They give the limit
 - Set `partly` when their ruling covers part of the item, and list each choice it leaves open in `notRuled`.
 - `answer` holds their exact words or null. A paraphrase there is a false record.
 
-**`pros` and `cons`.** Say what the change buys and what it costs. A cost is specific: the debt it leaves, the case no test pins, what a user loses, a document it makes wrong. When you find no cost, look again at what is untested and what is half-moved, and then leave `cons` empty. Put the costliest con first and the next costliest second, because the page shows the user those two before they open anything.
+**`pros` and `cons`.** Say what the change buys and what it costs. A cost is specific: the debt it leaves, the case no test pins, what a user loses, a document it makes wrong. When you find no cost, look again at what is untested and what is half-moved, and then leave `cons` empty. Put the costliest con first and the next costliest second. The page lists every cost, in your order, in the row What it costs of Also on file.
 
 **`open`.** Ask only questions that are the user's to decide, each one answerable with a yes, a no or a choice between named options. "Is this acceptable?" is the approval itself, so leave it out. The page lists every one under Needs you, so a question the user need not answer costs them a read.
 
@@ -79,7 +103,34 @@ Write every field to [the length and voice rules](voice.md). They give the limit
 
 **`arch`.** Add a diagram only when the structure changed: what imports what, or where a thing lives. Give each side an SVG per theme, or a few lines of text with `kind: "text"`. The app shows an SVG as an image, so keep it self-contained: inline styles, system fonts and no script.
 
-**`files`.** List every repo path the item covers, with forward slashes, its tests and docs included. The app reads these files to know when the code has changed since the words were written and since the user approved.
+**`files`.** List every repo path the item covers, with forward slashes, its tests and docs included. The app reads these files to know when the code has changed since the words were written and since the user approved. Name each file in an excerpt or a test, or it draws a `file_without_evidence` warning. An item with a `noEvidence` draws none.
+
+**`fileNotes`.** Give a file one sentence on what changed in it when its path doesn't say. Key the note by the path as `files` lists it.
+
+**`sections`.** Add a section only when it would change what the user decides or where they look. Three at most. Put first the one they most need. Leave out anything the summary, the why and the evidence already say, since a repeated sentence draws a warning. Choose a `type` from this catalog:
+
+| Type | Shows | It holds |
+|---|---|---|
+| `Costs` | What the change costs, from `cons` | `cons`: the indexes of the cons to show, counted from 0, or null for all |
+| `BeforeAfter` | Two short statements side by side, the base and the tip | `title`, `before`, `after` |
+| `Table` | Rows of two or three columns | `title`, `columns`, `rows`, each row as long as `columns` |
+| `Points` | A titled list | `title`, `points` |
+| `Diagram` | How the pieces fit, from `arch` | nothing more |
+| `Ruling` | What the user ruled, from `quotes` and `notRuled` | nothing more |
+| `History` | How the branch got here, from `history` | nothing more |
+| `Note` | One or two sentences that fit nowhere else | `title`, `text` |
+
+`review validate` refuses a section that breaks one of these rules, with an `invalid_item` error that points at it:
+
+- A `key` starts with a letter, is at most 32 characters of lower-case letters, digits and hyphens, and is unique in the item.
+- `Costs`, `Diagram`, `Ruling` and `History` show one of the item's fields and carry no words of their own, so fill the field and leave the words there. Each appears at most once, and only when its field has something in it.
+- A `Costs` list names at least one index. Each index is below the number of `cons`, and none is named twice.
+- A `Table` has two or three columns, and every row has as many cells as `columns`.
+- No title, point, cell or text is empty.
+
+The page draws the sections after Needs you, in your order, each with the tag "Added by the agent", and the outline lists each one by its title. A section with words of its own is the section `page:<key>`, so a comment or a dive on it keeps its place for as long as the key stays. Keep the key when you rewrite the words. Change the key, or remove the section, and its comments move to the top of Comments with a line that says the part of the page is gone.
+
+`Costs`, `Diagram`, `Ruling` and `History` draw a field and take its row out of Also on file, so the field shows once. Their comments and dives stay with the field. They sit in the section while it is there, and go back to the row when it is removed. A `Costs` that names some of the cons shows those, and the rest stay in Also on file under "Other costs".
 
 ## Screenshots
 
@@ -87,7 +138,7 @@ A visible item shows its screen before and after.
 
 - Take both from the project's own harness with made-up data, at the same viewport and in the same state. Take the after shots on the tip. Take the before shots on the merge base, in a temporary `git worktree` that you remove afterwards.
 - Save each as webp or png in the item's folder under a name that says what it is: `results-before.webp`, `results-after.webp`.
-- Put the most telling pair first. The page shows the first pair with the summary and folds the rest away.
+- Put the most telling pair first. The page draws every pair in Evidence, in your order.
 - `label` says what to look at: "The results after going back: the fourth product at the top, the filter still set."
 - A screen that is new has `before: null`. A screen that should not have moved, and didn't, is worth a shot with `same: true`.
 - `note` holds a caveat about the pair, such as data that differs between the two.

@@ -4,7 +4,7 @@
  * puts on the clipboard. The overview's counts and the sidebar's marks come from here too. `Comments.tsx` draws them.
  */
 import { CHAIN_STATE_LABEL, quoted, roundWords, selectedIn } from "../core/machines";
-import { SECTION_HEADING, type ChainEntry, type ChainN, type ChainState, type ItemId, type ListedChain, type ReviewView } from "../core/types";
+import { type ChainEntry, type ChainN, type ChainState, type ItemId, type ListedChain, type ReviewView } from "../core/types";
 import { plainProse } from "../core/voice";
 import { entryWho, REMOVED_ITEM, WHOLE_REVIEW } from "./chainPage";
 import { quoteLine } from "./divePage";
@@ -20,7 +20,7 @@ export const FILTER_LABEL: Readonly<Record<ChainFilter, string>> = { all: "All",
 type Chains = Pick<ReviewView, "chains" | "itemChains">;
 
 /** Every chain of the review, the ones about the whole review first. */
-const allChains = (review: Chains): readonly ListedChain[] => [...review.chains.map((chain) => ({ ...chain, gone: false })), ...review.itemChains];
+const allChains = (review: Chains): readonly ListedChain[] => [...review.chains.map((chain) => ({ ...chain, gone: false, sectionHeading: null })), ...review.itemChains];
 
 /** How many of the review's chains are in each state, and in all. */
 export function chainCounts(review: Chains): Readonly<Record<ChainFilter, number>> {
@@ -63,7 +63,7 @@ function aboutOf(chain: ListedChain): string {
   const { anchor } = chain;
   switch (anchor.kind) {
     case "section":
-      return `Under ${SECTION_HEADING[anchor.section]}`;
+      return `Under ${chain.sectionHeading}`;
     case "diff":
       return selectedIn(anchor.diff);
     case "item":

@@ -12,11 +12,13 @@ import { FOLD_SECTIONS, type ChainN, type FoldId, type ItemId, type ItemView, ty
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import type { PageShift } from "./chainPage";
+import { commentOnWhole } from "./Chains";
 import { CommentsPage } from "./Comments";
 import type { ChainFilter } from "./commentsPage";
 import type { DiveHandle } from "./Dives";
 import { clampWidth, usePaneWidth, type PaneLimits } from "./hooks/use-pane-width";
 import { ItemPage } from "./ItemPage";
+import type { NeedsHandle } from "./NeedsYou";
 import { failedTitle, type Notice } from "./notice";
 import { Overview } from "./Overview";
 import { ReviewPanel, type SidebarTab } from "./ReviewSidebar";
@@ -154,6 +156,9 @@ export function ReviewWorkspace({
   const loaded = useRef(false);
   const scroller = useRef<HTMLDivElement>(null);
   const dives = useRef<DiveHandle>(null);
+  const needs = useRef<NeedsHandle>(null);
+  /** The element over the page scroller that holds an item's bar, while an item is on the page. */
+  const [bar, setBar] = useState<HTMLDivElement | null>(null);
   /** The chain asked to open, on its item or on the overview for one about the whole review, until that page meets the ask or drops it. */
   const [chainAsked, setChainAsked] = useState<{ readonly item: ItemId | null; readonly n: ChainN } | null>(null);
   const now = useNow();
@@ -338,17 +343,17 @@ export function ReviewWorkspace({
       if (key === "j" && at !== undefined) go(at.id);
       else if (key === "k" && position > 0 && before !== undefined) go(before.id);
       else if (key === "n" && nextOpen !== null) go(nextOpen.id);
+      // Q goes to the item's questions, on a settled review too, since it only moves the page.
+      else if (key === "q" && shown !== null && needs.current?.jump() === true) e.preventDefault();
       else if (settled) return;
       else if (key === "a" && shown !== null) void approveNext();
       else if (key === "d" && dives.current?.start() === true) e.preventDefault();
       else if (key === "c" && (shown !== null || page.kind === "overview")) {
-        // With no selection, C puts the caret in the box for a comment on the whole item, or on the overview the whole
-        // review. A page with no such box, as an overview with no items, leaves the key alone.
+        // With no selection, C points the box at the foot of Comments at a new comment on the whole item, or on the
+        // overview the whole review, with the caret in it. A page with no such box, as an overview with no items, leaves
+        // the key alone.
         if (shown !== null && dives.current?.comment() === true) return e.preventDefault();
-        const box = scroller.current?.querySelector<HTMLElement>("[data-comments-new] textarea");
-        if (box == null) return;
-        e.preventDefault();
-        box.focus();
+        if (commentOnWhole(scroller.current)) e.preventDefault();
       }
     };
     document.addEventListener("keydown", onKey);
@@ -395,10 +400,23 @@ export function ReviewWorkspace({
     />
   );
 
-  const scroll = (children: ReactNode) => (
+  // An item's bar stands over the scroller, level with the page's column, so it never covers the page and the page
+  // scrolls out of sight under it.
+  const scroll = (children: ReactNode, head?: boolean) => (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      <ScrollPane ref={scroller} inset={6} data-page-scroll>
-        <div className={cn("mx-auto w-full max-w-page pt-6 pb-8", moved.className)} style={moved.style}>
+      <ScrollPane
+        ref={scroller}
+        inset={6}
+        head={
+          head === true ? (
+            <div className="px-6">
+              <div ref={setBar} className={cn("mx-auto w-full max-w-page", moved.className)} style={moved.style} data-item-bar-slot />
+            </div>
+          ) : undefined
+        }
+        data-page-scroll
+      >
+        <div className={cn("@container mx-auto w-full max-w-page pt-6 pb-8", moved.className)} style={moved.style}>
           {children}
         </div>
       </ScrollPane>
@@ -500,7 +518,8 @@ export function ReviewWorkspace({
     content = (
       <>
         {scroll(
-          <ItemPage api={api} review={view} item={shown} now={now} act={act} tell={tell} refresh={refreshItem} showNotice={showNotice} dives={dives} viewer={viewer} onViewer={showView} onAllDiffs={() => setTabs({ open: itemDiffs(shown), active: 0 })} chainAsked={chainAsked?.item === shown.id ? chainAsked.n : null} onChainAsked={chainAskedDone} onChain={openChain} onItem={go} onShift={setShift} openFolds={prefs.folds} onFold={setFold} position={position} />,
+          <ItemPage api={api} review={view} item={shown} now={now} act={act} tell={tell} refresh={refreshItem} showNotice={showNotice} dives={dives} viewer={viewer} onViewer={showView} onAllDiffs={() => setTabs({ open: itemDiffs(shown), active: 0 })} chainAsked={chainAsked?.item === shown.id ? chainAsked.n : null} onChainAsked={chainAskedDone} onChain={openChain} onItem={go} onShift={setShift} openFolds={prefs.folds} onFold={setFold} position={position} bar={bar} needs={needs} />,
+          true,
         )}
         <VerdictBar
           review={view}

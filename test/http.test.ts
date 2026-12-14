@@ -326,9 +326,16 @@ const manifest = (
 ): WireFile => ({
   text: JSON.stringify({ format: 1, review: id, chapters, items, ...extra }),
 });
-const itemJson = (fields: Record<string, unknown>): WireFile => ({ text: JSON.stringify({ chapter: 1, summary: "What changed.", ...fields }) });
+/** An item as an agent writes one, with a why and a line on why nothing shows it, unless `fields` say otherwise. */
+const itemJson = (fields: Record<string, unknown>): WireFile => ({ text: JSON.stringify({ chapter: 1, summary: "What changed.", why: "It is the smallest change that does it.", noEvidence: "A test fixture has nothing to show.", ...fields }) });
 
-const CONSTANTS = { title: "Constants grow a fourth", files: ["src/app.ts", "src/added.ts"], visible: true };
+/** The PR description a seeded review's agent writes. */
+const PR = { title: "Grow the constants and rename the helper", body: "The app gains a fourth constant, and the helper's file has a clearer name.\n\nChecked with `npm test`." };
+
+/** What a commit or an import of a review with items and no PR description warns, as `[code, severity, file, pointer, message]`. */
+const NO_PR = ["no_pr_description", "warning", "review.json", "/pr", "the review has items and no PR description; write review.json's pr last, from what the items say"];
+
+const CONSTANTS = { title: "Constants grow a fourth", files: ["src/app.ts", "src/added.ts"], visible: true, steps: { setup: null, do: ["Open the settings page."], see: "Four constants." } };
 const RENAME = { title: "The helper's file is renamed", files: ["src/new-name.ts"] };
 
 /** A review of `feature` against `main` with two items, written by an agent with no thread. */
@@ -338,7 +345,7 @@ async function seeded(ctx: Ctx, thread: ThreadId | null = null): Promise<ReviewI
   await good(
     agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, {
       thread,
-      files: { "review.json": manifest(id, undefined, ["app-constants", "rename-helper"]), "items/app-constants/item.json": itemJson(CONSTANTS), "items/rename-helper/item.json": itemJson(RENAME) },
+      files: { "review.json": manifest(id, undefined, ["app-constants", "rename-helper"], { pr: PR }), "items/app-constants/item.json": itemJson(CONSTANTS), "items/rename-helper/item.json": itemJson(RENAME) },
     }),
   );
   return id;
@@ -411,9 +418,14 @@ describe("an agent writes a review and the window reads it", () => {
     expect(dry).toMatchObject({ created: ["app-constants", "rename-helper"], changed: [], unchanged: 0, chapters: true });
     expect((await view(ctx, id)).items).toEqual([]);
     const committed = await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread, files, note: "First chapter" }));
-    expect(committed).toMatchObject({ created: ["app-constants", "rename-helper"], changed: [], unchanged: 0, chapters: true, warnings: [] });
+    // The first chapter comes before the PR description, which the agent writes last, so the commit warns of that alone.
+    expect(committed).toMatchObject({ created: ["app-constants", "rename-helper"], changed: [], unchanged: 0, chapters: true, pr: false });
+    expect(committed.warnings.map((w) => [w.code, w.severity, w.file, w.pointer, w.message])).toEqual([NO_PR]);
     const again = await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread, files }));
     expect(again).toMatchObject({ created: [], changed: [], unchanged: 2, chapters: false });
+    // Last, the PR description, which the window then reads.
+    const described = await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread, files: { "review.json": manifest(id, undefined, ["rename-helper", "app-constants"], { pr: PR }) } }));
+    expect(described).toMatchObject({ created: [], changed: [], pr: true, warnings: [] });
 
     const v = await view(ctx, id);
     expect(v.git).toEqual({ kind: "ok", baseSha: ctx.repo.sha("main"), tipSha: ctx.repo.sha("feature"), mergeBase: ctx.repo.sha("main") });
@@ -432,6 +444,7 @@ describe("an agent writes a review and the window reads it", () => {
       ["src/new-name.ts", "renamed", ["rename-helper"]],
     ]);
     expect(v.tally).toEqual({ total: 2, approved: 0, stale: 0, inThread: 0, commented: 0, none: 2 });
+    expect(v.pr).toEqual(PR);
     expect(v.tipCheckout?.toLowerCase()).toBe(ctx.repo.root.toLowerCase());
     // The agent's own thread comes with its id alone: the app gives it a title, and asks T3 once where its page is.
     expect(v.threads.map((t) => [t.n, t.scope, t.thread, t.title, t.link, t.phase.kind])).toEqual([
@@ -545,6 +558,110 @@ describe("an agent writes a review and the window reads it", () => {
     expect(await bad(agent(ctx, "POST", "/v1/agent/reviews", { ...body, base: "--all" }))).toMatchObject({ status: 400, code: "usage" });
     expect(await bad(agent(ctx, "POST", "/v1/agent/reviews", { ...body, path: tempDir("review-plain-") }))).toMatchObject({ status: 404, code: "not_found" });
     expect(await bad(agent(ctx, "POST", "/v1/agent/reviews", { ...body, title: "  " }))).toMatchObject({ status: 400 });
+  });
+});
+
+describe("an item's why and its evidence", () => {
+  const send = (ctx: Ctx, id: ReviewId, route: "validate" | "commit", items: Record<string, WireFile>) =>
+    agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/${route}`, { thread: null, files: { "review.json": manifest(id), ...items } });
+  const refusedFor = async (pending: ReturnType<typeof send>) => {
+    const { result } = await pending;
+    return !result.ok && result.error.code === "validation_failed" ? result.error.issues.map((i) => [i.code, i.severity, i.file, i.pointer]) : result;
+  };
+  const warned = (result: CommitResult) => result.warnings.map((w) => [w.code, w.file, w.pointer, w.message]);
+  const NEW = "items/new-one/item.json";
+
+  it("refuses a new item with no why, at validate and at commit, and writes nothing", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const item = { [NEW]: itemJson({ title: "A new one", files: ["src/added.ts"], why: null }) };
+    expect(await refusedFor(send(ctx, id, "validate", item))).toEqual([["missing_why", "error", NEW, "/why"]]);
+    expect(await refusedFor(send(ctx, id, "commit", item))).toEqual([["missing_why", "error", NEW, "/why"]]);
+    expect((await view(ctx, id)).items.map((i) => i.id)).toEqual(["app-constants", "rename-helper"]);
+  });
+
+  it("warns of an item the review has that is rewritten with no why, commits it, and doesn't count it toward Tighten", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const done = await good(send(ctx, id, "commit", { "items/rename-helper/item.json": itemJson({ ...RENAME, title: "The helper is renamed", why: null }) }));
+    expect(done.changed).toEqual(["rename-helper"]);
+    expect(warned(done)).toEqual([["missing_why", "items/rename-helper/item.json", "/why", "the item doesn't say why it is done this way; write a why of at most 3 sentences"]]);
+    expect((await itemView(ctx, id, "rename-helper")).content.why).toBeNull();
+    expect((await view(ctx, id)).needsTightening).toBe(0);
+  });
+
+  it("refuses a new item that nothing shows and no noEvidence explains, takes it with one, and only warns once the review has it", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const bare = { title: "A new one", files: ["src/added.ts"], noEvidence: null };
+    expect(await refusedFor(send(ctx, id, "commit", { [NEW]: itemJson(bare) }))).toEqual([["no_evidence", "error", NEW, "/noEvidence"]]);
+    const said = await good(send(ctx, id, "commit", { [NEW]: itemJson({ ...bare, noEvidence: "A flag nothing reads yet has nothing to show." }) }));
+    expect([said.created, warned(said)]).toEqual([["new-one"], []]);
+    const rewritten = await good(send(ctx, id, "commit", { [NEW]: itemJson({ ...bare, title: "A new one, renamed" }) }));
+    expect([rewritten.changed, warned(rewritten).map(([code]) => code)]).toEqual([["new-one"], ["no_evidence", "file_without_evidence"]]);
+    expect((await view(ctx, id)).needsTightening).toBe(0);
+  });
+
+  it("warns only of the items a commit creates or changes, so an item left as it was draws nothing", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const OLD = "items/rename-helper/item.json";
+    const old = { [OLD]: itemJson({ ...RENAME, visible: true, why: null, noEvidence: null }) };
+    const first = await good(send(ctx, id, "commit", old));
+    expect(warned(first).map(([code, file]) => [code, file])).toEqual([
+      ["missing_why", OLD],
+      ["no_evidence", OLD],
+      ["no_steps", OLD],
+      ["file_without_evidence", OLD],
+    ]);
+    const constants = itemJson({ ...CONSTANTS, summary: "Four constants now.", noEvidence: null, excerpts: [{ file: "src/app.ts", caption: "d is new.", before: null, after: "export const d = 4;" }] });
+    const done = await good(send(ctx, id, "commit", { ...old, "items/app-constants/item.json": constants }));
+    expect([done.changed, done.unchanged, warned(done).map(([code, file]) => [code, file])]).toEqual([["app-constants"], 1, [["file_without_evidence", "items/app-constants/item.json"]]]);
+  });
+
+  it("takes a why set back to null as a new revision, and a pull and a commit after it write nothing", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const cleared = await good(send(ctx, id, "commit", { "items/rename-helper/item.json": itemJson({ ...RENAME, why: null }) }));
+    expect([cleared.changed, (await itemView(ctx, id, "rename-helper")).revision.n]).toEqual([["rename-helper"], 2]);
+    const pulled = await good(agent<PullResult>(ctx, "GET", `/v1/agent/reviews/${id}/pull`));
+    const again = await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread: null, files: pulled.files }));
+    expect([again.created, again.changed, again.unchanged, again.warnings]).toEqual([[], [], 2, []]);
+    expect((await itemView(ctx, id, "rename-helper")).revision.n).toBe(2);
+  });
+
+  it("warns of a visible item with no steps, commits it, and doesn't count it toward Tighten", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const done = await good(send(ctx, id, "commit", { [NEW]: itemJson({ title: "A new one", files: ["src/added.ts"], visible: true }) }));
+    expect([done.created, warned(done)]).toEqual([["new-one"], [["no_steps", NEW, "/steps", "a user would see this change, and the item gives no steps to see it; write steps a person can follow from a clean checkout, or leave this warning when the change can't be run from one"]]]);
+    expect((await view(ctx, id)).needsTightening).toBe(0);
+  });
+
+  it("warns of each file that no excerpt and no test names, and doesn't count it toward Tighten", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const done = await good(
+      send(ctx, id, "commit", {
+        [NEW]: itemJson({
+          title: "A new one",
+          files: ["src/app.ts", "src/added.ts", "src/new-name.ts"],
+          noEvidence: null,
+          excerpts: [{ file: "src/app.ts", caption: "b moves.", before: "b = 2", after: "b = 20" }],
+          tests: [{ file: "src/new-name.ts", name: "helps", proves: "The helper still helps." }],
+        }),
+      }),
+    );
+    expect([done.created, warned(done)]).toEqual([["new-one"], [["file_without_evidence", NEW, "/files", "no excerpt or test names src/added.ts; show what changed in each with an excerpt or a test"]]]);
+    expect((await view(ctx, id)).needsTightening).toBe(0);
+  });
+
+  it("counts a why that says again a sentence of the summary toward Tighten", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const done = await good(send(ctx, id, "commit", { "items/rename-helper/item.json": itemJson({ ...RENAME, summary: "The helper moved to a clearer name.", why: "The helper moved to a clearer name." }) }));
+    expect(warned(done).map(([code, , pointer]) => [code, pointer])).toEqual([["style", "/why"]]);
+    expect((await view(ctx, id)).needsTightening).toBe(1);
   });
 });
 
@@ -735,8 +852,79 @@ describe("a review's reading order", () => {
       issues: [["invalid_path", "review.json", "/path/0/items/1", "the review has no item gone, and this working copy adds none; name an item the review has, or take it out"]],
     });
     const result = await good(agent<ImportResult>(ctx, "POST", "/v1/agent/import", guide([{ why: "Constants grow", items: ["app-constants"] }])));
-    expect(warned(result)).toEqual([unplaced("notes")]);
+    expect(warned(result)).toEqual([unplaced("notes"), NO_PR]);
     expect((await view(ctx, result.review.id)).path).toEqual({ groups: [{ why: "Constants grow", items: ["app-constants"] }], unplaced: ["notes"] });
+  });
+});
+
+describe("a review's PR description", () => {
+  type Files = Record<string, WireFile>;
+  const commit = (ctx: Ctx, id: ReviewId, files: Files) => agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread: null, files });
+  const validate = (ctx: Ctx, id: ReviewId, files: Files) => agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/validate`, { thread: null, files });
+  const pull = (ctx: Ctx, id: ReviewId) => good(agent<PullResult>(ctx, "GET", `/v1/agent/reviews/${id}/pull`));
+  const manifestOf = (pulled: PullResult): Record<string, unknown> => {
+    const file = pulled.files["review.json"];
+    return file !== undefined && "text" in file ? (JSON.parse(file.text) as Record<string, unknown>) : {};
+  };
+  const warned = (result: { readonly warnings: CommitResult["warnings"] }) => result.warnings.map((w) => [w.code, w.severity, w.file, w.pointer, w.message]);
+  const described = (id: string, pr: unknown): WireFile => manifest(id, undefined, [], { pr });
+  const REWRITTEN = { title: "Grow the constants by one", body: "The app gains a fourth constant.\n\n- Checked with `npm test`.\n- Read by hand." };
+  /** A review of `feature` with the same two items as `seeded`, written with no PR description. */
+  const undescribed = async (ctx: Ctx): Promise<ReviewId> => {
+    const id = (await good(agent<NewReviewResult>(ctx, "POST", "/v1/agent/reviews", { title: "Feature work", base: "main", tip: "feature", thread: null, path: ctx.repo.root }))).review.id;
+    await good(commit(ctx, id, { "review.json": manifest(id, undefined, ["app-constants", "rename-helper"]), "items/app-constants/item.json": itemJson(CONSTANTS), "items/rename-helper/item.json": itemJson(RENAME) }));
+    return id;
+  };
+
+  it("is stored as the agent wrote it, read by the window, written back by a pull, and kept by a commit that leaves it out", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    expect((await view(ctx, id)).pr).toEqual(PR);
+    expect(manifestOf(await pull(ctx, id)).pr).toEqual(PR);
+
+    // Validating says the description would change, and changes nothing.
+    expect(await good(validate(ctx, id, { "review.json": described(id, REWRITTEN) }))).toMatchObject({ created: [], changed: [], path: false, pr: true, warnings: [] });
+    expect((await view(ctx, id)).pr).toEqual(PR);
+    expect(await good(commit(ctx, id, { "review.json": described(id, REWRITTEN) }))).toMatchObject({ created: [], changed: [], pr: true, warnings: [] });
+    expect((await view(ctx, id)).pr).toEqual(REWRITTEN);
+
+    // A commit that leaves pr out keeps it, and so does one that gives it back as a pull wrote it.
+    const kept = await good(commit(ctx, id, { "review.json": manifest(id), "items/rename-helper/item.json": itemJson({ ...RENAME, summary: "The helper moved to a clearer name." }) }));
+    expect(kept).toMatchObject({ changed: ["rename-helper"], pr: false, warnings: [] });
+    expect(await good(commit(ctx, id, (await pull(ctx, id)).files))).toMatchObject({ changed: [], pr: false, warnings: [] });
+    expect((await view(ctx, id)).pr).toEqual(REWRITTEN);
+  });
+
+  it("warns a review with items and none, by validate and commit alike, and never refuses the commit", async () => {
+    const ctx = await setup();
+    const id = await undescribed(ctx);
+    expect((await view(ctx, id)).pr).toBeNull();
+    expect("pr" in manifestOf(await pull(ctx, id))).toBe(false);
+    expect(warned(await good(validate(ctx, id, { "review.json": manifest(id) })))).toEqual([NO_PR]);
+    expect(warned(await good(commit(ctx, id, { "review.json": manifest(id) })))).toEqual([NO_PR]);
+    // A review with no items yet has nothing to describe, so the one warning is that it is empty.
+    const empty = (await good(agent<NewReviewResult>(ctx, "POST", "/v1/agent/reviews", { title: "Empty", base: "main", tip: "feature", thread: null, path: ctx.repo.root }))).review.id;
+    expect(warned(await good(commit(ctx, empty, { "review.json": manifest(empty) }))).map(([code]) => code)).toEqual(["empty_review"]);
+    // Written, the warning is gone.
+    expect(warned(await good(commit(ctx, id, { "review.json": described(id, PR) })))).toEqual([]);
+    expect((await view(ctx, id)).pr).toEqual(PR);
+  });
+
+  it("warns a description over either limit and stores it, and refuses a title with a line break", async () => {
+    const ctx = await setup();
+    const id = await undescribed(ctx);
+    const long = { title: "t".repeat(73), body: Array.from({ length: 200 }, () => "word").join(" ") };
+    expect(warned(await good(commit(ctx, id, { "review.json": described(id, long) })))).toEqual([
+      ["over_limit", "warning", "review.json", "/pr/title", "the PR title is 73 characters, over the limit of 72; cut it"],
+      ["over_limit", "warning", "review.json", "/pr/body", "the PR body is 200 words, over the limit of 150; say what the branch does and why, then how it was checked"],
+    ]);
+    expect((await view(ctx, id)).pr).toEqual(long);
+    const broken = await commit(ctx, id, { "review.json": described(id, { ...PR, title: "Two\nlines" }) });
+    expect([broken.status, !broken.result.ok && broken.result.error.code === "validation_failed" && broken.result.error.issues.map((i) => [i.code, i.pointer, i.message])]).toEqual([
+      422,
+      [["invalid_manifest", "/pr/title", "the title is one line; put the rest in body"]],
+    ]);
+    expect((await view(ctx, id)).pr).toEqual(long);
   });
 });
 
@@ -2263,7 +2451,7 @@ describe("settling a review", () => {
     ]);
     expect([live.uncovered, live.next]).toEqual([["legacy.txt"], [`review pull ${id} --item rename-helper`, `review commit ${id} --note "<what changed>"`]]);
     expect((await good(agent<PullResult>(ctx, "GET", `/v1/agent/reviews/${id}/pull?item=rename-helper`))).items).toEqual(["rename-helper"]);
-    const wouldChange = { created: [], changed: ["rename-helper"], unchanged: 0, chapters: false, path: false, warnings: [], sync: null };
+    const wouldChange = { created: [], changed: ["rename-helper"], unchanged: 0, chapters: false, path: false, pr: false, warnings: [], sync: null };
     expect(await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/validate`, rewrite))).toEqual(wouldChange);
     expect((await itemView(ctx, id, "rename-helper")).revision.n).toBe(1);
     expect(await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, rewrite))).toEqual(wouldChange);
@@ -2694,6 +2882,7 @@ describe("the window's own routes", () => {
     expect(result.warnings.map((w) => [w.code, w.severity, w.file, w.pointer, w.message])).toEqual([
       ["over_limit", "warning", "items/notes/item.json", "/open", "the item asks 4 open questions, over the limit of 3; keep the ones the user must answer, or split the item"],
       ["style", "warning", "items/notes/item.json", "/summary", '"showcase" is a banned word; use a plain one'],
+      NO_PR,
     ]);
     expect((await itemView(ctx, result.review.id, "notes")).content.open).toEqual(questions);
     const v = await view(ctx, result.review.id);
@@ -2776,14 +2965,14 @@ describe("the window's own routes", () => {
     const folds = async () => (await good(ui<UiPrefs>(ctx, "GET", "/v1/ui/prefs"))).folds;
     expect(await folds()).toEqual([]);
     // The list comes back in page order, each fold once.
-    expect((await good(ui<UiPrefs>(ctx, "POST", "/v1/ui/prefs", { folds: ["tests", "ruling", "tests"] }))).folds).toEqual(["ruling", "tests"]);
-    expect(await folds()).toEqual(["ruling", "tests"]);
-    expect(await bad(ui(ctx, "POST", "/v1/ui/prefs", { folds: ["tests", "dives"] }))).toMatchObject({ status: 400, code: "usage" });
-    expect(await bad(ui(ctx, "POST", "/v1/ui/prefs", { folds: "tests" }))).toMatchObject({ status: 400, code: "usage" });
+    expect((await good(ui<UiPrefs>(ctx, "POST", "/v1/ui/prefs", { folds: ["history", "ruling", "history"] }))).folds).toEqual(["ruling", "history"]);
+    expect(await folds()).toEqual(["ruling", "history"]);
+    expect(await bad(ui(ctx, "POST", "/v1/ui/prefs", { folds: ["history", "tests"] }))).toMatchObject({ status: 400, code: "usage" });
+    expect(await bad(ui(ctx, "POST", "/v1/ui/prefs", { folds: "history" }))).toMatchObject({ status: 400, code: "usage" });
     // A patch of another preference leaves the list as it was, and a patch of the list replaces it.
     await good(ui<UiPrefs>(ctx, "POST", "/v1/ui/prefs", { panes: { viewer: 640 } }));
-    expect(await folds()).toEqual(["ruling", "tests"]);
-    expect((await good(ui<UiPrefs>(ctx, "POST", "/v1/ui/prefs", { folds: ["files"] }))).folds).toEqual(["files"]);
+    expect(await folds()).toEqual(["ruling", "history"]);
+    expect((await good(ui<UiPrefs>(ctx, "POST", "/v1/ui/prefs", { folds: ["arch"] }))).folds).toEqual(["arch"]);
 
     // Another build stored a list with an id this one doesn't know, and then a row that is no list at all.
     const stored = async (value: unknown): Promise<UiPrefs> => {
@@ -2798,8 +2987,9 @@ describe("the window's own routes", () => {
       ctx = { ...ctx, ...(await serve(ctx.home, ctx.bridge, ctx.logged)) };
       return good(ui<UiPrefs>(ctx, "GET", "/v1/ui/prefs"));
     };
-    expect(await stored(["tests", "dives", 7, "files"])).toMatchObject({ folds: ["tests", "files"], panes: { viewer: 640 } });
-    expect(await stored({ open: ["tests"] })).toMatchObject({ folds: [], panes: { viewer: 640 } });
+    // The fold ids of the page before Also on file, such as tests and files, are dropped the same way.
+    expect(await stored(["history", "tests", 7, "arch", "files"])).toMatchObject({ folds: ["history", "arch"], panes: { viewer: 640 } });
+    expect(await stored({ open: ["history"] })).toMatchObject({ folds: [], panes: { viewer: 640 } });
   });
 
   it("notices a commit on the tip of a review the window has open, without being asked", async () => {
@@ -2863,7 +3053,7 @@ describe("dive deeper", () => {
   const [FIRST, SECOND, THIRD] = [T(1), T(2), T(3)];
   const linkOf = (thread: ThreadId) => `https://app.t3.codes/threads/fake/${thread}`;
   const T3_ERROR = "t3 did not answer within 15 s";
-  /** The first item's costs, the first two of which its Risk shows. */
+  /** The first item's costs, which What it costs shows. */
   const RISK = "Nothing checks that b fits.";
   const COSTS = [RISK, "The fourth constant has no reader.", "A third cost the page folds away."];
   const QUESTION = { question: "Which part?", options: ["The fourth constant", "The new value of b"] };
@@ -2938,7 +3128,7 @@ describe("dive deeper", () => {
   }
   /** The two lines every first message of a thread ends with here, since the tests run on a home of their own. */
   const ending = (ctx: Ctx) => `\nIf \`review\` is not on your PATH, run it as \`node "${cliPath()}"\`.\nSet REVIEW_HOME=${resolve(ctx.home)} on every review command.`;
-  const firstMessage = (ctx: Ctx, id: ReviewId, n: number, quote = RISK, asks = 'The user selected this under "Risk" and wants to dive deeper:') =>
+  const firstMessage = (ctx: Ctx, id: ReviewId, n: number, quote = RISK, asks = 'The user selected this under "What it costs" and wants to dive deeper:') =>
     `[review] review ${id} · dive ${n} · dive item app-constants\n${asks}\n\n> ${quote}\n\nHandle with the use-review skill: run \`review context ${id}\`.${ending(ctx)}`;
   /** One of the user's messages after the first: `answer 1` for a reply to question 1, and `words` for anything else. */
   const reply = (id: ReviewId, n: number, kind: string, text: string) =>
@@ -2980,7 +3170,7 @@ describe("dive deeper", () => {
       await good(startDive(ctx, id, { kind: "section", item: "rename-helper" as never, section: "summary", quote: "What changed." }));
       await ctx.server.service.idle();
       expect(ctx.bridge.started[2]?.title).toBe("DEEP_DIVE_Core - rename-helper");
-      expect(ctx.bridge.started[2]?.message.split("\n").slice(0, 4)).toEqual([`[review] review ${id} · dive 3 · dive item rename-helper`, 'The user selected this under "Summary" and wants to dive deeper:', "", "> What changed."]);
+      expect(ctx.bridge.started[2]?.message.split("\n").slice(0, 4)).toEqual([`[review] review ${id} · dive 3 · dive item rename-helper`, 'The user selected this under "What it does" and wants to dive deeper:', "", "> What changed."]);
       expect((await itemView(ctx, id, "rename-helper")).dives.map((d) => [d.n, d.section])).toEqual([[3, "summary"]]);
     });
 
@@ -3157,7 +3347,7 @@ describe("dive deeper", () => {
       const HELPER = { file: "src/new-name.ts", lines: { side: "after" as const, from: 2, to: 2 } };
       const inDiff = (diff: DiveSpot = HELPER, quote = "return 'help';"): DiveFrom => ({ kind: "diff", item: "app-constants" as never, diff, quote });
 
-      it("lands under Files, and tells its thread the file and the lines", async () => {
+      it("lands under The files, and tells its thread the file and the lines", async () => {
         const ctx = await setup();
         const id = await reviewed(ctx);
         expect(await started(ctx, id, inDiff())).toBe(1);
@@ -3169,7 +3359,7 @@ describe("dive deeper", () => {
         ]);
         expect(await diveOf(ctx, id)).toMatchObject({ n: 1, section: "files", parent: null, quote: "return 'help';", diff: HELPER, state: "open" });
         const context = await contextOf(ctx, id, FIRST);
-        expect([context.dive?.section, context.dive?.sectionHeading, context.dive?.diff, context.dive?.quote]).toEqual(["files", "Files", HELPER, "return 'help';"]);
+        expect([context.dive?.section, context.dive?.sectionHeading, context.dive?.diff, context.dive?.quote]).toEqual(["files", "The files", HELPER, "return 'help';"]);
         // Lines only the merge base had, and a selection that held no numbered line, are told as they are.
         await started(ctx, id, inDiff({ file: "src/app.ts", lines: { side: "before", from: 2, to: 2 } }, "export const b = 2;"));
         await started(ctx, id, inDiff({ file: "src/app.ts", lines: null }, "export const"));
@@ -4106,7 +4296,7 @@ describe("dive deeper", () => {
       // Only the clock is faked, so a second landing a minute later would show in the time it landed.
       vi.useFakeTimers({ toFake: ["Date"] });
       try {
-        expect(await good(land(ctx, id, FIRST))).toEqual({ dive: 1, item: "app-constants", section: "risk", topic: "The new value of b", landed: "new", warnings: [] });
+        expect(await good(land(ctx, id, FIRST))).toEqual({ dive: 1, item: "app-constants", section: "risk", sectionHeading: "What it costs", topic: "The new value of b", landed: "new", warnings: [] });
         const landed = await diveOf(ctx, id);
         const landedAt = landed.state === "landed" ? landed.landedAt : "";
         expect(landed).toEqual({
@@ -4132,7 +4322,7 @@ describe("dive deeper", () => {
         expect(reader.shown).toHaveLength(1);
 
         vi.setSystemTime(Date.now() + 60_000);
-        expect(await good(land(ctx, id, FIRST))).toEqual({ dive: 1, item: "app-constants", section: "risk", topic: "The new value of b", landed: "unchanged", warnings: [] });
+        expect(await good(land(ctx, id, FIRST))).toEqual({ dive: 1, item: "app-constants", section: "risk", sectionHeading: "What it costs", topic: "The new value of b", landed: "unchanged", warnings: [] });
         expect(await diveOf(ctx, id)).toEqual(landed);
 
         // New words replace the old ones. A warning never blocks.
@@ -4140,6 +4330,7 @@ describe("dive deeper", () => {
           dive: 1,
           item: "app-constants",
           section: "risk",
+          sectionHeading: "What it costs",
           topic: "The new value of b",
           landed: "replaced",
           warnings: [{ code: "over_limit", severity: "warning", message: "the answer is 3 sentences; a dive's answer is at most 2", file: "dive.json", pointer: "/answer" }],
@@ -4292,7 +4483,7 @@ describe("dive deeper", () => {
       await good(land(ctx, id, FIRST));
       expect(await good(startDive(ctx, id, { kind: "dive", parent: 1 as never, quote: "twenty rows" }))).toEqual({ dive: 2 });
       await ctx.server.service.idle();
-      expect(ctx.bridge.started[1]?.message).toBe(firstMessage(ctx, id, 2, "twenty rows", 'The user selected this inside the dive "The new value of b", under "Risk", and wants to dive deeper:'));
+      expect(ctx.bridge.started[1]?.message).toBe(firstMessage(ctx, id, 2, "twenty rows", 'The user selected this inside the dive "The new value of b", under "What it costs", and wants to dive deeper:'));
       ctx.bridge.finish(SECOND);
       await good(ask(ctx, id, SECOND));
       const shown = async () => (await divesOf(ctx, id)).map((d) => [d.n, d.parent, d.section, d.state === "open" ? d.phase.kind : d.state]);
@@ -4478,9 +4669,9 @@ describe("dive deeper", () => {
         state: "open",
         item: "app-constants",
         section: "risk",
-        sectionHeading: "Risk",
-        // Risk shows the first two costs, so those are the section's words.
-        sectionText: [RISK, "The fourth constant has no reader."],
+        sectionHeading: "What it costs",
+        // What it costs shows every cost, so those are the section's words.
+        sectionText: COSTS,
         quote: "at once",
         diff: null,
         chain: [
@@ -4496,7 +4687,7 @@ describe("dive deeper", () => {
       // The file's name holds the review and the dive, so no two dives in progress share one.
       expect(context.next).toEqual([`review ask ${id} "<question>" --option "<a>" --option "<b>"`, `review dive ${id} --from <temp folder>/dive-${id}-3.json`]);
       // The third dive's first message names the dive it is nested in.
-      expect(ctx.bridge.started[2]?.message.split("\n")[1]).toBe('The user selected this inside the dive "Twenty rows", under "Risk", and wants to dive deeper:');
+      expect(ctx.bridge.started[2]?.message.split("\n")[1]).toBe('The user selected this inside the dive "Twenty rows", under "What it costs", and wants to dive deeper:');
 
       // Once the user has sent anything after it, no question waits, and the dive has heard from them.
       await say(ctx, id, "The fourth constant", "k1", 1, 3);
@@ -4563,7 +4754,7 @@ describe("dive deeper", () => {
       expect(await bad(land(ctx, id, FIRST, { ...DIVE, answer: "b is 20 for the form alone." }))).toEqual(gone);
       expect(await bad(land(ctx, id, SECOND))).toEqual(gone);
       const context = await contextOf(ctx, id, FIRST);
-      expect([context.item, context.next, context.dive?.state, context.dive?.sectionHeading, context.dive?.sectionText, context.dive?.quote]).toEqual([null, [], "landed", "Risk", [], RISK]);
+      expect([context.item, context.next, context.dive?.state, context.dive?.sectionHeading, context.dive?.sectionText, context.dive?.quote]).toEqual([null, [], "landed", "What it costs", [], RISK]);
       expect((await contextOf(ctx, id, SECOND)).dive).toMatchObject({ n: 2, state: "dropped", sectionText: [] });
 
       // A new item of the same id starts with no dive.
@@ -4779,6 +4970,23 @@ describe("comment chains", () => {
     expect(await bad(ui(ctx, "POST", `/v1/ui/reviews/${id}/chains`, { about: { kind: "review" } }))).toMatchObject({ status: 400, code: "usage" });
     expect(await bad(ui(ctx, "POST", "/v1/ui/reviews/r_missing1/chains", { about: { kind: "review" }, text: "Why?" }))).toMatchObject({ status: 404, code: "not_found" });
     expect([await chainsOf(ctx, id), rows(ctx, "SELECT n FROM chain"), rows(ctx, "SELECT seq FROM chain_entry")]).toEqual([[], [], []]);
+  });
+
+  it("stores a comment and a dive on a section the agent added under page: and its key, and refuses a key the agent could not have written", async () => {
+    const ctx = await setup();
+    const id = await reviewed(ctx);
+    const change: ChainAnchor = { kind: "section", item: ITEM, section: "page:change", quote: "A banner." };
+    expect(await good(startChain(ctx, id, change, "Show the banner's words."))).toEqual({ chain: 1 });
+    expect(await good(ui<{ dive: number }>(ctx, "POST", `/v1/ui/reviews/${id}/dives`, change))).toEqual({ dive: 1 });
+    await ctx.server.service.idle();
+    expect([rows(ctx, "SELECT section FROM chain"), rows(ctx, "SELECT section FROM dive")]).toEqual([[{ section: "page:change" }], [{ section: "page:change" }]]);
+    expect((await chainsOf(ctx, id)).map(([n, about]) => [n, about])).toEqual([[1, change]]);
+    for (const section of ["page:Bad Key", "page:", "page:change:2"]) {
+      const about = { ...change, section };
+      expect(await bad(ui(ctx, "POST", `/v1/ui/reviews/${id}/chains`, { about, text: "Why?" })), section).toMatchObject({ status: 400, code: "usage" });
+      expect(await bad(ui(ctx, "POST", `/v1/ui/reviews/${id}/dives`, about)), section).toMatchObject({ status: 400, code: "usage" });
+    }
+    expect([rows(ctx, "SELECT n FROM chain"), rows(ctx, "SELECT n FROM dive")]).toEqual([[{ n: 1 }], [{ n: 1 }]]);
   });
 
   it("takes a later request, waits on the user after a reply, and clears an approval at the user's next words", async () => {
@@ -5413,7 +5621,7 @@ describe("rounds", () => {
 
   describe("a sync or a tighten", () => {
     const NOTHING_TO_SYNC = { status: 409, code: "invalid_action", message: "Every item matches the code, and every changed file has an item, so there is nothing to sync." };
-    const NOTHING_TO_TIGHTEN = { status: 409, code: "invalid_action", message: "No item's words draw a warning, and the review has a reading order, so there is nothing to tighten." };
+    const NOTHING_TO_TIGHTEN = { status: 409, code: "invalid_action", message: "No item's words draw a warning, the review has a reading order, and its PR description is written and draws none, so there is nothing to tighten." };
     const SYNC_UNDERWAY = { status: 409, code: "invalid_action", message: "A sync round is still being sent or worked on. Send another once the author has finished." };
     const TIGHTEN_UNDERWAY = { status: 409, code: "invalid_action", message: "A tighten round is still being sent or worked on. Send another once the author has finished." };
     const IN_ORDER = [
@@ -5661,7 +5869,7 @@ describe("rounds", () => {
       ]);
       const context = await contextOf(ctx, id, AUTHOR);
       expect([context.rounds, context.next]).toEqual([
-        { rounds: [], chains: [], sync: null, tighten: { items: [], hasPath: false, rounds: [1] } },
+        { rounds: [], chains: [], sync: null, tighten: { items: [], hasPath: false, pr: "ok", rounds: [1] } },
         [`review pull ${id}`, `review validate ${id}`, `review commit ${id} --note "<what changed>"`],
       ]);
 
@@ -5699,6 +5907,32 @@ describe("rounds", () => {
       ctx = await restarted(ctx);
       await polls(ctx, 2);
       expect([(await chores(ctx, id)).tighten, ctx.bridge.asked.length, rows(ctx, "SELECT over_at IS NOT NULL AS over FROM round")]).toEqual([null, asked, [{ over: 1 }]]);
+    });
+
+    it("asks for the PR description beside the reading order when the review has none, and has nothing to tighten once the author writes it", async () => {
+      const ctx = await setup();
+      const id = await authored(ctx);
+      // The author's commit leaves pr out, which keeps the stored one, so the description is taken off in the store.
+      const db = new DatabaseSync(dbFile(ctx.home));
+      db.prepare("UPDATE review SET pr_json = NULL WHERE id = ?").run(id);
+      db.close();
+      await commitAll(ctx, id, null, false, { path: IN_ORDER });
+      expect([(await view(ctx, id)).pr, (await view(ctx, id)).needsTightening]).toEqual([null, 0]);
+      await sendChore(ctx, id, "send_tighten");
+      expect(ctx.bridge.sent.map((s) => s.message.split("\n").slice(0, 3))).toEqual([
+        [
+          `[review] review ${id} · round 1 · tighten`,
+          "This review has no PR description.",
+          "Tighten this review: keep the reading order, and place any item it leaves out. Last, write the PR description in review.json's pr, from what the items say. Change no code.",
+        ],
+      ]);
+      expect((await contextOf(ctx, id, AUTHOR)).rounds?.tighten).toEqual({ items: [], hasPath: true, pr: "missing", rounds: [1] });
+      // The author writes it, reading no code, and once it rests there is nothing left to tighten.
+      expect(await commitAll(ctx, id, AUTHOR, false, { pr: PR })).toMatchObject({ pr: true, warnings: [] });
+      expect((await view(ctx, id)).pr).toEqual(PR);
+      ctx.bridge.finish(AUTHOR);
+      await polls(ctx, 2);
+      expect(await refused(ctx, id, { kind: "send_tighten" })).toEqual(NOTHING_TO_TIGHTEN);
     });
 
     it("stamps under a sync only an item the author's commit says it read: one it rewrote, or one it committed alone", async () => {
@@ -5892,7 +6126,7 @@ describe("Asks", () => {
   const ASK_WRITES_NO_ITEM = { status: 409, code: "invalid_action", message: "An Ask's thread answers a question in its chain with review reply. It changes no code and writes no item." };
   const T3_ERROR = "t3 did not answer within 15 s";
   const ABOUT: ChainAnchor = { kind: "section", item: ITEM, section: "summary", quote: "What changed." };
-  const UNDER_SUMMARY = 'The user selected this under "Summary" in item app-constants:\n\n> What changed.\n\nThey ask:';
+  const UNDER_SUMMARY = 'The user selected this under "What it does" in item app-constants:\n\n> What changed.\n\nThey ask:';
 
   const startAsk = (ctx: Ctx, id: ReviewId, text = "Why does b grow?", about: ChainAnchor = ABOUT) => ui<{ chain: number }>(ctx, "POST", `/v1/ui/reviews/${id}/asks`, { about, text });
   /** The user's first Ask in a new chain, once T3 has answered. */
@@ -6347,6 +6581,7 @@ describe("Asks", () => {
         n: 1,
         about: ABOUT,
         itemTitle: "Constants grow a fourth",
+        sectionHeading: "What it does",
         entries: [
           { kind: "request", seq: 1, text: "Name the limit.", round: null, at: expect.any(String) },
           { kind: "ask", seq: 2, text: "Why 20?", at: expect.any(String), delivery: { state: "sent", at: expect.any(String) } },
@@ -6445,7 +6680,7 @@ describe("disposable threads", () => {
         "The user wants to talk this chain through with you before they decide what to ask for.",
         "",
         'The chain is about item app-constants, "Constants grow a fourth".',
-        'The user selected this under "Summary" in item app-constants:',
+        'The user selected this under "What it does" in item app-constants:',
         "",
         "> What changed.",
         "",
@@ -6632,6 +6867,7 @@ describe("disposable threads", () => {
         n: 1,
         about: ABOUT,
         itemTitle: "Constants grow a fourth",
+        sectionHeading: "What it does",
         entries: [{ kind: "comment", seq: 1, text: "Is 20 the right limit?", at: expect.any(String) }],
         gone: false,
         readIn: { kind: "checkout", path: context.tipCheckout },

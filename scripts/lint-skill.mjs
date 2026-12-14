@@ -3,7 +3,7 @@
 //   - every `review` command and flag it names is in `review --help`
 //   - every issue and failure code the server can send has a row in the loop reference, and no row names a code that is gone
 //   - its voice reference lists the validator's banned words and limits exactly, and keeps to its own rules
-//   - its worked example is a working copy the server's own validator accepts, draws no warning, and places every item in its reading order
+//   - its worked example is a working copy the server's own validator accepts, draws no warning a commit of it as new would draw, and places every item in its reading order, and has a PR description
 //   - it gives a reading-order group's why the validator's word limit
 //   - its dive limits and its table of sections are the validator's, and its worked dive lands with no warning
 //   - the limits it gives `review ask` and `review reply` and the caps it gives dive.json are the server's
@@ -141,9 +141,9 @@ await build({
   logLevel: "error",
 });
 const bundled = (name) => import(`${pathToFileURL(join(bundles, `${name}.mjs`)).href}?${Date.now()}`);
-const { parseWorkingCopy, parseDive, DIVE_MAX } = await bundled("workingCopy");
+const { parseWorkingCopy, parseDive, itemChecks, DIVE_MAX } = await bundled("workingCopy");
 const { BANNED_WORDS, LIMITS, WHY_WORDS, DIVE_LIMITS, styleFindings, diveIssues } = await bundled("voice");
-const { SECTION_HEADING } = await bundled("types");
+const { SECTION_HEADING, ADDED_HEADING } = await bundled("types");
 const { formatAskMessage, formatAskSettledMessage, formatDiscussMessage, formatDiveMessage, formatDiveReply, formatDroppedMessage, formatRoundMessage } = await bundled("machines");
 const { QUESTION_MAX, OPTIONS_MAX, OPTION_MAX, WORDS_MAX } = await bundled("dives");
 
@@ -153,8 +153,12 @@ const { QUESTION_MAX, OPTIONS_MAX, OPTION_MAX, WORDS_MAX } = await bundled("dive
 const LIMIT_ROWS = {
   title: { field: "title", unit: "characters" },
   summarySentences: { field: "summary", unit: "sentences" },
+  whySentences: { field: "why", unit: "sentences" },
   open: { field: "open", unit: "questions" },
   excerpts: { field: "excerpts", unit: "excerpts" },
+  sections: { field: "sections", unit: "sections" },
+  prTitle: { field: "pr.title", unit: "characters" },
+  prBodyWords: { field: "pr.body", unit: "words" },
 };
 
 const voiceFile = join(skill, "references", "voice.md");
@@ -216,13 +220,16 @@ if (typeof parseWorkingCopy === "function") {
   const line = (i) => `${i.file ?? "the example"}${i.pointer ? `#${i.pointer}` : ""}: ${i.code}: ${i.message}`;
   expect(parsed.ok, `the worked example is a valid working copy${parsed.ok ? "" : `:\n  ${parsed.issues.map(line).join("\n  ")}`}`);
   if (parsed.ok) {
-    expect(parsed.value.warnings.length === 0, `the worked example draws no warning:\n  ${parsed.value.warnings.map(line).join("\n  ")}`);
+    // A commit asks a new item for its why and its evidence, which a parse alone doesn't check.
+    const warnings = [...parsed.value.warnings, ...parsed.value.items.flatMap((item) => itemChecks(item.content, `items/${item.id}/item.json`, true))];
+    expect(warnings.length === 0, `the worked example draws no warning:\n  ${warnings.map(line).join("\n  ")}`);
     // The server checks a reading order against the review's items, which a parse alone doesn't know.
     const ids = parsed.value.items.map((i) => i.id);
     const placed = (parsed.value.path ?? []).flatMap((group) => group.items);
     expect(parsed.value.path !== null && parsed.value.path.length > 0, "the worked example has a reading order");
     expect(ids.every((id) => placed.includes(id)), `the worked example's reading order places every item; it leaves out ${ids.filter((id) => !placed.includes(id)).join(", ")}`);
     expect(placed.every((id) => ids.includes(id)), `the worked example's reading order names only its own items; it adds ${placed.filter((id) => !ids.includes(id)).join(", ")}`);
+    expect(parsed.value.pr !== null, "the worked example has a PR description");
     console.log(`example: ${parsed.value.items.length} item, ${parsed.value.chapters.length} chapter, ${parsed.value.blobs.length} images`);
   }
 }
@@ -266,8 +273,10 @@ if (SECTION_HEADING !== undefined) {
   const table = /^\| Heading on the page \| Section id \| Holds \|\n\|[-|]+\|\n((?:\|.*\n)*)/m.exec(loop);
   expect(table !== null, "review-loop.md has a table of sections headed | Heading on the page | Section id | Holds |");
   const rows = (table?.[1] ?? "").split("\n").filter(Boolean).map((row) => row.replace(/^(\| [^|]+ \| [^|]+ \|).*$/, "$1"));
-  const expected = Object.entries(SECTION_HEADING).map(([id, heading]) => `| ${heading} | \`${id}\` |`);
+  // The last row is every section the agent added with words of its own, called by its title.
+  const expected = [...Object.entries(SECTION_HEADING).map(([id, heading]) => `| ${heading} | \`${id}\` |`), "| The section's `title` | `page:<key>` |"];
   expect(JSON.stringify(rows) === JSON.stringify(expected), `review-loop.md's table of sections has the rows\n  ${expected.join("\n  ")}\ngot\n  ${rows.join("\n  ")}`);
+  expect(loop.includes(`"${ADDED_HEADING}"`), `review-loop.md names a section the item no longer has "${ADDED_HEADING}"`);
 }
 
 /** A number as the skill writes one, with a comma at the thousands. */
@@ -321,7 +330,7 @@ if (turnFormatters.every((format) => typeof format === "function")) {
   // a dive's number, an item's id and a question's number. So a first line the app starts to send can't go untaught, and
   // review-loop.md's tables can't keep one that is gone. The rounds' first lines, of each kind, have a table of their own, then the dives', the Asks' and the disposable thread's.
   const to = { review: "<id>", dive: "<n>" };
-  const first = { ...to, item: "<item>", sectionHeading: "Summary", quote: "words", diff: null, parentTopic: null, previous: null, cli: null, home: null };
+  const first = { ...to, item: "<item>", sectionHeading: "What it does", quote: "words", diff: null, parentTopic: null, previous: null, cli: null, home: null };
   const ordinal = { review: to.review, round: "<n>", cli: null, home: null };
   const roundMessages = [
     formatRoundMessage({ ...ordinal, kind: "changes", chains: 2 }),
@@ -332,13 +341,13 @@ if (turnFormatters.every((format) => typeof format === "function")) {
     formatDiveMessage(first),
     formatDiveMessage({ ...first, parentTopic: "a topic" }),
     formatDiveMessage({ ...first, previous: { n: "<n>", topic: "a topic" } }),
-    formatDiveMessage({ ...first, sectionHeading: "Files", diff: { file: "src/app.ts", lines: { side: "after", from: 1, to: 2 } } }),
+    formatDiveMessage({ ...first, sectionHeading: "The files", diff: { file: "src/app.ts", lines: { side: "after", from: 1, to: 2 } } }),
     formatDiveReply({ ...to, turn: { kind: "words", text: "words", question: "<q>" } }),
     formatDiveReply({ ...to, turn: { kind: "words", text: "words", question: null } }),
     formatDiveReply({ ...to, turn: { kind: "retry" } }),
     formatDroppedMessage(to.review, to.dive),
   ];
-  const asked = { review: to.review, chain: "<n>", question: "words", cli: null, home: null };
+  const asked = { review: to.review, chain: "<n>", question: "words", sections: null, cli: null, home: null };
   const askMessages = [
     formatAskMessage({ ...asked, about: { kind: "section", item: "<item>", section: "summary", quote: "words" } }),
     formatAskMessage({ ...asked, about: { kind: "diff", item: "<item>", diff: { file: "src/app.ts", lines: null }, quote: "words" } }),
@@ -346,11 +355,11 @@ if (turnFormatters.every((format) => typeof format === "function")) {
     formatAskMessage({ ...asked, about: { kind: "review" } }),
     formatAskSettledMessage(to.review, "<n>"),
   ];
-  const discussed = { review: to.review, chain: "<n>", itemTitle: "A title", entries: [], readIn: "Read in the checkout.", cli: null, home: null };
+  const discussed = { review: to.review, chain: "<n>", itemTitle: "A title", sections: [], entries: [], readIn: "Read in the checkout.", cli: null, home: null };
   const discussMessages = [
     formatDiscussMessage({ ...discussed, about: { kind: "section", item: "<item>", section: "summary", quote: "words" } }),
     formatDiscussMessage({ ...discussed, about: { kind: "item", item: "<item>" } }),
-    formatDiscussMessage({ ...discussed, about: { kind: "review" }, itemTitle: null }),
+    formatDiscussMessage({ ...discussed, about: { kind: "review" }, itemTitle: null, sections: null }),
   ];
   const messages = [...roundMessages, ...diveMessages, ...askMessages, ...discussMessages];
   const head = `[review] review ${to.review} `;

@@ -80,6 +80,7 @@ import {
   type NewReviewInput,
   type NewReviewResult,
   type PathGroup,
+  type PrDescription,
   type ProjectId,
   type PullResult,
   type ReplyResult,
@@ -106,8 +107,8 @@ import {
   type UnaskedClass,
   type UnaskedThread,
 } from "./types";
-import { voiceIssues } from "./voice";
-import { emitWorkingCopy, imagesOf, MANIFEST_FILE, parseWorkingCopy, type ParsedCopy, type ParsedItem } from "./workingCopy";
+import { prStanding, voiceIssues } from "./voice";
+import { emitWorkingCopy, imagesOf, itemChecks, MANIFEST_FILE, parseWorkingCopy, type ParsedCopy, type ParsedItem } from "./workingCopy";
 
 /** How long one reading of a review's refs, diff and branches serves, so a burst of requests asks git once. */
 const LIVE_TTL_MS = 1500;
@@ -182,10 +183,12 @@ const syncOf = (items: readonly Loaded[], fresh: readonly { readonly freshness: 
     live.git.kind === "ok" ? null : live.git.reason,
   );
 
-/** The review's items' titles, by id. */
 /** What a stored chain says of its item, for `commentedItems`. A chain about the whole review says nothing. */
 const standOf = ({ anchor, goneAt, facts }: ChainRow): ItemChainStand[] => (anchor.kind === "review" ? [] : [{ item: anchor.item, gone: goneAt !== null, approved: facts.approvedAt !== null }]);
+/** The review's items' titles, by id. */
 const titlesOf = (items: readonly Loaded[]): ReadonlyMap<ItemId, string> => new Map(items.map(({ row, content }) => [row.id, content.title]));
+/** The review's items' words, by id. */
+const contentsOf = (items: readonly Loaded[]): ReadonlyMap<ItemId, ItemContent<StoredImage>> => new Map(items.map(({ row, content }) => [row.id, content]));
 /** The thread an agent command comes from, as `Caller` names its kind, with what the review stores of it. */
 type CallerOf =
   | { readonly kind: "author" | "thread"; readonly row: ThreadRow }
@@ -219,6 +222,10 @@ const sameFiles = (a: readonly string[], b: readonly string[]): boolean => {
   const paths = new Set(a);
   return paths.size === new Set(b).size && b.every((path) => paths.has(path));
 };
+
+/** The warning for a review that has items and no PR description, which a commit or an import gives when it leaves one so. */
+const noPrWarnings = (pr: PrDescription | null, items: number): Issue[] =>
+  pr !== null || items === 0 ? [] : [issue("no_pr_description", "the review has items and no PR description; write review.json's pr last, from what the items say", { file: MANIFEST_FILE, pointer: "/pr", severity: "warning" })];
 
 /** A warning for each of `items` that no group of the reading order names. A review with no reading order draws none. */
 const unplacedWarnings = (path: readonly PathGroup[] | null, items: readonly ItemId[]): Issue[] =>
@@ -326,11 +333,11 @@ export class Reviews {
       settled: (review, closed) => this.#tellSettled(review, [closed]),
       shown: (thread, shown) => this.#shown(thread, shown),
     });
-    this.#asks = new Asks({ ...threads, tells: this.#tells });
+    this.#asks = new Asks({ ...threads, tells: this.#tells, item: (review, item) => this.#itemContent(review, item) });
     this.#disposables = new Disposables({
       ...threads,
       tip: (review, project) => this.#liveUnlessSettled(review, project),
-      itemTitle: (review, item) => this.#itemContent(review, item)?.title ?? null,
+      item: (review, item) => this.#itemContent(review, item),
     });
     this.#cli = options.cli ?? null;
     this.#agentHome = options.agentHome ?? null;
@@ -707,6 +714,7 @@ export class Reviews {
         listings.map((i) => i.id),
       ),
       needsTightening: items.filter(({ row, content }) => voiceIssues(content, `items/${row.id}/item.json`).length > 0).length,
+      pr: this.#store.pr(id),
       files,
       threads: this.#threadViews(review, threads),
       tally: tally(listings),
@@ -719,7 +727,7 @@ export class Reviews {
         (chain) => this.#asks.view(review, chain),
         (chain) => (whole.get(chain) ?? []).map((item) => ({ id: item, title: titles.get(item) ?? item })),
       ),
-      itemChains: this.#chains.listed(chains, statuses, (chain) => this.#asks.status(review, chain)),
+      itemChains: this.#chains.listed(chains, statuses, (chain) => this.#asks.status(review, chain), contentsOf(items)),
       sync: { behind: toSync.behind.length, uncovered: toSync.uncovered.length, round: this.#rounds.chore(review, "sync") },
       tighten: this.#rounds.chore(review, "tighten"),
     });
@@ -1443,9 +1451,10 @@ export class Reviews {
     const dive = diveRow === null ? null : this.#dives.agentDive(diveRow, live, items.find((i) => i.row.id === diveRow.item)?.content ?? null);
     const listed = await this.#agentItems(id, project, live, items);
     const toSync = syncOf(items, listed, live);
-    const rounds = row === null ? null : this.#rounds.forAuthor(review, row.n, titlesOf(items), { sync: toSync, tighten: () => this.#tightenWork(id, items) ?? { items: [], hasPath: false } });
-    const ask = caller.kind === "ask" ? this.#asks.agentAsk(caller.chain, live, titlesOf(items)) : null;
-    const discuss = caller.kind === "disposable" ? this.#disposables.agentDiscuss(caller.chain, live, titlesOf(items)) : null;
+    const contents = contentsOf(items);
+    const rounds = row === null ? null : this.#rounds.forAuthor(review, row.n, contents, { sync: toSync, tighten: () => this.#tightenWork(id, items) ?? { items: [], hasPath: false, pr: "missing" } });
+    const ask = caller.kind === "ask" ? this.#asks.agentAsk(caller.chain, live, contents) : null;
+    const discuss = caller.kind === "disposable" ? this.#disposables.agentDiscuss(caller.chain, live, contents) : null;
     const byPath = new Map(live.files.map((f) => [f.path, f]));
     const thread: AgentThread | null =
       row === null
@@ -1474,6 +1483,7 @@ export class Reviews {
         this.#store.path(id),
         listed.map((i) => i.id),
       ) !== null,
+      pr: prStanding(this.#store.pr(id)),
       behind: listed.flatMap((item) => (item.freshness === "behind" ? [item.id] : [])),
     });
     return ok({
@@ -1552,6 +1562,7 @@ export class Reviews {
         this.#store.path(id),
         items.map((item) => item.row.id),
       ) !== null,
+      pr: prStanding(this.#store.pr(id)),
     };
   }
 
@@ -1606,6 +1617,7 @@ export class Reviews {
         // The groups as they read now, so a copy pulled after an item was removed commits as it is. A commit of them
         // unchanged leaves the stored order alone.
         path: readingPath(this.#store.path(id), order)?.groups ?? null,
+        pr: this.#store.pr(id),
         items: picked.map((i) => ({ id: i.row.id, content: i.content })),
       }),
       items: picked.map((i) => i.row.id),
@@ -1659,7 +1671,8 @@ export class Reviews {
     const existing = this.#items(id);
     const byId = new Map(existing.map((i) => [i.row.id, i]));
     const inCopy = new Set(copy.items.map((i) => i.id));
-    const issues = this.#storeIssues(copy, existing.filter((i) => !inCopy.has(i.row.id)), new Set([...byId.keys(), ...inCopy]));
+    const checks = new Map(copy.items.map((item) => [item.id, itemChecks(item.content, `items/${item.id}/item.json`, !byId.has(item.id))]));
+    const issues = [...this.#storeIssues(copy, existing.filter((i) => !inCopy.has(i.row.id)), new Set([...byId.keys(), ...inCopy])), ...[...checks.values()].flat().filter((i) => i.severity === "error")];
     if (issues.length > 0) return { ok: false, error: { code: "validation_failed", message: `${issues.length} problem${issues.length === 1 ? "" : "s"} in the working copy`, issues } };
 
     const live = await this.#liveOf(review, project, true);
@@ -1711,6 +1724,8 @@ export class Reviews {
         if (stampOf(item.id, false, true) === "stamp" && rev !== null && before.row.describedRev !== rev) restamped.push({ item: item.id, n: before.row.revision, rev });
         continue;
       }
+      // An item the commit leaves as it was is not asked for its why or its evidence again.
+      warnings.push(...(checks.get(item.id) ?? []).filter((i) => i.severity === "warning"));
       if (live.git.kind === "ok") {
         const strangers = item.content.files.filter((path) => !changedPaths.has(path));
         if (strangers.length > 0) {
@@ -1736,7 +1751,11 @@ export class Reviews {
     const nextPath = given === null || JSON.stringify(given) === JSON.stringify(pulled?.groups ?? null) ? storedPath : given.length === 0 ? null : given;
     const path = JSON.stringify(nextPath) !== JSON.stringify(storedPath);
     warnings.push(...unplacedWarnings(nextPath, [...existing.map((i) => i.row.id), ...created]));
-    const result: CommitResult = { created, changed, unchanged, chapters, path, warnings, sync: null };
+    // A copy that leaves the description out keeps the stored one.
+    const storedPr = this.#store.pr(id);
+    const pr = copy.pr !== null && JSON.stringify(copy.pr) !== JSON.stringify(storedPr);
+    warnings.push(...noPrWarnings(copy.pr ?? storedPr, existing.length + created.length));
+    const result: CommitResult = { created, changed, unchanged, chapters, path, pr, warnings, sync: null };
     if (!write) return ok(result);
 
     // The items' own order: what review.json lists, then every other item as it was, then new ones it didn't place.
@@ -1760,6 +1779,7 @@ export class Reviews {
     this.#store.transaction(() => {
       if (chapters) this.#store.replaceChapters(id, copy.chapters);
       if (path) this.#store.setPath(id, nextPath);
+      if (pr && copy.pr !== null) this.#store.setPr(id, copy.pr);
       for (const item of copy.items) {
         if (!created.includes(item.id) && !changed.includes(item.id)) continue;
         this.#store.writeRevision({
@@ -1780,7 +1800,7 @@ export class Reviews {
       // An earlier version's Update all started such a thread to rewrite its item, and nobody reads it, so the commit that writes the item is its end.
       if (settles) this.#store.updateThread(id, thread.n, { state: "closed", closedAt: at });
     });
-    if (created.length > 0 || changed.length > 0 || chapters || path || restamped.length > 0 || reorder || settles) this.#changed(id);
+    if (created.length > 0 || changed.length > 0 || chapters || path || pr || restamped.length > 0 || reorder || settles) this.#changed(id);
     // The author of a sync round learns what is left, so it knows when to stop. The tip's reading from before the write still holds.
     if (owes?.sync !== true) return ok(result);
     return ok({ ...result, sync: await this.#syncWork(id, project, live, this.#items(id)) });
@@ -1907,6 +1927,7 @@ export class Reviews {
       this.#store.insertReview(review);
       this.#store.replaceChapters(review.id, copy.chapters);
       this.#store.setPath(review.id, path);
+      if (copy.pr !== null) this.#store.setPr(review.id, copy.pr);
       for (const item of copy.items) {
         this.#store.writeRevision({
           review: review.id,
@@ -1929,6 +1950,6 @@ export class Reviews {
       for (const note of notes) this.#store.insertChain(review.id, { kind: "item", item: note.item }, { kind: note.kind, text: note.text }, at);
     });
     this.#changed(review.id);
-    return ok({ review, items: copy.items.length, approved, requests: notes.filter((n) => n.kind === "request").length, comments: notes.filter((n) => n.kind === "comment").length, warnings: [...copy.warnings, ...unplacedWarnings(path, order)] });
+    return ok({ review, items: copy.items.length, approved, requests: notes.filter((n) => n.kind === "request").length, comments: notes.filter((n) => n.kind === "comment").length, warnings: [...copy.warnings, ...unplacedWarnings(path, order), ...noPrWarnings(copy.pr, copy.items.length)] });
   }
 }

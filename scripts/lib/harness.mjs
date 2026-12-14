@@ -15,9 +15,14 @@ export const cliPath = join(root, "bin", "review.mjs");
 export const fakeT3Cli = join(root, "test", "fake-t3", process.platform === "win32" ? "t3.cmd" : "t3");
 
 export function requireBuilt(...paths) {
+  requireBuiltIn(root, ...paths);
+}
+
+/** The same check for another checkout, whose build a walk can run. */
+export function requireBuiltIn(app, ...paths) {
   for (const path of paths) {
-    if (!existsSync(join(root, path))) {
-      console.error(`${path} is missing; run npm run build first`);
+    if (!existsSync(join(app, path))) {
+      console.error(`${app === root ? path : join(app, path)} is missing; run npm run build${app === root ? "" : ` in ${app}`} first`);
       process.exit(1);
     }
   }
@@ -40,9 +45,10 @@ export function runEnv(home, statePath, extra = {}) {
   return { ...env, REVIEW_HOME: home, REVIEW_APP: "headless", REVIEW_T3_CLI: fakeT3Cli, REVIEW_FAKE_T3_STATE: statePath, ...extra };
 }
 
-/** Runs the built `review` CLI. */
+/** Runs the built `review` CLI, of this checkout or of the checkout `options.app`. */
 export function cli(env, args, options = {}) {
-  const out = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", cliPath, ...args], { env, cwd: options.cwd ?? root, encoding: "utf8" });
+  const bin = options.app === undefined ? cliPath : join(options.app, "bin", "review.mjs");
+  const out = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", bin, ...args], { env, cwd: options.cwd ?? root, encoding: "utf8" });
   return { code: out.status, stdout: out.stdout ?? "", stderr: out.stderr ?? "" };
 }
 
@@ -56,10 +62,13 @@ export function cliJson(env, args, options) {
   }
 }
 
-/** Starts the headless server and resolves once it prints its UI URL, which is the only place the UI token appears. */
-export function startHeadless(env) {
+/**
+ * Starts the headless server and resolves once it prints its UI URL, which is the only place the UI token appears. `app`
+ * is the checkout whose built server runs, so a walk can run against another commit's build.
+ */
+export function startHeadless(env, app = root) {
   return new Promise((done, reject) => {
-    const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", join(root, "dist", "server", "headless.js")], { env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", join(app, "dist", "server", "headless.js")], { env, stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
     let err = "";
     const timer = setTimeout(() => reject(new Error(`the headless server printed no URL within 20 s: ${out}${err}`)), 20_000);
@@ -279,20 +288,30 @@ export async function reads(read, want, what, timeoutMs = 10_000) {
 
 /** Selects `words` in the open item's summary, scrolled to the middle of the view, and waits for the pill it raises. */
 export async function selectInSummary(page, words) {
-  await page.evaluate((words) => {
-    const walker = document.createTreeWalker(document.querySelector("[data-item-page] [data-item-summary]"), NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-      const at = node.data.indexOf(words);
-      if (at === -1) continue;
-      node.parentElement.scrollIntoView({ block: "center" });
-      const range = document.createRange();
-      range.setStart(node, at);
-      range.setEnd(node, at + words.length);
-      getSelection().removeAllRanges();
-      getSelection().addRange(range);
-      return;
-    }
-    throw new Error(`the summary has no "${words}"`);
-  }, words);
+  await selectIn(page, "[data-item-summary]", words);
+}
+
+/** Selects `words` inside the first element `scope` matches on the item page, and waits for the button a selection gets. */
+export async function selectIn(page, scope, words) {
+  await page.evaluate(
+    ([scope, words]) => {
+      const holder = document.querySelector(`[data-item-page] ${scope}`);
+      if (holder === null) throw new Error(`the item page has no ${scope}`);
+      const walker = document.createTreeWalker(holder, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        const at = node.data.indexOf(words);
+        if (at === -1) continue;
+        node.parentElement.scrollIntoView({ block: "center" });
+        const range = document.createRange();
+        range.setStart(node, at);
+        range.setEnd(node, at + words.length);
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+        return;
+      }
+      throw new Error(`${scope} has no "${words}"`);
+    },
+    [scope, words],
+  );
   await page.locator("[data-dive-pill]").waitFor({ timeout: 5000 });
 }

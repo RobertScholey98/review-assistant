@@ -11,7 +11,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Hint, TooltipAction, TooltipLabel } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import { diveActions, selectedIn } from "../core/machines";
-import { FOLD_SECTIONS, SECTION_HEADING, type DiveFrom, type DiveN, type DiveSpot, type DiveView, type FoldId, type ItemView, type ReviewView, type UserAction, type SectionId } from "../core/types";
+import { type DiveFrom, type DiveN, type DiveSpot, type DiveView, type FoldId, type ItemView, type ReviewView, type UserAction, type SectionId } from "../core/types";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import { arrowFocus } from "./arrowFocus";
@@ -23,6 +23,7 @@ import { useSay } from "./hooks";
 import { Markdown } from "./Markdown";
 import { failedTitle, NEWS_MS, type Notice } from "./notice";
 import { CodeBox, PathText, Prose } from "./page";
+import { plainHeading } from "./sections";
 import { Tag } from "./status";
 import type { Act } from "./Threads";
 
@@ -134,8 +135,9 @@ const lineNumber = (raw: string | undefined): number | null => (raw === undefine
 
 /**
  * Reads a selection in the viewer's diff of one file, which the viewer offers only while an item is on the page. Its
- * dive lands under the item's Files. Side by side, the words come from the column the selection starts in, so a drag
- * down the page never mixes the before and after of a line. Line numbers, signs and hunk headers are no words.
+ * dive lands under The files in the item's Evidence. Side by side, the words come from the column the selection starts
+ * in, so a drag down the page never mixes the before and after of a line. Line numbers, signs and hunk headers are no
+ * words.
  */
 function readDiffSelection(range: Range, start: Element): Picked | null {
   const surface = start.closest<HTMLElement>("[data-dive-surface]");
@@ -874,7 +876,6 @@ const FRESH_MS = 2400;
 /** How long the notice that offers Undo stays. */
 const UNDO_NOTICE_MS = 6000;
 
-const foldOf = (section: SectionId): FoldId | null => FOLD_SECTIONS.find((fold) => fold === section) ?? null;
 const selectorOf = (n: DiveN): string => `[data-dive-row="${n}"] button, [data-dive="${n}"] [data-dive-toggle]`;
 
 /**
@@ -894,6 +895,7 @@ export function DiveLayer({
   onDiff,
   openFolds,
   onFold,
+  diveFolds,
   onComment,
   ref,
   children,
@@ -912,6 +914,8 @@ export function DiveLayer({
   onDiff: (path: string) => void;
   openFolds: readonly FoldId[];
   onFold: (fold: FoldId, open: boolean) => void;
+  /** The rows of Also on file that draw their section's dives, and so open to show one. */
+  diveFolds: readonly FoldId[];
   /** Opens a comment's box at the selection. */
   onComment: (from: Commenting) => void;
   ref?: Ref<DiveHandle>;
@@ -950,8 +954,8 @@ export function DiveLayer({
             : null;
 
   // What the callbacks below read, as it stands now: several run long after the render that made them.
-  const state = useRef({ dives, chat, picked, openFolds, onFold, settled, stopped: false });
-  state.current = { dives, chat, picked, openFolds, onFold, settled, stopped: over !== null || (chat !== null && chat.failed !== null) };
+  const state = useRef({ dives, chat, picked, openFolds, onFold, diveFolds, settled, stopped: false });
+  state.current = { dives, chat, picked, openFolds, onFold, diveFolds, settled, stopped: over !== null || (chat !== null && chat.failed !== null) };
   const ids = useRef(0);
   /** The dive each start answered with, by chat. */
   const starts = useRef(new Map<number, Promise<DiveN | null>>());
@@ -989,7 +993,7 @@ export function DiveLayer({
   /** Where a dive sits, as a sentence names it. */
   const placeOf = (dive: DiveView): string => {
     const parent = dive.parent === null ? undefined : state.current.dives.find((other) => other.n === dive.parent);
-    return parent?.state === "landed" ? `the dive "${plainProse(parent.topic)}"` : SECTION_HEADING[dive.section];
+    return parent?.state === "landed" ? `the dive "${plainProse(parent.topic)}"` : plainHeading(dive.section, item.content.sections);
   };
 
   // ---- the chat ----
@@ -1141,7 +1145,7 @@ export function DiveLayer({
       n,
       run: () => {
         const next = beside?.isConnected === true ? beside.querySelector<HTMLElement>("[data-dive-toggle], button") : null;
-        const head = scope?.matches("[data-dive-body]") === true ? scope.closest("[data-dive]")?.querySelector<HTMLElement>("[data-dive-toggle]") : scope?.querySelector<HTMLElement>("[data-fold-toggle], [data-section-heading]");
+        const head = scope?.matches("[data-dive-body]") === true ? scope.closest("[data-dive]")?.querySelector<HTMLElement>("[data-dive-toggle]") : (scope?.querySelector<HTMLElement>("[data-fold-toggle], [data-section-heading]") ?? scope?.closest("section")?.querySelector<HTMLElement>("[data-section-heading]"));
         (next ?? head)?.focus({ preventScroll: true });
       },
     };
@@ -1202,8 +1206,8 @@ export function DiveLayer({
     const all = state.current.dives;
     const dive = all.find((other) => other.n === n);
     if (dive === undefined) return;
-    const fold = foldOf(dive.section);
-    if (fold !== null && !state.current.openFolds.includes(fold)) state.current.onFold(fold, true);
+    const fold = state.current.diveFolds.find((id) => id === dive.section);
+    if (fold !== undefined && !state.current.openFolds.includes(fold)) state.current.onFold(fold, true);
     setFolds((before) => {
       const next = new Map(before);
       for (let up = dive.parent; up !== null; up = all.find((other) => other.n === up)?.parent ?? null) next.set(up, true);
@@ -1283,9 +1287,9 @@ export function DiveLayer({
           say(`The agent asks: ${words}${/[.?!]$/.test(words) ? "" : "."}${question.options.length > 0 ? ` Options: ${question.options.join(", ")}.` : ""}`);
           continue;
         }
-        say(`A dive in ${SECTION_HEADING[dive.section]} has a question.`);
+        say(`A dive in ${plainHeading(dive.section, item.content.sections)} has a question.`);
         if (inView(page.current?.querySelector(`[data-dive-row="${dive.n}"]`))) continue;
-        showNotice({ title: `A dive in ${SECTION_HEADING[dive.section]} has a question`, detail: words, tone: "info", ms: NEWS_MS, action: { label: "Show", run: () => show(dive.n) } });
+        showNotice({ title: `A dive in ${plainHeading(dive.section, item.content.sections)} has a question`, detail: words, tone: "info", ms: NEWS_MS, action: { label: "Show", run: () => show(dive.n) } });
       }
     }
     tellLeft();

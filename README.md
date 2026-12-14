@@ -14,7 +14,7 @@ The first review was a published page, a review guide for one long-running branc
 Review Assistant keeps the guide's chapters and items and replaces what was frozen:
 
 - It reads diffs, line counts and the file map from git every time it shows them.
-- An item reads top down. The summary, the first screenshot pair, the questions for you and the two costliest risks come first. The rest sits in folds that start shut, and a fold you open stays open on every item.
+- An item reads top down as named blocks. What it does, why it is done this way and its evidence come first, numbered, then the questions for you when it asks any, then up to three sections the agent added, each tagged "Added by the agent". The rest sits in the rows of Also on file, which start shut, and a row you open stays open on every item.
 - A review can have a reading order: groups of items, each with a few words on why they belong together. You turn on In order in the sidebar to read by it. A review with long items or no reading order offers Tighten, which asks the T3 thread that wrote the review to tighten it.
 - The note box and Needs change are now comments: on words you select, at the foot of an item, or on the overview about the whole review. The changes you ask for go to the T3 thread that wrote the review, together, when you press Send changes.
 - "Changed since you approved" and "these words are behind the code" are worked out from the files each item lists.
@@ -35,10 +35,12 @@ Install the app from the latest release on this repository's Releases page: the 
 ## Review with it
 
 - **Comment.** Select words on an item's page, or in a file's diff in the viewer, and press Comment under the selection, or `C`. With nothing selected, `C` puts the caret in Comments at the foot of the item, for the whole item. The Comments box at the foot of the overview is for the whole review.
+- **Answer the author's questions.** An item that asks has "Needs you · 2" in the bar over its page. Press it, or `Q`, to go to the first question you haven't answered, and type in the box under it. Back, in the same bar, returns you to where you were reading, the picture or file you were on, and each `Q` from somewhere new moves it there. Esc leaves the box and keeps your words. Words the server refuses stay in the box under the reason, and a notice says so when you've left the card. The × on the card folds it to one line for this session, and nothing is sent. The count stays the author's until the author rewrites the item.
 - **Request change, Ask or Discuss in T3.** These sit at the foot of a comment's box. Request change (Ctrl+Enter) asks the author for a change, and it waits in the open round. Ask (Alt+Enter) puts a question to a T3 thread of its own, and the answer lands in the comment. Discuss in T3 opens a T3 thread of its own where you talk it through, and it changes no code.
 - **Send changes.** Send changes, at the right of the header, sends the open round to the author as one message. A round that was sent is underway until the author has answered it. The button on its left opens a list of what you're about to send, and under it Underway, the rounds the author has yet to finish, with Retry on one that didn't go. The author replies in each comment, which reads Waiting until you look. Reply in it to say more, or Approve the comment once it's done.
 - **Approve an item** with Approve in the bar at the foot of the item, when its words and its code hold up. Next unreviewed (`N`), in the header, skips the items you approved, have a thread on, or have a comment on that you haven't approved. An item whose comments you've all approved and that you haven't approved counts as unreviewed again.
-- **Sync and Tighten.** Sync sits above Overview while some items' words are behind the code or some changed files have no item, with the count of both. A press asks the author to bring the review up to date. Tighten, on the overview, asks the author to rewrite the items that run long or break the writing rules, and to write a reading order when there is none. Each goes to the author as a round.
+- **Sync and Tighten.** Sync sits above Overview while some items' words are behind the code or some changed files have no item, with the count of both. A press asks the author to bring the review up to date. Tighten, on the overview, asks the author to rewrite the items that run long or break the writing rules, and to write a reading order or a PR description when there is none. Each goes to the author as a round.
+- **The PR description.** The overview ends with a title and a short body for the pull request, which the author writes last, from the items. Copy title and Copy description put each on the clipboard as written, in Markdown, for you to paste into the pull request. A review with none says so, and Tighten asks the author for one.
 - **The Comments page.** Comments, after the chapters in the sidebar, lists every comment on the review with its state and the latest reply, the whole review's first and then each item's. Its count says how many replies wait on you. Filter by state, press Open on a row to go to the comment where you made it, and come back with Back in the header, Alt+Left or your mouse's back button. The overview counts comments by state, and each count opens the page filtered. On a colleague's branch, Copy all puts the comments showing on the clipboard as plain text for you to paste into the pull request.
 
 ## How it works with T3
@@ -97,11 +99,14 @@ npm run typecheck
 npm start            # builds, then opens the app
 npm run seed         # opens the app on a temp home with a demo review
 npm run verify:1     # the built CLI and the headless server against a temp repo and a fake T3
-npm run verify:2     # the Electron app: a reading order, an item's folds, a dive, comments and their rounds, Asks, Sync and Tighten, the Comments page, then settle and delete
+npm run verify:2     # the Electron app: a reading order, an item's sections and rows, a dive, comments and their rounds, Asks, Sync and Tighten, the Comments page, then settle and delete
+npm run verify:reading  # the reading walk in Chromium: each screen of the demo review against the reading rules, the keys and the outline, and the time from J to the next item
 npm run lint:skill   # the skill against the CLI, the validator, the issue codes and the voice rules
 npm run lint:design  # renderer classes stay on the closed scales and colour tokens
 npm run dist         # builds, then packages this platform's installer into release/
 ```
+
+Before a commit, run the checks in this order: `npm run typecheck`, `npm test`, `npm run build`, `npm run lint:skill`, `npm run lint:design`, `npm run verify:1`, `npm run verify:2`, then `npm run verify:reading`, which fails on a reading rule that does not hold. Run `verify:2` on its own, since it drives a window and reads it on a clock.
 
 The app keeps its data in `%APPDATA%\review-assistant` on Windows, `~/Library/Application Support/review-assistant` on macOS and `~/.config/review-assistant` on Linux. `REVIEW_HOME` names another folder, which is how the tests and `npm run seed` stay away from your reviews.
 

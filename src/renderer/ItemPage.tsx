@@ -1,5 +1,5 @@
-import { ChevronRight, FileDiff, GitCommitHorizontal, MessageCircleQuestion, TriangleAlert } from "lucide-react";
-import { useId, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { ChevronRight, FileDiff, GitCommitHorizontal } from "lucide-react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -8,21 +8,22 @@ import { Count } from "@/components/ui/count";
 import { PageHeader } from "@/components/ui/page-header";
 import { BlockedHint, Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
-import { isOpen, STATUS_LABEL } from "../core/machines";
-import { SECTION_HEADING, type ChainN, type Diagram, type DiagramSide, type Excerpt, type FoldId, type ItemContent, type ItemId, type ItemView, type Quote, type ReviewView, type UserAction, type SectionId, type Shot, type StoredImage } from "../core/types";
+import { isOpen } from "../core/machines";
+import { sectionHeading, type ChainN, type FoldId, type ItemContent, type ItemId, type ItemView, type ReviewView, type UserAction, type StoredImage } from "../core/types";
+import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import type { PageShift } from "./chainPage";
-import { AnswerButton, ChainLayer, CommentsFoot, type ChainHandle } from "./Chains";
-import { lineDiff } from "./diff";
+import { ChainLayer, CommentsFoot, type ChainHandle } from "./Chains";
 import { DiveLayer, SectionDives, type DiveHandle } from "./Dives";
-import { plainProse } from "../core/voice";
+import { Evidence } from "./Evidence";
 import type { Notice } from "./notice";
-import { Absent, BlobImage, CodeBox, Lines, PathText, Points, Prose, Section } from "./page";
-import { foldsOf, riskOf, sectionAttr, skimShot, type Fold } from "./sections";
-import { DiveMark, STATUS, Tag, type Tone } from "./status";
+import { AddedSections, Diagram, History, Ruling } from "./AddedSections";
+import { NeedsYou, type NeedsHandle } from "./NeedsYou";
+import { PageSection, Points, Prose, Section } from "./page";
+import { pageOf, sectionAttr, type Fold, type OutlineEntry } from "./sections";
+import { DiveMark, Tag, type Tone } from "./status";
 import { ClosedThreads, ThreadLine, type Act, type OpenBranchDiff } from "./Threads";
 import { ago } from "./time";
-import { useDark } from "./useBlob";
 import { VsCodeIcon } from "./VsCodeIcon";
 import type { Side, ViewerState } from "./Viewer";
 
@@ -79,12 +80,6 @@ function ItemTools({ api, review, item, showNotice, onAllDiffs }: { api: Api; re
   );
 }
 
-/**
- * A section's heading or first words, which take the focus when the dive the user removed was the last thing under them. No
- * key reaches it, so the ring shows only then.
- */
-const LANDING = "rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring";
-
 function rulingTags(content: ItemContent<StoredImage>): { readonly label: string; readonly tone: Tone | "plain" }[] {
   if (content.ruling === "ruled") {
     return content.partly
@@ -97,153 +92,8 @@ function rulingTags(content: ItemContent<StoredImage>): { readonly label: string
   return content.ruling === "attributed" ? [{ label: "Attributed to you, no quote", tone: "warning" }] : [{ label: "Not ruled", tone: "info" }];
 }
 
-function QuoteBlock({ quote: q }: { quote: Quote }) {
-  const meta = [q.date, q.source].filter((x): x is string => x !== null).join(" · ");
-  return q.answer !== null ? (
-    <div className="grid min-w-0 gap-0.5 border-l-2 border-success pl-3" data-quote="said">
-      {q.question !== null && (
-        <span className="text-sm text-fg-muted">
-          Asked: <Prose text={q.question} />
-        </span>
-      )}
-      <span className="text-sm">
-        You: <q className="font-semibold">{q.answer}</q>
-      </span>
-      {meta !== "" && <span className="text-xs text-fg-muted wrap-anywhere">{meta}</span>}
-    </div>
-  ) : (
-    <div className="grid min-w-0 gap-0.5 border-l-2 border-warning pl-3" data-quote="recorded">
-      <span className="text-sm text-fg-muted">Recorded as your decision, without your words</span>
-      {q.question !== null && (
-        <span className="text-sm">
-          <Prose text={q.question} />
-        </span>
-      )}
-      {meta !== "" && <span className="text-xs text-fg-muted wrap-anywhere">{meta}</span>}
-    </div>
-  );
-}
-
-function ShotPair({
-  api,
-  shot,
-  index,
-  viewing,
-  onOpen,
-  base,
-  tip,
-}: {
-  api: Api;
-  shot: Shot<StoredImage>;
-  index: number;
-  /** The side the viewer shows of this pair, if it shows it. */
-  viewing: Side | null;
-  onOpen: (index: number, side: Side) => void;
-  base: string;
-  tip: string;
-}) {
-  const label = plainProse(shot.label);
-  const figure = (side: "before" | "after") => {
-    const image = shot[side];
-    const on = viewing !== null && (viewing === side || viewing === "both");
-    return (
-      <figure className="grid min-w-0 content-start gap-1.5" data-side={side}>
-        <figcaption className="text-xs font-medium text-fg-muted">{side === "before" ? `Before · ${base}` : `After · ${tip}`}</figcaption>
-        {image === null ? (
-          <Absent>{side === "before" ? `No picture of this on ${base}.` : "No screenshot."}</Absent>
-        ) : (
-          <button
-            type="button"
-            onClick={() => onOpen(index, side)}
-            aria-pressed={on}
-            aria-label={`Open ${side}: ${label}`}
-            className="block max-h-thumb cursor-zoom-in overflow-hidden rounded-md ring-1 ring-border outline-none hover:ring-border-strong focus-visible:ring-2 focus-visible:ring-ring aria-pressed:ring-2 aria-pressed:ring-accent"
-            data-shot-open={index}
-          >
-            <BlobImage api={api} image={image} alt={`${side === "before" ? "Before" : "After"}: ${label}`} className="block h-auto w-full" />
-          </button>
-        )}
-      </figure>
-    );
-  };
-  return (
-    <div className="grid min-w-0 gap-2" data-shot={index}>
-      <p className="flex min-w-0 flex-wrap items-center gap-2 text-sm font-medium">
-        <span className="min-w-0 wrap-anywhere">
-          <Prose text={shot.label} />
-        </span>
-        {shot.same && <Tag>No pixel differs</Tag>}
-      </p>
-      <div className="grid-pair grid gap-3">
-        {figure("before")}
-        {figure("after")}
-      </div>
-      {shot.note !== null && (
-        <p className="text-xs text-fg-muted">
-          <Prose text={shot.note} />
-        </p>
-      )}
-    </div>
-  );
-}
-
-function DiagramBox({ api, side, label, dark, absent }: { api: Api; side: DiagramSide<StoredImage> | null; label: string; dark: boolean; absent: string }) {
-  return (
-    <div className="grid min-w-0 gap-1.5">
-      <span className="text-xs font-medium text-fg-muted">{label}</span>
-      {side === null ? (
-        <Absent>{absent}</Absent>
-      ) : side.kind === "text" ? (
-        <pre className="tab-2 min-w-0 overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-xs/relaxed">{side.src}</pre>
-      ) : (
-        <div className="min-w-0 overflow-x-auto rounded-md p-3 ring-1 ring-border" data-diagram>
-          <BlobImage api={api} image={dark ? (side.dark ?? side.light) : side.light} alt={`${label}: how it fits together`} className="block h-auto max-w-none" />
-        </div>
-      )}
-    </div>
-  );
-}
-
-function ExcerptBlock({ excerpt: x, base, changed, viewing, onDiff }: { excerpt: Excerpt; base: string; changed: boolean; viewing: boolean; onDiff: (path: string) => void }) {
-  const [keptBefore, keptAfter] = useMemo(() => (x.before !== null && x.after !== null ? lineDiff(x.before.split("\n"), x.after.split("\n")) : [null, null]), [x.before, x.after]);
-  return (
-    <div className="grid min-w-0 gap-2" data-excerpt={x.file}>
-      <div className="flex min-w-0 items-center gap-2">
-        <PathText path={x.file} className="flex-1" />
-        {changed && (
-          <Button size="xs" aria-pressed={viewing} onClick={() => onDiff(x.file)} data-diff-open={x.file}>
-            Full diff
-          </Button>
-        )}
-      </div>
-      <p className="text-sm">
-        <Prose text={x.caption} />
-      </p>
-      <div className="grid-pair grid gap-3">
-        {x.before === null ? <Absent>{`New: nothing here on ${base}.`}</Absent> : <CodeBox label="Before" text={x.before} kept={keptBefore} tint="diff-del" />}
-        {x.after === null ? <Absent>Removed: nothing here now.</Absent> : <CodeBox label="After" text={x.after} kept={keptAfter} tint="diff-add" />}
-      </div>
-    </div>
-  );
-}
-
-function Architecture({ api, arch, base, tip }: { api: Api; arch: Diagram<StoredImage>; base: string; tip: string }) {
-  const dark = useDark();
-  return (
-    <>
-      {arch.caption !== null && (
-        <p className="max-w-sheet text-sm">
-          <Prose text={arch.caption} />
-        </p>
-      )}
-      <DiagramBox api={api} side={arch.before} label={`Before · ${base}`} dark={dark} absent="Nothing here before." />
-      <DiagramBox api={api} side={arch.after} label={`After · ${tip}`} dark={dark} absent="Nothing here now." />
-    </>
-  );
-}
-
 /**
- * One fold of the page: a row that names the section and, while it is shut, says in a line what is inside. Open, the
+ * One row of Also on file: a row that names the section and, while it is shut, says in a line what is inside. Open, the
  * row keeps its heading and the body shows under it. The preview keeps its whole text in the page, which can be a
  * paragraph, so the button is named by the heading alone and the preview is its description. A shut fold with a dive
  * that asks the user a question carries the mark the sidebar gives its item.
@@ -252,37 +102,146 @@ function FoldRow({ fold, open, onOpen, children }: { fold: Fold; open: boolean; 
   const id = useId();
   const [heading, preview] = [`${id}-heading`, `${id}-preview`];
   return (
-    <Collapsible open={open} onOpenChange={onOpen} render={<section className="min-w-0 border-b border-border last:border-b-0" {...sectionAttr(fold.id)} data-fold={open ? "open" : "shut"} />}>
-      <h2 className="min-w-0">
+    <Collapsible open={open} onOpenChange={onOpen} render={<section className="min-w-0 border-t border-border first:border-t-0" {...sectionAttr(fold.id)} data-fold={open ? "open" : "shut"} />}>
+      <h3 className="min-w-0">
         <CollapsibleTrigger
           aria-labelledby={heading}
           aria-describedby={open ? undefined : preview}
-          className="group/fold flex h-10 w-full min-w-0 items-center gap-2 px-4 text-left outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          className="group/fold -mx-2 flex h-10 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
           data-fold-toggle
         >
           <ChevronRight aria-hidden className="size-4 shrink-0 text-fg-muted transition-transform group-data-[panel-open]/fold:rotate-90" />
-          <span id={heading} className="shrink-0 text-base font-semibold">
+          <span id={heading} className="shrink-0 text-base font-medium">
             {fold.heading}
           </span>
           {!open && (
-            <Truncate id={preview} className="flex-1 text-sm text-fg-muted" data-fold-preview>
+            <Truncate id={preview} className="flex-1 text-xs text-fg-muted" data-fold-preview>
               {fold.preview}
             </Truncate>
           )}
           {!open && fold.asking && <DiveMark mark="asking" />}
         </CollapsibleTrigger>
-      </h2>
-      <CollapsibleContent className="grid min-w-0 gap-3 px-4 pt-1 pb-4">{children}</CollapsibleContent>
+      </h3>
+      <CollapsibleContent className="grid min-w-0 gap-3 pt-1 pb-4">{children}</CollapsibleContent>
     </Collapsible>
   );
 }
 
+/** How far below the scroller's top a block's heading counts as in view, and where a press on the outline puts it. */
+const OUTLINE_LINE = 16;
+
 /**
- * One review item, read top down. The skim layer is what the user decides from: the summary, the first screenshot pair, the
- * questions that need them and the two costliest risks. Everything else is a fold that starts shut and stays open, on
- * every item, once they open it. Comments, then the item's threads, close the page. Each section ends with the dives the
- * user started from its words. The dive layer the page sits in gives a selection its buttons, and the chain layer inside
- * it draws the comments: a marker on the content's edge for each chain on a selection, the box and the cards.
+ * The outline: the page's blocks by name, sticky beside them, with the one in view marked. A press scrolls to a block and
+ * gives its heading the focus. It shows only while the page's column is wide enough to keep it beside the blocks.
+ */
+function Outline({ entries }: { entries: readonly OutlineEntry[] }) {
+  const nav = useRef<HTMLElement>(null);
+  const [here, setHere] = useState(0);
+  const targets = entries.map((entry) => entry.target).join(",");
+  const places = () => {
+    const scroller = nav.current?.closest<HTMLElement>("[data-page-scroll]") ?? null;
+    const page = nav.current?.closest<HTMLElement>("[data-item-page]") ?? null;
+    return scroller === null || page === null ? null : { scroller, page };
+  };
+  useEffect(() => {
+    const at = places();
+    if (at === null) return;
+    const { scroller, page } = at;
+    const read = () => {
+      const line = scroller.getBoundingClientRect().top + OUTLINE_LINE * 2;
+      const tops = entries.map((entry) => page.querySelector(entry.target)?.getBoundingClientRect().top ?? Number.POSITIVE_INFINITY);
+      const passed = tops.findLastIndex((top) => top <= line);
+      // At the page's foot the last block is the one in view, though its top may never reach the line.
+      const foot = scroller.scrollTop > 0 && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2;
+      setHere(foot ? entries.length - 1 : Math.max(passed, 0));
+    };
+    read();
+    scroller.addEventListener("scroll", read, { passive: true });
+    const sizes = new ResizeObserver(read);
+    sizes.observe(page);
+    return () => {
+      scroller.removeEventListener("scroll", read);
+      sizes.disconnect();
+    };
+  }, [targets]);
+  const go = (entry: OutlineEntry) => {
+    const at = places();
+    const block = at?.page.querySelector<HTMLElement>(entry.target) ?? null;
+    if (at === null || block === null) return;
+    const top = block.getBoundingClientRect().top - at.scroller.getBoundingClientRect().top + at.scroller.scrollTop - OUTLINE_LINE;
+    at.scroller.scrollTo({ top, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    block.querySelector<HTMLElement>("[data-section-heading]")?.focus({ preventScroll: true });
+  };
+  return (
+    <nav ref={nav} aria-label="On this item" className="sticky top-6 hidden self-start pt-12 @outline:grid" data-no-dive data-outline>
+      <ul className="grid gap-0.5">
+        {entries.map((entry, i) => (
+          <li key={entry.target} className="grid">
+            <button
+              type="button"
+              aria-current={here === i ? "location" : undefined}
+              onClick={() => go(entry)}
+              className="border-l-2 border-border px-3 py-1 text-left text-base text-fg-muted outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring aria-[current]:border-accent aria-[current]:font-semibold aria-[current]:text-fg"
+              data-outline-to={entry.target}
+            >
+              {entry.label}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </nav>
+  );
+}
+
+/**
+ * Keeps the control whose press opened or closed the panel inside the page scroller's view. The panel takes its width
+ * from the page's column, so the page reflows under the control. One that was in view when the panel opened or closed
+ * is scrolled to the nearest edge of the view after, and one the user has since scrolled away from is left where it is.
+ * `press` names the control as it is pressed, and `open` is whether the panel is open.
+ */
+function useKeepPressed(open: boolean): (from: HTMLElement | null) => void {
+  const pressed = useRef<{ readonly el: HTMLElement; seen: boolean; readonly watch: IntersectionObserver } | null>(null);
+  const press = (from: HTMLElement | null) => {
+    pressed.current?.watch.disconnect();
+    pressed.current = null;
+    const scroller = from?.closest("[data-page-scroll]") ?? null;
+    if (from === null || scroller === null) return;
+    // Pressed, it is in view. The watch keeps that true until the user scrolls it away.
+    const watch = new IntersectionObserver(
+      (entries) => {
+        const last = entries.at(-1);
+        if (last !== undefined && pressed.current !== null) pressed.current.seen = last.isIntersecting;
+      },
+      { root: scroller },
+    );
+    pressed.current = { el: from, seen: true, watch };
+    watch.observe(from);
+  };
+  useLayoutEffect(() => {
+    const at = pressed.current;
+    const scroller = at?.el.closest<HTMLElement>("[data-page-scroll]") ?? null;
+    if (at === null || !at.seen || !at.el.isConnected || scroller === null) return;
+    const bring = () => {
+      const [view, box] = [scroller.getBoundingClientRect(), at.el.getBoundingClientRect()];
+      const by = box.top < view.top ? box.top - view.top : box.bottom > view.bottom ? box.bottom - view.bottom : 0;
+      if (by !== 0) scroller.scrollBy({ top: by, behavior: "instant" });
+    };
+    bring();
+    // A picture that loads or a margin that moves can shift the page once more before the next paint.
+    const frame = requestAnimationFrame(bring);
+    return () => cancelAnimationFrame(frame);
+  }, [open]);
+  useEffect(() => () => pressed.current?.watch.disconnect(), []);
+  return press;
+}
+
+/**
+ * One review item, read top down as named blocks: what it does, why it is done this way and its evidence, numbered on
+ * every item, then Needs you when the item asks, then the sections the agent added, then Also on file, Comments and
+ * Threads. `pageOf` decides what each block holds and which blocks the item has, and the outline names them. Each
+ * section ends with the dives the user started from its words. The dive layer the page sits in gives a selection its
+ * buttons, and the chain layer inside it draws the comments: a marker on the content's edge for each chain on a
+ * selection, the box and the cards.
  */
 export function ItemPage({
   api,
@@ -305,6 +264,8 @@ export function ItemPage({
   openFolds,
   onFold,
   position,
+  bar,
+  needs,
 }: {
   api: Api;
   review: ReviewView;
@@ -329,147 +290,59 @@ export function ItemPage({
   onChain: (item: ItemId | null, n: ChainN) => void;
   onItem: (item: ItemId) => void;
   onShift: (shift: PageShift) => void;
-  /** The folds the user has open, on this item and every other. */
+  /** The rows of Also on file the user has open, on this item and every other. */
   openFolds: readonly FoldId[];
   onFold: (fold: FoldId, open: boolean) => void;
   /** The item's place in the order the user walks the items in, from 0. With In order on that is the reading order. */
   position: number;
+  /** The element over the page scroller the item bar is drawn in, or null before it is. */
+  bar: HTMLElement | null;
+  /** What the `Q` key reaches Needs you through. */
+  needs: Ref<NeedsHandle>;
 }) {
   const c = item.content;
   const { base, tip } = review.review;
   const settled = review.review.settledAt !== null;
-  const chapter = review.chapters.find((ch) => ch.n === c.chapter);
+  const page = pageOf(item, settled);
   const open = item.threads.filter((t) => isOpen(t.phase.kind));
   const closed = item.threads.filter((t) => !isOpen(t.phase.kind));
   const changes = new Map(item.files.map((f) => [f.path, f.change]));
   const diffOn = (path: string) => viewer?.kind === "diff" && viewer.thread === null && viewer.path === path;
-  // A dive's snippet can name a file the item doesn't cover, and then the diff steps through no item's files.
-  const openDiff = (path: string) => onViewer(diffOn(path) ? null : { kind: "diff", path, thread: null, item: changes.has(path) ? item.id : null });
-  const hasDives = (section: SectionId) => item.dives.some((dive) => dive.section === section);
+  const press = useKeepPressed(viewer !== null);
+  // A dive's snippet names no control, so the one with the focus stands for it. It can name a file the item doesn't
+  // cover, and then the diff steps through no item's files.
+  const openDiff = (path: string, from?: HTMLElement) => {
+    press(from ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null));
+    onViewer(diffOn(path) ? null : { kind: "diff", path, thread: null, item: changes.has(path) ? item.id : null });
+  };
   const openBranch: OpenBranchDiff = (path, thread) =>
     onViewer(viewer?.kind === "diff" && viewer.thread === thread && viewer.path === path ? null : { kind: "diff", path, thread, item: item.id });
-  const openShot = (index: number, side: Side) => {
+  const openShot = (index: number, side: Side, from: HTMLElement) => {
+    press(from);
     const shot = c.shots[index];
     const both = shot !== undefined && shot.before !== null && shot.after !== null;
     onViewer({ kind: "shot", item: item.id, index, side: both && viewer?.kind === "shot" ? viewer.side : side });
   };
-  const pair = (shot: Shot<StoredImage>, index: number) => (
-    <ShotPair key={index} api={api} shot={shot} index={index} viewing={viewer?.kind === "shot" && viewer.item === item.id && viewer.index === index ? viewer.side : null} onOpen={openShot} base={base} tip={tip} />
-  );
-  const status = STATUS[item.status];
   const written = item.revision.thread === null ? `Written ${ago(item.revision.at, now)}` : `Rewritten by thread ${item.revision.thread}, ${ago(item.revision.at, now)}`;
   const earlier = item.history.length === 0 ? null : `${item.history.length} earlier version${item.history.length === 1 ? "" : "s"}`;
-  const shot = skimShot(c);
-  const risk = riskOf(c.cons);
   const chains = useRef<ChainHandle>(null);
 
   const foldBody = (id: FoldId): ReactNode => {
     switch (id) {
-      case "ruling":
-        return (
-          <>
-            {c.quotes.map((q, i) => (
-              <QuoteBlock key={i} quote={q} />
-            ))}
-            {c.notRuled.length > 0 && (
-              <div className="grid min-w-0 gap-1.5">
-                <p className="text-sm font-medium">Decided without a ruling</p>
-                <Points items={c.notRuled} className="max-w-sheet" />
-              </div>
-            )}
-          </>
-        );
-      case "shots":
-        return c.shots.slice(1).map((s, i) => pair(s, i + 1));
-      case "arch":
-        return c.arch !== null && <Architecture api={api} arch={c.arch} base={base} tip={tip} />;
-      case "excerpts":
-        return c.excerpts.map((x, i) => <ExcerptBlock key={i} excerpt={x} base={base} changed={(changes.get(x.file) ?? null) !== null} viewing={diffOn(x.file)} onDiff={openDiff} />);
+      case "risk":
+        return page.costs.onFile.length > 0 && <Points items={page.costs.onFile.map((i) => c.cons[i] ?? "")} />;
       case "weigh":
-        return (
-          <div className="grid-pair grid min-w-0 gap-4">
-            <div className="grid min-w-0 content-start gap-2">
-              <h3 className="text-sm font-semibold text-success">For</h3>
-              {c.pros.length > 0 ? <Points items={c.pros} /> : <p className="text-sm text-fg-muted">Nothing listed.</p>}
-            </div>
-            <div className="grid min-w-0 content-start gap-2">
-              <h3 className="text-sm font-semibold text-danger">Against</h3>
-              {c.cons.length > 0 ? <Points items={c.cons} /> : <p className="text-sm text-fg-muted">Nothing listed.</p>}
-            </div>
-          </div>
-        );
-      case "tests":
-        return (
-          <ul className="grid min-w-0">
-            {c.tests.map((t, i) => (
-              <li key={i} className="grid-facts grid min-w-0 gap-4 border-b border-border py-2 first:pt-0 last:border-b-0 last:pb-0" data-test={i}>
-                <div className="grid min-w-0 content-start gap-1">
-                  <span className="flex min-w-0 items-start gap-2 text-sm">
-                    <Tag>{t.kind ?? "test"}</Tag>
-                    <span className="min-w-0 wrap-anywhere">{t.name}</span>
-                  </span>
-                  <PathText path={t.file} className="text-fg-muted" />
-                </div>
-                <div className="grid min-w-0 content-start gap-1 text-sm">
-                  <span className="wrap-anywhere">
-                    <Prose text={t.proves} />
-                  </span>
-                  {t.mutation !== null && (
-                    <span className="text-xs text-fg-muted wrap-anywhere">
-                      Put back: <Prose text={t.mutation} />
-                    </span>
-                  )}
-                </div>
-              </li>
-            ))}
-          </ul>
-        );
-      case "files":
-        return (
-          <>
-            <p className="text-xs text-fg-muted">
-              {review.git.kind === "ok"
-                ? "Read from git now. Full diff opens the whole of a file's change in the panel on the right."
-                : settled
-                  ? "This review is settled, so git isn't read for it, and line counts and diffs are missing."
-                  : "Git can't be read just now, so line counts and diffs are missing."}
-            </p>
-            <ul className="grid min-w-0">
-              {item.files.map((f) => (
-                <li key={f.path} className="flex min-w-0 items-center gap-3 border-b border-border py-1.5 first:pt-0 last:border-b-0 last:pb-0" data-file={f.path}>
-                  <PathText path={f.path} className="flex-1" />
-                  {f.change === null ? (
-                    <span className="shrink-0 text-xs text-fg-muted">{review.git.kind === "ok" ? "No longer changed" : ""}</span>
-                  ) : (
-                    <>
-                      <Lines change={f.change} />
-                      <Button size="xs" aria-pressed={diffOn(f.path)} onClick={() => openDiff(f.path)} data-diff-open={f.path}>
-                        Full diff
-                      </Button>
-                    </>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </>
-        );
+        return c.pros.length > 0 && <Points items={c.pros} />;
+      case "ruling":
+        return <Ruling content={c} />;
       case "history":
-        return (
-          <>
-            {c.history !== null && (
-              <p className="max-w-sheet text-sm/relaxed wrap-anywhere">
-                <Prose text={c.history} />
-              </p>
-            )}
-            {earlier !== null && <p className="text-xs text-fg-muted">{earlier}</p>}
-          </>
-        );
+        return <History item={item} />;
+      case "arch":
+        return c.arch !== null && <Diagram api={api} arch={c.arch} base={base} tip={tip} />;
       default:
         return id satisfies never;
     }
   };
-  const folds = foldsOf(item);
-  const [showShot, showNeeds, showRisk] = [shot !== null || hasDives("shot"), c.open.length > 0 || hasDives("needs"), c.cons.length > 0 || hasDives("risk")];
 
   return (
     <DiveLayer
@@ -486,188 +359,157 @@ export function ItemPage({
       onDiff={openDiff}
       openFolds={openFolds}
       onFold={onFold}
+      diveFolds={page.onFile.filter((fold) => fold.dives).map((fold) => fold.id)}
       onComment={(from) => chains.current?.comment(from)}
     >
-      <ChainLayer ref={chains} api={api} review={review} item={item} act={act} tell={tell} refresh={refresh} showNotice={showNotice} asked={chainAsked} onAsked={onChainAsked} onShow={(n) => onChain(item.id, n)} onShowWhole={(n) => onChain(null, n)} onItem={onItem} onShift={onShift}>
-        {item.approval.state === "stale" && (
-          <Callout
-            tone="warning"
-            heading="Changed since you approved"
-            actions={
-              <Button onClick={() => void act({ kind: "approve", item: item.id })} data-approve-again>
-                Approve as it is now
-              </Button>
-            }
-            data-banner="stale"
-          >
-            <p>Later commits touched this item's files after you approved it, {ago(item.approval.at, now)}. Look again, then approve it or say what should change in Comments.</p>
-          </Callout>
-        )}
-        {item.freshness === "behind" && (
-          <Callout tone="warning" heading="These words are behind the code" data-banner="behind">
-            <p>
-              The code on {tip} moved after this item was written, and nobody has rewritten it. The files and diffs below are live; the summary, excerpts and screenshots may not be.
-            </p>
-          </Callout>
-        )}
-        {item.freshness === "pending" && (
-          <Callout tone="info" heading="These words describe a thread's branch" data-banner="pending">
-            <p>
-              {tip} doesn't have that work yet, so the diffs below show the tip without it. The item reads true once the branch is merged.
-            </p>
-          </Callout>
-        )}
-        {item.changedFor.map(({ chain, item: on }) => (
-          <p key={chain} className="flex min-w-0 items-baseline gap-1.5 text-sm text-fg-muted" data-changed-for={chain}>
-            <GitCommitHorizontal aria-hidden className="size-3.5 shrink-0 self-center" />
-            <span className="min-w-0 wrap-anywhere">
-              Changed for a comment on{" "}
-              <button
-                type="button"
-                onClick={() => onChain(on?.id ?? null, chain)}
-                className="rounded-sm text-left font-medium text-fg outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-                {...(on === null ? { "data-changed-for-review": "" } : { "data-changed-for-item": on.id })}
-              >
-                {on === null ? "the whole review" : plainProse(on.title)}
-              </button>
-            </span>
-          </p>
-        ))}
-
-        <header className="grid min-w-0 gap-3" data-item-head>
-          <div className="flex min-w-0 items-start gap-4">
-            <div className="min-w-0 flex-1">
-              <PageHeader
-                heading={<Prose text={c.title} />}
-                description={
-                  <span>
-                    Chapter {c.chapter}
-                    {chapter === undefined ? "" : ` · ${plainProse(chapter.title)}`} · item {position + 1} of {review.items.length}
-                  </span>
+      <ChainLayer ref={chains} api={api} review={review} item={item} act={act} tell={tell} refresh={refresh} showNotice={showNotice} asked={chainAsked} onAsked={onChainAsked} onShow={(n) => onChain(item.id, n)} onShowWhole={(n) => onChain(null, n)} onItem={onItem} onShift={onShift} gone={page.gone}>
+        <div className="grid min-w-0 gap-8 @outline:grid-outline">
+          <Outline entries={page.outline} />
+          <div className="grid min-w-0 gap-4" data-item-blocks>
+            {item.approval.state === "stale" && (
+              <Callout
+                tone="warning"
+                heading="Changed since you approved"
+                actions={
+                  <Button onClick={() => void act({ kind: "approve", item: item.id })} data-approve-again>
+                    Approve as it is now
+                  </Button>
                 }
-              />
-            </div>
-            <ItemTools api={api} review={review} item={item} showNotice={showNotice} onAllDiffs={onAllDiffs} />
-          </div>
-          <div className="flex flex-wrap gap-1.5" data-item-tags>
-            <Tag tone={item.status === "none" ? "plain" : status.tone} data-status={item.status}>
-              {STATUS_LABEL[item.status]}
-            </Tag>
-            {rulingTags(c).map((t) => (
-              <Tag key={t.label} tone={t.tone}>
-                {t.label}
-              </Tag>
+                data-banner="stale"
+              >
+                <p>Later commits touched this item's files after you approved it, {ago(item.approval.at, now)}. Look again, then approve it or say what should change in Comments.</p>
+              </Callout>
+            )}
+            {item.freshness === "behind" && (
+              <Callout tone="warning" heading="These words are behind the code" data-banner="behind">
+                <p>
+                  The code on {tip} moved after this item was written, and nobody has rewritten it. The files and diffs below are live; the summary, excerpts and screenshots may not be.
+                </p>
+              </Callout>
+            )}
+            {item.freshness === "pending" && (
+              <Callout tone="info" heading="These words describe a thread's branch" data-banner="pending">
+                <p>
+                  {tip} doesn't have that work yet, so the diffs below show the tip without it. The item reads true once the branch is merged.
+                </p>
+              </Callout>
+            )}
+            {item.changedFor.map(({ chain, item: on }) => (
+              <p key={chain} className="flex min-w-0 items-baseline gap-1.5 text-sm text-fg-muted" data-changed-for={chain}>
+                <GitCommitHorizontal aria-hidden className="size-3.5 shrink-0 self-center" />
+                <span className="min-w-0 wrap-anywhere">
+                  Changed for a comment on{" "}
+                  <button
+                    type="button"
+                    onClick={() => onChain(on?.id ?? null, chain)}
+                    className="rounded-sm text-left font-medium text-fg outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                    {...(on === null ? { "data-changed-for-review": "" } : { "data-changed-for-item": on.id })}
+                  >
+                    {on === null ? "the whole review" : plainProse(on.title)}
+                  </button>
+                </span>
+              </p>
             ))}
-            <Tag>{c.visible ? "Users see this" : "Under the hood"}</Tag>
-          </div>
-          <p className="text-xs text-fg-muted" data-item-written>
-            {written}
-            {item.revision.note !== null && item.revision.thread !== null ? ` · ${plainProse(item.revision.note)}` : ""}
-            {earlier === null ? "" : ` · ${earlier}`}
-          </p>
-          <div className="grid min-w-0 gap-3" {...sectionAttr("summary")}>
-            <p className={cn("max-w-sheet text-base/relaxed wrap-anywhere", LANDING)} tabIndex={-1} data-section-heading data-item-summary>
-              <Prose text={c.summary} />
-            </p>
-            <SectionDives section="summary" />
-          </div>
-        </header>
 
-        {(showShot || showNeeds || showRisk) && (
-          <div className="grid min-w-0 gap-4 rounded-lg bg-card p-4 shadow-xs ring-1 ring-border" data-skim>
-            {showShot && (
-              <div className="grid min-w-0 gap-2" {...sectionAttr("shot")}>
-                {/* With a picture or a reason under it, only a screen reader needs the heading. With dives alone, the user does too. */}
-                <h2 className={cn(LANDING, shot === null ? "text-base font-semibold" : "sr-only")} tabIndex={-1} data-section-heading>
-                  {SECTION_HEADING.shot}
-                </h2>
-                {shot !== null && shot.pair !== null && pair(shot.pair, 0)}
-                {shot !== null && shot.reason !== null && (
-                  <p className="text-sm text-fg-muted" data-no-shots>
-                    <Prose text={shot.reason} />
-                  </p>
-                )}
-                <SectionDives section="shot" />
+            <header className="grid min-w-0 gap-2 pb-2" data-item-head>
+              <div className="flex min-w-0 items-start gap-4">
+                <div className="min-w-0 flex-1">
+                  <PageHeader heading={<Prose text={c.title} />} />
+                </div>
+                <ItemTools api={api} review={review} item={item} showNotice={showNotice} onAllDiffs={onAllDiffs} />
               </div>
-            )}
-            {(showNeeds || showRisk) && (
-              <div className={cn("grid-pair grid min-w-0 gap-4", showShot && "border-t border-border pt-4")}>
-                {showNeeds && (
-                  <section className="grid min-w-0 content-start gap-2" {...sectionAttr("needs")}>
-                    <h2 className={cn("flex items-center gap-1.5 text-base font-semibold", LANDING)} tabIndex={-1} data-section-heading>
-                      <MessageCircleQuestion aria-hidden className="size-4 shrink-0 text-accent" />
-                      {SECTION_HEADING.needs}
-                    </h2>
-                    <ul className="grid min-w-0 gap-2 empty:hidden">
-                      {c.open.map((question, i) => (
-                        <li key={i} className="flex min-w-0 items-start gap-3 border-b border-border pb-2 last:border-b-0 last:pb-0" data-question={i}>
-                          <p className="max-w-sheet min-w-0 flex-1 text-sm/relaxed wrap-anywhere">
-                            <Prose text={question} />
-                          </p>
-                          <AnswerButton question={question} />
-                        </li>
-                      ))}
-                    </ul>
-                    <SectionDives section="needs" />
-                  </section>
-                )}
-                {showRisk && (
-                  <section className="grid min-w-0 content-start gap-2" {...sectionAttr("risk")}>
-                    <h2 className={cn("flex items-center gap-1.5 text-base font-semibold", LANDING)} tabIndex={-1} data-section-heading>
-                      <TriangleAlert aria-hidden className="size-4 shrink-0 text-warning" />
-                      {SECTION_HEADING.risk}
-                    </h2>
-                    {risk.shown.length > 0 && <Points items={risk.shown} />}
-                    {risk.more !== null && (
-                      <p className="text-xs text-fg-muted" data-risk-more>
-                        {risk.more}
-                      </p>
-                    )}
-                    <SectionDives section="risk" />
-                  </section>
-                )}
+            </header>
+
+            <PageSection heading={sectionHeading("summary", c.sections)} n={1} {...sectionAttr("summary")}>
+              <p className="max-w-measure text-what wrap-anywhere" data-item-summary>
+                <Prose text={c.summary} />
+              </p>
+              <SectionDives section="summary" />
+            </PageSection>
+
+            <PageSection heading={sectionHeading("why", c.sections)} n={2} {...sectionAttr("why")}>
+              {page.why === null ? (
+                <p className="text-base text-fg-muted" data-item-why data-no-why>
+                  No reason was written for this item.
+                </p>
+              ) : (
+                <p className="max-w-measure text-lg/relaxed wrap-anywhere" data-item-why>
+                  <Prose text={page.why} />
+                </p>
+              )}
+              <SectionDives section="why" />
+            </PageSection>
+
+            <Evidence
+              api={api}
+              review={review}
+              evidence={page.evidence}
+              shotViewing={(index) => (viewer?.kind === "shot" && viewer.item === item.id && viewer.index === index ? viewer.side : null)}
+              onShot={openShot}
+              diffOn={diffOn}
+              onDiff={openDiff}
+            />
+
+            <NeedsYou review={review} item={item} position={position} bar={bar} needs={needs} onChain={(n) => onChain(item.id, n)} />
+
+            <AddedSections added={page.added} at={{ api, item, base, tip, costs: page.costs.shown }} />
+
+            <PageSection heading="Also on file" tone="quiet" meta="What the item holds that the page has not shown" data-on-file>
+              {page.onFile.length > 0 && (
+                <div className="grid min-w-0">
+                  {page.onFile.map((fold) => (
+                    <FoldRow key={fold.id} fold={fold} open={openFolds.includes(fold.id)} onOpen={(next) => onFold(fold.id, next)}>
+                      {fold.empty ? (
+                        <p className="text-base text-fg-muted" data-fold-empty>
+                          Nothing here now.
+                        </p>
+                      ) : (
+                        foldBody(fold.id)
+                      )}
+                      {fold.dives && <SectionDives section={fold.id} />}
+                    </FoldRow>
+                  ))}
+                </div>
+              )}
+              <div className={cn("grid min-w-0 gap-2", page.onFile.length > 0 && "border-t border-border pt-3")}>
+                <div className="flex flex-wrap gap-1.5" data-item-tags>
+                  {rulingTags(c).map((t) => (
+                    <Tag key={t.label} tone={t.tone}>
+                      {t.label}
+                    </Tag>
+                  ))}
+                  <Tag>{c.visible ? "Users see this" : "Under the hood"}</Tag>
+                </div>
+                <p className="text-xs text-fg-muted" data-item-written>
+                  {written}
+                  {item.revision.note !== null && item.revision.thread !== null ? ` · ${plainProse(item.revision.note)}` : ""}
+                  {earlier === null ? "" : ` · ${earlier}`}
+                </p>
               </div>
-            )}
-          </div>
-        )}
+            </PageSection>
 
-        {folds.length > 0 && (
-          <div className="min-w-0 overflow-hidden rounded-lg bg-card shadow-xs ring-1 ring-border" data-folds>
-            {folds.map((fold) => (
-              <FoldRow key={fold.id} fold={fold} open={openFolds.includes(fold.id)} onOpen={(next) => onFold(fold.id, next)}>
-                {fold.empty ? (
-                  <p className="text-sm text-fg-muted" data-fold-empty>
-                    Nothing here now.
-                  </p>
-                ) : (
-                  foldBody(fold.id)
+            <CommentsFoot item={item} shown={page.comments} goneDives={page.goneDives} />
+
+            {item.threads.length > 0 && (
+              <Section heading="Threads" aside={<Count>{open.length === 0 ? "none open" : `${open.length} open`}</Count>} data-section="threads" data-no-dive>
+                {open.length > 0 && (
+                  <ul className="grid min-w-0">
+                    {open.map((t) => (
+                      <ThreadLine key={t.n} thread={t} tip={tip} act={act} onDiff={openBranch} viewing={viewer?.kind === "diff" && viewer.thread === t.n ? viewer.path : null} settled={settled} />
+                    ))}
+                  </ul>
                 )}
-                <SectionDives section={fold.id} />
-              </FoldRow>
-            ))}
+                {closed.length > 0 && (
+                  <ClosedThreads count={closed.length}>
+                    {closed.map((t) => (
+                      <ThreadLine key={t.n} thread={t} tip={tip} act={act} onDiff={openBranch} viewing={viewer?.kind === "diff" && viewer.thread === t.n ? viewer.path : null} settled={settled} />
+                    ))}
+                  </ClosedThreads>
+                )}
+              </Section>
+            )}
           </div>
-        )}
-
-        <CommentsFoot item={item} />
-
-        {item.threads.length > 0 && (
-          <Section heading="Threads" aside={<Count>{open.length === 0 ? "none open" : `${open.length} open`}</Count>} data-section="threads" data-no-dive>
-            {open.length > 0 && (
-              <ul className="grid min-w-0">
-                {open.map((t) => (
-                  <ThreadLine key={t.n} thread={t} tip={tip} act={act} onDiff={openBranch} viewing={viewer?.kind === "diff" && viewer.thread === t.n ? viewer.path : null} settled={settled} />
-                ))}
-              </ul>
-            )}
-            {closed.length > 0 && (
-              <ClosedThreads count={closed.length}>
-                {closed.map((t) => (
-                  <ThreadLine key={t.n} thread={t} tip={tip} act={act} onDiff={openBranch} viewing={viewer?.kind === "diff" && viewer.thread === t.n ? viewer.path : null} settled={settled} />
-                ))}
-              </ClosedThreads>
-            )}
-          </Section>
-        )}
+        </div>
       </ChainLayer>
     </DiveLayer>
   );

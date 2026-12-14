@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { commitLines, contextLines, replyLines } from "../src/cli/lines";
+import { commitLines, contextLines, diveLines, replyLines } from "../src/cli/lines";
 import { contextTurn, NOTHING_WAITING, type Caller } from "../src/core/machines";
-import type { AgentAsk, AgentChain, AgentDiscuss, AgentContext, AgentThread, ChainN, CommitResult, ChapterN, ItemId, ProjectId, ReplyResult, ReviewId, RoundN, ThreadN } from "../src/core/types";
+import type { AgentAsk, AgentChain, AgentDiscuss, AgentContext, AgentThread, ChainN, CommitResult, ChapterN, DiveN, ItemId, ProjectId, ReplyResult, ReviewId, RoundN, ThreadN } from "../src/core/types";
 
 const ID = "r_8f2k3a" as ReviewId;
 const ITEM = "app-constants" as ItemId;
@@ -23,6 +23,7 @@ const turned = (c: Facts, caller: Caller = "author"): AgentContext => ({
     thread: c.thread === null ? null : { scope: c.thread.scope, roundsSent: c.thread.roundsSent, settles: c.thread.settles },
     tip: c.review.tip,
     hasPath: c.path !== null,
+    pr: "ok",
     behind: c.items.flatMap((item) => (item.freshness === "behind" ? [item.id] : [])),
   }),
 });
@@ -49,8 +50,9 @@ const FACTS: Facts = {
     rounds: [2 as RoundN],
     chains: [
       chain(1, {
-        about: { kind: "section", item: ITEM, section: "summary", quote: "b is 20 now" },
+        about: { kind: "section", item: ITEM, section: "page:limits", quote: "b is 20 now" },
         itemTitle: "Constants grow a fourth",
+        sectionHeading: "Where each limit comes from",
         entries: [
           { kind: "comment", seq: 1, text: "Why 20?", at: AT },
           { kind: "request", seq: 2, text: "Say why b changed.", round: 2 as RoundN, at: AT },
@@ -60,12 +62,14 @@ const FACTS: Facts = {
       chain(2, {
         about: { kind: "diff", item: ITEM, diff: { file: "src/app.ts", lines: { side: "after", from: 2, to: 3 } }, quote: "export const b = 20;\nexport const c = 3;" },
         itemTitle: "Constants grow a fourth",
+        sectionHeading: null,
         entries: [{ kind: "request", seq: 1, text: "Name the limit.", round: 2 as RoundN, at: AT }],
         reply: "owed",
       }),
       chain(3, {
         about: { kind: "item", item: "gone-item" as ItemId },
         itemTitle: null,
+        sectionHeading: null,
         entries: [
           { kind: "request", seq: 1, text: "Drop it.", round: 1 as RoundN, at: AT },
           { kind: "reply", seq: 2, text: "Dropped.", by: { kind: "author", thread: 3 as ThreadN }, at: AT },
@@ -75,7 +79,7 @@ const FACTS: Facts = {
         ],
         reply: "replied",
       }),
-      chain(4, { about: { kind: "review" }, itemTitle: null, entries: [{ kind: "request", seq: 1, text: "Order the chapters by risk.", round: 2 as RoundN, at: AT }], reply: "approved" }),
+      chain(4, { about: { kind: "review" }, itemTitle: null, sectionHeading: null, entries: [{ kind: "request", seq: 1, text: "Order the chapters by risk.", round: 2 as RoundN, at: AT }], reply: "approved" }),
     ],
     sync: null,
     tighten: null,
@@ -99,7 +103,7 @@ describe("what review context prints", () => {
       "uncovered files: none",
       "",
       "round 2 asks about 4 comment chains:",
-      'chain 1 · item app-constants "Constants grow a fourth" · under Summary · owes a reply',
+      'chain 1 · item app-constants "Constants grow a fourth" · under Where each limit comes from · owes a reply',
       "  user selected:",
       "    > b is 20 now",
       '  user commented: "Why 20?"',
@@ -255,13 +259,14 @@ describe("what review context prints for a sync or a tighten round", () => {
   });
 
   it("gives the author of a tighten round what draws a warning and what to do with the reading order", () => {
-    const tighten = { items: [ITEM, "rename-helper" as ItemId], hasPath: false, rounds: [4 as RoundN, 5 as RoundN] };
+    const tighten = { items: [ITEM, "rename-helper" as ItemId], hasPath: false, pr: "ok" as const, rounds: [4 as RoundN, 5 as RoundN] };
     const lines = contextLines(turned({ ...FACTS, rounds: { rounds: [], chains: [], sync: null, tighten } }));
     expect(lines.slice(lines.indexOf("uncovered files: none") + 1)).toEqual([
       "",
       "rounds 4 and 5 · tighten · 2 items need tightening, and there is no reading order:",
       "  items that draw a warning: app-constants, rename-helper",
       "  reading order: none yet, so write one",
+      "  PR description: keep it",
       "",
       "Tighten this review: rewrite each item that review validate warns about, leaving its files as they are. Then write the reading order. Change no code.",
       "You read no code for this round. An item whose files you leave as they are keeps the mark of the code its words were written against, so one behind the code still reads behind after you rewrite it.",
@@ -271,16 +276,34 @@ describe("what review context prints for a sync or a tighten round", () => {
       "  review validate r_8f2k3a",
       '  review commit r_8f2k3a --note "<what changed>"',
     ]);
-    const kept = contextLines(turned({ ...FACTS, rounds: { rounds: [], chains: [], sync: null, tighten: { items: [], hasPath: true, rounds: [4 as RoundN] } } }));
-    expect(kept.filter((line) => line.startsWith("round 4") || line.startsWith("  reading order") || line.startsWith("  items that"))).toEqual([
+    const kept = contextLines(turned({ ...FACTS, rounds: { rounds: [], chains: [], sync: null, tighten: { items: [], hasPath: true, pr: "ok", rounds: [4 as RoundN] } } }));
+    expect(kept.filter((line) => line.startsWith("round 4") || line.startsWith("  reading order") || line.startsWith("  items that") || line.startsWith("  PR"))).toEqual([
       "round 4 · tighten · nothing needs tightening now:",
       "  items that draw a warning: none",
       "  reading order: keep it, and place each item it leaves out",
+      "  PR description: keep it",
+    ]);
+  });
+
+  it("asks the author of a tighten round for the PR description beside the reading order, written last or rewritten", () => {
+    const at = (pr: "missing" | "warned") => {
+      const lines = contextLines(turned({ ...FACTS, rounds: { rounds: [], chains: [], sync: null, tighten: { items: [], hasPath: true, pr, rounds: [4 as RoundN] } } }));
+      return lines.filter((line) => line.startsWith("round 4") || line.startsWith("  PR") || line.startsWith("Tighten this review"));
+    };
+    expect(at("missing")).toEqual([
+      "round 4 · tighten · This review has no PR description:",
+      "  PR description: none yet, so write one last",
+      "Tighten this review: keep the reading order, and place any item it leaves out. Last, write the PR description in review.json's pr, from what the items say. Change no code.",
+    ]);
+    expect(at("warned")).toEqual([
+      "round 4 · tighten · The PR description needs tightening:",
+      "  PR description: rewrite it until review validate no longer warns about it",
+      "Tighten this review: keep the reading order, and place any item it leaves out. Rewrite the PR description in review.json's pr until review validate no longer warns about it. Change no code.",
     ]);
   });
 
   it("lists a changes round first, then a sync round, then a tighten round", () => {
-    const rounds = { ...(FACTS.rounds as NonNullable<AgentContext["rounds"]>), sync: { behind: [], uncovered: [], unread: null, rounds: [3 as RoundN] }, tighten: { items: [ITEM], hasPath: true, rounds: [4 as RoundN] } };
+    const rounds = { ...(FACTS.rounds as NonNullable<AgentContext["rounds"]>), sync: { behind: [], uncovered: [], unread: null, rounds: [3 as RoundN] }, tighten: { items: [ITEM], hasPath: true, pr: "ok" as const, rounds: [4 as RoundN] } };
     const lines = contextLines(turned({ ...FACTS, rounds }));
     const heads = ["round 2 asks about 4 comment chains:", "round 3 · sync · bring the review up to the code:", "round 4 · tighten · 1 item needs tightening:"].map((head) => lines.indexOf(head));
     expect(heads.every((at, i) => at > (heads[i - 1] ?? -1))).toBe(true);
@@ -294,7 +317,13 @@ describe("what review context prints for a sync or a tighten round", () => {
 });
 
 describe("what review commit prints", () => {
-  const WROTE: CommitResult = { created: [], changed: [ITEM], unchanged: 1, chapters: false, path: false, warnings: [], sync: null };
+  const WROTE: CommitResult = { created: [], changed: [ITEM], unchanged: 1, chapters: false, path: false, pr: false, warnings: [], sync: null };
+
+  it("says the PR description changed, alone or beside what else did", () => {
+    const described = { ...WROTE, changed: [], unchanged: 2, pr: true };
+    expect([commitLines(described, true), commitLines(described, false)]).toEqual([["PR description updated · 2 items unchanged"], ["ok: PR description would change · 2 items unchanged"]]);
+    expect(commitLines({ ...WROTE, pr: true }, true)).toEqual(["rewrote app-constants · PR description updated · 1 item unchanged"]);
+  });
 
   it("says what a sync round still asks for once the commit is written, that the review is up to date, or that git can't be read", () => {
     expect(commitLines(WROTE, true)).toEqual(["rewrote app-constants · 1 item unchanged"]);
@@ -318,6 +347,7 @@ describe("what review context prints for an Ask's thread", () => {
     n: 4 as ChainN,
     about: { kind: "section", item: ITEM, section: "summary", quote: "b is 20 now" },
     itemTitle: "Constants grow a fourth",
+    sectionHeading: "What it does",
     entries: [
       { kind: "request", seq: 1, text: "Name the limit.", round: null, at: AT },
       { kind: "ask", seq: 2, text: "Why 20?", at: AT, delivery: { state: "sent", at: AT } },
@@ -333,7 +363,7 @@ describe("what review context prints for an Ask's thread", () => {
     expect(contextLines(ASKED)).toEqual([
       'review r_8f2k3a "Feature work" · base main (aaaaaaaa) · tip feature (bbbbbbbb)',
       "repo: C:\\repo",
-      'chain 4 · ask · item app-constants "Constants grow a fourth" · under Summary',
+      'chain 4 · ask · item app-constants "Constants grow a fourth" · under What it does',
       "  Read in C:\\repo, which has feature out. Change no file.",
       "  user selected:",
       "    > b is 20 now",
@@ -357,7 +387,7 @@ describe("what review context prints for an Ask's thread", () => {
       { kind: "ask", seq: 4, text: "Is 25 safe?", at: AT, delivery: { state: "sent", at: AT } },
     ];
     expect(contextLines({ ...ASKED, ask: { ...ask, entries, questions: ["Where is the API's page size set?", "Is 25 safe?"] } }).slice(2)).toEqual([
-      'chain 4 · ask · item app-constants "Constants grow a fourth" · under Summary',
+      'chain 4 · ask · item app-constants "Constants grow a fourth" · under What it does',
       "  Read in C:\\repo, which has feature out. Change no file.",
       "  user selected:",
       "    > b is 20 now",
@@ -379,11 +409,11 @@ describe("what review context prints for an Ask's thread", () => {
 
   it("says to settle and stop once every Ask has an answer, and when the chain's item is gone", () => {
     expect(contextLines({ ...ASKED, ask: { ...ask, questions: [] }, next: [] }).slice(2)).toEqual([
-      'chain 4 · ask · item app-constants "Constants grow a fourth" · under Summary',
+      'chain 4 · ask · item app-constants "Constants grow a fourth" · under What it does',
       "  Every Ask in this chain has an answer. Settle this T3 thread and stop.",
     ]);
     expect(contextLines({ ...ASKED, ask: { ...ask, gone: true, itemTitle: null }, item: null, next: [] }).slice(2)).toEqual([
-      "chain 4 · ask · item app-constants, since removed from the review · under Summary",
+      "chain 4 · ask · item app-constants, since removed from the review · under What it does",
       "  This chain's item was removed from the review, so there is nothing to answer.",
       "  Settle this T3 thread and say so in your reply.",
     ]);
@@ -394,7 +424,7 @@ describe("what review context prints for an Ask's thread", () => {
     expect(contextLines(settled)).toEqual([
       'review r_8f2k3a "Feature work" · base main · tip feature · settled',
       "repo: C:\\repo",
-      'chain 4 · ask · item app-constants "Constants grow a fourth" · under Summary',
+      'chain 4 · ask · item app-constants "Constants grow a fourth" · under What it does',
       "",
       "The user settled this review. The app reads no git for it, and it takes no commit until the user brings it back.",
       "There is nothing to do but settle this T3 thread and stop.",
@@ -453,6 +483,7 @@ describe("what review context prints for a disposable thread", () => {
     n: 4 as ChainN,
     about: { kind: "section", item: ITEM, section: "summary", quote: "b is 20 now" },
     itemTitle: "Constants grow a fourth",
+    sectionHeading: "What it does",
     entries: [
       { kind: "request", seq: 1, text: "Name the limit.", round: null, at: AT },
       { kind: "comment", seq: 2, text: "Is 20 right?", at: AT },
@@ -473,7 +504,7 @@ describe("what review context prints for a disposable thread", () => {
     expect(contextLines(DISCUSSED)).toEqual([
       'review r_8f2k3a "Feature work" · base main (aaaaaaaa) · tip feature (bbbbbbbb)',
       "repo: C:\\repo",
-      'chain 4 · discuss · item app-constants "Constants grow a fourth" · under Summary',
+      'chain 4 · discuss · item app-constants "Constants grow a fourth" · under What it does',
       "  Read in C:\\repo, which has feature out. Change no file.",
       "  user selected:",
       "    > b is 20 now",
@@ -489,7 +520,7 @@ describe("what review context prints for a disposable thread", () => {
 
   it("says when the chain's item was removed", () => {
     expect(contextLines({ ...DISCUSSED, discuss: { ...discuss, gone: true, itemTitle: null }, item: null }).slice(2, 5)).toEqual([
-      "chain 4 · discuss · item app-constants, since removed from the review · under Summary",
+      "chain 4 · discuss · item app-constants, since removed from the review · under What it does",
       "  Read in C:\\repo, which has feature out. Change no file.",
       "  This chain's item was removed from the review.",
     ]);
@@ -500,10 +531,18 @@ describe("what review context prints for a disposable thread", () => {
     expect(contextLines(settled)).toEqual([
       'review r_8f2k3a "Feature work" · base main · tip feature · settled',
       "repo: C:\\repo",
-      'chain 4 · discuss · item app-constants "Constants grow a fourth" · under Summary',
+      'chain 4 · discuss · item app-constants "Constants grow a fourth" · under What it does',
       "",
       "The user settled this review. The app reads no git for it, and it takes no commit until the user brings it back.",
       "This thread is for talk, and the user settles it themselves. Answer them here, and change nothing.",
     ]);
+  });
+});
+
+describe("what review dive prints", () => {
+  it("names the section a dive landed under by its heading, an added section by its title", () => {
+    const landed = { dive: 3 as DiveN, item: ITEM, topic: "Why a banner", landed: "new", warnings: [] } as const;
+    expect(diveLines({ ...landed, section: "page:change", sectionHeading: "On screen" })).toEqual(['landed dive 3 "Why a banner" under On screen of app-constants', "Settle this T3 thread now, then stop."]);
+    expect(diveLines({ ...landed, section: "risk", sectionHeading: "What it costs" })[0]).toBe('landed dive 3 "Why a banner" under What it costs of app-constants');
   });
 });

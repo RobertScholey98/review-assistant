@@ -1,7 +1,7 @@
 // The comment chain steps of npm run verify:2, in the real window. The user selects words and finds Dive deeper and
 // Comment, starts a chain with C and reads its marker beside the quote, opens its card, adds words, approves, and adds
-// words again. They start a chain about the whole item, one from the viewer's diff and one from Answer, have a start
-// refused, and shut the fold a chain was made in. In a window wide enough for the margin they read chains as cards
+// words again. They start a chain about the whole item, one from the viewer's diff and two from the box under a question, have a start
+// refused, and shut the row of Also on file a chain was made in. In a window wide enough for the margin they read chains as cards
 // beside their quotes, stacked, folded to a marker once approved, and back to markers while the viewer narrows the
 // column. In a window where the margin fits only beside content moved left, they read the content and the verdict bar
 // move for an item's first chain and stay put after, and centred again on an item with no chain. A settled review
@@ -9,7 +9,7 @@
 
 import { MARGIN_WIDTH, reads, resizeWindow, sleep, windowSize } from "../lib/harness.mjs";
 
-/** The item the chains are on: it has Risk, a question under Needs you, a For and against fold and a file in the review's diff. */
+/** The item the chains are on: it has costs and reasons in Also on file, a question under Needs you and a file in the review's diff. */
 export const CHAIN_ITEM = "spinner-busy-state";
 /** Windows this wide, with the sidebar open, fit the margin only once the content moves left of centre. */
 const SHIFT_WIDTH = 1760;
@@ -75,12 +75,13 @@ export async function chainSteps({ app, page, shot, say, at, same, openItem, ope
   at("the item the chains are on");
   await openReview();
   await openItem(CHAIN_ITEM);
-  const foldsBefore = { weigh: await foldIs("weigh"), files: await foldIs("files") };
+  const foldsBefore = { risk: await foldIs("risk"), weigh: await foldIs("weigh") };
   same(await markers(), [], "the markers before any comment");
 
-  // ---- 1. a selection under Risk offers Dive deeper and Comment, and C starts a chain ----
-  at("a selection under Risk");
-  same(await select(inItem('[data-section="risk"] li')), firstCost, "the words selected under Risk");
+  // ---- 1. a selection under What it costs offers Dive deeper and Comment, and C starts a chain ----
+  at("a selection under What it costs");
+  await setFold("risk", "open");
+  same(await select(inItem('[data-section="risk"] li')), firstCost, "the words selected under What it costs");
   await pill.waitFor({ timeout: 5000 });
   same(
     await pill.evaluate((el) => [...el.querySelectorAll("button")].map((b) => [b.innerText.replace(/\s+/g, " ").trim(), b.tabIndex, b.getAttribute("aria-keyshortcuts")])),
@@ -104,16 +105,16 @@ export async function chainSteps({ app, page, shot, say, at, same, openItem, ope
   await shot("chain-box");
   await page.keyboard.press("Control+Enter");
   await box.waitFor({ state: "detached", timeout: 10_000 });
-  const [risk] = await newMarker([], "the marker of the chain under Risk");
-  same(await markers(), [[risk, "open", "quote"]], "the marker of the chain under Risk");
+  const [risk] = await newMarker([], "the marker of the chain under What it costs");
+  same(await markers(), [[risk, "open", "quote"]], "the marker of the chain under What it costs");
   same(await offset(risk, inItem('[data-section="risk"] li')), 0, "how far the marker sits from its quote's first line");
-  const edge = await page.evaluate((n) => [document.querySelector(`[data-chain-marker="${n}"]`).getBoundingClientRect().left, document.querySelector("[data-skim]").getBoundingClientRect().right], risk);
+  const edge = await page.evaluate((n) => [document.querySelector(`[data-chain-marker="${n}"]`).getBoundingClientRect().left, document.querySelector("[data-item-blocks]").getBoundingClientRect().right], risk);
   if (edge[0] <= edge[1]) throw new Error(`the marker sits at ${edge[0]} px, inside the content, which ends at ${edge[1]} px`);
   await focusIn(`[data-chain-marker="${risk}"]`, "the new chain's marker");
   same(await page.evaluate(() => CSS.highlights.has("comment")), false, "the painted words once the box has gone");
-  await reads(told, "Comment added. Its marker sits by Risk.", "what a screen reader hears once the chain starts");
+  await reads(told, "Comment added. Its marker sits by What it costs.", "what a screen reader hears once the chain starts");
   await shot("chain-marker");
-  await say("a selection under Risk offers Dive deeper and Comment, C opens the box at it, and Request change starts a chain whose marker sits on the content's edge, level with the quote");
+  await say("a selection under What it costs offers Dive deeper and Comment, C opens the box at it, and Request change starts a chain whose marker sits on the content's edge, level with the quote");
 
   // ---- 2. the card, its words, Approve, and words that clear the approval ----
   at("the chain's card");
@@ -166,8 +167,8 @@ export async function chainSteps({ app, page, shot, say, at, same, openItem, ope
   at("a comment on the whole item");
   await unselect();
   same(
-    await itemPage.evaluate((el) => [...el.querySelectorAll("[data-folds], [data-comments], [data-section='threads']")].map((one) => (one.matches("[data-folds]") ? "folds" : one.matches("[data-comments]") ? "comments" : "threads"))),
-    ["folds", "comments", "threads"],
+    await itemPage.evaluate((el) => [...el.querySelectorAll("[data-on-file], [data-comments], [data-section='threads']")].map((one) => (one.matches("[data-on-file]") ? "on file" : one.matches("[data-comments]") ? "comments" : "threads"))),
+    ["on file", "comments", "threads"],
     "where Comments sits",
   );
   await page.locator("body").press("c");
@@ -177,10 +178,17 @@ export async function chainSteps({ app, page, shot, say, at, same, openItem, ope
   const whole = foot.locator("[data-comments-list] [data-chain-card]");
   await whole.first().waitFor({ timeout: 10_000 });
   const wholeN = Number(await whole.first().getAttribute("data-chain-card"));
-  same(await cardWords(wholeN), ["Open", [["You asked for a change", "Every busy state should use this one mark."]]], "the chain about the whole item, as its card at the foot");
+  const wholeWords = [
+    await whole.first().locator("[data-chain-state]").innerText(),
+    await foot.locator(`[data-comments-list] [data-entry-chain="${wholeN}"] [data-chain-entry]`).evaluateAll((all) => all.map((li) => [li.querySelector("[data-chain-who]").textContent, li.querySelector("[data-chain-text]").textContent])),
+  ];
+  same(wholeWords, ["Open", [["You asked for a change", "Every busy state should use this one mark."]]], "the chain about the whole item, its entry in the conversation and its state under it");
   same([await foot.locator("[data-comments-new] textarea").inputValue(), (await markers()).length], ["", 1], "the foot's box once the chain starts, and no marker for the whole item");
-  const [oneLine, newBox] = await page.evaluate(() => [document.querySelector("[data-comments-list] [data-chain-words]").offsetHeight, document.querySelector("[data-comments-new] [data-chain-words]").offsetHeight]);
-  if (oneLine >= newBox) throw new Error(`a card's box for next words is ${oneLine} px tall with no words and no focus, and the box for a new comment ${newBox} px`);
+  same(
+    [await foot.locator("[data-comments-list] [data-chain-words]").count(), await whole.first().locator("[data-chain-reply]").count(), await foot.locator("[data-comments-new] [data-chain-words]").count(), await foot.locator("[data-comments-new]").getAttribute("data-comments-to")],
+    [0, 1, 1, null],
+    "one box under Comments, pointed at a new comment, and Reply under the chain in place of a box of its own",
+  );
   await foot.evaluate((el) => el.scrollIntoView({ block: "center" }));
   await shot("chain-comments-foot");
   // The cards under Comments come earlier in the page than a marker's card, so Escape must find the marker's own.
@@ -190,11 +198,10 @@ export async function chainSteps({ app, page, shot, say, at, same, openItem, ope
   await page.keyboard.press("Escape");
   await card(risk).waitFor({ state: "detached" });
   await focusIn(`[data-chain-marker="${risk}"]`, "the marker, once Escape closed its card with a chain about the whole item on the page");
-  await say("C with no selection puts the caret in Comments at the foot, after the folds and before Threads, a chain about the whole item shows there as its card with a box one line tall, and Escape in a marker's card still returns the focus to the marker");
+  await say("C with no selection puts the caret in Comments at the foot, after Also on file and before Threads, a chain about the whole item shows there in the conversation with Reply and no box of its own, and Escape in a marker's card still returns the focus to the marker");
 
   // ---- 4. a chain from the viewer's diff ----
   at("a comment on a selection in the viewer's diff");
-  await setFold("files", "open");
   await section("files").locator('[data-diff-open="src/components/Spinner.tsx"]').click();
   const line = page.locator('[data-viewer="diff"] [data-diff-line][data-new="2"]');
   await line.waitFor({ timeout: 10_000 });
@@ -210,7 +217,7 @@ export async function chainSteps({ app, page, shot, say, at, same, openItem, ope
   await page.keyboard.press("Control+Enter");
   await diffBox.waitFor({ state: "detached", timeout: 10_000 });
   const [fromDiff, , diffAt] = await newMarker(beforeDiff, "the marker of the chain from the diff");
-  same([diffAt, await offset(fromDiff, inItem('[data-section="files"]'), true)], ["section", 0], "the marker of a chain from the diff, at the top of Files");
+  same([diffAt, await offset(fromDiff, inItem('[data-section="files"]'), true)], ["section", 0], "the marker of a chain from the diff, at the top of The files");
   await focusIn("[data-viewer-body]", "the diff, once the box in it has gone");
   await marker(fromDiff).click();
   await card(fromDiff).waitFor();
@@ -219,44 +226,75 @@ export async function chainSteps({ app, page, shot, say, at, same, openItem, ope
   await card(fromDiff).locator("[data-chain-close]").click();
   await page.locator("[data-viewer-close]").click();
   await page.locator("[data-viewer]").waitFor({ state: "detached" });
-  await say("a selection in the viewer's diff offers Comment, its box opens in the viewer with the file and line, and its chain's marker sits at the top of Files");
+  await say("a selection in the viewer's diff offers Comment, its box opens in the viewer with the file and line, and its chain's marker sits at the top of The files");
 
-  // ---- 5. Answer, a tucked draft, a refused start ----
-  at("Answer on a question of Needs you");
-  const answer = section("needs").locator("[data-answer]");
-  await answer.click();
-  await box.waitFor({ timeout: 5000 });
-  same([await box.getAttribute("data-chain-box"), await box.locator("[data-chain-quote]").innerText()], ["section", question], "the box Answer opens, quoting the question");
+  // ---- 5. the box under a question, Q, a kept draft, a refused start ----
+  at("the box under a question of Needs you");
+  const asked = section("needs").locator('[data-question="0"]');
+  const answerBox = asked.locator("[data-chain-words]");
+  const answerButtons = asked.locator("[data-box-buttons]");
+  const chip = page.locator("[data-item-bar] [data-needs-chip]");
+  same(
+    [await answerBox.count(), await answerButtons.isVisible(), await asked.locator("[data-question-status]").count(), await chip.innerText(), await chip.getAttribute("aria-keyshortcuts")],
+    [1, false, 0, "Needs you · 1", "Q"],
+    "the box under the question, quiet until it has the focus, no status before a reply, and the item bar's count",
+  );
+  await unselect();
+  await page.locator("body").press("q");
+  await focusIn(inItem('[data-question="0"] [data-chain-words]'), "the box under the question, after Q");
+  same(
+    [await answerButtons.isVisible(), await asked.locator("[data-chain-confirm]").innerText(), await page.locator("[data-item-bar] [data-item-back]").count()],
+    [true, "Request change", 1],
+    "the box's buttons once it has the focus, and Back in the item bar",
+  );
   await page.keyboard.type("Stop turning");
   await page.keyboard.press("Escape");
-  await box.waitFor({ state: "detached" });
-  await answer.click();
-  await box.waitFor();
-  same(await box.locator("[data-chain-words]").inputValue(), "Stop turning", "the words a tucked box kept");
+  await focusIn(inItem('[data-section="needs"] [data-section-heading]'), "Needs you's heading, once Escape left the box");
+  same([await answerBox.inputValue(), await answerButtons.isVisible()], ["Stop turning", true], "the words Escape kept in the box, which keeps its buttons");
   const tooLong = "x".repeat(4001);
-  await box.locator("[data-chain-words]").fill(tooLong);
+  await answerBox.fill(tooLong);
   // The server answers the refusal with a 400, which the browser notes in the window's console.
   expectLog({ status: 400, route: /\/v1\/ui\/reviews\/[^/]+\/chains$/, what: "the 400 of the refused start" });
-  await box.locator("[data-chain-confirm]").click();
-  await box.locator("[data-chain-reason]").waitFor({ timeout: 10_000 });
-  same([await box.locator("[data-chain-reason]").innerText(), (await box.locator("[data-chain-words]").inputValue()).length], ["Couldn't add your comment. words in a chain are 1 to 4,000 characters", 4001], "a refused start: its reason, and the words still in the box");
+  await asked.locator("[data-chain-confirm]").click();
+  await asked.locator("[data-chain-reason]").waitFor({ timeout: 10_000 });
+  same([await asked.locator("[data-chain-reason]").innerText(), (await answerBox.inputValue()).length], ["Couldn't add your comment. words in a chain are 1 to 4,000 characters", 4001], "a refused start: its reason, and the words still in the box");
   const beforeAnswer = await markers();
-  await box.locator("[data-chain-words]").fill("Stop turning. A fade still moves.");
-  await box.locator("[data-chain-confirm]").click();
-  await box.waitFor({ state: "detached", timeout: 10_000 });
+  await answerBox.fill("Stop turning. A fade still moves.");
+  await asked.locator("[data-chain-confirm]").click();
   const [answered, , answerAt] = await newMarker(beforeAnswer, "the marker of the answer");
-  // Needs you and Risk share a row, so the question's marker wants the top the Risk marker has, and stacks under it.
-  same(
-    [answerAt, await offset(answered, inItem('[data-section="needs"] [data-question="0"] p')), await offset(answered, `[data-chain-marker="${risk}"]`, true)],
-    ["quote", 28, 28],
-    "the answer's marker: by its question, stacked one marker and a gap under the Risk marker level with it",
+  await reads(() => answerBox.inputValue(), "", "the box under the question once its words are in");
+  same([answerAt, await offset(answered, inItem('[data-section="needs"] [data-question="0"] p'))], ["quote", 0], "the answer's marker, level with its question");
+  await reads(
+    async () => [await asked.locator("[data-question-line]").innerText(), await asked.locator("[data-question-show]").innerText(), await chip.locator("[data-needs-replied]").innerText(), await chip.getAttribute("aria-label")],
+    ["Request queued. It goes with Send changes", `Show comment ${answered}`, "replied", "Needs you, 1 question, you replied to 1. Go to it"],
+    "the line under an answered question, and the item bar's count, which a reply never lowers",
   );
-  await say("Answer opens the box quoting its question, a tucked box keeps its words, a refused start shows why with the words still in the box, and two markers that want one place stack");
+  await asked.locator("[data-question-show]").click();
+  await card(answered).waitFor({ timeout: 5000 });
+  same((await cardWords(answered))[1], [["You asked for a change", "Stop turning. A fade still moves."]], "the comment Show comment opens");
+  await card(answered).locator("[data-chain-close]").click();
+  await card(answered).waitFor({ state: "detached" });
+  // A second comment on the same sentence wants the same place, so its marker stacks under the first.
+  const beforeSecond = await markers();
+  await answerBox.click();
+  await page.keyboard.type("Or slow it right down.");
+  await page.keyboard.press("Control+Enter");
+  const [again, , againAt] = await newMarker(beforeSecond, "the marker of the second answer");
+  same(
+    [againAt, await offset(again, inItem('[data-section="needs"] [data-question="0"] p')), await offset(again, `[data-chain-marker="${answered}"]`, true)],
+    ["quote", 28, 28],
+    "the second answer's marker: by the same question, stacked one marker and a gap under the first",
+  );
+  await reads(() => asked.locator("[data-question-show]").innerText(), `Show comment ${again}`, "the line under the question, naming the latest comment");
+  await say("Q puts the caret in the box under the question, Escape leaves it with its words kept, a refused start shows why with the words still in the box, an answer reads queued under its question with Show comment and the count stays, and two markers on one sentence stack");
 
-  // ---- 6. a chain in a fold, and the fold shut ----
-  at("a chain in a fold, with the fold shut");
+  // ---- 6. a chain in a row of Also on file, and the row shut ----
+  at("a chain in a row of Also on file, with the row shut");
+  // The caret stays in the box under the question after its words go, as it stays in Comments' box. A mouse that
+  // selects words takes the focus from it, which the script's selection does not, so the box lets it go first.
+  await answerBox.blur();
   await setFold("weigh", "open");
-  same(await select(inItem('[data-section="weigh"] li')), pro, "the words selected under For and against");
+  same(await select(inItem('[data-section="weigh"] li')), pro, "the words selected under What speaks for it");
   await pill.waitFor({ timeout: 5000 });
   await page.keyboard.press("c");
   await box.waitFor();
@@ -264,28 +302,28 @@ export async function chainSteps({ app, page, shot, say, at, same, openItem, ope
   const beforeFold = await markers();
   await page.keyboard.press("Control+Enter");
   await box.waitFor({ state: "detached", timeout: 10_000 });
-  const [inFold, , foldAt] = await newMarker(beforeFold, "the marker of the chain in the fold");
-  same([foldAt, await offset(inFold, inItem('[data-section="weigh"] li'))], ["quote", 0], "the marker in an open fold, level with its quote");
+  const [inFold, , foldAt] = await newMarker(beforeFold, "the marker of the chain in the row");
+  same([foldAt, await offset(inFold, inItem('[data-section="weigh"] li'))], ["quote", 0], "the marker in an open row, level with its quote");
   await setFold("weigh", "shut");
-  await reads(async () => (await markers()).find(([n]) => n === inFold)?.[2], "section", "where the marker sits once its fold is shut");
-  same(await offset(inFold, inItem('[data-section="weigh"]'), true), 0, "the marker of a shut fold, by the fold's row");
+  await reads(async () => (await markers()).find(([n]) => n === inFold)?.[2], "section", "where the marker sits once its row is shut");
+  same(await offset(inFold, inItem('[data-section="weigh"]'), true), 0, "the marker of a shut row, by the row's heading");
   await setFold("weigh", "open");
-  await reads(async () => (await markers()).find(([n]) => n === inFold)?.[2], "quote", "where the marker sits once the fold is open again");
-  await say("a chain in a fold sits level with its quote while the fold is open, and by the fold's row while it is shut");
+  await reads(async () => (await markers()).find(([n]) => n === inFold)?.[2], "quote", "where the marker sits once the row is open again");
+  await say("a chain in a row of Also on file sits level with its quote while the row is open, and by the row while it is shut");
 
-  // The folds are open on every item, so they go back as the steps found them.
+  // A row is open on every item, so the rows go back as the steps found them.
+  await setFold("risk", foldsBefore.risk);
   await setFold("weigh", foldsBefore.weigh);
-  await setFold("files", foldsBefore.files);
 
   await marginSteps({ app, page, shot, say, at, same, openItem, reads, focusIn });
   same(await page.evaluate(() => [...document.querySelectorAll("[data-chain-words]")].map((el) => el.value).filter((text) => text !== "")), [], "the words left in any box");
-  return { marked: [risk, fromDiff, answered, inFold].sort((a, b) => a - b), whole: [wholeN] };
+  return { marked: [risk, fromDiff, answered, again, inFold].sort((a, b) => a - b), whole: [wholeN] };
 }
 
 /** The item the margin steps comment on, which has no chain before them. Its summary runs over three lines. */
 const MARGIN_ITEM = "card-own-header";
 const lineOne = "A card's title now sits in a header the card draws itself";
-const lineTwo = "The title goes from 20px to 16px.";
+const lineTwo = "the card has a 1px border";
 /** The item the content moves left for, which has no chain before the steps, and one that never has a chain. */
 const SHIFT_ITEM = "button-two-sizes";
 const BARE_ITEM = "toast-becomes-notice";
@@ -380,10 +418,17 @@ async function marginSteps({ app, page, shot, say, at, same, openItem, reads, fo
   await shot("chain-margin");
   await page.evaluate(() => document.activeElement?.blur());
   same(await painted(), [], "the paint once the focus leaves the card");
-  await say("a window wide enough shows a chain as its card in the margin, level with its quote's line, and the card with the focus paints its quote");
+  const boxes = await page.evaluate((n) => {
+    const [mine, fresh] = [document.querySelector(`[data-chain-margin] [data-chain-card="${n}"] [data-chain-words]`), document.querySelector("[data-comments-new] [data-chain-words]")];
+    const style = getComputedStyle(mine);
+    const inner = mine.clientHeight - Number.parseFloat(style.paddingTop) - Number.parseFloat(style.paddingBottom);
+    return [Math.round(inner / Number.parseFloat(style.lineHeight)), mine.offsetHeight < fresh.offsetHeight];
+  }, first);
+  same(boxes, [1, true], "a card's box for next words, one line tall with no words and no focus, and shorter than the box for a new comment");
+  await say("a window wide enough shows a chain as its card in the margin, level with its quote's line, its box one line tall until it has the focus or words, and the card with the focus paints its quote");
 
   at("two chains on neighbouring lines");
-  const second = await comment(lineTwo, "Say why 16px.");
+  const second = await comment(lineTwo, "Say what the border replaces.");
   await reads(async () => (await edgesOf(second)).top - (await edgesOf(first)).bottom, 8, "the gap from the first card's foot to the second's top");
   const wanted = await level(second, lineTwo);
   if (wanted <= 0) throw new Error(`the second card sits ${wanted} px from its quote's line, so it never had to move under the first`);
@@ -560,10 +605,10 @@ export async function settledChains({ app, page, shot, same, openItem }, chains)
     [
       await markers.evaluateAll((all) => all.map((el) => Number(el.dataset.chainMarker))),
       await itemPage.locator("[data-comments-list] [data-chain-card]").evaluateAll((all) => all.map((el) => Number(el.dataset.chainCard))),
-      await itemPage.locator("[data-comments-new], [data-chain-words], [data-chain-approve], [data-answer]").count(),
+      await itemPage.locator("[data-comments-new], [data-chain-words], [data-chain-approve], [data-chain-reply]").count(),
     ],
     [chains.marked, chains.whole, 0],
-    "a settled item's chains: each marker, the card at the foot, and no box, Approve or Answer",
+    "a settled item's chains: each marker, the chain at the foot, and no box, Approve or Reply, under a question or anywhere",
   );
   const n = chains.marked[0];
   await itemPage.locator(`[data-chain-marker="${n}"]`).click();

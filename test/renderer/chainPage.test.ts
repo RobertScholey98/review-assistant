@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AskStatus, ChainEntry, ChoreRound, DisposableThread, ChainN, ChainView, ItemId, ReviewView, RoundChain, RoundN, RoundStatus, RoundView, ThreadN } from "../../src/core/types";
 import {
   aboutWhole,
@@ -12,16 +12,22 @@ import {
   chainSection,
   chordOf,
   CONFIRM,
+  conversationOf,
+  dayOf,
   DISCUSS,
   discussButton,
   discussLine,
   discussOn,
   draftKey,
+  entryName,
+  entryTag,
   entryWho,
   findQuote,
   foldsInMargin,
   foldsOnRetry,
+  inOpenRound,
   indexWords,
+  noPrDescription,
   repliedChains,
   repliedTitle,
   replyNews,
@@ -215,6 +221,18 @@ describe("chainSection", () => {
     expect(chainSection({ kind: "section", item, section: "risk", quote: "x" })).toBe("risk");
     expect(chainSection({ kind: "diff", item, diff: { file: "src/a.ts", lines: null }, quote: "x" })).toBe("files");
   });
+
+  it("keeps the why, the evidence and the steps as the sections they were made in", () => {
+    for (const section of ["why", "evidence", "steps"] as const) expect(chainSection({ kind: "section", item, section, quote: "x" })).toBe(section);
+  });
+});
+
+describe("startedLine", () => {
+  it("names the why, the evidence and the steps by the headings the page gives them", () => {
+    expect(startedLine("request", "Why it is done this way", "margin")).toBe("Comment added. Its card sits by Why it is done this way.");
+    expect(startedLine("request", "Evidence", "markers")).toBe("Comment added. Its marker sits by Evidence.");
+    expect(startedLine("ask", "See it yourself", "margin")).toBe("Question asked. Its card sits by See it yourself.");
+  });
 });
 
 describe("chainName", () => {
@@ -292,6 +310,115 @@ const chainOf = (n: number, entries: readonly ChainEntry[], state: ChainView["st
 const ask = (seq: number, delivery: Extract<ChainEntry, { kind: "ask" }>["delivery"] = { state: "sent", at: T0 }): ChainEntry => ({ kind: "ask", seq, text: "Why 20?", at: T0, delivery });
 const answer = (seq: number): ChainEntry => ({ kind: "reply", seq, text: "- one\n- two", by: { kind: "ask" }, at: T0 });
 
+describe("conversationOf", () => {
+  const at = (minute: number) => `2026-01-01T00:${String(minute).padStart(2, "0")}:00.000Z`;
+  const timed = (entry: ChainEntry, minute: number, text = entry.text): ChainEntry => ({ ...entry, at: at(minute), text });
+  const said = (chains: readonly ChainView[]) => conversationOf(chains).map((one) => [one.chain, one.entry.text, one.mine, one.last, one.answers?.text ?? null, one.round]);
+
+  it("puts the entries of two chains in time order, and names what an entry answers when the one before it is of the other chain", () => {
+    const first = chainOf(1, [timed(request(1, 1), 1, "Rename it."), timed(reply(2), 4, "Renamed."), timed(request(3, null), 6, "And the test?")]);
+    const second = chainOf(2, [timed(ask(1), 2, "Why 20?"), timed(answer(2), 3, "It is the default."), timed(request(3, null), 5, "Make it 16.")]);
+    expect(said([first, second])).toEqual([
+      [1, "Rename it.", true, false, null, null],
+      [2, "Why 20?", true, false, null, null],
+      [2, "It is the default.", false, false, null, null],
+      [1, "Renamed.", false, false, "Rename it.", 1],
+      [2, "Make it 16.", true, true, "It is the default.", null],
+      [1, "And the test?", true, true, "Renamed.", null],
+    ]);
+  });
+
+  it("ends with an Ask that has no answer yet as its chain's last entry, on the user's side", () => {
+    expect(said([chainOf(3, [timed(ask(1, { state: "waiting" }), 1, "Why not keep the toast?")], "working")])).toEqual([[3, "Why not keep the toast?", true, true, null, null]]);
+  });
+
+  it("draws an approved chain as any other, with its reply last and on the agent's side", () => {
+    expect(said([chainOf(4, [timed(request(1, 2), 1, "Say why."), timed(reply(2), 2, "Because.")], "approved")])).toEqual([
+      [4, "Say why.", true, false, null, null],
+      [4, "Because.", false, true, null, 2],
+    ]);
+  });
+
+  it("draws a settled review's chains whole, each in the state it was left in, with its last entry last", () => {
+    const left = [chainOf(8, [timed(request(1, 3), 1, "Trim it."), timed(reply(2), 2, "Trimmed.")], "waiting"), chainOf(9, [timed(ask(1), 3, "Why?")], "open"), chainOf(10, [timed(request(1, null), 4, "Keep it.")], "approved")];
+    expect(said(left)).toEqual([
+      [8, "Trim it.", true, false, null, null],
+      [8, "Trimmed.", false, true, null, 3],
+      [9, "Why?", true, true, null, null],
+      [10, "Keep it.", true, true, null, null],
+    ]);
+  });
+
+  it("has nothing for a chain with no entries, which the store never writes, and leaves the chains around it as they are", () => {
+    expect(said([chainOf(11, [timed(request(1, null), 1, "Say it once.")]), chainOf(12, []), chainOf(13, [timed(ask(1), 2, "Why twice?")])])).toEqual([
+      [11, "Say it once.", true, true, null, null],
+      [13, "Why twice?", true, true, null, null],
+    ]);
+  });
+
+  it("leaves out the chains on a selection, and goes by chain then place for entries at the same moment", () => {
+    const onWords: ChainView = { ...chainOf(5, [request(1, null)]), anchor: { kind: "section", item, section: "risk", quote: "x" } };
+    expect(conversationOf([chainOf(7, [request(1, null)]), onWords, chainOf(6, [request(1, null), reply(2)])]).map((one) => [one.chain, one.entry.seq])).toEqual([
+      [6, 1],
+      [6, 2],
+      [7, 1],
+    ]);
+  });
+});
+
+describe("inOpenRound", () => {
+  it("holds for an open chain whose latest words from the user are a request no round took, and for no other", () => {
+    expect([
+      inOpenRound(chainOf(1, [request(1, null)])),
+      inOpenRound(chainOf(1, [request(1, null), reply(2)])),
+      inOpenRound(chainOf(1, [request(1, 3)])),
+      inOpenRound(chainOf(1, [request(1, null), ask(2)])),
+      inOpenRound(chainOf(1, [request(1, null)], "approved")),
+    ]).toEqual([true, true, false, false, false]);
+  });
+});
+
+describe("entryName and entryTag", () => {
+  it("name who wrote an entry, and what kind of words the user wrote", () => {
+    const entries: readonly ChainEntry[] = [{ kind: "comment", seq: 1, text: "x", at: T0 }, ask(1), request(1, null), reply(1), answer(1)];
+    expect(entries.map((entry) => [entryName(entry), entryTag(entry)])).toEqual([
+      ["You", "Comment"],
+      ["You", "Question"],
+      ["You", "Change request"],
+      ["The author", null],
+      ["Answer", null],
+    ]);
+  });
+});
+
+describe("dayOf", () => {
+  const NOW = new Date(2026, 11, 11, 15, 30).getTime();
+  const iso = (y: number, m: number, d: number, h = 9, min = 12) => new Date(y, m, d, h, min).toISOString();
+  it("names today, yesterday, a day this year and a day of another year", () => {
+    expect([dayOf(iso(2026, 11, 11), NOW), dayOf(iso(2026, 11, 10), NOW), dayOf(iso(2026, 10, 3), NOW), dayOf(iso(2025, 11, 31), NOW)]).toEqual(["Today", "Yesterday", "3 November", "31 December 2025"]);
+  });
+
+  it("goes by the calendar across midnight: a minute either side of it are Yesterday and Today, and the day before yesterday is its date", () => {
+    const justAfter = new Date(2026, 11, 11, 0, 5).getTime();
+    expect([dayOf(iso(2026, 11, 10, 23, 59), justAfter), dayOf(iso(2026, 11, 11, 0, 1), justAfter), dayOf(iso(2026, 11, 9, 23, 59), justAfter)]).toEqual(["Yesterday", "Today", "9 December"]);
+  });
+
+  describe("where the clocks change", () => {
+    beforeAll(() => {
+      vi.stubEnv("TZ", "Europe/London");
+    });
+    afterAll(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it("names the 23-hour day Yesterday in the first hour after it, and the day before it by its date", () => {
+      const firstHour = new Date(2026, 2, 30, 0, 30).getTime();
+      expect(new Date(2026, 2, 30).getTime() - new Date(2026, 2, 29).getTime()).toBe(23 * 3_600_000);
+      expect([dayOf(iso(2026, 2, 29, 12, 0), firstHour), dayOf(iso(2026, 2, 28, 23, 30), firstHour)]).toEqual(["Yesterday", "28 March"]);
+    });
+  });
+});
+
 describe("CONFIRM", () => {
   it("names each confirm's chord, the step a refused start names, and what is said once the server has it", () => {
     const words = (as: keyof typeof CONFIRM) => {
@@ -301,8 +428,8 @@ describe("CONFIRM", () => {
         c.keys,
         failedTitle(c.start),
         failedTitle({ kind: c.action, chain: 1 as ChainN, text: "Why 20?" }),
-        startedLine(as, "risk", "margin"),
-        startedLine(as, "risk", "markers"),
+        startedLine(as, "What it costs", "margin"),
+        startedLine(as, "What it costs", "markers"),
         startedLine(as, null, "margin"),
         c.addedTo,
       ];
@@ -313,8 +440,8 @@ describe("CONFIRM", () => {
         "Alt+Enter",
         "Couldn't ask your question",
         "Couldn't send your question",
-        "Question asked. Its card sits by Risk.",
-        "Question asked. Its marker sits by Risk.",
+        "Question asked. Its card sits by What it costs.",
+        "Question asked. Its marker sits by What it costs.",
         "Question asked under Comments.",
         "Your question was added to the comment.",
       ],
@@ -323,8 +450,8 @@ describe("CONFIRM", () => {
         "Control+Enter Meta+Enter",
         "Couldn't add your comment",
         "Couldn't add your request",
-        "Comment added. Its card sits by Risk.",
-        "Comment added. Its marker sits by Risk.",
+        "Comment added. Its card sits by What it costs.",
+        "Comment added. Its marker sits by What it costs.",
         "Comment added under Comments.",
         "Your words were added to the comment.",
       ],
@@ -692,13 +819,15 @@ describe("syncRow", () => {
 
 describe("tightenOffer", () => {
   const KEEPS = "It changes no code, and an item whose files stay the same keeps your approval.";
-  const WAIT = "The author is still writing this review, and writes the reading order last. If it is still at work, let it finish before you tighten.";
+  const WAIT = "The author is still writing this review, and writes the reading order and the PR description last. If it is still at work, let it finish before you tighten.";
   const WORDS = "Some items run past the length limits or use words the review's writing rules ban. Tighten asks the author to rewrite them.";
   const BOTH = "Some items run past the length limits or use words the review's writing rules ban, and nothing says what order to read them in. Tighten asks the author to rewrite those items and write the order.";
   const ORDER = "Nothing says what order to read its items in. Tighten asks the author to write the order, and you read by it with In order in the sidebar.";
+  const NO_PR = "No PR description has been written, so the end of the overview has none to copy. Tighten asks the author to write one from the items.";
+  const PR_WARNED = "The PR description runs past its limits or uses words the review's writing rules ban. Tighten asks the author to rewrite it.";
   const AT_WORK = { heading: "The author is tightening this review", why: null, button: false, keeps: KEEPS, wait: null };
   const round = (kind: "sending" | "working" | "stopped" | "failed"): ChoreRound => ({ n: 2 as RoundN, status: { kind } });
-  const offer = (patch: Partial<Parameters<typeof tightenOffer>[0]>) => tightenOffer({ settled: false, items: 5, needsTightening: 2, hasPath: true, round: null, writerOpen: false, ...patch });
+  const offer = (patch: Partial<Parameters<typeof tightenOffer>[0]>) => tightenOffer({ settled: false, items: 5, needsTightening: 2, hasPath: true, pr: "ok", round: null, writerOpen: false, ...patch });
 
   it.each([
     ["nothing wrong and no tighten at work", { needsTightening: 0 }, null],
@@ -714,8 +843,25 @@ describe("tightenOffer", () => {
     ["a tighten at work while the writer's thread is open", { hasPath: false, round: round("working"), writerOpen: true }, AT_WORK],
     ["a settled review", { settled: true, round: round("working") }, null],
     ["a review with no items", { items: 0, hasPath: false, writerOpen: true }, null],
+    ["no PR description, idle", { needsTightening: 0, pr: "missing" }, { heading: "This review has no PR description", why: NO_PR, button: true, keeps: KEEPS, wait: null }],
+    ["no order and no PR description", { needsTightening: 0, hasPath: false, pr: "missing" }, { heading: "This review has no reading order or PR description", why: `${ORDER} ${NO_PR}`, button: true, keeps: KEEPS, wait: null }],
+    ["items to tighten and a PR description that draws a warning", { pr: "warned" }, { heading: "2 items and the PR description need tightening", why: `${WORDS} ${PR_WARNED}`, button: true, keeps: KEEPS, wait: null }],
+    ["no PR description while a tighten is at work", { needsTightening: 0, pr: "missing", round: round("working") }, AT_WORK],
+    ["no PR description on a settled review", { needsTightening: 0, pr: "missing", settled: true }, null],
+    ["no PR description on a review with no items", { needsTightening: 0, pr: "missing", items: 0 }, null],
   ] as const)("%s", (_, patch, want) => {
     expect(offer(patch)).toEqual(want);
+  });
+});
+
+describe("noPrDescription", () => {
+  it("says none has been written, then how one comes: by Tighten, by the author as it writes, or not at all on a settled review", () => {
+    expect([noPrDescription(false, 5), noPrDescription(false, 0), noPrDescription(true, 5), noPrDescription(true, 0)]).toEqual([
+      "No PR description has been written. Tighten, above, asks the author for one.",
+      "No PR description has been written. The author writes one last, once the items are in.",
+      "No PR description has been written.",
+      "No PR description has been written.",
+    ]);
   });
 });
 
@@ -786,8 +932,8 @@ describe("Discuss in T3", () => {
       DISCUSS.label,
       failedTitle(DISCUSS.start),
       failedTitle({ kind: DISCUSS.action, chain: 1 as ChainN, text: "" }),
-      startedLine("discuss", "risk", "margin"),
-      startedLine("discuss", "risk", "markers"),
+      startedLine("discuss", "What it costs", "margin"),
+      startedLine("discuss", "What it costs", "markers"),
       startedLine("discuss", null, "margin"),
       addedLine("discuss", "Why 20?"),
       addedLine("discuss", ""),
@@ -797,8 +943,8 @@ describe("Discuss in T3", () => {
       "Discuss in T3",
       "Couldn't start a thread to discuss your comment",
       "Couldn't start a thread to discuss the comment",
-      "Comment added. Its card sits by Risk. A thread is starting in T3 to discuss it.",
-      "Comment added. Its marker sits by Risk. A thread is starting in T3 to discuss it.",
+      "Comment added. Its card sits by What it costs. A thread is starting in T3 to discuss it.",
+      "Comment added. Its marker sits by What it costs. A thread is starting in T3 to discuss it.",
       "Comment added under Comments. A thread is starting in T3 to discuss it.",
       "Your words were added to the comment, and a thread is starting in T3 to discuss it.",
       "A thread is starting in T3 to discuss the comment so far.",

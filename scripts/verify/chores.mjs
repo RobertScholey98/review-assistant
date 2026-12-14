@@ -20,7 +20,7 @@ const BEHIND_ITEM = "toast-becomes-notice";
 const TIGHTEN_WORDS = "Some items run past the length limits or use words the review's writing rules ban. Tighten asks the author to rewrite them.";
 const TIGHTEN_KEEPS = "It changes no code, and an item whose files stay the same keeps your approval.";
 /** The seed's thread that writes the review is still open, and is the review's author. */
-const TIGHTEN_WAIT = "The author is still writing this review, and writes the reading order last. If it is still at work, let it finish before you tighten.";
+const TIGHTEN_WAIT = "The author is still writing this review, and writes the reading order and the PR description last. If it is still at work, let it finish before you tighten.";
 
 /** Runs the steps. They leave the open round as they found it, no round underway and the tip checked out as it was. */
 export async function choreSteps({ page, t3, seed, env, shot, say, at, same, openItem, openReview }) {
@@ -31,7 +31,7 @@ export async function choreSteps({ page, t3, seed, env, shot, say, at, same, ope
   const words = box.locator("[data-chain-words]");
   const card = (n) => comments.locator(`[data-comments-list] [data-chain-card="${n}"]`);
   const cards = () => comments.locator("[data-comments-list] [data-chain-card]").evaluateAll((all) => all.map((el) => Number(el.dataset.chainCard)));
-  const entries = (n) => card(n).locator("[data-chain-entry]").evaluateAll((all) => all.map((li) => [li.querySelector("[data-chain-who]").textContent, li.querySelector("[data-chain-text]").textContent]));
+  const entries = (n) => comments.locator(`[data-comments-list] [data-entry-chain="${n}"] [data-chain-entry]`).evaluateAll((all) => all.map((li) => [li.querySelector("[data-chain-who]").textContent, li.querySelector("[data-chain-text]").textContent]));
   /** What a live region last said, without the mark that makes the same words heard again. */
   const told = async (within) => ((await within.textContent()) ?? "").replaceAll(" ", "").trim();
   const menu = page.locator("[data-rounds-menu]");

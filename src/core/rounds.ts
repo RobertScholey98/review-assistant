@@ -9,9 +9,10 @@
  * row, its requests' replies and the poller's last reading of the author's thread, which lives in memory here. A sync or
  * tighten round gets no reply, so the poller stores when the author's run came to rest after it, which ends it.
  */
-import { WORDS_USAGE, wordsOf } from "./chains";
+import { chainItem, WORDS_USAGE, wordsOf } from "./chains";
 import { outsideThread, type TipReading } from "./dives";
 import {
+  anchorHeading,
   asksAbout,
   authorRun,
   chainReply,
@@ -41,6 +42,7 @@ import {
   type AgentBridge,
   type AgentRounds,
   type AskStatus,
+  type ItemContent,
   type ChainFacts,
   type ChainN,
   type ChoreRound,
@@ -80,7 +82,7 @@ const REPLACED: Readonly<Record<Exclude<RoundKind, "changes">, string>> = {
 const NOTHING_TO_SYNC = "Every item matches the code, and every changed file has an item, so there is nothing to sync.";
 /** What Sync is told while the review is still being written: each changed file counts as one with no item until then. */
 const NO_ITEMS_TO_SYNC = "This review has no items yet, so there is nothing to sync. The agent that writes it covers every changed file.";
-const NOTHING_TO_TIGHTEN = "No item's words draw a warning, and the review has a reading order, so there is nothing to tighten.";
+const NOTHING_TO_TIGHTEN = "No item's words draw a warning, the review has a reading order, and its PR description is written and draws none, so there is nothing to tighten.";
 /** What a second press is told while the author has the last one, by the kind of round. */
 const UNDERWAY: Readonly<Record<Exclude<RoundKind, "changes">, string>> = {
   sync: "A sync round is still being sent or worked on. Send another once the author has finished.",
@@ -231,9 +233,9 @@ export class Rounds {
    * What the rounds ask of a thread while it is the review's author: each changes round sent to it that still owes a
    * reply with every chain those rounds ask about, and each sync and tighten round sent to it that is not over, with
    * `work`, what they ask for as the review stands now. A tighten's work is read only when one is owed. Null for any other
-   * thread, on a settled review, and once no round sent to it owes anything. `titles` names the review's items by id.
+   * thread, on a settled review, and once no round sent to it owes anything. `items` holds the review's items by id.
    */
-  forAuthor(review: ReviewSummary, thread: ThreadN, titles: ReadonlyMap<ItemId, string>, work: { readonly sync: SyncWork; readonly tighten: () => TightenWork }): AgentRounds | null {
+  forAuthor(review: ReviewSummary, thread: ThreadN, items: ReadonlyMap<ItemId, ItemContent<unknown>>, work: { readonly sync: SyncWork; readonly tighten: () => TightenWork }): AgentRounds | null {
     if (review.settledAt !== null || this.#store.author(review.id) !== thread) return null;
     const chains = this.#store.reviewChains(review.id);
     const facts = chains.map((chain) => chain.facts);
@@ -249,10 +251,12 @@ export class Rounds {
       tighten: tighten.length === 0 ? null : { rounds: tighten, ...work.tighten() },
       chains: chains
         .filter((chain) => asksAbout(chain.facts, owing))
-        .map(({ n, anchor, goneAt, facts }) => ({
+        .map((chain) => ({ chain, item: chainItem(chain, items) }))
+        .map(({ chain: { n, anchor, facts }, item }) => ({
           n,
           about: anchor,
-          itemTitle: anchor.kind === "review" || goneAt !== null ? null : (titles.get(anchor.item) ?? null),
+          itemTitle: item?.title ?? null,
+          sectionHeading: anchorHeading(anchor, item),
           entries: facts.entries,
           reply: chainReply(facts, owing),
           trailer: commentTrailer(review.id, n),
@@ -334,7 +338,7 @@ export class Rounds {
       if (work.behind.length === 0 && work.uncovered.length === 0) return fail("invalid_action", NOTHING_TO_SYNC);
     } else {
       const work = this.#host.tighten(review);
-      if (work === null || tighteningNeeded(work.items.length, work.hasPath) === null) return fail("invalid_action", NOTHING_TO_TIGHTEN);
+      if (work === null || tighteningNeeded(work.items.length, work.hasPath, work.pr) === null) return fail("invalid_action", NOTHING_TO_TIGHTEN);
     }
     const at = this.#at();
     return this.#queued(id, () => this.#store.addRound(id, kind, at));
@@ -378,7 +382,7 @@ export class Rounds {
     if (round.kind === "changes") return { text: formatRoundMessage({ ...common, kind: "changes", chains: this.#store.roundChains(review.id, round.n) }) };
     if (round.kind === "tighten") {
       const work = this.#host.tighten(review);
-      return { text: formatRoundMessage({ ...common, kind: "tighten", items: work?.items.length ?? 0, hasPath: work?.hasPath ?? false }) };
+      return { text: formatRoundMessage({ ...common, kind: "tighten", items: work?.items.length ?? 0, hasPath: work?.hasPath ?? false, pr: work?.pr ?? "missing" }) };
     }
     const { git, work } = await this.#host.sync(review, project);
     return git.kind === "ok" ? { text: formatRoundMessage({ ...common, kind: "sync", behind: work.behind.length, uncovered: work.uncovered.length }) } : { error: git.reason };

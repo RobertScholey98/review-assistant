@@ -105,11 +105,13 @@ function OverlayHeader({ id, heading, description }: { id: string; heading: Reac
 /**
  * A hint on the left, then the actions: the dismiss before the primary. The hint stands 16 px off them, well over the
  * 6 px inside the group, so its last words never read as one phrase with the Ctrl+Enter key. `lead` is a quieter
- * action that stands at the far left, apart from the group.
+ * action that stands at the far left, apart from the group: a ghost button, whose own 8 px of padding and an 8 px gap
+ * put its words 16 px off the group too. A footer with a lead puts the group under it where the two don't fit on one
+ * row, so no action is pushed out of the footer.
  */
 function PopoverFooter({ hint, lead, children }: { hint?: React.ReactNode; lead?: React.ReactNode; children: React.ReactNode }) {
   return (
-    <div data-slot="popover-footer" className="-mx-3 -mb-3 flex items-center gap-4 border-t border-fg/10 px-3 py-2">
+    <div data-slot="popover-footer" className={cn("-mx-3 -mb-3 flex items-center border-t border-fg/10 px-3 py-2", lead === undefined ? "gap-4" : "flex-wrap gap-2")}>
       {lead}
       {hint !== undefined && <span className="min-w-0 truncate text-xs text-fg-muted">{hint}</span>}
       <span className="ml-auto flex shrink-0 items-center gap-1.5">{children}</span>

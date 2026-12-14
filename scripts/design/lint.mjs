@@ -20,6 +20,8 @@
 //                    header, or a sidebar hint that opens up or down over the rows beside it, outside components/ui
 //   page-title       the title step of the type scale outside components/ui; a page heading comes from PageHeader, so
 //                    every page title has one size
+//   what-size     the what step of the type scale outside ItemPage.tsx; it is an item's what, the largest running
+//                    text on its page, and nothing else is set at it
 //   inline-size      an inline style that sets a size to a number or a named constant, outside components/ui; a fixed
 //                    size is a step on the closed scales, and only a measured size goes inline
 //   dismiss-ghost    a Cancel or Done Button that isn't ghost, outside components/ui, so dismissing has one look
@@ -50,7 +52,7 @@ const root = fileURLToPath(new URL("../..", import.meta.url));
 const STYLES = join(root, "src", "renderer", "styles.css");
 
 /** Keys in the spacing namespace that are for sizes only, so padding, margin and gap can't use them. */
-export const SIZING_ONLY = new Set(["2.5", "3.5", "4.5", "7", "16", "inspector", "popover-sm", "popover-md", "popover-lg", "menu", "picker", "sheet", "page", "margin", "dialog", "shot", "meter", "thumb"]);
+export const SIZING_ONLY = new Set(["2.5", "3.5", "4.5", "7", "16", "inspector", "popover-sm", "popover-md", "popover-lg", "menu", "picker", "sheet", "page", "margin", "dialog", "shot", "meter", "thumb", "measure", "outline", "pair"]);
 const SPACING_UTILITY = /^(?:p[xytrblse]?|m[xytrblse]?|gap(?:-[xy])?|space-[xy])-(.+)$/;
 const RING_WIDTH = /^(?:ring|inset-ring|ring-offset|outline)-(\d+)$/;
 /** A ring or outline utility that sets a colour rather than a width or a style. */
@@ -63,6 +65,9 @@ const FLOATING = new Set(["bg-raised", "shadow-md", "shadow-lg"]);
 export const VARIANT_KIT = new Set(["Badge", "Button", "Callout", "Kbd", "PopoverContent", "Segmented", "SidebarMenuButton", "SidebarTrigger", "Toast"]);
 const INVERSE_FILL = /^bg-inverse(?:\/\d+)?$/;
 const PAGE_TITLE = /^text-title(?:\/|$)/;
+const WHAT_SIZE = /^text-what(?:\/|$)/;
+/** The one file that sets an item's what. */
+const WHAT_FILE = /(?:^|[\\/])ItemPage\.tsx$/;
 /** Files whose hints sit on the window header, where opening down would cover the canvas bar or the Inspector header. */
 const HEADER_FILES = /(?:^|[\\/])(?:TopBar|Rounds)\.tsx$/;
 /** Above and below a sidebar row are its neighbours. */
@@ -115,6 +120,7 @@ export function lintSource(design, source, { kit = false, file = "" } = {}) {
       const why2 = focusRing(splitClass(token).variants, utility);
       if (why2 !== null) problems.push({ rule: "focus-ring", line: lit.line, text: token, message: why2 });
       if (!kit && PAGE_TITLE.test(utility)) problems.push({ rule: "page-title", line: lit.line, text: token, message: "a page heading is the kit's PageHeader, the one user of the title step" });
+      if (WHAT_SIZE.test(utility) && !WHAT_FILE.test(file)) problems.push({ rule: "what-size", line: lit.line, text: token, message: "the what step is an item's what on its page, and nothing else" });
       if (utility === "transition-all") problems.push({ rule: "layout-transition", line: lit.line, text: token, message: "transition-all eases padding and size, which the header and row fits read mid-flight; transition leaves layout alone" });
       if (utility === "text-balance") problems.push({ rule: "prose-wrap", line: lit.line, text: token, message: "copy wraps pretty, the base layer's rule; balance strands a clause's first word" });
       if (INVERSE_FILL.test(utility)) problems.push({ rule: "inverse-fill", line: lit.line, text: token, message: "inverse is the tooltip surface; fill a control with the accent or not at all" });
