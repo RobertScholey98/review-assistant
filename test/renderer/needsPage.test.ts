@@ -190,6 +190,27 @@ describe("placeAt and scrollBackBy", () => {
     expect(placeAt(item, [], 0)).toBeNull();
   });
 
+  it("keeps a gap relative to the bottom of the block or picture above it", () => {
+    const page = (height: number) => [
+      block("files", "The files", { top: 0, height }, { scales: false }),
+      block("risk", "What it costs", { top: height + 16, height: 140 }),
+    ];
+    const gap = placeAt(item, page(400), 410);
+    if (gap === null) throw new Error("no place");
+    expect(scrollBackBy(gap, lay(gap, page(820)), 410)).toBe(420);
+    expect(scrollBackBy(gap, lay(gap, page(100)), 410)).toBe(-300);
+
+    const pictures = (height: number) => [
+      block("shots", "More pictures", { top: 0, height: height + 256 }, {
+        scales: false,
+        inner: [spot('[data-shot="1"]', { top: 40, height }), spot('[data-shot="2"]', { top: 56 + height, height: 200 })],
+      }),
+    ];
+    const between = placeAt(item, pictures(400), 450);
+    if (between === null) throw new Error("no place");
+    expect(scrollBackBy(between, lay(between, pictures(600)), 450)).toBe(200);
+  });
+
   it("makes no place from Needs you itself, and reads the block after it from the gap under it", () => {
     const needs = block("needs", "Needs you", { top: -20, height: 200 }, { skip: true });
     const spots = [head, block("why", "Why", { top: -280, height: 250 }), needs, block("risk", "What it costs", { top: 196, height: 200 })];

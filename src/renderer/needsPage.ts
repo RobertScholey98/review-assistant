@@ -218,7 +218,8 @@ export function placeAt(item: ItemId, spots: readonly Spot[], line: number): Rea
 /**
  * How far to scroll to put the line back where the place saw it, given where each of its steps lies now, in order, with
  * null from the first that is gone. The deepest step still there sets it: at its own offset, or at its share of an
- * element that scales and was reflowed, while the line sat inside it. A step whose element went, as an excerpt does when
+ * element that scales and was reflowed, while the line sat inside it. A line in a gap keeps its distance from the bottom
+ * of the element above it. A step whose element went, as an excerpt does when
  * its file's row is shut, leaves the line where that element began in the step above, within what that one holds now.
  * Null when not even the block is there.
  */
@@ -231,7 +232,8 @@ export function scrollBackBy(place: Pick<ReadingPlace, "steps">, now: readonly (
   const lost = place.steps[deepest + 1];
   let offset = step.offset;
   if (lost !== undefined) offset = Math.min(step.offset - Math.max(0, lost.offset), Math.max(0, box.height - 1));
-  else if (step.scales && step.offset > 0 && step.offset < step.height && box.height !== step.height) offset = (step.offset / step.height) * box.height;
+  else if (step.offset >= step.height) offset = box.height + (step.offset - step.height);
+  else if (step.scales && step.offset > 0 && box.height !== step.height) offset = (step.offset / step.height) * box.height;
   else if (!step.scales && step.offset >= box.height && box.height < step.height) offset = Math.max(0, box.height - 1);
   return box.top + offset - line;
 }
