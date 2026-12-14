@@ -30,6 +30,7 @@ const KEYS: readonly (readonly [string, string])[] = [
   ["A", "Approve the item and go to the next you haven't reviewed"],
   ["J  K", "Next and previous item"],
   ["N", "Next item you haven't reviewed"],
+  ["Q", "Go to the item's questions, and Back in the item bar returns you"],
   ["Alt+←", "Back to the page you were on"],
   ["C", "Comment on the words you selected, or put the caret in the Comments box"],
   ["Ctrl+Enter", "Request the change in a comment, or send your words to a dive"],

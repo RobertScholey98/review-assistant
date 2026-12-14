@@ -326,7 +326,21 @@ try {
   await drawn('[data-item-page] [data-section="shot"] [data-shot="0"]', "the first screenshot pair");
   await drawn('[data-item-page] [data-section="shots"] [data-shot="1"]', "the second screenshot pair");
   const needs = section("needs");
-  same([await needs.locator("[data-section-heading]").innerText(), await needs.locator("[data-question]").count(), await needs.locator("[data-question] [data-answer]").count()], ["Needs you", 1, 1], "Needs you");
+  same(
+    [await needs.locator("[data-section-heading]").innerText(), await needs.locator("[data-question]").count(), await needs.locator("[data-question] [data-chain-words]").count(), await needs.locator("[data-needs-dismiss]").count()],
+    ["Needs you", 1, 1, 1],
+    "Needs you: its question, the box under it and Dismiss",
+  );
+  same(
+    [
+      await page.locator("[data-item-bar] [data-item-place]").evaluate((el) => el.firstElementChild?.textContent),
+      await page.locator("[data-item-bar] [data-item-place] [data-status]").count(),
+      await page.locator("[data-item-bar] [data-needs-chip]").innerText(),
+      await page.locator("[data-item-bar] [data-item-back]").count(),
+    ],
+    ["Chapter 1 · Look and feel · item 1 of 8", 1, "Needs you · 1", 0],
+    "the item bar: where the item sits and its status, the question count, and no Back before a jump",
+  );
   same(
     await itemPage.locator('[data-added="Ruling"]').evaluate((el) => ({
       quotes: [...el.querySelectorAll("[data-quote]")].map((q) => q.dataset.quote),
@@ -341,7 +355,7 @@ try {
     "the Ruling section: the user's words, the decision recorded without them, and the two points decided without a ruling",
   );
   await shot("3a-item-top");
-  say("an item reads its what, its why and its evidence, with both screenshot pairs, then Needs you with Answer");
+  say("an item reads its what, its why and its evidence, with both screenshot pairs, then Needs you with a box under its question, and the item bar names its place and counts the question");
 
   step = "the rows of Also on file";
   /** The lines the review's diff adds to and takes from `paths`, as git counts them now and as a file's row says them. */
@@ -482,8 +496,8 @@ try {
   same(await codeIn(page.locator("[data-breadcrumb]"), renamed, "the top bar"), [], "the code in the top bar's title");
   const head = itemPage.locator("[data-item-head]");
   same(await codeIn(head, renamed, "the item's heading"), ["Toast", "Notice"], "the code in the item's heading");
-  same(await codeIn(head, "Chapter 2 · When get() fails · item 7 of 8", "the item's chapter line"), [], "the code in the item's chapter line");
-  say("a title that names code is one plain line in the sidebar and the top bar, and the item page draws the code in it");
+  same(await codeIn(page.locator("[data-item-bar] [data-item-place]"), "Chapter 2 · When get() fails · item 7 of 8", "the item's chapter line"), [], "the code in the item bar's chapter line");
+  say("a title that names code is one plain line in the sidebar, the top bar and the item bar, and the item page draws the code in it");
 
   step = "a screenshot whose label and note name code";
   await section("shot").locator('[data-shot-open="0"]').first().click();
@@ -936,7 +950,11 @@ try {
   step = "a settled item's layout";
   await openItem("spinner-busy-state");
   same(await sections(), ["summary", "why", "evidence", "files", "tests", "excerpts", "tests", "shot", "steps", "needs", "risk", "weigh", "ruling", "threads"], "a settled item's sections");
-  same([await section("needs").locator("[data-question]").count(), await section("needs").locator("[data-answer]").count()], [1, 0], "a settled item's questions and their Answer buttons");
+  same(
+    [await section("needs").locator("[data-question]").count(), await section("needs").locator("[data-chain-words]").count(), await page.locator("[data-item-bar] [data-needs-chip]").count()],
+    [1, 0, 1],
+    "a settled item's questions, with no box under them, and the item bar's count that still jumps to them",
+  );
   // The step sets the rows it reads: What it costs and What speaks for it open, What you ruled shut. A row the user opens
   // on one item is open on every item, so earlier steps can leave any of them either way.
   for (const [id, want] of [["risk", "open"], ["weigh", "open"], ["ruling", "shut"]]) {
@@ -948,7 +966,7 @@ try {
   // Git isn't read for a settled review, so no file's row counts lines.
   same(await itemPage.locator("[data-file] [data-lines]").count(), 0, "the line counts on a settled item's file rows");
   await shot("21a-item-settled-top");
-  say("a settled item reads in the same layout, with its questions and no Answer, and its file rows count no lines");
+  say("a settled item reads in the same layout, with its questions and no box under them, and its file rows count no lines");
 
   step = "a settled item's dives";
   await settledDives({ page, same, openItem }, dives);

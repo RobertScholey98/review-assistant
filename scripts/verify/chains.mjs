@@ -1,6 +1,6 @@
 // The comment chain steps of npm run verify:2, in the real window. The user selects words and finds Dive deeper and
 // Comment, starts a chain with C and reads its marker beside the quote, opens its card, adds words, approves, and adds
-// words again. They start a chain about the whole item, one from the viewer's diff and one from Answer, have a start
+// words again. They start a chain about the whole item, one from the viewer's diff and two from the box under a question, have a start
 // refused, and shut the row of Also on file a chain was made in. In a window wide enough for the margin they read chains as cards
 // beside their quotes, stacked, folded to a marker once approved, and back to markers while the viewer narrows the
 // column. In a window where the margin fits only beside content moved left, they read the content and the verdict bar
@@ -228,48 +228,71 @@ export async function chainSteps({ app, page, shot, say, at, same, openItem, ope
   await page.locator("[data-viewer]").waitFor({ state: "detached" });
   await say("a selection in the viewer's diff offers Comment, its box opens in the viewer with the file and line, and its chain's marker sits at the top of The files");
 
-  // ---- 5. Answer, a tucked draft, a refused start ----
-  at("Answer on a question of Needs you");
-  const answer = section("needs").locator("[data-answer]");
-  await answer.click();
-  await box.waitFor({ timeout: 5000 });
-  same([await box.getAttribute("data-chain-box"), await box.locator("[data-chain-quote]").innerText()], ["section", question], "the box Answer opens, quoting the question");
+  // ---- 5. the box under a question, Q, a kept draft, a refused start ----
+  at("the box under a question of Needs you");
+  const asked = section("needs").locator('[data-question="0"]');
+  const answerBox = asked.locator("[data-chain-words]");
+  const answerButtons = asked.locator("[data-box-buttons]");
+  const chip = page.locator("[data-item-bar] [data-needs-chip]");
+  same(
+    [await answerBox.count(), await answerButtons.isVisible(), await asked.locator("[data-question-status]").count(), await chip.innerText(), await chip.getAttribute("aria-keyshortcuts")],
+    [1, false, 0, "Needs you · 1", "Q"],
+    "the box under the question, quiet until it has the focus, no status before a reply, and the item bar's count",
+  );
+  await unselect();
+  await page.locator("body").press("q");
+  await focusIn(inItem('[data-question="0"] [data-chain-words]'), "the box under the question, after Q");
+  same(
+    [await answerButtons.isVisible(), await asked.locator("[data-chain-confirm]").innerText(), await page.locator("[data-item-bar] [data-item-back]").count()],
+    [true, "Request change", 1],
+    "the box's buttons once it has the focus, and Back in the item bar",
+  );
   await page.keyboard.type("Stop turning");
   await page.keyboard.press("Escape");
-  await box.waitFor({ state: "detached" });
-  await answer.click();
-  await box.waitFor();
-  same(await box.locator("[data-chain-words]").inputValue(), "Stop turning", "the words a tucked box kept");
+  await focusIn(inItem('[data-section="needs"] [data-section-heading]'), "Needs you's heading, once Escape left the box");
+  same([await answerBox.inputValue(), await answerButtons.isVisible()], ["Stop turning", true], "the words Escape kept in the box, which keeps its buttons");
   const tooLong = "x".repeat(4001);
-  await box.locator("[data-chain-words]").fill(tooLong);
+  await answerBox.fill(tooLong);
   // The server answers the refusal with a 400, which the browser notes in the window's console.
   expectLog({ status: 400, route: /\/v1\/ui\/reviews\/[^/]+\/chains$/, what: "the 400 of the refused start" });
-  await box.locator("[data-chain-confirm]").click();
-  await box.locator("[data-chain-reason]").waitFor({ timeout: 10_000 });
-  same([await box.locator("[data-chain-reason]").innerText(), (await box.locator("[data-chain-words]").inputValue()).length], ["Couldn't add your comment. words in a chain are 1 to 4,000 characters", 4001], "a refused start: its reason, and the words still in the box");
+  await asked.locator("[data-chain-confirm]").click();
+  await asked.locator("[data-chain-reason]").waitFor({ timeout: 10_000 });
+  same([await asked.locator("[data-chain-reason]").innerText(), (await answerBox.inputValue()).length], ["Couldn't add your comment. words in a chain are 1 to 4,000 characters", 4001], "a refused start: its reason, and the words still in the box");
   const beforeAnswer = await markers();
-  await box.locator("[data-chain-words]").fill("Stop turning. A fade still moves.");
-  await box.locator("[data-chain-confirm]").click();
-  await box.waitFor({ state: "detached", timeout: 10_000 });
+  await answerBox.fill("Stop turning. A fade still moves.");
+  await asked.locator("[data-chain-confirm]").click();
   const [answered, , answerAt] = await newMarker(beforeAnswer, "the marker of the answer");
+  await reads(() => answerBox.inputValue(), "", "the box under the question once its words are in");
   same([answerAt, await offset(answered, inItem('[data-section="needs"] [data-question="0"] p'))], ["quote", 0], "the answer's marker, level with its question");
+  await reads(
+    async () => [await asked.locator("[data-question-line]").innerText(), await asked.locator("[data-question-show]").innerText(), await chip.locator("[data-needs-replied]").innerText(), await chip.getAttribute("aria-label")],
+    ["Request queued. It goes with Send changes", `Show comment ${answered}`, "replied", "Needs you, 1 question, you replied to 1. Go to it"],
+    "the line under an answered question, and the item bar's count, which a reply never lowers",
+  );
+  await asked.locator("[data-question-show]").click();
+  await card(answered).waitFor({ timeout: 5000 });
+  same((await cardWords(answered))[1], [["You asked for a change", "Stop turning. A fade still moves."]], "the comment Show comment opens");
+  await card(answered).locator("[data-chain-close]").click();
+  await card(answered).waitFor({ state: "detached" });
   // A second comment on the same sentence wants the same place, so its marker stacks under the first.
   const beforeSecond = await markers();
-  await answer.click();
-  await box.waitFor({ timeout: 5000 });
-  await box.locator("[data-chain-words]").fill("Or slow it right down.");
-  await box.locator("[data-chain-confirm]").click();
-  await box.waitFor({ state: "detached", timeout: 10_000 });
+  await answerBox.click();
+  await page.keyboard.type("Or slow it right down.");
+  await page.keyboard.press("Control+Enter");
   const [again, , againAt] = await newMarker(beforeSecond, "the marker of the second answer");
   same(
     [againAt, await offset(again, inItem('[data-section="needs"] [data-question="0"] p')), await offset(again, `[data-chain-marker="${answered}"]`, true)],
     ["quote", 28, 28],
     "the second answer's marker: by the same question, stacked one marker and a gap under the first",
   );
-  await say("Answer opens the box quoting its question, a tucked box keeps its words, a refused start shows why with the words still in the box, and two markers on one sentence stack");
+  await reads(() => asked.locator("[data-question-show]").innerText(), `Show comment ${again}`, "the line under the question, naming the latest comment");
+  await say("Q puts the caret in the box under the question, Escape leaves it with its words kept, a refused start shows why with the words still in the box, an answer reads queued under its question with Show comment and the count stays, and two markers on one sentence stack");
 
   // ---- 6. a chain in a row of Also on file, and the row shut ----
   at("a chain in a row of Also on file, with the row shut");
+  // The caret stays in the box under the question after its words go, as it stays in Comments' box. A mouse that
+  // selects words takes the focus from it, which the script's selection does not, so the box lets it go first.
+  await answerBox.blur();
   await setFold("weigh", "open");
   same(await select(inItem('[data-section="weigh"] li')), pro, "the words selected under What speaks for it");
   await pill.waitFor({ timeout: 5000 });
@@ -582,10 +605,10 @@ export async function settledChains({ app, page, shot, same, openItem }, chains)
     [
       await markers.evaluateAll((all) => all.map((el) => Number(el.dataset.chainMarker))),
       await itemPage.locator("[data-comments-list] [data-chain-card]").evaluateAll((all) => all.map((el) => Number(el.dataset.chainCard))),
-      await itemPage.locator("[data-comments-new], [data-chain-words], [data-chain-approve], [data-chain-reply], [data-answer]").count(),
+      await itemPage.locator("[data-comments-new], [data-chain-words], [data-chain-approve], [data-chain-reply]").count(),
     ],
     [chains.marked, chains.whole, 0],
-    "a settled item's chains: each marker, the chain at the foot, and no box, Approve, Reply or Answer",
+    "a settled item's chains: each marker, the chain at the foot, and no box, Approve or Reply, under a question or anywhere",
   );
   const n = chains.marked[0];
   await itemPage.locator(`[data-chain-marker="${n}"]`).click();

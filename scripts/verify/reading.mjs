@@ -1738,6 +1738,178 @@ async function openTiming(w) {
  * folds every request waiting there to its marker, so it runs after the rest on the demo review. The PR description's
  * scenarios from none-written on build on one review of their own, which they make and settle, and only they read it.
  */
+// ---- Needs you: the item bar, the jump and Back, the box under a question, Dismiss ----
+
+const needsOf = (page) => page.locator('[data-item-page] [data-section="needs"]');
+const questionBox = (page) => needsOf(page).locator('[data-question="0"] [data-chain-words]');
+const backButton = (page) => page.locator("[data-item-bar] [data-item-back]");
+const needsChip = (page) => page.locator("[data-item-bar] [data-needs-chip]");
+const shownItem = (page) => page.locator("[data-item-page]").getAttribute("data-item-page");
+const caretInQuestion = (page, what) => until(() => page.evaluate(() => document.activeElement?.matches('[data-section="needs"] [data-question="0"] [data-chain-words]') === true), (ok) => ok, what);
+const topIn = (el) => el.evaluate((e) => Math.round(e.getBoundingClientRect().top - document.querySelector("[data-page-scroll]").getBoundingClientRect().top));
+
+/** Whether the item bar holds its parts whole: none outside the bar, none over another, and the count's words not cut. */
+const barFits = (page) =>
+  page.locator("[data-item-bar]").evaluate((bar) => {
+    const box = bar.getBoundingClientRect();
+    const parts = [...bar.querySelectorAll("[data-status], [data-item-back], [data-needs-chip]")].map((el) => ({ name: Object.keys(el.dataset)[0], r: el.getBoundingClientRect(), cut: el.matches("[data-needs-chip], [data-status]") && el.scrollWidth > el.clientWidth + 1 }));
+    const outside = parts.filter(({ r }) => r.left < box.left - 0.5 || r.right > box.right + 0.5).map((p) => p.name);
+    const over = parts.flatMap((a, i) => parts.slice(i + 1).filter((b) => a.r.left < b.r.right - 0.5 && b.r.left < a.r.right - 0.5 && a.r.top < b.r.bottom && b.r.top < a.r.bottom).map((b) => `${a.name} over ${b.name}`));
+    const inView = box.top >= document.querySelector("[data-page-scroll]").getBoundingClientRect().top - box.height - 1 && box.height > 0;
+    return { width: Math.round(box.width), outside, over, cut: parts.filter((p) => p.cut).map((p) => p.name), inView };
+  });
+const needFits = (fits, what) => need(fits.inView && fits.outside.length === 0 && fits.over.length === 0 && fits.cut.length === 0, `${what}: the item bar ${JSON.stringify(fits)}`);
+
+/** Q from a picture the viewer shows: the caret in the box under the question, then Esc twice and Back to the picture. */
+async function needsJump(w) {
+  const page = w.page;
+  await w.openItem(QUESTION);
+  need((await backButton(page).count()) === 0, "Back shows in the item bar before any jump");
+  need((await needsChip(page).innerText()) === "Needs you · 1", `the item bar's count reads ${JSON.stringify(await needsChip(page).innerText())}`);
+  const picture = page.locator('[data-item-page] [data-section="shot"] [data-shot-open="0"]').first();
+  await picture.click();
+  await page.locator("[data-viewer='shot'] [data-side]").first().waitFor();
+  await w.settled();
+  await page.locator("[data-page-scroll]").evaluate((el) => el.scrollBy({ top: 160, behavior: "instant" }));
+  await w.settled();
+  const before = await topIn(picture);
+  need(await picture.evaluate((el) => el === document.activeElement), "the picture lost the focus once the viewer opened");
+  await page.keyboard.press("q");
+  await caretInQuestion(page, "the caret in the box under the question after Q");
+  await w.settled();
+  const landed = await keptInView(needsOf(page), "Needs you after Q");
+  const label = await backButton(page).innerText();
+  need(label.startsWith("Back to "), `Back in the item bar reads ${JSON.stringify(label)}`);
+  const fits = await barFits(page);
+  needFits(fits, "after Q with the viewer open");
+  const m = await w.measure();
+  await w.shot();
+  await page.keyboard.type("Keep indigo for text.");
+  await page.keyboard.press("Escape");
+  await until(() => page.evaluate(() => document.activeElement?.matches('[data-section="needs"] [data-section-heading]') === true), (ok) => ok, "Needs you's heading after Esc in the box");
+  need((await page.locator("[data-viewer]").count()) === 1, "Esc in the box closed the viewer too");
+  await page.keyboard.press("Escape");
+  await until(() => page.locator("[data-viewer]").count(), (n) => n === 0, "the viewer after the second Esc");
+  await w.settled();
+  await backButton(page).click();
+  await w.settled();
+  const after = await topIn(picture);
+  need(Math.abs(after - before) <= 8, `Back put the picture ${after} px under the scroller's top, against ${before} px before Q`);
+  need(await picture.evaluate((el) => el === document.activeElement), "the picture has no focus after Back");
+  need((await backButton(page).count()) === 0, "Back stays in the item bar after it was used");
+  need((await questionBox(page).inputValue()) === "Keep indigo for text.", "the words in the box under the question were lost");
+  return { ...m, kept: { before, after }, landed: landed.top, label, bar: fits };
+}
+
+/** Q in a column the viewer narrows: the bar keeps its status and its count whole, and Back gives way first. */
+async function needsNarrow(w) {
+  const page = w.page;
+  await w.openItem(QUESTION);
+  await page.locator('[data-item-page] [data-section="shot"] [data-shot-open="0"]').first().click();
+  await page.locator("[data-viewer='shot'] [data-side]").first().waitFor();
+  await w.settled();
+  needFits(await barFits(page), "with the viewer open");
+  await page.keyboard.press("q");
+  await caretInQuestion(page, "the caret in the box under the question after Q");
+  await page.keyboard.type("Keep indigo for text.");
+  await w.settled();
+  const fits = await barFits(page);
+  needFits(fits, "after Q in a narrowed column");
+  const m = await w.measure();
+  return { ...m, bar: fits };
+}
+
+/** Dismiss with words in the box: one line that says the draft is kept, the count marked, and Q opening it again. */
+async function needsDismiss(w) {
+  const page = w.page;
+  const needs = needsOf(page);
+  await w.openItem(QUESTION);
+  const chainsBefore = (await w.ui.item(w.review, QUESTION)).chains.length;
+  await needsChip(page).click();
+  await caretInQuestion(page, "the caret in the box under the question after the item bar's count");
+  await page.keyboard.type("Keep indigo for text.");
+  await needs.locator("[data-needs-dismiss]").click();
+  await until(() => needs.getAttribute("data-needs"), (state) => state === "dismissed", "Needs you after Dismiss");
+  const folded = await needs.evaluate((el) => ({
+    line: el.querySelector("[data-needs-line]")?.textContent ?? null,
+    draft: el.querySelector("[data-needs-draft]")?.textContent ?? null,
+    show: document.activeElement === el.querySelector("[data-needs-show]"),
+    boxes: el.querySelectorAll("[data-chain-words]").length,
+  }));
+  need(folded.draft === "Draft kept" && folded.show && folded.boxes === 0 && folded.line?.startsWith("In dark") === true, `Needs you folded reads ${JSON.stringify(folded)}`);
+  const chip = [await needsChip(page).getAttribute("data-needs-chip"), await needsChip(page).getAttribute("aria-label")];
+  need(chip[0] === "dismissed" && chip[1].includes(", dismissed"), `the item bar's count is ${JSON.stringify(chip)}`);
+  need((await w.ui.item(w.review, QUESTION)).chains.length === chainsBefore, "Dismiss sent something");
+  await w.settled();
+  const fits = await barFits(page);
+  needFits(fits, "with Needs you dismissed");
+  const m = await w.measure();
+  await w.shot();
+  await w.openItem(PLAIN);
+  need((await needsChip(page).count()) === 0 && (await needsOf(page).count()) === 0, "an item that asks nothing shows Needs you");
+  await w.openItem(QUESTION);
+  need((await needs.getAttribute("data-needs")) === "dismissed", "Needs you came back open on the item it was dismissed on");
+  await page.keyboard.press("q");
+  await caretInQuestion(page, "the caret in the box under the question after Q on a dismissed card");
+  const reopened = [await needs.getAttribute("data-needs"), await questionBox(page).inputValue()];
+  need(reopened[0] === "open" && reopened[1] === "Keep indigo for text.", `Q opened Needs you as ${JSON.stringify(reopened)}`);
+  return { ...m, folded, chip, bar: fits };
+}
+
+/**
+ * The guards: Q types in a text box and does nothing with a modifier, a place Back keeps goes with its item, and a start
+ * held on its way keeps its box busy across an item change, takes no second press, and shows the refusal with the words.
+ */
+async function needsGuards(w) {
+  const page = w.page;
+  await w.openItem(QUESTION);
+  const foot = page.locator("[data-item-page] [data-comments-new] textarea");
+  await foot.click();
+  await page.keyboard.type("q");
+  need((await foot.inputValue()) === "q" && (await backButton(page).count()) === 0, "Q in Comments' box went to the question");
+  await foot.fill("");
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press("Control+q");
+  await page.keyboard.press("Alt+q");
+  need((await backButton(page).count()) === 0, "Q with a modifier went to the question");
+
+  await page.keyboard.press("q");
+  await backButton(page).waitFor();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("j");
+  await until(() => shownItem(page), (id) => id !== QUESTION, "the next item after J");
+  need((await backButton(page).count()) === 0, "Back followed the user to the next item");
+  await page.keyboard.press("k");
+  await until(() => shownItem(page), (id) => id === QUESTION, "the question item again after K");
+  await w.settled();
+  need((await backButton(page).count()) === 0, "Back came back with the item it was kept on");
+
+  const box = questionBox(page);
+  const chainsBefore = (await w.ui.item(w.review, QUESTION)).chains.length;
+  const holding = await holdRoute(page, "**/v1/ui/reviews/*/chains");
+  await box.click();
+  await box.fill("Give charts a token of their own.");
+  await box.press("Control+Enter");
+  await holding.held("the answer's start, held");
+  await w.openItem(PLAIN);
+  await w.openItem(QUESTION);
+  const busy = await box.evaluate((el) => ({ words: el.value, held: el.readOnly || el.getAttribute("aria-busy") === "true" }));
+  need(busy.words === "Give charts a token of their own." && busy.held, `the box under the question after an item change, its start held: ${JSON.stringify(busy)}`);
+  await box.press("Control+Enter");
+  await sleep(300);
+  need(holding.seen() === 1, `the window started the answer ${holding.seen()} times`);
+  w.expect("the server responded with a status of 400");
+  await holding.refuse();
+  const reason = needsOf(page).locator('[data-question="0"] [data-chain-reason]');
+  await reason.waitFor({ timeout: 10_000 });
+  const refused = [await reason.innerText(), await box.inputValue()];
+  need(refused[0].length > 0 && refused[1] === "Give charts a token of their own.", `the refused start reads ${JSON.stringify(refused)}`);
+  need((await w.ui.item(w.review, QUESTION)).chains.length === chainsBefore, "a refused start left a chain");
+  await w.settled();
+  await w.shot();
+  return { ...(await w.measure()), busy, refused };
+}
+
 const SCENARIOS = [
   { slug: "question-first-screen", rules: ITEM_RULES, run: questionFirstScreen },
   { slug: "question-item", rules: ITEM_RULES, run: questionItem },
@@ -1747,6 +1919,12 @@ const SCENARIOS = [
   { slug: "old-item", rules: ITEM_RULES, run: oldItem },
   { slug: "light", rules: ITEM_RULES, scheme: "light", run: light },
   { slug: "narrow", rules: ITEM_RULES, width: 1280, run: narrow },
+  { slug: "needs-jump", rules: ["sideways"], run: needsJump },
+  // A screenshot pair keeps its own width, wider than the 380 px column the viewer leaves at 1,100 px, so this row holds
+  // the item bar to fitting whole and leaves the page's sideways rule to the rows that read the page.
+  { slug: "needs-narrow", rules: [], width: 1100, run: needsNarrow },
+  { slug: "needs-dismiss", rules: ["sideways"], scheme: "light", width: 1280, run: needsDismiss },
+  { slug: "needs-guards", rules: ["sideways"], run: needsGuards },
   { slug: "question-sections", rules: ["sizes", "sideways"], run: questionSections },
   { slug: "costs", rules: ["sizes", "sideways"], run: costs },
   { slug: "own-words", rules: ["sizes", "sideways"], run: ownWords },

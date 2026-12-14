@@ -1,4 +1,4 @@
-import { ChevronRight, FileDiff, GitCommitHorizontal, MessageCircleQuestion } from "lucide-react";
+import { ChevronRight, FileDiff, GitCommitHorizontal } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -8,19 +8,20 @@ import { Count } from "@/components/ui/count";
 import { PageHeader } from "@/components/ui/page-header";
 import { BlockedHint, Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
-import { isOpen, STATUS_LABEL } from "../core/machines";
+import { isOpen } from "../core/machines";
 import { sectionHeading, type ChainN, type FoldId, type ItemContent, type ItemId, type ItemView, type ReviewView, type UserAction, type StoredImage } from "../core/types";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import type { PageShift } from "./chainPage";
-import { AnswerButton, ChainLayer, CommentsFoot, type ChainHandle } from "./Chains";
+import { ChainLayer, CommentsFoot, type ChainHandle } from "./Chains";
 import { DiveLayer, SectionDives, type DiveHandle } from "./Dives";
 import { Evidence } from "./Evidence";
 import type { Notice } from "./notice";
 import { AddedSections, Diagram, History, Ruling } from "./AddedSections";
+import { NeedsYou, type NeedsHandle } from "./NeedsYou";
 import { PageSection, Points, Prose, Section } from "./page";
 import { pageOf, sectionAttr, type Fold, type OutlineEntry } from "./sections";
-import { DiveMark, STATUS, Tag, type Tone } from "./status";
+import { DiveMark, Tag, type Tone } from "./status";
 import { ClosedThreads, ThreadLine, type Act, type OpenBranchDiff } from "./Threads";
 import { ago } from "./time";
 import { VsCodeIcon } from "./VsCodeIcon";
@@ -263,6 +264,8 @@ export function ItemPage({
   openFolds,
   onFold,
   position,
+  bar,
+  needs,
 }: {
   api: Api;
   review: ReviewView;
@@ -292,12 +295,15 @@ export function ItemPage({
   onFold: (fold: FoldId, open: boolean) => void;
   /** The item's place in the order the user walks the items in, from 0. With In order on that is the reading order. */
   position: number;
+  /** The element over the page scroller the item bar is drawn in, or null before it is. */
+  bar: HTMLElement | null;
+  /** What the `Q` key reaches Needs you through. */
+  needs: Ref<NeedsHandle>;
 }) {
   const c = item.content;
   const { base, tip } = review.review;
   const settled = review.review.settledAt !== null;
   const page = pageOf(item, settled);
-  const chapter = review.chapters.find((ch) => ch.n === c.chapter);
   const open = item.threads.filter((t) => isOpen(t.phase.kind));
   const closed = item.threads.filter((t) => !isOpen(t.phase.kind));
   const changes = new Map(item.files.map((f) => [f.path, f.change]));
@@ -317,7 +323,6 @@ export function ItemPage({
     const both = shot !== undefined && shot.before !== null && shot.after !== null;
     onViewer({ kind: "shot", item: item.id, index, side: both && viewer?.kind === "shot" ? viewer.side : side });
   };
-  const status = STATUS[item.status];
   const written = item.revision.thread === null ? `Written ${ago(item.revision.at, now)}` : `Rewritten by thread ${item.revision.thread}, ${ago(item.revision.at, now)}`;
   const earlier = item.history.length === 0 ? null : `${item.history.length} earlier version${item.history.length === 1 ? "" : "s"}`;
   const chains = useRef<ChainHandle>(null);
@@ -407,15 +412,6 @@ export function ItemPage({
             ))}
 
             <header className="grid min-w-0 gap-2 pb-2" data-item-head>
-              <p className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-fg-muted" data-item-place>
-                <span className="min-w-0 wrap-anywhere">
-                  Chapter {c.chapter}
-                  {chapter === undefined ? "" : ` · ${plainProse(chapter.title)}`} · item {position + 1} of {review.items.length}
-                </span>
-                <Tag tone={item.status === "none" ? "plain" : status.tone} data-status={item.status}>
-                  {STATUS_LABEL[item.status]}
-                </Tag>
-              </p>
               <div className="flex min-w-0 items-start gap-4">
                 <div className="min-w-0 flex-1">
                   <PageHeader heading={<Prose text={c.title} />} />
@@ -454,21 +450,7 @@ export function ItemPage({
               onDiff={openDiff}
             />
 
-            {page.needs !== null && (
-              <PageSection heading={sectionHeading("needs", c.sections)} tone="accent" icon={<MessageCircleQuestion aria-hidden className="size-4 shrink-0 text-accent" />} {...sectionAttr("needs")}>
-                <ul className="grid min-w-0 gap-3 empty:hidden">
-                  {page.needs.map((question, i) => (
-                    <li key={i} className="flex min-w-0 items-start gap-3" data-question={i}>
-                      <p className="max-w-measure min-w-0 flex-1 text-lg/relaxed font-medium wrap-anywhere">
-                        <Prose text={question} />
-                      </p>
-                      <AnswerButton question={question} />
-                    </li>
-                  ))}
-                </ul>
-                <SectionDives section="needs" />
-              </PageSection>
-            )}
+            <NeedsYou review={review} item={item} position={position} bar={bar} needs={needs} onChain={(n) => onChain(item.id, n)} />
 
             <AddedSections added={page.added} at={{ api, item, base, tip, costs: page.costs.shown }} />
 

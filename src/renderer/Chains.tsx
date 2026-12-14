@@ -1,5 +1,5 @@
-import { Check, ChevronDown, GitCommitHorizontal, MessageSquarePlus, PenLine, Reply, Sparkles, X } from "lucide-react";
-import { createContext, useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useReducer, useRef, useState, type ComponentProps, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactElement, type ReactNode, type Ref } from "react";
+import { Check, ChevronDown, GitCommitHorizontal, PenLine, Reply, Sparkles, X } from "lucide-react";
+import { createContext, useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore, type ComponentProps, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactElement, type ReactNode, type Ref } from "react";
 import { Button } from "@/components/ui/button";
 import { SubmitKey } from "@/components/ui/kbd";
 import { Spinner } from "@/components/ui/spinner";
@@ -9,7 +9,7 @@ import { Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import { cn } from "cn";
 import { CHAIN_STATE_LABEL } from "../core/machines";
-import { type AddedSection, type ChainAnchor, type ChainEntry, type ChainN, type ChainView, type DisposableThread, type ItemId, type ItemView, type ReviewView, type RoundN, type SectionId, type UserAction } from "../core/types";
+import { type AddedSection, type ChainAnchor, type ChainEntry, type ChainN, type ChainView, type DisposableThread, type ItemId, type ItemView, type ReviewId, type ReviewView, type RoundN, type SectionId, type UserAction } from "../core/types";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import { commentDraftsOf } from "./chainDrafts";
@@ -57,6 +57,7 @@ import {
 } from "./chainPage";
 import { FromDiff, inView, LineIcon, NO_WORDS, OpenInT3, paint, placeUnder, SectionDives, TONE, useCaret, useLeft, useSeconds, where, type Place } from "./Dives";
 import { quoteLine, type PhaseLine } from "./divePage";
+import { questionAnchor } from "./needsPage";
 import { useSay } from "./hooks";
 import { Markdown } from "./Markdown";
 import { failedTitle, NEWS_MS, type Notice } from "./notice";
@@ -112,8 +113,6 @@ type Chains = {
   readonly retryAsk: (n: ChainN) => Promise<boolean>;
   /** Starts a chain's disposable thread again on the chain so far, after a start that failed. */
   readonly retryDiscuss: (n: ChainN) => Promise<boolean>;
-  /** Opens the comment box at a question of Needs you, quoting it. Null on the overview, which has no questions. */
-  readonly answer: ((question: string, from: HTMLElement) => void) | null;
   readonly openItem: (item: ItemId) => void;
 };
 
@@ -147,7 +146,7 @@ async function beginChain(host: ChainHost, about: ChainAnchor, text: string, as:
 
 /**
  * What a chain's boxes and buttons do, the same on an item's page and on the overview. The item's layer adds where the
- * focus goes when a card in the margin folds, and Answer.
+ * focus goes when a card in the margin folds.
  */
 function chainActions(host: ChainHost): Chains {
   const { review, act, tell, say } = host;
@@ -180,23 +179,47 @@ function chainActions(host: ChainHost): Chains {
       if (done) say(addedLine("discuss", ""));
       return done;
     },
-    answer: null,
     openItem: host.openItem,
   };
 }
 
-/** The page's record of where each box's words stand with the server, which `Chains.sent` reads. */
-function useSends(): Pick<Chains, "sent" | "setSent"> {
-  const [sent, setAll] = useState<ReadonlyMap<string, Sent>>(() => new Map());
+/** Where each box's words stand with the server, for one review, and what redraws once that changes. */
+type Sends = { all: ReadonlyMap<string, Sent>; readonly listeners: Set<() => void> };
+const SENDS = new Map<ReviewId, Sends>();
+const sendsOf = (review: ReviewId): Sends => {
+  const known = SENDS.get(review);
+  if (known !== undefined) return known;
+  const made: Sends = { all: new Map(), listeners: new Set() };
+  SENDS.set(review, made);
+  return made;
+};
+
+/**
+ * The window's record of where each box's words stand with the server, for one review, which `Chains.sent` reads. It
+ * lives as long as the window, as the drafts do, so a box drawn again on another visit to its item, or after the panel
+ * opened or closed, takes no second send of words still on their way and still shows why the server refused them.
+ */
+function useSends(review: ReviewId): Pick<Chains, "sent" | "setSent"> {
+  const sends = sendsOf(review);
+  const sent = useSyncExternalStore(
+    useCallback(
+      (redraw: () => void) => {
+        sends.listeners.add(redraw);
+        return () => sends.listeners.delete(redraw);
+      },
+      [sends],
+    ),
+    () => sends.all,
+  );
   const setSent = useCallback(
-    (key: string, to: Sent | null) =>
-      setAll((all) => {
-        const next = new Map(all);
-        if (to === null) next.delete(key);
-        else next.set(key, to);
-        return next;
-      }),
-    [],
+    (key: string, to: Sent | null) => {
+      const next = new Map(sends.all);
+      if (to === null) next.delete(key);
+      else next.set(key, to);
+      sends.all = next;
+      for (const redraw of sends.listeners) redraw();
+    },
+    [sends],
   );
   return { sent, setSent };
 }
@@ -227,6 +250,10 @@ function WordsBox({
   grows = false,
   thread = null,
   conversation = false,
+  reveal = false,
+  hint = null,
+  describedBy,
+  onEscape,
 }: {
   draft: DraftFor;
   confirm: (text: string, as: Press) => Promise<Refusal | null>;
@@ -249,12 +276,24 @@ function WordsBox({
    * with a line beside the buttons that says what the two confirms do, or that its words are on their way.
    */
   conversation?: boolean;
+  /**
+   * The box under a question of Needs you, which starts one line tall and shows its buttons and its line only once it has
+   * the focus or holds words, so a card of questions reads as the questions until the user answers one.
+   */
+  reveal?: boolean;
+  /** A line over the buttons that says what the confirms do, which reads "Sending your words" while they are on their way. */
+  hint?: string | null;
+  /** The element that says what the words answer, such as the question over the box. */
+  describedBy?: string;
+  /** Esc in the box, which leaves it with its words kept and goes no further, so the viewer stays open. */
+  onEscape?: () => void;
 }) {
   const chains = useContext(ChainContext);
   const key = draftKey(draft);
   const line = useId();
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const words = useRef<HTMLTextAreaElement | null>(null);
+  const [inside, setInside] = useState(false);
   if (chains === null) return null;
   const text = chains.drafts.get(key) ?? "";
   const sent = chains.sent.get(key);
@@ -326,7 +365,10 @@ function WordsBox({
       )}
     </>
   );
-  return (
+  const hintLine = hint ?? (conversation ? BOX_HINT : null);
+  const shown = !reveal || inside || text !== "" || sent !== undefined;
+  const described = [describedBy, hintLine === null ? undefined : line].filter((id) => id !== undefined).join(" ") || undefined;
+  const body = (
     <>
       <div className="grid min-w-0 gap-1.5">
         {refused !== null && (
@@ -349,7 +391,7 @@ function WordsBox({
           rows={grows ? 1 : 2}
           readOnly={sending}
           aria-busy={sending || undefined}
-          aria-describedby={conversation ? line : undefined}
+          aria-describedby={described}
           className={cn("max-h-shot resize-none overflow-y-auto", sending && "text-fg-muted", grows && "min-h-0 not-placeholder-shown:min-h-16 focus:min-h-16", conversation && "min-h-12 border-0 bg-transparent px-1 py-1 md:text-base")}
           data-chain-words
         />
@@ -357,11 +399,11 @@ function WordsBox({
       {footer ? (
         <PopoverFooter lead={discuss}>{buttons}</PopoverFooter>
       ) : (
-        <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
-          {conversation && (
-            <p id={line} className="flex min-w-0 flex-1 items-center gap-1.5 text-xs text-fg-muted" data-comments-hint>
+        <div className={cn("flex min-w-0 flex-wrap items-center justify-end gap-1.5", !shown && "hidden")} data-box-buttons>
+          {hintLine !== null && (
+            <p id={line} className={cn("flex min-w-0 items-center gap-1.5 text-xs text-fg-muted", reveal ? "w-full" : "flex-1")} {...(conversation ? { "data-comments-hint": "" } : { "data-box-hint": "" })}>
               {sending && <Spinner aria-hidden className="size-3.5 shrink-0" />}
-              {sending ? BOX_SENDING : BOX_HINT}
+              {sending ? BOX_SENDING : hintLine}
             </p>
           )}
           {discuss}
@@ -369,6 +411,25 @@ function WordsBox({
         </div>
       )}
     </>
+  );
+  if (!reveal) return body;
+  return (
+    <div
+      className="grid min-w-0 gap-2"
+      onFocus={() => setInside(true)}
+      onBlur={(e) => {
+        if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) setInside(false);
+      }}
+      onKeyDown={(e) => {
+        if (e.key !== "Escape" || onEscape === undefined) return;
+        e.stopPropagation();
+        e.preventDefault();
+        onEscape();
+      }}
+      data-box-open={shown || undefined}
+    >
+      {body}
+    </div>
   );
 }
 
@@ -383,8 +444,8 @@ const onEscape = (close: () => void) => (e: KeyboardEvent<HTMLElement>) => {
 type Box = { readonly id: number; readonly about: SelectionAnchor; readonly at: Place; readonly surface: HTMLElement | null; readonly back: HTMLElement | null };
 
 /**
- * The box a comment starts in, at the selection or the question it quotes. It is a dialog that is not modal, named
- * Comment and described by the quote. Esc, the tuck button and a press outside tuck it away, and its words wait.
+ * The box a comment starts in, at the selection it quotes. It is a dialog that is not modal, named Comment and
+ * described by the quote. Esc, the tuck button and a press outside tuck it away, and its words wait.
  */
 function CommentBox({ open, onConfirm, onTuck }: { open: Box; onConfirm: (text: string, as: Press) => Promise<Refusal | null>; onTuck: () => void }) {
   const id = useId();
@@ -651,7 +712,7 @@ function Entry({ entry, note = null, answers = null, quote = null, round = null 
 /** The note an Ask carries while the app sends it, or once T3 refused it. */
 const noteOf = (chain: ChainView, entry: ChainEntry): string | null => (entry.kind === "ask" ? askNote(entry, chain.ask?.status ?? null) : null);
 
-/** What a chain on a selection quotes, inside its first bubble: the place in the diff, and the words, under "The agent's question" for an Answer. */
+/** What a chain on a selection quotes, inside its first bubble: the place in the diff, and the words, under "The agent's question" for an answer from the box under a Needs you question. */
 function ChainQuote({ anchor }: { anchor: ChainAnchor }) {
   if (aboutWhole(anchor)) return null;
   return (
@@ -1125,7 +1186,7 @@ export function ReviewComments({
 }) {
   const frame = useRef<HTMLDivElement>(null);
   const [say, live] = useSay("data-chain-live");
-  const sends = useSends();
+  const sends = useSends(review.review.id);
   const chains = chainActions({ api, review, act, tell, refresh, say, layout: () => "markers", openItem: onItem, sections: null, sends, showNotice });
   useReplyNews(review.chains, (chain) => inView(frame.current?.querySelector(commentsCardOf(chain.n))), () => "markers", say, showNotice, onShow);
   useLayoutEffect(() => {
@@ -1147,16 +1208,33 @@ export function ReviewComments({
   );
 }
 
-/** Answer on a question of Needs you, which opens the comment box quoting it. A settled review has none. */
-export function AnswerButton({ question }: { question: string }) {
+/** What the box under a question says of its two confirms, and that the user's approval of the item stays as it is. */
+export const QUESTION_HINT = "Ask (Alt+Enter) is answered here. Request change (Ctrl+Enter) joins the open round. Your approval stays.";
+
+/**
+ * The box under a question of Needs you, in the question's own card. Its words start a chain that quotes the question
+ * whole, as a comment box on its words would, with Discuss in T3, Ask and Request change. It starts one line tall and
+ * shows its buttons once it has the focus or holds words. Its words are kept for the review under the question, so they
+ * wait through a move to another item, the panel opening or closing, and a refusal, and words on their way take no
+ * second send. Esc leaves the box and keeps its words. A settled review has none.
+ */
+export function QuestionBox({ item, question, describedBy, onLeave }: { item: ItemId; question: string; describedBy: string; onLeave: () => void }) {
   const chains = useContext(ChainContext);
-  const answer = chains?.answer ?? null;
-  if (chains === null || chains.settled || answer === null) return null;
+  if (chains === null || chains.settled) return null;
+  const about = questionAnchor(item, question);
   return (
-    <Button variant="ghost" size="xs" aria-label={`Answer: ${plainProse(question)}`} aria-haspopup="dialog" onClick={(e) => answer(question, e.currentTarget)} data-answer>
-      <MessageSquarePlus aria-hidden />
-      Answer
-    </Button>
+    <WordsBox
+      draft={about}
+      confirm={(text, as) => chains.start(about, text, as)}
+      label="Your answer"
+      placeholder="Answer, or ask about it"
+      chips={false}
+      grows
+      reveal
+      hint={QUESTION_HINT}
+      describedBy={describedBy}
+      onEscape={onLeave}
+    />
   );
 }
 
@@ -1244,8 +1322,8 @@ export type ChainHandle = { comment(from: Commenting): void };
  * Everything about an item's comment chains that no one section owns: the comment box, each chain on a selection, and
  * what a screen reader is told. A column with room for the margin right of the page shows each such chain there as its
  * card, folded to a marker while approved. A narrower one gives each a marker in the strip down the content's right
- * edge, which opens its card over the content. Comments and Answer draw themselves through `CommentsFoot` and
- * `AnswerButton`.
+ * edge, which opens its card over the content. Comments and the box under each question of Needs you draw themselves
+ * through `CommentsFoot` and `QuestionBox`.
  */
 export function ChainLayer({
   api,
@@ -1304,7 +1382,7 @@ export function ChainLayer({
   const [placed, setPlaced] = useState<Placed>({ layout: "markers", spots: new Map(), opened: null });
   const { layout, spots } = placed;
   const [say, live] = useSay("data-chain-live");
-  const sends = useSends();
+  const sends = useSends(review.review.id);
   /** The chain in the margin or under Comments on its way into view. */
   const [showing, setShowing] = useState<ChainN | null>(null);
   const ids = useRef(0);
@@ -1409,10 +1487,6 @@ export function ChainLayer({
       const done = await shared.retry(round, n);
       if (!done && folds) focusNext.current = null;
       return done;
-    },
-    answer: (question, from) => {
-      const row = from.closest("[data-question]") ?? from;
-      openBox({ kind: "section", item: item.id, section: "needs", quote: plainProse(question) }, row.getBoundingClientRect(), null, null, from);
     },
   };
 

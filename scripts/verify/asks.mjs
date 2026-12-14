@@ -103,7 +103,8 @@ export async function askSteps({ app, page, t3, seed, env, shot, say, at, same, 
   // The buttons turn on as the first word is typed, and fade in as they do.
   await box.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished.catch(() => undefined))));
   await shot("ask-box");
-  await page.keyboard.press("Control+a");
+  // Select all is Meta+A on a Mac and Ctrl+A elsewhere.
+  await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.press("Delete");
   await say("a comment box shows Ask with Alt+Enter beside Request change with Ctrl+Enter");
 

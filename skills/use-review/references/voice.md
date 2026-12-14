@@ -9,7 +9,7 @@ The item page reads from the top in this order. The rest of the item waits in Al
 1. What it does, which is the `summary`.
 2. Why it is done this way, which is the `why`.
 3. Evidence, which leads with the kind `evidenceLead` names: the first screenshot pair or the `noShots` reason, the steps, or the file whose code or test shows the change.
-4. Needs you, which lists every question in `open` with an Answer button.
+4. Needs you, which lists every question in `open` with a box under each for the user's answer. The bar over the page counts the questions, and a reply never lowers the count.
 
 Order the item for that page:
 
