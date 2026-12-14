@@ -50,7 +50,8 @@ const PAGE_SECTION_TONE = {
 
 /**
  * A named block of an item page: its heading, numbered on the three blocks every item has, over a rule, then its body.
- * `tag` sits right after the heading, as "Added by the agent" does, and `meta` at the heading's end in small print. The heading takes the focus when the dive the user removed was the
+ * `tag` sits right after the heading, as "Added by the agent" does, and `meta` at the heading's end in small print, or under
+ * the heading where the column has no room for both. The heading takes the focus when the dive the user removed was the
  * last thing in the block, so it can hold the focus without a key reaching it.
  */
 export function PageSection({
@@ -73,18 +74,24 @@ export function PageSection({
 } & { [attr: `data-${string}`]: unknown }) {
   return (
     <section className={cn("grid min-w-0 gap-4 rounded-lg px-5 pt-4 pb-5", PAGE_SECTION_TONE[tone])} {...data}>
-      <div className={cn("flex min-w-0 items-center gap-3 border-b pb-3", tone === "accent" ? "border-accent" : "border-border")}>
-        {n !== undefined && (
-          <span aria-hidden className="grid size-5 shrink-0 place-items-center rounded-full bg-fg text-xs font-semibold text-canvas">
-            {n}
+      <div className={cn("flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 border-b pb-3", tone === "accent" ? "border-accent" : "border-border")}>
+        <div className="flex min-w-fit grow basis-0 items-center gap-3" data-section-title>
+          {n !== undefined && (
+            <span aria-hidden className="grid size-5 shrink-0 place-items-center rounded-full bg-fg text-xs font-semibold text-canvas">
+              {n}
+            </span>
+          )}
+          {icon}
+          <h2 className={cn("min-w-0 rounded-sm text-lg font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring", tone === "quiet" && "text-fg-muted")} tabIndex={-1} data-section-heading>
+            {heading}
+          </h2>
+          {tag}
+        </div>
+        {meta !== undefined && (
+          <span className="min-w-0 text-xs text-fg-muted" data-section-meta>
+            {meta}
           </span>
         )}
-        {icon}
-        <h2 className={cn("min-w-0 rounded-sm text-lg font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring", tone === "quiet" && "text-fg-muted")} tabIndex={-1} data-section-heading>
-          {heading}
-        </h2>
-        {tag}
-        {meta !== undefined && <span className="ml-auto shrink-0 text-xs text-fg-muted">{meta}</span>}
       </div>
       {children}
     </section>

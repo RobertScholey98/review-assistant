@@ -70,6 +70,8 @@
   --spacing-measure: 54ch;
   /* The outline of an item page's blocks, left of the blocks inside the page's column. */
   --spacing-outline: 148px;
+  /* The least a file's path takes in its row of The files before what shows it and Full diff move under it. */
+  --spacing-path: 160px;
   --container-xs: 20rem;
   --container-sm: 24rem;
   --container-md: 28rem;

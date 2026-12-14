@@ -153,32 +153,34 @@ function FileLine({ row, base, gitLine, open, onOpen, viewing, onDiff }: { row: 
   const body = useId();
   return (
     <li className="grid min-w-0 gap-1 border-t border-border py-3 first:border-t-0 first:pt-0 last:pb-0" data-file={row.path} data-file-row={open ? "open" : "shut"}>
-      <div className="flex min-w-0 items-center gap-3">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
         {opens ? (
           <button
             type="button"
             aria-expanded={open}
             aria-controls={open ? body : undefined}
             onClick={() => onOpen(!open)}
-            className="group/row flex min-w-0 flex-1 items-center gap-1.5 rounded-sm text-left outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring"
+            className="group/row flex min-w-path grow basis-0 items-center gap-1.5 rounded-sm text-left outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring"
             data-file-toggle
           >
             <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-fg-muted transition-transform", open && "rotate-90")} />
             <PathText path={row.path} className="font-semibold" />
           </button>
         ) : (
-          <span className="flex min-w-0 flex-1 items-center gap-1.5">
+          <span className="flex min-w-path grow basis-0 items-center gap-1.5">
             <span aria-hidden className="size-3.5 shrink-0" />
             <PathText path={row.path} className="font-semibold" />
           </span>
         )}
-        {row.change !== null ? <Lines change={row.change} /> : row.listed && gitLine && <span className="shrink-0 text-xs text-fg-muted">No longer changed</span>}
-        <Tag tone={row.shownBy === null ? "warning" : "plain"}>{row.shownBy === null ? "no evidence shown" : `shown by ${row.shownBy}`}</Tag>
-        {row.change !== null && (
-          <Button size="xs" aria-pressed={viewing} aria-label={`Full diff of ${row.path}`} onClick={(e) => onDiff(row.path, e.currentTarget)} data-diff-open={row.path}>
-            Full diff
-          </Button>
-        )}
+        <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1" data-file-aside>
+          {row.change !== null ? <Lines change={row.change} /> : row.listed && gitLine && <span className="shrink-0 text-xs text-fg-muted">No longer changed</span>}
+          <Tag tone={row.shownBy === null ? "warning" : "plain"}>{row.shownBy === null ? "no evidence shown" : `shown by ${row.shownBy}`}</Tag>
+          {row.change !== null && (
+            <Button size="xs" aria-pressed={viewing} aria-label={`Full diff of ${row.path}`} onClick={(e) => onDiff(row.path, e.currentTarget)} data-diff-open={row.path}>
+              Full diff
+            </Button>
+          )}
+        </div>
       </div>
       {row.note !== null && (
         <p className="pl-5 text-xs text-fg-muted wrap-anywhere" data-file-note>

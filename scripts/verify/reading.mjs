@@ -1800,7 +1800,50 @@ async function needsJump(w) {
   return { ...m, kept: { before, after }, landed: landed.top, label, bar: fits };
 }
 
-/** Q in a column the viewer narrows: the bar keeps its status and its count whole, and Back gives way first. */
+/** Whether two boxes share any area. */
+const overlaps = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+
+/** Evidence's heading row: the heading whole and clear of its line, both inside the row. */
+const evidenceHeadFits = (page) =>
+  page.locator('[data-item-page] [data-section="evidence"] > div:first-child').evaluate((head) => {
+    const box = head.getBoundingClientRect();
+    const heading = head.querySelector("[data-section-heading]");
+    const meta = head.querySelector("[data-section-meta]");
+    const r = (el) => el.getBoundingClientRect().toJSON();
+    return {
+      width: Math.round(box.width),
+      heading: r(heading),
+      meta: meta === null ? null : r(meta),
+      cut: heading.scrollWidth > heading.clientWidth + 1,
+      outside: [heading, meta].filter((el) => el !== null && (el.getBoundingClientRect().left < box.left - 0.5 || el.getBoundingClientRect().right > box.right + 0.5)).map((el) => Object.keys(el.dataset)[0]),
+    };
+  });
+
+/** Each row of The files: the room its path has and the path's lines, and whether what sits beside or under it overlaps it or leaves the row. */
+const fileRowsFit = (page) =>
+  page.locator('[data-item-page] [data-section="evidence"] [data-file]').evaluateAll((rows) =>
+    rows.map((row) => {
+      const head = row.firstElementChild;
+      const box = head.getBoundingClientRect();
+      const room = head.firstElementChild;
+      const path = room.lastElementChild;
+      const p = path.getBoundingClientRect();
+      const parts = [...head.querySelector("[data-file-aside]").children].map((el) => el.getBoundingClientRect());
+      const lineHeight = parseFloat(getComputedStyle(path).lineHeight);
+      return {
+        file: row.dataset.file,
+        width: Math.round(room.getBoundingClientRect().width),
+        row: Math.round(box.width),
+        aside: Math.round(head.querySelector("[data-file-aside]").getBoundingClientRect().width),
+        under: parts.every((q) => q.top >= p.bottom - 0.5),
+        lines: Math.round(p.height / lineHeight),
+        over: parts.some((q) => q.left < p.right - 0.5 && p.left < q.right - 0.5 && q.top < p.bottom - 0.5 && p.top < q.bottom - 0.5),
+        outside: parts.some((q) => q.left < box.left - 0.5 || q.right > box.right + 0.5),
+      };
+    }),
+  );
+
+/** Q in a column the viewer narrows: the bar keeps its status and its count whole, and Back gives way first. Evidence's heading and its line stay apart, and each file's path keeps its room, with what shows it and Full diff under it when the row is short of room. */
 async function needsNarrow(w) {
   const page = w.page;
   await w.openItem(QUESTION);
@@ -1814,8 +1857,19 @@ async function needsNarrow(w) {
   await w.settled();
   const fits = await barFits(page);
   needFits(fits, "after Q in a narrowed column");
+  const head = await evidenceHeadFits(page);
+  need(head.meta !== null && !head.cut && head.outside.length === 0 && !overlaps(head.heading, head.meta), `Evidence's heading row in a narrowed column ${JSON.stringify(head)}`);
+  const files = await fileRowsFit(page);
+  need(files.length > 0, "The files has no rows in a narrowed column");
+  for (const row of files) need(row.width >= 160 && row.lines <= 2 && !row.over && !row.outside, `the row of ${row.file} in a narrowed column ${JSON.stringify(row)}`);
   const m = await w.measure();
-  return { ...m, bar: fits };
+  await w.shot();
+  for (const [part, name] of [['[data-section="evidence"] > div:first-child', "needs-narrow-evidence"], ['[data-section="files"]', "needs-narrow-files"]]) {
+    const el = page.locator(`[data-item-page] ${part}`);
+    await el.evaluate((e) => e.scrollIntoView({ block: "center" }));
+    await el.screenshot({ path: join(out, `${name}.png`) });
+  }
+  return { ...m, bar: fits, evidence: { head: { width: head.width, wrapped: head.meta.top >= head.heading.bottom - 0.5 }, files } };
 }
 
 /** Dismiss with words in the box: one line that says the draft is kept, the count marked, and Q opening it again. */
