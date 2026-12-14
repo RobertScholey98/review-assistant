@@ -1,5 +1,5 @@
-import { Check, CornerUpLeft, MessageCircleQuestion, X } from "lucide-react";
-import { useImperativeHandle, useLayoutEffect, useReducer, useRef, useState, type ReactNode, type Ref } from "react";
+import { Check, CornerUpLeft, MessageCircleQuestion, TriangleAlert, X } from "lucide-react";
+import { useEffect, useImperativeHandle, useLayoutEffect, useReducer, useRef, useState, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -12,9 +12,9 @@ import { draftKey } from "./chainPage";
 import { commentDraftsOf } from "./chainDrafts";
 import { QuestionBox } from "./Chains";
 import { SectionDives } from "./Dives";
-import { chainsOnQuestion, dismissedLine, isDismissed, jumpTarget, needsChip, placeAt, questionAnchor, questionsOf, questionStatus, scrollBackBy, setDismissed, type Block, type ReadingPlace } from "./needsPage";
+import { chainsOnQuestion, dismissedLine, isDismissed, jumpTarget, needsChip, placeAt, placeOnJump, questionAnchor, questionsOf, questionStatus, scrollBackBy, setDismissed, type ReadingPlace, type Spot } from "./needsPage";
 import { Prose } from "./page";
-import { plainHeading, sectionAttr } from "./sections";
+import { IN_FILE_ROWS, plainHeading, sectionAttr } from "./sections";
 import { STATUS, Tag } from "./status";
 
 /** What the `Q` key reaches Needs you through: a jump to the first question no chain answers, true when the item asks one. */
@@ -26,8 +26,8 @@ const ROOM = 12;
 /** How long a question a jump lands on is ringed, as a dive that lands is (`landed-flash`). */
 const FLASH_MS = 2400;
 
-/** The blocks a reading place can name: the head, every section, Also on file and Comments. */
-const BLOCKS = ["[data-item-head]", "[data-section]", "[data-on-file]", "[data-comments]"] as const;
+/** The elements of the page a reading place can be at, from a block down to one picture pair, file, excerpt or test. */
+const ANCHORS = ["[data-item-head]", "[data-section]", "[data-on-file]", "[data-comments]", "[data-shot]", "[data-file]", "[data-excerpt]", "[data-test]"].join(", ");
 
 /** A block's name as Back says it: the section's heading, or the block's own name. */
 function blockLabel(el: Element, item: ItemView): string {
@@ -38,23 +38,69 @@ function blockLabel(el: Element, item: ItemView): string {
   return id === null ? "Threads" : plainHeading(id, item.content.sections);
 }
 
-/** The blocks of the page as they lie now, those laid out, each with which match of its selector it is. */
-function blocksOf(scroller: HTMLElement, item: ItemView): Block[] {
-  const page = scroller.querySelector("[data-item-page]");
-  if (page === null) return [];
-  return BLOCKS.flatMap((target) =>
-    [...page.querySelectorAll(target)].flatMap((el, nth) => {
-      const box = el.getBoundingClientRect();
-      return box.height === 0 || el.closest('[data-section="needs"]') !== null ? [] : [{ target, nth, label: blockLabel(el, item), top: box.top, height: box.height }];
-    }),
-  );
+/** The step an element of the page is, without its place: its selector, its name, and whether it scales. Null for one Back reads through. */
+function anchorOf(el: Element, item: ItemView): { readonly sel: string; readonly label: string | null; readonly scales: boolean | null } | null {
+  const attr = (name: string) => CSS.escape(el.getAttribute(name) ?? "");
+  if (el.matches("[data-item-head], [data-on-file], [data-comments]")) return { sel: ["[data-item-head]", "[data-on-file]", "[data-comments]"].find((sel) => el.matches(sel)) ?? "", label: blockLabel(el, item), scales: el.matches("[data-item-head]") };
+  if (el.matches("[data-section]")) {
+    const id = parseSectionId(el.getAttribute("data-section") ?? "");
+    // The holders of a file's excerpts or tests, and of their dives, are many under one id, so Back reads through them.
+    if (id !== null && (IN_FILE_ROWS as readonly string[]).includes(id)) return null;
+    // A section scales while it holds nothing Back can be at, and Threads never, since a thread's line grows with it.
+    return { sel: `[data-section="${attr("data-section")}"]`, label: blockLabel(el, item), scales: id === null ? false : null };
+  }
+  if (el.matches("[data-shot]")) return { sel: `[data-shot="${attr("data-shot")}"]`, label: null, scales: true };
+  // A file's row grows with the excerpts and tests it opens on, so it never scales.
+  if (el.matches("[data-file]")) return { sel: `[data-file="${attr("data-file")}"]`, label: null, scales: false };
+  if (el.matches("[data-excerpt]")) return { sel: "[data-excerpt]", label: null, scales: true };
+  if (el.matches("[data-test]")) return { sel: `[data-test="${attr("data-test")}"]`, label: null, scales: true };
+  return null;
+}
+
+/**
+ * The places the page could be read at as it lies now, those laid out, each with the elements inside it, in page order.
+ * Needs you is one, marked to skip, with nothing inside. `els` gives each spot's element, which Back tries first.
+ */
+function spotsOf(page: Element, item: ItemView): { readonly spots: Spot[]; readonly els: Map<Spot, HTMLElement> } {
+  const els = new Map<Spot, HTMLElement>();
+  const under = (el: Element, parent: Element): Spot[] =>
+    [...el.children].flatMap((child): Spot[] => {
+      if (!(child instanceof HTMLElement) || child.getClientRects().length === 0) return [];
+      const anchor = child.matches(ANCHORS) ? anchorOf(child, item) : null;
+      if (anchor === null) return under(child, parent);
+      const box = child.getBoundingClientRect();
+      const nth = [...parent.querySelectorAll(anchor.sel)].indexOf(child);
+      const needs = child.matches('[data-section="needs"]');
+      const inner = needs ? [] : under(child, child).toSorted((a, b) => a.top - b.top);
+      const spot: Spot = { sel: anchor.sel, nth, label: anchor.label, scales: anchor.scales ?? inner.length === 0, top: box.top, height: box.height, inner, ...(needs ? { skip: true } : {}) };
+      els.set(spot, child);
+      return [spot];
+    });
+  return { spots: under(page, page).toSorted((a, b) => a.top - b.top), els };
 }
 
 const lineOf = (scroller: HTMLElement): number => scroller.getBoundingClientRect().top + LINE;
 const motion = (): ScrollBehavior => (matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth");
 
-/** Where the user left the page for the questions, and what had the focus then. */
-type Return = ReadingPlace & { readonly focus: HTMLElement | null };
+/**
+ * Where the user left the page for the questions: the place, the element each step found then, the scroller, and what
+ * had the focus. The scroller is kept since Needs you may be gone by Back, once the author took every question away.
+ */
+type Return = ReadingPlace & { readonly els: readonly (HTMLElement | null)[]; readonly scroller: HTMLElement; readonly focus: HTMLElement | null };
+
+/** Finds each step of a place again, inside the one before, the element it found then first while it still stands there, up to the first that is gone. */
+function findSteps(page: Element, back: Return): HTMLElement[] {
+  const found: HTMLElement[] = [];
+  let parent: Element = page;
+  for (const [k, step] of back.steps.entries()) {
+    const kept = back.els[k];
+    const el = kept != null && kept.isConnected && parent.contains(kept) && kept.matches(step.sel) ? kept : (parent.querySelectorAll<HTMLElement>(step.sel)[step.nth] ?? null);
+    if (el === null || el.getClientRects().length === 0) break;
+    found.push(el);
+    parent = el;
+  }
+  return found;
+}
 
 /** A question the page is about to take the user to once it draws it, and how it brings the question into view. */
 type Going = { readonly i: number; readonly scroll: "top" | "nearest" };
@@ -100,7 +146,18 @@ export function NeedsYou({
   const going = useRef<(Going & { readonly item: string }) | null>(null);
   const focusShow = useRef(false);
   const card = useRef<HTMLElement | null>(null);
+  /** Where the last jump left the scroller, so a second Q with the page still there keeps the place Back holds. */
+  const landed = useRef<number | null>(null);
+  /** The question ringed now and the timer that takes its ring away, which a jump that comes sooner clears first. */
+  const flash = useRef<{ readonly li: HTMLElement; readonly timer: number } | null>(null);
   const scrollerOf = () => card.current?.closest<HTMLElement>("[data-page-scroll]") ?? null;
+  const unflash = () => {
+    if (flash.current === null) return;
+    clearTimeout(flash.current.timer);
+    flash.current.li.classList.remove("landed-flash");
+    flash.current = null;
+  };
+  useEffect(() => unflash, []);
 
   const goTo = (scroll: Going["scroll"]) => {
     const target = jumpTarget(questions);
@@ -111,36 +168,62 @@ export function NeedsYou({
     return true;
   };
 
+  /**
+   * Keeps where the user is reading before a jump: each fresh jump keeps the latest place, so Back follows a user who
+   * read on elsewhere since the last. A jump from Needs you itself, or from where the last jump left the page, keeps
+   * the place Back holds already, and makes none up.
+   */
+  const keepPlace = (scroller: HTMLElement) => {
+    const still = back !== null && landed.current !== null && Math.abs(scroller.scrollTop - landed.current) < 2;
+    const page = still ? null : scroller.querySelector("[data-item-page]");
+    const found = page == null ? null : placeFrom(scroller, page);
+    const next = placeOnJump(back, found);
+    if (next !== back) setRet(next);
+  };
+  const placeFrom = (scroller: HTMLElement, page: Element): Return | null => {
+    const { spots, els } = spotsOf(page, item);
+    const place = placeAt(item.id, spots, lineOf(scroller));
+    if (place === null) return null;
+    // The element each step found, by walking the same way down the spots the place took.
+    const found: (HTMLElement | null)[] = [];
+    let level: readonly Spot[] = spots;
+    for (const step of place.steps) {
+      const spot = level.find((s) => s.sel === step.sel && s.nth === step.nth);
+      found.push(spot === undefined ? null : (els.get(spot) ?? null));
+      level = spot?.inner ?? [];
+    }
+    const active = document.activeElement;
+    const held = active instanceof HTMLElement && scroller.contains(active) && active.closest('[data-section="needs"]') === null ? active : null;
+    return { ...place, els: found, scroller, focus: held };
+  };
+
   const jump = (): boolean => {
     if (questions.length === 0) return false;
     const scroller = scrollerOf();
-    if (back === null && scroller !== null) {
-      const place = placeAt(item.id, blocksOf(scroller, item), lineOf(scroller));
-      const held = document.activeElement instanceof HTMLElement && scroller.contains(document.activeElement) && document.activeElement.closest('[data-section="needs"]') === null ? document.activeElement : null;
-      if (place !== null) setRet({ ...place, focus: held });
-    }
+    if (scroller !== null) keepPlace(scroller);
     return goTo("top");
   };
   useImperativeHandle(needs, () => ({ jump }));
 
   const goBack = () => {
-    const scroller = scrollerOf();
-    if (back === null || scroller === null) return;
-    const find = () => scroller.querySelector("[data-item-page]")?.querySelectorAll<HTMLElement>(back.target)[back.nth] ?? null;
+    if (back === null) return;
+    const scroller = back.scroller;
+    landed.current = null;
+    setRet(null);
+    const page = scroller.isConnected ? scroller.querySelector("[data-item-page]") : null;
+    if (page === null) return;
     const restore = () => {
-      const block = find();
-      if (block === null) return;
-      const box = block.getBoundingClientRect();
-      const by = scrollBackBy(back, box.top, box.height, lineOf(scroller));
-      if (Math.abs(by) >= 1) scroller.scrollBy({ top: by, behavior: "instant" });
+      const now = findSteps(page, back).map((el) => el.getBoundingClientRect());
+      const by = scrollBackBy(back, now, lineOf(scroller));
+      if (by !== null && Math.abs(by) >= 1) scroller.scrollBy({ top: by, behavior: "instant" });
     };
     restore();
     // A picture that loads or a card that grows can move the page once more before the next paint.
     requestAnimationFrame(restore);
-    const block = find();
-    const focus = back.focus?.isConnected === true && scroller.contains(back.focus) ? back.focus : (block?.querySelector<HTMLElement>("[data-section-heading]") ?? block?.closest("section")?.querySelector<HTMLElement>("[data-section-heading]") ?? null);
+    const at = findSteps(page, back).at(-1) ?? null;
+    const heading = at?.querySelector<HTMLElement>("[data-section-heading], [data-fold-toggle]") ?? at?.closest("section")?.querySelector<HTMLElement>("[data-section-heading]") ?? null;
+    const focus = back.focus?.isConnected === true && scroller.contains(back.focus) ? back.focus : heading;
     (focus ?? bar?.querySelector<HTMLElement>("[data-needs-chip]"))?.focus({ preventScroll: true });
-    setRet(null);
   };
 
   // The question a jump or Show goes to takes the caret, or the card's heading on a settled review, once it is drawn.
@@ -158,10 +241,14 @@ export function NeedsYou({
         const view = scroller.getBoundingClientRect();
         const into = to.scroll === "top" && section.getBoundingClientRect().height + ROOM * 2 <= view.height ? section : li;
         const box = into.getBoundingClientRect();
-        if (to.scroll === "top") scroller.scrollTo({ top: Math.max(0, box.top - view.top + scroller.scrollTop - ROOM), behavior: motion() });
-        else if (box.top < view.top || box.bottom > view.bottom) li.scrollIntoView({ block: "nearest", behavior: motion() });
+        if (to.scroll === "top") {
+          const top = Math.min(Math.max(0, box.top - view.top + scroller.scrollTop - ROOM), scroller.scrollHeight - scroller.clientHeight);
+          landed.current = top;
+          scroller.scrollTo({ top, behavior: motion() });
+        } else if (box.top < view.top || box.bottom > view.bottom) li.scrollIntoView({ block: "nearest", behavior: motion() });
+        unflash();
         li.classList.add("landed-flash");
-        setTimeout(() => li.classList.remove("landed-flash"), FLASH_MS);
+        flash.current = { li, timer: window.setTimeout(unflash, FLASH_MS) };
       }
     }
     if (focusShow.current) {
@@ -192,7 +279,7 @@ export function NeedsYou({
       </p>
       {back !== null && (
         <Hint label="Back to where you were reading" side="bottom" align="end">
-          <Button variant="ghost" onClick={goBack} className="ml-auto min-w-0 shrink" data-item-back={back.target}>
+          <Button variant="ghost" onClick={goBack} className="ml-auto min-w-0 shrink" data-item-back={back.steps[0]?.sel ?? ""}>
             <CornerUpLeft data-icon="inline-start" aria-hidden />
             <Truncate>{`Back to ${back.label}`}</Truncate>
           </Button>
@@ -263,17 +350,20 @@ export function NeedsYou({
             {questions.map((q) => {
               const asked = `${item.id}-question-${q.i}`;
               const chains = chainsOnQuestion(item, q.text);
+              const line = q.latest === null ? null : questionStatus(q.latest, settled);
               return (
                 <li key={q.i} className="grid min-w-0 gap-2 rounded-md outline-offset-4" data-question={q.i} data-replied={q.latest === null ? undefined : chains.length}>
                   <p id={asked} className="max-w-measure min-w-0 text-lg/relaxed font-medium wrap-anywhere">
                     <Prose text={q.text} />
                   </p>
                   <div className="grid min-w-0 gap-2" data-no-dive>
-                    {q.latest !== null && (
-                      <p className="flex min-w-0 items-start gap-1.5 text-xs text-fg-muted" data-question-status={q.latest.n}>
-                        <Check aria-hidden className="mt-0.5 size-3 shrink-0 text-accent" />
+                    {line !== null && q.latest !== null && (
+                      <p className="flex min-w-0 items-start gap-1.5 text-xs text-fg-muted" data-question-status={q.latest.n} data-question-trouble={line.trouble || undefined}>
+                        {line.trouble ? <TriangleAlert aria-hidden className="mt-0.5 size-3 shrink-0 text-warning" /> : <Check aria-hidden className="mt-0.5 size-3 shrink-0 text-accent" />}
                         <span className="min-w-0 wrap-anywhere">
-                          <span data-question-line>{questionStatus(q.latest)}</span>
+                          <span className={cn(line.trouble && "text-warning")} data-question-line>
+                            {line.text}
+                          </span>
                           {" · "}
                           <button
                             type="button"

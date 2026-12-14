@@ -20,60 +20,69 @@ export function chainsOnQuestion(item: Pick<ItemView, "id" | "chains">, question
 }
 
 /**
- * What the line under a question says of the latest chain that answers it: what the user did and where it stands, never
- * that the question is settled. A request waits in the open round until Send changes, an Ask is answered by a thread of
- * its own, and a request sent in a round waits on the author.
+ * What the line under a question says of the latest chain that answers it, and whether something went wrong with it. A
+ * request waits in the open round until Send changes, an Ask is answered by a thread of its own, and a request sent in a
+ * round waits on the author. It never says the question is settled. A round, an Ask or a discussion that didn't go is
+ * `trouble`, and points to Retry on the comment while the comment offers it, which a settled review never does.
  */
-export function questionStatus(chain: Pick<ChainView, "state" | "entries" | "round" | "ask" | "discuss">): string {
-  if (chain.state === "approved") return "You approved your comment on it";
+export type QuestionLine = { readonly text: string; readonly trouble: boolean };
+
+export function questionStatus(chain: Pick<ChainView, "state" | "entries" | "round" | "ask" | "discuss">, settled = false): QuestionLine {
+  const fine = (text: string): QuestionLine => ({ text, trouble: false });
+  const trouble = (text: string, retry: boolean): QuestionLine => ({ text: retry && !settled ? `${text}. Retry is on the comment` : text, trouble: true });
+  if (chain.state === "approved") return fine("You approved your comment on it");
   const at = chain.entries.findLastIndex((entry) => entry.kind !== "reply");
   const latest = chain.entries[at];
   const replied = (by: "author" | "ask") => chain.entries.slice(at + 1).some((entry) => entry.kind === "reply" && entry.by.kind === by);
   switch (latest?.kind) {
     case "request": {
-      if (latest.round === null) return "Request queued. It goes with Send changes";
+      if (latest.round === null) return fine("Request queued. It goes with Send changes");
       const r = latest.round;
-      if (replied("author")) return `Sent in round ${r}. The author replied`;
+      if (replied("author")) return fine(`Sent in round ${r}. The author replied`);
+      // The comment offers Retry on a round that didn't go while the comment is open.
+      const retry = chain.state === "open";
       switch (chain.round?.status.kind) {
         case "sending":
-          return `Sending in round ${r}`;
+          return fine(`Sending in round ${r}`);
         case "unsent":
-          return `Round ${r} was not sent. Retry is on the comment`;
+          return trouble(`Round ${r} was not sent`, retry);
         case "stopped":
         case "failed":
         case "lost":
-          return `Round ${r} ended before the author replied`;
+          return trouble(`Round ${r} ended before the author replied`, retry);
         default:
-          return `Sent in round ${r}. The author has it`;
+          return fine(`Sent in round ${r}. The author has it`);
       }
     }
     case "ask": {
-      if (replied("ask")) return "You asked. The answer is in the comment";
+      if (replied("ask")) return fine("You asked. The answer is in the comment");
       switch (chain.ask?.status.kind) {
         case "sending":
-          return "Sending your question";
+          return fine("Sending your question");
         case "blocked":
-          return "You asked. The answer waits on you in T3";
+          return fine("You asked. The answer waits on you in T3");
         case "unsent":
         case "stopped":
         case "failed":
         case "lost":
-          return "Your question wasn't answered. Retry is on the comment";
+          return trouble("Your question wasn't answered", true);
         default:
-          return "You asked. A thread is answering";
+          return fine("You asked. A thread is answering");
       }
     }
     case "comment":
       switch (chain.discuss.kind) {
         case "starting":
-          return "A thread is starting in T3 to discuss it";
+          return fine("A thread is starting in T3 to discuss it");
         case "started":
-          return "You discussed it in T3";
+          return fine("You discussed it in T3");
+        case "failed":
+          return trouble("The thread to discuss it didn't start", true);
         default:
-          return replied("author") ? "You commented. The author replied" : "You commented";
+          return fine(replied("author") ? "You commented. The author replied" : "You commented");
       }
     default:
-      return "You commented";
+      return fine("You commented");
   }
 }
 
@@ -140,34 +149,95 @@ export function setDismissed(review: ReviewId, item: ItemId, questions: readonly
 // ---- the reading place ----
 
 /**
- * Where the user was reading: a block of the page by the attribute that finds it, what Back calls it, how far the
- * reading line sat below the block's top, and the block's height then. Back finds the block again however the page has
- * reflowed, as when the panel opened or closed, and puts the line at the same offset, or at the same share of a block
- * whose height changed.
+ * One step of the way to where the user was reading: the selector that finds the element inside the step before it, or
+ * inside the item's page for the first step, and which of its matches it is there. `label` is what Back calls a block,
+ * and null on a picture pair, a file's row, an excerpt or a test, which Back names by the block around them. `offset` is
+ * how far the reading line sat below the element's top, and `height` the element's height then. `scales` is true on an
+ * element whose height changes only with its own words or pictures, so a reflow that grows it moves the line down its
+ * share, and false on one that grows with what opens inside it, as a file's row does.
  */
-export type ReadingPlace = { readonly item: ItemId; readonly target: string; readonly nth: number; readonly label: string; readonly offset: number; readonly height: number };
+export type Step = { readonly sel: string; readonly nth: number; readonly label: string | null; readonly scales: boolean; readonly offset: number; readonly height: number };
 
 /**
- * A block the page could be read at: the selector that finds it and which of its matches it is, its name, and its top
- * and height in pixels.
+ * Where the user was reading: the item, what Back calls the place, and the steps from a block of the page down to the
+ * smallest element the line sat in, such as one picture pair or one file's excerpt. Back finds the deepest step that is
+ * still on the page and puts the line where it sat in it, so nothing that opens, closes or reflows elsewhere moves it.
  */
-export type Block = { readonly target: string; readonly nth: number; readonly label: string; readonly top: number; readonly height: number };
+export type ReadingPlace = { readonly item: ItemId; readonly label: string; readonly steps: readonly Step[] };
 
 /**
- * The block the user is reading at the line: of the blocks that reach past it, the one whose top is nearest it, so the
- * saved offset stays small and survives a reflow. Null when no block reaches past the line.
+ * An element the page could be read at, as the page lays it out now: its step's selector and which match it is, its
+ * name, whether it scales, its top and height in pixels, and the elements inside it it could be read at, in page order.
+ * `skip` marks Needs you itself, which is never a reading place.
  */
-export function placeAt(item: ItemId, blocks: readonly Block[], line: number): ReadingPlace | null {
-  let best: Block | null = null;
-  for (const block of blocks) {
-    if (block.top + block.height <= line) continue;
-    if (best === null || Math.abs(block.top - line) < Math.abs(best.top - line)) best = block;
+export type Spot = {
+  readonly sel: string;
+  readonly nth: number;
+  readonly label: string | null;
+  readonly scales: boolean;
+  readonly top: number;
+  readonly height: number;
+  readonly inner: readonly Spot[];
+  readonly skip?: boolean;
+};
+
+/**
+ * Of spots in page order, the one the line reads: the last whose top is at or above it, so a line in the gap under one
+ * reads that one, or with none above it the first. Null when there are none.
+ */
+const spotAt = (spots: readonly Spot[], line: number): Spot | null => spots.findLast((s) => s.top <= line) ?? spots[0] ?? null;
+
+const stepOf = (s: Spot, line: number): Step => ({ sel: s.sel, nth: s.nth, label: s.label, scales: s.scales, offset: line - s.top, height: s.height });
+
+/**
+ * The place the user is reading at the line: the block it falls in, or the gap under, then the smallest element inside
+ * that it falls in, and so on down. Null when the page has no block, or when the line is in Needs you, so a jump from
+ * the card itself keeps whatever place Back holds and makes none up. A line in the gap under Needs you reads the block
+ * after it.
+ */
+export function placeAt(item: ItemId, spots: readonly Spot[], line: number): ReadingPlace | null {
+  let at = spotAt(spots, line);
+  if (at?.skip === true) {
+    if (line >= at.top && line < at.top + at.height) return null;
+    const below = spots.find((s) => s.top > line && s.skip !== true);
+    at = below ?? spots.findLast((s) => s.skip !== true && s.top <= line) ?? null;
   }
-  return best === null ? null : { item, target: best.target, nth: best.nth, label: best.label, offset: line - best.top, height: best.height };
+  if (at === null) return null;
+  const steps: Step[] = [stepOf(at, line)];
+  // Down from a block only while the line is inside it, and into an element only once the line has reached its top.
+  for (let inside = at; line >= inside.top && line < inside.top + inside.height; ) {
+    const next = inside.inner.findLast((s) => s.top <= line);
+    if (next === undefined) break;
+    steps.push(stepOf(next, line));
+    inside = next;
+  }
+  const label = steps.findLast((s) => s.label !== null)?.label ?? null;
+  return label === null ? null : { item, label, steps };
 }
 
-/** How far to scroll so the block, now at `top` and `height`, sits under the line as it did when the place was saved. */
-export function scrollBackBy(place: Pick<ReadingPlace, "offset" | "height">, top: number, height: number, line: number): number {
-  const offset = place.height > 0 && height !== place.height && place.offset > 0 ? (place.offset / place.height) * height : place.offset;
-  return top + offset - line;
+/**
+ * How far to scroll to put the line back where the place saw it, given where each of its steps lies now, in order, with
+ * null from the first that is gone. The deepest step still there sets it: at its own offset, or at its share of an
+ * element that scales and was reflowed, while the line sat inside it. A step whose element went, as an excerpt does when
+ * its file's row is shut, leaves the line where that element began in the step above, within what that one holds now.
+ * Null when not even the block is there.
+ */
+export function scrollBackBy(place: Pick<ReadingPlace, "steps">, now: readonly ({ readonly top: number; readonly height: number } | null)[], line: number): number | null {
+  const found = now.findIndex((box) => box === null);
+  const deepest = (found === -1 ? Math.min(now.length, place.steps.length) : Math.min(found, place.steps.length)) - 1;
+  const step = place.steps[deepest];
+  const box = now[deepest];
+  if (step === undefined || box == null) return null;
+  const lost = place.steps[deepest + 1];
+  let offset = step.offset;
+  if (lost !== undefined) offset = Math.min(step.offset - Math.max(0, lost.offset), Math.max(0, box.height - 1));
+  else if (step.scales && step.offset > 0 && step.offset < step.height && box.height !== step.height) offset = (step.offset / step.height) * box.height;
+  else if (!step.scales && step.offset >= box.height && box.height < step.height) offset = Math.max(0, box.height - 1);
+  return box.top + offset - line;
 }
+
+/**
+ * The place Back holds after a jump: the place the jump found, so Back follows a user who read on elsewhere since the
+ * last jump, or the one Back held already when the jump found none, as a jump from Needs you itself finds none.
+ */
+export const placeOnJump = <P extends ReadingPlace>(kept: P | null, found: P | null): P | null => found ?? kept;

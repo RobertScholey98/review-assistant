@@ -98,6 +98,12 @@ type Chains = {
    */
   readonly sent: ReadonlyMap<string, Sent>;
   readonly setSent: (key: string, to: Sent | null) => void;
+  /**
+   * Counts a box drawn for a draft key until the cleanup it answers runs, so a send that lands once no box shows its
+   * words can say a refusal in a notice. `drawn` says whether any box shows them now.
+   */
+  readonly draw: (key: string) => () => void;
+  readonly drawn: (key: string) => boolean;
   readonly showNotice: (notice: Notice) => void;
   /** Each of these answers why the server refused the words, or null once it has them. */
   readonly start: (about: ChainAnchor, text: string, as: Press) => Promise<Refusal | null>;
@@ -123,7 +129,7 @@ type ChainHost = {
   readonly api: Api;
   readonly review: ReviewView;
   readonly act: Act;
-  readonly sends: Pick<Chains, "sent" | "setSent">;
+  readonly sends: Pick<Chains, "sent" | "setSent" | "draw" | "drawn">;
   readonly showNotice: (notice: Notice) => void;
   /** Sends an action and answers why the server refused it, or null. It raises no notice, since the box shows the reason. */
   readonly tell: (action: UserAction) => Promise<string | null>;
@@ -184,12 +190,12 @@ function chainActions(host: ChainHost): Chains {
 }
 
 /** Where each box's words stand with the server, for one review, and what redraws once that changes. */
-type Sends = { all: ReadonlyMap<string, Sent>; readonly listeners: Set<() => void> };
+type Sends = { all: ReadonlyMap<string, Sent>; readonly listeners: Set<() => void>; readonly boxes: Map<string, number> };
 const SENDS = new Map<ReviewId, Sends>();
 const sendsOf = (review: ReviewId): Sends => {
   const known = SENDS.get(review);
   if (known !== undefined) return known;
-  const made: Sends = { all: new Map(), listeners: new Set() };
+  const made: Sends = { all: new Map(), listeners: new Set(), boxes: new Map() };
   SENDS.set(review, made);
   return made;
 };
@@ -199,7 +205,7 @@ const sendsOf = (review: ReviewId): Sends => {
  * lives as long as the window, as the drafts do, so a box drawn again on another visit to its item, or after the panel
  * opened or closed, takes no second send of words still on their way and still shows why the server refused them.
  */
-function useSends(review: ReviewId): Pick<Chains, "sent" | "setSent"> {
+function useSends(review: ReviewId): Pick<Chains, "sent" | "setSent" | "draw" | "drawn"> {
   const sends = sendsOf(review);
   const sent = useSyncExternalStore(
     useCallback(
@@ -221,7 +227,19 @@ function useSends(review: ReviewId): Pick<Chains, "sent" | "setSent"> {
     },
     [sends],
   );
-  return { sent, setSent };
+  const draw = useCallback(
+    (key: string) => {
+      sends.boxes.set(key, (sends.boxes.get(key) ?? 0) + 1);
+      return () => {
+        const left = (sends.boxes.get(key) ?? 1) - 1;
+        if (left > 0) sends.boxes.set(key, left);
+        else sends.boxes.delete(key);
+      };
+    },
+    [sends],
+  );
+  const drawn = useCallback((key: string) => sends.boxes.has(key), [sends]);
+  return { sent, setSent, draw, drawn };
 }
 
 // ---- the user's words ----
@@ -304,6 +322,8 @@ function WordsBox({
   const write = (next: string) => {
     if (next === "") chains.drafts.delete(key);
     else chains.drafts.set(key, next);
+    // A refusal said why the words before these were not taken, so changing them takes it away. A send on its way stays.
+    if (chains.sent.get(key)?.kind === "refused") chains.setSent(key, null);
     redraw();
   };
   const hold = (el: HTMLTextAreaElement | null) => {
@@ -1216,16 +1236,25 @@ export const QUESTION_HINT = "Ask (Alt+Enter) is answered here. Request change (
  * whole, as a comment box on its words would, with Discuss in T3, Ask and Request change. It starts one line tall and
  * shows its buttons once it has the focus or holds words. Its words are kept for the review under the question, so they
  * wait through a move to another item, the panel opening or closing, and a refusal, and words on their way take no
- * second send. Esc leaves the box and keeps its words. A settled review has none.
+ * second send. A refusal that lands once no box shows them, since the card was dismissed, the user went to another item
+ * or the author rewrote the question, is said at once in a notice, and the box shows it again with the words on return.
+ * Esc leaves the box and keeps its words. A settled review has none.
  */
 export function QuestionBox({ item, question, describedBy, onLeave }: { item: ItemId; question: string; describedBy: string; onLeave: () => void }) {
   const chains = useContext(ChainContext);
-  if (chains === null || chains.settled) return null;
   const about = questionAnchor(item, question);
+  const key = draftKey(about);
+  const draw = chains?.settled === false ? chains.draw : null;
+  useEffect(() => draw?.(key), [draw, key]);
+  if (chains === null || chains.settled) return null;
   return (
     <WordsBox
       draft={about}
-      confirm={(text, as) => chains.start(about, text, as)}
+      confirm={async (text, as) => {
+        const refusal = await chains.start(about, text, as);
+        if (refusal !== null && !chains.drawn(key)) chains.showNotice(refusedNotice(refusal, text));
+        return refusal;
+      }}
       label="Your answer"
       placeholder="Answer, or ask about it"
       chips={false}

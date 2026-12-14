@@ -1723,20 +1723,6 @@ async function openTiming(w) {
   return { ...(await w.measure()), timing: { samples, median: median(samples) } };
 }
 
-/**
- * The walk, in the order it runs. A row is a scenario: the screenshot's name, the reading rules it is held to, the window
- * it runs in when that differs from the user's, and the function that drives the page there and returns its measures.
- * The function throws when the scenario's own check fails.
- *
- * Every scenario shares one server, which keeps the open folds, the approvals and the comments. So a scenario that opens
- * a fold or comments comes after every scenario that reads its item, and the timing runs before them all. The keys come
- * before the comments and dives too, which leave A no unreviewed item to land on. The conversation's lanes build on one
- * another, on the plain item from request to approve and on the item with nothing to show from ask-answered to discuss,
- * so `--only` runs one of them alone only where it starts its own chain. The section-gone scenario commits the question
- * item again without one of its sections, so it runs after every other on that item. Retry sends the open round, which
- * folds every request waiting there to its marker, so it runs after the rest on the demo review. The PR description's
- * scenarios from none-written on build on one review of their own, which they make and settle, and only they read it.
- */
 // ---- Needs you: the item bar, the jump and Back, the box under a question, Dismiss ----
 
 const needsOf = (page) => page.locator('[data-item-page] [data-section="needs"]');
@@ -1957,12 +1943,191 @@ async function needsGuards(w) {
   await reason.waitFor({ timeout: 10_000 });
   const refused = [await reason.innerText(), await box.inputValue()];
   need(refused[0].length > 0 && refused[1] === "Give charts a token of their own.", `the refused start reads ${JSON.stringify(refused)}`);
+  await sleep(300);
+  const notices = await page.locator('[data-slot="toast"]').filter({ hasText: "Give charts a token of their own." }).count();
+  need(notices === 0, `${notices} notices said a refusal the box under the question shows`);
   need((await w.ui.item(w.review, QUESTION)).chains.length === chainsBefore, "a refused start left a chain");
   await w.settled();
   await w.shot();
   return { ...(await w.measure()), busy, refused };
 }
 
+/** Scrolls the page so the reading line sits `into` pixels below the top of the element `selector` finds in the item's page. */
+const readAt = async (w, selector, into) => {
+  await w.page.locator(`[data-item-page] ${selector}`).first().evaluate(
+    (el, [line, into]) => {
+      const scroller = document.querySelector("[data-page-scroll]");
+      scroller.scrollBy({ top: el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - line + into, behavior: "instant" });
+    },
+    [OUTLINE_LINE, into],
+  );
+  await w.settled();
+};
+
+/** How far below the top of the element `selector` finds the reading line sits now, and whether it is inside it. */
+const lineIn = (w, selector) =>
+  w.page.locator(`[data-item-page] ${selector}`).first().evaluate((el, line) => {
+    const box = el.getBoundingClientRect();
+    const at = document.querySelector("[data-page-scroll]").getBoundingClientRect().top + line - box.top;
+    return { at: Math.round(at), inside: at >= 0 && at < box.height };
+  }, OUTLINE_LINE);
+
+/**
+ * Back across what happens between a jump and Back: a second Q after the user read on to What it costs keeps the newer
+ * place, Q from the card itself keeps it, a file's row opened above it moves nothing, and an excerpt shut away leaves the line on
+ * its file's row.
+ */
+async function needsBack(w) {
+  const page = w.page;
+  const toFile = '[data-section="evidence"] [data-file="src/theme/colors.css"]';
+  const COSTS = '[data-section="risk"]';
+  await w.openItem(QUESTION);
+  await readAt(w, '[data-section="why"]', 30);
+  await page.keyboard.press("q");
+  await caretInQuestion(page, "the caret in the box under the question after the first Q");
+  const first = await backButton(page).innerText();
+  need(first === "Back to Why it is done this way", `Back after the first Q reads ${JSON.stringify(first)}`);
+  await w.settled();
+
+  // Esc leaves the box under the question, where Q would type.
+  await page.keyboard.press("Escape");
+  await readAt(w, COSTS, 40);
+  await page.keyboard.press("q");
+  await caretInQuestion(page, "the caret in the box under the question after Q from What it costs");
+  await w.settled();
+  const second = await backButton(page).innerText();
+  need(second === "Back to What it costs", `Back after a second Q from What it costs reads ${JSON.stringify(second)}`);
+
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("q");
+  await caretInQuestion(page, "the caret in the box under the question after Q where the last jump left the page");
+  await w.settled();
+  need((await backButton(page).innerText()) === second, "Back moved on a second Q where the last jump left the page");
+  await page.keyboard.press("Escape");
+  await page.locator("[data-page-scroll]").evaluate((el) => el.scrollBy({ top: 40, behavior: "instant" }));
+  const onCard = await lineIn(w, '[data-section="needs"]');
+  need(onCard.inside, `the reading line is off Needs you before the Q from the card: ${JSON.stringify(onCard)}`);
+  await page.keyboard.press("q");
+  await caretInQuestion(page, "the caret in the box under the question after Q from the card");
+  await w.settled();
+  const kept = await backButton(page).innerText();
+  need(kept === second, `Back after Q from Needs you itself reads ${JSON.stringify(kept)}, against ${JSON.stringify(second)}`);
+
+  const row = page.locator(`[data-item-page] ${toFile}`);
+  await row.locator("[data-file-toggle]").click();
+  await until(() => row.getAttribute("data-file-row"), (state) => state === "open", "the colours file's row once opened");
+  await w.settled();
+  await backButton(page).click();
+  await w.settled();
+  const opened = await lineIn(w, COSTS);
+  need(Math.abs(opened.at - 40) <= 2, `Back with a file's row opened above put the line ${opened.at} px into What it costs, against 40`);
+  need((await backButton(page).count()) === 0, "Back stays in the item bar after it was used");
+
+  await readAt(w, `${toFile} [data-excerpt]:nth-child(2)`, 30);
+  await page.keyboard.press("q");
+  await caretInQuestion(page, "the caret in the box under the question after Q from an excerpt");
+  await w.settled();
+  await row.locator("[data-file-toggle]").click();
+  await until(() => row.getAttribute("data-file-row"), (state) => state === "shut", "the colours file's row once shut");
+  await w.settled();
+  await backButton(page).click();
+  await w.settled();
+  const shut = await lineIn(w, toFile);
+  need(shut.inside, `Back with the excerpt's row shut left the line off the row: ${JSON.stringify(shut)}`);
+
+  await row.locator("[data-file-toggle]").click();
+  await until(() => row.getAttribute("data-file-row"), (state) => state === "open", "the colours file's row open for the excerpt");
+  await readAt(w, `${toFile} [data-excerpt]:nth-child(2)`, 30);
+  await page.keyboard.press("q");
+  await caretInQuestion(page, "the caret in the box under the question after Q from the excerpt again");
+  await w.settled();
+  await row.locator("[data-file-toggle]").click();
+  await until(() => row.getAttribute("data-file-row"), (state) => state === "shut", "the colours file's row shut again");
+  await row.locator("[data-file-toggle]").click();
+  await until(() => row.getAttribute("data-file-row"), (state) => state === "open", "the colours file's row open again");
+  await w.settled();
+  await backButton(page).click();
+  await w.settled();
+  const reopened = await lineIn(w, `${toFile} [data-excerpt]:nth-child(2)`);
+  need(Math.abs(reopened.at - 30) <= 2, `Back with the row shut and opened again put the line ${reopened.at} px into the excerpt, against 30`);
+  await row.locator("[data-file-toggle]").click();
+  await w.settled();
+  await w.shot();
+  return { ...(await w.measure()), back: { first, second, kept, opened: opened.at, shut: shut.at, reopened: reopened.at } };
+}
+
+/**
+ * A refused answer whose box is gone by then: dismissed while its start is held, or left on another item. A notice says
+ * the refusal with the words at once, and the box shows the reason and the words on return, until the user changes them.
+ */
+async function needsRefusedAway(w) {
+  const page = w.page;
+  const needs = needsOf(page);
+  const box = questionBox(page);
+  const reason = needs.locator('[data-question="0"] [data-chain-reason]');
+  const words = ["Words refused while Needs you is dismissed.", "Words refused while another item shows."];
+  const noticeOf = (text) => page.locator('[data-slot="toast"]').filter({ hasText: text });
+  await w.openItem(QUESTION);
+  const chainsBefore = (await w.ui.item(w.review, QUESTION)).chains.length;
+
+  const dismissed = await holdRoute(page, "**/v1/ui/reviews/*/chains");
+  await needsChip(page).click();
+  await caretInQuestion(page, "the caret in the box under the question");
+  await box.fill(words[0]);
+  await box.press("Control+Enter");
+  await dismissed.held("the answer's start, held");
+  await needs.locator("[data-needs-dismiss]").click();
+  await until(() => needs.getAttribute("data-needs"), (state) => state === "dismissed", "Needs you after Dismiss");
+  w.expect("the server responded with a status of 400");
+  await dismissed.refuse();
+  await noticeOf(words[0]).waitFor({ timeout: 5000 }).catch(() => {
+    throw new Failed("no notice says the refusal that landed while Needs you was dismissed");
+  });
+  const said = await noticeOf(words[0]).innerText();
+  await w.settled();
+  await w.shot();
+  await needs.locator("[data-needs-show]").click();
+  await reason.waitFor({ timeout: 5000 });
+  const shown = [await reason.innerText(), await box.inputValue()];
+  need(shown[1] === words[0] && said.includes(shown[0].split(". ").slice(1).join(". ")), `shown again, the box reads ${JSON.stringify(shown)} against the notice ${JSON.stringify(said)}`);
+  await box.click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" More.");
+  await until(() => reason.count(), (n) => n === 0, "the reason once the words changed");
+
+  const away = await holdRoute(page, "**/v1/ui/reviews/*/chains");
+  await box.fill(words[1]);
+  await box.press("Control+Enter");
+  await away.held("the second answer's start, held");
+  await w.openItem(PLAIN);
+  await away.refuse();
+  await noticeOf(words[1]).waitFor({ timeout: 5000 }).catch(() => {
+    throw new Failed("no notice says the refusal that landed while another item showed");
+  });
+  await w.openItem(QUESTION);
+  await reason.waitFor({ timeout: 5000 });
+  const back = [await reason.innerText(), await box.inputValue(), await box.evaluate((el) => el.readOnly)];
+  need(back[0].length > 0 && back[1] === words[1] && !back[2], `back on the item, the box reads ${JSON.stringify(back)}`);
+  await box.fill("");
+  await until(() => reason.count(), (n) => n === 0, "the reason once the words were cleared");
+  need((await w.ui.item(w.review, QUESTION)).chains.length === chainsBefore, "a refused start left a chain");
+  return { ...(await w.measure()), notice: said, shown, back };
+}
+
+/**
+ * The walk, in the order it runs. A row is a scenario: the screenshot's name, the reading rules it is held to, the window
+ * it runs in when that differs from the user's, and the function that drives the page there and returns its measures.
+ * The function throws when the scenario's own check fails.
+ *
+ * Every scenario shares one server, which keeps the open folds, the approvals and the comments. So a scenario that opens
+ * a fold or comments comes after every scenario that reads its item, and the timing runs before them all. The keys come
+ * before the comments and dives too, which leave A no unreviewed item to land on. The conversation's lanes build on one
+ * another, on the plain item from request to approve and on the item with nothing to show from ask-answered to discuss,
+ * so `--only` runs one of them alone only where it starts its own chain. The section-gone scenario commits the question
+ * item again without one of its sections, so it runs after every other on that item. Retry sends the open round, which
+ * folds every request waiting there to its marker, so it runs after the rest on the demo review. The PR description's
+ * scenarios from none-written on build on one review of their own, which they make and settle, and only they read it.
+ */
 const SCENARIOS = [
   { slug: "question-first-screen", rules: ITEM_RULES, run: questionFirstScreen },
   { slug: "question-item", rules: ITEM_RULES, run: questionItem },
@@ -1976,6 +2141,8 @@ const SCENARIOS = [
   { slug: "needs-narrow", rules: ["sideways"], width: 1100, run: needsNarrow },
   { slug: "needs-dismiss", rules: ["sideways"], scheme: "light", width: 1280, run: needsDismiss },
   { slug: "needs-guards", rules: ["sideways"], run: needsGuards },
+  { slug: "needs-back", rules: ["sideways"], run: needsBack },
+  { slug: "needs-refused-away", rules: ["sideways"], run: needsRefusedAway },
   { slug: "question-sections", rules: ["sizes", "sideways"], run: questionSections },
   { slug: "costs", rules: ["sizes", "sideways"], run: costs },
   { slug: "own-words", rules: ["sizes", "sideways"], run: ownWords },

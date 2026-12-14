@@ -322,7 +322,7 @@ export type DraftFor = { readonly kind: "chain"; readonly n: ChainN } | ChainAnc
 
 /**
  * The key a box's unsent words are kept under for the review. A new chain's words are kept by what it would be about,
- * so the same selection, or Answer on the same question, opens its box with them again.
+ * so the same selection, or the box under the same question, opens with them again.
  */
 export function draftKey(about: DraftFor): string {
   switch (about.kind) {
