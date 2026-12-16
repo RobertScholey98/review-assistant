@@ -1,5 +1,5 @@
 import { ArrowUpRight, Bell, Bot, FolderOpen, Keyboard, Palette, RefreshCw, RotateCcw, Upload, type LucideIcon } from "lucide-react";
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
@@ -361,6 +361,7 @@ export function SettingsDialog({
   const [pageId, setPageId] = useState<PageId>("general");
   const [skillNote, setSkillNote] = useState<string | null>(null);
   const [themeFailure, setThemeFailure] = useState<string | null>(null);
+  useEffect(() => { setThemeFailure(null); }, [open, pageId, prefs.settings.palette]);
   const importTheme = async (file: File) => {
     try {
       const customTheme = await readThemeFile(file);
