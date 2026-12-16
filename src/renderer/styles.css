@@ -81,21 +81,21 @@
   --container-pair: 660px;
 
   /* Type. Each size carries its line height. 2xs is for numerals in badges only; title is the page heading, which only the kit's PageHeader sets. */
-  --text-2xs: 11px;
-  --text-2xs--line-height: 14px;
-  --text-xs: 12px;
-  --text-xs--line-height: 16px;
-  --text-sm: 13px;
-  --text-sm--line-height: 18px;
-  --text-base: 14px;
-  --text-base--line-height: 20px;
-  --text-lg: 16px;
-  --text-lg--line-height: 22px;
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 0.875rem;
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1rem;
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.125rem;
+  --text-base: 0.875rem;
+  --text-base--line-height: 1.25rem;
+  --text-lg: 1rem;
+  --text-lg--line-height: 1.375rem;
   /* An item's what, and nothing else: the largest running text on its page. */
-  --text-what: 17px;
-  --text-what--line-height: 26px;
-  --text-title: 22px;
-  --text-title--line-height: 28px;
+  --text-what: 1.0625rem;
+  --text-what--line-height: 1.625rem;
+  --text-title: 1.375rem;
+  --text-title--line-height: 1.75rem;
   --font-weight-normal: 400;
   --font-weight-medium: 500;
   --font-weight-semibold: 600;
@@ -163,6 +163,9 @@
 :root {
   --spacing: 4px;
 }
+
+:root[data-text-size="medium"] { font-size: 110%; }
+:root[data-text-size="large"] { font-size: 125%; }
 
 @layer base {
   * {
@@ -406,7 +409,7 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
 [data-review-page="item"] {
   container-type: inline-size;
   & [data-item-head] h1 {
-    font-size: clamp(24px, 3.8cqi, 34px);
+    font-size: clamp(1.5rem, calc(1.125rem + 1.45cqi), 2.125rem);
     line-height: 1.18;
     letter-spacing: -.038em;
     overflow-wrap: anywhere;
@@ -423,11 +426,11 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
     padding: 0;
     border: none;
   }
-  & [data-reading-section] [data-section-heading] { font-size: 16px; }
-  & [data-item-why] { font-size: 16px; line-height: 1.6; }
+  & [data-reading-section] [data-section-heading] { font-size: 1rem; }
+  & [data-item-why] { font-size: 1rem; line-height: 1.6; }
   & [data-evidence="files"] > div:first-child { color: var(--fg-muted); }
   & [data-on-file] { border-top: 1px solid var(--border); padding-top: 16px; }
-  & [data-on-file] [data-section-heading] { font-size: 14px; }
+  & [data-on-file] [data-section-heading] { font-size: 0.875rem; }
   & [data-needs] {
     border-top: 1px solid var(--border);
     border-radius: 0;
@@ -435,7 +438,7 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
     box-shadow: none;
     padding: 16px 0 0;
   }
-  & [data-needs] [data-section-heading] { color: var(--warning); font-size: 15px; }
+  & [data-needs] [data-section-heading] { color: var(--warning); font-size: 0.9375rem; }
 }
 [data-outline]::backdrop { background: color-mix(in srgb, var(--fg) 12%, transparent); }
 .guide-step {
@@ -445,22 +448,22 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
   border-radius: 2px;
   box-shadow: inset -1px 0 var(--app);
   &[data-progress-state="read"] { background: var(--fg-muted); }
-  &[data-progress-state="done"] { background: color-mix(in srgb, var(--accent) 65%, var(--app)); }
+  &[data-progress-state="done"] { background: var(--success); }
   &[data-progress-state="held"] { background: var(--warning); }
-  &[data-current="true"] { height: 10px; background: var(--accent); min-width: 4px; }
+  &[data-current="true"] { height: 9px; min-width: 5px; outline: 1px solid var(--accent); outline-offset: 1px; }
 }
 [data-viewer-body] { container-type: inline-size; }
-[data-full-file] { font-size: 13px; }
-[data-full-file] [data-diff="unified"] { font-size: 13px; line-height: 1.75; }
+[data-full-file] { font-size: 0.8125rem; }
+[data-full-file] [data-diff="unified"] { font-size: 0.8125rem; line-height: 1.75; }
 [data-full-file] > [data-no-dive], .change-marker { width: 100cqi; }
 .change-marker[aria-current=true] { box-shadow: inset 2px 0 var(--accent); color: var(--accent); }
 [data-approve-block][aria-pressed=true], [data-approve-file][aria-pressed=true] { color: var(--success); }
 @container (max-width: 520px) {
   [data-item-head] > div { gap: 6px; }
-  [data-item-head] h1 { font-size: 23px; }
+  [data-item-head] h1 { font-size: 1.4375rem; }
   [data-item-blocks] { gap: 18px; }
-  [data-item-summary], [data-item-why] { font-size: 15px; line-height: 1.58; }
-  [data-full-file] [data-diff="unified"] { font-size: 12px; }
+  [data-item-summary], [data-item-why] { font-size: 0.9375rem; line-height: 1.58; }
+  [data-full-file] [data-diff="unified"] { font-size: 0.75rem; }
 }
 [data-review-title] { max-width: 70%; }
 [data-review-title]:last-child { max-width: 88%; }

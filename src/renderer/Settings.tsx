@@ -149,6 +149,25 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
           ),
         },
         {
+          id: "textSize",
+          title: "Text size",
+          description: "Enlarge the review, code and controls.",
+          control: (
+            <Segmented
+              aria-label="Text size"
+              fit
+              itemData="textSize"
+              value={s.textSize ?? "standard"}
+              onValueChange={(v) => setting("textSize", v)}
+              options={[
+                { value: "standard", label: "100%" },
+                { value: "medium", label: "110%" },
+                { value: "large", label: "125%" },
+              ]}
+            />
+          ),
+        },
+        {
           id: "palette",
           title: "Colours",
           description: "The colours the app is drawn in.",
