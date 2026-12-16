@@ -9,6 +9,13 @@ function evidence({ repo, base, tip }) {
   for (const patch of diff.split(/^diff --git /m).slice(1)) {
     const [header, ...hunks] = patch.split(/^@@ .*?@@.*\n/m);
     const file = /^\+\+\+ b\/(.+)$/m.exec(header)[1];
+    // Keep enough surrounding source for the reader to see both the legacy
+    // caller and its one-line edit, even though the import did not change.
+    if (file === OFFLINE || file === MISSED) {
+      const read = revision => git(repo, "show", revision + ":" + file);
+      edits.set(file, [{ file, before: read(base), after: read(tip) }]);
+      continue;
+    }
     edits.set(file, hunks.map((hunk) => {
       const lines = hunk.split("\n");
       const side = (sign) => lines.filter((line) => line.startsWith(sign)).map((line) => line.slice(1)).join("\n") || null;
@@ -22,6 +29,7 @@ const special = {
   [TEST]: {
     title: "Check the label returned by the form",
     summary: "The example throws if passing Fuel to the form returns a different label.",
+    tests: [{ file: TEST, name: "Fuel label", kind: "unit", proves: "The shared form preserves Fuel as the label.", mutation: null }],
   },
   [FORM]: {
     title: "Give every screen a common way to read its label",

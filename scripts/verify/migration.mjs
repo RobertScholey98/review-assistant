@@ -161,6 +161,8 @@ async function startPR(provider, url, sequence) {
   await server.service.idle();
   check(provider + " writer submitted the 304-file review", result.created.length, 304);
   await contains("[data-guide-purpose]", purpose);
+  await contains('[data-section="progress"]', "0 of 304 files approved");
+  check(provider + " shows the published guide and independent decisions", await find("[data-chapter-card]").count(), plan.chapters.length);
   await shot(provider === "GitHub" ? "github-start" : "azure-start", "Synthetic " + provider + " pull request after its independent writer submitted the migration review");
   await click("[data-back]");
 }
@@ -364,6 +366,13 @@ async function readReview(ui, id) {
   await click(`[data-guide-start="${slug(TEST)}"]`);
   await item(TEST);
   await wait('[data-current=true][data-progress-state=read]');
+  await contains("[data-suite-evidence]", "Suite results unknown");
+  await click("[data-evidence-tests]");
+  await wait('[data-verify-page="tests"]');
+  check("Evidence links to suite status without claiming an unrun test passed", await find('[data-verify-page="tests"]').isVisible());
+  await shot("suite", "The test example has no command configured and no result");
+  await page.keyboard.press("Escape");
+  await find("[data-verify]").waitFor({ state: "hidden" });
   check("Opening an item leaves it unapproved", (await ui.view(id)).tally.approved, 0);
   await click("[data-approve]");
   await wait("[data-approved]");
@@ -431,6 +440,20 @@ async function readReview(ui, id) {
     check("Rationale source is explicit for " + (file === OFFLINE ? "Workshop" : "Telematics"),
       await find('[data-section="why"]').getAttribute("data-why-source"), file === OFFLINE ? "commit" : "inference");
     if (file === UNCERTAIN) await contains("[data-question]", "Should tracking keep unsaved edits");
+    if (file === OFFLINE) {
+      const sample = find("[data-unified-sample]");
+      await sample.waitFor();
+      const lines = await sample.innerText();
+      check("One caller surrounds the two clearly labelled versions", lines.split("function WorkshopScreen03()").length === 2 &&
+        lines.includes("formStore") && await sample.locator('[data-label="Before"]').count() === 1 &&
+        await sample.locator('[data-label="After"]').count() === 1);
+      await click('[data-excerpt-location="6"]');
+      await wait('[data-full-file] [data-new="6"][aria-current="location"]');
+      check("The citation opens the changed return line, not the context above it",
+        (await find('[data-new="6"][aria-current="location"]').innerText()).includes(".trim()"));
+      await shot("citation", "The cited change in the full source, including the existing form store");
+      await click("[data-viewer-close]");
+    }
     const { content } = await ui.item(id, entry.id);
     check(file === OFFLINE ? "Workshop records the stated reason" : "Telematics leaves intent open", content.open.length, file === OFFLINE ? 0 : 1);
     await shot(file === OFFLINE ? "intentional" : "uncertain", file === OFFLINE ? "Commit attribution for the offline deviation" : "Uncertain tab behaviour with an open question");
