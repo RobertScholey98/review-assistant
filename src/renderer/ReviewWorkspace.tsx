@@ -713,6 +713,7 @@ export function ReviewWorkspace({
               diff={prefs.diff}
               onDiffPrefs={(diff) => savePrefs({ diff })}
               onItem={go}
+              onChain={openChain}
               onApproveItem={(item, expected) => act({ kind: "approve", item, expected })}
               onSaved={() => { setViewTurn((v) => v + 1); setItemTurn((i) => i + 1); }}
             />

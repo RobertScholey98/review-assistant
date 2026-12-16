@@ -24,6 +24,7 @@ type Props = Pick<InspectionDiff, "path" | "text" | "fingerprint" | "annotations
   change?: FileChange | null;
   reviewId?: ReviewId;
   onEdit?: (line: number) => void;
+  onCompare?: () => void;
   draft?: boolean;
 };
 
@@ -41,7 +42,7 @@ function NoText({ change }: { change?: FileChange | null }) {
 /** The comparison owns its decisions and position. Only the rows below the controls vary by layout. */
 export function FullFile({
   text, path, fingerprint, annotations, changedSinceApproval, focusBlock, item, wrap, positions, positionKey,
-  layout = "file", from = "", to = "", change, reviewId, onItem, onApproveItem, onEdit, draft,
+  layout = "file", from = "", to = "", change, reviewId, onItem, onApproveItem, onEdit, onCompare, draft,
 }: Props) {
   const reading = useReading();
   const scope = reviewId ?? positionKey;
@@ -170,6 +171,7 @@ export function FullFile({
           <p className="px-3 pb-2 text-warning" role="status">
             <span>This file changed. Review it again.</span>
             {marks.approved > 0 && <> {marks.approved} of {blocks.length} changes approved.</>}
+            {onCompare && <Button size="xs" variant="ghost" onClick={onCompare} data-changes-since>Changes since approval</Button>}
           </p>
         )}
         {error && <p className="px-3 pb-2 text-danger" role="alert">{error}</p>}

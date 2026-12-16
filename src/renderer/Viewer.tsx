@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, CloudOff, Pin, PinOff, WrapText, X, ZoomIn } from "lucide-react";
+import { ChevronLeft, ChevronRight, CloudOff, FileClock, Pin, PinOff, WrapText, X, ZoomIn } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject, type ReactNode } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -9,9 +9,11 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs } from "@/components/ui/tabs";
 import { Hint } from "@/components/ui/tooltip";
 import type { DiffPrefs } from "../core/prefs";
-import type { FileChange, ItemId, ItemView, ReviewView, Shot, StoredImage, ThreadN } from "../core/types";
+import type { ChainN, FileChange, ItemId, ItemView, ReviewView, Shot, StoredImage, ThreadN } from "../core/types";
 import type { Api } from "./api";
 import { FullFile } from "./FullFile";
+import { HistoryDialog } from "./history/History";
+import { ImpactButton } from "./history/Impacts";
 import type { ItemActions } from "./inspection/Block";
 import { WorkingCopy, draftsOf } from "./inspection/WorkingCopy";
 import type { InspectionDiff, Layout } from "./inspection/model";
@@ -155,7 +157,9 @@ export function Viewer({
   onItem,
   onApproveItem,
   onSaved,
+  onChain,
 }: ItemActions & {
+  onChain?: (item: ItemId | null, chain: ChainN) => void;
   api: Api;
   /** Refresh the workspace and its decisions after a local commit. */
   onSaved?: () => void;
@@ -177,6 +181,7 @@ export function Viewer({
     layout: LAYOUTS[positions.current.get("layout")?.[0] ?? 0] ?? "file",
   }));
   const full = layout === "file";
+  const [historical, setHistorical] = useState<string>();
   const [editor, setEditor] = useState<{ path: string; line: number } | null>(null);
   const pane = useRef<HTMLDivElement>(null);
   const [committed, setCommitted] = useState<{ path: string; sha: string }>();
@@ -307,9 +312,14 @@ export function Viewer({
     fileNavigation = (
       <div className="ml-auto flex items-center gap-1">
         {state.thread === null && (
+          <>
+          {review.impacts?.filter((i) => i.path === state.path).map((impact) =>
+            <ImpactButton key={impact.token} api={api} review={id} impact={impact} onItem={onItem} onSaved={() => onSaved?.()} />)}
+          <Tool label="File history" onClick={() => setHistorical(state.path)} data-file-history><FileClock aria-hidden /></Tool>
           <Tool label={state.pinned ? "Unpin and follow the review" : "Pin this file"} pressed={!!state.pinned} onClick={() => onState({ ...state, pinned: !state.pinned })} data-viewer-pin>
             {state.pinned ? <PinOff aria-hidden /> : <Pin aria-hidden />}
           </Tool>
+          </>
         )}
         {stepper("file")}
         {close}
@@ -318,7 +328,7 @@ export function Viewer({
     const diff = result?.ok ? result.diff : null;
     const fingerprint = state.thread === null && review.review.settledAt === null ? diff?.fingerprint : undefined;
     const draft = diff ? draftsOf(id).has(diff.path) : false;
-    const source = fingerprint && (draft || (diff?.text !== null && !change?.binary && change?.status !== "deleted"))
+    const source = review.ownership !== "peer" && fingerprint && (draft || (diff?.text !== null && !change?.binary && change?.status !== "deleted"))
       ? { api, fingerprint }
       : null;
     const editing = source && editor?.path === diff?.path && editor;
@@ -388,6 +398,7 @@ export function Viewer({
             layout={layout} reviewId={id} change={change} item={state.thread === null ? item : null}
             wrap={prefs.wrap} positions={positions} positionKey={positionKey}
             onItem={onItem} onApproveItem={onApproveItem}
+            onCompare={state.thread === null ? () => setHistorical(result.diff.path) : undefined}
             onEdit={source ? (line) => setEditor({ path: result.diff.path, line }) : undefined} draft={draft}
           />
         </div>
@@ -396,6 +407,12 @@ export function Viewer({
 
   return (
     <aside className={cn("relative flex min-h-0 min-w-0 shrink-0 flex-col border-border bg-card", stacked ? "flex-1 border-t" : "border-l")} style={{ width }} aria-label="Screenshot and diff panel" data-viewer={state.kind}>
+      {historical && <HistoryDialog api={api} review={id} path={historical} layout={layout} onClose={() => setHistorical(undefined)}
+        onSaved={(sha) => { setCommitted({ path: historical, sha }); setAttempt((n) => n + 1); onSaved?.(); }}
+        onChain={onChain && ((n) => {
+          const anchor = review.itemChains.find((chain) => chain.n === n)?.anchor;
+          onChain(anchor && anchor.kind !== "review" ? anchor.item : null, n);
+        })} />}
       {!stacked && <ResizeHandle edge="left" value={width} min={limits.min} max={limits.max} reset={limits.fallback} onValueChange={onWidth} aria-label="Panel width" />}
       {tabs.open.length > 1 && (
         <div className="flex h-10 shrink-0 border-b border-border px-2" data-viewer-tabs>
