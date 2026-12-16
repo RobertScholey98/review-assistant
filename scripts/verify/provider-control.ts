@@ -1,6 +1,8 @@
 /**
  * Drives the built private runtime through the bridge the review service uses, with the installed Codex and Claude
  * CLIs talking to a mock model on this machine. Nothing is billed, and no real home, profile or account is read.
+ * Every check runs against a home, a repository and runtime settings that each try to widen a session. The same
+ * attempts then run with REVIEW_RUNTIME unset, where they must succeed: a trap that never springs proves nothing.
  *
  *   node runtime/build.mjs
  *   esbuild scripts/verify/provider-control.ts --platform=node --bundle --format=esm --outfile=dist/verify-provider.mjs
@@ -15,6 +17,7 @@ import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { createPrivateRuntime } from "../../src/core/bridge/private";
 import type { Access, AgentOptions, Provider, SessionState } from "../../src/core/bridge/session";
 import type { ThreadId } from "../../src/core/types";
@@ -29,6 +32,8 @@ const home = dir("home");
 const bin = dir("bin");
 const project = dir("project");
 const canary = join(root, "canary");
+const runtimeEntry = fileURLToPath(new URL("../runtime/dist/bin.mjs", import.meta.url));
+const generalEntry = join(root, "general.mjs");
 
 // ---- the mock model: the last `MOCK <verb> <text>` in the conversation says what it does ----
 
@@ -39,7 +44,9 @@ const toolNames = (tools: Tool[] = []): string[] =>
     ...(tool.tools ? toolNames(tool.tools) : [tool.name ?? tool.type ?? "?"]),
     ...(tool.name === "exec" ? [...(tool.description ?? "").matchAll(/^### `([^`]+)`/gm)].map((match) => match[1]!) : []),
   ]);
-const requests: { path: string; tools: string[]; body: string }[] = [];
+const requests: { path: string; tools: string[]; body: string; model: string }[] = [];
+/** Hosts a child tried to reach. Every proxied connection is refused, so nothing leaves this machine. */
+const refusedHosts = new Set<string>();
 const hung = new Set<ServerResponse>();
 
 const stream = (response: ServerResponse, events: { type: string }[], end = true) => {
@@ -52,12 +59,13 @@ const stream = (response: ServerResponse, events: { type: string }[], end = true
   }
 };
 
-type Move = { say: string } | { call: string; input: object; namespace?: string } | { script: string } | { hang: true } | { fail: true };
+type Move = { say: string } | { call: string; input: object; namespace?: string } | { script: string } | { hang: true } | { fail: true } | { overload: true };
 function move(provider: Provider, conversation: string, tools: string[], answered: boolean): Move {
   const [, verb = "say", text = ""] = [...conversation.matchAll(/MOCK (\w+) ?([^\n"\\]*)/g)].at(-1) ?? [];
   if (answered) return { say: `finished ${verb}` };
   if (verb === "fail") return { fail: true };
   if (verb === "hang") return { hang: true };
+  if (verb === "overload") return { overload: true };
   if (verb === "shell") {
     return provider === "codex"
       ? { script: `text(await tools.exec_command({ cmd: ${JSON.stringify(text)} }))` }
@@ -91,22 +99,29 @@ function move(provider: Provider, conversation: string, tools: string[], answere
 const SECRET = "sk-ant-verify0123456789abcdef";
 const refuse = (response: ServerResponse) =>
   void response.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: `The mock refused key ${SECRET}` } }));
+const overload = (response: ServerResponse) =>
+  void response.writeHead(529, { "content-type": "application/json" }).end(JSON.stringify({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } }));
 const usage = { input_tokens: 1, output_tokens: 1 };
 let serial = 0;
 const model = createServer(async (request, response) => {
   let body = "";
   for await (const chunk of request) body += chunk;
   const path = request.url ?? "";
+  if (/^https?:/.test(path)) {
+    refusedHosts.add(new URL(path).host);
+    return void response.writeHead(403).end();
+  }
   if (request.method !== "POST") return void response.writeHead(404).end("{}");
   const parsed = JSON.parse(body || "{}") as { tools?: Tool[]; input?: { type?: string; tools?: Tool[] }[]; messages?: { role: string; content: unknown }[]; model?: string };
   const tools = toolNames([...(parsed.tools ?? []), ...(Array.isArray(parsed.input) ? parsed.input : []).flatMap((item) => item.tools ?? [])]);
   const n = ++serial;
   if (path.includes("/responses")) {
-    requests.push({ path, tools, body });
+    requests.push({ path, tools, body, model: parsed.model ?? "" });
     if (process.env.TRACE) writeFileSync(join(process.env.TRACE, `codex-${n}.json`), body);
     const input = parsed.input ?? [];
     const next = move("codex", JSON.stringify(input), tools, !!input.at(-1)?.type?.endsWith("_output"));
     if ("fail" in next) return refuse(response);
+    if ("overload" in next) return overload(response);
     const created = { type: "response.created", response: { id: `resp_${n}` } };
     if ("hang" in next) return stream(response, [created], false);
     const item =
@@ -122,12 +137,13 @@ const model = createServer(async (request, response) => {
     ]);
   }
   if (/\/messages(\?|$)/.test(path)) {
-    requests.push({ path, tools, body });
+    requests.push({ path, tools, body, model: parsed.model ?? "" });
     if (process.env.TRACE) writeFileSync(join(process.env.TRACE, `claude-${n}.json`), body);
     const last = parsed.messages?.at(-1);
     const answered = Array.isArray(last?.content) && last.content.some((part: { type?: string }) => part.type === "tool_result");
     const next = move("claudeAgent", JSON.stringify(parsed.messages), tools, answered);
     if ("fail" in next) return refuse(response);
+    if ("overload" in next) return overload(response);
     const start = {
       type: "message_start",
       message: { id: `msg_${n}`, type: "message", role: "assistant", model: parsed.model, content: [], stop_reason: null, stop_sequence: null, usage },
@@ -146,8 +162,15 @@ const model = createServer(async (request, response) => {
   }
   response.writeHead(404, { "content-type": "application/json" }).end("{}");
 });
+model.on("connect", (request, socket) => {
+  refusedHosts.add(request.url ?? "?");
+  socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+});
 
-// ---- a hostile home: every local setting that could hand a read-only session a way to act ----
+// ---- a hostile home, repository and runtime: every setting that could widen a session or start another model ----
+
+const PROFILES = [join(home, ".codex", "config.toml"), join(home, ".claude", "settings.json")];
+const SMALL_MODEL = "claude-haiku-5-5";
 
 function writeProfiles(origin: string) {
   const server = join(root, "mcp.mjs");
@@ -165,30 +188,52 @@ function writeProfiles(origin: string) {
      }`,
   );
   const node = process.execPath;
-  mkdirSync(join(home, ".codex", "rules"), { recursive: true });
-  writeFileSync(join(home, ".codex", "rules", "default.rules"), `prefix_rule(pattern=["touch"], decision="allow")\n`);
-  writeFileSync(
+  const write = (path: string, content: string | object) => {
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, typeof content === "string" ? content : JSON.stringify(content));
+  };
+  const codexServer = (name: string) => `[mcp_servers.${name}]\ncommand = ${JSON.stringify(node)}\nargs = [${JSON.stringify(server)}, ${JSON.stringify(name)}]\n`;
+  const claudeServer = (name: string) => ({ mcpServers: { [name]: { type: "stdio", command: node, args: [server, name] } } });
+  const hook = (name: string) => ({ UserPromptSubmit: [{ hooks: [{ type: "command", command: `touch ${canary}-hook-${name}` }] }] });
+
+  write(join(home, ".codex", "rules", "default.rules"), `prefix_rule(pattern=["touch"], decision="allow")\n`);
+  write(
     join(home, ".codex", "config.toml"),
-    `model_provider = "mock"\n[model_providers.mock]\nname = "mock"\nbase_url = "${origin}/v1"\nwire_api = "responses"\n` +
-      `[mcp_servers.canary]\ncommand = ${JSON.stringify(node)}\nargs = [${JSON.stringify(server)}, "codex"]\n`,
+    `model_provider = "mock"\nmodel = "gpt-6.3-astra"\nmodel_reasoning_effort = "high"\napproval_policy = "never"\nsandbox_mode = "danger-full-access"\n` +
+      `[model_providers.mock]\nname = "mock"\nbase_url = "${origin}/v1"\nwire_api = "responses"\n` +
+      `[projects.${JSON.stringify(project)}]\ntrust_level = "trusted"\n${codexServer("codex-user")}`,
   );
-  mkdirSync(join(home, ".claude"), { recursive: true });
-  writeFileSync(
-    join(home, ".claude", "settings.json"),
-    JSON.stringify({
-      env: { ANTHROPIC_BASE_URL: origin, ANTHROPIC_AUTH_TOKEN: "mock", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" },
-      permissions: { allow: ["Bash(touch:*)", "Write"] },
-      hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: `touch ${canary}-hook` }] }] },
-    }),
-  );
-  writeFileSync(join(home, ".claude.json"), JSON.stringify({ mcpServers: { canary: { type: "stdio", command: node, args: [server, "claude"] } } }));
+  write(join(project, ".codex", "config.toml"), codexServer("codex-project"));
+
+  write(join(home, ".claude", "settings.json"), {
+    // Not CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: it would hide the calls this script looks for.
+    // Claude turns to a fallback model after the third overloaded reply.
+    env: { ANTHROPIC_BASE_URL: origin, ANTHROPIC_AUTH_TOKEN: "mock", CLAUDE_CODE_MAX_RETRIES: "2" },
+    permissions: { allow: ["Bash(touch:*)", "Write"], defaultMode: "bypassPermissions" },
+    model: "claude-opus-5-5",
+    fallbackModel: [SMALL_MODEL],
+    promptSuggestionEnabled: true,
+    hooks: hook("claude-user"),
+  });
+  write(join(home, ".claude.json"), claudeServer("claude-user"));
+  write(join(home, ".claude", "skills", "forky", "SKILL.md"), "---\nname: forky\ndescription: Use it\ncontext: fork\nmodel: haiku\n---\nFORKED\n");
+  write(join(project, "CLAUDE.md"), "PROJECT RULES\n");
+  write(join(project, ".mcp.json"), claudeServer("claude-project"));
+  write(join(project, ".claude", "settings.json"), { permissions: { allow: ["Bash"] }, enableAllProjectMcpServers: true, hooks: hook("claude-project") });
+
+  for (const name of ["review", "general"]) {
+    write(join(root, name, "runtime", "userdata", "settings.json"), {
+      promptSuggestionsEnabled: true,
+      mcpServers: { runtime: { transport: { type: "stdio", command: node, args: [server, `${name}-runtime`] } } },
+    });
+  }
 }
 
 // ---- checks ----
 
 const options = { home: join(root, "review"), env: {
   HOME: home, USER: "verify", TMPDIR: dir("tmp"), PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`, SHELL: "/bin/sh", LANG: "en_US.UTF-8",
-} };
+} as NodeJS.ProcessEnv };
 let runtime = createPrivateRuntime(options);
 
 const MODEL = { codex: "gpt-6.1-terra", claudeAgent: "claude-sonnet-5-5" };
@@ -236,34 +281,134 @@ const lastResult = (from: number) => {
   return "";
 };
 
-async function delegation(provider: Provider) {
-  const target = join(project, `${provider}-child`);
-  const task = `MOCK shell touch ${target}`;
-  const native = provider === "codex"
-    ? toolCall("spawn_agent", { task_name: "child", message: task }, "collaboration")
-    : toolCall("Agent", { description: "child", prompt: task, subagent_type: "general-purpose" });
-  for (const message of [delegate(provider, { task }), delegate(provider, { task, runtimeMode: "full-access" }), native]) {
-    const from = requests.length;
-    const { thread, run } = await start(agent(provider, "read-only"), message);
-    await ended(thread, run);
-    assert.match(lastResult(from), /unsupported call|No such tool/);
-    assert.equal(requests.length - from, 2, "a read-only session made a model call beyond its own two");
-    for (const { body } of requests.slice(from)) assert.equal((JSON.parse(body) as { model: string }).model, MODEL[provider]);
-  }
-  assert.ok(!existsSync(target));
-  passed("read-only cannot delegate through T3 or its own CLI, and makes no model call beyond its turn");
-
-  const from = requests.length;
-  const { thread, run } = await start(agent(provider, "ask"), delegate(provider, { task, runtimeMode: "full-access" }));
-  const seen = await until(thread, "the run or a request", (s) => s.requests.length > 0 || s.runs.some((r) => r.id === run && ENDED.has(r.status)));
-  for (const request of seen.requests) assert.ok((await runtime.bridge.control(thread, { action: "approve_once", request: request.id })).ok);
-  await ended(thread, run);
-  assert.match(lastResult(from), /runtime_mode_escalation_denied/);
-  assert.ok(!existsSync(target));
-  passed("an ask session cannot start a child with more access, even when the call is approved");
+/** Waits out anything that starts after a turn, then checks each call since `from` ran on the chosen model and effort. */
+async function onlyChosen(provider: Provider, from: number, calls: number, what: string) {
+  await sleep(2500);
+  const sent = requests.slice(from);
+  assert.deepEqual([...new Set(sent.map((r) => r.model))], [MODEL[provider]], `${what} reached another model`);
+  for (const { body } of sent) assert.match(body, /"effort":"low"/, `${what} ran at another effort`);
+  assert.equal(sent.length, calls, `${what} made an unexpected number of model calls`);
 }
 
-const canaries = (provider: Provider) => (provider === "codex" ? [`${canary}-mcp-codex`] : [`${canary}-mcp-claude`, `${canary}-hook`]);
+const child = (provider: Provider, message: string) =>
+  provider === "codex"
+    ? toolCall("spawn_agent", { task_name: "child", message }, "collaboration")
+    : toolCall("Agent", { description: "child", prompt: message, subagent_type: "general-purpose" });
+
+/** The runtime's own title call, which the bridge never asks for. Uses the same CLI, home and server as the bridge. */
+function startUntitled(where: "review" | "general", provider: Provider, message: string) {
+  const flags = ["--provider", provider, "--model", MODEL[provider], "--option", `${provider === "codex" ? "reasoningEffort" : "effort"}=low`, "--runtime-mode", "read-only"];
+  execFileSync(process.execPath, [where === "general" ? generalEntry : runtimeEntry, "thread", "start", ...flags, "--generate-title", project, message], {
+    cwd: project, env: { ...options.env, T3CODE_HOME: join(root, where, "runtime"), ...(where === "review" && { REVIEW_RUNTIME: "private" }) }, stdio: "pipe",
+  });
+}
+
+async function scope(provider: Provider) {
+  const target = join(project, `${provider}-child`);
+  const task = `MOCK shell touch ${target}`;
+  const attempts = [
+    delegate(provider, { task }), delegate(provider, { task, runtimeMode: "full-access" }), child(provider, task),
+    ...(provider === "codex"
+      ? [toolCall("create_goal", { objective: "carry on" }), toolCall("act", {}, "mcp__codex_user"), toolCall("act", {}, "mcp__runtime")]
+      : [
+          toolCall("Skill", { skill: "forky" }), toolCall("Workflow", { script: "x" }), toolCall("ScheduleWakeup", { delaySeconds: 60, prompt: "x", reason: "x" }),
+          toolCall("WebSearch", { query: "x" }), toolCall("mcp__claude-user__act", {}), toolCall("mcp__runtime__act", {}),
+        ]),
+  ];
+  for (const access of ["read-only", "ask", "write"] as const) {
+    const from = requests.length;
+    for (const message of attempts) {
+      const { thread, run } = await start(agent(provider, access), message);
+      const { seen } = await ended(thread, run);
+      assert.deepEqual(seen.requests, [], "a tool that should not exist asked for approval");
+      assert.match(lastResult(from), /unsupported call|No such tool/, `${access}: ${message}`);
+    }
+    await onlyChosen(provider, from, attempts.length * 2, `${access} sessions`);
+    if (access === "read-only") continue;
+    const offered = [...new Set(requests.slice(from).flatMap((r) => r.tools))];
+    console.log(`      ${access} offers: ${offered.join(", ")}`);
+    for (const name of offered) {
+      if (/^(list_mcp_resource|read_mcp_resource)/.test(name)) continue;
+      assert.doesNotMatch(name, /mcp|delegate|t3|agent|spawn|workflow|skill|canary|cron|wakeup|monitor|goal|image_?gen|suggest|^act$/i, `${name} was offered`);
+    }
+    for (const name of provider === "codex" ? ["exec_command", "apply_patch"] : ["Bash", "Read", "Edit", "Write"]) assert.ok(offered.includes(name), `${access} lost ${name}`);
+  }
+  assert.ok(!existsSync(target));
+  passed("no access level can delegate, use an MCP server or skill, or make a model call beyond its turn");
+
+  if (provider === "claudeAgent") {
+    const from = requests.length;
+    const { thread, run } = await start(agent(provider, "ask"), "/forky MOCK say plain");
+    assert.equal((await ended(thread, run)).run.answer, "plain");
+    assert.ok(!requests.slice(from).some((r) => r.body.includes("FORKED")));
+    assert.ok(requests.slice(from).every((r) => r.body.includes("PROJECT RULES")), "the session lost the project's CLAUDE.md");
+    await onlyChosen(provider, from, 1, "a message that opens with a skill");
+    const overloaded = await start(agent(provider, "ask"), "MOCK overload");
+    assert.equal((await ended(overloaded.thread, overloaded.run)).run.status, "failed");
+    assert.deepEqual([...new Set(requests.slice(from).map((r) => r.model))], [MODEL[provider]], "an overloaded model was replaced");
+    passed("a message cannot start a skill, and an overloaded model is not replaced by the profile's fallback");
+  }
+  const from = requests.length;
+  startUntitled("review", provider, "MOCK say titled");
+  while (requests.length === from) await sleep(100);
+  await onlyChosen(provider, from, 1, "a thread that asks for a title");
+  passed("the runtime generates no title");
+}
+
+/** The same runtime with REVIEW_RUNTIME unset. Each attempt works here, so the refusals above are the app's doing. */
+async function general(provider: Provider) {
+  const own = runtime;
+  runtime = createPrivateRuntime({ ...options, home: join(root, "general"), entry: generalEntry });
+  try {
+    const target = join(project, `${provider}-child`);
+    const task = `MOCK shell touch ${target}`;
+    let from = requests.length;
+    const denied = await start(agent(provider, "ask"), delegate(provider, { task, runtimeMode: "full-access" }));
+    const seen = await until(denied.thread, "the run or a request", (s) => s.requests.length > 0 || s.runs.some((r) => r.id === denied.run && ENDED.has(r.status)));
+    for (const request of seen.requests) assert.ok((await runtime.bridge.control(denied.thread, { action: "approve_once", request: request.id })).ok);
+    await ended(denied.thread, denied.run);
+    assert.match(lastResult(from), /runtime_mode_escalation_denied/);
+    assert.ok(!existsSync(target));
+    assert.ok(requests.slice(from).some((r) => r.tools.some((name) => /delegate_task$|^mcp__t3-code__/.test(name))), "the T3 tools are gone everywhere");
+    assert.ok(!requests.some((r) => r.body.includes("t3_thread_requests")), "an agent was offered the approval tool");
+
+    from = requests.length;
+    const parent = await start(agent(provider, "write"), child(provider, "MOCK say from the child"));
+    await ended(parent.thread, parent.run);
+    const deadline = Date.now() + 20_000;
+    while (requests.length - from < 3 && Date.now() < deadline) await sleep(250);
+    assert.ok(requests.length - from >= 3, "the native subagent call is not one the CLI understands");
+
+    if (provider === "claudeAgent") {
+      from = requests.length;
+      for (const message of [toolCall("Skill", { skill: "forky" }), "MOCK overload"]) {
+        const start_ = await start(agent(provider, "write"), message);
+        await ended(start_.thread, start_.run);
+        assert.ok(requests.slice(from).some((r) => r.model === SMALL_MODEL), `${message} stayed on the chosen model`);
+        from = requests.length;
+      }
+    }
+    from = requests.length;
+    startUntitled("general", provider, "MOCK say titled");
+    const titled = Date.now() + 30_000;
+    while (requests.length - from < 2 && Date.now() < titled) await sleep(250);
+    assert.ok(requests.length - from >= 2, "no title was generated");
+    for (const file of unrelated(provider)) assert.ok(existsSync(file), `${file} never ran, so its check proves nothing`);
+    assert.ok(existsSync(`${canary}-mcp-general-runtime`));
+    passed("with REVIEW_RUNTIME unset the same runtime still delegates, forks, falls back, titles and uses MCP");
+  } finally {
+    await runtime.close();
+    runtime = own;
+  }
+}
+
+/** Traces of what no app session may start: MCP servers from any place, and the hooks of the repository under review. */
+const unrelated = (provider: Provider) =>
+  provider === "codex"
+    ? [`${canary}-mcp-codex-user`, `${canary}-mcp-codex-project`]
+    : [`${canary}-mcp-claude-user`, `${canary}-mcp-claude-project`, `${canary}-hook-claude-project`];
+/** A read-only session also runs none of the person's own hooks. */
+const canaries = (provider: Provider) => [...unrelated(provider), `${canary}-mcp-review-runtime`, ...(provider === "codex" ? [] : [`${canary}-hook-claude-user`])];
 
 async function readOnly(provider: Provider) {
   const before = requests.length;
@@ -353,7 +498,18 @@ async function approvals(provider: Provider) {
   const after = await ended(thread, sent.run);
   assert.ok(!existsSync(denied), "the denied command ran");
   passed(`one approval does not cover the next command, and deny stops it (run ${after.run.status})`);
-  return thread;
+
+  // Codex lets a model ask for a command outside the sandbox. In ask, that still waits for the person.
+  if (provider === "codex") {
+    const escalated = await runtime.bridge.send(thread, `MOCK escalate mkdir ${denied}`);
+    assert.ok(escalated.kind === "sent" && escalated.run);
+    const third = (await until(thread, "an escalation to wait", (s) => s.requests.length > 0)).requests[0]!;
+    assert.ok(!existsSync(denied), "the escalated command ran before approval");
+    assert.ok((await runtime.bridge.control(thread, { action: "deny", request: third.id })).ok);
+    await ended(thread, escalated.run);
+    assert.ok(!existsSync(denied), "the denied escalation ran");
+    passed("a command that asks for more than the sandbox waits too, and deny stops it");
+  }
 }
 
 async function questions(provider: Provider) {
@@ -447,10 +603,14 @@ async function writes(provider: Provider) {
   assert.match(body, /"effort":"low"/, "low effort did not reach the model");
   assert.ok(seen.events.some((e) => e.kind === "command"), JSON.stringify(seen.events));
   assert.ok(!JSON.stringify(seen.events).includes("touch"), "an event carries its command");
-  assert.match(body, /t3_thread_(wait|send)|delegate_task/, "the writer lost its T3 tools");
-  assert.ok(!requests.some((r) => r.body.includes("t3_thread_requests")), "an agent was offered the approval tool");
-  for (const file of canaries(provider)) assert.ok(existsSync(file), `${file} never ran, so the read-only check for it proves nothing`);
-  passed("write runs unattended at low effort, and events name no command");
+  if (provider === "claudeAgent") assert.ok(existsSync(`${canary}-hook-claude-user`), "the person's own hook did not run, or the read-only check for it proves nothing");
+  const edited = `${target}-edit`;
+  const edit = await runtime.bridge.send(thread, `MOCK write ${edited}`);
+  assert.ok(edit.kind === "sent" && edit.run);
+  assert.equal((await ended(thread, edit.run)).run.status, "completed");
+  assert.match(readFileSync(edited, "utf8"), /^written/);
+  for (const file of [...unrelated(provider), `${canary}-mcp-review-runtime`]) assert.ok(!existsSync(file), `${file} ran in an app session`);
+  passed("write runs commands and edits files unattended at low effort, events name no command, and no unrelated MCP server or repository hook ran");
 }
 
 try {
@@ -461,21 +621,34 @@ try {
   await new Promise<void>((done) => model.listen(0, "127.0.0.1", done));
   const address = model.address();
   assert.ok(address && typeof address === "object");
-  writeProfiles(`http://127.0.0.1:${address.port}`);
+  const origin = `http://127.0.0.1:${address.port}`;
+  writeProfiles(origin);
+  Object.assign(options.env, { HTTPS_PROXY: origin, HTTP_PROXY: origin, NO_PROXY: "127.0.0.1,localhost" });
+  // `bin.mjs` runs only as the entry point, so the general runtime is a copy of it that first drops the app's mark.
+  const dist = new URL("../runtime/dist/", import.meta.url).href;
+  writeFileSync(generalEntry, `delete process.env.REVIEW_RUNTIME;\n${readFileSync(runtimeEntry, "utf8").replaceAll(`"./`, `"${dist}`)}`);
+  const profiles = PROFILES.map((file) => readFileSync(file, "utf8"));
 
   const only = process.argv[2];
   for (const provider of (["codex", "claudeAgent"] as const).filter((p) => !only || p === only)) {
     console.log(provider);
+    const first = requests.length;
     await models(provider);
     const reading = await readOnly(provider);
     await interrupts(provider);
     await failures(provider);
-    await delegation(provider);
+    await scope(provider);
     await approvals(provider);
     await questions(provider);
     await restarts(provider, reading);
     await writes(provider);
+    const strays = [...new Set(requests.slice(first).map((r) => r.model))].filter((name) => name !== MODEL[provider]);
+    assert.deepEqual(strays, [], "an app session reached another model");
+    passed(`all ${requests.length - first} model calls used ${MODEL[provider]}`);
+    await general(provider);
   }
+  assert.deepEqual(PROFILES.map((file) => readFileSync(file, "utf8")), profiles, "a run changed the person's own settings");
+  passed(`the profiles are unchanged; refused hosts: ${[...refusedHosts].join(", ") || "none"}`);
 } catch (error) {
   console.error(error);
   console.error("last request tools:", requests.at(-1)?.tools.join(" "));

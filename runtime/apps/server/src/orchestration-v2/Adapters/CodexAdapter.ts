@@ -151,6 +151,7 @@ import { getCodexServiceTierOptionValue } from "../../codexModelOptions.ts";
 import { ServerConfig } from "../../config.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import { appManagedSessions } from "../appManagedSessions.ts";
 import { codexAudioExtensions, isCodexAudio } from "../../provider/CodexAudio.ts";
 import { buildCodexAdditionalContext } from "../../provider/CodexDeveloperInstructions.ts";
 import {
@@ -1861,23 +1862,31 @@ const CODEX_BACKGROUND_COMPACTION_CONFIG = {
   suppress_unstable_features_warning: true,
 } as const;
 
-// A read-only thread has no shell: Codex runs a command that the user's `rules` allow outside the
-// sandbox, whatever the sandbox and approval policies say. It reads through `read-only-files.ts`.
-// apply_patch is still offered, and the read-only sandbox refuses it. `agents.enabled` is the one
-// setting that removes delegation for every model; the multi-agent feature flags do not.
-const CODEX_READ_ONLY_CONFIG = {
-  web_search: "disabled",
+// An app-managed thread keeps its shell and file tools but starts no other agent, model or
+// connector. `agents.enabled` is the one setting that removes delegation for every model; the
+// multi-agent feature flags do not. Goals continue by themselves after a turn ends, memories are
+// written by background model calls, and apps and plugins bring MCP servers of their own.
+const CODEX_APP_MANAGED_CONFIG = {
   "agents.enabled": false,
-  "features.shell_tool": false,
   "features.apps": false,
   "features.plugins": false,
-  "features.hooks": false,
   "features.browser_use": false,
   "features.computer_use": false,
   "features.image_generation": false,
   "features.goals": false,
   "features.memories": false,
   "features.tool_suggest": false,
+  "features.skill_mcp_dependency_install": false,
+} as const;
+
+// A read-only thread has no shell either: Codex runs a command that the user's `rules` allow
+// outside the sandbox, whatever the sandbox and approval policies say. It reads through
+// `read-only-files.ts`. apply_patch is still offered, and the read-only sandbox refuses it.
+const CODEX_READ_ONLY_CONFIG = {
+  ...CODEX_APP_MANAGED_CONFIG,
+  web_search: "disabled",
+  "features.shell_tool": false,
+  "features.hooks": false,
 } as const;
 
 const CODEX_READ_ONLY_FILES_SERVER = "t3_read_only_files";
@@ -1953,6 +1962,8 @@ function codexThreadRuntimeParams(input: {
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterRuntimePolicy;
   readonly reasoningEffort?: string | undefined;
   readonly backgroundCompaction: boolean;
+  /** The thread may not start other agents or use MCP servers. */
+  readonly appManaged: boolean;
   /** The folder a read-only thread may read. Absent for any other thread. */
   readonly readOnlyCwd?: string | undefined;
 }): {
@@ -1963,7 +1974,8 @@ function codexThreadRuntimeParams(input: {
   const readOnlyCwd =
     input.runtimePolicy?.runtimeMode === "read-only" ? input.runtimePolicy.cwd : input.readOnlyCwd;
   const readOnly = readOnlyCwd != null;
-  const mcpSession = readOnly ? undefined : input.mcpSession;
+  const restricted = readOnly || input.appManaged;
+  const mcpSession = restricted ? undefined : input.mcpSession;
   const t3Server =
     mcpSession === undefined
       ? undefined
@@ -2025,7 +2037,7 @@ function codexThreadRuntimeParams(input: {
       // A partial entry for a server Codex has no definition of fails the thread, so only the
       // names its config defines are switched off.
       ...Object.fromEntries(
-        (readOnly
+        (restricted
           ? (input.mcpServerNames?.all ?? [])
           : (tools.disabledAgentMcpServers ?? [])
         )
@@ -2045,6 +2057,7 @@ function codexThreadRuntimeParams(input: {
               config: tools.disabledSkills.map((name) => ({ name, enabled: false })),
             },
           }),
+      ...(input.appManaged ? CODEX_APP_MANAGED_CONFIG : {}),
       ...(readOnly
         ? {
             ...CODEX_READ_ONLY_CONFIG,
@@ -2509,6 +2522,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
 ) {
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const appManaged = yield* appManagedSessions;
   // The elicitation handler shows T3 Code's own requests and passes on the person's answer to each.
   yield* mcpSessions.showsApprovalRequests(adapterOptions.instanceId);
   const gatewaySignInRequired = (threadId: ThreadId, server: string) =>
@@ -9140,23 +9154,25 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             const asyncCompaction = yield* backgroundCompactionEnabled;
             const readOnly = turnInput.runtimePolicy.runtimeMode === "read-only";
             const readOnlyCwd = readOnly ? turnInput.runtimePolicy.cwd : undefined;
-            if (readOnly && (readOnlyCwd == null || mcpServerNames?.complete !== true)) {
+            if (readOnly && readOnlyCwd == null) {
+              return yield* toProtocolError("A read-only turn needs a project folder to read.");
+            }
+            const restricted = readOnly || appManaged;
+            if (restricted && mcpServerNames?.complete !== true) {
               return yield* toProtocolError(
-                readOnlyCwd === null
-                  ? "A read-only turn needs a project folder to read."
-                  : "Codex could not confirm that every MCP server is off, so the read-only turn was not started.",
+                "Codex could not confirm that every MCP server is off, so the turn was not started.",
               );
             }
             // Tools and MCP servers are fixed when a thread loads, so a thread loaded for another
             // mode, or before a server was added, has to load again.
-            const readOnlyChanged = readOnly
-              ? pinned?.readOnly !== true ||
+            const toolsChanged = restricted
+              ? pinned?.readOnly !== readOnly ||
                 (mcpServerNames?.all ?? []).some((name) => !pinned.servers.has(name))
               : pinned?.readOnly === true;
             // Reloading without the server list would lose the user's disabled MCP overrides.
             if (
               mcpServerNames !== undefined &&
-              (readOnlyChanged ||
+              (toolsChanged ||
                 (pinned !== undefined &&
                   (pinned.backgroundCompaction !== asyncCompaction ||
                     [...pinned.servers].some((name) => !mcpServerNames.all.includes(name)))))
@@ -9168,6 +9184,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               yield* resumeNativeThread(threadId, mcpServerNames, {
                 excludeTurns: true,
                 ...codexThreadRuntimeParams({
+                  appManaged,
                   backgroundCompaction: asyncCompaction,
                   threadId: turnInput.threadId,
                   mcpSession,
@@ -9630,6 +9647,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   resumeNativeThread(threadId, mcpServerNames, {
                     excludeTurns: true,
                     ...codexThreadRuntimeParams({
+                      appManaged,
                       backgroundCompaction,
                       threadId: providerThread.appThreadId,
                       mcpSession,
@@ -9827,6 +9845,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 client
                   .request("thread/start", {
                     ...codexThreadRuntimeParams({
+                      appManaged,
                       backgroundCompaction,
                       threadId: threadInput.threadId,
                       mcpSession,
@@ -9891,6 +9910,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               const resume = resumeNativeThread(nativeThreadId, mcpServerNames, {
                 excludeTurns: true,
                 ...codexThreadRuntimeParams({
+                  appManaged,
                   backgroundCompaction: asyncCompaction,
                   threadId: appThreadId,
                   mcpSession: yield* readMcpSession(appThreadId),
@@ -11226,6 +11246,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 yield* resumeNativeThread(threadId, mcpServerNames, {
                   excludeTurns: true,
                   ...codexThreadRuntimeParams({
+                    appManaged,
                     backgroundCompaction: asyncCompaction,
                     threadId: threadInput.providerThread.appThreadId,
                     mcpSession: yield* readMcpSession(threadInput.providerThread.appThreadId),
@@ -11282,6 +11303,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 excludeTurns: true,
                 ...(boundary.lastTurnId === undefined ? {} : { lastTurnId: boundary.lastTurnId }),
                 ...codexThreadRuntimeParams({
+                  appManaged,
                   backgroundCompaction: forkBackgroundCompaction,
                   threadId: threadInput.targetThreadId,
                   mcpSession,
