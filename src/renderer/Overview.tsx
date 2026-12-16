@@ -1,5 +1,5 @@
 import { ArrowRight, Check, CircleCheck, Copy, FileSearch } from "lucide-react";
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, type ReactNode, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -21,6 +21,9 @@ import { Meter, tallyCounts } from "./Meter";
 import { ChainStateIcon } from "./status";
 import type { Notice } from "./notice";
 import { Prose, Section } from "./page";
+import { Explainers, GuideIntro, Revision } from "./planning/Guide";
+import type { ReviewMemory } from "./navigation/storage";
+import { ReadingContext } from "./readingState";
 import { NEXT_UNREVIEWED } from "./TopBar";
 import { ActivityButton } from "./SessionActivity";
 import { ClosedThreads, ThreadLine, type Act, type OpenBranchDiff } from "./Threads";
@@ -176,7 +179,11 @@ export function Overview({
   onComments,
   onSettle,
   onDelete,
+  memory,
+  chatControls,
 }: {
+  memory?: ReviewMemory;
+  chatControls?: ReactNode;
   api: Api;
   review: ReviewView;
   act: Act;
@@ -207,6 +214,12 @@ export function Overview({
   const { base, tip } = review.review;
   const settled = review.review.settledAt !== null;
   const t = review.tally;
+  const reading = useContext(ReadingContext);
+  const guided = !!review.guide;
+  const unread = (id: ItemId) => !reading?.ready || !reading.read.has(id);
+  const path = review.path?.groups.find((group) => group.items.some(unread));
+  const first = path?.items.find(unread);
+  const read = reading?.ready ? review.items.filter((item) => reading.read.has(item.id)).length : 0;
   const [editing, setEditing] = useState(false);
   const [tightening, runTighten] = useBusy();
   const [say, live] = useSay("data-overview-live");
@@ -275,10 +288,12 @@ export function Overview({
       <header className="flex min-w-0 items-start gap-4">
         <div className="min-w-0 flex-1">
           <PageHeader
-            heading={review.review.title}
+            heading={<span className="wrap-anywhere">{review.review.title}</span>}
             description={
-              <span className="min-w-0 wrap-anywhere">
-                Everything on <span className="font-mono text-xs">{tip}</span> that is not yet on <span className="font-mono text-xs">{base}</span>, in {review.project.name}
+              <span className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1 wrap-anywhere">
+                <span>{review.project.name} · <span className="font-mono text-xs">{tip}</span> into <span className="font-mono text-xs">{base}</span></span>
+                <Revision review={review} />
+                {review.ownership && <span>{review.ownership === "peer" ? "Peer review" : "My changes"}</span>}
               </span>
             }
           />
@@ -336,6 +351,11 @@ export function Overview({
         </Callout>
       )}
 
+      <GuideIntro review={review} />
+      <Explainers key={review.review.id} review={review} memory={memory} onItem={onItem}
+        onFile={(path) => onViewer({ kind: "diff", path, item: null, thread: null })} />
+      {chatControls}
+
       {review.items.length === 0 ? (
         <Empty className="rounded-lg bg-card ring-1 ring-border" data-review-empty>
           <EmptyHeader>
@@ -347,24 +367,47 @@ export function Overview({
               <EmptyDescription>It was settled before an agent wrote any. Bring it back to have an agent write them.</EmptyDescription>
             ) : (
               <EmptyDescription>
-                An agent writes them from the diff: the thread the New review dialog started, or one where you run <Code>/use-review</Code> in T3 on {review.project.name}.
+                {review.agent ? <>Chapters and items appear as the writer finishes them. You can leave and come back.</> :
+                  <>Start a writer from New review or run <Code>/use-review</Code> in T3 on {review.project.name}.</>}
               </EmptyDescription>
             )}
           </EmptyHeader>
         </Empty>
       ) : (
-        <section className="grid min-w-0 gap-4 rounded-lg bg-card p-4 shadow-xs ring-1 ring-border" data-section="progress">
-          <div className="flex flex-wrap gap-x-10 gap-y-3">
-            <Stat value={t.approved} of={t.total} label="items approved" tone={t.approved === t.total ? "text-success" : undefined} />
-            <Stat value={t.inThread} label="in a thread" />
-            <Stat value={t.commented} label="commented on" />
-            <Stat value={t.stale} label="changed since you approved" tone={t.stale > 0 ? "text-warning" : undefined} />
-            <Stat value={t.none} label="not reviewed" />
-            {review.git.kind === "ok" && <Stat value={filesDone} of={covered.length} label="files with every item approved" />}
-          </div>
-          <Meter tally={t} className="h-2" />
-          <CommentCounts review={review} onComments={onComments} />
-          {!settled && (
+        <section className={guided ? "grid min-w-0 gap-3 border-t border-border pt-4" : "grid min-w-0 gap-4 rounded-lg bg-card p-4 shadow-xs ring-1 ring-border"} data-section="progress">
+          {guided ? (
+            <>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-fg-muted tabular-nums">
+                {reading?.ready && <span>{read} of {t.total} read</span>}
+                <span>{t.approved} of {t.total} approved</span>
+                {t.stale > 0 && <span className="text-warning">{t.stale} changed since approval</span>}
+                {review.agent && <span className="wrap-anywhere">{review.agent.model} · {review.agent.effort} effort</span>}
+              </div>
+              {(review.chains.length > 0 || review.itemChains.length > 0) && <CommentCounts review={review} onComments={onComments} />}
+              {first && path && titles.has(first) && (
+                <div className="grid min-w-0 gap-1 wrap-anywhere">
+                  <h2 className="text-base font-semibold">{read ? "Next in the reading order" : "Suggested starting point"}</h2>
+                  <p className="max-w-sheet text-base/relaxed"><Prose text={path.why} /></p>
+                  <button type="button" className="inline-flex min-w-0 items-center gap-1.5 justify-self-start rounded-sm text-left text-base font-medium text-accent outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                    onClick={() => onItem(first)} data-continue data-guide-start={first}>{titles.get(first)} <ArrowRight className="size-4 shrink-0" aria-hidden /></button>
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              <div className="flex flex-wrap gap-x-10 gap-y-3">
+                <Stat value={t.approved} of={t.total} label="items approved" tone={t.approved === t.total ? "text-success" : undefined} />
+                <Stat value={t.inThread} label="in a thread" />
+                <Stat value={t.commented} label="commented on" />
+                <Stat value={t.stale} label="changed since you approved" tone={t.stale > 0 ? "text-warning" : undefined} />
+                <Stat value={t.none} label="not reviewed" />
+                {review.git.kind === "ok" && <Stat value={filesDone} of={covered.length} label="files with every item approved" />}
+              </div>
+              <Meter tally={t} className="h-2" />
+              <CommentCounts review={review} onComments={onComments} />
+            </>
+          )}
+          {!settled && !(guided && first && titles.has(first)) && (
             <div className="flex flex-wrap items-center gap-2">
               {onNext === null ? (
                 <span className="text-sm text-fg-muted" data-all-reviewed>
@@ -378,6 +421,59 @@ export function Overview({
               )}
             </div>
           )}
+        </section>
+      )}
+
+      {review.chapters.length > 0 && (
+        <section className="grid min-w-0 gap-3" aria-label="Chapters" data-section="chapters">
+          <h2 className="text-base font-semibold">Chapters</h2>
+          <ul className={guided ? "grid min-w-0 divide-y divide-border" : "grid-cards grid gap-3"}>
+            {review.chapters.map((c) => {
+              const items = review.items.filter((i) => i.chapter === c.n);
+              const ct = tallyOf(items);
+              const first = items.find(unreviewed) ?? items[0];
+              const body = (
+                <>
+                  <span className="text-xs text-fg-muted">
+                    Chapter {c.n}
+                    {c.ready ? "" : " · to come"}
+                  </span>
+                  <span className="text-base font-semibold">{plainProse(c.title)}</span>
+                  <span className="text-sm text-fg-muted">
+                    <Prose text={c.blurb} />
+                  </span>
+                  {c.ready && (
+                    <span className="mt-auto grid gap-1.5 pt-2">
+                      {!guided && <Meter tally={ct} />}
+                      <span className="text-xs text-fg-muted tabular-nums" data-chapter-count>
+                        {guided && reading?.ready && `${items.filter((entry) => reading.read.has(entry.id)).length} of ${items.length} read · `}
+                        {tallyCounts(ct, "changed").join(" · ")}
+                        {/* The count comes from the diff, so a review git wasn't read for, a settled one included, has none to give. */}
+                        {review.git.kind === "ok" ? ` · ${c.files} file${c.files === 1 ? "" : "s"}` : ""}
+                      </span>
+                    </span>
+                  )}
+                </>
+              );
+              return (
+                <li key={c.n} className="grid min-w-0" data-chapter-card={c.n} data-ready={c.ready}>
+                  {c.ready && first !== undefined ? (
+                    <button
+                      type="button"
+                      onClick={() => onItem(first.id)}
+                      className={guided
+                        ? "flex min-w-0 flex-col gap-1 rounded-md px-2 py-3 text-left wrap-anywhere outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring"
+                        : "flex min-w-0 flex-col gap-1 rounded-lg bg-card p-4 text-left shadow-xs ring-1 ring-border outline-none hover:shadow-sm hover:ring-border-strong focus-visible:ring-2 focus-visible:ring-ring dark:hover:bg-muted"}
+                    >
+                      {body}
+                    </button>
+                  ) : (
+                    <div className="flex min-w-0 flex-col gap-1 rounded-lg border border-dashed border-border-strong p-4">{body}</div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
         </section>
       )}
 
@@ -429,59 +525,10 @@ export function Overview({
         </div>
       )}
 
-      {review.chapters.length > 0 && (
-        <section className="grid min-w-0 gap-3" aria-label="Chapters" data-section="chapters">
-          <h2 className="text-base font-semibold">Chapters</h2>
-          <ul className="grid-cards grid gap-3">
-            {review.chapters.map((c) => {
-              const items = review.items.filter((i) => i.chapter === c.n);
-              const ct = tallyOf(items);
-              const first = items.find(unreviewed) ?? items[0];
-              const body = (
-                <>
-                  <span className="text-xs text-fg-muted">
-                    Chapter {c.n}
-                    {c.ready ? "" : " · to come"}
-                  </span>
-                  <span className="text-base font-semibold">{plainProse(c.title)}</span>
-                  <span className="text-sm text-fg-muted">
-                    <Prose text={c.blurb} />
-                  </span>
-                  {c.ready && (
-                    <span className="mt-auto grid gap-1.5 pt-2">
-                      <Meter tally={ct} />
-                      <span className="text-xs text-fg-muted tabular-nums" data-chapter-count>
-                        {tallyCounts(ct, "changed").join(" · ")}
-                        {/* The count comes from the diff, so a review git wasn't read for, a settled one included, has none to give. */}
-                        {review.git.kind === "ok" ? ` · ${c.files} file${c.files === 1 ? "" : "s"}` : ""}
-                      </span>
-                    </span>
-                  )}
-                </>
-              );
-              return (
-                <li key={c.n} className="grid min-w-0" data-chapter-card={c.n} data-ready={c.ready}>
-                  {c.ready && first !== undefined ? (
-                    <button
-                      type="button"
-                      onClick={() => onItem(first.id)}
-                      className="flex min-w-0 flex-col gap-1 rounded-lg bg-card p-4 text-left shadow-xs ring-1 ring-border outline-none hover:shadow-sm hover:ring-border-strong focus-visible:ring-2 focus-visible:ring-ring dark:hover:bg-muted"
-                    >
-                      {body}
-                    </button>
-                  ) : (
-                    <div className="flex min-w-0 flex-col gap-1 rounded-lg border border-dashed border-border-strong p-4">{body}</div>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      )}
-
       {review.items.length > 0 && <ReviewComments api={api} review={review} act={act} tell={tell} refresh={refresh} showNotice={showNotice} onItem={onItem} asked={chainAsked} onAsked={onChainAsked} onShow={onChain} />}
 
-      <Section heading="Keys" data-section="keys">
+      <details open={!guided} data-section="keys" className="min-w-0">
+        <summary className="cursor-pointer rounded-md text-sm font-medium text-fg-muted outline-none focus-visible:ring-2 focus-visible:ring-ring">Keyboard shortcuts</summary>
         <dl className="grid-keys grid items-baseline gap-x-4 gap-y-1.5 text-sm">
           {KEYS.map(([keys, does]) => (
             <Fragment key={keys}>
@@ -492,9 +539,9 @@ export function Overview({
             </Fragment>
           ))}
         </dl>
-      </Section>
+      </details>
 
-      <PrDescriptionSection review={review} say={say} showNotice={showNotice} />
+      {(!guided || review.pr) && <PrDescriptionSection review={review} say={say} showNotice={showNotice} />}
       {live}
     </div>
   );
