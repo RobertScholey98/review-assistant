@@ -512,6 +512,14 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       },
     },
     { method: "GET", path: /^\/v1\/ui\/agent-defaults$/, auth: "ui", handle: async () => service.agentDefaults() },
+    { method: "GET", path: /^\/v1\/ui\/models$/, auth: "ui", handle: async () => service.models() },
+    {
+      method: "POST", path: /^\/v1\/ui\/models$/, auth: "ui",
+      handle: async ({ body }) => {
+        const request = parseBody(z.strictObject({ start: z.literal(true) }), body);
+        return request.ok ? service.models(true) : request;
+      },
+    },
     {
       method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/agent$/, auth: "ui",
       handle: withReview(async (id, { body }) => {

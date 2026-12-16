@@ -811,6 +811,7 @@ export class Reviews {
     // Look up the id on this review. A request cannot supply an arbitrary provider session.
     const row = this.#store.thread(id, n);
     if (!row?.threadId) return fail("not_found", "This review has no running or recorded session for that thread.");
+    if (this.privateRuntime) return this.#sessions.activity(id, this.#sessions.key(id, row.threadId));
     if (!this.#bridge.activity) return fail("unavailable", "This session belongs to the external T3 app.");
     return this.#bridge.activity(row.threadId);
   }
@@ -1231,6 +1232,15 @@ export class Reviews {
     if (choice && choice !== "review") return textAgent(choice);
     const writer = this.#agent(id);
     return textAgent(writer.ok ? writer.data.provider : "codex");
+  }
+
+  async models(start = false): Promise<Result<import("./bridge/models").ModelCatalog>> {
+    if (!this.privateRuntime || !this.#bridge.models) return fail("unavailable", "A model list is available only with the private runtime.");
+    try {
+      return ok(await this.#bridge.models({ start }));
+    } catch {
+      return fail("unavailable", "The provider list could not be read. You can still type a model ID.");
+    }
   }
 
   agentDefaults(): Result<import("./types").AgentChoice> {

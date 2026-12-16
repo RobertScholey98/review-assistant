@@ -9,6 +9,13 @@ const entry = {
 const catalog: ModelCatalog = { providers: [entry], problem: null };
 
 describe("writer model options", () => {
+  it("suggests a listed ID for near misses and stays quiet about unknowns on a partial list", () => {
+    const options = (model: string) => modelOptions(catalog, { ...writer("codex"), model });
+    expect(options("LATEST").match?.id).toBe("alpha-1");
+    expect(options("alpha-2").status).toContain("Did you mean alpha-1?");
+    expect(options("another-provider-id").status).not.toContain("isn’t listed");
+  });
+
   it("recognises aliases without silently replacing the entered model", () => {
     const agent = { ...writer("codex"), model: "latest" };
     const options = modelOptions(catalog, agent);

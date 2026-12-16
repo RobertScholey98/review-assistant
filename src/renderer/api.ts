@@ -41,6 +41,7 @@ export type Api = {
   learnList(id: ReviewId): Promise<Result<LearnView[]>>;
   changeAgent(id: ReviewId, change: import("../core/types").AgentChange): Promise<Result<null>>;
   agentDefaults(): Promise<Result<import("../core/types").AgentChoice>>;
+  models?(start?: boolean): Promise<Result<import("../core/bridge/models").ModelCatalog>>;
   verify(id: ReviewId, action?: import("../core/verification/types").VerificationAction): Promise<Result<import("../core/verification/types").Completion>>;
   suggestDraft(id: ReviewId, token: string): Promise<Result<import("../core/verification/types").Completion>>;
   finish(id: ReviewId, token: string): Promise<Result<import("../core/verification/types").Completion>>;
@@ -181,6 +182,7 @@ export function createApi(token: string): Api {
     learnList: (id) => call("GET", `/v1/ui/reviews/${id}/learn`),
     changeAgent: (id, change) => call("POST", `/v1/ui/reviews/${id}/agent`, change),
     agentDefaults: () => call("GET", "/v1/ui/agent-defaults"),
+    models: (start) => start ? call("POST", "/v1/ui/models", { start: true }) : call("GET", "/v1/ui/models"),
     verify: (id, action) => call("POST", `/v1/ui/reviews/${id}/verify`, action ?? { kind: "check" }),
     suggestDraft: (id, token) => call("POST", `/v1/ui/reviews/${id}/draft`, { token }),
     finish: (id, token) => call("POST", `/v1/ui/reviews/${id}/finish`, { token }),

@@ -477,6 +477,8 @@ export type StatusResult = { readonly kind: "ok"; readonly status: ThreadStatus 
  */
 /** Bounded, read-only snapshot of a private session. The renderer never receives server credentials. */
 export type ReviewSession = {
+  /** Last confirmed state, independent of whether this process can reach the runtime. */
+  readonly last?: import("./bridge/record").SessionLast;
   /** Opaque handle, scoped to this review. */
   key: string;
   title: string;
@@ -499,6 +501,7 @@ export type SessionActivity = {
 };
 
 export interface AgentBridge {
+  models?(options?: { start?: boolean }): Promise<import("./bridge/models").ModelCatalog>;
   defaultAgent?(): AgentChoice;
   /** The last assistant response for precisely the idle run read from this thread. */
   final?: import("./learning/types").PrivateSessions["final"];

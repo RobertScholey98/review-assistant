@@ -4,12 +4,11 @@ import { FieldLabel } from "@/components/ui/label";
 import { Segmented } from "@/components/ui/segmented";
 import type { AgentChoice } from "../../core/types";
 import type { Api } from "../api";
-import type { ReadModels } from "./modelCatalog";
 import { ModelPicker } from "./ModelPicker";
 import { writer } from "./choices";
 
 type Props = {
-  api?: Api & { models?: ReadModels };
+  api?: Api;
   scope: "plan" | "review";
   agent: AgentChoice;
   ownership: "mine" | "peer";

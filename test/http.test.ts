@@ -7412,6 +7412,22 @@ describe("history and dependency decisions", () => {
 });
 
 describe("private learning and completion through the window", () => {
+  it("reads a saved model list without starting a provider and requires an explicit UI request for discovery", async () => {
+    const ctx = await setup();
+    const models = vi.fn(async ({ start }: { start: boolean }) => ({ providers: [], problem: start ? null : "No saved list" }));
+    Object.assign(ctx.bridge, { registersCheckout: true, models });
+    const app = await restarted(ctx);
+    const url = "/v1/ui/models";
+    expect(models).not.toHaveBeenCalled();
+    expect(await good(ui(app, "GET", url))).toEqual({ providers: [], problem: "No saved list" });
+    await bad(agent(app, "POST", url, { start: true }));
+    await bad(ui(app, "POST", url, { start: true, model: "anything" }));
+    await bad(ui(app, "POST", url, {}));
+    expect(models.mock.calls).toEqual([[{ start: false }]]);
+    expect(await good(ui(app, "POST", url, { start: true }))).toEqual({ providers: [], problem: null });
+    expect(models.mock.calls).toEqual([[{ start: false }], [{ start: true }]]);
+    expect(app.bridge.started).toHaveLength(0);
+  });
   async function privateExample() {
     const ctx = await setup();
     const id = await seeded(ctx);
