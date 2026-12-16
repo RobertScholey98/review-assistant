@@ -1,0 +1,88 @@
+import type { SessionControl, SessionQuestion } from "../../core/bridge/session";
+import type { AssignmentView, Lease, WriterReading } from "../../core/coordination/types";
+import type { FileView, ReviewSession, ReviewView, RoundChain, ThreadN, WorkspaceMark } from "../../core/types";
+import { sendBlocked } from "../chainPage";
+
+export type Target = { kind: "assignment"; id: number } | { kind: "session"; key: string } | { kind: "journal" };
+
+export function sessionsOf(review: ReviewView): ReviewSession[] {
+  const list = [...(review.sessions ?? [])];
+  const known = new Set(list.map((s) => s.thread));
+  for (const thread of review.threads) {
+    if (!thread.hasActivity || known.has(thread.n)) continue;
+    list.push({
+      key: "thread/" + thread.n, thread: thread.n, title: thread.title, role: "other",
+      status: thread.phase.kind, pending: 0, at: "",
+    });
+  }
+  return list.sort((a, b) => Number(b.pending > 0) - Number(a.pending > 0) || b.at.localeCompare(a.at));
+}
+
+export function forThread(sessions: ReviewSession[], thread?: ThreadN | null): Target | undefined {
+  if (thread == null) return;
+  const found = sessions.find((s) => s.thread === thread);
+  if (found) return { kind: "session", key: found.key };
+}
+
+export function needsInput(a: AssignmentView, writer?: WriterReading) {
+  return writer === "blocked" || ["held", "unknown", "unsent", "attention"].includes(a.state);
+}
+
+export function leaseText(lease: Lease) {
+  const holder = lease.holder.kind === "assignment" ? "Assignment " + lease.holder.id : "Operation " + lease.holder.id;
+  return holder + (lease.state === "active" ? " holds the checkout" : " may still be writing") + " · " + lease.reason;
+}
+
+export function writeBlocked(review: ReviewView, own?: number) {
+  if (review.ownership === "peer") return "This branch belongs to someone else. Keep feedback in comments.";
+  if (review.review.settledAt !== null) return "This review is settled, so it takes no changes";
+  const lease = review.coordination?.leases.find((l) => l.checkout === review.tipCheckout && !(l.holder.kind === "assignment" && l.holder.id === own));
+  if (lease) return leaseText(lease);
+  if (review.git.kind !== "ok") return review.git.reason;
+  return null;
+}
+
+export function batchBlocked(review: ReviewView) {
+  return sendBlocked({ settled: review.review.settledAt !== null, requests: review.rounds.open.length, tip: review.review.tip, tipCheckout: review.tipCheckout })
+    ?? writeBlocked(review);
+}
+
+// A row only quotes the beginning of the latest request. Compare all the pending entries,
+// including a second request in the same conversation and a new revision of the tip.
+export function pendingEntries(review: ReviewView) {
+  const logs = new Map([...review.chains, ...review.itemChains].map((chain) => [chain.n, chain.entries]));
+  return review.rounds.open.flatMap<RoundChain & { seq: number | null }>((row) => {
+    const entries = logs.get(row.chain)?.filter((e) => e.kind === "request" && e.round === null);
+    return entries?.length ? entries.map((e) => ({ ...row, seq: e.seq, words: e.text })) : [{ ...row, seq: null }];
+  });
+}
+
+export function batchKey(review: ReviewView) {
+  return JSON.stringify([
+    review.review.id, review.review.tip, review.tipCheckout, review.git.kind === "ok" && [review.git.tipSha, review.git.mergeBase],
+    pendingEntries(review).map(({ chain, seq, words }) => [chain, seq, words]),
+  ]);
+}
+
+export function batchProblem(key: string, current: ReviewView) {
+  return batchBlocked(current) ?? (key === batchKey(current) ? null : "The review changed. Check the updated requests before sending.");
+}
+
+export function fileApproved(file: FileView, mark?: Extract<WorkspaceMark, { kind: "file" }>) {
+  return file.coverage?.approved ?? (file.fingerprint !== undefined && mark?.value === "all" && mark.fingerprint === file.fingerprint);
+}
+
+export type Draft = { choices: string[]; custom: string };
+export function answersFor(questions: readonly SessionQuestion[], drafts: Map<string, Draft>): Extract<SessionControl, { action: "answer" }>["answers"] | null {
+  if (!questions.length) return null;
+  const entries: [string, string | string[]][] = [];
+  for (const q of questions) {
+    const draft = drafts.get(q.id);
+    const values = draft?.choices.filter((value) => q.options.some((o) => o.value === value)) ?? [];
+    if (q.custom && draft?.custom.trim()) values.push(draft.custom.trim());
+    if (!values.length && !q.required) continue;
+    if (!values.length || values.length > (q.multiple ? 50 : 1) || values.some((v) => !v || v.length > (q.multiple ? 2000 : 20000))) return null;
+    entries.push([q.id, q.multiple ? values : values[0]!]);
+  }
+  return Object.fromEntries(entries);
+}

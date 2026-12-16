@@ -7,9 +7,12 @@ import { BlockedHint, Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import { roundRetries } from "../core/machines";
 import type { ChainN, ItemId, ReviewView, RoundChain } from "../core/types";
-import { retryBlocked, roundGroups, roundsLook, sendBlocked, underwayLine, underwayRounds, underwayTitle, type RoundsLook } from "./chainPage";
+import { retryBlocked, roundGroups, roundsLook, underwayLine, underwayRounds, underwayTitle, type RoundsLook } from "./chainPage";
 import { useBusy, useSay } from "./hooks";
 import { TONE_TEXT, type Tone } from "./status";
+import type { Api } from "./api";
+import { writeBlocked } from "./progress/model";
+import { checkBatch, useBatch } from "./progress/useBatch";
 import type { Act } from "./Threads";
 
 /** Each look's glyph and hue, so the trigger's state is not told by colour alone. */
@@ -70,14 +73,14 @@ function RoundRow({ row, onOpen, onTakeOut }: { row: RoundChain; onOpen: (() => 
  * kind, then Send changes, which sends the open round to the review's author. It is the last control before the
  * window's buttons.
  */
-export function RoundsControls({ review, act, onChain }: { review: ReviewView; act: Act; onChain: (item: ItemId | null, chain: ChainN) => void }) {
+export function RoundsControls({ review, act, onChain, api, onRefresh }: { review: ReviewView; act: Act; api?: Api; onRefresh?: () => void; onChain: (item: ItemId | null, chain: ChainN) => void }) {
   const [open, setOpen] = useState(false);
-  const [sending, run] = useBusy();
+  const [problem, setProblem] = useState("");
+  const { busy: sending, blocked, send: run } = useBatch(review);
   const [say, live] = useSay("data-rounds-live");
   const { rounds } = review;
   const settled = review.review.settledAt !== null;
   const requests = rounds.open.length;
-  const blocked = sendBlocked({ settled, requests, tip: review.review.tip, tipCheckout: review.tipCheckout });
   const underway = underwayRounds(review);
   const look = roundsLook(underway, settled);
   const glyph = TRIGGER_LOOK[look.kind];
@@ -91,8 +94,20 @@ export function RoundsControls({ review, act, onChain }: { review: ReviewView; a
     };
   };
   const send = () =>
-    run(async () => {
-      if (await act({ kind: "send_round" })) say("Your requests were sent to the author.");
+    run(async (key) => {
+      setProblem("");
+      if (api) {
+        const message = await checkBatch(api, review.review.id, key);
+        if (message) {
+          setProblem(message);
+          setOpen(true);
+          onRefresh?.();
+          return false;
+        }
+      }
+      const accepted = await act({ kind: "send_round" });
+      if (accepted) say("Your requests were sent to the author.");
+      return accepted;
     });
   const label = (
     <>
@@ -105,7 +120,7 @@ export function RoundsControls({ review, act, onChain }: { review: ReviewView; a
   );
   return (
     <div className="flex shrink-0 items-center gap-1.5" data-rounds>
-      <Popover open={open} onOpenChange={setOpen}>
+      <Popover open={open} onOpenChange={(next) => { setOpen(next); if (!next) setProblem(""); }}>
         <Hint label="Requested changes, and the rounds underway" side="left">
           <PopoverTrigger
             render={
@@ -117,6 +132,7 @@ export function RoundsControls({ review, act, onChain }: { review: ReviewView; a
         </Hint>
         <PopoverContent size="md" align="end" data-rounds-popup>
           <PopoverHeader heading="Requested changes" description="Send changes sends these to the review's author as one round." />
+          {problem && <p role="alert" className="text-warning">{problem}</p>}
           {requests === 0 && underway.length === 0 && (
             <p className="text-xs text-fg-muted" data-rounds-empty>
               Nothing is requested yet. Select words on an item, press Comment, and confirm with Request change. Each request waits here until you send it.
@@ -152,7 +168,9 @@ export function RoundsControls({ review, act, onChain }: { review: ReviewView; a
                     {!settled && roundRetries(round.status) && (
                       <RetryButton
                         name={`round ${round.n}`}
-                        blocked={retryBlocked(round.kind, review.review.tip, review.tipCheckout)}
+                        blocked={review.coordination?.assignments.some((a) => a.round === round.n)
+                          ? "Open Activity to check the assignment and retry outstanding requests."
+                          : retryBlocked(round.kind, review.review.tip, review.tipCheckout) ?? (round.kind === "tighten" ? null : writeBlocked(review))}
                         retry={async () => {
                           if (!(await act({ kind: "retry_round", round: round.n }))) return;
                           say(`${underwayTitle(round)} was sent again.`);
