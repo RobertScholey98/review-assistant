@@ -108,6 +108,7 @@ import {
   type ReviewListing,
   type ReviewSummary,
   type ReviewView,
+  type ReviewSession,
   type UserAction,
   type StartInput,
   type StartResult,
@@ -140,6 +141,10 @@ const TITLE_MAX = 200;
 const BLOB_MAX_BYTES = 32 * 1024 * 1024;
 const IMAGE_MIMES = new Set(Object.values(IMAGE_TYPES));
 /** What the t3 CLI says of a folder that is in no project it knows. */
+function sessionBusy(session: ReviewSession) {
+  return session.pending > 0 || ["starting", "preparing", "running", "unreachable", "blocked"].includes(session.status);
+}
+
 const NO_T3_PROJECT = /No T3 Code project matches/i;
 /** How many folders a start is tried from before giving up. */
 const START_FOLDERS_MAX = 8;
@@ -763,12 +768,16 @@ export class Reviews {
     const listings = await this.#listings(review.id, project.repoPath, live, items, threads, commentedItems(this.#store.itemChainStands(review.id)));
     const moments = [review.createdAt, this.#store.latestRevisionAt(review.id), ...threads.map((t) => t.row.activeAt), ...[...this.#store.verdicts(review.id).values()].map((v) => v.at)];
     const counts = tally(listings);
+    const sessions = this.privateRuntime ? this.#sessions.list(review.id) : null;
+    const busy = sessions?.filter(sessionBusy);
     return {
       ...review,
+      ...(busy && { activity: { active: busy.length, waiting: busy.filter((s) => s.pending || s.status === "unreachable").length } }),
       projectName: project.name,
       tally: counts,
       threads: { open: threads.filter(underWay).length, failed: threads.filter((t) => t.phase.kind === "start_failed").length },
-      generating: items.length === 0 && threads.some((t) => underWay(t) && t.row.purpose === "generate"),
+      generating: items.length === 0 && (sessions?.some((s) => s.role === "writer")
+        ? !!busy?.some((s) => s.role === "writer") : threads.some((t) => underWay(t) && t.row.purpose === "generate")),
       merged: mergedIntoBase(review.settledAt !== null, live.git, counts),
       activeAt: moments.reduce<string>((latest, at) => (at !== null && at > latest ? at : latest), review.createdAt),
     };
@@ -1093,7 +1102,7 @@ export class Reviews {
       .map((a) => ({ id: "assignment-" + a.id, title: "Assignment " + a.id + " is " + a.state + "." }));
     for (const session of view.sessions ?? []) {
       if (session.agent?.access === "read-only") continue;
-      if (session.pending || ["starting", "preparing", "running", "unreachable", "blocked"].includes(session.status)) {
+      if (sessionBusy(session)) {
         work.push({ id: "session-" + session.key, title: session.title + " is " + session.status + "." });
       }
     }
@@ -1213,6 +1222,7 @@ export class Reviews {
       const { review, project } = found;
       if (review.settledAt) return fail("invalid_action", SETTLED_REFUSAL);
       const live = await this.#liveOf(review, project, true);
+      if (this.#store.local(id, "settings", "ownership") === "peer") return fail("invalid_action", "Only the author can revert a change on this branch.");
       if (!live.tipCheckout) return fail("invalid_action", "Check out the reviewed branch before reverting.");
       try {
         return ok(await this.#store.coordination.withCheckout(live.tipCheckout, "Revert " + input.commit.slice(0, 9), () =>
@@ -1304,6 +1314,8 @@ export class Reviews {
       const found = this.#found(id);
       if (!found) return this.#missing(id);
       if (found.review.settledAt) return fail("invalid_action", SETTLED_REFUSAL);
+      if (this.#store.local(id, "settings", "ownership") === "peer" && !["cancel", "check"].includes(action.kind))
+        return fail("invalid_action", "This review cannot dispatch changes on the author’s branch.");
       const result = await this.#rounds.coordinate(found.review, found.project, action);
       this.#changed(id);
       return result;
@@ -1695,6 +1707,8 @@ export class Reviews {
    * settle has no rows to look at, and its threads are told all the same.
    */
   #tellSettled(id: ReviewId, closed: readonly ThreadRow[]): void {
+    // A private thread has no external owner to notify. Sending here would launch an unrequested paid turn.
+    if (this.privateRuntime) return;
     for (const row of closed) {
       if (row.threadId === null) continue;
       const tell = { review: id, to: `thread ${row.n} of review ${id}`, news: "that the review is settled" };
@@ -1792,6 +1806,10 @@ export class Reviews {
     const threadRow = (n: ThreadN): ThreadRow | null => this.#store.thread(id, n);
     const noThread = (n: ThreadN) => fail("not_found", `review ${id} has no thread ${n}`);
     if (review.settledAt !== null && !ALLOWED_WHEN_SETTLED[action.kind]) return fail("invalid_action", SETTLED_REFUSAL);
+    if (this.privateRuntime && action.kind === "discuss_chain")
+      return fail("invalid_action", "Use the conversation in Messages.");
+    if (this.#store.local(id, "settings", "ownership") === "peer" && action.kind === "request_chain")
+      return fail("invalid_action", "Draft feedback for the author instead of editing this branch.");
     switch (action.kind) {
       case "approve": {
         const row = this.#store.item(id, action.item);
@@ -1916,6 +1934,8 @@ export class Reviews {
         const at = this.#at();
         const busy = this.#rounds.coordination(id)?.assignments.some((a) => ["preparing", "dispatching", "working", "unknown"].includes(a.state));
         if (busy) return fail("invalid_action", "Stop active assignments before archiving this review.");
+        if (this.privateRuntime && (this.#sessions.list(id).some(sessionBusy) || this.#store.threads(id).some((t) => t.state === "starting")))
+          return fail("invalid_action", "A session is still active. Open Activity to finish or stop it before archiving.");
         await this.#verification.stopFor(id);
         const { closed, dropped } = this.#store.transaction(() => {
           this.#store.updateReview(id, { settledAt: at });
@@ -1926,7 +1946,7 @@ export class Reviews {
           return { closed: open.reverse(), dropped: this.#dives.dropAll(id, at) };
         });
         this.#tellSettled(id, closed);
-        this.#dives.dropped(dropped);
+        if (!this.privateRuntime) this.#dives.dropped(dropped);
         this.#asks.settled(id);
         this.#changed(id);
         return ok(null);
@@ -2016,6 +2036,9 @@ export class Reviews {
     return this.#inTurn(id, async () => {
       const found = this.#found(id);
       if (found === null) return this.#missing(id);
+      if (this.privateRuntime && kind === "discuss") return fail("invalid_action", "Use the conversation in Messages.");
+      if (kind === "request" && this.#store.local(id, "settings", "ownership") === "peer")
+        return fail("invalid_action", "Draft feedback for the author instead of editing this branch.");
       const started = await this.#chains.start(found.review, found.project, from, kind === "discuss" ? "comment" : kind);
       if (started.ok && kind === "request") await this.#rounds.noteRequests(found.review, found.project);
       if (started.ok && kind === "ask") this.#asks.deliver(id, started.data.chain);
@@ -2028,6 +2051,7 @@ export class Reviews {
   startDive(id: ReviewId, from: DiveFrom): Promise<Result<{ readonly dive: DiveN }>> {
     return this.#inTurn(id, async () => {
       const found = this.#found(id);
+      if (this.privateRuntime) return fail("invalid_action", "Use Learn to explain a selection in this review.");
       return found === null ? this.#missing(id) : this.#dives.start(found.review, found.project, from);
     });
   }

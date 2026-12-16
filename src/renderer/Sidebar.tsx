@@ -183,7 +183,7 @@ export function HomePanel({
       {settled.length > 0 && (
         <Collapsible render={<SidebarGroup className="py-1" data-settled-group />}>
           <SidebarGroupLabel render={<CollapsibleTrigger />} className="group/label w-full cursor-pointer gap-1 hover:bg-hover hover:text-fg">
-            <Truncate>Settled</Truncate>
+            <Truncate>{settled.some((r) => r.activity) ? "Archived" : "Settled"}</Truncate>
             <span className="ml-auto flex shrink-0 items-center gap-1.5">
               <Count>{settled.length}</Count>
               <ChevronRight aria-hidden className={GROUP_CHEVRON} />

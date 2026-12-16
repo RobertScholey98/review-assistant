@@ -1082,6 +1082,8 @@ export type Tally = {
 };
 
 export type ReviewListing = ReviewSummary & {
+  /** Sessions still doing work, as distinct from historical thread handles. */
+  readonly activity?: { readonly active: number; readonly waiting: number };
   readonly projectName: string;
   readonly tally: Tally;
   /** By phase: `open` counts the threads that are starting or started, and `failed` the ones whose start failed. */

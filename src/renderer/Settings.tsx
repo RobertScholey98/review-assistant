@@ -44,6 +44,16 @@ const SHORTCUTS: readonly { readonly keys: string; readonly title: string; reado
   { keys: "Esc", title: "Close the panel", description: "Close the screenshot and diff panel, or a dialog." },
 ];
 
+const PRIVATE_SHORTCUTS: typeof SHORTCUTS = [
+  ...SHORTCUTS.slice(0, 5),
+  { keys: "Alt+←", title: "Back", description: "Return to your previous place in the review." },
+  { keys: "C", title: "Comment", description: "Start a conversation about the selection or the open item." },
+  { keys: "D", title: "Learn", description: "Explain the selected passage." },
+  { keys: "Ctrl+Enter", title: "Send", description: "Submit a question or add a change to the pending batch." },
+  { keys: "Alt+Enter", title: "Ask read-only", description: "Send a question without granting access to edit files." },
+  ...SHORTCUTS.slice(9),
+];
+
 function folderButton(folder: Openable, label = "Open") {
   return (
     <Button nativeButton={false} render={<a href={openFolderPath(folder)} target="_blank" rel="noreferrer" />} data-open-folder={folder}>
@@ -346,7 +356,7 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
       label: "Shortcuts",
       icon: Keyboard,
       heading: "Keyboard shortcuts",
-      rows: SHORTCUTS.map((k) => ({ id: `key-${k.title}`, title: k.title, description: k.description, control: <Kbd>{k.keys}</Kbd> })),
+      rows: (about?.privateRuntime ? PRIVATE_SHORTCUTS : SHORTCUTS).map((k) => ({ id: `key-${k.title}`, title: k.title, description: k.description, control: <Kbd>{k.keys}</Kbd> })),
     },
   ];
 }

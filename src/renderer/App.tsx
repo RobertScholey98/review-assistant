@@ -417,6 +417,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
               <SidebarInset header={<TopBar />}>
                 <section className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-canvas" aria-label="All reviews">
                   <HomeOverview
+                    privateRuntime={about?.privateRuntime === true}
                     reviews={reviews}
                     error={listError}
                     onRetry={() => void refreshList()}
@@ -468,7 +469,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
             onDownload={footUpdate.onDownload}
             onInstall={footUpdate.onInstall}
           />
-          <SettleDialog api={api} review={settling} onClose={() => setSettling(null)} onSettled={settled} />
+          <SettleDialog privateRuntime={about?.privateRuntime === true} api={api} review={settling} onClose={() => setSettling(null)} onSettled={settled} />
           <DeleteDialog api={api} review={deleting} onClose={() => setDeleting(null)} onDeleted={deleted} />
           <NewReviewDialog
             privateRuntime={about?.privateRuntime === true}

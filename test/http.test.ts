@@ -7489,6 +7489,19 @@ describe("private planning, session ownership and review guides", () => {
     const after = await restarted(ctx);
     expect(await view(after, id)).toMatchObject({ ownership: "peer", agent: chosen, sessions: [{ role: "writer", agent: chosen, thread: 1 }] });
     expect((await refused(after, id, { kind: "send_round" })).code).toBe("invalid_action");
+    for (const endpoint of ["chains", "discuss"]) {
+      const attempt = ui(after, "POST", "/v1/ui/reviews/" + id + "/" + endpoint, { about: { kind: "review" }, text: "Edit the branch" });
+      expect((await bad(attempt)).code).toBe("invalid_action");
+    }
+    expect((await refused(after, id, { kind: "request_chain", chain: 1, text: "Make the change" })).code).toBe("invalid_action");
+    expect((await refused(after, id, { kind: "settle", settled: true })).message).toMatch(/session/i);
+    after.bridge.finish(ctx.bridge.started[0]!.thread);
+    await after.server.service.pollAsks();
+    await after.server.service.idle();
+    await act(after, id, { kind: "settle", settled: true });
+    await after.server.service.idle();
+    expect(after.bridge.sent).toEqual([]);
+    expect(after.bridge.started).toHaveLength(1);
   });
 
   it("keeps guide references and in-app routes in a partial working copy and checks them on validate and save", async () => {

@@ -1,4 +1,4 @@
-import { ArrowRight, Check, CircleCheck, Copy, FileSearch } from "lucide-react";
+import { Activity, Archive, ArrowRight, Check, CircleCheck, Copy, FileSearch } from "lucide-react";
 import { Fragment, type ReactNode, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -44,6 +44,15 @@ const KEYS: readonly (readonly [string, string])[] = [
   ["Esc", "Close the panel"],
 ];
 
+const PRIVATE_KEYS: typeof KEYS = [
+  ...KEYS.slice(0, 5),
+  ["C", "Comment on a selection or on the item"],
+  ["D", "Learn about a selection"],
+  ["Ctrl+Enter", "Submit your question or add a change to the pending batch"],
+  ["Alt+Enter", "Ask a read-only question"],
+  ...KEYS.slice(8),
+];
+
 function Stat({ value, of, label, tone }: { value: number; of?: number; label: string; tone?: string }) {
   return (
     <div className="grid gap-0.5" data-stat={label}>
@@ -63,7 +72,7 @@ function Stat({ value, of, label, tone }: { value: number; of?: number; label: s
 function CommentCounts({ review, onComments }: { review: ReviewView; onComments: (filter: ChainFilter) => void }) {
   return (
     <div role="group" aria-label="Comments by state" className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm" data-comment-counts>
-      <span className="text-xs text-fg-muted">Comments</span>
+      <span className="text-xs text-fg-muted">{review.privateRuntime ? "Messages" : "Comments"}</span>
       {stateCounts(review).map(({ state, count, label }) =>
         count === 0 ? (
           <span key={state} className="flex items-center gap-1.5 text-fg-muted tabular-nums" data-comment-count={state}>
@@ -179,9 +188,13 @@ export function Overview({
   onComments,
   onSettle,
   onDelete,
+  onActivity,
+  onFinish,
   memory,
   chatControls,
 }: {
+  onActivity?: () => void;
+  onFinish?: () => void;
   memory?: ReviewMemory;
   chatControls?: ReactNode;
   api: Api;
@@ -215,7 +228,10 @@ export function Overview({
   const settled = review.review.settledAt !== null;
   const t = review.tally;
   const reading = useContext(ReadingContext);
-  const guided = !!review.guide;
+  const guided = !!review.guide || !!review.privateRuntime;
+  const writer = review.sessions?.find((session) => session.role === "writer");
+  const writing = writer && ["starting", "running", "preparing"].includes(writer.status);
+  const fileCount = review.files.filter((f) => f.coverage?.approved).length;
   const unread = (id: ItemId) => !reading?.ready || !reading.read.has(id);
   const path = review.path?.groups.find((group) => group.items.some(unread));
   const first = path?.items.find(unread);
@@ -301,8 +317,7 @@ export function Overview({
         <span className="flex shrink-0 items-center gap-1">
           {!settled && (
             <Button variant="ghost" size="xs" onClick={onSettle} data-settle-review>
-              <CircleCheck aria-hidden />
-              Settle
+              {review.privateRuntime ? <><Archive aria-hidden />Archive</> : <><CircleCheck aria-hidden />Settle</>}
             </Button>
           )}
           <EditReview review={review} act={act} open={editing} onOpenChange={setEditing} />
@@ -312,7 +327,7 @@ export function Overview({
       {settled && (
         <Callout
           tone="info"
-          heading="This review is settled"
+          heading={review.privateRuntime ? "Archived" : "This review is settled"}
           actions={
             <>
               <Button onClick={() => void act({ kind: "settle", settled: false })} data-bring-back-review>
@@ -325,8 +340,10 @@ export function Overview({
           }
           data-banner="settled"
         >
-          <p>Its diffs are not read while it is settled, so line counts, the file map and each branch's state are missing. Your approvals and the items' words are as you left them.</p>
-          <p>Bring it back to review it again. Its threads stay closed.</p>
+          {review.privateRuntime ? <p>Your decisions and messages are saved. Bring the review back to compare code and continue.</p> : <>
+            <p>Its diffs are not read while it is settled, so line counts, the file map and each branch's state are missing. Your approvals and the items' words are as you left them.</p>
+            <p>Bring it back to review it again. Its threads stay closed.</p>
+          </>}
         </Callout>
       )}
 
@@ -362,16 +379,24 @@ export function Overview({
             <EmptyMedia variant="icon">
               <FileSearch aria-hidden />
             </EmptyMedia>
-            <EmptyTitle>This review has no items yet</EmptyTitle>
+            <EmptyTitle>{!review.privateRuntime ? "This review has no items yet" : settled ? "No items to show" :
+              writer?.pending ? "The writer needs your input" : writer?.status === "unreachable" ? "Waiting to reconnect" :
+              writing || !writer && writerStarted ? "Writing the review…" : "The writer hasn’t published any items"}</EmptyTitle>
             {settled ? (
-              <EmptyDescription>It was settled before an agent wrote any. Bring it back to have an agent write them.</EmptyDescription>
+              <EmptyDescription>{review.privateRuntime ? "Restore the review to continue." : "It was settled before an agent wrote any. Bring it back to have an agent write them."}</EmptyDescription>
             ) : (
               <EmptyDescription>
-                {review.agent ? <>Chapters and items appear as the writer finishes them. You can leave and come back.</> :
+                {review.privateRuntime ? writer?.pending ? "Review the question or permission request in Activity." :
+                  writer && !writing ? writer.error || "Inspect the writer’s last response in Activity." :
+                  "Chapters appear here as the writer publishes them. You can leave and come back." :
+                  review.agent ? <>Chapters and items appear as the writer finishes them. You can leave and come back.</> :
                   <>Start a writer from New review or run <Code>/use-review</Code> in T3 on {review.project.name}.</>}
               </EmptyDescription>
             )}
           </EmptyHeader>
+          {review.privateRuntime && onActivity && !settled && <Button variant="outline" onClick={onActivity} data-writer-activity>
+            <Activity aria-hidden />Open activity
+          </Button>}
         </Empty>
       ) : (
         <section className={guided ? "grid min-w-0 gap-3 border-t border-border pt-4" : "grid min-w-0 gap-4 rounded-lg bg-card p-4 shadow-xs ring-1 ring-border"} data-section="progress">
@@ -381,7 +406,10 @@ export function Overview({
                 {reading?.ready && <span>{read} of {t.total} read</span>}
                 <span>{t.approved} of {t.total} approved</span>
                 {t.stale > 0 && <span className="text-warning">{t.stale} changed since approval</span>}
-                {review.agent && <span className="wrap-anywhere">{review.agent.model} · {review.agent.effort} effort</span>}
+                {!!review.files.length && <span>{fileCount} of {review.files.length} files approved</span>}
+                {review.privateRuntime && onActivity && <Button size="xs" variant="ghost" onClick={onActivity} data-writer-activity>
+                  <Activity aria-hidden />{writer?.pending ? "Writer needs input" : writing ? "Writing…" : "Activity"}
+                </Button>}
               </div>
               {(review.chains.length > 0 || review.itemChains.length > 0) && <CommentCounts review={review} onComments={onComments} />}
               {first && path && titles.has(first) && (
@@ -409,7 +437,9 @@ export function Overview({
           )}
           {!settled && !(guided && first && titles.has(first)) && (
             <div className="flex flex-wrap items-center gap-2">
-              {onNext === null ? (
+              {review.privateRuntime && t.approved === t.total && onFinish ? (
+                <Button variant="accent" onClick={onFinish} data-check-readiness>Check readiness<ArrowRight data-icon="inline-end" aria-hidden /></Button>
+              ) : onNext === null ? (
                 <span className="text-sm text-fg-muted" data-all-reviewed>
                   {NEXT_UNREVIEWED.none}.
                 </span>
@@ -477,7 +507,8 @@ export function Overview({
         </section>
       )}
 
-      {(open.length > 0 || past.length > 0) && (
+      {review.privateRuntime && open.filter((thread) => thread.phase.kind === "start_failed").map(line)}
+      {!review.privateRuntime && (open.length > 0 || past.length > 0) && (
         <Section
           heading={writerStarted ? "A thread was started to write this review" : "Threads"}
           aside={<Count>{open.length === 0 ? "none open" : `${open.length} open`}</Count>}
@@ -505,7 +536,14 @@ export function Overview({
         </Callout>
       )}
 
-      {tighten !== null && (
+      {review.privateRuntime && tighten?.button && (
+        <details className="grid min-w-0 gap-2 text-sm text-fg-muted">
+          <summary className="cursor-pointer rounded-sm font-medium focus-visible:outline-2 focus-visible:outline-ring">Refine this review</summary>
+          <p>Ask the writer to clarify the prose and suggest a reading order. Your decisions stay in place.</p>
+          <Button variant="outline" disabled={tightening || !!writing} onClick={sendTighten} data-send-tighten>Refine with the writer</Button>
+        </details>
+      )}
+      {tighten !== null && (!review.privateRuntime || !tighten.button) && (
         <div ref={tightenBanner} tabIndex={-1} className="rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring" data-banner="tighten" data-tighten={tighten.button ? "offered" : "working"}>
           <Callout
             tone="info"
@@ -527,10 +565,10 @@ export function Overview({
 
       {review.items.length > 0 && <ReviewComments api={api} review={review} act={act} tell={tell} refresh={refresh} showNotice={showNotice} onItem={onItem} asked={chainAsked} onAsked={onChainAsked} onShow={onChain} />}
 
-      <details open={!guided} data-section="keys" className="min-w-0">
+      {(!review.privateRuntime || review.items.length > 0) && <details open={!guided} data-section="keys" className="min-w-0">
         <summary className="cursor-pointer rounded-md text-sm font-medium text-fg-muted outline-none focus-visible:ring-2 focus-visible:ring-ring">Keyboard shortcuts</summary>
         <dl className="grid-keys grid items-baseline gap-x-4 gap-y-1.5 text-sm">
-          {KEYS.map(([keys, does]) => (
+          {(review.privateRuntime ? PRIVATE_KEYS : KEYS).map(([keys, does]) => (
             <Fragment key={keys}>
               <dt className="flex justify-end">
                 <Kbd>{keys}</Kbd>
@@ -539,9 +577,9 @@ export function Overview({
             </Fragment>
           ))}
         </dl>
-      </details>
+      </details>}
 
-      {(!guided || review.pr) && <PrDescriptionSection review={review} say={say} showNotice={showNotice} />}
+      {!review.privateRuntime && (!guided || review.pr) && <PrDescriptionSection review={review} say={say} showNotice={showNotice} />}
       {live}
     </div>
   );

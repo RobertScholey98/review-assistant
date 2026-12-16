@@ -359,7 +359,7 @@ export function ReviewWorkspace({
   // The items in the order the user walks them: the review's own, or its reading order with In order on.
   const items = useMemo(() => (view === null ? [] : walkOrder(view.items, view.path, prefs.inOrder)), [view, prefs.inOrder]);
   const [verifying, setVerifying] = useState<RunTab | null>(null);
-  const [status, setStatus] = useState<"review" | "checkpoint" | null>(null);
+  const [status, setStatus] = useState<"review" | "checkpoint" | "activity" | null>(null);
   const [learn, setLearn] = useState<Target["learn"]>();
   const windowControls = useContext(WindowControls);
   const groups = useMemo(() => view ? contentsGroups(view, prefs.inOrder).filter((g) => g.items.length > 0) : [], [view, prefs.inOrder]);
@@ -586,6 +586,8 @@ export function ReviewWorkspace({
   } else if (page.kind === "overview") {
     content = scroll(
       <Overview
+        onActivity={() => setStatus("activity")}
+        onFinish={() => setVerifying("finish")}
         memory={memory}
         api={api}
         review={view}
@@ -772,6 +774,7 @@ export function ReviewWorkspace({
       {!!learn && view && <ResumeLearning key={learn} n={learn} api={api} review={view} refresh={refreshView} onItem={go} dismiss={() => setLearn(undefined)} />}
       {status && view && <ReviewStatus
         api={api}
+        initialTab={status === "activity" ? "activity" : "status"}
         onRefresh={refreshView}
         onChain={openChain}
         onLearn={setLearn}
