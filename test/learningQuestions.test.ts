@@ -1,9 +1,11 @@
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
+import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { routeWords } from "../src/core/learning/intent";
 import type { Access, Route } from "../src/core/learning/types";
 import type { ChainAnchor, ChainN, ItemId, ThreadN } from "../src/core/types";
-import { disposeTemps } from "./helpers";
+import { disposeTemps, git, makeReviewedRepo } from "./helpers";
 import { ITEM, NOTE, rig, type Rig } from "./learningHarness";
 
 afterAll(disposeTemps);
@@ -54,6 +56,39 @@ describe("what the user's words ask for", () => {
     ["Warum ist das so?", "investigate"],
     ["Bitte umbenennen", "clarify"],
     ["Go ahead", "clarify"],
+    // Forbidden, deferred or on a condition.
+    ["Change nothing until we agree.", "investigate"],
+    ["Do not make any changes. Use a small example to illustrate what the caller does.", "investigate"],
+    ["I don\u2019t want you to change anything here", "investigate"],
+    ["Make no edits to the code, use an example.", "investigate"],
+    ["Leave it as it is.", "investigate"],
+    ["Hold off on making changes.", "investigate"],
+    ["Remove the flag if the tests pass", "clarify"],
+    ["Rename it once Sarah agrees", "clarify"],
+    ["Delete this, but not yet", "clarify"],
+    ["Suppose we remove the flag.", "clarify"],
+    ["I think remove this", "clarify"],
+    // A verb of change that asks to be told something.
+    ["Use the existing examples to explain why we do this.", "investigate"],
+    ["Make a list of what would break if we removed this flag.", "investigate"],
+    ["Use git history to show who added this", "investigate"],
+    ["Make it easier to understand", "clarify"],
+    ["Create a table comparing both options", "clarify"],
+    ["Add more detail to your answer", "clarify"],
+    ["Remove the flag and tell me what breaks", "clarify"],
+    ["Explain the flag. Remove it.", "clarify"],
+    ["Make a plan for removing the flag", "clarify"],
+    // Still requests, though they hold a limit, a condition the code meets or words to write.
+    ["Rename b to total. Don't change anything else.", "change"],
+    ["Rename b, but don't touch the tests", "change"],
+    ["Refactor this with no change in behaviour", "change"],
+    ["Remove the flag. Check that the tests pass.", "change"],
+    ["Add a warning if the list is empty", "change"],
+    ["Fix the crash when b is 0", "change"],
+    ["Add a guard so we don't divide by zero", "change"],
+    ["Add a comment to explain why b is 20", "change"],
+    ["Add an example to the README", "change"],
+    ["Go ahead and rename b", "change"],
   ];
   it.each(cases)("%j goes to %s", (text, kind) => {
     expect(routeWords(text, "auto").kind).toBe(kind);
@@ -61,9 +96,130 @@ describe("what the user's words ask for", () => {
 
   it("lets a go-ahead point at an earlier reply, and lets the control decide over the words", () => {
     expect(["Go ahead", "Yes, do that", "ok, make that change"].map((text) => routeWords(text, "auto", true).kind)).toEqual(["change", "change", "change"]);
+    expect(["Go ahead with the second option", "Do that for the other file too", "Go ahead and do it"].map((text) => routeWords(text, "auto", true).kind)).toEqual(["change", "change", "change"]);
+    expect(["Go ahead and explain the alternatives.", "Go ahead and list the callers", "Go ahead and think about it", "Do it again but shorter", "Do it, but not yet", "Go ahead once Sarah agrees", "Go ahead with the explanation"].map((text) => routeWords(text, "auto", true).kind)).not.toContain("change");
+    expect(routeWords("Go ahead and explain the alternatives.", "auto", true).kind).toBe("investigate");
+    expect(routeWords("Change nothing until we agree.", "change").kind).toBe("change");
     expect(routeWords("yes", "auto", true).kind).toBe("clarify");
     expect(routeWords("Delete this file", "read-only", true).kind).toBe("investigate");
     expect(routeWords("This looks wrong", "change").kind).toBe("change");
+  });
+});
+
+describe("the committed files a question is answered from", () => {
+  /** The feature as committed, with `main` checked out and edited, as a reviewer's folder often is. */
+  const dirty = async () => {
+    const repo = makeReviewedRepo();
+    repo.write("src/basket.mjs", 'import { b } from "./app";\nexport const pay = () => b;\n');
+    repo.commit("a caller");
+    git(repo.root, "checkout", "-q", "main");
+    repo.write("src/app.ts", "UNCOMMITTED");
+    repo.write("src/basket.mjs", "UNCOMMITTED");
+    return rig({ repo });
+  };
+  const source = (r: Rig, back = 0) => ({ cwd: r.provider.session(back).cwd, read: (path: string) => readFileSync(join(r.provider.session(back).cwd, path), "utf8") });
+  const move = (r: Rig, text: string): string => {
+    git(r.repo.root, "checkout", "-q", "-f", "feature");
+    r.repo.write("src/app.ts", text);
+    git(r.repo.root, "add", "src/app.ts");
+    git(r.repo.root, "commit", "-q", "-m", "more");
+    return r.repo.sha("feature");
+  };
+
+  it("come from the commit and never the checkout, hold an unchanged caller, and ask for no command", async () => {
+    const r = await dirty();
+    await start(r, "Does src/basket.mjs use b?");
+    const { cwd, read } = source(r);
+    expect([cwd.startsWith(r.sourceDir), cwd.startsWith(r.repo.root), existsSync(join(cwd, ".git"))]).toEqual([true, false, false]);
+    expect(read("src/basket.mjs")).toContain("export const pay");
+    expect(read("src/app.ts")).toContain("b = 20");
+    expect(read(`.review-source/${r.repo.sha("main").slice(0, 12)}/src/app.ts`)).toContain("b = 2;");
+    const { message } = r.provider.session();
+    expect(message).not.toMatch(/git (?:show|diff|grep|log|status)|`review |run /i);
+    expect(message).not.toContain(cwd);
+    expect(message).toContain("no repository or terminal");
+  });
+
+  it("are the same folder for a follow-up and for other questions while the code stands still", async () => {
+    const r = await dirty();
+    const { chain } = await start(r, "Why 20?");
+    r.provider.say(r.provider.session().thread, "Because.");
+    await r.polls();
+    await say(r, chain, "Why not 25?");
+    await start(r, "Another?");
+    expect([r.bridge.sent.length, r.bridge.started.length, source(r).cwd]).toEqual([1, 2, source(r, 1).cwd]);
+  });
+
+  it("change with the code: a new session reads the new commit and is told what was said and at which one", async () => {
+    const r = await dirty();
+    const first = r.repo.sha("feature");
+    const { chain } = await start(r, "Why 20?");
+    const origin = r.chains.origin(r.id, chain);
+    r.provider.say(r.provider.session().thread, "Because b was 2.");
+    await r.polls();
+    const second = move(r, "export const b = 30;\n");
+    await say(r, chain, "And now?");
+
+    expect([r.bridge.sent, r.bridge.started.length]).toEqual([[], 2]);
+    const { message } = r.provider.session();
+    expect([source(r).read("src/app.ts"), source(r, 1).read("src/app.ts").includes("b = 20")]).toEqual(["export const b = 30;\n", true]);
+    expect(source(r).read(`.review-source/${first.slice(0, 12)}/src/app.ts`)).toContain("b = 20");
+    expect(message).toContain(`to commit ${second}`);
+    expect(message).toContain(`An earlier answer, from the files at commit ${first}, which may no longer read as it says:\n\n> Because b was 2.`);
+    expect(message).toContain(`The selection was made at commit ${first}. The code has moved since`);
+    expect(message).toContain(">   b is now 20\n");
+    r.provider.say(r.provider.session().thread, "Now 30.");
+    await r.polls();
+    expect(ask(r)).toMatchObject({ status: { kind: "answered" }, sources: { 2: { tip: first, partial: false }, 4: { tip: second, base: r.repo.sha("main") } } });
+    expect(r.chains.origin(r.id, chain)).toEqual(origin);
+    expect(ask(await r.reopened())?.sources).toMatchObject({ 2: { tip: first }, 4: { tip: second } });
+  });
+
+  it("date an answer by the commit it was read at, when the code moved while it was written or as it was sent", async () => {
+    const r = await dirty();
+    const first = r.repo.sha("feature");
+    r.provider.prepared = () => void move(r, "export const b = 30;\n");
+    await start(r, "Why?");
+    expect([r.repo.sha("feature") === first, source(r).read("src/app.ts").includes("b = 20")]).toEqual([false, true]);
+    const { thread } = r.provider.session();
+    const again = await r.reopened();
+    again.provider.say(thread, "20.");
+    await again.polls();
+    expect(ask(again)?.sources).toMatchObject({ 2: { tip: first } });
+  });
+
+  it("carry a question that arrived while they were prepared", async () => {
+    const r = await dirty();
+    r.provider.prepared = () => void good(r.talk.say(r.review(), { chain: 1 as ChainN, text: "And src/added.ts?", access: "auto" }));
+    await start(r, "Why?");
+    expect([r.bridge.started.length, /Why\?[\s\S]*And src\/added\.ts\?/.test(r.provider.session().message)]).toEqual([1, true]);
+  });
+
+  it("are never replaced by a checkout: with none nothing starts, the reason shows, and Retry works once they are back", async () => {
+    const r = await dirty();
+    const real = r.provider.source!;
+    r.provider.source = async () => ({ ok: false, error: { code: "unavailable", message: "The disk is full." } });
+    const { chain } = await start(r, "Why?");
+    expect([ask(r)?.status, r.bridge.started.length]).toEqual([{ kind: "unsent", error: "The disk is full." }, 0]);
+    r.provider.source = real;
+    good(r.asks.act(r.review(), { kind: "retry_ask", chain }));
+    await r.idle();
+    r.provider.say(r.provider.session().thread, "Because.");
+    await r.polls();
+    // The same holds for a session that exists: it isn't asked about files it can't be given.
+    r.store.updateReview(r.id, { tip: "no-such-branch" });
+    await say(r, chain, "And now?");
+    expect([ask(r)?.status, r.bridge.sent, r.bridge.started.length]).toMatchObject([{ kind: "unsent", error: expect.stringContaining("no-such-branch") }, [], 1]);
+  });
+
+  it("say what they lack when the repository doesn't fit", async () => {
+    const r = await rig({ limits: { files: 3 } });
+    const { chain } = await start(r, "What of docs/notes.md?");
+    expect(source(r).read("docs/notes.md")).toContain("# Notes");
+    expect(r.provider.session().message).toMatch(/The copy is partial\.[\s\S]*doesn't show that nothing is there/);
+    r.provider.say(r.provider.session().thread, "Notes.");
+    await r.polls();
+    expect(ask(r, chain)?.sources?.[2]?.partial).toBe(true);
   });
 });
 

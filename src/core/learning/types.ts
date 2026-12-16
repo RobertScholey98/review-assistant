@@ -17,8 +17,54 @@ export type StartAgent = {
 /** What a session is for, which picks the model the user configured for it. `suggest` is the lightest. */
 export type PrivateRole = "question" | "learn" | "suggest";
 
-/** A start with its model. The host passes every field on to the bridge. */
-export type PrivateStart = Omit<StartInput, "cwd"> & { readonly agent: StartAgent };
+/**
+ * A start with its model and the folder it must run in, which holds the committed files it answers from. The host passes
+ * every field on to the bridge, and never another folder: a checkout may be dirty or on another branch.
+ */
+export type PrivateStart = StartInput & { readonly agent: StartAgent };
+
+// ---- what it reads ----
+
+/** The commits a question is about, and the files that must be there first when a repository doesn't fit. */
+export type SourceRequest = {
+  /** The repository whose objects are read. Nothing is read from its working tree. */
+  readonly repo: string;
+  /** Full commit ids: where the change started from, and the tip under review. */
+  readonly base: string;
+  readonly tip: string;
+  /** Paths the question concerns, or file names its words use. One that names no file is passed over. */
+  readonly wanted: readonly string[];
+  /** Commits the selection or an earlier answer was made at, the nearest first, and the files that matter there. */
+  readonly earlier: readonly { readonly commit: string; readonly paths: readonly string[] }[];
+};
+
+/** The committed files as a session gets them: a plain folder, with what is not at the tip under `extras`. */
+export type Source = {
+  readonly cwd: string;
+  readonly base: string;
+  readonly tip: string;
+  /** The folder in `cwd` that is no part of the commit. */
+  readonly extras: string;
+  /** Whether `change.diff` has the whole change. `none` is a change git couldn't compare. */
+  readonly diff: "whole" | "cut" | "none";
+  /** The folder in `extras` with the changed files as they were before, or null when none was there. */
+  readonly before: string | null;
+  /** Files an assistant would obey are under `set-aside` in `extras`, with `.txt` added. */
+  readonly setAside: boolean;
+  readonly leftOut: {
+    readonly counts: readonly { readonly why: string; readonly count: number }[];
+    /** Those the question or the change concerns, and how many more there are. */
+    readonly named: readonly { readonly path: string; readonly why: string }[];
+    readonly more: number;
+  };
+  /** Something that could bear on an answer isn't there. */
+  readonly partial: boolean;
+  /** `known` false is a commit this clone no longer has. `folder` null is one whose files read as they do now. */
+  readonly earlier: readonly { readonly commit: string; readonly known: boolean; readonly folder: string | null }[];
+};
+
+/** The commits a session was given, kept with what it answered, however far the code moves after. */
+export type Delivered = { readonly tip: string; readonly base: string; readonly partial: boolean };
 
 /** How a run that ended did: its last assistant message, or why there is none. */
 export type FinalAnswer = { readonly kind: "text"; readonly text: string } | { readonly kind: "failed"; readonly error: string };
@@ -34,6 +80,11 @@ export type PrivateSessions = {
   readonly final: (thread: ThreadId, status: ThreadStatus, review: ReviewId) => Promise<FinalAnswer | null>;
   readonly send?: (review: ReviewId, thread: ThreadId, message: string) => Promise<import("../types").SendResult>;
   readonly stop?: (review: ReviewId, thread: ThreadId) => Promise<void>;
+  /**
+   * The committed files a session answers from, as `SourceCache` makes them. A host without it can't ask anything: no
+   * session is ever started in a checkout instead.
+   */
+  readonly source?: (request: SourceRequest) => Promise<Result<Source>>;
 };
 
 // ---- where words were selected ----
@@ -100,10 +151,15 @@ export type LearnRevision = {
   /** The commit it was written against, and the blob of each file it rests on there. */
   readonly tip: string | null;
   readonly blobs: Readonly<Record<string, string | null>>;
+  /**
+   * The passages kept from an earlier version whose code had changed by this one, so they still tell of the older commit.
+   * Left out when there are none.
+   */
+  readonly behind?: readonly PassageId[];
   readonly at: string;
 };
 
-/** A passage the user quoted in a follow-up, with what they say of it. Several may go in one. */
+/** A passage the user quoted in a follow-up, as it read in the version they quoted, with what they say of it. Several may go in one. */
 export type LearnQuote = { readonly passage: PassageId; readonly quote: string; readonly comment: string };
 
 export type QuestionState =
@@ -123,6 +179,10 @@ export type LearnQuestion = {
   readonly quotes: readonly LearnQuote[];
   readonly at: string;
   readonly state: QuestionState;
+  /** The version the quotes are from. */
+  readonly on?: number | null;
+  /** The commits its last session was given. */
+  readonly read?: Delivered | null;
 };
 
 /** Questions a small model offers. The user never has to wait for them. */
@@ -153,7 +213,13 @@ export type LearnStart = { readonly about: ChainAnchor; readonly seen?: Seen } |
 
 export type LearnAction =
   /** Blank words ask for the general explainer, and only on a document with none yet. */
-  | { readonly kind: "ask"; readonly text: string; readonly quotes?: readonly LearnQuote[] }
+  | {
+      readonly kind: "ask";
+      readonly text: string;
+      readonly quotes?: readonly LearnQuote[];
+      /** The version the quotes were made on, when the window says. Without it they are of the one shown as they arrive. */
+      readonly on?: number;
+    }
   | { readonly kind: "rebuild" }
   | { readonly kind: "retry"; readonly question: number }
   | { readonly kind: "stop"; readonly question: number }

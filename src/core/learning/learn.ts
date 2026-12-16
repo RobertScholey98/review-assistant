@@ -5,7 +5,8 @@
  * Every version is kept, and `current` names the one shown. A question's answer is a new version, written only once its
  * session's last message has been read, checked against the code and found to fit. Until then, and after any failure, the
  * version before it stays. Each question gets a read-only session of its own with the document in its message, so a lost
- * session loses nothing and an undo never leaves a session with another document in mind.
+ * session loses nothing and an undo never leaves a session with another document in mind. It reads the committed files of
+ * one commit, and its answer is checked against that commit and dated by it, even if the code moved while it was written.
  *
  * The rows are private to the review and no agent's context reads them.
  */
@@ -29,16 +30,15 @@ import {
   type ReviewSummary,
   type Shown,
   type ShownThread,
-  type StartInput,
   type StartResult,
   type ThreadId,
 } from "../types";
 import { T3Watch, type Watched } from "../watch";
-import { cite, fromDive, LEARN_MAX, readEdits, readSuggestions, readWritten, revised, written, type At, type Change, type Draft, type Edit } from "./document";
+import { cite, fromDive, LEARN_MAX, leftBehind, nearQuotes, readEdits, readSuggestions, readWritten, revised, written, type At, type Change, type Draft, type Edit } from "./document";
 import { originOf, seenAt } from "./origin";
 import { learnPrompt, suggestPrompt, type LearnJob, type Refused, type Subject } from "./prompt";
-import { answerOf, NO_ANSWER, runStand, startReadOnly } from "./session";
-import type { LearnAction, LearnN, LearnQuestion, LearnQuote, LearnRevision, LearnSource, LearnStart, LearnView, PassageId, PrivateSessions, QuestionState, RevisionCause, Suggestions } from "./types";
+import { answerOf, deliveredOf, NO_ANSWER, runStand, sourceFor, startReadOnly, type Starter } from "./session";
+import type { LearnAction, LearnDocument, LearnN, LearnQuestion, LearnQuote, LearnRevision, LearnSource, LearnStart, LearnView, PrivateSessions, QuestionState, RevisionCause, Source, Suggestions } from "./types";
 
 export type LearnHost = {
   readonly store: Store;
@@ -53,7 +53,7 @@ export type LearnHost = {
   readonly changed: (review: ReviewId) => void;
   readonly shown: (thread: ShownThread, shown: Shown) => void;
   readonly tip: (review: ReviewSummary, project: ProjectRow) => Promise<TipReading>;
-  readonly start: (review: ReviewSummary, project: ProjectRow, input: Omit<StartInput, "cwd">) => Promise<StartResult>;
+  readonly start: Starter;
   readonly item: (review: ReviewId, item: ItemId) => ItemContent<unknown> | null;
 };
 
@@ -82,11 +82,13 @@ const SUGGESTING = 0;
 const NOT_AT_REST = "Only a question that failed or was stopped can be asked again.";
 const NOT_CHECKED = "Git can't read the code now, so the answer couldn't be checked. Ask again.";
 const keyOf = (review: ReviewId, n: LearnN): string => `${review}:${n}`;
-const doneAll = (questions: readonly Question[]): Question[] => questions.filter((question) => question.state.kind === "done");
 const titled = (words: string): string => {
   const title = `LEARN - ${words.replace(/\s+/g, " ").trim()}`;
   return title.length > 80 ? `${title.slice(0, 79).trimEnd()}…` : title;
 };
+
+/** A commit's files, as a version rests on them. */
+type CodeAt = At & { readonly blobs: ReadonlyMap<string, string> };
 
 /** A session a document waits on: one question's, or the suggestions' as question 0. */
 type Job = { readonly review: ReviewId; readonly n: LearnN; readonly question: number; readonly thread: ThreadId };
@@ -148,9 +150,13 @@ export class Learn {
   }
 
   /** Writes a version and shows it, inside the caller's transaction. */
-  #write(id: ReviewId, row: Row, change: Change, cause: RevisionCause, tip: TipReading | null): LearnRevision {
+  #write(id: ReviewId, row: Row, change: Change, cause: RevisionCause, at: CodeAt | null): LearnRevision {
     const { about } = row.source;
     const files = [...new Set([...(about.kind === "diff" ? [about.diff.file] : []), ...change.document.passages.flatMap((passage) => passage.citations.map((cited) => cited.file))])].sort();
+    const blobs = Object.fromEntries((about.kind === "section" || about.kind === "item" ? [...new Set([...files, ...(this.#host.item(id, about.item)?.files ?? [])])] : files).map((file) => [file, at?.blobs.get(file) ?? null]));
+    const parent = this.#revision(id, row.n, row.current);
+    // A document written whole was checked whole. One that was only edited may keep words about older code.
+    const behind = parent === null || cause.kind !== "question" ? [] : leftBehind(parent, change, blobs);
     const revision: LearnRevision = {
       n: this.#revisions(id, row.n).length + 1,
       parent: row.current,
@@ -158,8 +164,9 @@ export class Learn {
       document: change.document,
       added: change.added,
       replaced: change.replaced,
-      tip: tip?.git.kind === "ok" ? tip.git.tipSha : null,
-      blobs: Object.fromEntries((about.kind === "section" || about.kind === "item" ? [...new Set([...files, ...(this.#host.item(id, about.item)?.files ?? [])])] : files).map((file) => [file, tip?.tipBlobs?.get(file) ?? null])),
+      tip: at?.tip ?? null,
+      blobs,
+      ...(behind.length === 0 ? {} : { behind }),
       at: this.#at(),
     };
     this.#store.setLocal(id, REVISION, `${row.n}/${revision.n}`, revision);
@@ -198,7 +205,7 @@ export class Learn {
       revisions: revisions.map(({ document: _document, blobs: _blobs, ...revision }) => revision),
       canUndo: current !== null && current.parent !== null,
       // Words copied from a dive whose code had already moved name no commit, so they are behind until they are rebuilt.
-      stale: current === null || blobs === null ? null : current.tip === null || Object.entries(current.blobs).some(([file, blob]) => (blobs.get(file) ?? null) !== blob),
+      stale: current === null || blobs === null ? null : current.tip === null || (current.behind ?? []).length > 0 || Object.entries(current.blobs).some(([file, blob]) => (blobs.get(file) ?? null) !== blob),
       createdAt: row.createdAt,
     };
   }
@@ -239,7 +246,7 @@ export class Learn {
       const origin = originOf({ about, seen: "about" in from ? seenAt(from.seen) : null, tip: landed === null || fresh ? tip : null, itemRevision: about.kind === "review" ? null : (this.#store.item(id, about.item)?.revision ?? null), at: now });
       const row: Row = { n: next, source: { about, origin, dive: dive?.n ?? null }, suggestions: landed === null ? { kind: "working", thread: null } : { kind: "none" }, questions: [], current: null, nextPassage: 1, createdAt: now };
       this.#save(id, row);
-      if (seeded !== null && dive !== null) this.#write(id, row, seeded, { kind: "dive", dive: dive.n }, fresh ? tip : null);
+      if (seeded !== null && dive !== null) this.#write(id, row, seeded, { kind: "dive", dive: dive.n }, fresh ? at : null);
       return next;
     });
     if (landed === null) this.#suggest(id, n);
@@ -253,8 +260,8 @@ export class Learn {
     const row = this.#row(id, n);
     if (row === null) return fail("not_found", `review ${id} has no Learn document ${n}`);
     if (review.settledAt !== null && action.kind !== "undo" && action.kind !== "restore" && action.kind !== "stop") return fail("invalid_action", SETTLED_REFUSAL);
-    const add = (kind: Question["kind"], text: string, quotes: readonly LearnQuote[]): void =>
-      this.#save(id, { ...row, questions: [...row.questions, { n: (row.questions.at(-1)?.n ?? 0) + 1, kind, text, quotes, at: this.#at(), state: { kind: "waiting" }, base: null, refused: null }] });
+    const add = (kind: Question["kind"], text: string, quotes: readonly LearnQuote[], on: number | null = null): void =>
+      this.#save(id, { ...row, questions: [...row.questions, { n: (row.questions.at(-1)?.n ?? 0) + 1, kind, text, quotes, on, at: this.#at(), state: { kind: "waiting" }, base: null, refused: null }] });
     switch (action.kind) {
       case "ask": {
         const text = action.text.trim();
@@ -262,12 +269,13 @@ export class Learn {
         if (text.length > WORDS_MAX || quotes.some((quote) => quote.comment.length > WORDS_MAX || quote.quote.trim() === "" || quote.quote.length > DIVE_QUOTE_MAX)) {
           return fail("usage", `a question and each comment are at most ${WORDS_MAX.toLocaleString("en-GB")} characters, and each quoted passage 1 to ${DIVE_QUOTE_MAX.toLocaleString("en-GB")}`);
         }
-        const passages = new Set((this.#revision(id, n, row.current)?.document.passages ?? []).map((passage) => passage.id));
+        const on = action.on ?? row.current;
+        const passages = new Set((this.#revision(id, n, on)?.document.passages ?? []).map((passage) => passage.id));
         const unknown = quotes.find((quote) => !passages.has(quote.passage));
-        if (unknown !== undefined) return fail("invalid_action", `The document shown has no passage ${unknown.passage}.`);
+        if (unknown !== undefined) return fail("invalid_action", `The document ${action.on === undefined ? "shown" : `at version ${action.on}`} has no passage ${unknown.passage}.`);
         const first = row.current === null && !row.questions.some((question) => question.state.kind === "waiting" || question.state.kind === "working");
         if (text === "" && !first && !quotes.some((quote) => quote.comment !== "")) return fail("usage", "Write a question, or a comment on a passage you quoted.");
-        add("ask", text, quotes);
+        add("ask", text, quotes, quotes.length === 0 ? null : on);
         break;
       }
       case "rebuild": {
@@ -280,7 +288,7 @@ export class Learn {
         const question = row.questions.find((one) => one.n === action.question);
         if (question === undefined) return fail("not_found", `document ${n} has no question ${action.question}`);
         if (question.state.kind !== "failed" && question.state.kind !== "stopped") return fail("invalid_action", NOT_AT_REST);
-        this.#setQuestion(id, n, question.n, { state: { kind: "waiting" }, refused: null, base: null });
+        this.#setQuestion(id, n, question.n, { state: { kind: "waiting" }, refused: null, base: null, read: null });
         break;
       }
       case "stop": {
@@ -315,11 +323,14 @@ export class Learn {
 
   // ---- sessions ----
 
-  #atTip(project: ProjectRow, tip: TipReading | null): At | null {
+  #atTip(project: ProjectRow, tip: TipReading | null): CodeAt | null {
     const blobs = tip?.tipBlobs ?? null;
-    if (tip === null || tip.git.kind !== "ok" || blobs === null) return null;
+    return tip === null || tip.git.kind !== "ok" || blobs === null ? null : this.#codeAt(project, tip.git.tipSha, blobs);
+  }
+  #codeAt(project: ProjectRow, tip: string, blobs: ReadonlyMap<string, string>): CodeAt {
     return {
-      tip: tip.git.tipSha,
+      tip,
+      blobs,
       text: async (file) => {
         const blob = blobs.get(file);
         return blob === undefined ? null : this.#host.git.text(project.repoPath, blob);
@@ -334,8 +345,19 @@ export class Learn {
     return review === null || project === null || row === null || this.#host.closed() ? null : { review, project, row };
   }
 
-  #subject(id: ReviewId, { source }: Row, tip: TipReading): Subject {
-    return { about: source.about, origin: source.origin, item: source.about.kind === "review" ? null : this.#host.item(id, source.about.item), git: tip.git };
+  #subject(id: ReviewId, { source: { about, origin } }: Row, source: Source): Subject {
+    return { about, origin, item: about.kind === "review" ? null : this.#host.item(id, about.item), source };
+  }
+
+  /** The committed files for one session of a document: what it is about, what it cites and what its words name. */
+  async #source(id: ReviewId, project: ProjectRow, { source: { about, origin } }: Row, tip: TipReading, revision: LearnRevision | null, question: Question | null): Promise<Result<Source>> {
+    const cited = revision?.document.passages.flatMap((passage) => passage.citations) ?? [];
+    return sourceFor(this.#host.sessions, project, tip.git, {
+      about, origin, item: about.kind === "review" ? null : this.#host.item(id, about.item),
+      files: cited.map((one) => one.file),
+      words: question === null ? [] : [question.text, ...question.quotes.flatMap((quote) => [quote.comment, quote.quote])],
+      commits: [revision?.tip ?? null, ...cited.map((one) => one.revision)],
+    });
   }
 
   /** Asks the small model for questions. It has no lane, so it never holds up what the user types. */
@@ -350,8 +372,11 @@ export class Learn {
       const found = this.#found(id, n);
       if (found === null) return;
       const { review, project, row } = found;
-      const message = suggestPrompt(this.#subject(id, row, await this.#host.tip(review, project)));
-      const started = await startReadOnly(this.#host.sessions, this.#host.start, review, project, "suggest", { title: titled("suggested questions"), message, learn: n });
+      const source = await this.#source(id, project, row, await this.#host.tip(review, project), null, null);
+      if (!source.ok) return set({ kind: "failed", error: source.error.message });
+      if (this.#found(id, n)?.row.suggestions.kind !== "working") return;
+      const message = suggestPrompt(this.#subject(id, row, source.data));
+      const started = await startReadOnly(this.#host.sessions, this.#host.start, review, project, "suggest", source.data, { title: titled("suggested questions"), message, learn: n });
       if (started.kind === "failed") return set({ kind: "failed", error: started.error });
       set({ kind: "working", thread: started.thread });
       this.#reads({ review: id, n, question: SUGGESTING, thread: started.thread });
@@ -391,15 +416,18 @@ export class Learn {
       this.#setQuestion(id, n, question.n, { state: { kind: "working", thread: null, since }, base: row.current });
       this.#host.changed(id);
       const tip = await this.#host.tip(review, project);
+      const revision = this.#revision(id, n, row.current);
+      const source = await this.#source(id, project, row, tip, revision, question);
       if (this.#host.closed()) return;
-      const document = this.#revision(id, n, row.current)?.document ?? null;
-      const started: StartResult =
-        tip.git.kind !== "ok"
-          ? { kind: "failed", error: tip.git.reason }
-          : await startReadOnly(this.#host.sessions, this.#host.start, review, project, "learn", {
-              learn: n, title: titled(question.kind === "rebuild" ? (document?.title ?? "") : question.text === "" ? "explain" : question.text),
-              message: learnPrompt({ subject: this.#subject(id, row, tip), job: this.#job(row, question, document), refused: question.refused }),
-            });
+      // Stopped, or deleted with its review, while the files were prepared. Nothing is asked, and the next one goes.
+      if (this.#row(id, n)?.questions.find((one) => one.n === question.n)?.state.kind !== "working") continue;
+      if (source.ok) this.#setQuestion(id, n, question.n, { read: deliveredOf(source.data) });
+      const started: StartResult = !source.ok
+        ? { kind: "failed", error: source.error.message }
+        : await startReadOnly(this.#host.sessions, this.#host.start, review, project, "learn", source.data, {
+            learn: n, title: titled(question.kind === "rebuild" ? (revision?.document.title ?? "") : question.text === "" ? "explain" : question.text),
+            message: learnPrompt({ subject: this.#subject(id, row, source.data), job: this.#job(id, row, question, revision), refused: question.refused }),
+          });
       if (this.#host.closed()) return;
       const now = this.#row(id, n)?.questions.find((one) => one.n === question.n)?.state;
       // The user stopped it, or the review was deleted, while the provider answered.
@@ -420,10 +448,19 @@ export class Learn {
     }
   }
 
-  #job(row: Row, question: Question, document: LearnRevision["document"] | null): LearnJob {
-    if (document === null) return { kind: "create", question };
-    const earlier = doneAll(row.questions);
-    return question.kind === "rebuild" ? { kind: "rebuild", document, earlier } : { kind: "revise", document, question, earlier };
+  #job(id: ReviewId, row: Row, question: Question, revision: LearnRevision | null): LearnJob {
+    if (revision === null) return { kind: "create", question };
+    const before = { document: revision.document, writtenAt: revision.tip, earlier: this.#asked(id, row, revision) };
+    return question.kind === "rebuild" ? { kind: "rebuild", ...before } : { kind: "revise", question, quotedIn: this.#quotedIn(id, row.n, question), ...before };
+  }
+  #quotedIn(id: ReviewId, n: LearnN, question: Question): LearnDocument | null {
+    return this.#revision(id, n, question.on ?? null)?.document ?? null;
+  }
+  /** The questions that made a version what it is, oldest first. One whose answer was undone is none of them. */
+  #asked(id: ReviewId, row: Row, revision: LearnRevision): Question[] {
+    const made = new Set<number>();
+    for (let at: LearnRevision | null = revision; at !== null; at = this.#revision(id, row.n, at.parent)) if (at.cause.kind !== "dive") made.add(at.cause.question);
+    return row.questions.filter((question) => made.has(question.n));
   }
 
   // ---- the poller ----
@@ -513,15 +550,19 @@ export class Learn {
     this.#host.changed(job.review);
   }
 
-  /** Checks an answer against the code at the tip and writes it as the next version. One that doesn't fit is asked for once more. */
+  /** Checks an answer against the code its session was given and writes it as the next version. One that doesn't fit is asked for once more. */
   async #land(job: Job, output: string): Promise<void> {
     const { review: id, n } = job;
     const found = this.#found(id, n);
     const question = found?.row.questions.find((one) => one.n === job.question);
     if (found === null || question === undefined) return;
     const base = this.#revision(id, n, question.base);
-    const tip = await this.#host.tip(found.review, found.project);
-    const at = this.#atTip(found.project, tip);
+    const { project } = found;
+    // A session from before its commit was written down is checked at the tip.
+    const commit = question.read?.tip;
+    const at = commit === undefined
+      ? this.#atTip(project, await this.#host.tip(found.review, project))
+      : await this.#host.git.blobs(project.repoPath, commit).then((blobs) => this.#codeAt(project, commit, blobs), () => null);
     if (at === null) return this.#fail(job, NOT_CHECKED);
 
     const revising = base !== null && question.kind === "ask";
@@ -542,8 +583,7 @@ export class Learn {
       const shown = this.#revision(id, n, row.current)?.document ?? null;
       let change: Change;
       if ("edits" in data) {
-        const quoted = new Set<PassageId>(question.quotes.map((quote) => quote.passage));
-        const near = shown?.passages.findLast((passage) => quoted.has(passage.id))?.id ?? null;
+        const near = shown === null ? null : nearQuotes(shown, question.quotes.map((quote) => quote.passage), this.#quotedIn(id, n, question));
         const edits = data.edits.map((edit, i): Edit => ({ ...edit, with: words[i]! }));
         const made = shown === null || base === null ? null : revised(shown, base.document, data.title, edits, near, row.nextPassage);
         if (made === null) return "The document changed while this was written. Ask again.";
@@ -552,7 +592,7 @@ export class Learn {
       } else {
         change = written(data.title, words.map((one, i) => ({ ...one, id: data.passages[i]?.id })), question.kind === "rebuild" ? shown : null, row.nextPassage);
       }
-      const revision = this.#write(id, row, change, { kind: question.kind === "rebuild" ? "rebuilt" : "question", question: question.n }, tip);
+      const revision = this.#write(id, row, change, { kind: question.kind === "rebuild" ? "rebuilt" : "question", question: question.n }, at);
       this.#setQuestion(id, n, question.n, { state: { kind: "done", revision: revision.n }, refused: null });
       return null;
     });

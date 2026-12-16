@@ -7,7 +7,7 @@ import { z } from "zod";
 import { snippetInFile } from "../machines";
 import { parseWith } from "../parse";
 import { issue, type DiveContent, type Issue } from "../types";
-import type { Citation, LearnDocument, Passage, PassageId } from "./types";
+import type { Citation, LearnDocument, LearnRevision, Passage, PassageId } from "./types";
 
 export const LEARN_MAX = { title: 120, heading: 120, text: 8000, code: 8000, caption: 300, passages: 40, citations: 8, edits: 12, suggestions: 4, suggestion: 160 } as const;
 const FILE = "answer";
@@ -67,7 +67,7 @@ export function readSuggestions(text: string): Parsed<readonly string[]> {
   return parsed.ok ? { ok: true, data: [...new Set(parsed.data.questions)].slice(0, LEARN_MAX.suggestions) } : parsed;
 }
 
-/** The commit citations are checked at, and its files. `text` null is a file that isn't there or can't be read as text. */
+/** The commit citations are checked at, which is the one the session was given, and its files. `text` null is a file that isn't there or can't be read as text. */
 export type At = { readonly tip: string; readonly text: (file: string) => Promise<string | null> };
 
 /** A drafted passage's citations with their place in the files, and what is wrong with those that aren't there. */
@@ -123,6 +123,33 @@ export function written(title: string, drafts: readonly (Omit<Passage, "id"> & {
 }
 
 export type Edit = { readonly op: "replace"; readonly passage: PassageId; readonly with: Omit<Passage, "id"> } | { readonly op: "append"; readonly after: PassageId | null; readonly with: Omit<Passage, "id"> };
+
+/**
+ * Where an answer to some quotes goes when it names no place: the last quoted passage still shown, or else the nearest
+ * one that stood before a quoted passage in the version they were made on. Null when nothing of that place is left.
+ */
+export function nearQuotes(shown: LearnDocument, quoted: readonly PassageId[], on: LearnDocument | null): PassageId | null {
+  const held = new Set(shown.passages.map((one) => one.id));
+  const direct = shown.passages.findLast((one) => quoted.includes(one.id));
+  if (direct !== undefined || on === null) return direct?.id ?? null;
+  const last = on.passages.findLastIndex((one) => quoted.includes(one.id));
+  return on.passages.slice(0, last + 1).findLast((one) => held.has(one.id))?.id ?? null;
+}
+
+/**
+ * The passages of a new version that were kept from `parent` although the code they tell of has changed since. One that
+ * cites code rests on those files, and one that cites none on everything the document is about. One already behind
+ * stays so until it is written again.
+ */
+export function leftBehind(parent: LearnRevision, change: Pick<Change, "document" | "added" | "replaced">, blobs: LearnRevision["blobs"]): PassageId[] {
+  const moved = (file: string): boolean => file in parent.blobs && file in blobs && parent.blobs[file] !== blobs[file];
+  const touched = new Set([...change.added, ...change.replaced]);
+  return change.document.passages.flatMap(({ id, citations }) => {
+    if (touched.has(id)) return [];
+    const files = citations.length > 0 ? citations.map((cited) => cited.file) : Object.keys(parent.blobs);
+    return parent.tip === null || (parent.behind ?? []).includes(id) || files.some(moved) ? [id] : [];
+  });
+}
 
 /**
  * Makes edits written against `base` to the document as it is `now`, which an undo may have changed meanwhile. A passage
