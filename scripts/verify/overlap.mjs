@@ -238,7 +238,7 @@ try {
   await wait('[data-viewer-body][aria-label="queue.ts"]');
   await wait('[data-approve-block="0"][aria-pressed=false]');
   const stale = (await view()).items[0];
-  const old = await client.call("GET", "/v1/ui/reviews/" + id + "/diff?path=queue.ts&full=1");
+  const old = await client.call("GET", "/v1/ui/reviews/" + id + "/diff?path=queue.ts&context=file");
   check("Previous links survive but cannot carry a decision", old.annotations.filter((a) => a.historical && !a.approved).length, 2);
   await assert.rejects(() => client.act(id, { kind: "approve", item: stale.id, expected: stale.decisionToken }), /invalid_action/);
   await click("[data-approve-again]");

@@ -111,7 +111,7 @@
   height: auto;
   min-height: var(--spacing-8);
   gap: var(--spacing-1);
-  padding-block: var(--spacing-1.5);
+  padding-block: var(--spacing-1\.5);
 }
 [data-sidebar-panel=review] [data-current-group] [data-group-title] { font-weight: var(--font-weight-semibold); }
 [data-sidebar-panel=review] [data-item-row][aria-current] [data-item-row-title] { -webkit-line-clamp: 3; }

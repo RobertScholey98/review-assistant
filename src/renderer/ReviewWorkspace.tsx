@@ -561,6 +561,7 @@ export function ReviewWorkspace({
 
   // An item's bar stands over the scroller, level with the page's column, so it never covers the page and the page
   // scrolls out of sight under it.
+  const pageTitle = page.kind === "comments" ? (view?.privateRuntime ? "Messages" : "Comments") : (shown?.content.title ?? (itemId !== null ? (items[position]?.title ?? null) : null));
   const scroll = (children: ReactNode, head?: boolean) => (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <ScrollPane
@@ -573,6 +574,8 @@ export function ReviewWorkspace({
             </div>
           ) : undefined
         }
+        tabIndex={-1}
+        aria-label={plainProse(pageTitle ?? view?.review.title ?? title)}
         data-page-scroll
       >
         <div className={cn("@container mx-auto w-full pb-8", head ? "max-w-sheet pt-3" : "max-w-page pt-6", moved.className)} style={moved.style}>
@@ -721,7 +724,6 @@ export function ReviewWorkspace({
     );
   }
 
-  const pageTitle = page.kind === "comments" ? (view?.privateRuntime ? "Messages" : "Comments") : (shown?.content.title ?? (itemId !== null ? (items[position]?.title ?? null) : null));
   function citeSource(path: string, line?: number, revision?: string, origin?: ItemId | null) {
     const stale = revision && (view?.git.kind !== "ok" || view.git.tipSha !== revision);
     showView(sourceLink(path, view?.files.some((file) => file.path === path) ? origin ?? null : null, stale ? undefined : line));
