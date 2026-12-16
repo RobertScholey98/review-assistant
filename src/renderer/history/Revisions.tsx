@@ -1,0 +1,103 @@
+import { ArrowRight } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Truncate } from "@/components/ui/truncate";
+import type { ChangeHistory, HistoryPoint } from "../../core/history/types";
+import { approval, fileChoices, revisions, short } from "./comparison";
+
+const summary = "cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-ring";
+const date = (point: HistoryPoint) => new Date(point.at).toLocaleString();
+
+export function ChangedFiles({ history, onChange, disabled }: {
+  history: ChangeHistory; onChange: (file: string) => void; disabled: boolean;
+}) {
+  const choices = fileChoices(history);
+  const path = history.diff?.path;
+  return <div className="shrink-0 px-3 pb-2">
+    <Select value={path ?? null} items={choices} disabled={disabled} onValueChange={file => { if (file) onChange(file); }}>
+      <SelectTrigger className="w-full min-w-0" aria-label={history.selected ? "Files changed by this commit" : "Files in this comparison"}>
+        <SelectValue className="min-w-0 font-mono"><Truncate>{choices.find(c => c.value === path)?.label ?? ""}</Truncate></SelectValue>
+      </SelectTrigger>
+      <SelectContent>{choices.map(c => <SelectItem key={c.value} value={c.value}>
+        <bdi className="font-mono whitespace-normal wrap-anywhere">{c.label}</bdi>
+      </SelectItem>)}</SelectContent>
+    </Select>
+  </div>;
+}
+
+export function CompareFrom({ history, onChange }: { history: ChangeHistory; onChange: (sha: string) => void }) {
+  if (!history.points.length) return <span className="text-xs text-fg-muted">No recorded approval</span>;
+  const choices = history.points.map(point => ({
+    value: point.sha,
+    label: [approval(point), point.item, short(point.sha), date(point), point.sha === history.base && "Comparison base"]
+      .filter(Boolean).join(" · "),
+  }));
+  if (!choices.some(c => c.value === history.base)) choices.push({ value: history.base, label: "Comparison base · " + short(history.base) });
+  return <Select value={history.from} items={choices} onValueChange={v => { if (v) onChange(v); }}>
+    <SelectTrigger aria-label="Compare from" className="min-w-0 max-w-full flex-1">
+      <SelectValue className="min-w-0"><Truncate>{choices.find(c => c.value === history.from)?.label ?? ""}</Truncate></SelectValue>
+    </SelectTrigger>
+    <SelectContent>{choices.map(c => <SelectItem value={c.value} key={c.value}>
+      <span className="whitespace-normal wrap-anywhere">{c.label}</span>
+    </SelectItem>)}</SelectContent>
+  </Select>;
+}
+
+export function Revisions({ history, onCompare, disabled }: {
+  history: ChangeHistory; onCompare: (sha: string) => void; disabled: boolean;
+}) {
+  const { from, to, head, selected } = history;
+  const labels = revisions(history);
+  const sides = [[labels.from, from], [labels.to, to], ...(selected ? [["Current", head]] : [])];
+  return <details className="min-w-0 text-xs wrap-anywhere" data-history-revisions>
+    <summary className={summary}>
+      <span data-history-from={from}>{labels.from} <bdi className="font-mono">{short(from)}</bdi></span>
+      <ArrowRight className="mx-1 inline size-3" aria-label="compared to" />
+      <span data-history-to={to} data-history-head={selected ? undefined : head}>{labels.to} <bdi className="font-mono">{short(to)}</bdi></span>
+      {selected && <span data-history-head={head} className="text-fg-muted"> · Current <bdi className="font-mono">{short(head)}</bdi></span>}
+      {selected && labels.points.length > 0 && <span className="text-fg-muted"> · {labels.points.length} {labels.points.length === 1 ? "approval" : "approvals"}</span>}
+      <span className="sr-only"> · Show full revisions and approvals</span>
+    </summary>
+    <div className="grid gap-1 py-2 pl-3">
+      {sides.map(([label, sha]) => <p key={label}>{label} <bdi className="font-mono">{sha}</bdi></p>)}
+      {labels.points.length > 0 && history.diff?.path && history.diff.path !== history.path &&
+        <p>Approvals for <bdi className="font-mono">{history.path}</bdi></p>}
+      {labels.points.map(p => <p key={p.sha} className="text-fg-muted">
+        {approval(p)}{p.item && <> for <bdi className="font-mono">{p.item}</bdi></>} at <bdi className="font-mono">{short(p.sha)}</bdi> · {date(p)}
+        {selected && <Button size="xs" variant="ghost" disabled={disabled} aria-label={"Compare " + short(p.sha) + " to current"} onClick={() => onCompare(p.sha)}>
+          Compare to current <ArrowRight aria-hidden />
+        </Button>}
+      </p>)}
+    </div>
+  </details>;
+}
+
+/** The file log can omit dependent changes and include commits from unrelated branches. */
+export function Subsequent({ history, onSelect, disabled }: {
+  history: ChangeHistory; onSelect: (sha: string) => void; disabled: boolean;
+}) {
+  const kept = history.revert && "token" in history.revert ? history.revert.later : undefined;
+  const later = history.subsequent ?? kept?.map(c => ({ ...c, overlap: [] }));
+  if (!later?.length) return null;
+  const shared = later.filter(c => c.overlap.length);
+  const links = new Set(history.commits.map(c => c.sha));
+  return <details className="min-w-0 text-xs wrap-anywhere" data-history-subsequent data-revert-keeps={kept?.length ? "" : undefined}>
+    <summary className={summary}>
+      {kept?.length ? "Keeps " : ""}{later.length} later {later.length === 1 ? "commit" : "commits"}
+      {shared.length ? <span className="text-warning"> · {shared.length} with shared paths</span> :
+        <span className="text-fg-muted"> · No shared paths</span>}
+    </summary>
+    <ol className="mt-1 grid gap-1 pl-3">
+      {later.map(c => {
+        const link = links.has(c.sha);
+        return <li key={c.sha}>
+          <span className="font-mono text-fg-muted">{short(c.sha)}</span>{" "}<bdi>{c.subject}</bdi>
+          {link && <Button size="xs" variant="ghost" disabled={disabled} aria-label={"Inspect " + short(c.sha)}
+            onClick={() => onSelect(c.sha)}>Inspect <ArrowRight aria-hidden /></Button>}
+          {c.overlap.map(path => <p key={path} data-history-overlap={path}>Also changed <bdi className="font-mono">{path}</bdi></p>)}
+        </li>;
+      })}
+    </ol>
+    {!shared.length && <p className="mt-1 pl-3 text-fg-muted">Changes in different files can still depend on each other.</p>}
+  </details>;
+}
