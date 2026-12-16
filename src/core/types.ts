@@ -970,6 +970,8 @@ export type ChainView = {
     readonly answers?: Readonly<Record<string, readonly number[]>>;
     readonly clarification?: { readonly question: number; readonly reply: number };
     readonly clarifying?: readonly number[];
+    /** Replies that actually asked the reviewer to decide, including settled ones. */
+    readonly clarificationReplies?: readonly number[];
     readonly sources?: Readonly<Record<string, import("./learning/types").Delivered>>;
   } | null;
   readonly origin?: import("./learning/types").Origin;

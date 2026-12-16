@@ -169,9 +169,13 @@ export class Questions {
     return this.#asked(review, chain).sources;
   }
 
-  /** The questions sent to find out what was meant, settled or not. */
-  clarifying(review: ReviewId, chain: ChainN): readonly number[] {
-    return this.#asked(review, chain).clarify;
+  /** An ambiguous question may turn out to have a straightforward answer. */
+  clarificationHistory(review: ReviewId, chain: ChainN) {
+    const asked = this.#asked(review, chain);
+    return asked.clarify.length ? {
+      clarifying: asked.clarify,
+      clarificationReplies: clarifications(asked).map(pair => pair.reply),
+    } : {};
   }
 
   /** The newest reply that asked the user to decide and that nothing has settled since, or null. */

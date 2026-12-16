@@ -90,6 +90,8 @@ export type AskView = NonNullable<ChainView["ask"]> & {
   readonly clarification?: Clarification;
   /** The Asks sent to find out what was meant, by seq, settled or not. They label the history and block nothing. */
   readonly clarifying?: readonly number[];
+  /** Replies that actually asked the reviewer to decide, including settled ones. */
+  readonly clarificationReplies?: readonly number[];
 };
 
 type AskAction = Extract<UserAction, { readonly kind: "ask_chain" | "retry_ask" }>;
@@ -144,14 +146,13 @@ export class Asks {
     if (this.#private === null) return view;
     const problem = this.#private.problem(review.id, chain.n);
     const clarification = this.#private.clarification(chain);
-    const clarifying = this.#private.clarifying(review.id, chain.n);
     return {
       ...view,
       answers: this.#private.answers(review.id, chain.n),
       sources: this.#private.sources(review.id, chain.n),
       ...(problem === null ? {} : { problem }),
       ...(clarification === null ? {} : { clarification }),
-      ...(clarifying.length === 0 ? {} : { clarifying }),
+      ...this.#private.clarificationHistory(review.id, chain.n),
     };
   }
 

@@ -112,6 +112,11 @@ describe("clarifications", () => {
     }
     expect(exactQuestions(prompt, { ...running, ask: { ...running.ask, answers: undefined } })).toEqual([ask]);
   });
+  it("labels a complete answer to an ambiguous comment as an answer", () => {
+    const explained = { ...running, ask: { ...running.ask, clarification: undefined, clarificationReplies: [] } };
+    expect(entryLabel(prompt, explained)).toBe("Read-only answer");
+    expect(clarificationPair(explained)).toBeUndefined();
+  });
   it("uses historical routing only for labels after a reply or dismissal", () => {
     const resolved = { ...running, state: "approved" as const, ask: { ...running.ask, clarification: undefined } };
     expect(clarificationPair(resolved)).toBeUndefined();

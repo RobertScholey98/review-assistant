@@ -70,7 +70,9 @@ export function entryLabel(entry: ChainEntry, chain: Summary) {
   if (entry.kind === "ask") return ask?.clarification?.question === entry.seq || ask?.clarifying?.includes(entry.seq)
     ? "Your comment" : "Question";
   if (entry.by.kind === "author") return "Writer’s reply";
-  if (ask?.clarification?.reply === entry.seq || ask?.answers?.[entry.seq]?.some(seq => ask.clarifying?.includes(seq))) return "Clarification";
+  const requestedDecision = ask?.clarificationReplies?.includes(entry.seq) ??
+    ask?.answers?.[entry.seq]?.some(seq => ask.clarifying?.includes(seq));
+  if (ask?.clarification?.reply === entry.seq || requestedDecision) return "Clarification";
   return "Read-only answer";
 }
 

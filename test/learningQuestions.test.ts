@@ -401,9 +401,11 @@ describe("a private question", () => {
       await start(r, "This looks wrong");
       await replies(r, "It is right: `b` was raised.\n[answered]");
       expect([log(r).at(-1), pending(r), ask(r)?.clarifying]).toEqual(["reply: It is right: `b` was raised.", [null, null], [1]]);
+      expect(ask(r)?.clarificationReplies).toEqual([]);
       const held = await rig();
       await start(held, BOTH);
       await replies(held, "It drains faster.\n[answered]");
+      expect(ask(held)?.clarificationReplies).toEqual([2]);
       expect(pending(held)[0]).toEqual({ question: 1, reply: 2 });
     });
 
