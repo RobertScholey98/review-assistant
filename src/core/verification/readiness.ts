@@ -69,10 +69,17 @@ function conversation(chain: ChainView | ListedChain): Blocker[] {
 
 function openWork({ review, work = [] }: ReadinessFacts): Blocker[] {
   const round = (n: Blocker["round"], what: string, status: string): Blocker => ({ key: `round:${n}`, code: "round_open", round: n, message: `${what} ${n} isn't over: ${status}.` });
+  const covered = new Set(work.map(w => w.round).filter(n => n !== undefined));
+  const sameAction = (target: NonNullable<Blocker["target"]>) => work.some(({ target: t }) => {
+    if (!t || t.kind !== target.kind) return false;
+    if (t.kind === "session" && target.kind === "session") return t.key === target.key;
+    if (t.kind === "release" && target.kind === "release") return t.operation === target.operation;
+    return t.kind === "assignment" && target.kind === "assignment" && t.id === target.id;
+  });
   return [
     ...[...review.chains, ...review.itemChains].flatMap(conversation),
     // The open round needs no entry of its own: each of its requests is an open conversation above.
-    ...review.rounds.underway.map((r) => round(r.n, "Round", r.status.kind)),
+    ...review.rounds.underway.filter(r => !covered.has(r.n)).map((r) => round(r.n, "Round", r.status.kind)),
     ...(review.sync.round === null ? [] : [round(review.sync.round.n, "Sync round", review.sync.round.status.kind)]),
     ...(review.tighten === null ? [] : [round(review.tighten.n, "Tighten round", review.tighten.status.kind)]),
     ...review.threads.flatMap(({ n, title, phase, scope, work: branch }): Blocker[] => {
@@ -87,8 +94,9 @@ function openWork({ review, work = [] }: ReadinessFacts): Blocker[] {
       return why === null ? [] : [{ key: `thread:${n}`, code: "thread_open", thread: n, message: `Thread "${title}" ${why}.`, ...(scope.kind === "item" ? { item: scope.item } : {}) }];
     }),
     // Entries about changed code and tests restate what approvals and results say themselves.
-    ...(review.attention ?? []).filter((a) => a.kind !== "changed" && a.kind !== "test").map((a): Blocker => ({ key: `attention:${a.id}`, code: "attention", message: a.title, ...(a.item === undefined ? {} : { item: a.item }) })),
-    ...work.map((w): Blocker => ({ key: `work:${w.id}`, code: "work_open", message: w.title, ...(w.item === undefined ? {} : { item: w.item }) })),
+    ...(review.attention ?? []).filter((a) => a.kind !== "changed" && a.kind !== "test" && !(a.target && sameAction(a.target)))
+      .map((a): Blocker => ({ key: `attention:${a.id}`, code: "attention", message: a.title, item: a.item, target: a.target })),
+    ...work.map((w): Blocker => ({ key: `work:${w.id}`, code: "work_open", message: w.title, item: w.item, target: w.target })),
   ];
 }
 

@@ -247,6 +247,13 @@ export type BlockerCode =
   | "tests_uncommitted"
   | "tests_failed";
 
+/** Where the reviewer can check a piece of work or respond to it. */
+export type WorkTarget =
+  | { kind: "assignment"; id: number }
+  | { kind: "session"; key: string }
+  | { kind: "release"; operation: number; sessionKey?: string }
+  | { kind: "agent" };
+
 /** One fact that keeps a review from being complete, with what it is about. `key` is unique and steady. */
 export type Blocker = {
   readonly key: string;
@@ -258,10 +265,17 @@ export type Blocker = {
   readonly round?: RoundN;
   readonly thread?: ThreadN;
   readonly plan?: string;
+  readonly target?: WorkTarget;
 };
 
 /** Work the review's own view doesn't show, such as an assignment that is still running. Listing it makes it a blocker. */
-export type OpenWork = { readonly id: string; readonly title: string; readonly item?: ItemId };
+export type OpenWork = {
+  readonly id: string;
+  readonly title: string;
+  readonly item?: ItemId;
+  readonly target?: WorkTarget;
+  readonly round?: RoundN;
+};
 
 export type Readiness = { readonly ready: boolean; readonly blockers: readonly Blocker[] };
 

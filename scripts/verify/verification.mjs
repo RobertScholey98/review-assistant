@@ -34,6 +34,13 @@ const tab = (t) => click('[data-verify-tab="' + t + '"]');
 const state = (id) => ui.call("POST", "/v1/ui/reviews/" + id + "/verify", { kind: "check" });
 const mark = (id, input) => ui.call("POST", "/v1/ui/reviews/" + id + "/workspace", input);
 const statuses = async (id) => (await state(id)).readiness.blockers.map((b) => b.code);
+const blockedBy = async (id, label, codes) => {
+  const current = await state(id);
+  const reasons = [...new Set(current.readiness.blockers.map(b => b.code))];
+  check(label, !current.readiness.ready && !current.token && !current.draft && !current.completedAt &&
+    reasons.length > 0 && reasons.every(c => codes.includes(c)), reasons);
+  return reasons;
+};
 const approve = async (id) => {
   const view = await ui.view(id);
   for (const item of view.items) await ui.act(id, { kind: "approve", item: item.id, expected: item.decisionToken, confirmed: item.reviewCheck?.token });
@@ -151,6 +158,8 @@ try {
   check("Missing decision, file coverage and a failing command all block completion",
     ["item_unapproved", "file_unapproved", "tests_failed"].every(c => blockers.includes(c)), blockers);
   await shot("04", "Completion links to each unfinished decision");
+  await approve(id);
+  await blockedBy(id, "Even with every decision made, a failed test withholds the draft", ["tests_failed"]);
   const repaired = await change(60);
   await tab("application");
   await click("[data-run-service]");
@@ -191,6 +200,8 @@ try {
   const latest = await change(90);
   await wait('[data-test-state="Out of date"]');
   check("Moving the branch withdraws test credit", (await statuses(id)).includes("tests_stale"));
+  await approve(id);
+  await blockedBy(id, "The previous pass cannot certify new, fully approved code", ["tests_stale"]);
   await shot("07", "Passing results from a previous commit are out of date");
   await click("[data-run-tests]");
   await wait('[data-test-state="Passed"]');
@@ -206,15 +217,22 @@ try {
   await approve(id);
   const firstReady = await state(id);
   check("Local draft stays offline until asked", firstReady.readiness.ready && bridge.started.length === 1, firstReady.readiness.blockers);
+  const interval = (await ui.view(id)).files.find(f => f.path === file);
+  await mark(id, { kind: "file", path: file, fingerprint: interval.fingerprint, value: [] });
+  await blockedBy(id, "One uncovered file alone withholds readiness", ["file_unapproved"]);
+  await refusal("Removing coverage invalidates the previous token", firstReady.token);
+  await approve(id);
   const question = await ask("Which file supplies the interval?", "read-only");
   await tick();
   const questionThread = bridge.started.at(-1).thread;
+  await blockedBy(id, "Only the unanswered conversation is outstanding", ["conversation_working", "conversation_open"]);
   await refusal("An unanswered question revokes readiness", firstReady.token);
   answers.set(questionThread, { kind: "text", text: "The interval comes from interval.cjs." });
   bridge.finish(questionThread);
   await tick();
   await ui.act(id, { kind: "approve_chain", chain: question.chain });
   const changeRequest = await ask("Set the interval to 90 seconds", "change");
+  await blockedBy(id, "The unsent request alone blocks the review", ["conversation_open"]);
   await refusal("An unsent request blocks completion", firstReady.token);
   await ui.act(id, { kind: "send_round", batchToken: (await ui.view(id)).batchToken });
   await tick();
@@ -225,12 +243,28 @@ try {
   const underway = await statuses(id);
   check("The agent remains outstanding even after its reply is accepted", underway.includes("work_open") && !underway.some(k => k.startsWith("conversation_")), underway);
   await refusal("An active writer blocks completion after resolving the request", firstReady.token);
+  await tab("finish");
+  await click("[data-refresh-checks]");
+  await wait('[data-blocker="work_open"]');
+  const remaining = (await state(id)).readiness.blockers;
+  check("One active fix has one action, linked to its assignment", remaining.length === 1 &&
+    remaining[0].target?.kind === "assignment" && remaining[0].message.includes("90 seconds"), remaining);
   await shot("working", "Accepted feedback with a writer still holding the checkout");
+  await click('[data-blocker="work_open"] button');
+  await wait('[data-review-status] [data-assignment-detail="' + remaining[0].target.id + '"]');
+  await shot("writer", "The outstanding fix opens directly from the completion check");
+  await page.keyboard.press("Escape");
+  await find("[data-review-status]").waitFor({ state: "hidden" });
   bridge.finish(writer.thread);
   await tick();
+  check("An idle writer without an end receipt still holds the checkout", (await statuses(id)).includes("work_open"));
+  answers.set(writer.thread, { kind: "text", text: "Confirmed the existing interval and replied." });
+  await tick();
+  check("The exact writer receipt restores readiness", (await state(id)).readiness.ready);
   await mark(id, { kind: "note", item: "interval", value: "Private reminder only" });
   await mark(id, { kind: "park", item: "interval", value: true });
   await approve(id);
+  await click("[data-verification]");
   await tab("finish");
   await click("[data-refresh-checks]");
   await wait('[data-blocker="item_parked"]');
@@ -253,13 +287,18 @@ try {
   await close();
   await page.goto("about:blank");
   const peer = await fixture("peer", 90);
-  await approve(peer);
+  for (const f of (await ui.view(peer)).files) await mark(peer, { kind: "file", path: f.path, fingerprint: f.fingerprint, value: "all" });
   await visit(peer);
   await click("[data-verification]");
   await tab("tests");
   await click("[data-run-tests]");
   await wait('[data-test-state="Passed"]');
   await tab("finish");
+  await wait('[data-blocker="item_unapproved"]');
+  await blockedBy(peer, "An unapproved review item alone withholds readiness", ["item_unapproved"]);
+  await shot("peer-blocked", "All code and tests are covered, one decision remains");
+  await approve(peer);
+  await click("[data-refresh-checks]");
   await wait("[data-completion=ready]");
   check("The peer sees a short reply instead of a PR title", !(await find("[data-pr-title]").count()) && (await find("[data-pr-body]").inputValue()).includes("LGTM"));
   await ui.call("POST", "/v1/ui/prefs", { settings: { textProvider: "claudeAgent" } });

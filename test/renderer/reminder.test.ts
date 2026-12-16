@@ -43,3 +43,15 @@ it("offers concrete message excerpts for each matching entry without internal ID
   expect(reminderOptions("feedback", view(), item).map((o) => o.label)).toEqual(["Review · Add a test", "Review · Check the bounds"]);
   expect(reminderOptions("later", view(), item)).toEqual([]);
 });
+
+it("shows the sent request's state when a different request is still pending", () => {
+  const data = view("open");
+  const chain = data.chains[0]!;
+  const active = {
+    ...data,
+    chains: [{ ...chain, entries: chain.entries.filter(e => e.seq !== 6) }],
+    coordination: { assignments: [{ state: "working", requests: [{ review: "review", chain: n, seq: 2, replySeq: null }] }] },
+  } as unknown as ReviewView;
+  expect(reminderStatus(fix, active)).toBe("Change in progress · Check the bounds");
+  expect(reminderStatus({ ...fix, seq: 7 }, active)).toBe("Send the pending request · Add a test");
+});

@@ -37,19 +37,24 @@ export function reminderLink(value: LinkedReminder, review: ReviewView) {
   // Earlier reminders followed the conversation as a whole. New ones pin the exact question or request.
   const question = chain.entries.findLast((entry) => matches(value.reason, entry) && (value.seq === undefined || value.seq === entry.seq));
   if (!question) return;
-  const request = review.coordination?.assignments.flatMap((a) => a.requests)
-    .find((r) => r.review === review.review.id && r.chain === chain.n && r.seq === question.seq);
+  const assignment = review.coordination?.assignments.find(a =>
+    a.requests.some(r => r.review === review.review.id && r.chain === chain.n && r.seq === question.seq));
+  const request = assignment?.requests.find(r => r.review === review.review.id && r.chain === chain.n && r.seq === question.seq);
   const reply = chain.entries.find((e) => {
     if (e.kind !== "reply" || e.seq <= question.seq) return false;
     if (question.kind === "request") return question.round !== null && e.by.kind === "author" && (!request || request.replySeq === e.seq);
     if (e.by.kind !== "ask") return false;
-    const answers = "ask" in chain && chain.ask?.answers;
+    const answers = chain.ask?.answers;
     return !answers || answers[e.seq]?.includes(question.seq);
   });
   const status = chain.state === "approved" ? "Conversation resolved"
     : request?.outcome === "asked" ? "Answer the follow-up"
     : reply ? question.kind === "ask" ? "Read the answer" : request?.outcome === "changed" ? "Check the fix" : "Review the reply"
     : question.kind === "request" && question.round === null ? "Send the pending request"
+    : assignment?.state === "queued" ? "Change queued"
+    : assignment && ["working", "preparing", "dispatching"].includes(assignment.state) ? "Change in progress"
+    : assignment && ["held", "unsent", "unknown", "attention"].includes(assignment.state) ? "Check the request in Activity"
+    : question.kind === "ask" && question.delivery?.state === "sent" ? reasons.waiting
     : chain.state === "open" ? "Check the conversation" : reasons[value.reason];
   return { status, question, reply, chain };
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ChainView, FileView, GitState, ItemId, ItemListing, ListedChain, ReviewId, ReviewView, ThreadView, WorkspaceMark } from "../src/core/types";
 import { readiness, type ReadinessFacts, type TestRun, type TestStanding, type VerificationView } from "../src/core/verification";
+import { outstandingWork } from "../src/core/verification/work";
 
 const HEAD = "a".repeat(40);
 const A = "telematics" as ItemId;
@@ -34,6 +35,27 @@ const ask = ({ review, marks = [], verification = verified(standing()), work }: 
 const codes = (over: Over): string[] => ask(over).blockers.map((b) => b.code);
 
 describe("readiness", () => {
+  it("opens the corresponding fix or pending response without hiding other writers or rounds", () => {
+    for (const pending of [0, 1]) {
+      const target = pending ? { kind: "session", key: "writer" } : { kind: "assignment", id: 3 };
+      const review = {
+        review: { id: "fleet" },
+        rounds: { underway: [5, 6].map(n => ({ n, status: { kind: "working" } })) },
+        coordination: {
+          assignments: [{ id: 3, round: 5, state: "working", attempts: [{ thread: 1 }], requests: [{ text: "Limit interval to 60" }] }],
+        },
+        sessions: [{ key: "writer", thread: 1, pending, status: "running" }, { key: "other", thread: 2, status: "running" }],
+        attention: [{ id: "writer", kind: "request", target }],
+      } as unknown as ReviewView;
+      const work = outstandingWork(review);
+      expect(ask({ review, work }).blockers).toMatchObject([
+        { code: "round_open", round: 6 },
+        { code: "work_open", target, message: expect.stringContaining("Limit interval to 60") },
+        { code: "work_open", target: { kind: "session", key: "other" } },
+      ]);
+    }
+  });
+
   it("is ready when everything current is approved and the tests passed on it, whatever private notes and reading marks say", () => {
     expect(ask()).toEqual({ ready: true, blockers: [] });
     const marks: WorkspaceMark[] = [{ kind: "note", item: A, value: "ask about permissions" }, { kind: "read", item: B, value: false }, { kind: "park", item: A, value: false }];

@@ -967,6 +967,8 @@ export type ChainView = {
 
 /** A chain as the Comments page lists it, which may be about an item the review no longer has. */
 export type ListedChain = Pick<ChainView, "n" | "anchor" | "state" | "entries" | "origin"> & {
+  /** Match private answers to their original questions even outside the item. */
+  readonly ask?: ChainView["ask"];
   /** True once the chain's item was removed from the review. Such a chain shows on no item's page. */
   readonly gone: boolean;
   /** The heading of the section the user selected words in, as the item is now. Null for any chain not on a selection in an item's words. */
@@ -1155,6 +1157,7 @@ export type ReviewView = {
   readonly coordination?: import("./coordination/types").CoordinationView;
   readonly attention?: readonly {
     id: string; title: string; detail: string; item?: ItemId; at: string;
+    target?: import("./verification/types").WorkTarget;
     kind: "request" | "fix" | "question" | "test" | "changed" | "assignment";
   }[];
   readonly review: ReviewSummary;

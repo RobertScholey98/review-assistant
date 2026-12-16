@@ -25,6 +25,7 @@ export function attentionRows(review: ReviewView): Row[] {
     rows.push({ key: "release/" + operation, title: "Check whether the session stopped", detail: lease.checkout, to: { kind: "release", operation } });
   }
   for (const s of sessions) {
+    if (!s.pending && attention.some(a => a.target?.kind === "release" && a.target.sessionKey === s.key)) continue;
     const reported = attention.some((event) => event.id === "session/" + s.key + "/" + s.at);
     if (!s.pending && !reported && s.status !== "unknown" && !(s.status === "unreachable" && s.agent?.access !== "read-only")) continue;
     rows.push({ key: "s/" + s.key, title: roles[s.role] + " · " + (s.pending ? "Respond in Activity" : sessionStatus(s)),

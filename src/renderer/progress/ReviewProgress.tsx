@@ -14,9 +14,9 @@ import { Activity } from "./Activity";
 import type { StatusProps, Tab } from "../ReviewStatus";
 
 export default function ReviewProgress({ review, checkpoint, next, onClose, onItem, onFile, onComments, onOverview,
-  api, initialTab, onRefresh, onVerify, onChain, onLearn, onChangeAgent }: StatusProps) {
+  api, initialTab, initialTarget, onRefresh, onVerify, onChain, onLearn, onChangeAgent }: StatusProps) {
   const [tab, setTab] = useState<Tab>(initialTab ?? "status");
-  const [target, setTarget] = useState<Target>();
+  const [target, setTarget] = useState<Target | undefined>(initialTarget);
   const [turn, reload] = useState(0);
   const { parked, read, ready, decisions } = useReading();
   const compact = !!checkpoint && tab === "status";

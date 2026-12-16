@@ -28,6 +28,7 @@ import { agentSetup, comparisonKey, retryProblem, sessionBusy } from "./bridge/c
 import { agentOptionsShape } from "./bridge/session";
 import { digest, fileIdentity, metadataFor } from "./decisions/ranges";
 import { draftMessage, localDraft, parseDraft, textAgent } from "./verification/drafts";
+import { outstandingWork } from "./verification/work";
 import { readiness, type DraftSuggestion, type Completion, type Verification, type VerificationAction, type VerificationTarget, type VerificationView } from "./verification";
 import { Dives, SETTLED_REFUSAL, WORDS_MAX } from "./dives";
 import { Disposables } from "./disposables";
@@ -867,6 +868,7 @@ export class Reviews {
       ? agentSetup(this.#store, id, live.git, agent.ok ? agent.data : null, sessions, coordination) : undefined;
     const heldSessions = coordination?.leases.filter(l => l.session === id && l.state === "unknown") ?? [];
     if (setup?.retry && !(setup.retry.blocked && heldSessions.length)) attention.push({
+      target: { kind: "agent" },
       id: "writer/" + setup.retry.thread + "/" + setup.token, kind: "request", title: "The review writer needs you",
       detail: setup.retry.blocked ?? setup.retry.reason, at: this.#store.thread(id, setup.retry.thread)?.activeAt ?? review.createdAt,
     });
@@ -878,6 +880,7 @@ export class Reviews {
       if (session) releaseKeys.add(session.key);
       attention.push({
         id: "release/" + held.holder.id, kind: "request", title: "Check this session",
+        target: { kind: "release", operation: held.holder.id, sessionKey: session?.key },
         detail: session?.error ? session.title + " · " + session.error
           : "A writer may still have access to this checkout. Check that it stopped, then release it in Status.",
         at: held.since,
@@ -889,13 +892,17 @@ export class Reviews {
       if (!s.pending && !(s.status === "unreachable" && s.agent?.access !== "read-only" && !releaseKeys.has(s.key))) continue;
       attention.push({
         id: "session/" + s.key + "/" + s.at, kind: "request", title: s.pending ? "Session needs a response" : "Check this session",
+        target: { kind: "session", key: s.key },
         detail: s.title + (s.error ? " · " + s.error : ""), at: s.at,
       });
     }
     for (const a of coordination?.assignments ?? []) {
       if (!["held", "unknown", "unsent", "attention"].includes(a.state) && coordination?.writers[a.id] !== "blocked") continue;
+      const thread = a.attempts.at(-1)?.thread;
+      if (thread != null && sessions.some(s => s.thread === thread && s.pending)) continue;
       attention.push({
         id: `assignment/${a.id}/${a.state}/${a.attempts.length}`, kind: "assignment",
+        target: { kind: "assignment", id: a.id },
         title: a.hold?.kind === "conflict" ? "Conflicting requests" : "An assignment needs you",
         detail: a.hold?.message ?? a.problem ?? "Open Activity to review the request.",
         at: a.hold?.createdAt ?? a.endedAt ?? a.attempts.at(-1)?.startedAt ?? a.createdAt,
@@ -957,7 +964,7 @@ export class Reviews {
         (chain) => this.#asks.view(review, chain),
         (chain) => (whole.get(chain) ?? []).map((item) => ({ id: item, title: titles.get(item) ?? item })),
       ).map((c) => this.#origin(id, c)),
-      itemChains: this.#chains.listed(chains, statuses, (chain) => this.#asks.status(review, chain), contentsOf(items)).map((c) => this.#origin(id, c)),
+      itemChains: this.#chains.listed(chains, statuses, (chain) => this.#asks.view(review, chain), contentsOf(items)).map((c) => this.#origin(id, c)),
       sync: { behind: toSync.behind.length, uncovered: toSync.uncovered.length, round: this.#rounds.chore(review, "sync") },
       tighten: this.#rounds.chore(review, "tighten"),
     });
@@ -1208,19 +1215,7 @@ export class Reviews {
     const head = live.git.kind === "ok" ? live.git.tipSha : null;
     const verification: VerificationView | null = live.tipCheckout || live.pinnedCheckout || this.#verification.hasRuns(id)
       ? await this.#verification.view(this.#target(review, live, project)) : null;
-    const work = (view.coordination?.assignments ?? [])
-      .filter((a) => a.state !== "done" && a.state !== "cancelled")
-      .map((a) => ({ id: "assignment-" + a.id, title: "Assignment " + a.id + " is " + a.state + "." }));
-    for (const held of view.coordination?.leases ?? []) {
-      if (held.session === id && held.state === "unknown")
-        work.push({ id: "operation-" + held.holder.id, title: "A session may still be writing. Check its status before finishing." });
-    }
-    for (const session of view.sessions ?? []) {
-      if (session.agent?.access === "read-only") continue;
-      if (sessionBusy(session)) {
-        work.push({ id: "session-" + session.key, title: session.title + " is " + session.status + "." });
-      }
-    }
+    const work = outstandingWork(view);
     const marks = this.#store.workspace(id);
     const check = readiness({ review: view, marks, verification, work });
     const ownership = view.ownership ?? "mine";

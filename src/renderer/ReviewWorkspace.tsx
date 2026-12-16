@@ -23,6 +23,7 @@ import type { NeedsHandle } from "./NeedsYou";
 import { watchComposer } from "./navigation/drafts";
 import { CatchUp } from "./navigation/Controls";
 import type { Target } from "./navigation/notifications";
+import type { Target as ActivityTarget } from "./progress/model";
 import { useFilePositions, usePassages } from "./navigation/positions";
 import { reconcile, reviewPrefs, visit, type Route } from "./navigation/state";
 import type { ReviewMemory } from "./navigation/storage";
@@ -380,7 +381,7 @@ export function ReviewWorkspace({
   const items = useMemo(() => (view === null ? [] : walkOrder(view.items, view.path, prefs.inOrder)), [view, prefs.inOrder]);
   const [writerSettings, setWriterSettings] = useState(false);
   const [verifying, setVerifying] = useState<RunTab | null>(null);
-  const [status, setStatus] = useState<"review" | "checkpoint" | "activity" | null>(null);
+  const [status, setStatus] = useState<"review" | "checkpoint" | "activity" | ActivityTarget | null>(null);
   const [learn, setLearn] = useState<Target["learn"]>();
   const windowControls = useContext(WindowControls);
   const groups = useMemo(() => view ? contentsGroups(view, prefs.inOrder).filter((g) => g.items.length > 0) : [], [view, prefs.inOrder]);
@@ -809,6 +810,13 @@ export function ReviewWorkspace({
       {view && verifying && <Verify api={api} review={view} initial={verifying} route={shown?.content.route}
         onClose={() => setVerifying(null)} onRefresh={refreshView} onVisit={(b) => {
           if (b.chain) openChain(b.item ?? null, b.chain);
+          else if (b.target?.kind === "agent") setWriterSettings(true);
+          else if (b.target) setStatus(b.target);
+          else if (b.code === "thread_open" || b.code === "work_open" || b.code === "round_open") {
+            const session = b.thread && view.sessions?.find(s => s.thread === b.thread);
+            setStatus(session ? { kind: "session", key: session.key } : "activity");
+          }
+          else if (b.code === "attention" || b.code === "dependency_check") setStatus("review");
           else if (b.item) go(b.item);
           else if (b.path) showView({ kind: "diff", path: b.path, item: null, thread: null });
           else setStatus("review");
@@ -818,7 +826,8 @@ export function ReviewWorkspace({
       {status && view && <ReviewStatus
         api={api}
         onChangeAgent={view.agentSetup ? () => setWriterSettings(true) : undefined}
-        initialTab={status === "activity" ? "activity" : "status"}
+        initialTab={status === "activity" || typeof status === "object" ? "activity" : "status"}
+        initialTarget={typeof status === "object" ? status : undefined}
         onRefresh={refreshView}
         onChain={openChain}
         onLearn={setLearn}
