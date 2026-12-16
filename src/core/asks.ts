@@ -13,6 +13,8 @@
 import { agentChainOf, ITEM_GONE, WORDS_USAGE, wordsOf } from "./chains";
 import type { TipReading } from "./dives";
 import { Questions, type PrivateQuestions } from "./learning/questions";
+import type { Starter } from "./learning/session";
+import type { Delivered } from "./learning/types";
 import { CLOSED_BEFORE_START, CLOSED_MID_SEND, Lanes, unfinished, type Tells } from "./lanes";
 import { askRevival, asksOwed, askStatus, askTitle, formatAskMessage, formatAskSettledMessage, roundAtRest, roundRetries } from "./machines";
 import { SETTLED_TO_AUTHOR } from "./rounds";
@@ -35,7 +37,6 @@ import {
   type Shown,
   type ShownThread,
   type SendResult,
-  type StartInput,
   type StartResult,
   type ThreadId,
   type UserAction,
@@ -66,20 +67,25 @@ export type AsksHost = {
   readonly changed: (review: ReviewId) => void;
   /** Hears where a thread T3 answered for is, so the window can say when T3 gave it a worktree it did not ask for. */
   readonly shown: (thread: ShownThread, shown: Shown) => void;
-  /** Starts a T3 thread from the folders a thread on the tip branch starts from, in the same order. */
-  readonly start: (review: ReviewSummary, project: ProjectRow, input: Omit<StartInput, "cwd">) => Promise<StartResult>;
+  /**
+   * Starts a T3 thread from the folders a thread on the tip branch starts from, in the same order. A start that names its
+   * own folder, as a private question's does, runs there and nowhere else.
+   */
+  readonly start: Starter;
   /** An item's words as the review has them now, or null for an item it doesn't have. */
   readonly item: (review: ReviewId, item: ItemId) => ItemContent<unknown> | null;
   /** The private provider. Without it an Ask goes to a T3 thread that answers with `review reply`. */
   readonly private?: PrivateQuestions;
 };
 
-/** A chain's Ask as the window draws it. The last two are of a private session alone. */
+/** A chain's Ask as the window draws it. All but the status and link are of a private session alone. */
 export type AskView = NonNullable<ChainView["ask"]> & {
   /** Why the last run gave no answer, while the questions wait to be sent again. */
   readonly problem?: string;
   /** The questions each answer answers: the seq of the reply, then those of the Asks. */
   readonly answers?: Readonly<Record<string, readonly number[]>>;
+  /** The commits each answer was read at, by the seq of the reply. An answer from before this was kept has none. */
+  readonly sources?: Readonly<Record<string, Delivered>>;
 };
 
 type AskAction = Extract<UserAction, { readonly kind: "ask_chain" | "retry_ask" }>;
@@ -133,7 +139,7 @@ export class Asks {
     const view = { status, link: chain.ask.kind === "started" ? chain.ask.link : null };
     if (this.#private === null) return view;
     const problem = this.#private.problem(review.id, chain.n);
-    return { ...view, answers: this.#private.answers(review.id, chain.n), ...(problem === null ? {} : { problem }) };
+    return { ...view, answers: this.#private.answers(review.id, chain.n), sources: this.#private.sources(review.id, chain.n), ...(problem === null ? {} : { problem }) };
   }
 
   /** The chain a thread answers Asks in, when it is one of the review's Ask threads. */

@@ -1,10 +1,13 @@
 /**
  * A chain's questions on the private provider. `Asks` owns the user's actions and the lanes, and hands over here when
  * its host has private sessions. The session is read-only and runs no `review` command: the last message of its run is
- * written into the chain as the answer.
+ * written into the chain as the answer, with the commit it was read at.
  *
  * A chain has one run at a time. Questions asked meanwhile wait, and go together once it is answered, so an answer is
  * never taken for that of a later question. Each run answers every question sent and not yet answered.
+ *
+ * A session reads the committed files of one commit, in a folder it can't leave. Once the code moves, the next question
+ * starts another session on the new files, which is given the whole conversation and told what each answer was read at.
  */
 import type { TipReading } from "../dives";
 import { askDelivery, askTitle, roundAtRest } from "../machines";
@@ -22,14 +25,12 @@ import {
   type SendResult,
   type Shown,
   type ShownThread,
-  type StartInput,
-  type StartResult,
   type ThreadId,
 } from "../types";
 import { T3Watch, type Watched } from "../watch";
 import { questionPrompt } from "./prompt";
-import { answerOf, runStand, startReadOnly } from "./session";
-import type { Origin, PrivateSessions } from "./types";
+import { answerOf, deliveredOf, runStand, sourceFor, startReadOnly, type Starter } from "./session";
+import type { Delivered, Origin, PrivateSessions } from "./types";
 
 /** The private provider and the reading of git, which a question names its commits from. */
 export type PrivateQuestions = PrivateSessions & { readonly tip: (review: ReviewSummary, project: ProjectRow) => Promise<TipReading> };
@@ -44,7 +45,7 @@ export type QuestionsHost = {
   readonly track: (work: Promise<void>) => void;
   readonly changed: (review: ReviewId) => void;
   readonly shown: (thread: ShownThread, shown: Shown) => void;
-  readonly start: (review: ReviewSummary, project: ProjectRow, input: Omit<StartInput, "cwd">) => Promise<StartResult>;
+  readonly start: Starter;
   readonly item: (review: ReviewId, item: ItemId) => ItemContent<unknown> | null;
   /** Sends what waits in a chain, in its lane. */
   readonly deliver: (review: ReviewId, chain: ChainN) => void;
@@ -62,8 +63,12 @@ type Asked = {
   readonly clarify: readonly number[];
   /** Each answer's questions, by the seq of the reply. */
   readonly answers: Readonly<Record<string, readonly number[]>>;
+  /** The folder the session reads, and the commits it holds. Null for a session from before it had one. */
+  readonly reads: (Delivered & { readonly cwd: string }) | null;
+  /** What each answer was read at, by the seq of the reply. One from before this was kept has none. */
+  readonly sources: Readonly<Record<string, Delivered>>;
 };
-const NOTHING: Asked = { answered: 0, lastRun: null, problem: null, clarify: [], answers: {} };
+const NOTHING: Asked = { answered: 0, lastRun: null, problem: null, clarify: [], answers: {}, reads: null, sources: {} };
 const ASKED = "question";
 export const ORIGIN = "origin";
 
@@ -102,7 +107,7 @@ export class Questions {
 
   #asked(id: ReviewId, n: ChainN): Asked {
     const asked = this.#store.local<Asked>(id, ASKED, String(n));
-    if (asked !== null) return asked;
+    if (asked !== null) return { ...NOTHING, ...asked };
     // A chain from before private sessions answered by themselves: its last reply answered every question above it.
     const entries = this.#store.chain(id, n)?.facts.entries ?? [];
     const reply = entries.findLastIndex((entry) => entry.kind === "reply" && entry.by.kind === "ask");
@@ -143,6 +148,10 @@ export class Questions {
     return this.#asked(review, chain).answers;
   }
 
+  sources(review: ReviewId, chain: ChainN): Asked["sources"] {
+    return this.#asked(review, chain).sources;
+  }
+
   /** Marks a question as one to clarify. */
   clarify(id: ReviewId, n: ChainN, seq: number): void {
     this.#save(id, n, { clarify: [...this.#asked(id, n).clarify, seq] });
@@ -176,34 +185,65 @@ export class Questions {
       const review = this.#store.review(id);
       const project = review === null ? null : this.#store.project(review.projectId);
       if (this.#host.closed() || review === null || project === null) return;
-      const tip = this.#ready(id, n) === null ? null : await this.#host.private.tip(review, project);
-      // The rows are read again once git answers. From here to the send nothing waits, so what is sent is what is marked.
+      const waiting = this.#ready(id, n);
+      if (waiting === null) return;
+      const { entries: said } = waiting.facts;
+      const known = this.#asked(id, n).sources;
+      const tip = await this.#host.private.tip(review, project);
+      const source = await sourceFor(this.#host.private, project, tip.git, {
+        about: waiting.anchor,
+        origin: this.#store.local<Origin>(id, ORIGIN, String(n)),
+        item: this.#itemOf(id, waiting),
+        files: [],
+        // The newest words first, since only so many of the files they name are looked for.
+        words: said.filter((entry) => entry.kind !== "comment").map((entry) => entry.text).reverse(),
+        commits: Object.keys(known).map(Number).sort((a, b) => b - a).map((seq) => known[seq]?.tip ?? null),
+      });
+      // The rows are read again once the files are there. From here to the send nothing waits, so what is sent is what is marked.
       const now = this.#store.review(id);
       const row = this.#ready(id, n);
-      if (this.#host.closed() || tip === null || now === null || row === null) return;
+      if (this.#host.closed() || now === null || row === null) return;
       const asks = this.#owed(row);
+      // A question asked meanwhile may name files of its own.
+      if (asks.at(-1)?.seq !== this.#owed(waiting).at(-1)?.seq) continue;
       if (now.settledAt !== null) {
         for (const ask of asks) this.#store.failAsk(id, n, ask.seq, settled);
         this.#host.changed(id);
         return;
       }
-      const thread = threadOf(row);
+      const had = threadOf(row);
+      if (!source.ok) {
+        if (had === null) this.#store.setAskStartError(id, n, source.error.message);
+        else for (const ask of asks) this.#store.markAskFailed(id, n, ask.seq, had, source.error.message);
+        this.#host.changed(id);
+        return;
+      }
       const { entries } = row.facts;
       const asked = this.#asked(id, n);
+      const reads = { ...deliveredOf(source.data), cwd: source.data.cwd };
+      // A session can't leave its folder, so one that reads other commits is let go. The next is told all that was said.
+      if (had !== null && asked.reads?.cwd !== reads.cwd) {
+        if (!this.#store.dropAskThread(id, n, had)) return;
+        this.forget(id, n);
+      }
+      const thread = asked.reads?.cwd === reads.cwd ? had : null;
+      // Written down before anything is sent, so an answer found after a crash is never put down to another commit.
+      this.#save(id, n, { reads });
       const answeredAt = entries.findLastIndex((entry) => entry.kind === "reply" && entry.by.kind === "ask");
       const owed = new Set(asks.map((ask) => ask.seq));
       const { anchor } = row;
       const message = questionPrompt({
-        subject: { about: anchor, origin: this.#store.local<Origin>(id, ORIGIN, String(n)), item: anchor.kind === "review" || row.goneAt !== null ? null : this.#host.item(id, anchor.item), git: tip.git },
+        subject: { about: anchor, origin: this.#store.local<Origin>(id, ORIGIN, String(n)), item: this.#itemOf(id, row), source: source.data },
         fresh: thread === null,
         conversation: entries.filter((entry, i) => !owed.has(entry.seq) && (thread === null || i > answeredAt)),
+        commits: new Map(Object.entries(asked.sources).map(([seq, at]) => [Number(seq), at.tip])),
         questions: asks.map((ask) => ({ text: ask.text, clarify: asked.clarify.includes(ask.seq) })),
       });
       const at = (): string => this.#host.now().toISOString();
 
       if (thread === null) {
         const first = asks[0]!;
-        const started = await startReadOnly(this.#host.private, this.#host.start, now, project, "question", { title: askTitle(first.text), message, chain: n });
+        const started = await startReadOnly(this.#host.private, this.#host.start, now, project, "question", source.data, { title: askTitle(first.text), message, chain: n });
         if (this.#host.closed()) return;
         if (started.kind === "failed") {
           this.#store.setAskStartError(id, n, started.error);
@@ -233,6 +273,10 @@ export class Questions {
       else this.#host.changed(id);
       return;
     }
+  }
+
+  #itemOf(id: ReviewId, { anchor, goneAt }: ChainRow): ItemContent<unknown> | null {
+    return anchor.kind === "review" || goneAt !== null ? null : this.#host.item(id, anchor.item);
   }
 
   /** The chain, when it has questions that may be sent now: each waits, none was refused and no run has others. */
@@ -305,7 +349,9 @@ export class Questions {
       const text = answer.text.trim();
       this.#store.insertChainEntry(id, n, { kind: "reply", text: text.length > REPLY_MAX ? text.slice(0, REPLY_MAX) + CUT : text, by: { kind: "ask" } }, this.#host.now().toISOString());
       const reply = this.#store.chain(id, n)?.facts.entries.at(-1)?.seq ?? 0;
-      this.#save(id, n, { answered: last.seq, lastRun: run, problem: null, answers: { ...this.#asked(id, n).answers, [reply]: asks.map((ask) => ask.seq) } });
+      const asked = this.#asked(id, n);
+      const read = asked.reads === null ? {} : { [reply]: { tip: asked.reads.tip, base: asked.reads.base, partial: asked.reads.partial } };
+      this.#save(id, n, { answered: last.seq, lastRun: run, problem: null, answers: { ...asked.answers, [reply]: asks.map((ask) => ask.seq) }, sources: { ...asked.sources, ...read } });
       return true;
     });
     if (!wrote) return;

@@ -1,7 +1,10 @@
 import { homedir } from "node:os";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { fingerprint } from "../src/core/git";
-import type { LearnAction, LearnN, LearnStart, PassageId } from "../src/core/learning/types";
+import { nearQuotes } from "../src/core/learning/document";
+import type { LearnAction, LearnDocument, LearnN, LearnStart, PassageId } from "../src/core/learning/types";
 import type { ChainAnchor, DiveN, ReviewId, ThreadId } from "../src/core/types";
 import { disposeTemps } from "./helpers";
 import { ITEM, NOTE, rig, type Rig } from "./learningHarness";
@@ -151,6 +154,127 @@ describe("a document that grows", () => {
     await answer(r, { edits: [{ op: "replace", passage: "p3", with: { text: "Short." } }] });
     expect((await view(r, n)).questions.at(-1)?.state).toEqual({ kind: "failed", error: "The document changed while this was written. Ask again." });
     expect(await passages(r, n)).toEqual(["p1 b is 20.", "p2 Nobody reads it yet."]);
+  });
+});
+
+describe("several quotes in one question", () => {
+  const append = (text: string, after?: string) => ({ op: "append", ...(after === undefined ? {} : { after }), with: { text } });
+
+  it("keeps each with the words it was made on when a question before it rewrote them", async () => {
+    const r = await rig();
+    const n = await explained(r);
+    await act(r, n, { kind: "ask", text: "Shorter?" });
+    await act(r, n, { kind: "ask", text: "", quotes: [{ passage: "p1", quote: "b is 20.", comment: "Units?" }, { passage: "p2", quote: "Nobody", comment: "Sure?" }] });
+    await answer(r, { edits: [{ op: "replace", passage: "p1", with: { text: "Twenty." } }] });
+    const { message } = r.provider.session();
+    expect(message).toContain("They quote passage p1, as it read before it was rewritten:\n\n> b is 20.\n\nOn that passage they say: Units?");
+    expect(message).toContain("They quote passage p2:\n\n> Nobody");
+    expect(message).toContain("every edit names its own");
+    await answer(r, { edits: [append("None.", "p1"), append("Sure.", "p2")] });
+    expect(await passages(r, n)).toEqual(["p1 Twenty.", "p3 None.", "p2 Nobody reads it yet.", "p4 Sure."]);
+  });
+
+  it("gives the whole of a passage an undo took away, and puts the answer where it stood", async () => {
+    const r = await rig();
+    const n = await explained(r);
+    await act(r, n, { kind: "ask", text: "More?" });
+    await answer(r, { edits: [append("Extra words on b.", "p1")] });
+    r.bridge.startMode = "fail";
+    await act(r, n, { kind: "ask", text: "", quotes: [{ passage: "p3", quote: "Extra", comment: "Why?" }] });
+    await act(r, n, { kind: "undo" });
+    r.bridge.startMode = "deliver";
+    await act(r, n, { kind: "retry", question: 3 });
+    const { message } = r.provider.session();
+    expect(message).toContain("They quote a passage that has since left the document:\n\n> Extra");
+    expect(message).toContain("> Extra words on b.");
+    // The undone question is no part of the document any more.
+    expect(message.slice(message.indexOf("What the reviewer asked of it"))).not.toContain("- More?");
+    await answer(r, { edits: [append("Because.")] });
+    expect(await passages(r, n)).toEqual(["p1 b is 20.", "p4 Because.", "p2 Nobody reads it yet."]);
+  });
+
+  it("takes quotes made on a version that is no longer shown, and refuses any it never had", async () => {
+    const r = await rig();
+    const n = await explained(r);
+    await act(r, n, { kind: "ask", text: "More?" });
+    await answer(r, { edits: [append("Extra.", "p1")] });
+    await act(r, n, { kind: "undo" });
+    const quotes = [{ passage: "p3" as PassageId, quote: "Extra", comment: "Why?" }];
+    expect(r.learn.act(r.review(), n, { kind: "ask", text: "", quotes })).toMatchObject({ ok: false });
+    expect(r.learn.act(r.review(), n, { kind: "ask", text: "", quotes, on: 9 })).toMatchObject({ ok: false });
+    await act(r, n, { kind: "ask", text: "", quotes, on: 2 });
+    expect((await view(r, n)).questions.at(-1)).toMatchObject({ on: 2, quotes });
+    expect(r.provider.session().message).toContain("that has since left the document");
+  });
+
+  it("finds the place nearest a quote that is gone", () => {
+    const doc = (...ids: PassageId[]): LearnDocument => ({ title: "t", passages: ids.map((id) => ({ id, heading: null, text: id, aside: false, citations: [] })) });
+    expect(nearQuotes(doc("p1", "p2", "p4"), ["p1", "p2"], null)).toBe("p2");
+    expect(nearQuotes(doc("p1", "p4"), ["p3"], doc("p1", "p2", "p3", "p4"))).toBe("p1");
+    expect(nearQuotes(doc("p4"), ["p3"], doc("p3", "p4"))).toBe(null);
+  });
+});
+
+describe("a document while the code moves", () => {
+  const to = (r: Rig, b: number): string => {
+    r.repo.write("src/app.ts", `export const a = 1;\nexport const b = ${b};\n`);
+    return r.repo.commit(`b is ${b}`);
+  };
+
+  it("checks and dates an answer by the files its session had, not the tip it landed on", async () => {
+    const r = await rig();
+    const n = await open(r);
+    await act(r, n, { kind: "ask", text: "" });
+    const first = r.repo.sha("feature");
+    to(r, 30);
+    expect(readFileSync(join(r.provider.session().cwd, "src/app.ts"), "utf8")).toContain("b = 20");
+    await answer(r, FIRST);
+    const doc = await view(r, n);
+    expect(doc.current).toMatchObject({ n: 1, tip: first, document: { passages: [{ citations: [{ revision: first, lines: { from: 2, to: 2 } }] }, {}] } });
+    expect([doc.stale, doc.questions[0]?.read]).toEqual([true, { tip: first, base: r.repo.sha("main"), partial: false }]);
+  });
+
+  it("gives a follow-up the new files, dates what it cites, and stays behind until every old passage is written again", async () => {
+    const r = await rig();
+    const n = await explained(r);
+    const first = r.repo.sha("feature");
+    const second = to(r, 30);
+    await act(r, n, { kind: "ask", text: "And now?", quotes: [{ passage: "p2", quote: "Nobody", comment: "" }] });
+    const { message, cwd } = r.provider.session();
+    expect(readFileSync(join(cwd, "src/app.ts"), "utf8")).toContain("b = 30");
+    expect(readFileSync(join(cwd, ".review-source", first.slice(0, 12), "src/app.ts"), "utf8")).toContain("b = 20");
+    expect(message).toContain(`Code in src/app.ts, from commit ${first} (b at the tip):`);
+    expect(message).toContain(`It was last written at commit ${first}`);
+    const now = { ...B, code: "export const b = 30;" };
+    await answer(r, { edits: [{ op: "append", after: "p2", with: { text: "It is 30 now.", citations: [now] } }] });
+    let doc = await view(r, n);
+    expect(doc.current).toMatchObject({ tip: second, behind: ["p1", "p2"], document: { passages: [{ citations: [{ revision: first }] }, {}, { citations: [{ revision: second }] }] } });
+    expect(doc.stale).toBe(true);
+    await act(r, n, { kind: "ask", text: "Correct the rest." });
+    await answer(r, { edits: [{ op: "replace", passage: "p1", with: { text: "b is 30.", citations: [now] } }, { op: "replace", passage: "p2", with: { text: "Still nobody." } }] });
+    doc = await view(r, n);
+    expect([doc.stale, doc.current?.behind]).toEqual([false, undefined]);
+    // Undo shows the version that was behind, and it says so again.
+    await act(r, n, { kind: "undo" });
+    expect((await view(r, n)).stale).toBe(true);
+  });
+
+  it("starts nothing without the committed files, for a question or for suggestions", async () => {
+    const r = await rig();
+    r.provider.source = async () => ({ ok: false, error: { code: "unavailable", message: "The disk is full." } });
+    const n = await open(r);
+    await act(r, n, { kind: "ask", text: "" });
+    const doc = await view(r, n);
+    expect([r.bridge.started, doc.suggestions, doc.questions[0]?.state]).toEqual([[], { kind: "failed", error: "The disk is full." }, { kind: "failed", error: "The disk is full." }]);
+  });
+
+  it("starts nothing for a question stopped while its files were prepared", async () => {
+    const r = await rig();
+    const n = await explained(r);
+    const before = r.bridge.started.length;
+    r.provider.prepared = () => good(r.learn.act(r.review(), n, { kind: "stop", question: 2 }));
+    await act(r, n, { kind: "ask", text: "Long?" });
+    expect([r.bridge.started.length, (await view(r, n)).questions.at(-1)?.state]).toEqual([before, { kind: "stopped" }]);
   });
 });
 

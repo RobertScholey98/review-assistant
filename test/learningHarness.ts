@@ -6,9 +6,11 @@ import { Git } from "../src/core/git";
 import { Tells } from "../src/core/lanes";
 import { Conversations } from "../src/core/learning/conversation";
 import { Learn } from "../src/core/learning/learn";
-import type { FinalAnswer, PrivateRole, PrivateSessions, StartAgent } from "../src/core/learning/types";
+import type { Starter } from "../src/core/learning/session";
+import { SourceCache, type SourceLimits } from "../src/core/learning/source";
+import type { FinalAnswer, PrivateRole, PrivateSessions, SourceRequest, StartAgent } from "../src/core/learning/types";
 import { Store, type ProjectRow } from "../src/core/store";
-import { fail, NOT_WRITTEN, ok, reason, type AgentBridge, type ChapterN, type ItemContent, type ItemId, type ProjectId, type ReviewId, type ReviewSummary, type StartInput, type StartResult, type ThreadId } from "../src/core/types";
+import { fail, NOT_WRITTEN, ok, reason, type AgentBridge, type ChapterN, type ItemContent, type ItemId, type ProjectId, type ReviewId, type ReviewSummary, type ThreadId } from "../src/core/types";
 import { FakeBridge } from "./fakeBridge";
 import { makeReviewedRepo, tempDir, type TestRepo } from "./helpers";
 
@@ -23,6 +25,10 @@ export class FakePrivate implements PrivateSessions {
   /** What each run ended with. A run with no entry has written nothing down. */
   readonly finals = new Map<string, FinalAnswer>();
   configured = true;
+  /** The committed files each session is given. `rig` sets it, and a test may take it away. */
+  source: PrivateSessions["source"];
+  /** Runs once each time the files are ready and nothing has been sent, which is when a test moves things. */
+  prepared: (() => void) | null = null;
 
   readonly agent = (role: PrivateRole) => {
     this.roles.push(role);
@@ -54,10 +60,19 @@ export class FakePrivate implements PrivateSessions {
 export type Rig = Awaited<ReturnType<typeof rig>>;
 
 /** A review of a real repo in a real database, with the parts that answer questions over a fake provider. */
-export async function rig(options: { readonly repo?: TestRepo; readonly dbPath?: string; readonly provider?: FakePrivate } = {}) {
+export async function rig(options: { readonly repo?: TestRepo; readonly dbPath?: string; readonly provider?: FakePrivate; readonly limits?: Partial<SourceLimits>; readonly sourceDir?: string } = {}) {
   const repo = options.repo ?? makeReviewedRepo();
   const dbPath = options.dbPath ?? join(tempDir("review-learning-"), "review.db");
   const provider = options.provider ?? new FakePrivate();
+  const sourceDir = options.sourceDir ?? join(tempDir("review-source-"), "source");
+  const cache = new SourceCache({ dir: sourceDir, limits: options.limits });
+  provider.source = async (request: SourceRequest) => {
+    const made = await cache.prepare(request);
+    const moved = provider.prepared;
+    provider.prepared = null;
+    moved?.();
+    return made;
+  };
   const store = new Store(dbPath);
   const git = new Git();
   const project: ProjectRow = { id: "p-secret-project" as ProjectId, repoGit: join(repo.root, ".git"), repoPath: repo.root, name: "secret-project" };
@@ -96,13 +111,14 @@ export async function rig(options: { readonly repo?: TestRepo; readonly dbPath?:
     },
     changed: () => {},
     shown: () => {},
-    start: (_review: ReviewSummary, p: ProjectRow, input: Omit<StartInput, "cwd">): Promise<StartResult> => bridge.start({ ...input, cwd: p.repoPath }),
+    // As the service does: a session that reads is started where it was told to be. The checkout is what any other gets.
+    start: ((_review, p, input) => bridge.start({ ...input, cwd: input.cwd ?? p.repoPath })) satisfies Starter,
     item: (review: ReviewId, item: ItemId) => {
       const row = store.item(review, item);
       return row === null ? null : store.content(review, item, row.revision);
     },
   };
-  const asks = new Asks({ ...host, tells: new Tells(host), private: { agent: provider.agent, final: provider.final, tip } });
+  const asks = new Asks({ ...host, tells: new Tells(host), private: { agent: provider.agent, final: provider.final, source: (request) => provider.source!(request), tip } });
   const chains = new Chains(host);
   const learn = new Learn({ ...host, sessions: provider });
   const talk = new Conversations({ asks, chains, chain: (review, n) => store.chain(review, n) });
@@ -113,7 +129,7 @@ export async function rig(options: { readonly repo?: TestRepo; readonly dbPath?:
   };
   await idle();
   return {
-    repo, provider, bridge: provider.bridge, store, asks, chains, learn, talk, id, project, logs, idle,
+    repo, provider, bridge: provider.bridge, cache, sourceDir, store, asks, chains, learn, talk, id, project, logs, idle,
     review: (): ReviewSummary => store.review(id)!,
     tip: () => tip(store.review(id)!, project),
     polls: async (count = 1) => {
@@ -129,7 +145,8 @@ export async function rig(options: { readonly repo?: TestRepo; readonly dbPath?:
       provider.bridge.release();
       await idle();
       store.close();
-      return rig({ repo, dbPath, provider });
+      await cache.close();
+      return rig({ repo, dbPath, provider, sourceDir, limits: options.limits });
     },
   };
 }
