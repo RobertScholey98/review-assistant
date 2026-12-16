@@ -686,13 +686,27 @@ export class Reviews {
         approval = { state: valid ? "approved" : "stale", at: verdict.at };
       }
       const freshness = await this.#freshness(repo, live, rows, item, tipRev);
+      const expected = decisionToken(live, row);
+      const outdated = freshness === "behind" || freshness === "pending";
+      // No extra prompt when a still-approved item has retained all of its verified lines.
+      // An edit to the wording invalidates a prior acknowledgement of the writer's questions.
+      const checked = approval.state === "approved" && decision?.revision === row.revision && !!decision.confirmed;
+      const checkWords = !checked && (content.open.length > 0 || (outdated && (approval.state !== "approved" || !decision)));
+      const reviewCheck = this.privateRuntime && live.git.kind === "ok" && expected && (approval.state === "stale" || checkWords) ? {
+        token: digest([expected, "review", content.open, outdated, approval]),
+        tip: live.git.tipSha,
+        questions: content.open,
+        outdated, changed: approval.state === "stale", files: content.files,
+      } : undefined;
+      if (reviewCheck && approval.state === "approved") approval = { ...approval, state: "stale" };
       const open = threads.flatMap((t) => {
         const phase = t.phase.kind;
         return t.row.item === row.id && isOpen(phase) ? [{ n: t.row.n, phase }] : [];
       });
       listings.push({
         id: row.id,
-        decisionToken: decisionToken(live, row),
+        decisionToken: expected,
+        ...(reviewCheck && { reviewCheck }),
         chapter: content.chapter,
         title: content.title,
         visible: content.visible,
@@ -1870,6 +1884,12 @@ export class Reviews {
         }
         const content = this.#content(id, row);
         const rev = fingerprint(content.files, live.tipBlobs);
+        if (this.privateRuntime) {
+          const threads = await this.#threads(id, project.repoPath, live, true);
+          const [listing] = await this.#listings(id, project.repoPath, live, [{ row, content }], threads, new Set());
+          if (action.confirmed !== listing?.reviewCheck?.token)
+            return fail("invalid_action", "Check the questions and current code on this item before approving.");
+        }
         const evidence = await this.#coverage.approve(project.repoPath, id, live, { row, content }).catch(() => null);
         if (!evidence) return fail("git_unavailable", "Couldn't verify the code for this item. Refresh the comparison and try again.");
         if (!await this.#stillCurrent(review, project, live) || this.#store.item(id, action.item)?.revision !== row.revision)
@@ -1888,7 +1908,7 @@ export class Reviews {
         const at = this.#at();
         this.#store.transaction(() => {
           this.#store.setVerdict(id, action.item, rev, at);
-          this.#store.decisions.record(id, comparison, at, evidence.decision);
+          this.#store.decisions.record(id, comparison, at, { ...evidence.decision, ...(action.confirmed && { confirmed: action.confirmed }) });
           for (const file of evidence.files) this.#store.decisions.record(id, comparison, at, file);
           for (const n of questions) this.#store.setChainApproved(id, n, at);
           // Approving says the user is done with the item, so its threads are done with too.

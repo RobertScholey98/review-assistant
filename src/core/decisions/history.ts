@@ -19,6 +19,8 @@ export type ItemDecision = {
   revision: number;
   bindings: Binding[];
   approved: boolean;
+  /** The reviewer considered the writer’s open questions or checked a change to older evidence. */
+  confirmed?: string;
 };
 
 export type FileDecision = {

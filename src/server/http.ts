@@ -191,7 +191,7 @@ const learnAction: z.ZodType<import("../core/learning/types").LearnAction> = z.d
 const clientKey = z.string().min(1).max(100);
 
 const ACTIONS: { readonly [K in UserAction["kind"]]: z.ZodType<Extract<UserAction, { kind: K }>> } = {
-  approve: z.strictObject({ kind: z.literal("approve"), item: itemId, expected: z.string().regex(/^[a-f0-9]{64}$/).optional() }),
+  approve: z.strictObject({ kind: z.literal("approve"), item: itemId, expected: z.string().regex(/^[a-f0-9]{64}$/).optional(), confirmed: z.string().regex(/^[a-f0-9]{64}$/).optional() }),
   unapprove: z.strictObject({ kind: z.literal("unapprove"), item: itemId, expected: z.string().regex(/^[a-f0-9]{64}$/).optional() }),
   retry_start: z.strictObject({ kind: z.literal("retry_start"), thread: threadN }),
   close_thread: z.strictObject({ kind: z.literal("close_thread"), thread: threadN }),

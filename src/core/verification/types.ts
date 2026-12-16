@@ -157,6 +157,8 @@ export type BlockerCode =
   | "nothing_to_review"
   | "item_unapproved"
   | "item_changed"
+  | "item_check"
+  | "dependency_check"
   | "item_parked"
   | "file_unapproved"
   | "file_changed"

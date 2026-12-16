@@ -36,7 +36,7 @@ const mark = (id, input) => ui.call("POST", "/v1/ui/reviews/" + id + "/workspace
 const statuses = async (id) => (await state(id)).readiness.blockers.map((b) => b.code);
 const approve = async (id) => {
   const view = await ui.view(id);
-  for (const item of view.items) await ui.act(id, { kind: "approve", item: item.id, expected: item.decisionToken });
+  for (const item of view.items) await ui.act(id, { kind: "approve", item: item.id, expected: item.decisionToken, confirmed: item.reviewCheck?.token });
   for (const f of view.files) await mark(id, { kind: "file", path: f.path, fingerprint: f.fingerprint, value: "all" });
 };
 const visit = async (id) => {

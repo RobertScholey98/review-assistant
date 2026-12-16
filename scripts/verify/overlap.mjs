@@ -112,6 +112,7 @@ try {
     "attempt-window": {
       ...one,
       title: "Shorten the gap between notifications",
+      open: ["Should notifications use the same delay as the worker?"],
       summary:
         "The next-attempt timestamp uses the same delay. A notification that shows this time will now offer an earlier retry.",
       excerpts: [{ ...excerpt, caption: "Show the earlier retry time." }],
@@ -163,7 +164,14 @@ try {
     ["attempt-window", "stalled-jobs"],
   );
   await shot("first", "Two behaviours share one change, with the other block still unexplained");
+  const openQuestion = (await view()).items[1];
+  check("A question cannot be silently approved", !!openQuestion.reviewCheck?.questions.length, true);
+  await assert.rejects(() => client.act(id, { kind: "approve", item: openQuestion.id, expected: openQuestion.decisionToken }), /invalid_action/);
   await click('[data-approve-item="attempt-window"]');
+  await wait("[data-decision-check]");
+  check("The open question is shown before approval", (await page.locator("[data-decision-check]").innerText()).includes("Should notifications"), true);
+  await shot("question", "Approval from a shared change still brings the writer’s question to the reviewer");
+  await click("[data-confirm-approval]");
   await eventually(async () => (await approvals())[1] === "approved");
   await wait('[data-approve-block="0"][aria-pressed=true]');
   check("Approval through the annotation leaves its neighbour open", await approvals(), ["none", "approved"]);
@@ -226,6 +234,22 @@ try {
     await click('[data-tree-file="check.sh"]');
   await wait("[data-approve-file][aria-pressed=false]");
   await shot("mode", "Executable bit changed. The file needs another decision.");
+  await click('[data-tree-file="queue.ts"]');
+  await wait('[data-viewer-body][aria-label="queue.ts"]');
+  await wait('[data-approve-block="0"][aria-pressed=false]');
+  const stale = (await view()).items[0];
+  const old = await client.call("GET", "/v1/ui/reviews/" + id + "/diff?path=queue.ts&full=1");
+  check("Previous links survive but cannot carry a decision", old.annotations.filter((a) => a.historical && !a.approved).length, 2);
+  await assert.rejects(() => client.act(id, { kind: "approve", item: stale.id, expected: stale.decisionToken }), /invalid_action/);
+  await click("[data-approve-again]");
+  await wait("[data-decision-check]");
+  await shot("changed", "The previous explanation needs a check against the exact new revision");
+  await click('[data-check-file="queue.ts"]');
+  check("Inspecting current code is not approval", await approvals(), ["stale", "stale"]);
+  await click("[data-approve-again]");
+  await click("[data-confirm-approval]");
+  await eventually(async () => (await approvals())[0] === "approved");
+  check("A fresh decision reopens no other behaviour and credits no obsolete excerpt", [await approvals(), (await coverage(target)).covered], [["approved", "stale"], 0]);
   check("No renderer exceptions", errors, []);
 } catch (e) {
   const message = String(e.message)

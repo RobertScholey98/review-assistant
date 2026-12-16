@@ -15,6 +15,7 @@ import type { PageShift } from "./chainPage";
 import { commentOnWhole } from "./Chains";
 import { CommentsPage } from "./Comments";
 import type { ChainFilter } from "./commentsPage";
+import { DecisionCheck, useDecisionCheck } from "./DecisionCheck";
 import type { DiveHandle } from "./Dives";
 import { clampWidth, usePaneWidth, type PaneLimits } from "./hooks/use-pane-width";
 import { ItemPage } from "./ItemPage";
@@ -285,6 +286,8 @@ export function ReviewWorkspace({
     displayed.current = shown;
     return () => { displayed.current = null; };
   }, [shown]);
+  const decision = useDecisionCheck(view);
+  const { checkItem } = decision;
   const send = useCallback(
     async (action: UserAction): Promise<ReviewView | null> => {
       let request = action;
@@ -296,6 +299,11 @@ export function ReviewWorkspace({
           const guarded = { ...action, expected };
           request = guarded;
         }
+      }
+      if (request.kind === "approve") {
+        const confirmed = await checkItem(request.item);
+        if (confirmed === null || !mounted.current) return null;
+        if (confirmed) request = { ...request, confirmed };
       }
       const number = ++issued.current;
       const result = await api.act(reviewId, request);
@@ -309,7 +317,7 @@ export function ReviewWorkspace({
       setItemTurn((n) => n + 1);
       return result.data;
     },
-    [api, reviewId, showNotice, clearNotice, shown, accept],
+    [api, reviewId, showNotice, clearNotice, shown, accept, checkItem],
   );
   const act: Act = useCallback(async (action) => (await send(action)) !== null, [send]);
   // Skip removed items in history and fall back to Overview if the current item disappeared.
@@ -783,6 +791,13 @@ export function ReviewWorkspace({
           )}
         </div>
       </SidebarInset>
+      <DecisionCheck {...decision} inspect={(item, path) => {
+        if (item !== itemId) go(item);
+        if (path) {
+          const file = view?.files.find((f) => f.path === path || f.from === path);
+          showView({ kind: "diff", path: file?.path ?? path, item, thread: null });
+        }
+      }} />
       {view && verifying && <Verify api={api} review={view} initial={verifying} route={shown?.content.route}
         onClose={() => setVerifying(null)} onRefresh={refreshView} onVisit={(b) => {
           if (b.chain) openChain(b.item ?? null, b.chain);

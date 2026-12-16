@@ -3,7 +3,7 @@ import type { ChainView, ItemId, ListedChain, ReviewView, WorkspaceMark } from "
 import type { Blocker, BlockerCode, OpenWork, Readiness, StaleReason, VerificationView } from "./types";
 
 export type ReadinessFacts = {
-  readonly review: Pick<ReviewView, "attention" | "git" | "items" | "files" | "threads" | "rounds" | "chains" | "itemChains" | "sync" | "tighten">;
+  readonly review: Pick<ReviewView, "attention" | "git" | "impacts" | "items" | "files" | "threads" | "rounds" | "chains" | "itemChains" | "sync" | "tighten">;
   readonly marks: readonly WorkspaceMark[];
   /** Null when the review has no checkout to verify in. */
   readonly verification: Pick<VerificationView, "target" | "checkout" | "planProblem" | "tests"> | null;
@@ -31,9 +31,16 @@ function decisions({ review, marks }: ReadinessFacts): Blocker[] {
     if (mark.kind === "park") parked.set(mark.item, mark.value);
     if (mark.kind === "file" && mark.value === "all") whole.set(mark.path, mark.fingerprint);
   }
-  for (const { id, title, approval } of review.items) {
-    if (approval.state === "stale") blockers.push({ key: `item:${id}`, code: "item_changed", item: id, message: `"${title}" changed since it was approved.` });
-    if (approval.state === "none") blockers.push({ key: `item:${id}`, code: "item_unapproved", item: id, message: `"${title}" isn't approved.` });
+  for (const impact of review.impacts ?? []) {
+    blockers.push({ key: "impact:" + impact.key, code: "dependency_check", path: impact.path,
+      message: "Check how " + impact.path + " affects earlier approvals." });
+  }
+  for (const { id, title, approval, reviewCheck } of review.items) {
+    if (reviewCheck) {
+      const reason = reviewCheck.questions.length ? "has questions for you" : "needs you to check its latest code";
+      blockers.push({ key: "check:" + id, code: "item_check", item: id, message: "“" + title + "” " + reason + "." });
+    } else if (approval.state === "stale") blockers.push({ key: `item:${id}`, code: "item_changed", item: id, message: `"${title}" changed since it was approved.` });
+    else if (approval.state === "none") blockers.push({ key: `item:${id}`, code: "item_unapproved", item: id, message: `"${title}" isn't approved.` });
     if (parked.get(id) === true) blockers.push({ key: `park:${id}`, code: "item_parked", item: id, message: `"${title}" is parked.` });
   }
   for (const { path, fingerprint, coverage } of review.files) {

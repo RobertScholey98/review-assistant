@@ -1033,8 +1033,19 @@ export type ItemChainStand = { readonly item: ItemId; readonly gone: boolean; re
 
 export type ItemStatus = "failed" | "thread" | "stale" | "approved" | "behind" | "commented" | "none";
 
+export type ItemCheck = {
+  readonly token: string;
+  readonly tip: string;
+  readonly questions: readonly string[];
+  readonly outdated: boolean;
+  readonly changed: boolean;
+  readonly files: readonly string[];
+};
+
 export type ItemListing = {
   readonly decisionToken?: string;
+  /** Accepting a changed implementation or open design choice needs a separate, revision-bound decision. */
+  readonly reviewCheck?: ItemCheck;
   readonly id: ItemId;
   readonly chapter: ChapterN;
   readonly title: string;
@@ -1207,7 +1218,7 @@ export type ItemView = {
 // ---- what the user does ----
 
 export type UserAction =
-  | { readonly kind: "approve"; readonly item: ItemId; readonly expected?: string }
+  | { readonly kind: "approve"; readonly item: ItemId; readonly expected?: string; readonly confirmed?: string }
   | { readonly kind: "unapprove"; readonly item: ItemId; readonly expected?: string }
   /** Tries a start that failed again, with the same message. */
   | { readonly kind: "retry_start"; readonly thread: ThreadN }
