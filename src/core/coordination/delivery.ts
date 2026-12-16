@@ -470,8 +470,12 @@ export class Delivery {
       // While another writer has the checkout, its edits can't be told from what this one left. The branch's commits can.
       if (this.#book.lease(a.checkout) === null) await this.#finish(a, (this.#book.attempts(id).at(-1)?.result ?? "stopped") as Ending["result"], true);
       else {
-        const commits = await this.#history(a.checkout, a);
-        if (!this.#host.closed()) this.#book.reconcile(id, commits, this.#approved(a.review), null);
+        try {
+          const commits = await this.#history(a.checkout, a);
+          if (!this.#host.closed()) this.#book.reconcile(id, commits, this.#approved(a.review), null);
+        } catch (e) {
+          this.#host.log(`the commits of assignment ${id} couldn't be read again: ${reason(e)}`);
+        }
       }
     } else if (a.state === "unknown" || a.state === "working") {
       Object.assign(this.#memoryOf(id), { polls: 0, ended: null });

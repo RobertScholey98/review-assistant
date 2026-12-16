@@ -966,6 +966,26 @@ describe("a commit with no reply", () => {
     expect(app.bridge.sent.at(-1)?.message).toContain("Work on chain 2 alone.");
   });
 
+  it("gets it when the folder it was written in can't be read", async () => {
+    const { app, r, one, sha } = await unreplied();
+    await end(app);
+    // The branch lives in the project's own folder now, and the assignment still names a worktree since removed.
+    const gone = join(app.repo.root, "..", "removed-worktree");
+    const q = app.review("r2");
+    app.ask(q, item("b"), "Log the value");
+    await app.send(q);
+    const db = new DatabaseSync(app.dbPath);
+    onTestFinished(() => db.close());
+    db.prepare("UPDATE coordination_assignment SET checkout = ?").run(gone);
+    db.prepare("UPDATE coordination_lease SET checkout = ?").run(gone);
+    expect(await app.coordinate(r, { kind: "check", assignment: 1 })).toBe("ok");
+    expect(app.states(r)).toEqual(["attention"]);
+    expect(await app.coordinate(r, { kind: "retry", assignment: 1 })).toBe("ok");
+    expect(app.entries(r, one).at(-1)?.text).toContain(sha);
+    expect(app.states(r)).toEqual(["done"]);
+    expect(app.bridge.sent).toEqual([]);
+  });
+
   it("is written again when the commit has left the branch", async () => {
     const { app, r, one } = await unreplied();
     await end(app);
