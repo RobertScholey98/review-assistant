@@ -10,7 +10,16 @@ const names: Record<SessionRequest["kind"], string> = {
   file_read: "Read a file", permission: "Permission request", other: "Approval request",
 };
 
-export function Request({ request, disabled, control }: {
+const effects = {
+  command: "run this command",
+  file_change: "make this file change",
+  file_read: "read the requested file",
+  permission: "use the requested permission",
+  other: "perform the requested action",
+};
+
+export function Request({ actor, request, disabled, control }: {
+  actor: string;
   request: SessionRequest; disabled: boolean; control: (action: SessionControl) => void;
 }) {
   const description = useId();
@@ -20,16 +29,17 @@ export function Request({ request, disabled, control }: {
   const off = disabled || !request.answerable;
   return (
     <section className="grid min-w-0 gap-2 border-l-2 border-warning pl-3" data-session-request={request.id} aria-label={names[request.kind]}>
-      <h4 className="font-semibold text-warning">{names[request.kind]} · {new Date(request.at).toLocaleString()}</h4>
-      <details className="text-xs text-fg-muted">
-        <summary className="cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-ring">Request details</summary>
-        <code>{request.id}</code>{request.run && <> · Run <code>{request.run}</code></>}
-      </details>
+      <h4 className="font-semibold text-warning">{actor} {request.kind === "question" ? "has a question" : "wants to " + effects[request.kind]}</h4>
       <div id={description}>
         {request.summary && <p className="whitespace-pre-wrap font-mono text-sm">{request.summary}</p>}
         {request.reason && <p className="whitespace-pre-wrap">{request.reason}</p>}
+        {request.kind !== "question" && request.answerable && <p className="mt-1 text-xs text-fg-muted">
+          {!request.summary ? "The provider gave no action summary. " :
+            (request.summary.endsWith("…") || request.summary.includes("[hidden]")) && "Some details are hidden or shortened. "}
+          Approve once allows this action only. Deny refuses it. Neither changes session access.
+        </p>}
       </div>
-      {!request.answerable && <p role="status">The session that asked has ended. It can’t receive a response.</p>}
+      {!request.answerable && <p role="status">The session that asked has ended. It can’t receive a response. Refresh to check the latest run.</p>}
       {request.kind === "question" ? <>
         {request.questions.map((q) => {
           const { choices, custom } = drafts.get(q.id) ?? { choices: [], custom: "" };
@@ -67,6 +77,10 @@ export function Request({ request, disabled, control }: {
         <Button aria-describedby={description} disabled={off} onClick={() => control({ action: "approve_once", request: request.id })} data-session-approve>Approve once</Button>
         <Button aria-describedby={description} disabled={off} onClick={() => control({ action: "deny", request: request.id })} data-session-deny>Deny</Button>
       </div>}
+      <details className="text-xs text-fg-muted">
+        <summary className="cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-ring">Request details</summary>
+        {new Date(request.at).toLocaleString()} · <code>{request.id}</code>{request.run && <> · Run <code>{request.run}</code></>}
+      </details>
     </section>
   );
 }

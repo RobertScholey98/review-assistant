@@ -7,6 +7,8 @@ import type { ChainN, ItemId, ReviewView } from "../../core/types";
 import type { Api } from "../api";
 import { HistoryButton } from "../history/History";
 import type { Target } from "./model";
+import { FileList } from "./FileList";
+import { progressLabel } from "./labels";
 
 type Journal = { loading?: boolean; effects: FileEffect[]; events: JournalEntry[]; error?: string };
 export type Progress = {
@@ -16,6 +18,7 @@ export type Progress = {
   refresh: () => void;
   learn?: (n: LearnN) => void;
   overview: () => void;
+  changeAgent?: () => void;
   item: (item: ItemId) => void;
   file: (path: string) => void;
   chain: (chain: ChainN) => void;
@@ -29,7 +32,7 @@ export function useJournal(api: Api | undefined, review: ReviewView, turn: numbe
     let current = true;
     const fail = (error: string) => { if (current) setJournal({ effects: [], events: [], error }); };
     void api.journal(review.review.id).then((result) => {
-      if (!result.ok) return fail(result.error.message);
+      if (!result.ok) return fail(progressLabel(review, result.error.message));
       if (current) setJournal({
         effects: result.data.effects.toSorted((a, b) => b.id - a.id),
         events: result.data.events.toSorted((a, b) => b.seq - a.seq),
@@ -46,32 +49,37 @@ export function FileHistory({ progress: p, path, commit }: { progress: Progress;
 }
 
 export function Effects({ progress: p, effects }: { progress: Progress; effects: FileEffect[] }) {
-  return <div className="grid min-w-0 gap-2">
-    {effects.map((effect) => {
-      const { path, commit, source } = effect;
-      const current = p.review.files.some((f) => f.path === path);
-      return (
-        <div key={effect.id} className="flex min-w-0 flex-wrap items-center gap-2" data-file-effect={effect.id}>
-          <div className="min-w-0 grow basis-picker">
-            <code className="wrap-anywhere">{path}</code>
-            <p className="text-xs text-fg-muted">
-              {effect.change} · {commit ? <code>{commit.slice(0, 8)}</code> : "Uncommitted"} · {new Date(effect.at).toLocaleString()}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-1">
-            {source.kind === "assignment" && <Button size="xs" variant="ghost"
-              onClick={() => p.activity({ kind: "assignment", id: source.id })}>Assignment {source.id}</Button>}
-            {effect.requests.filter((r) => r.review === p.review.review.id).map((r) =>
-              <Button key={r.chain + "/" + r.seq} size="xs" variant="ghost" onClick={() => p.chain(r.chain)}>Request {r.chain}.{r.seq}</Button>)}
-            {commit && <FileHistory progress={p} path={path} commit={commit} />}
-            {current && <Button size="xs" variant="ghost" onClick={() => p.file(path)} aria-label={"Current comparison for " + path}>
-              Current <ArrowRight aria-hidden />
-            </Button>}
-          </div>
+  const work = new Map(p.review.coordination?.assignments.map((a) => [a.id, a]));
+  return <FileList name="file changes" rows={effects}>{(effect) => {
+    const { path, commit, source } = effect;
+    const current = p.review.files.some((f) => f.path === path);
+    const task = source.kind === "assignment" ? work.get(source.id) : undefined;
+    return (
+      <div key={effect.id} className="flex min-w-0 flex-wrap items-center gap-2" data-file-effect={effect.id}>
+        <div className="min-w-0 grow basis-picker">
+          <code className="wrap-anywhere">{path}</code>
+          <p className="text-xs text-fg-muted">
+            {effect.change} · {commit ? <code>{commit.slice(0, 8)}</code> : "Uncommitted"} · {new Date(effect.at).toLocaleString()}
+          </p>
         </div>
-      );
-    })}
-  </div>;
+        <div className="flex flex-wrap items-center gap-1">
+          {task && <Button size="xs" variant="ghost"
+            onClick={() => p.activity({ kind: "assignment", id: task.id })}>View work</Button>}
+          {effect.requests.filter((r) => r.review === p.review.review.id).map((r) => {
+            const request = task?.requests.find((req) => req.review === r.review && req.chain === r.chain && req.seq === r.seq);
+            return <Button key={r.chain + "/" + r.seq} size="choice" variant="ghost" onClick={() => p.chain(r.chain)} data-request-ref={r.chain + "." + r.seq}>
+              <span className="line-clamp-2 min-w-0 wrap-anywhere">{request ? progressLabel(p.review, request.text) : "Open request"}</span>
+              <ArrowRight aria-hidden />
+            </Button>;
+          })}
+          {commit && <FileHistory progress={p} path={path} commit={commit} />}
+          {current && <Button size="xs" variant="ghost" onClick={() => p.file(path)} aria-label={"Current comparison for " + path}>
+            Current <ArrowRight aria-hidden />
+          </Button>}
+        </div>
+      </div>
+    );
+  }}</FileList>;
 }
 
 export function JournalView({ progress: p }: { progress: Progress }) {
@@ -86,10 +94,11 @@ export function JournalView({ progress: p }: { progress: Progress }) {
       {events.map((event) => (
         <details key={event.seq} className="min-w-0 border-t border-border pt-2 text-xs">
           <summary className="cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-ring">
-            {event.kind.replaceAll("_", " ")}{event.assignment !== null && " · Assignment " + event.assignment}
-            {event.operation !== null && " · Operation " + event.operation}{event.attempt !== null && " · Attempt " + event.attempt}
+            {event.kind.replaceAll("_", " ")}{event.attempt !== null && " · Attempt " + event.attempt}
             <span className="text-fg-muted"> · {new Date(event.at).toLocaleString()}</span>
           </summary>
+          {event.assignment !== null && <p>Assignment {event.assignment}</p>}
+          {event.operation !== null && <p>Operation {event.operation}</p>}
           <pre className="pt-2 whitespace-pre-wrap">{JSON.stringify(event.detail, null, 2)}</pre>
         </details>
       ))}
