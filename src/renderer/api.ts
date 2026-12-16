@@ -41,6 +41,7 @@ export type Api = {
   learnList(id: ReviewId): Promise<Result<LearnView[]>>;
   agentDefaults(): Promise<Result<import("../core/types").AgentChoice>>;
   verify(id: ReviewId, action?: import("../core/verification/types").VerificationAction): Promise<Result<import("../core/verification/types").Completion>>;
+  suggestDraft(id: ReviewId, token: string): Promise<Result<import("../core/verification/types").Completion>>;
   finish(id: ReviewId, token: string): Promise<Result<import("../core/verification/types").Completion>>;
   inspectPlan(input: import("../core/planning/types").PlanInput): Promise<Result<import("../core/planning/types").Plan>>;
   createPlan(input: import("../core/types").PlannedReview): Promise<Result<{ readonly review: ReviewId }>>;
@@ -179,6 +180,7 @@ export function createApi(token: string): Api {
     learnList: (id) => call("GET", `/v1/ui/reviews/${id}/learn`),
     agentDefaults: () => call("GET", "/v1/ui/agent-defaults"),
     verify: (id, action) => call("POST", `/v1/ui/reviews/${id}/verify`, action ?? { kind: "check" }),
+    suggestDraft: (id, token) => call("POST", `/v1/ui/reviews/${id}/draft`, { token }),
     finish: (id, token) => call("POST", `/v1/ui/reviews/${id}/finish`, { token }),
     inspectPlan: (input) => call("POST", "/v1/ui/plans", input),
     createPlan: (input) => call("POST", "/v1/ui/plans/create", input),

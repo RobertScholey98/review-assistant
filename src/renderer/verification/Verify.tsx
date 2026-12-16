@@ -88,6 +88,13 @@ export function Verify({ review, api, initial, route, onClose, onVisit, onRefres
       waiting.current = false;
     };
   }, [load]);
+  // Most updates are delivered by the review event stream. If the provider's status arrives
+  // before its final message, read again without starting another session.
+  useEffect(() => {
+    if (state?.suggestion?.kind !== "writing") return;
+    const timer = setTimeout(() => void load(), 3000);
+    return () => clearTimeout(timer);
+  }, [load, state]);
   const data = state?.verification;
   const issue = data?.checkout.reason;
   const changed = state?.head && review.git.kind === "ok" && review.git.tipSha !== state.head;

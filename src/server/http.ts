@@ -499,6 +499,13 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       }),
     },
     {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/draft$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(z.strictObject({ token: sourceVersion }), body);
+        return parsed.ok ? service.suggestDraft(id, parsed.data.token) : parsed;
+      }),
+    },
+    {
       method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/finish$/, auth: "ui",
       handle: withReview(async (id, { body }) => {
         const parsed = parseBody(z.strictObject({ token: sourceVersion }), body);

@@ -2,7 +2,7 @@
  * What the verification service shows and accepts. Every type here is plain JSON and the file imports types only, so the
  * renderer can read it with a type-only import.
  */
-import type { ChainN, ItemId, ReviewId, RoundN, ThreadN } from "../types";
+import type { AgentChoice, ChainN, ItemId, PrDescription, ReviewId, RoundN, ThreadN } from "../types";
 
 /** The checkout a review is verified in, and the branch and full commit id the review shows for its tip. */
 export type VerificationTarget = { readonly id: ReviewId; readonly folder: string; readonly branch: string; readonly head: string };
@@ -201,13 +201,21 @@ export type RouteLink =
   | { readonly kind: "needs"; readonly params: readonly string[] }
   | { readonly kind: "refused"; readonly reason: string };
 
+export type DraftSuggestion =
+  | { readonly kind: "writing"; readonly model: string }
+  | { readonly kind: "failed"; readonly error: string }
+  | { readonly kind: "ready"; readonly model: string; readonly text: PrDescription };
+
 /** A current decision and a private clipboard draft, never an instruction to publish or merge. */
 export type Completion = {
   readonly readiness: Readiness;
   readonly verification: VerificationView | null;
   readonly head: string | null;
   readonly ownership: "mine" | "peer";
-  readonly draft: null | { title: string; body: string };
+  readonly draft: PrDescription | null;
+  readonly textAgent?: AgentChoice;
+  readonly outdatedDescription?: boolean;
+  readonly suggestion?: DraftSuggestion;
   readonly token: string | null;
   readonly completedAt: string | null;
 };

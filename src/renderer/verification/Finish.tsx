@@ -65,6 +65,8 @@ function Ready({ api, review, state, finish, busy, onStale }: {
   const [savingError, setError] = useState("");
   const [copied, setCopied] = useState("");
   const [checking, check] = useState(false);
+  const [requesting, setRequesting] = useState(false);
+  const submitting = useRef(false);
   const edited = useRef(false);
   const lastWrite = useRef(0);
   const peer = state.ownership === "peer";
@@ -89,6 +91,22 @@ function Ready({ api, review, state, finish, busy, onStale }: {
     lastWrite.current = at;
     void api.saveNavigation(review, { [draftKey]: { title: value.title, body: value.body, head }, _writtenAt: at })
       .then((r) => { if (at === lastWrite.current) setError(r.ok ? "" : r.error.message); });
+  };
+  const suggest = async () => {
+    if (submitting.current || !state.token) return;
+    submitting.current = true;
+    setRequesting(true);
+    setError("");
+    try {
+      const next = await api.suggestDraft(review, state.token);
+      if (next.ok) onStale(next.data);
+      else setError(next.error.message);
+    } catch {
+      setError("Couldn’t confirm the request. Check Activity before trying again.");
+    } finally {
+      submitting.current = false;
+      setRequesting(false);
+    }
   };
   const copy = async (text: string, label: string) => {
     if (checking) return;
@@ -123,6 +141,25 @@ function Ready({ api, review, state, finish, busy, onStale }: {
           <RotateCcw aria-hidden />Reset text
         </Button>
       </div>
+      {state.outdatedDescription && <p className="text-sm text-fg-muted" data-outdated-description>
+        The original description predates the final changes. Check the updated files before sharing.
+      </p>}
+      {state.textAgent && <div className="grid gap-2" data-suggestion={state.suggestion?.kind ?? "none"}>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="xs" variant="outline" data-suggest-text disabled={requesting || checking || busy || state.suggestion?.kind === "writing"} onClick={() => void suggest()}>
+            {requesting || state.suggestion?.kind === "writing" ? "Writing…" : state.suggestion ? "Suggest again" : peer ? "Suggest a reply" : "Suggest a description"}
+          </Button>
+          <span className="text-xs text-fg-muted">{state.textAgent.model} · Low effort · Read-only</span>
+        </div>
+        {state.suggestion?.kind === "failed" && <p role="alert" className="text-sm text-danger">{state.suggestion.error}</p>}
+        {state.suggestion?.kind === "ready" && <div className="grid gap-2 border-l-2 border-accent pl-3" data-suggested-text>
+          {state.suggestion.text.title && <p className="font-medium wrap-anywhere">{state.suggestion.text.title}</p>}
+          <p className="max-h-picker overflow-auto text-sm whitespace-pre-wrap wrap-anywhere">{state.suggestion.text.body}</p>
+          <Button className="justify-self-start" size="xs" data-use-suggestion
+            disabled={checking || busy || draft.title === state.suggestion.text.title && draft.body === state.suggestion.text.body}
+            onClick={() => { if (state.suggestion?.kind === "ready") update(state.suggestion.text); }}>Use this text</Button>
+        </div>}
+      </div>}
       {earlier && <details className="text-sm text-fg-muted">
         <summary className="cursor-pointer">Your draft from an earlier revision</summary>
         <p className="mt-2 whitespace-pre-wrap wrap-anywhere">{earlier.title && earlier.title + "\n"}{earlier.body}</p>

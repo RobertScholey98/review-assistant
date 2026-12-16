@@ -100,6 +100,19 @@ export class ReviewSessions {
     return { kind: "failed", error: safeText(response.error.message) };
   }
 
+  /** A short, single-turn writing task. Never use a later run's answer after a restart. */
+  async result(id: ReviewId, thread: ThreadId): Promise<FinalAnswer | null> {
+    const saved = this.#read(id, handle(id, thread));
+    if (!saved) return { kind: "failed", error: "The writing session is unavailable." };
+    if (saved.watching) return null;
+    if (saved.view.status !== "idle") return { kind: "failed", error: saved.view.error ?? "The writing session ended without a draft." };
+    const status = await this.#host.bridge.status(thread);
+    if (status.kind === "unreachable") return null;
+    if (status.kind === "gone") return { kind: "failed", error: "The writing session is no longer available." };
+    if (status.status.pending) return null;
+    return this.final(id, thread, status.status);
+  }
+
   async activity(id: ReviewId, key: string): Promise<Result<SessionActivity>> {
     const saved = this.#read(id, key);
     if (!saved) return fail("not_found", "No such session in this review.");

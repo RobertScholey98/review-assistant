@@ -22,7 +22,8 @@ import { pendingToken } from "./coordination/delivery";
 import type { CoordinationAction } from "./coordination/types";
 import { commitSource, openSource, type Source } from "./decisions/editor";
 import { digest, fileIdentity } from "./decisions/ranges";
-import { readiness, type Completion, type Verification, type VerificationAction, type VerificationTarget, type VerificationView } from "./verification";
+import { draftMessage, localDraft, parseDraft, textAgent } from "./verification/drafts";
+import { readiness, type DraftSuggestion, type Completion, type Verification, type VerificationAction, type VerificationTarget, type VerificationView } from "./verification";
 import { Dives, SETTLED_REFUSAL, WORDS_MAX } from "./dives";
 import { Disposables } from "./disposables";
 import { fingerprint, Git } from "./git";
@@ -174,6 +175,8 @@ export type ReviewsOptions = {
 };
 
 /** What git says about a review right now. Everything in it is read, never stored. */
+type ShareAttempt = { token: string; thread: ThreadId; model: string; result?: DraftSuggestion };
+
 type Live = {
   readonly git: GitState;
   readonly files: readonly FileChange[];
@@ -372,7 +375,7 @@ export class Reviews {
       shown: (thread, shown) => this.#shown(thread, shown),
     });
     const sessions: PrivateSessions = {
-      agent: (_role, id) => this.#agent(id),
+      agent: (role, id) => role === "suggest" ? ok(this.#textAgent(id)) : this.#agent(id),
       final: (thread, status, id) => this.#sessions.final(id, thread, status),
       send: (id, thread, message) => this.#sessions.send(id, thread, message),
       stop: (id, thread) => this.#sessions.stop(id, thread),
@@ -813,7 +816,9 @@ export class Reviews {
     const attention: Array<NonNullable<ReviewView["attention"]>[number]> = [];
     const sessions = this.privateRuntime ? this.#sessions.list(id) : [];
     for (const s of sessions) {
-      if (!s.pending && !s.error && s.status !== "failed") continue;
+      // A terminal failure is recorded in Activity. Any work still owed has its own assignment
+      // or unanswered conversation. Historical failures must not permanently block a resolved review.
+      if (!s.pending && !(s.status === "unreachable" && s.agent?.access !== "read-only")) continue;
       attention.push({
         id: "session/" + s.key + "/" + s.at, kind: "request", title: s.pending ? "Session needs a response" : "Check this session",
         detail: s.title + (s.error ? " · " + s.error : ""), at: s.at,
@@ -1035,6 +1040,13 @@ export class Reviews {
     return selected ? ok(selected) : this.agentDefaults();
   }
 
+  #textAgent(id: ReviewId) {
+    const choice = this.#prefs().settings.textProvider;
+    if (choice && choice !== "review") return textAgent(choice);
+    const writer = this.#agent(id);
+    return textAgent(writer.ok ? writer.data.provider : "codex");
+  }
+
   agentDefaults(): Result<import("./types").AgentChoice> {
     if (this.#bridge.defaultAgent) {
       try { return ok({ ...this.#bridge.defaultAgent(), access: "ask" }); }
@@ -1088,19 +1100,83 @@ export class Reviews {
     const marks = this.#store.workspace(id);
     const check = readiness({ review: view, marks, verification, work });
     const ownership = view.ownership ?? "mine";
-    const token = check.ready ? digest([id, live.git, ownership, view.items.map((item) => [item.id, item.approval]),
+    if (check.ready && (view.git.kind !== "ok" || live.git.kind !== "ok" || view.git.tipSha !== live.git.tipSha ||
+        view.git.baseSha !== live.git.baseSha || !await this.#stillCurrent(review, project, live))) {
+      return fail("invalid_action", "The comparison moved while checking readiness. Check the latest version.");
+    }
+    const token = check.ready ? digest([id, live.git, ownership, view.items.map((item) => [item.id, item.decisionToken, item.approval]),
       view.files.map((f) => f.fingerprint), verification?.tests.filter((t) => t.required).map((t) => t.run?.id), view.pr]) : null;
     const record = this.#store.local<{ at: string; token: string }>(id, "settings", "completed");
     const completedAt = record?.token === token ? record.at : null;
-    let draft: PrDescription | null = null;
-    if (token && head) {
-      const tested = verification?.tests.filter((t) => t.required).map((t) => t.plan).join(", ");
-      const summary = view.pr?.body || view.items.map((item) => "- " + item.title).join("\n");
-      draft = ownership === "peer"
-        ? { title: "", body: "LGTM 🦉 I gave " + head.slice(0, 8) + " a second look. All checks passed." }
-        : { title: view.pr?.title || review.title, body: summary + "\n\nVerified on " + head.slice(0, 8) + " with " + tested + "." };
-    }
-    return ok({ readiness: check, verification, head, ownership, token, completedAt, draft });
+    const writtenFor = this.#store.local<string>(id, "settings", "prComparison");
+    const current = writtenFor === digest(view.git) && view.items.every(i => i.freshness === "current");
+    const tested = verification?.tests.filter(t => t.required).map(t => t.plan) ?? [];
+    const draft = token && head ? localDraft(view, head, tested, current) : null;
+    const extras = token && this.privateRuntime ? {
+      textAgent: this.#textAgent(id),
+      suggestion: await this.#suggestion(id, token, ownership),
+      outdatedDescription: ownership === "mine" && !!view.pr && !current,
+    } : {};
+    return ok({ readiness: check, verification, head, ownership, token, completedAt, draft, ...extras });
+  }
+
+  async #suggestion(id: ReviewId, token: string, owner: Completion["ownership"]): Promise<DraftSuggestion | undefined> {
+    const row = this.#store.local<ShareAttempt>(id, "settings", "share");
+    if (!row || row.token !== token) return;
+    if (row.result) return row.result;
+    const answer = await this.#sessions.result(id, row.thread).catch(() => null);
+    if (!answer) return { kind: "writing", model: row.model };
+    const text = answer.kind === "text" && parseDraft(answer.text, owner);
+    const result: DraftSuggestion = text ? { kind: "ready", model: row.model, text }
+      : { kind: "failed", error: answer.kind === "failed" ? answer.error : "The writer didn’t return usable text. Your draft is unchanged." };
+    if (!this.#closed && this.#store.local<ShareAttempt>(id, "settings", "share")?.thread === row.thread)
+      this.#store.setLocal(id, "settings", "share", { ...row, result });
+    return result;
+  }
+
+  /** Starts a suggestion only on request. No user draft, discussion or private reminder goes to the model. */
+  suggestDraft(id: ReviewId, token: string): Promise<Result<Completion>> {
+    return this.#inTurn(id, async (): Promise<Result<Completion>> => {
+      if (!this.privateRuntime || (!this.#bridge.answer && !this.#bridge.final))
+        return fail("unavailable", "Suggestions need the private runtime.");
+      const current = await this.#completion(id);
+      if (!current.ok) return current;
+      const { head, ownership, textAgent: agent, verification, suggestion } = current.data;
+      if (!head || !agent || token !== current.data.token)
+        return fail("invalid_action", "Check the current review before asking for a draft.");
+      if (suggestion?.kind === "writing") return current;
+      const read = await this.view(id);
+      if (!read.ok) return read;
+      const v = read.data;
+      const found = this.#found(id);
+      if (!found || v.git.kind !== "ok" || v.git.tipSha !== head || !verification)
+        return fail("invalid_action", "The review moved. Check the current version.");
+      const { mergeBase } = v.git;
+      const older = new Set(v.items.filter(i => i.freshness !== "current").map(i => i.id));
+      const evidence: string[] = [];
+      if (ownership === "mine") {
+        // Prefer the edits that superseded review prose. Ask for committed changes, never the working copy.
+        const priority = (f: FileView) => !f.items.length || f.items.some(item => older.has(item)) ? 0 : 1;
+        const files = v.files.filter(f => !f.binary).sort((a, b) => priority(a) - priority(b)).slice(0, 8);
+        for (const f of files) {
+          const patch = await this.#git.diff(found.project.repoPath, mergeBase, head, f.path, f.from).catch(() => null);
+          if (patch) evidence.push(patch.slice(0, 1200));
+        }
+      }
+      const tests = verification.tests.filter(t => t.required).map(t => t.plan);
+      const latest = await this.#completion(id);
+      if (!latest.ok) return latest;
+      if (latest.data.token !== token) return fail("invalid_action", "The review changed while preparing your draft.");
+      const started = await this.#sessions.start(id, {
+        source: { role: "summary" }, agent, worktree: null, cwd: verification.target.folder,
+        title: ownership === "peer" ? "Suggest a reply" : "Suggest a pull request description",
+        message: draftMessage(v, head, tests, evidence),
+      });
+      if (started.kind === "failed") return fail("unavailable", started.error);
+      this.#store.setLocal(id, "settings", "share", { thread: started.thread, token, model: agent.model } satisfies ShareAttempt);
+      this.#changed(id);
+      return ok({ ...latest.data, suggestion: { kind: "writing", model: agent.model } });
+    });
   }
 
   async finish(id: ReviewId, token: string): Promise<Result<Completion>> {
@@ -2356,7 +2432,10 @@ export class Reviews {
     this.#store.transaction(() => {
       if (chapters) this.#store.replaceChapters(id, copy.chapters);
       if (path) this.#store.setPath(id, nextPath);
-      if (pr && copy.pr !== null) this.#store.setPr(id, copy.pr);
+      if (pr && copy.pr !== null) {
+        this.#store.setPr(id, copy.pr);
+        this.#store.setLocal(id, "settings", "prComparison", digest(live.git));
+      }
       if (copy.guide !== null) this.#store.setLocal(id, "settings", "guide", copy.guide);
       for (const item of copy.items) {
         if (!created.includes(item.id) && !changed.includes(item.id)) continue;

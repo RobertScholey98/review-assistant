@@ -38,6 +38,8 @@ export type NotifyChoice = "off" | "silent" | "sound";
 export type AppSettings = {
   readonly theme: ThemeChoice;
   readonly textSize?: "standard" | "medium" | "large";
+  /** Short, read-only suggestions and optional share text use this provider at low effort. */
+  readonly textProvider?: "review" | "codex" | "claudeAgent";
   readonly palette: PaletteChoice;
   /** The imported theme, kept while another palette is chosen. Only its name and colours are stored. */
   readonly customTheme: ThemeDefinition | null;
@@ -87,6 +89,7 @@ const customTheme: z.ZodType<ThemeDefinition> = z.strictObject({
 const SETTING = {
   theme: z.enum(["system", "light", "dark"]),
   textSize: z.enum(["standard", "medium", "large"]),
+  textProvider: z.enum(["review", "codex", "claudeAgent"]),
   palette: z.enum(PALETTES),
   customTheme: customTheme.nullable(),
   notifications: z.enum(["off", "silent", "sound"]),

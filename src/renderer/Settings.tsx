@@ -231,9 +231,23 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
       id: "agent",
       label: "Agent",
       icon: Bot,
-      heading: "The /use-review skill",
-      rows:
-        about?.skill === null
+      heading: about?.privateRuntime ? "Agents" : "The /use-review skill",
+      rows: [
+        ...(about?.privateRuntime ? [{
+          id: "textProvider",
+          title: "Short writing tasks",
+          description: "Use Terra for Codex or Sonnet for Claude at low effort for Learn suggestions and share drafts. Follow review uses the review writer’s provider.",
+          control: (
+            <Segmented aria-label="Short writing tasks" itemData="text-provider" fit="content"
+              value={s.textProvider ?? "review"} onValueChange={(provider) => setting("textProvider", provider)}
+              options={[
+                { value: "review", label: "Follow review" },
+                { value: "codex", label: "Terra" },
+                { value: "claudeAgent", label: "Sonnet" },
+              ]} />
+          ),
+        }] : []),
+        ...(about?.skill === null
           ? [
               {
                 id: "skill",
@@ -263,7 +277,8 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
                   </>
                 ),
               },
-            ],
+            ]),
+      ],
     },
     {
       id: "files",
