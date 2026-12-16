@@ -174,6 +174,26 @@ describe("following a session", () => {
     }
   });
 
+  it("follows a run that a restart cancelled to the one that carried on, and no other run", async () => {
+    const run = (runId: string, status: string) => ({ runId, status, model: "gpt-6.1-terra" });
+    const said = (text: string, runId: string) => ({ role: "assistant", runId, text });
+    const answer = async (runs: object[], id: string, more: object = {}) => fixture({ show: { ...shown, runs, messages: [said("carried on", "run-3"), said("later", "run-4")], ...more } }).bridge.answer(THREAD, id);
+    expect(await answer([run("run-3", "running"), run("run-2", "cancelled")], "run-2")).toEqual({ ok: true, data: null });
+    expect(await answer([run("run-4", "completed"), run("run-3", "completed"), run("run-2", "cancelled"), run("run-1", "cancelled")], "run-1")).toEqual({ ok: true, data: { kind: "text", text: "carried on" } });
+    // The runtime tries again after this one, and only a run it started by itself.
+    const error = "The provider didn't start.";
+    expect(await answer([run("run-3", "failed"), run("run-2", "cancelled")], "run-2", { error })).toEqual({ ok: true, data: { kind: "failed", error, mayResume: true } });
+    expect(await answer([run("run-3", "failed"), run("run-2", "cancelled")], "run-3", { error })).toEqual({ ok: true, data: { kind: "failed", error } });
+    for (const status of ["interrupted", "failed"]) expect(await answer([run("run-3", "completed"), run("run-2", status)], "run-2")).toMatchObject({ ok: true, data: { kind: "failed" } });
+    expect(await answer([run("run-4", "completed"), run("run-2", "completed")], "run-2")).toEqual({ ok: true, data: { kind: "failed", error: "The agent finished, but its answer is no longer among the session's recent messages." } });
+  });
+
+  it("reads a cancelled run again before it says that nothing carried on", async () => {
+    const { bridge, calls } = fixture({ show: { ...shown, runs: [{ runId: "run-2", status: "cancelled", model: "gpt-6.1-terra" }] } });
+    expect(await bridge.answer(THREAD, "run-2")).toEqual({ ok: true, data: { kind: "failed", error: "The session ended before it answered." } });
+    expect(calls().filter((c) => c.args[1] === "show")).toHaveLength(2);
+  });
+
   it("refuses a record it cannot read", async () => {
     expect(await fixture({ show: { thread: {} } }).bridge.activity(THREAD)).toMatchObject({ ok: false, error: { code: "unavailable" } });
   });
