@@ -20,7 +20,8 @@ const CONFIG = ["core.fsmonitor=false", "core.untrackedCache=false", "core.trust
 
 function git(folder: string, args: readonly string[]): Promise<string> {
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" };
-  for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX", "GIT_OBJECT_DIRECTORY"]) delete env[name];
+  // The app may be started from a git hook, or with settings of git's own that point at another repo or hide files.
+  for (const name of Object.keys(env)) if (/^GIT_(?!EXEC_PATH$|OPTIONAL_LOCKS$)/i.test(name)) delete env[name];
   return new Promise((done, failed) => {
     execFile("git", [...CONFIG, ...args], { cwd: folder, env, timeout: TIMEOUT_MS, maxBuffer: MAX_BUFFER, windowsHide: true, encoding: "utf8" }, (error, stdout, stderr) => {
       if (error === null) done(stdout);

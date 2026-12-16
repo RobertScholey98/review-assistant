@@ -8,8 +8,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fail, ok, reason, type Result, type ReviewId } from "../types";
 import { readCheckout, realFolder, type Checkout } from "./checkout";
 import { Group, type Ended } from "./group";
-import { RunHistory, type Finish, type StoredRun } from "./history";
-import { chooseAddress, freePort, listenersOf, probe } from "./listen";
+import { problemsOf, routeCheck } from "./health";
+import { RunHistory, type Choice, type Finish, type StoredRun } from "./history";
+import { chooseAddress, freePort, listenersOf, probe, type Answer } from "./listen";
 import { Log, secretsOf } from "./log";
 import { commandDigest, environment, inherited, plansOf, settings, type Plan } from "./plans";
 import { resolveRoute } from "./routes";
@@ -18,12 +19,15 @@ import type {
   PlanStep,
   Purpose,
   Revision,
+  RouteCheck,
   RunPlan,
+  ServiceFailure,
   ServiceState,
   ServiceView,
   StaleReason,
   TestRun,
   TestStanding,
+  UnresolvedFailure,
   VerificationAction,
   VerificationTarget,
   VerificationView,
@@ -34,6 +38,11 @@ const CLOSING = "Review Assistant is closing.";
 const STORED_LOG_CHARS = 32 * 1024;
 const LOG_TELL_MS = 500;
 const POLL_MS = 150;
+/** How long an application that is up gets to print the page it is for, when its first page isn't one. */
+const PRINT_MS = 1000;
+/** How long one page the user asks about may take. A development server may build it first. */
+const ROUTE_MS = 10_000;
+const KEPT_CHECKS = 20;
 
 export type VerificationOptions = {
   /** The environment scripts get their share of, and whose secrets the log hides. The app's own by default. */
@@ -47,11 +56,14 @@ export type VerificationOptions = {
   readonly testMs?: number;
   /** How long processes get to end by themselves before they are killed. */
   readonly graceMs?: number;
+  /** How often a ready application is looked up, to see that its own processes still listen. */
+  readonly watchMs?: number;
 };
 
 type ActiveTest = {
   readonly id: string;
   readonly review: ReviewId;
+  readonly plan: string;
   readonly log: Log;
   readonly group: Group;
   /** Why the run was ended, when it didn't end by itself. */
@@ -72,6 +84,12 @@ type Service = {
   readonly printed: URL[];
   /** Aborted once the application ends or is asked to, which ends the wait for it to answer. */
   readonly over: AbortController;
+  /** The first failure of the runs before it, until it is ready itself. */
+  earlier: ServiceFailure | null;
+  /** Newest first, one for each page. */
+  checks: RouteCheck[];
+  /** How it stopped listening after it had been ready, until it is again. */
+  lost: string | null;
   state: ServiceState;
   done: Promise<void>;
 };
@@ -108,6 +126,18 @@ function failure(end: Ended): string {
   return end.code === null ? `${what} was ended by ${end.signal ?? "a signal"}.` : `${what} exited with code ${end.code}.`;
 }
 
+/** A pass that answers an earlier failure: on a whole commit that didn't change meanwhile. */
+const clean = (run: StoredRun): boolean => run.outcome === "passed" && !run.changedDuringRun && run.revision.uncommitted === 0;
+
+/** The latest failure of a command, unless it has passed on a commit since. Runs come newest first. One that was stopped proves neither. */
+function failureOf(runs: readonly StoredRun[]): UnresolvedFailure | null {
+  for (const run of runs) {
+    if (clean(run)) return null;
+    if (run.outcome === "failed" || run.outcome === "timed_out") return { run: run.id, outcome: run.outcome, detail: run.detail, head: run.revision.head, finishedAt: run.finishedAt };
+  }
+  return null;
+}
+
 export class Verification {
   readonly #history: RunHistory;
   readonly #tell: (id: ReviewId) => void;
@@ -116,6 +146,7 @@ export class Verification {
   readonly #startupMs: number;
   readonly #testMs: number;
   readonly #graceMs: number;
+  readonly #watchMs: number;
   /** Signs each plan shown, so only one this process showed, and whose facts still hold, can run. */
   readonly #key = randomBytes(32);
   readonly #tests = new Map<string, ActiveTest>();
@@ -134,6 +165,7 @@ export class Verification {
     this.#startupMs = options.startupMs ?? 60_000;
     this.#testMs = options.testMs ?? 20 * 60_000;
     this.#graceMs = options.graceMs ?? 5000;
+    this.#watchMs = options.watchMs ?? 10_000;
   }
 
   /** When a checkout moves or disappears the reviewer can still stop an active process. */
@@ -191,21 +223,32 @@ export class Verification {
     const runs = this.#history.runs(id);
     const offered = plans.filter((plan) => plan.purpose === "test");
     const commands = new Map(offered.map((plan) => [plan.id, commandDigest(plan)]));
-    const names = [...new Set([...commands.keys(), ...runs.map((run) => run.plan)])];
+    const choices = this.#history.choices(id);
+    const chosen = [...choices].filter(([, choice]) => choice.required).map(([plan]) => plan);
+    const names = [...new Set([...commands.keys(), ...chosen, ...runs.map((run) => run.plan)])];
     return names.map((name): TestStanding => {
-      const read = runs
-        .filter((run) => run.plan === name)
-        .map((run) => {
-          const stale = staleness(run.revision, current, commands.get(name) === run.command);
-          if (run.changedDuringRun) stale.push("changed_during_run");
-          return { run, stale };
-        });
-      // Rows come newest first, so a slow run on older code never hides the result for the code as it is.
-      const best = read.find((r) => r.stale.length === 0) ?? read[0];
+      const own = runs.filter((run) => run.plan === name);
+      const read = own.map((run) => {
+        const stale = staleness(run.revision, current, commands.get(name) === run.command);
+        if (run.changedDuringRun) stale.push("changed_during_run");
+        return { run, stale };
+      });
+      // Rows come newest first, so a slow run on older code never hides the result for the code as it is. A run that
+      // started on this code, changed it and didn't pass isn't passed over for an older one that did.
+      const best =
+        read.find((r) => r.run.outcome === "running") ??
+        read.find((r) => r.stale.length === 0 || (r.run.outcome !== "passed" && r.stale.every((s) => s === "changed_during_run"))) ??
+        read[0];
+      const choice = choices.get(name);
+      const requiredBy = offered.some((plan) => plan.id === name && plan.primary) ? "project" : choice?.required === true ? "reviewer" : null;
+      const passes = best !== undefined && best.stale.length === 0 && clean(best.run);
+      const failure = passes ? null : failureOf(own);
       return {
         plan: name,
         offered: commands.has(name),
-        required: offered.some((plan) => plan.id === name && plan.primary),
+        required: requiredBy !== null,
+        requiredBy,
+        failure: failure !== null && !commands.has(name) && choice?.setAside === failure.run ? null : failure,
         run: best === undefined ? null : this.#shown(best.run),
         stale: best?.stale ?? [],
       };
@@ -227,7 +270,8 @@ export class Verification {
       const link = page === undefined ? null : resolveRoute(origin, page.pathname + page.search + page.hash);
       state = { ...state, printed: link?.kind === "ok" ? link.url : null };
     }
-    return {
+    const troubled = state.kind === "failed" || service.lost !== null || service.checks.some((c) => c.outcome === "error" || c.outcome === "unreachable");
+    const view = {
       run: service.run,
       plan: service.plan.id,
       steps: service.plan.steps,
@@ -235,8 +279,12 @@ export class Verification {
       state,
       startedAt: service.startedAt,
       stale: staleness(service.revision, current, offered !== undefined && commandDigest(offered) === commandDigest(service.plan)),
+      cause: troubled ? service.log.cause : null,
+      earlierFailure: service.earlier,
+      checks: state.kind === "ready" ? service.checks : [],
       log: service.log.text(),
     };
+    return { ...view, problems: problemsOf(view, service.lost) };
   }
 
   // ---- what the user does ----
@@ -259,12 +307,16 @@ export class Verification {
         return this.#runTests(target, action.plan, action.token);
       case "stop_tests":
         return this.#stopTests(target.id, action.run);
+      case "require_tests":
+        return this.#requireTests(target, action.plan, action.required);
       case "start_service":
         return this.#startService(target, action.plan, action.token);
       case "stop_service":
         return this.#stopService(target.id, action.run);
       case "restart_service":
         return this.#restartService(target, action);
+      case "check_route":
+        return this.#checkRoute(target, action);
     }
   }
 
@@ -347,7 +399,7 @@ export class Verification {
       this.#tellSoon(review);
     });
     const group = new Group({ steps: plan.steps, cwd: revision.folder, env: environment(this.#env, plan, revision.folder, "") }, log, this.#graceMs);
-    const test: ActiveTest = { id, review, log, group, cut: null, done: Promise.resolve() };
+    const test: ActiveTest = { id, review, plan: plan.id, log, group, cut: null, done: Promise.resolve() };
     const timer = setTimeout(() => this.#cut(test, "timed_out"), this.#testMs);
     this.#tests.set(id, test);
     test.done = group.ended
@@ -369,10 +421,10 @@ export class Verification {
   }
 
   #outcome(test: ActiveTest, end: Ended, counts: readonly number[]): Pick<Finish, "outcome" | "exitCode" | "detail"> {
-    if (test.cut === "stopped") return { outcome: "stopped", exitCode: end.code, detail: "The tests were stopped." };
-    if (test.cut === "timed_out") return { outcome: "timed_out", exitCode: end.code, detail: `The tests didn't finish within ${Math.ceil(this.#testMs / 60_000)} min.` };
+    if (test.cut === "stopped") return { outcome: "stopped", exitCode: end.code, detail: `"${test.plan}" was stopped before it finished.` };
+    if (test.cut === "timed_out") return { outcome: "timed_out", exitCode: end.code, detail: `"${test.plan}" didn't finish within ${Math.ceil(this.#testMs / 60_000)} min.` };
     if (end.code !== 0) return { outcome: "failed", exitCode: end.code, detail: failure(end) };
-    if (counts.length > 0 && counts.every((n) => n === 0)) return { outcome: "empty", exitCode: 0, detail: "The command succeeded without running a test." };
+    if (counts.length > 0 && counts.every((n) => n === 0)) return { outcome: "empty", exitCode: 0, detail: `"${test.plan}" succeeded without running a test.` };
     return { outcome: "passed", exitCode: 0, detail: null };
   }
 
@@ -386,6 +438,30 @@ export class Verification {
     if (test === undefined || test.review !== review) return fail("invalid_action", "That test run is already over.");
     this.#cut(test, "stopped");
     await test.done;
+    return ok(null);
+  }
+
+  /** Saves which commands must pass. It runs none of them, and clears no result: readiness counts those either way. */
+  async #requireTests(target: VerificationTarget, id: string, required: boolean): Promise<Result<null>> {
+    let checkout: Checkout;
+    try {
+      checkout = await readCheckout(target.folder);
+    } catch (e) {
+      return fail("git_unavailable", reason(e));
+    }
+    if (this.#closing !== null) return fail("unavailable", CLOSING);
+    const plan = plansOf(checkout).plans.find((p) => p.id === id && p.purpose === "test");
+    let choice: Choice = { required, setAside: null };
+    if (required && plan === undefined) return fail("invalid_action", `The project has no "${id}" script to run as tests.`);
+    if (!required) {
+      if (plan?.primary === true) return fail("invalid_action", `"${id}" is the project's main test command, so a review always requires it.`);
+      const runs = this.#history.runs(target.id).filter((run) => run.plan === id);
+      if (plan === undefined && runs.length === 0 && !this.#history.choices(target.id).has(id)) return fail("invalid_action", `The review knows no "${id}" tests.`);
+      // While the project offers the command, its failure can be answered by running it. Only one it dropped is let go of.
+      if (plan === undefined) choice = { required, setAside: failureOf(runs)?.run ?? null };
+    }
+    this.#history.choose(target.id, id, choice);
+    this.#tellNow(target.id);
     return ok(null);
   }
 
@@ -416,7 +492,7 @@ export class Verification {
       this.#tellSoon(review);
     });
     const group = new Group({ steps: plan.steps, cwd: revision.folder, env: environment(this.#env, plan, revision.folder, String(port)) }, log, this.#graceMs);
-    const service: Service = { run: randomUUID(), review, plan, revision, startedAt: now(), log, group, port, printed, over: new AbortController(), state: { kind: "starting" }, done: Promise.resolve() };
+    const service: Service = { run: randomUUID(), review, plan, revision, startedAt: now(), log, group, port, printed, over: new AbortController(), earlier: this.#firstFailure(current), checks: [], lost: null, state: { kind: "starting" }, done: Promise.resolve() };
     this.#services.set(review, service);
     service.done = group.ended.then((end) => {
       service.over.abort();
@@ -426,33 +502,131 @@ export class Verification {
       else if (live(service)) service.state = { kind: "failed", at: now(), reason: end.code === 0 ? "The application ended by itself." : failure(end), exitCode: end.code };
       this.#tellNow(review);
     });
-    void this.#awaitReady(service).catch((e: unknown) => this.#giveUp(service, reason(e)));
+    void this.#follow(service).catch((e: unknown) => this.#giveUp(service, reason(e)));
     this.#tellNow(review);
     return ok(null);
   }
 
-  /** Waits for the application's own processes to answer HTTP. Whatever else may answer on its port doesn't count. */
-  async #awaitReady(service: Service): Promise<void> {
+  /** What first kept the application from working, over every run since one last did. */
+  #firstFailure(service: Service | undefined): ServiceFailure | null {
+    if (service === undefined) return null;
+    const { state, earlier, run, log, revision } = service;
+    if (earlier !== null || state.kind !== "failed") return earlier;
+    return { run, at: state.at, reason: state.reason, cause: log.cause, head: revision.head };
+  }
+
+  /** Keeps `state` true for as long as the application runs: a server may stop listening while what started it lives on. */
+  async #follow(service: Service): Promise<void> {
+    const { over, log } = service;
+    while (await this.#awaitReady(service)) {
+      if (service.state.kind !== "ready") return;
+      const { port } = service.state;
+      const first = service.checks[0];
+      for (let waited = 0; first?.outcome !== "working" && waited < PRINT_MS && !over.signal.aborted; waited += POLL_MS) {
+        const page = this.#printedPage(service, port);
+        if (page !== null && page !== first?.path) {
+          const check = await this.#ask(service, page, over.signal, []);
+          if (check !== null) service.checks = [check];
+          this.#tellNow(service.review);
+          break;
+        }
+        await this.#pause(service, POLL_MS);
+      }
+      await this.#stopsListening(service, port);
+      if (over.signal.aborted) return;
+      service.lost = `The application stopped listening on port ${port}.`;
+      service.checks = [];
+      service.state = { kind: "starting" };
+      log.say(`[Review Assistant] ${service.lost}`);
+      this.#tellNow(service.review);
+    }
+  }
+
+  async #pause(service: Service, ms: number): Promise<void> {
+    await delay(ms, undefined, { signal: service.over.signal }).catch(() => {});
+  }
+
+  /** Resolves once none of its processes listens on `port`, or it is over. Two looks must agree, since one may fail. */
+  async #stopsListening({ group, over }: Service, port: number): Promise<void> {
+    for (let missed = 0; missed < 2 && !over.signal.aborted; ) {
+      await delay(missed === 0 ? this.#watchMs : POLL_MS, undefined, { signal: over.signal }).catch(() => {});
+      const { id } = group;
+      if (id === null || over.signal.aborted) continue;
+      const listeners = await listenersOf(id);
+      missed = listeners === null || listeners.some((l) => l.port === port) ? 0 : missed + 1;
+    }
+  }
+
+  /** The page the application printed for `port`, as a path, or null. */
+  #printedPage({ printed }: Service, port: number): string | null {
+    const url = printed.findLast((u) => u.port === String(port) && u.pathname !== "/") ?? printed.findLast((u) => u.port === String(port));
+    return url === undefined ? null : url.pathname + url.search;
+  }
+
+  /** One page of the ready application, or null when it is over. Another program that has its port now is never asked. */
+  async #ask(service: Service, path: string, signal: AbortSignal, stale: readonly StaleReason[], timeout?: number): Promise<RouteCheck | null> {
+    if (service.state.kind !== "ready" || service.group.id === null) return null;
+    const { origin, port } = service.state;
+    const listeners = await listenersOf(service.group.id);
+    const own = listeners === null || listeners.some((l) => l.port === port);
+    const none: Answer = { status: null, location: null, timedOut: false };
+    const answer = own ? await probe({ host: new URL(origin).hostname, port }, path.replace(/#.*$/s, ""), signal, timeout) : none;
+    return signal.aborted ? null : routeCheck(origin + path, answer, now(), stale);
+  }
+
+  /** Waits for the application's own processes to answer HTTP, and says whether they did. Whatever else may answer on its port doesn't count. */
+  async #awaitReady(service: Service): Promise<boolean> {
     const { group, port, printed, over } = service;
     const deadline = Date.now() + this.#startupMs;
-    let seen = "Nothing it started listens on this machine.";
+    // The first thing to go wrong is often the cause of the last.
+    let first: string | null = null;
+    let last = "Nothing it started listens on this machine.";
     while (!over.signal.aborted && Date.now() < deadline) {
       const id = group.id;
       const address = id === null ? null : chooseAddress(await listenersOf(id), port, printed.map((url) => Number(url.port)));
-      if (address !== null) {
-        const page = printed.findLast((url) => url.port === String(address.port));
-        const status = await probe(address, page === undefined ? "/" : page.pathname + page.search, over.signal);
-        if (over.signal.aborted) return;
-        if (status !== null && status < 500) {
-          service.state = { kind: "ready", origin: `http://${address.host}:${address.port}`, port: address.port, readyAt: now(), printed: null, exposure: address.exposure };
+      if (address === null) last = "Nothing it started listens on this machine.";
+      else {
+        const path = this.#printedPage(service, address.port) ?? "/";
+        const answer = await probe(address, path, over.signal);
+        if (over.signal.aborted) return false;
+        if (answer.status !== null && answer.status < 500) {
+          const origin = `http://${address.host}:${address.port}`;
+          service.log.forgetCause();
+          service.lost = null;
+          service.earlier = null;
+          service.checks = [routeCheck(origin + path, answer, now(), [])];
+          service.state = { kind: "ready", origin, port: address.port, readyAt: now(), printed: null, exposure: address.exposure };
           this.#tellNow(service.review);
-          return;
+          return true;
         }
-        seen = status === null ? `Port ${address.port} doesn't answer HTTP.` : `It answers with HTTP ${status}.`;
+        last = answer.status === null ? `Port ${address.port} doesn't answer HTTP.` : `${path} answers with HTTP ${answer.status}.`;
+        first ??= last;
       }
-      await delay(POLL_MS);
+      await this.#pause(service, POLL_MS);
     }
-    if (!over.signal.aborted) this.#giveUp(service, `The application wasn't ready within ${Math.ceil(this.#startupMs / 1000)} s. ${seen}`);
+    if (!over.signal.aborted) {
+      const seen = first === null || first === last ? last : `At first: ${first} At last: ${last}`;
+      this.#giveUp(service, `${service.lost === null ? "" : `${service.lost} `}The application wasn't ready within ${Math.ceil(this.#startupMs / 1000)} s. ${seen}`);
+    }
+    return false;
+  }
+
+  /** Asks for a page the user names. The address is always the running application's, whatever the route says. */
+  async #checkRoute(target: VerificationTarget, { run, route, params }: Extract<VerificationAction, { kind: "check_route" }>): Promise<Result<null>> {
+    const service = this.#services.get(target.id);
+    if (service === undefined || service.run !== run || service.state.kind !== "ready") return fail("invalid_action", "That application isn't running.");
+    const { origin } = service.state;
+    const link = resolveRoute(origin, route, params);
+    if (link.kind === "refused") return fail("invalid_action", link.reason);
+    if (link.kind === "needs") return fail("invalid_action", `The route needs a value for ${link.params.join(", ")}.`);
+    const checkout = await readCheckout(target.folder).catch(() => null);
+    const offered = checkout === null ? undefined : plansOf(checkout).plans.find((plan) => plan.id === service.plan.id);
+    const stale = staleness(service.revision, checkout?.revision ?? null, offered !== undefined && commandDigest(offered) === commandDigest(service.plan));
+    const check = await this.#ask(service, link.url.slice(origin.length), service.over.signal, stale, ROUTE_MS);
+    if (check === null) return fail("invalid_action", "The application stopped before it answered.");
+    service.checks = [check, ...service.checks.filter((c) => c.path !== check.path)].slice(0, KEPT_CHECKS);
+    this.#tellNow(target.id);
+    return ok(null);
   }
 
   #giveUp(service: Service, why: string): void {
@@ -491,7 +665,11 @@ export class Verification {
       if (!ready.ok) return ready;
       await this.#end(service);
       if (this.#closing !== null) return fail("unavailable", CLOSING);
-      return await this.#taking(target, "service", (release) => this.#beginService(target.id, ready.data, release));
+      // Stopping takes time, in which the code may have changed from what the user was shown.
+      return await this.#taking(target, "service", async (release) => {
+        const still = await this.#consented(target, plan, "service", token);
+        return still.ok ? this.#beginService(target.id, still.data, release) : still;
+      });
     } finally {
       this.#restarting.delete(target.id);
     }
@@ -530,9 +708,9 @@ export class Verification {
     for (const service of services) service.over.abort();
     // The processes first: whatever the database does, none is left running.
     const ended = Promise.all([...tests, ...services].map(({ group }) => group.stop()));
-    for (const { id, log } of tests) {
+    for (const { id, plan, log } of tests) {
       try {
-        this.#history.finish(id, { outcome: "interrupted", exitCode: null, detail: "Review Assistant closed before the tests finished.", changedDuringRun: false, log: log.text(STORED_LOG_CHARS) });
+        this.#history.finish(id, { outcome: "interrupted", exitCode: null, detail: `Review Assistant closed before "${plan}" finished.`, changedDuringRun: false, log: log.text(STORED_LOG_CHARS) });
       } catch (e) {
         // The next start of the app marks the run interrupted.
         console.error("An interrupted test run couldn't be stored.", e);

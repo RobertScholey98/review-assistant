@@ -19,6 +19,7 @@ const STALE: Readonly<Record<StaleReason, string>> = {
   changed_during_run: "files that changed while they ran",
   unreadable: "a checkout that can't be read now",
 };
+export const staleWords = (stale: readonly StaleReason[]): string => stale.map((s) => STALE[s]).join(" and ");
 
 function decisions({ review, marks }: ReadinessFacts): Blocker[] {
   const blockers: Blocker[] = [];
@@ -91,30 +92,42 @@ function openWork({ review, work = [] }: ReadinessFacts): Blocker[] {
   ];
 }
 
+/**
+ * A required command must have passed on the very commit the review shows. Any other needn't run, but once it has, a
+ * run that is active, that didn't pass on this code, or whose failure nothing has answered since is a fact as well.
+ */
 function tests({ review, verification }: ReadinessFacts): Blocker[] {
   const one = (code: BlockerCode, message: string, plan?: string): Blocker => ({ key: plan === undefined ? "tests" : `tests:${plan}`, code, message, ...(plan === undefined ? {} : { plan }) });
   if (verification === null) return [one("tests_unavailable", "No checkout has the review's branch out, so its tests can't be checked.")];
-  const { checkout, target } = verification;
+  const { checkout, target, planProblem } = verification;
   if (checkout.kind === "unavailable") return [one("tests_unavailable", checkout.reason)];
-  const required = verification.tests.filter((t) => t.required);
-  if (required.length === 0) return [one("tests_missing", verification.planProblem ?? "The project offers no test command.")];
 
-  // An optional command needn't run, but a failure of it on this code is a fact like any other.
-  const failing = verification.tests.filter((t) => !t.required && t.offered && t.stale.length === 0 && t.run?.outcome === "failed");
-  return [...required, ...failing].flatMap(({ plan, run, stale }): Blocker[] => {
+  const missing = verification.tests.some((t) => t.required && t.offered) ? [] : [one("tests_missing", planProblem ?? "The project offers no test command.")];
+  return [...missing, ...verification.tests.flatMap(({ plan, offered, required, run, stale, failure }): Blocker[] => {
+    const elsewhere = run !== null && ([run.revision.head, target.head].some((head) => review.git.kind === "ok" && head !== review.git.tipSha) || checkout.reason !== null);
+    const moved = stale.length > 0 || elsewhere;
+    const unresolved = failure === null ? "" : `"${plan}" ${failure.outcome === "timed_out" ? "timed out" : "failed"} on ${failure.head.slice(0, 10)} and hasn't passed on a commit since.`;
+    if (run?.outcome === "running") return [one("tests_running", `"${plan}" is running.${moved ? " It started on other code, so this code needs a run of its own." : ""}`, plan)];
+    if (!offered) {
+      // With no usable manifest nothing is offered, which is said once above.
+      if (planProblem !== null || (!required && failure === null)) return [];
+      return [one("tests_missing", `${required ? `"${plan}" is required, but` : `${unresolved} Now`} the project no longer offers it. Restore the script, or say that it's no longer needed.`, plan)];
+    }
+    if (!required) {
+      if (run !== null && !moved && run.outcome !== "passed") return [one("tests_failed", run.detail ?? `"${plan}" didn't pass.`, plan)];
+      return failure === null ? [] : [one("tests_failed", `${unresolved} Run it again.`, plan)];
+    }
     if (run === null) return [one("tests_not_run", `"${plan}" hasn't run.`, plan)];
-    const elsewhere = [run.revision.head, target.head].some((head) => review.git.kind === "ok" && head !== review.git.tipSha) || checkout.reason !== null;
-    if (stale.length > 0 || elsewhere) return [one("tests_stale", `"${plan}" last ran on ${(stale.length > 0 ? stale : (["commit"] as const)).map((s) => STALE[s]).join(" and ")}.`, plan)];
-    if (run.outcome === "running") return [one("tests_running", `"${plan}" is running.`, plan)];
+    if (moved) return [one("tests_stale", `"${plan}" last ran on ${staleWords(stale.length > 0 ? stale : ["commit"])}.${failure === null ? "" : ` ${unresolved}`}`, plan)];
     if (run.outcome !== "passed") return [one("tests_failed", run.detail ?? `"${plan}" didn't pass.`, plan)];
     const { uncommitted } = run.revision;
     return uncommitted === 0 ? [] : [one("tests_uncommitted", `"${plan}" passed with ${uncommitted} uncommitted ${uncommitted === 1 ? "file" : "files"}, which the review doesn't show.`, plan)];
-  });
+  })];
 }
 
 /**
  * A review is ready when every current file and item is approved, nothing is parked, unresolved or underway, and the
- * tests passed on the commit it shows. Each fact that isn't so is a blocker of its own. Private notes and archiving
+ * required tests passed on the commit it shows. Each fact that isn't so is a blocker of its own. Private notes and archiving
  * play no part.
  */
 export function readiness(facts: ReadinessFacts): Readiness {

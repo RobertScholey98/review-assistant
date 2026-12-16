@@ -2,6 +2,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { resolveRoute } from "../src/core/verification";
+import { routeCheck } from "../src/core/verification/health";
 import { chooseAddress } from "../src/core/verification/listen";
 import { Log, secretsOf } from "../src/core/verification/log";
 import { disposeTemps, tempDir } from "./helpers";
@@ -23,6 +24,10 @@ describe("resolveRoute", () => {
     expect(resolveRoute(origin, "/:constructor")).toEqual({ kind: "needs", params: ["constructor"] });
   });
 
+  it("has no address for a value that can't be written in one", () => {
+    expect(resolveRoute(origin, "/vehicles/:id", { id: "\ud800" })).toEqual({ kind: "needs", params: ["id"] });
+  });
+
   it("refuses a route to anywhere else, and an application that isn't on this machine", () => {
     for (const route of ["//evil.example/a", "/\\evil.example", "https://evil.example", "javascript:alert(1)", "vehicle", "", "/\t/evil.example", "/a\nb"]) {
       expect(resolveRoute(origin, route).kind, route).toBe("refused");
@@ -30,6 +35,24 @@ describe("resolveRoute", () => {
     for (const bad of ["http://evil.example:80", "https://127.0.0.1:4100", "http://127.0.0.1", "file:///etc", "", "http://127.0.0.1:4100/base", "http://127.0.0.1.evil.example:4100"]) {
       expect(resolveRoute(bad, "/a").kind, bad).toBe("refused");
     }
+  });
+});
+
+describe("routeCheck", () => {
+  const check = (status: number | null, location: string | null = null, timedOut = false) => routeCheck("http://127.0.0.1:4100/vehicles?tab=1", { status, location, timedOut }, "now", []);
+
+  it("calls only an actual page working", () => {
+    const outcomes = [200, 204, 304, 302, 404, 410, 401, 500, 503, null].map((status) => check(status).outcome);
+    expect(outcomes).toEqual(["working", "working", "working", "redirected", "not_found", "not_found", "rejected", "error", "error", "unreachable"]);
+    expect(check(404)).toMatchObject({ path: "/vehicles?tab=1", status: 404, detail: expect.stringContaining("has no page here") });
+    expect(check(null, null, true).detail).toContain("in time");
+  });
+
+  it("says where a redirect leads, without its query, and when it leaves the application", () => {
+    expect(check(302, "/login?next=secret").detail).toBe("It redirects to /login.");
+    expect(check(302, "http://localhost:4100/login").detail).toBe("It redirects to /login.");
+    for (const away of ["https://evil.example/a?b", "//evil.example/a", "http://127.0.0.1:9999/a"]) expect(check(302, away).detail, away).toMatch(/outside the application/);
+    for (const none of [null, "http://"]) expect(check(302, none).detail).toContain("without a usable address");
   });
 });
 
@@ -80,6 +103,23 @@ describe("the log", () => {
     writeFileSync(join(folder, ".env.local"), `export SESSION_SECRET="from the file"\nNAME=ordinary-value\nSHORT_TOKEN=abc\n`);
     expect(secretsOf({ STRIPE_API_KEY: "sk_live_0123456789", GIT_AUTHOR_NAME: "A Reviewer", PATH: "/usr/bin" }, folder)).toEqual(["sk_live_0123456789", "from the file"]);
     expect(secretsOf({}, join(folder, "nowhere"))).toEqual([]);
+  });
+
+  it("names the first error, though the output has dropped it, and keeps secrets out of it", () => {
+    const log = new Log(["s3cr3t-value"]);
+    const say = (stream: "out" | "err", line: string): void => log.write(stream, Buffer.from(`${line}\n`));
+    say("out", "ready, 0 errors");
+    say("err", "(node:1) DeprecationWarning: old");
+    expect(log.cause).toBeNull();
+    say("err", "no database");
+    expect(log.cause).toBe("no database");
+    say("out", "TypeError [ERR_X]: can't use s3cr3t-value");
+    for (let i = 0; i < 1000; i += 1) say("err", `Error: retry ${i}`);
+    expect(log.text()).not.toContain("TypeError");
+    expect(log.cause).toBe("TypeError [ERR_X]: can't use [redacted]");
+    log.forgetCause();
+    say("err", "sh: vite: command not found");
+    expect(log.cause).toBe("sh: vite: command not found");
   });
 
   it("drops control codes and redrawn progress, and keeps only the end of long output", () => {
