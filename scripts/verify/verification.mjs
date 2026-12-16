@@ -50,6 +50,7 @@ const visit = async (id) => {
 const fixture = async (ownership, n) => {
   const target = await create(repo, "Tracking settings", ownership);
   const caption = "The example vehicle reports its location every " + n + " seconds.";
+  answers.set(target.thread, { kind: "text", text: "Published the review." });
   await publish(target, [{ n: 1, title: "Vehicle configuration", blurb: "How the interval changes on the device." }], {
     interval: { title: "Set the reporting interval", chapter: 1, summary: caption, files: [file], route,
       excerpts: [{ caption, file, before: line(300).trim(), after: line(n).trim() }] },

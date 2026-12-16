@@ -248,7 +248,10 @@ export class CheckoutBusyError extends Error {
 export type { ChainAnchor, ItemId };
 
 /** What the user can do about an assignment. `Rounds.coordinate` takes one. */
-export type CoordinationAction =
+export type CoordinationAction = AssignmentAction
+  | { readonly kind: "release_session"; readonly operation: number; readonly confirmedStopped: true };
+
+export type AssignmentAction =
   /** Reads the writer, the checkout and the commits again now. */
   | { readonly kind: "check"; readonly assignment: number }
   /**

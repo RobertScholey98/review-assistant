@@ -30,7 +30,7 @@ import { readingOf, type Since } from "../watch";
 import { branchHead, checkoutOf, commitsBetween, headWhen, readCheckout, versionsAt, type CheckoutState, type Commit } from "./checkout";
 import type { Coordinator, Ending } from "./coordinator";
 import { writerPrompt } from "./prompt";
-import { accountedFor, neverSent, type Assignment, type CoordinationAction, type CoordinationView, type WriterReading, type Intervening, type PlannedRequest, type RequestBasis, type Versions } from "./types";
+import { accountedFor, neverSent, type Assignment, type AssignmentAction, type CoordinationView, type WriterReading, type Intervening, type PlannedRequest, type RequestBasis, type Versions } from "./types";
 
 /** A Send button applies only to the exact changes and checkout that were displayed. */
 export function pendingToken(id: ReviewId, tip: TipReading, chains: readonly ChainRow[]): string {
@@ -421,7 +421,7 @@ export class Delivery {
 
   // ---- what the user does ----
 
-  async act(review: ReviewSummary, project: ProjectRow, action: CoordinationAction): Promise<Result<null>> {
+  async act(review: ReviewSummary, project: ProjectRow, action: AssignmentAction): Promise<Result<null>> {
     if (action.kind === "resolve_conflict" || action.kind === "account_for_edits") {
       const hold = this.#book.holdById(action.hold);
       if (hold === null || hold.review !== review.id) return fail("not_found", `review ${review.id} has no hold ${action.hold}`);

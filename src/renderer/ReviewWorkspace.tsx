@@ -765,7 +765,8 @@ export function ReviewWorkspace({
               review={view}
               item={shown}
               positions={filePositions}
-              {...{ maximised, onMaximise: () => maximise(!maximised) }}
+              maximised={maximised}
+              onMaximise={() => maximise(!maximised)}
               stacked={stacked}
               tabs={tabs}
               onTabs={setTabs}

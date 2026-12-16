@@ -79,6 +79,7 @@ const statusShape = z.object({
     activeRunId: z.string().nullable(),
     latestRunId: z.string().nullable(),
     pendingRequestCount: z.number().default(0),
+    pendingBackgroundTasks: z.array(z.unknown()).optional(),
     link: z.string().optional(),
     worktreePath,
   }),
@@ -213,10 +214,11 @@ export function createThreadBridge(
       }
       const parsed = parseJson(run.stdout, statusShape, "show");
       if (!parsed.ok) return { kind: "unreachable", error: parsed.error };
-      const { status, activeRunId, latestRunId, pendingRequestCount, link, worktreePath } = parsed.value.thread;
+      const { status, activeRunId, latestRunId, pendingRequestCount, link, worktreePath, pendingBackgroundTasks } = parsed.value.thread;
+      const background = pendingBackgroundTasks?.length ?? 0;
       return {
         kind: "ok",
-        status: { status, activeRunId, latestRunId, pending: pendingRequestCount, link: link !== undefined && options.links !== false && WEB_LINK.test(link) ? link : null, worktreePath },
+        status: { status, activeRunId, latestRunId, pending: pendingRequestCount, ...(background ? { background } : {}), link: link !== undefined && options.links !== false && WEB_LINK.test(link) ? link : null, worktreePath },
       };
     },
   };

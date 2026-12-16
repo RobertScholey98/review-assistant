@@ -278,6 +278,7 @@ describe("a lease whose session can't be told to have stopped", () => {
   it.each([
     ["waits on the user", { pending: 1, activeRunId: null, status: "completed" }],
     ["still has work in the background", { status: "waiting", activeRunId: null }],
+    ["reports a background task after completion", { status: "completed", activeRunId: null, background: 1 }],
     ["has a word the app doesn't know", { status: "compacting", activeRunId: null }],
   ])("is kept while the session %s, and can't be released", async (_, change) => {
     const app = new App();
@@ -464,6 +465,37 @@ describe("the whole service", () => {
       await service.idle();
       expect(bridge.started).toHaveLength(2);
       expect(good(await service.view(review)).coordination?.leases).toMatchObject([{ holder: { kind: "assignment" } }]);
+    } finally {
+      await service.close();
+    }
+  });
+
+  it("releases only a confirmed missing writer in its own review and blocks archiving until then", async () => {
+    const { repo } = new App();
+    const second = new App().repo;
+    const home = tempDir("review-lost-service-");
+    const bridge = new PrivateBridge();
+    const service = Reviews.open({ dbPath: join(home, "reviews.db"), blobsDir: join(home, "images"), bridge, log: () => undefined });
+    const good = <T>(done: Result<T>): T => { if (!done.ok) throw new Error(JSON.stringify(done.error)); return done.data; };
+    try {
+      const create = async (path: string) => good(await service.createReview({ path, title: "Scratch", base: "main", tip: "feature", instructions: "" })).review;
+      const review = await create(repo.root);
+      await service.idle();
+      const writer = bridge.started[0]!.thread;
+      const other = await create(second.root);
+      await service.idle();
+      const held = async () => good(await service.view(review)).coordination?.leases[0];
+      const action = { kind: "release_session", operation: (await held())!.holder.id, confirmedStopped: true } as const;
+      expect(await service.coordinate(review, action)).toMatchObject({ ok: false, error: { code: "invalid_action" } });
+      bridge.gone(writer);
+      await service.pollAsks();
+      expect(await held()).toMatchObject({ session: review, state: "unknown" });
+      expect(await service.coordinate(other, action)).toMatchObject({ ok: false, error: { code: "not_found" } });
+      expect(await service.act(review, { kind: "settle", settled: true })).toMatchObject({ ok: false });
+      good(await service.coordinate(review, action));
+      expect(await held()).toBeUndefined();
+      expect(await service.coordinate(review, action)).toMatchObject({ ok: false, error: { code: "not_found" } });
+      good(await service.act(review, { kind: "settle", settled: true }));
     } finally {
       await service.close();
     }

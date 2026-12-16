@@ -32,7 +32,7 @@ type Host = {
 
 /** T3's words for a thread with nothing left to run. `waiting`, for work in the background, has no active run either, and may still write. */
 const ENDED = new Set(["idle", "completed", "failed", "error", "interrupted", "stopped", "cancelled", "rolled_back"]);
-const ended = (status: ThreadStatus) => status.activeRunId === null && status.pending === 0 && ENDED.has(status.status);
+const ended = (status: ThreadStatus) => status.activeRunId === null && status.pending === 0 && !status.background && ENDED.has(status.status);
 const CLOSING = "Review Assistant is closing.";
 /** How many readings an unknown session gets before it waits for the user. */
 const UNKNOWN_POLLS = 20;

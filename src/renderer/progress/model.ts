@@ -29,7 +29,7 @@ export function needsInput(a: AssignmentView, writer?: WriterReading) {
 }
 
 export function leaseText(lease: Lease) {
-  const holder = lease.holder.kind === "assignment" ? "Assignment " + lease.holder.id : "Operation " + lease.holder.id;
+  const holder = lease.holder.kind === "assignment" ? "Assignment " + lease.holder.id : lease.session ? "A review session" : "Operation " + lease.holder.id;
   return holder + (lease.state === "active" ? " holds the checkout" : " may still be writing") + " · " + lease.reason;
 }
 

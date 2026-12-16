@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, describe, expect, it, onTestFinished } from "vitest";
-import { CheckoutBusyError, Coordinator, type AssignmentView, type CoordinationAction } from "../src/core/coordination";
+import { CheckoutBusyError, Coordinator, type AssignmentView, type AssignmentAction } from "../src/core/coordination";
 import { Git } from "../src/core/git";
 import { formatRoundMessage } from "../src/core/machines";
 import { Reviews } from "../src/core/reviews";
@@ -101,7 +101,7 @@ class App {
     good(await this.rounds.act(this.summary(review), this.project, { kind: "send_round" }));
     await this.idle();
   }
-  async coordinate(review: ReviewId, action: CoordinationAction): Promise<string> {
+  async coordinate(review: ReviewId, action: AssignmentAction): Promise<string> {
     const done = await this.rounds.coordinate(this.summary(review), this.project, action);
     await this.idle();
     return done.ok ? "ok" : done.error.message;
@@ -769,6 +769,11 @@ describe("the whole service", () => {
       const generator = await until(() => bridge.started.length === 1, "the review's writer").then(() => bridge.started[0]!.thread);
       const { chain } = good(await service.startChain(review, { about: { kind: "review" }, text: "Rename the constant" }, "request"));
       good(await service.act(review, { kind: "send_round" }));
+      await service.idle();
+      expect(bridge.started).toHaveLength(1);
+      bridge.finish(generator);
+      await service.pollAsks();
+      await service.pollRounds();
       await service.idle();
       expect(bridge.started).toHaveLength(2);
       const writer = bridge.started[1]!;

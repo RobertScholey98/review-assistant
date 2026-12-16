@@ -480,11 +480,11 @@ export const UNDO_MS = 10_000;
 
 /**
  * What T3 says a thread's run is doing. T3's own word decides first, since both run ids are set while a run prepares.
- * A word the app doesn't know reads by `activeRunId` alone, which is null only when no run is running and none is queued.
+ * T3 can report a waiting thread and outstanding tasks even after the foreground run has returned.
  */
 export function runState(status: ThreadStatus): "preparing" | "running" | "idle" {
   if (status.status === "starting" || status.status === "preparing") return "preparing";
-  return status.activeRunId !== null || status.status === "running" ? "running" : "idle";
+  return status.activeRunId !== null || status.status === "running" || status.status === "waiting" || status.background ? "running" : "idle";
 }
 
 /** Which class each thread the app starts with no worktree is in. The window says once in a run of each class. */

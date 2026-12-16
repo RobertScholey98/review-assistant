@@ -1114,6 +1114,10 @@ export class Reviews {
     const work = (view.coordination?.assignments ?? [])
       .filter((a) => a.state !== "done" && a.state !== "cancelled")
       .map((a) => ({ id: "assignment-" + a.id, title: "Assignment " + a.id + " is " + a.state + "." }));
+    for (const held of view.coordination?.leases ?? []) {
+      if (held.session === id && held.state === "unknown")
+        work.push({ id: "operation-" + held.holder.id, title: "A session may still be writing. Check its status before finishing." });
+    }
     for (const session of view.sessions ?? []) {
       if (session.agent?.access === "read-only") continue;
       if (sessionBusy(session)) {
@@ -1328,6 +1332,13 @@ export class Reviews {
       const found = this.#found(id);
       if (!found) return this.#missing(id);
       if (found.review.settledAt) return fail("invalid_action", SETTLED_REFUSAL);
+      if (action.kind === "release_session") {
+        const held = this.#store.coordination.sessions().find((s) => s.id === action.operation && s.review === id);
+        if (!this.privateRuntime || !held) return fail("not_found", "This review has no such session holding the checkout.");
+        if (action.confirmedStopped !== true || held.state !== "unknown")
+          return fail("invalid_action", "Confirm the session stopped before freeing this checkout.");
+        return this.#sessions.release(held.id);
+      }
       if (this.#store.local(id, "settings", "ownership") === "peer" && !["cancel", "check"].includes(action.kind))
         return fail("invalid_action", "This review cannot dispatch changes on the author’s branch.");
       const result = await this.#rounds.coordinate(found.review, found.project, action);
@@ -1948,7 +1959,8 @@ export class Reviews {
         const at = this.#at();
         const busy = this.#rounds.coordination(id)?.assignments.some((a) => ["preparing", "dispatching", "working", "unknown"].includes(a.state));
         if (busy) return fail("invalid_action", "Stop active assignments before archiving this review.");
-        if (this.privateRuntime && (this.#sessions.list(id).some(sessionBusy) || this.#store.threads(id).some((t) => t.state === "starting")))
+        if (this.privateRuntime && (this.#store.coordination.sessions().some((s) => s.review === id)
+          || this.#sessions.list(id).some(sessionBusy) || this.#store.threads(id).some((t) => t.state === "starting")))
           return fail("invalid_action", "A session is still active. Open Activity to finish or stop it before archiving.");
         await this.#verification.stopFor(id);
         const { closed, dropped } = this.#store.transaction(() => {
@@ -1967,6 +1979,8 @@ export class Reviews {
       }
       case "answer_dive":
       case "retry_dive":
+        if (this.privateRuntime) return fail("invalid_action", "Open this explanation in Learn to ask a follow-up.");
+        return this.#dives.act(review, action);
       case "drop_dive":
       case "remove_dive":
       case "restore_dive":

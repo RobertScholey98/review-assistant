@@ -95,6 +95,7 @@ const diveN = zBranded(z.number(), parseDiveN, "dive number");
 const assignment = z.number().int().positive();
 const resolutionText = z.string().trim().min(1).max(8000);
 const coordinationAction = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("release_session"), operation: assignment, confirmedStopped: z.literal(true) }),
   z.strictObject({ kind: z.literal("check"), assignment }),
   z.strictObject({ kind: z.literal("cancel"), assignment }),
   z.strictObject({ kind: z.enum(["retry", "restart"]), assignment, confirmedStopped: z.boolean().optional() }),

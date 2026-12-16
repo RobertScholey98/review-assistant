@@ -624,6 +624,9 @@ describe("a dive's phase", () => {
     expect(of("running", "run:1")).toBe("running");
     expect(of("running", null)).toBe("running");
     expect(of("waiting", "run:1")).toBe("running");
+    expect(of("waiting", null)).toBe("running");
+    expect(runState({ status: "completed", activeRunId: null, latestRunId: "run:1", pending: 0, link: null,
+      worktreePath: null, background: 1 })).toBe("running");
     expect(of("completed", null)).toBe("idle");
     expect(of("failed", null)).toBe("idle");
     expect(of("compacting", "run:1")).toBe("running");

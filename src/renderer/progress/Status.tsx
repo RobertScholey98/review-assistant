@@ -1,3 +1,5 @@
+import { useRef, useState } from "react";
+import type { Lease } from "../../core/coordination/types";
 import { ArrowRight, Bookmark, StickyNote } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { ItemListing } from "../../core/types";
@@ -50,14 +52,54 @@ export function Attention({ progress: p, verify }: { progress: Progress; verify?
   </section>;
 }
 
+function CheckoutStatus({ progress: p, lease }: { progress: Progress; lease: Lease }) {
+  const [confirmed, confirm] = useState(false);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
+  const id = p.review.review.id;
+  const canRelease = lease.session === id && lease.state === "unknown" && lease.holder.kind === "operation" && !!p.api;
+
+  async function release() {
+    if (!p.api || !canRelease || !confirmed || submitting.current) return;
+    submitting.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await p.api.coordinate(id, { kind: "release_session", operation: lease.holder.id, confirmedStopped: true });
+      if (!result.ok) setError(result.error.message);
+    } catch {
+      setError("Couldn’t confirm the checkout was released. Check its status before trying again.");
+    } finally {
+      submitting.current = false;
+      setBusy(false);
+      confirm(false);
+      p.refresh();
+    }
+  }
+
+  return <div className="grid gap-2 text-xs text-fg-muted">
+    <p className="wrap-anywhere">{leaseText(lease)} · <code>{lease.checkout}</code></p>
+    {canRelease && <div className="grid justify-items-start gap-2 border-l-2 border-warning pl-3" data-release-checkout>
+      <p className="text-fg">The provider lost contact with this session. Releasing the checkout lets queued changes start immediately.</p>
+      <label className="flex items-center gap-2 text-fg">
+        <input type="checkbox" disabled={busy} checked={confirmed} onChange={(event) => confirm(event.target.checked)} />
+        I’ve checked that the session stopped writing.
+      </label>
+      <Button disabled={!confirmed || busy} onClick={release}>{busy ? "Checking session…" : "Release checkout"}</Button>
+      {error && <p role="alert" className="text-danger">{error}</p>}
+    </div>}
+  </div>;
+}
+
 export function ReviewWork({ progress: p }: { progress: Progress }) {
   const { review } = p;
   const active = review.coordination?.assignments.filter((a) => !["done", "cancelled"].includes(a.state)) ?? [];
   const leases = review.coordination?.leases ?? [];
   if (!active.length && !leases.length) return null;
   return <section className="grid gap-1 border-t border-border pt-3">
-    <h3 className="font-semibold">Implementation · {active.length} outstanding</h3>
-    {leases.map((lease) => <p key={lease.checkout} className="text-xs text-fg-muted">{leaseText(lease)} · <code>{lease.checkout}</code></p>)}
+    <h3 className="font-semibold">Implementation{active.length ? " · " + active.length + " outstanding" : ""}</h3>
+    {leases.map((lease) => <CheckoutStatus key={lease.checkout + "/" + lease.holder.id + "/" + lease.state} progress={p} lease={lease} />)}
     {active.map((a) => <Button key={a.id} size="choice" variant="ghost" onClick={() => p.activity({ kind: "assignment", id: a.id })}>
       <span className="min-w-0 flex-1 wrap-anywhere">Assignment {a.id} · {a.state}
         <span className="line-clamp-2 font-normal text-fg-muted">{a.requests[0]?.text ?? a.grouping}</span>

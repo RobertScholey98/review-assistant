@@ -12,7 +12,7 @@
  * With a private runtime a changes round takes another way: `coordination/` splits it into assignments, gives each
  * checkout one writer at a time across every review, and says how the round stands. Everything else here is the same.
  */
-import { accountedFor, Delivery, type CoordinatedRequest, type CoordinationAction, type CoordinationView, type Coordinator } from "./coordination";
+import { accountedFor, Delivery, type CoordinatedRequest, type AssignmentAction, type CoordinationView, type Coordinator } from "./coordination";
 import { chainItem, WORDS_USAGE, wordsOf } from "./chains";
 import { outsideThread, type TipReading } from "./dives";
 import {
@@ -440,7 +440,7 @@ export class Rounds {
   }
 
   /** What the user does about an assignment or a hold. `Reviews` runs it in the review's queue. */
-  coordinate(review: ReviewSummary, project: ProjectRow, action: CoordinationAction): Promise<Result<null>> {
+  coordinate(review: ReviewSummary, project: ProjectRow, action: AssignmentAction): Promise<Result<null>> {
     return this.#delivery?.act(review, project, action) ?? Promise.resolve(fail("unavailable", NO_COORDINATOR));
   }
 

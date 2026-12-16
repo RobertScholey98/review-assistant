@@ -228,6 +228,9 @@ async function generate(skip) {
   const files = author(id, fixture, skip ? plan.chapters : choice.chapters, message, !skip);
   const result = data(await server.service.commit(id, { thread, files, note: null }));
   bridge.finish(thread);
+  // The fixture disables timed polling. Observe the exact run end before reusing the checkout.
+  await server.service.pollAsks();
+  await server.service.idle();
   check("Scripted " + mode + " generation commits one item per included file", result.created.length, skip ? 304 : 303);
   check("The service accepts the evidence without validation warnings", result.warnings.length, 0);
   const context = data(await server.service.context(id, { thread, item: null }));

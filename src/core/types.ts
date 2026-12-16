@@ -445,6 +445,8 @@ export type ThreadStatus = Shown & {
   readonly latestRunId: string | null;
   /** How many requests of the agent's own, such as a permission, wait on the user in T3. */
   readonly pending: number;
+  /** Work reported by the provider that outlives the foreground run. */
+  readonly background?: number;
 };
 
 /**
