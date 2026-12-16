@@ -16,6 +16,7 @@ import { aboutWhole, chainSection, type PageShift } from "./chainPage";
 import { ChainLayer, CommentsFoot, type ChainHandle } from "./Chains";
 import { DiveLayer, SectionDives, type DiveHandle } from "./Dives";
 import { Evidence } from "./Evidence";
+import { rationale } from "./document/content";
 import type { Notice } from "./notice";
 import type { ReviewMemory } from "./navigation/storage";
 import { Explainers, Revision } from "./planning/Guide";
@@ -34,6 +35,8 @@ import type { Side, ViewerState } from "./Viewer";
 
 /** Why a tool on the item's header is off, or null when it is on. */
 function editorBlock(review: ReviewView, item: ItemView): string | null {
+  if (review.privateRuntime && review.review.settledAt !== null) return "Restore this review to open its files.";
+  if (review.privateRuntime && review.tipCheckout === null) return `Open a checkout of ${review.review.tip} to use VS Code.`;
   if (review.review.settledAt !== null) return "This review is settled. Bring it back to open its files.";
   if (review.tipCheckout === null) return `No checkout has ${review.review.tip} out, so the tip's files aren't on disk to open.`;
   return item.files.length === 0 ? "This item names no files." : null;
@@ -44,7 +47,7 @@ function ItemTools({ api, review, item, showNotice, onAllDiffs }: { api: Api; re
   const [opening, setOpening] = useState(false);
   const diffs = item.files.filter((f) => f.change !== null).length;
   const editorOff = editorBlock(review, item);
-  const diffsOff = review.review.settledAt !== null ? "This review is settled, so its diffs aren't read." : diffs === 0 ? "The review's diff changes none of this item's files." : null;
+  const diffsOff = review.review.settledAt !== null ? "Restore this review to compare files." : diffs === 0 ? "No file changes are available for this item." : null;
   const openEditor = async () => {
     setOpening(true);
     const r = await api.openEditor(review.review.id, item.id);
@@ -323,13 +326,23 @@ export function ItemPage({
   const settled = review.review.settledAt !== null;
   const page = pageOf(item, settled);
   const anchored = (id: string) => item.dives.some((d) => d.section === id) || item.chains.some((chain) => !aboutWhole(chain.anchor) && chainSection(chain.anchor) === id);
+  const why = rationale("whySource" in c ? c.whySource : undefined);
   const hasWhy = (!!page.why && page.why !== c.summary) || anchored("why");
+  const summarySource = !hasWhy && page.why ? why.source : undefined;
   const hasEvidence = page.evidence.parts.length > 0 || !!c.noEvidence || ["evidence", "files", "tests", "excerpts"].some(anchored);
   const outline = page.outline.filter(({ target }) => {
     if (target === '[data-section="why"]') return hasWhy;
     if (target === '[data-section="evidence"]') return hasEvidence;
     return true;
   });
+  // Keep the question next to the explanation, including in keyboard and outline order.
+  const questionFirst = review.privateRuntime && page.needs !== null;
+  if (questionFirst && hasEvidence) {
+    const question = outline.findIndex(e => e.target === '[data-section="needs"]');
+    const evidence = outline.findIndex(e => e.target === '[data-section="evidence"]');
+    if (question > evidence && evidence >= 0) outline.splice(evidence, 0, ...outline.splice(question, 1));
+  }
+  const questions = <NeedsYou review={review} item={item} position={position} bar={bar} needs={needs} onChain={(n) => onChain(item.id, n)} />;
   const locations = review.git.kind === "ok" && item.locations?.revision === review.git.tipSha ? item.locations : null;
   const open = item.threads.filter((t) => isOpen(t.phase.kind));
   const closed = item.threads.filter((t) => !isOpen(t.phase.kind));
@@ -411,8 +424,10 @@ export function ItemPage({
               </div>
             </header>
 
-            <section className="min-w-0" {...sectionAttr("summary")}>
-              <h2 className="sr-only" tabIndex={-1} data-section-heading>{sectionHeading("summary", c.sections)}</h2>
+            <section className="min-w-0" {...sectionAttr("summary")} data-why-source={summarySource}>
+              <h2 className={summarySource ? "mb-1 text-sm font-medium text-fg-muted" : "sr-only"} tabIndex={-1} data-section-heading>
+                {summarySource ? why.label : sectionHeading("summary", c.sections)}
+              </h2>
               <p className="max-w-measure text-what wrap-anywhere" data-item-summary>
                 <Prose text={c.summary} />
               </p>
@@ -446,9 +461,9 @@ export function ItemPage({
               </Callout>
             )}
             {item.freshness === "pending" && (
-              <Callout tone="info" heading="These words describe a thread's branch" data-banner="pending">
+              <Callout tone="info" heading="These changes are on a separate branch" data-banner="pending">
                 <p>
-                  {tip} doesn't have that work yet, so the diffs below show the tip without it. The item reads true once the branch is merged.
+                  The comparison below shows {tip}, which does not include these changes yet.
                 </p>
               </Callout>
             )}
@@ -470,29 +485,35 @@ export function ItemPage({
             ))}
 
             {hasWhy && (
-              <section className="grid min-w-0 gap-1.5" {...sectionAttr("why")}>
-                <h2 tabIndex={-1} data-section-heading className="rounded-sm text-sm font-medium text-fg-muted outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                  {c.ruling === "ruled" && !c.partly && c.quotes.length ? "Why this approach" : "Writer’s interpretation"}
+              <section className="grid min-w-0 gap-1" {...sectionAttr("why")} data-why-source={why.source}>
+                <h2 tabIndex={-1} data-section-heading className="flex items-center gap-1.5 rounded-sm text-sm font-semibold text-fg-muted outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                  {why.source === "commit" && <GitCommitHorizontal className="size-4" aria-hidden />}
+                  {why.label}
                 </h2>
                 {page.why && <p className="max-w-measure text-lg/relaxed wrap-anywhere" data-item-why><Prose text={page.why} /></p>}
                 <SectionDives section="why" />
               </section>
             )}
 
-            <Explainers key={item.id} review={review} item={item.id} memory={memory} onItem={onItem}
-              onFile={(path) => onViewer(sourceLink(path, changes.get(path) ? item.id : null))} />
-
-            {demo && <div className="min-w-0" data-no-dive data-item-route={c.route}>{demo}</div>}
+            {questionFirst && questions}
+            <div className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2 empty:hidden">
+              <Explainers key={item.id} review={review} item={item.id} memory={memory} onItem={onItem}
+                onFile={(path) => onViewer(sourceLink(path, changes.get(path) ? item.id : null))} />
+              {demo && <div className="min-w-0" data-no-dive data-item-route={c.route}>{demo}</div>}
+            </div>
 
             {hasEvidence && (
               <div className="grid min-w-0 gap-2" data-earlier-revision={behind || undefined}>
-                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-fg-muted" data-no-dive>
-                  <Revision review={review} />
-                  {c.tests.length > 0 && <span>See Run for test results.</span>}
-                </div>
                 <Evidence
                   api={api}
                   review={review}
+                  memory={memory}
+                  item={item.id}
+                  introductoryText={anchored("excerpts") ? [] : [c.title, c.summary]}
+                  revision={<>
+                    {review.privateRuntime && c.tests.length > 0 && <span>See Run for test results.</span>}
+                    <Revision review={review} />
+                  </>}
                   links={locations ? {
                     available: locations.available,
                     line: (excerpt) => locations.lines[c.excerpts.indexOf(excerpt)] ?? null,
@@ -510,7 +531,7 @@ export function ItemPage({
               </div>
             )}
 
-            <NeedsYou review={review} item={item} position={position} bar={bar} needs={needs} onChain={(n) => onChain(item.id, n)} />
+            {!questionFirst && questions}
 
             <AddedSections added={page.added} at={{ api, item, base, tip, costs: page.costs.shown }} />
 
