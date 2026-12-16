@@ -114,7 +114,8 @@ let connected: ApiInfo | null = null;
 
 async function connect(): Promise<ApiInfo | Failure> {
   if (connected !== null) return connected;
-  usePrivatePreview();
+  // A CLI can also be a stand-alone bundle. Its packaged location is dist/cli/main.js.
+  usePrivatePreview(process.env, new URL("../../runtime/preview", import.meta.url));
   const home = reviewHome();
   try {
     checkReviewHome(home, process.env.REVIEW_RUNTIME);
