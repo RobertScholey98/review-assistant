@@ -7778,6 +7778,7 @@ describe("private planning, session ownership and review guides", () => {
     const snapshot = await good(read("docs/notes.md"));
     const comparison = (await view(ctx, id)).git;
     expect(comparison.kind).toBe("ok");
+    expect((await good(read("src/app.ts"))).revision).toBe(comparison.kind === "ok" ? comparison.tipSha : null);
     expect(snapshot).toEqual({
       path: "docs/notes.md", text: null, from: "main", to: "feature",
       plain: { revision: comparison.kind === "ok" ? comparison.tipSha : null, text: "# Notes\n" },

@@ -1063,9 +1063,11 @@ export class Reviews {
         sinceApproval: await changesSinceApproval(this.#git, project.repoPath, live, this.#store.decisions.item(id, itemId), content.files),
       }),
       ...(content.whyCommit ? { reasonSource: await this.#git.reasonSource(project.repoPath, live.git, content.whyCommit) } : {}),
-      ...(this.privateRuntime && live.git.kind === "ok" && live.tipBlobs ? {
+      ...(live.git.kind === "ok" && live.tipBlobs ? {
         locations: await locateEvidence(content, live.git.tipSha, live.tipBlobs,
-          (blob, path) => this.#coverage.citedSource(project.repoPath, live, path, blob)),
+          (blob, path) => this.#coverage.citedSource(project.repoPath, live, path, blob),
+          // The external bridge can display changed paths only.
+          this.privateRuntime ? undefined : new Set(live.files.filter(f => !f.binary).map(f => f.path))),
       } : {}),
       decisionToken: listing.decisionToken,
       content,
@@ -1164,7 +1166,7 @@ export class Reviews {
           ])
           : null;
         return ok({
-          path: change.path, text, from: review.base, to: review.tip, fingerprint: proof.version,
+          path: change.path, text, from: review.base, to: review.tip, revision: live.git.tipSha, fingerprint: proof.version,
           ...(objects && { objects: { before: objects[0], after: objects[1] } }),
           metadata: metadataFor(change),
           annotations: this.#coverage.annotations(proof, live, items, new Map(listings.map((l) => [l.id, l.approval])), new Map(listings.map(l => [l.id, l.decisionToken]))),

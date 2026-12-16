@@ -39,6 +39,7 @@ export type ViewerState =
       readonly item: ItemId | null;
       /** One-based line in the reviewed source. A new request can target the same line again. */
       readonly focusLine?: number;
+      readonly focusRevision?: string;
       readonly focusRequest?: number;
     };
 
@@ -244,7 +245,7 @@ export function Viewer({
   const request = state.kind === "diff" ? state.focusRequest : undefined;
   const line = state.kind === "diff" ? state.focusLine : undefined;
   const shared = path !== null && threadN === null && !file && !!(request || line);
-  const { mode, choose, previous, focusLine, focusKey, sourceLine, viewKey } = usePresentation(positions, state, JSON.stringify(comparison), shared, prefs.layout);
+  const { mode, choose, previous, focusLine: requestedLine, focusKey, sourceLine, viewKey } = usePresentation(positions, state, JSON.stringify(comparison), shared, prefs.layout);
   const layout: Layout = mode === "plain" ? "file" : mode;
   const full = layout === "file";
   const positionKey = JSON.stringify([...comparison, mode]);
@@ -259,10 +260,15 @@ export function Viewer({
     .map(i => [i.id, i.decisionToken, i.updatedAt, i.approval.state]) : null;
   const key = path === null ? null : JSON.stringify([...comparison, full, attempt, evidence]);
   const result = (key === null ? undefined : kept.current.get(key)) ?? (loaded !== null && loaded.key === key ? loaded.result : null);
+  // The branch may have moved in between rendering the reference and loading its file.
+  const cited = state.kind === "diff" ? state.focusRevision : undefined;
+  const actual = result?.ok ? result.diff.plain?.revision ?? result.diff.revision : undefined;
+  const citationMoved = !!cited && !!result?.ok && (cited !== actual || review.git.kind !== "ok" || cited !== review.git.tipSha);
+  const focusLine = citationMoved ? undefined : requestedLine;
   useLayoutEffect(() => {
-    // Consume the citation only after its source has mounted. Tab switches restore the reader's later scroll.
-    if (focusLine && result?.ok) positions.current.set(focusKey, [request ?? 0, focusLine]);
-  }, [focusLine, result, positions, focusKey, request]);
+    // Consume even a skipped citation. A tab visit must never jump to it later.
+    if (requestedLine && result?.ok) positions.current.set(focusKey, [request ?? 0, requestedLine]);
+  }, [requestedLine, result, positions, focusKey, request]);
   useLayoutEffect(() => {
     setEditor(null);
     setCommitted(undefined);
@@ -413,6 +419,13 @@ export function Viewer({
     heading = <FileName path={shownPath} />;
     notices = (
       <>
+        {citationMoved && (
+          <div className="bg-muted px-3 py-1 text-xs" role="status" data-citation-moved>
+            The line was cited at <span className="font-mono">{cited.slice(0, 8)}</span>.
+            {actual ? <> Showing <span className="font-mono">{actual.slice(0, 8)}</span> without jumping to the old line.</>
+              : " The current file’s revision could not be verified."}
+          </div>
+        )}
         {mismatch && (
           <div className="flex flex-wrap items-center gap-x-2 bg-muted px-3 py-1 text-xs" data-pin-mismatch>
             <span className="grid min-w-0 flex-1 basis-menu" role="status">

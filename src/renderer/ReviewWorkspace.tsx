@@ -790,7 +790,7 @@ export function ReviewWorkspace({
 
   function citeSource(path: string, line?: number, revision?: string, origin?: ItemId | null, context = "Learn") {
     const stale = revision && (view?.git.kind !== "ok" || view.git.tipSha !== revision);
-    showView(sourceLink(path, view?.files.some((file) => file.path === path) ? origin ?? null : null, stale ? undefined : line));
+    showView(sourceLink(path, view?.files.some((file) => file.path === path) ? origin ?? null : null, stale ? undefined : line, revision));
     if (stale) showNotice({ title: "Showing the current file", detail: "The citation is from " + revision.slice(0, 8) + ". Check the original excerpt in " + context + "." });
   }
   return (

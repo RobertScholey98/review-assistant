@@ -102,8 +102,13 @@ try {
   if (await find("[data-chapter-label]").getAttribute("aria-expanded") !== "true") await click("[data-chapter-label]");
   await click('[data-item-row="polling"]');
   await wait('[data-item-page="polling"] h1');
-  await click("[data-diff-open]");
+  await click('[data-excerpt-location="1"]');
   await wait("[data-approve-file][aria-pressed=true]");
+  await wait('[data-diff-line][data-new="1"][aria-current="location"]');
+  await click("[data-viewer-pin]");
+  check("The cited line starts on the exact approval", [
+    await find('[data-diff-line][data-new="1"]').textContent(), await page.locator("[data-citation-moved]").count(),
+  ], ["export const maximumInterval = 300;", 0]);
   const subject = n => "Limit the tracking interval to " + n + " seconds";
   const stage = async (n) => {
     await click("[data-edit-source]");
@@ -132,6 +137,10 @@ try {
   rmSync(join(repo, "local.txt"));
   await wait("[data-changes-since]");
   await wait("[data-impact]");
+  const moved = await find("[data-citation-moved]").innerText();
+  check("The pin reports the original and current commits after the edit", [
+    moved.includes(original.slice(0, 8)), moved.includes(first.slice(0, 8)), await find('[data-diff-line][data-new="1"]').textContent(),
+  ], [true, true, "export const maximumInterval = 240;"]);
   await shot("02", "A changed approval highlights the three consumers");
   await click("[data-impact]");
   await wait("[data-impact-decisions]");
@@ -222,6 +231,9 @@ try {
   await page.goto(server.url);
   await click('[data-review-card="' + id + '"] [data-card-open]');
   await wait("[data-edit-source]");
+  const resumed = await find("[data-citation-moved]").innerText();
+  check("Restoring a pin never reuses the old citation against a later commit",
+    [resumed.includes(original.slice(0, 8)), resumed.includes(competing.slice(0, 8))], [true, true]);
   check("The restored source offers the correct draft", (await find("[data-edit-source]").innerText()).trim(), "Resume draft");
   await click("[data-edit-source]");
   await wait("[data-working-copy] [role=alert]");

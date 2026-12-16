@@ -616,6 +616,8 @@ export type FileCoverage = {
 };
 export type FileObject = { readonly oid: string; readonly bytes: number | null; readonly mode: string };
 export type FileDiff = {
+  /** Exact tip used to render the review diff. Branch labels can move during a fetch. */
+  readonly revision?: string;
   /** Committed tree entries for a non-text comparison. A missing side is an addition or deletion. */
   readonly objects?: { readonly before: FileObject | null; readonly after: FileObject | null };
   readonly metadata?: readonly string[];

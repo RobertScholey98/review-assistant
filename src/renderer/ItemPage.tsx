@@ -603,7 +603,7 @@ export function ItemPage({
                     line: (excerpt) => locations.lines[c.excerpts.indexOf(excerpt)] ?? null,
                     open: (path, from, line) => {
                       press(from);
-                      onViewer(sourceLink(path, changes.get(path) ? item.id : null, line));
+                      onViewer(sourceLink(path, changes.get(path) ? item.id : null, line, locations.revision));
                     },
                   } : undefined}
                   evidence={evidence}
