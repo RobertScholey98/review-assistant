@@ -8,7 +8,7 @@ type Mode = Layout | "plain";
 const MODES: readonly Mode[] = ["file", "unified", "split", "plain"];
 
 /** Each open file keeps its layout. New files inherit the last comparison layout, never plain mode. */
-export function usePresentation(positions: Positions, state: ViewerState, comparison: string, shared: boolean) {
+export function usePresentation(positions: Positions, state: ViewerState, comparison: string, shared: boolean, defaultLayout: Layout) {
   const key = "mode:" + comparison;
   const focusKey = "focus:" + tabKey(state);
   const line = state.kind === "diff" ? state.focusLine : undefined;
@@ -16,7 +16,7 @@ export function usePresentation(positions: Positions, state: ViewerState, compar
   const seen = positions.current.get(focusKey);
   const focusLine = line && (seen?.[0] !== (request ?? 0) || seen[1] !== line) ? line : undefined;
   const saved = positions.current.get(key);
-  const stored = MODES[saved?.[0] ?? positions.current.get("layout")?.[0] ?? 0] ?? "file";
+  const stored = MODES[saved?.[0] ?? positions.current.get("layout")?.[0] ?? MODES.indexOf(defaultLayout)] ?? "file";
   // Compact diffs can omit the entire cited passage. A fresh citation needs full context.
   const initial = focusLine && stored !== "plain" ? "file" : stored;
   const address = JSON.stringify([comparison, line, request]);

@@ -217,7 +217,7 @@ export function Viewer({
   const request = state.kind === "diff" ? state.focusRequest : undefined;
   const line = state.kind === "diff" ? state.focusLine : undefined;
   const shared = path !== null && threadN === null && !file && !!(request || line);
-  const { mode, choose, previous, focusLine, focusKey, sourceLine, viewKey } = usePresentation(positions, state, JSON.stringify(comparison), shared);
+  const { mode, choose, previous, focusLine, focusKey, sourceLine, viewKey } = usePresentation(positions, state, JSON.stringify(comparison), shared, prefs.layout);
   const layout: Layout = mode === "plain" ? "file" : mode;
   const full = layout === "file";
   const positionKey = JSON.stringify([...comparison, mode]);
@@ -396,7 +396,7 @@ export function Viewer({
           value={layout}
           onValueChange={(next: "file" | "split" | "unified") => {
             choose(next);
-            if (next !== "file") onDiffPrefs({ ...prefs, layout: next });
+            onDiffPrefs({ ...prefs, layout: next });
           }}
           options={[
             { value: "file", label: "Full file" },

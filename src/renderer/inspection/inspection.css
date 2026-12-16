@@ -43,3 +43,9 @@
   box-shadow: inset 2px 0 var(--accent);
   color: var(--accent);
 }
+
+/* Leave the focus outline clear of the scroller on systems with overlay scrollbars. */
+[data-inspection] > [data-inspection-controls] > div,
+[data-inspection] [data-block] {
+  padding-inline-end: 1rem;
+}

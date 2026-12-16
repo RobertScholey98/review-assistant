@@ -219,8 +219,8 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
         },
         {
           id: "diffLayout",
-          title: "Diff layout",
-          description: "How a file's diff opens in the panel. A narrow panel is unified whichever you choose.",
+          title: "Starting layout",
+          description: "New reviews start here. Each review remembers your last layout. Line references open with the full source.",
           control: (
             <Segmented
               aria-label="Diff layout"
@@ -229,8 +229,9 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
               value={prefs.diff.layout}
               onValueChange={(layout) => save({ diff: { ...prefs.diff, layout } })}
               options={[
+                { value: "file", label: "Full file" },
+                { value: "unified", label: "Diff" },
                 { value: "split", label: "Side by side" },
-                { value: "unified", label: "Unified" },
               ]}
             />
           ),

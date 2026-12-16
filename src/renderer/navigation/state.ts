@@ -79,7 +79,7 @@ export function reviewPrefs(fields: Fields, defaults: UiPrefs): UiPrefs {
     ...defaults,
     inOrder: typeof fields.inOrder === "boolean" ? fields.inOrder : defaults.inOrder,
     folds: Array.isArray(folds) ? FOLD_SECTIONS.filter((id) => folds.includes(id)) : defaults.folds,
-    diff: (diff.layout === "split" || diff.layout === "unified") && typeof diff.wrap === "boolean" ? { layout: diff.layout, wrap: diff.wrap } : defaults.diff,
+    diff: (diff.layout === "file" || diff.layout === "split" || diff.layout === "unified") && typeof diff.wrap === "boolean" ? { layout: diff.layout, wrap: diff.wrap } : defaults.diff,
     panes: { ...defaults.panes, viewer: offset(fields.viewerWidth) ? fields.viewerWidth : defaults.panes.viewer },
   };
 }

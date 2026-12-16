@@ -21,3 +21,17 @@
 @container review-bar (max-width: 420px) {
   [data-next-unreviewed] { display: none; }
 }
+
+/* The Mac window buttons occupy part of this row, even when the sidebar is wide. */
+[data-slot="sidebar-header"][data-window-start] { container: sidebar-title / inline-size; }
+[data-sidebar-title] span:last-child { display: none; }
+@container sidebar-title (max-width: 14rem) {
+  [data-sidebar-title] span:first-child { display: none; }
+  [data-sidebar-title] span:last-child { display: inline; }
+}
+@container sidebar-title (max-width: 9rem) {
+  [data-window-start] [data-mark] { display: none; }
+}
+@container sidebar-title (max-width: 7rem) {
+  [data-sidebar-title] span:last-child { display: none; }
+}

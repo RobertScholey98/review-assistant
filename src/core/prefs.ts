@@ -19,8 +19,8 @@ export type UiPrefs = {
   readonly settings: AppSettings;
 };
 
-export type DiffPrefs = { readonly layout: "split" | "unified"; readonly wrap: boolean };
-export const DEFAULT_DIFF: DiffPrefs = { layout: "split", wrap: false };
+export type DiffPrefs = { readonly layout: "file" | "split" | "unified"; readonly wrap: boolean };
+export const DEFAULT_DIFF: DiffPrefs = { layout: "file", wrap: false };
 
 /** `system` follows the OS. */
 export type ThemeChoice = "system" | "light" | "dark";
@@ -70,7 +70,7 @@ export const NO_PREFS: UiPrefs = {
 };
 
 const width = z.number().int().min(120).max(2400);
-const diff: z.ZodType<DiffPrefs> = z.strictObject({ layout: z.enum(["split", "unified"]), wrap: z.boolean() });
+const diff: z.ZodType<DiffPrefs> = z.strictObject({ layout: z.enum(["file", "split", "unified"]), wrap: z.boolean() });
 /** The folds among `ids` that the app knows, each once and in page order. */
 const knownFolds = (ids: readonly unknown[]): FoldId[] => FOLD_SECTIONS.filter((id) => ids.includes(id));
 

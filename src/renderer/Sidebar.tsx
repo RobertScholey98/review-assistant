@@ -54,7 +54,10 @@ export function AppSidebar({
       <SidebarHeader className="-mt-2 h-12 flex-row items-center gap-2 px-1 py-0" data-drag-region data-window-start>
         <SidebarTrigger />
         <Mark size={20} />
-        <Truncate className="min-w-0 flex-1 whitespace-nowrap text-sm font-semibold">{guide ? "Review guide" : "Review Assistant"}</Truncate>
+        <span className="min-w-0 flex-1 whitespace-nowrap text-sm font-semibold" data-sidebar-title>
+          <span>{guide ? "Review guide" : "Review Assistant"}</span>
+          <span>{guide ? "Guide" : "Reviews"}</span>
+        </span>
         {guide && !isMobile && (
           <Hint label={guide.pinned ? "Unpin review guide" : "Keep the guide open while inspecting code"} side="right">
             <Button size="icon-xs" variant="ghost" aria-label="Pin review guide" aria-pressed={guide.pinned} onClick={guide.toggle} data-guide-pin>
