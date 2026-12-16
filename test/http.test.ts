@@ -7187,3 +7187,112 @@ describe("versioned review decisions", () => {
     expect((await bad(ui(ctx, "POST", endpoint(id), { _writtenAt: 9999999999999999, page: "bad" }))).code).toBe("usage");
   });
 });
+
+describe("history and dependency decisions", () => {
+  const path = "src/app.ts";
+  const base = (id: ReviewId) => "/v1/ui/reviews/" + id;
+  const inspect = (ctx: Ctx, id: ReviewId, extra = {}) =>
+    good(ui<import("../src/core/history/types").ChangeHistory>(ctx, "POST", base(id) + "/history", { path, ...extra }));
+  async function edit(ctx: Ctx, id: ReviewId, from: number, to: number) {
+    const fingerprint = (await view(ctx, id)).files.find((f) => f.path === path)!.fingerprint;
+    const source = await good(ui<{ text: string; revision: string }>(ctx, "POST", base(id) + "/source", { path, fingerprint }));
+    const text = source.text.replace("b = " + from, "b = " + to);
+    const { sha } = await good(ui<{ sha: string }>(ctx, "POST", base(id) + "/source/commit", { path, revision: source.revision, text }));
+    return sha;
+  }
+
+  it("separates the total change from each fix, refuses undo over a newer fix, and commits the confirmed inverse only", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const original = ctx.repo.sha("HEAD");
+    const route = base(id) + "/history/revert";
+    const fingerprint = (await view(ctx, id)).files.find((f) => f.path === path)!.fingerprint;
+    await good(ui(ctx, "POST", base(id) + "/workspace", { kind: "file", path, value: "all", fingerprint }));
+    const first = await edit(ctx, id, 20, 99);
+    const stale = await inspect(ctx, id, { commit: first, reverse: true });
+    expect(stale.revert).toHaveProperty("token");
+    const second = await edit(ctx, id, 99, 123);
+    const history = await inspect(ctx, id);
+    expect(history).toMatchObject({ from: original, to: second, points: [{ kind: "file", sha: original }] });
+    expect(history.commits.slice(0, 2).map((c) => [c.sha, c.origin])).toEqual([[second, "editor"], [first, "editor"]]);
+    expect(history.diff?.text).toContain("b = 123");
+    expect(history.diff?.text).toContain("b = 20");
+    expect(history.diff?.text).not.toContain("b = 99");
+    const single = await inspect(ctx, id, { commit: second });
+    expect(single.diff?.text).toContain("b = 99");
+    expect(single.diff?.text).not.toContain("b = 20");
+    expect(single.from).toBe(first);
+    expect((await inspect(ctx, id, { commit: first, reverse: true })).revert).toMatchObject({ reason: expect.stringContaining("depend") });
+    await bad(ui(ctx, "POST", route, { path, commit: first, ...stale.revert }));
+    expect(ctx.repo.sha("HEAD")).toBe(second);
+    const reverse = await inspect(ctx, id, { commit: second, reverse: true });
+    expect(reverse).toMatchObject({ from: second, to: first, revert: { token: expect.any(String) } });
+    expect(reverse.diff?.text).toMatch(/^\+.*b = 99/m);
+    const request = { path, commit: second, ...reverse.revert };
+    await bad(agent(ctx, "POST", route, request));
+    await bad(ui(ctx, "POST", route, { ...request, token: "a".repeat(64) }));
+    ctx.repo.write("untracked.md", "draft");
+    expect((await bad(ui(ctx, "POST", route, request))).message).toMatch(/local work/);
+    expect(readFileSync(join(ctx.repo.root, "untracked.md"), "utf8")).toBe("draft");
+    rmSync(join(ctx.repo.root, "untracked.md"));
+    const reverted = await good(ui<{ sha: string }>(ctx, "POST", route, request));
+    expect(ctx.repo.sha("HEAD")).toBe(reverted.sha);
+    expect(ctx.repo.sha("HEAD^")).toBe(second);
+    expect(git(ctx.repo.root, "rev-parse", "HEAD^{tree}")).toBe(git(ctx.repo.root, "rev-parse", first + "^{tree}"));
+    expect((await inspect(ctx, id)).commits[0]?.origin).toBe("revert");
+    await bad(ui(ctx, "POST", route, request));
+    expect(ctx.repo.sha("HEAD")).toBe(reverted.sha);
+  });
+
+  it("disallows arbitrary history queries and unrecorded commits claiming an editor or agent trailer", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    ctx.repo.write(path, "unattributed");
+    const commit = ctx.repo.commit("Review edit in " + path + "\n\nReview-Comment: " + id + "/1");
+    const r = await inspect(ctx, id, { commit, reverse: true });
+    expect(r.revert).toMatchObject({ reason: expect.stringMatching(/recorded/) });
+    expect(r.commits[0]?.origin).toBe("other");
+    for (const extra of [{ path: "outside.txt" }, { since: "a".repeat(40) }, { commit: "main" }, { commit: ctx.repo.sha("main") }, { file: "other.md" }]) {
+      await bad(ui(ctx, "POST", base(id) + "/history", { path, ...extra }));
+    }
+  });
+
+  it("groups unchanged consumers, reopens only my choices and remembers the rest across unrelated commits", async () => {
+    const ctx = await setup();
+    const consumers = ["one", "two", "three"];
+    for (const name of consumers) ctx.repo.write("pages/" + name + ".tsx", 'import { b } from "../src/app.js";\nexport const value = b * 2;\n');
+    ctx.repo.commit("Three consumers");
+    const made = await good(agent<NewReviewResult>(ctx, "POST", "/v1/agent/reviews", { title: "Use b", base: "main", tip: "feature", thread: null, path: ctx.repo.root }));
+    const id = made.review.id;
+    const files = Object.fromEntries(consumers.map((name) => ["items/" + name + "/item.json", itemJson({ title: name, files: ["pages/" + name + ".tsx"] })]));
+    await good(agent<CommitResult>(ctx, "POST", "/v1/agent/reviews/" + id + "/commit", {
+      thread: null, files: { ...files, "review.json": manifest(id, undefined, consumers, { pr: PR }) },
+    }));
+    for (const name of consumers) {
+      const item = await itemView(ctx, id, name);
+      await act(ctx, id, { kind: "approve", item: item.id, expected: item.decisionToken });
+    }
+    await edit(ctx, id, 20, 47);
+    const changed = await view(ctx, id);
+    expect(changed.items.every((i) => i.approval.state === "approved")).toBe(true);
+    expect(changed.impacts).toHaveLength(1);
+    const impact = changed.impacts![0]!;
+    expect(impact.path).toBe(path);
+    expect(impact.groups).toHaveLength(1);
+    expect(impact.groups[0]?.reason).toBe("Imports b");
+    expect(impact.groups[0]?.items.map((item) => item.id)).toEqual(["one", "three", "two"]);
+    const route = base(id) + "/impacts";
+    await bad(ui(ctx, "POST", route, { token: impact.token, reopen: ["unknown"] }));
+    await good(ui(ctx, "POST", route, { token: impact.token, reopen: ["two"] }));
+    expect((await view(ctx, id)).items.map((i) => i.approval.state)).toEqual(["approved", "none", "approved"]);
+    ctx.repo.write("extra.md", "same behaviour");
+    ctx.repo.commit("Unrelated");
+    expect((await refresh(ctx, id)).impacts).toBeUndefined();
+    await edit(ctx, id, 47, 48);
+    const next = await view(ctx, id);
+    expect(next.impacts?.[0]?.groups[0]?.items.map((i) => i.id)).toEqual(["one", "three"]);
+    await bad(ui(ctx, "POST", route, { token: impact.token, reopen: [] }));
+    await good(ui(ctx, "POST", route, { token: next.impacts![0]!.token, reopen: [] }));
+    expect((await view(ctx, id)).impacts).toBeUndefined();
+  });
+});

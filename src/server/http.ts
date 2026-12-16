@@ -65,6 +65,7 @@ const STATUS: Record<FailureCode, number> = {
 const threadId = zBranded(z.string(), parseThreadId, "T3 thread id");
 const itemId = zBranded(z.string(), parseItemId, "item id");
 const sourcePath = z.string().min(1).max(4096);
+const historyRevision = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
 const sourceVersion = z.string().regex(/^[a-f0-9]{64}$/);
 const workspaceMark = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.enum(["read", "park"]), item: itemId, value: z.boolean() }),
@@ -433,6 +434,30 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       handle: withReview(async (id, { body }) => {
         const parsed = parseBody(coordinationAction, body);
         return parsed.ok ? service.coordinate(id, parsed.data) : parsed;
+      }),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/history$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(z.strictObject({
+          path: sourcePath, file: sourcePath.optional(), since: historyRevision.optional(), commit: historyRevision.optional(),
+          reverse: z.boolean().optional(), full: z.boolean().optional(),
+        }), body);
+        return parsed.ok ? service.history(id, parsed.data) : parsed;
+      }),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/history\/revert$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(z.strictObject({ path: sourcePath, commit: historyRevision, token: sourceVersion }), body);
+        return parsed.ok ? service.revert(id, parsed.data) : parsed;
+      }),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/impacts$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(z.strictObject({ token: sourceVersion, reopen: z.array(itemId).max(20000) }), body);
+        return parsed.ok ? service.reassess(id, parsed.data.token, parsed.data.reopen) : parsed;
       }),
     },
     {

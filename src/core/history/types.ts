@@ -51,6 +51,8 @@ export type ConsumerGroup = {
   items: readonly { id: ItemId; title: string }[];
 };
 export type Impact = {
+  /** Identity of the pair of file versions across unrelated commits. */
+  key: string;
   token: string;
   path: string;
   since: string;

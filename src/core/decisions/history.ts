@@ -72,6 +72,19 @@ export class DecisionHistory {
     return new Map(rows.map((row) => [String(row.subject), JSON.parse(String(row.record_json))]));
   }
 
+  /** Include item approvals even when the writer supplied no mappable ranges for this file. */
+  forPath(id: ReviewId, path: string): Recorded<FileDecision | ItemDecision>[] {
+    const records = this.#db.prepare(`
+      SELECT record_json FROM review_decision
+      WHERE review_id = ? AND (
+        (scope = 'file' AND subject = ?) OR
+        (scope = 'item' AND json_extract(record_json, '$.approved') = 1 AND EXISTS (
+          SELECT 1 FROM json_each(record_json, '$.bindings') b WHERE json_extract(b.value, '$.path') = ?
+        ))
+      ) ORDER BY seq DESC LIMIT 500`).all(id, path, path);
+    return records.map((row) => JSON.parse(String(row.record_json)));
+  }
+
   history(id: ReviewId, scope: "file" | "item", subject: string): Recorded<FileDecision | ItemDecision>[] {
     return this.#db.prepare("SELECT record_json FROM review_decision WHERE review_id = ? AND scope = ? AND subject = ? ORDER BY seq DESC LIMIT 200")
       .all(id, scope, subject).map((row) => JSON.parse(String(row.record_json)));
