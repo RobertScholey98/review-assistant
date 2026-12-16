@@ -197,7 +197,7 @@ function claimLines(plan: Plan): string[] {
     ...part(of("description"), ROOM.description, (claim) => `The pull request's description, by ${who(claim)}:`),
     ...part(of("linked-work"), ROOM.work, () => "Linked work:"),
     ...part(of("conversation"), ROOM.conversation, (claim) => `A comment by ${who(claim)}${claim.byAuthor === true ? ", the pull request's author," : ""}${place(claim)}${claim.thread === undefined ? "" : ` (${stands[claim.thread]})`}:`),
-    ...part(of("commit"), ROOM.commits, (claim) => `${claim.sha === undefined ? "A commit" : `Commit ${claim.sha.slice(0, 12)}`} by ${who(claim)}:`),
+    ...part(of("commit"), ROOM.commits, (claim) => `${claim.sha === undefined ? "A commit" : `Commit ${claim.sha}`} by ${who(claim)}:`),
   ];
 }
 
@@ -301,6 +301,7 @@ export function generationMessage(plan: Plan, choice: PlanChoice): string {
     "- Where a change only makes sense beside code it leaves alone, such as a function it now calls or a default it relies on, read that code at the tip too, and name its file where you explain it.",
     "- Say whose words give a reason. Call a reason you worked out from the code an inference, and say so when the code fits more than one. Where nothing explains a change, write that plainly and ask.",
     "- If an item has a why, mark its source with whySource. Use commit, reviewer, handoff, pull-request, linked-work, inference or unknown as supported by the evidence. Use reviewer only for an actual answer. Link overview cautions to the relevant item IDs in guide.attentionItems.",
+    "- For a reason stated in a commit message, include its full comparison commit id as whyCommit so the reader can open the message. Label any inferred motive as inference.",
     "- Say a test ran only if you ran it on this tip or a check above did. Add a cost, a benefit or a concern only when the code shows one. A chapter with none is a good result.",
     "- Change no code. Finish when `review context` lists no uncovered file.",
   ].join("\n");

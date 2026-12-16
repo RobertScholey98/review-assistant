@@ -49,7 +49,7 @@ export function prepare(temp) {
   write(repo, LAYOUT, "export const ConfigLayout = (props: object) => ({ ...props, tabs: true });\n");
   write(repo, FORM, "export const useSettingsForm = (name: string) => ({ label: name });\n");
   write(repo, TEST, 'import { useSettingsForm } from "./useSettingsForm";\nif (useSettingsForm("Fuel").label !== "Fuel") throw Error("Wrong label");\n');
-  commit(repo, "Move settings screens to one form\n\nWorkshopScreen03 stays on the old store until its offline drafts are moved.");
+  const migration = commit(repo, "Move settings screens to one form\n\nWorkshopScreen03 stays on the old store until its offline drafts are moved.");
   write(repo, GAP, "export const taxRate = 0.21;\n");
   const tip = commit(repo, "Adjust rate");
   git(root, "remote", "add", "github", GITHUB + ".git");
@@ -63,7 +63,7 @@ export function prepare(temp) {
     readFileSync(join(repo, "untracked-draft"), "utf8"),
   ].join("\n");
   const initial = snapshot();
-  return { repo, base, tip, unchanged: () => snapshot() === initial };
+  return { repo, base, migration, tip, unchanged: () => snapshot() === initial };
 }
 
 // The actual host tool runner resolves these executables on its isolated PATH.

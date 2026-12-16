@@ -259,6 +259,8 @@ export type ItemContent<I> = {
   readonly why: string | null;
   /** Origin of the reason given in why. Do not infer this from a routing flag or ruling. */
   readonly whySource?: "commit" | "reviewer" | "handoff" | "pull-request" | "linked-work" | "inference" | "unknown";
+  /** Optional full id of the commit whose message supplies the reason. */
+  readonly whyCommit?: string;
   /** How the item got to where it is, when that isn't obvious from the change. */
   readonly history: string | null;
   readonly quotes: readonly Quote[];
@@ -1224,6 +1226,8 @@ export type ItemRevision = {
 };
 
 export type ItemView = {
+  /** Only when a commit is cited. The text comes from Git, never from the writer. */
+  readonly reasonSource?: { readonly sha: string; readonly message: string; readonly truncated: boolean } | null;
   /** Navigation targets for an excerpt at the displayed tip. */
   readonly locations?: import("./evidence").Locations;
   readonly decisionToken?: string;

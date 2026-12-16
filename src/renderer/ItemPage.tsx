@@ -89,6 +89,25 @@ function ItemTools({ api, review, item, showNotice, onAllDiffs }: { api: Api; re
   );
 }
 
+function CommitReason({ item }: { item: ItemView }) {
+  const sha = item.content.whyCommit;
+  if (!sha) return null;
+  const source = item.reasonSource;
+  if (source?.sha !== sha) return <p className="mt-1 text-sm text-fg-muted" data-no-dive data-reason-unavailable>
+    Commit <bdi className="font-mono">{sha.slice(0, 12)}</bdi> couldn’t be verified in the current comparison.
+  </p>;
+  return <details className="mt-1 max-w-measure text-sm text-fg-muted" data-no-dive data-reason-commit={sha}>
+    <summary className="w-fit cursor-pointer rounded-sm py-1 hover:underline focus-visible:outline-2 focus-visible:outline-ring">
+      Commit message · <bdi className="font-mono">{sha.slice(0, 12)}</bdi>
+    </summary>
+    <blockquote className="my-1 grid gap-2 border-l-2 border-border pl-3">
+      <p className="text-fg whitespace-pre-wrap wrap-anywhere">{source.message || "Empty commit message"}</p>
+      {source.truncated && <p>Only the start of this message is shown.</p>}
+      <bdi className="font-mono text-xs wrap-anywhere">{sha}</bdi>
+    </blockquote>
+  </details>;
+}
+
 function rulingTags(content: ItemContent<StoredImage>): { readonly label: string; readonly tone: Tone | "plain" }[] {
   if (content.ruling === "ruled") {
     return content.partly
@@ -437,6 +456,7 @@ export function ItemPage({
               <p className="max-w-measure text-what wrap-anywhere" data-item-summary>
                 <Prose text={c.summary} />
               </p>
+              {summarySource === "commit" && <CommitReason item={item} />}
               {review.privateRuntime && !hasWhy && !summarySource && (
                 <p className="mt-1 text-xs text-fg-muted" data-no-dive data-no-why>
                   {page.why ? "Source of the explanation unknown" : "No rationale supplied"}
@@ -503,6 +523,7 @@ export function ItemPage({
                   {review.privateRuntime && !why.source && page.why && <span data-no-dive className="font-normal">· Source unknown</span>}
                 </h2>
                 {page.why && <p className="max-w-measure text-lg/relaxed wrap-anywhere" data-item-why><Prose text={page.why} /></p>}
+                {why.source === "commit" && <CommitReason item={item} />}
                 {!page.why && <p data-no-dive data-no-why className="text-sm text-fg-muted">No rationale in this version.</p>}
                 <SectionDives section="why" />
               </section>

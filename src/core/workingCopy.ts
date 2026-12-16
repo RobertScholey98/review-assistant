@@ -156,6 +156,7 @@ const itemShape = z
     summary: text,
     why: optionalText,
     whySource: z.enum(["commit", "reviewer", "handoff", "pull-request", "linked-work", "inference", "unknown"]).optional(),
+    whyCommit: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/, "Use the full commit id from the comparison.").optional(),
     history: optionalText,
     quotes: z.array(quote).default([]),
     notRuled: lines,
@@ -177,6 +178,7 @@ const itemShape = z
   })
   .superRefine((item, ctx) => {
     if (item.whySource && !item.why) ctx.addIssue({ code: "custom", path: ["whySource"], message: "Give the reason in why before labelling its source." });
+    if (item.whyCommit && item.whySource !== "commit") ctx.addIssue({ code: "custom", path: ["whyCommit"], message: "Only cite a commit for a reason stated in its message. Set whySource to commit or remove whyCommit." });
     for (const path of Object.keys(item.fileNotes)) {
       if (!item.files.includes(path)) ctx.addIssue({ code: "custom", path: ["fileNotes", path], message: `${path} is not in files; a note is about one of the item's files` });
     }
@@ -667,6 +669,7 @@ a specific trade-off worth reviewing. Either can stand alone. A chapter can have
   "summary": "What it does now and what it did before, in plain words.",
   "why": "The purpose, constraint or recorded decision. Label any inference.",
   "whySource": "inference",        // optional with why. One of commit, reviewer, handoff, pull-request, linked-work, inference or unknown
+  // With whySource "commit" include "whyCommit" with its full id in the comparison. The reader can check the original message.
   "history": null,               // how it got here, when the change alone doesn't say
   "quotes": [                      // answer null: recorded as their decision, without their words
     { "question": "Should Back restore the scroll position or only the page number?", "answer": "The position. I lose my place every time.", "date": "2026-03-02", "source": "docs/decisions.md" }

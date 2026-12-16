@@ -74,6 +74,22 @@ function Preview({ plan }: { plan: Plan }) {
         {plan.notes.filter((note) => note.code !== "uncommitted" && (note.code !== "tip_not_checked_out" || tipCheckout)).map((note, i) => <p key={i} className="text-xs text-warning">{note.text}</p>)}
       </div>
       <div className="grid min-w-0 gap-1 border-t border-border pt-3">
+        {plan.sameEdits?.length ? (
+          <details data-plan-repeats>
+            <summary className={disclosure}>Repeated edits · {plan.sameEdits.reduce((n, group) => n + group.files.length, 0)} files</summary>
+            <p className="text-xs text-fg-muted">The changed lines match after accounting for names taken from each path. Each file still needs its own evidence. Check for differences in how callers use it.</p>
+            {plan.sameEdits.map(group => (
+              <details key={group.typical} className="ml-3 py-1" data-repeat-example={group.typical}>
+                <summary className={disclosure}>
+                  {group.files.length} files like <bdi className="font-mono text-xs wrap-anywhere">{group.typical}</bdi>
+                </summary>
+                <ul tabIndex={0} aria-label="Files with matching edits" className="grid max-h-picker min-w-0 gap-1 overflow-auto rounded-sm py-1 font-mono text-xs wrap-anywhere focus-visible:outline-2 focus-visible:outline-ring">
+                  {group.files.map(path => <li key={path}><bdi>{path}</bdi></li>)}
+                </ul>
+              </details>
+            ))}
+          </details>
+        ) : null}
         <details data-plan-facts>
           <summary className={disclosure}>Git facts and revisions</summary>
           <div className="grid min-w-0 gap-2 py-2">
@@ -114,6 +130,7 @@ function Preview({ plan }: { plan: Plan }) {
               <blockquote className="grid gap-1 py-2" key={i}>
                 <p className="text-xs font-medium text-fg-muted">
                   {{ description: "PR description", conversation: "PR comment", "linked-work": "Linked work", commit: "Commit message" }[claim.from]}
+                  {claim.sha && <bdi className="font-mono" data-claim-commit={claim.sha}> · {claim.sha.slice(0, 12)}</bdi>}
                   {claim.who ? " · " + claim.who : " · Author unknown"}{claim.byAuthor && " · PR author"}
                   {claim.thread && " · " + (claim.thread === "wont-fix" ? "won’t fix" : claim.thread.replace("-", " "))}
                   {claim.truncated && " · excerpt"}

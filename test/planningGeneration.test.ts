@@ -108,6 +108,10 @@ describe("planning a migration of 300 screens", () => {
     const message = generationMessage(plan, choice);
     expect(message.startsWith(PLAN_INTRO)).toBe(true);
     for (const sha of [plan.base.sha, plan.tip.sha, plan.mergeBase]) expect(message).toContain(sha);
+    const source = plan.claims.find(c => c.text.includes("WorkshopScreen03"))?.sha;
+    expect(source).toBeDefined();
+    expect(message).toContain(`Commit ${source} by "Test"`);
+    expect(message).toContain("whyCommit");
     expect(message).toContain("  Answer: Missed. It should move too.");
     const left = message.slice(message.indexOf("Left open by the evidence"), message.indexOf("Other people's words"));
     expect(left).toContain("sideSlot");
@@ -248,6 +252,50 @@ describe("the guide and the route in a working copy", () => {
     "items/a-item/item.json": { text: JSON.stringify({ chapter: 1, title: "A", summary: "It does.", files: ["a.ts"], noEvidence: "Nothing can.", ...item }) },
   });
   const parse = (manifest: object, item?: object) => parseWorkingCopy(copy(manifest, item), ID);
+  it("accepts only full object ids alongside reasons attributed to commits", () => {
+    const why = "Keep offline drafts available.";
+    for (const whyCommit of ["HEAD", "-p", "a".repeat(12), "a".repeat(41), "a".repeat(40) + "\n"]) {
+      expect(parse({}, { why, whySource: "commit", whyCommit }).ok).toBe(false);
+    }
+    expect(parse({}, { why, whySource: "reviewer", whyCommit: "a".repeat(40) }).ok).toBe(false);
+    expect(parse({}, { why, whySource: "commit", whyCommit: "a".repeat(64) }).ok).toBe(true);
+    expect(parse({}, { why, whySource: "commit" }).ok).toBe(true);
+  });
+
+  it("only shows the original Git message when the citation belongs to the displayed comparison", async () => {
+    const project = makeReviewedRepo();
+    const other = project.sha("feature");
+    const message = "Leave offline drafts in place\n\nMoving the drafts first avoids losing a local edit.";
+    project.write("a.ts", "export const offline = true;\n");
+    const sha = project.commit(message);
+    project.write("b.ts", "export const next = 1;\n");
+    project.commit("Another change");
+    const bridge = new FakeBridge();
+    const server = await startServer({ home: tempDir("review-reasons-"), bridge, trackerMs: 0, log: () => {} });
+    open.push(server);
+    const { service } = server;
+    const review = data(await service.createReview({ path: project.root, title: "Drafts", base: "main", tip: "feature", instructions: "" })).review as ReviewId;
+    await until(() => bridge.started.length === 1, "the independent writer");
+    const input = (whyCommit: string) => ({
+      thread: bridge.started[0]!.thread, note: null,
+      files: copy({ review }, { why: "Keep edits safe.", whySource: "commit", whyCommit }),
+    });
+    for (const id of [project.sha("main"), "0".repeat(40)]) {
+      for (const result of [await service.validate(review, input(id)), await service.commit(review, input(id))]) {
+        expect(result).toMatchObject({ ok: false, error: { code: "validation_failed", issues: [{ pointer: "/whyCommit" }] } });
+      }
+    }
+    data(await service.commit(review, input(sha)));
+    const item = () => service.item(review, "a-item" as ItemId).then(data);
+    expect((await item()).reasonSource).toEqual({ sha, message, truncated: false });
+    git(project.root, "checkout", "-q", "--detach", other);
+    git(project.root, "branch", "-f", "feature", other);
+    await service.tick();
+    const historical = await item();
+    expect(historical.content.whyCommit).toBe(sha);
+    expect(historical.reasonSource).toBeNull();
+    expect(data(await service.commit(review, input(sha))).unchanged).toBe(1);
+  });
   const value = (manifest: object, item?: object) => {
     const parsed = parse(manifest, item);
     if (!parsed.ok) throw new Error(JSON.stringify(parsed.issues));

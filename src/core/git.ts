@@ -149,6 +149,33 @@ export class Git {
   readonly #ahead = new Cache<Promise<number>>();
   readonly #diffs = new Cache<Promise<string | null>>();
   readonly #texts = new Cache<Promise<string | null>>();
+  readonly #comparisonCommits = new Cache<Promise<ReadonlySet<string>>>();
+  readonly #messages = new Cache<Promise<string>>();
+
+  /** Match all the writer's citations against one comparison, including commits before the tip. */
+  comparisonCommits(repo: string, from: string, to: string): Promise<ReadonlySet<string>> {
+    return memo(this.#comparisonCommits, JSON.stringify([repo, from, to]), async () => {
+      const out = await run(repo, ["rev-list", `${from}..${to}`, "--"], 4 * 1024 * 1024);
+      if (out.code !== 0) throw new Error("Could not read the commits in this comparison.");
+      return new Set(out.stdout.split(/\r?\n/).filter(Boolean));
+    });
+  }
+
+  /** Never resolve a writer's reference as a Git expression or let it read outside this comparison. */
+  async reasonSource(repo: string, git: GitState, sha: string) {
+    if (git.kind !== "ok") return null;
+    try {
+      if (!(await this.comparisonCommits(repo, git.mergeBase, git.tipSha)).has(sha)) return null;
+      const message = await memo(this.#messages, JSON.stringify([repo, sha]), async () => {
+        const out = await run(repo, ["log", "-1", "--no-show-signature", "--no-notes", "--format=%B", sha, "--"], 1024 * 1024);
+        if (out.code !== 0) throw new Error("Could not read the commit message.");
+        return out.stdout.trim().slice(0, 4097);
+      });
+      return { sha, message: message.slice(0, 4096), truncated: message.length > 4096 };
+    } catch {
+      return null;
+    }
+  }
 
   /** The repo a folder is in, or null when it isn't in one. A worktree's folder answers with its repo's main checkout. */
   async repoOf(path: string): Promise<Repo | null> {

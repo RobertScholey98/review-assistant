@@ -185,6 +185,8 @@ async function previewPR(provider, url, state, checks) {
   await contains("[data-plan-claims]", "PR author");
   await contains("[data-claim-location]", OFFLINE + "#2");
   await contains("[data-plan-claims]", "Allow offline edits.");
+  check(provider + " identifies the earlier migration commit among PR claims",
+    (await find('[data-claim-commit="' + fixture.migration + '"]').innerText()).includes(fixture.migration.slice(0, 12)));
   const claim = plan.claims.find(c => c.at?.path === OFFLINE);
   check(provider + " keeps precise context for comments and earlier reviews", {
     author: claim?.byAuthor, thread: claim?.thread, line: claim?.at?.line, current: plan.source.verdicts?.[0].current,
@@ -197,6 +199,13 @@ async function planDialog(skip) {
   stage = "Inspect the linked worktree in the private New review dialog";
   await find("[data-new-review]").first().click();
   const plan = await inspect(() => find("[data-repo-path]").fill(fixture.repo));
+  await click("[data-plan-repeats] > summary");
+  await click("[data-repeat-example] > summary");
+  const repeated = await find("[data-repeat-example] ul").locator("li").allTextContents();
+  check("The repeated edit list includes each matching screen and excludes the three exceptions",
+    [repeated.length, new Set(repeated).size, [MISSED, OFFLINE, UNCERTAIN].filter(f => repeated.includes(f))], [297, 297, []]);
+  await shot("repeats", "Matching edits in the plan, with each individual file available");
+  await click("[data-plan-repeats] > summary");
   check("The selected linked checkout holds the migration branch", plan.project.path === fixture.repo && plan.project.root !== fixture.repo
     && plan.tipCheckout.path === fixture.repo && plan.checkout.holdsTip && await find("[data-tip]").innerText() === BRANCH && await find("[data-base]").innerText() === "main");
   await contains("[data-checkout]", "Selected worktree");
@@ -441,6 +450,12 @@ async function readReview(ui, id) {
       await find('[data-section="why"]').getAttribute("data-why-source"), file === OFFLINE ? "commit" : "inference");
     if (file === UNCERTAIN) await contains("[data-question]", "Should tracking keep unsaved edits");
     if (file === OFFLINE) {
+      await click("[data-reason-commit] summary");
+      const reason = await find("[data-reason-commit]").innerText();
+      check("The original Git message for the offline exception opens beside the rationale",
+        reason.includes(fixture.migration) && reason.includes("WorkshopScreen03 stays on the old store until its offline drafts are moved."));
+      await shot("reason", "Workshop’s rationale with the cited message from the migration commit");
+      await click("[data-reason-commit] summary");
       const sample = find("[data-unified-sample]");
       await sample.waitFor();
       const lines = await sample.innerText();

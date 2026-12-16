@@ -1053,6 +1053,7 @@ export class Reviews {
     const revision = history.find((r) => r.n === row.revision) ?? { n: row.revision, at: row.createdAt, thread: row.threadN, note: row.note };
     return ok({
       id: itemId,
+      ...(content.whyCommit ? { reasonSource: await this.#git.reasonSource(project.repoPath, live.git, content.whyCommit) } : {}),
       ...(this.privateRuntime && live.git.kind === "ok" && live.tipBlobs ? {
         locations: await locateEvidence(content, live.git.tipSha, live.tipBlobs, (blob) => this.#git.text(project.repoPath, blob)),
       } : {}),
@@ -2600,6 +2601,17 @@ export class Reviews {
     // The words describe the code the agent was looking at: its own branch for a worktree thread, else the tip.
     const branchSha = thread !== null && thread.mode === "worktree" && thread.branch !== null ? (live.heads.get(thread.branch) ?? null) : null;
     const describedAt = branchSha ?? (live.git.kind === "ok" ? live.git.tipSha : null);
+    // A pull after a rebase may still contain an old citation. Preserve it as
+    // historical evidence, but require every new one to be in this comparison.
+    const citations = copy.items.filter(i => i.content.whyCommit && i.content.whyCommit !== byId.get(i.id)?.content.whyCommit);
+    if (citations.length) {
+      if (live.git.kind !== "ok" || describedAt === null) return fail("git_unavailable", "Git must be available to check new citations in whyCommit.");
+      const commits = await this.#git.comparisonCommits(project.repoPath, live.git.mergeBase, describedAt).catch(() => null);
+      if (commits === null) return fail("git_unavailable", "Could not check the cited commits. Check the comparison or remove whyCommit.");
+      const invalid = citations.flatMap(i => !i.content.whyCommit || commits.has(i.content.whyCommit) ? [] :
+        [issue("invalid_item", "Cite a commit in the review comparison or remove whyCommit.", { file: `items/${i.id}/item.json`, pointer: "/whyCommit" })]);
+      if (invalid.length) return { ok: false, error: { code: "validation_failed", message: "Check the commit sources for these reasons.", issues: invalid } };
+    }
     let blobsAt: ReadonlyMap<string, string> | null = null;
     const changedPaths = new Set<string>(live.files.flatMap((f) => (f.from === null ? [f.path] : [f.path, f.from])));
     try {

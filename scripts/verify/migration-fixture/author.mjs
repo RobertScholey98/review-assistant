@@ -93,7 +93,7 @@ export function author(review, fixture, chapters, message, leaveGap) {
         title: `${name} reads its label from the shared form`,
         summary: "This screen passes its name to `useSettingsForm` and keeps the existing tab setting.",
       };
-      const intent = file !== MISSED ? {} : message.includes(answer)
+      const intent = file === OFFLINE ? { whyCommit: fixture.migration } : file !== MISSED ? {} : message.includes(answer)
         ? { whySource: "reviewer", why: "The reviewer says this screen should have moved too." }
         : { open: ["Should Reports also use the shared form?"] };
       const excerpts = edits.get(file).map((edit, i) => ({
