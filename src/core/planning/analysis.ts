@@ -8,7 +8,7 @@
 import { posix } from "node:path";
 import type { FileChange } from "../types";
 import { CSHARP, csharpUses, publicNames, readCSharp } from "./csharp";
-import type { PlanChapter, PlanClaim, PlanFact, PlanQuestion, SharedDependency } from "./types";
+import type { PlanChapter, PlanClaim, PlanFact, PlanQuestion, SameEdit, SharedDependency } from "./types";
 
 const SCRIPT = /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/;
 const PYTHON = /\.py$/;
@@ -40,6 +40,12 @@ const QUESTIONS_MAX = 4;
 const PATHS_SHOWN = 12;
 const MOVES_MAX = 6;
 const PACKAGE_MOVES_MAX = 4;
+/** Fewer files than this can make one edit by chance. */
+const SAME_EDIT_BY = 5;
+const SAME_EDITS_MAX = 3;
+/** An edit longer than this is a file's own, and isn't compared with the rest. */
+const EDIT_MAX = 20_000;
+const CALLERS_SHOWN = 6;
 
 type Kind = "code" | "tests" | "build" | "docs" | "generated";
 const kindOf = (path: string): Kind => (GENERATED.test(path) ? "generated" : TEST.test(path) ? "tests" : BUILD.test(path) ? "build" : DOCS.test(path) ? "docs" : "code");
@@ -144,8 +150,10 @@ export type AnalysisInput = {
   readonly before: AnalysisSide;
   readonly after: AnalysisSide;
   readonly claims: readonly PlanClaim[];
+  /** Each changed file's edits, as `PlanningGit.edits` reads them. Left out, no edit is said to repeat. */
+  readonly edits?: ReadonlyMap<string, readonly string[]>;
 };
-export type Analysis = { readonly facts: readonly PlanFact[]; readonly shared: readonly SharedDependency[]; readonly chapters: readonly PlanChapter[]; readonly questions: readonly PlanQuestion[] };
+export type Analysis = { readonly sameEdits?: readonly SameEdit[]; readonly facts: readonly PlanFact[]; readonly shared: readonly SharedDependency[]; readonly chapters: readonly PlanChapter[]; readonly questions: readonly PlanQuestion[] };
 
 /** Each file that changed code uses, with the changed files that use it. */
 function importers(side: AnalysisSide, resolver: Resolver): Map<string, Set<string>> {
@@ -188,16 +196,15 @@ export function analyse(input: AnalysisInput): Analysis {
   const before = importers(input.before, old);
   const after = importers(input.after, current);
   const change = new Map(files.map((file) => [file.path, file]));
-  /** A renamed consumer goes by its new path on both sides. */
   const now = new Map(files.flatMap((file) => (file.from === null ? [] : [[file.from, file.path] as const])));
-  const users = (side: ReadonlyMap<string, ReadonlySet<string>>, path: string): string[] => [...new Set([...(side.get(path) ?? [])].map((p) => now.get(p) ?? p))].filter((p) => kindOf(p) === "code").sort(byPath);
+  const [was, is] = [codeUsers(before, now), codeUsers(after, now)];
 
   const shared: SharedDependency[] = [];
-  for (const path of new Set([...before.keys(), ...after.keys()])) {
+  for (const path of new Set([...was.keys(), ...is.keys()])) {
     if (kindOf(path) !== "code") continue;
     const file = change.get(path);
     const removed = file?.status === "deleted";
-    const consumers = users(removed ? before : after, path);
+    const consumers = [...((removed ? was : is).get(path) ?? [])];
     if (consumers.length < SHARED_BY) continue;
     shared.push({ path, state: removed ? "removed" : file === undefined ? "existing" : file.status === "added" ? "introduced" : "modified", consumers });
   }
@@ -213,26 +220,31 @@ export function analyse(input: AnalysisInput): Analysis {
   });
   facts.push({ id: "files", text: `${plural(files.length, "file")} ${files.length === 1 ? "changes" : "change"}: ${statuses.join(", ")}.`, evidence: evidence(input.tipSha, files.map((f) => f.path)) });
   for (const { path, state, consumers } of shared) {
-    const said = { introduced: "is new here", modified: "changes here", existing: "doesn't change", removed: "is deleted" }[state];
+    const from = change.get(path)?.from;
+    const said = { introduced: "is new here", modified: from ? `is renamed here from ${from}` : "changes here", existing: "doesn't change", removed: "is deleted" }[state];
     const text = state === "removed" ? `${path} ${said}. ${consumers.length} of the changed files ${using(path).was} it before.` : `${path} ${said}, and ${consumers.length} of the changed files ${using(path).now} it.`;
     facts.push({ id: `shared:${path}`, text, evidence: evidence(state === "removed" ? input.baseSha : input.tipSha, consumers) });
   }
   /** Files that moved off something shared, which is what a migration looks like from outside. */
   const moves: PlanFact[] = [];
   const abandoned: string[] = [];
-  for (const path of before.keys()) {
-    const still = new Set(users(after, path));
-    const left = users(before, path).filter((user) => !still.has(user) && input.after.texts.has(user));
+  for (const [path, had] of was) {
+    const left = [...had].filter((user) => !is.get(path)?.has(user) && input.after.texts.has(user));
     if (left.length < SHARED_BY || kindOf(path) !== "code") continue;
-    const onto = shared.filter((dep) => dep.path !== path && dep.state !== "removed" && left.filter((user) => dep.consumers.includes(user) && !users(before, dep.path).includes(user)).length * 2 > left.length);
+    const onto = shared.filter((dep) => dep.path !== path && dep.state !== "removed" && left.filter((user) => is.get(dep.path)?.has(user) && !was.get(dep.path)?.has(user)).length * 2 > left.length);
     abandoned.push(path);
     moves.push({ id: `left:${path}`, text: `${plural(left.length, "changed file")} no longer ${left.length === 1 ? using(path).one : using(path).now} ${path}${onto.length === 0 ? "" : `, and most now ${using(path).now} ${listed(onto.map((dep) => dep.path))}`}.`, evidence: evidence(input.tipSha, left) });
   }
   facts.push(...moves.sort((a, b) => b.evidence.total - a.evidence.total).slice(0, MOVES_MAX));
-  facts.push(...packageMoves(packages(input.before, old), packages(input.after, current), users, input).map((move) => ({ ...move, evidence: evidence(input.tipSha, move.paths) })).map(({ paths: _paths, ...fact }) => fact));
+  facts.push(...packageMoves(codeUsers(packages(input.before, old), now, false), codeUsers(packages(input.after, current), now, false), input).map((move) => ({ ...move, evidence: evidence(input.tipSha, move.paths) })).map(({ paths: _paths, ...fact }) => fact));
+  const sameEdits = sameEditsOf(files, input.edits ?? new Map());
+  for (const { typical, files: same, near } of sameEdits) {
+    facts.push({ id: `same-edit:${typical}`, text: `${same.length} changed files make the same edit, line for line once the names each takes from its own path are set aside. One is ${typical}.`, evidence: evidence(input.tipSha, same) });
+    if (near.length > 0) facts.push({ id: `edit-differs:${typical}`, text: `${plural(near.length, "changed file")} ${near.length === 1 ? "makes" : "make"} most of the edit in ${typical} and ${near.length === 1 ? "differs" : "differ"} in the rest: ${listed(near, CALLERS_SHOWN)}.`, evidence: evidence(input.tipSha, near) });
+  }
   const tests = files.filter((file) => kindOf(file.path) === "tests" && file.status !== "deleted").map((file) => file.path);
   if (files.some((file) => kindOf(file.path) === "code")) {
-    facts.push({ id: "tests", text: tests.length === 0 ? "No test file changes." : `${plural(tests.length, "test file")} ${tests.length === 1 ? "changes" : "change"}. Nothing here says they ran.`, evidence: evidence(input.tipSha, tests) });
+    facts.push({ id: "tests", text: tests.length === 0 ? "No test file changes." : `${plural(tests.length, "test file")} ${tests.length === 1 ? "changes" : "change"}. Nothing here says ${tests.length === 1 ? "it" : "they"} ran.`, evidence: evidence(input.tipSha, tests) });
   }
   const binary = files.filter((file) => file.binary).map((file) => file.path);
   if (binary.length > 0) facts.push({ id: "binary", text: `${plural(binary.length, "changed file")} ${binary.length === 1 ? "is" : "are"} binary, so no diff shows what changed.`, evidence: evidence(input.tipSha, binary) });
@@ -243,23 +255,139 @@ export function analyse(input: AnalysisInput): Analysis {
   const unread = files.filter((file) => kindOf(file.path) === "code" && CODE.test(file.path) && !canRead(file.path)).map((file) => file.path);
   if (unread.length >= SHARED_BY) facts.push({ id: "unread-language", text: `What ${unread.length} changed ${listed([...new Set(unread.map((path) => posix.extname(path)))].sort(byPath), 6)} files use isn't worked out, so code they share may be missing here.`, evidence: evidence(input.tipSha, unread) });
 
-  return { facts, shared, chapters: chaptersOf(files, shared, abandoned, after), questions: questionsOf(input, shared, before, after) };
+  return {
+    facts,
+    shared,
+    ...(sameEdits.length === 0 ? {} : { sameEdits: sameEdits.map(({ typical, files: same }) => ({ typical, files: same })) }),
+    chapters: chaptersOf(files, shared, abandoned, after),
+    questions: questionsOf(input, shared, was, before, after),
+  };
 }
 
-type Users = (side: ReadonlyMap<string, ReadonlySet<string>>, name: string) => string[];
+/** The changed code among the users of each file, in path order, with both by the path they have at the tip. So a rename is no move. */
+function codeUsers(side: ReadonlyMap<string, ReadonlySet<string>>, now: ReadonlyMap<string, string>, paths = true): Map<string, Set<string>> {
+  const found = new Map<string, Set<string>>();
+  for (const [name, by] of side) {
+    const at = (paths ? now.get(name) : undefined) ?? name;
+    found.set(at, new Set([...(found.get(at) ?? []), ...[...by].map((path) => now.get(path) ?? path).filter((path) => kindOf(path) === "code")].sort(byPath)));
+  }
+  return found;
+}
+
 /** Packages and namespaces several files leave, with what most of those files take up instead. */
-function packageMoves(before: ReadonlyMap<string, ReadonlySet<string>>, after: ReadonlyMap<string, ReadonlySet<string>>, users: Users, input: AnalysisInput): { readonly id: string; readonly text: string; readonly paths: readonly string[] }[] {
-  const gained = [...after.keys()].map((name) => {
-    const was = new Set(users(before, name));
-    return { name, by: new Set(users(after, name).filter((path) => !was.has(path))) };
-  }).filter((each) => each.by.size >= SHARED_BY);
-  return [...before.keys()].flatMap((name) => {
-    const still = new Set(users(after, name));
-    const left = users(before, name).filter((path) => !still.has(path) && input.after.texts.has(path));
+function packageMoves(before: ReadonlyMap<string, ReadonlySet<string>>, after: ReadonlyMap<string, ReadonlySet<string>>, input: AnalysisInput): { readonly id: string; readonly text: string; readonly paths: readonly string[] }[] {
+  const gained = [...after].map(([name, by]) => ({ name, by: new Set([...by].filter((path) => !before.get(name)?.has(path))) })).filter((each) => each.by.size >= SHARED_BY);
+  return [...before].flatMap(([name, by]) => {
+    const left = [...by].filter((path) => !after.get(name)?.has(path) && input.after.texts.has(path));
     if (left.length < SHARED_BY) return [];
     const onto = gained.filter((each) => left.filter((path) => each.by.has(path)).length * 2 > left.length).map((each) => each.name);
     return [{ id: `package:${name}`, text: `${left.length} changed files no longer import ${name}${onto.length === 0 ? "" : `, and most now import ${listed(onto)}`}.`, paths: left }];
   }).sort((a, b) => b.paths.length - a.paths.length || byPath(a.id, b.id)).slice(0, PACKAGE_MOVES_MAX);
+}
+
+// ---- edits that repeat ----
+
+/**
+ * Finds the names a file takes from its own path, however they are cased or joined: `OrderList`, `order-list` and, for its
+ * folder, `Orders` or `order`. A folder named for a kind of file is no name of the file's own.
+ */
+function ownNames(path: string): { readonly find: RegExp; readonly stem: RegExp } | null {
+  const words = (name: string): string[] => name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").split(/[^A-Za-z0-9]+/).filter((word) => word !== "");
+  const stem = words(stemOf(path)).join("[-_ ]?");
+  const folder = posix.basename(posix.dirname(path));
+  const area = LAYER.test(folder) || folder.length < 3 ? "" : words(folder).join("[-_ ]?").replace(/ies$/i, "(?:ies|y)").replace(/(?<!s)s$/i, "s?");
+  const parts = [stem, area].filter((part) => part.length >= 3);
+  return parts.length === 0 ? null : { find: new RegExp(parts.join("|"), "gi"), stem: new RegExp(`^(?:${stem})$`, "i") };
+}
+
+/** An edit with the file's own names set aside. A name counts only as whole words, so `useRef` in `users/` stays as it is. */
+function plainEdit(path: string, edit: string): string {
+  const names = ownNames(path);
+  if (names === null) return edit;
+  return edit.replace(names.find, (found, at: number) => {
+    const [before = "", after = ""] = [edit[at - 1], edit[at + found.length]];
+    const starts = !/[A-Za-z]/.test(before) || (/[a-z]/.test(before) && /[A-Z]/.test(found[0]!));
+    const ends = !/[a-z]/.test(after) && !(/\d$/.test(found) && /\d/.test(after));
+    return !starts || !ends ? found : names.stem.test(found) ? "\u0001" : "\u0002";
+  });
+}
+
+/** Edits several files make alike, and for each the files that make most of it and something else, or leave some of it out. */
+function sameEditsOf(files: readonly FileChange[], edits: ReadonlyMap<string, readonly string[]>): (SameEdit & { readonly near: readonly string[] })[] {
+  const plain = files.flatMap((file) => {
+    const edit = edits.get(file.path)?.join("\n@@\n");
+    return edit === undefined || edit.length > EDIT_MAX || (file.status !== "modified" && file.status !== "renamed") || kindOf(file.path) !== "code" ? [] : [{ path: file.path, edit: plainEdit(file.path, edit) }];
+  });
+  const groups = [...groupBy(plain, (each) => each.edit)].filter(([, same]) => same.length >= SAME_EDIT_BY).sort(([, a], [, b]) => b.length - a.length).slice(0, SAME_EDITS_MAX);
+  const linesOf = (edit: string): Set<string> => new Set(edit.split("\n").filter((line) => /\w/.test(line)));
+  const found = groups.map(([edit, same]) => ({ typical: same[0]!.path, files: same.map((each) => each.path), lines: linesOf(edit), near: [] as string[] }));
+  const grouped = new Set(found.flatMap((group) => group.files));
+  for (const { path, edit } of groups.length === 0 ? [] : plain) {
+    if (grouped.has(path)) continue;
+    const lines = linesOf(edit);
+    const part = (group: (typeof found)[number]): number => [...group.lines].filter((line) => lines.has(line)).length / group.lines.size;
+    const nearest = found.reduce((best, group) => (part(group) > part(best) ? group : best));
+    if (part(nearest) > 0.5) nearest.near.push(path);
+  }
+  return found;
+}
+
+// ---- what the change leaves behind ----
+
+/** Something at the base that the tip no longer has: names out of a file, or the whole file. `path` is the file's at the base. */
+type Gone = { readonly path: string; readonly names: readonly string[] | null; readonly moved: string | null };
+
+/** What unchanged files could still rely on, and the words that would be in one that does. */
+export function goneFrom({ files, before, after }: AnalysisInput): { readonly gone: readonly Gone[]; readonly words: readonly string[] } {
+  const there = new Set(after.paths);
+  const types = new Set([...after.texts].flatMap(([path, text]) => (CSHARP.test(path) ? [...readCSharp(path, text).types.keys()] : [])));
+  const gone = files.flatMap((file): Gone[] => {
+    const path = file.from ?? file.path;
+    const text = before.texts.get(path);
+    if (text === undefined || file.status === "added") return [];
+    const current = file.status === "deleted" ? undefined : after.texts.get(file.path);
+    // C# finds a type by its name and not by its file, so a file that moves with its types leaves nobody behind.
+    if (CSHARP.test(path)) {
+      const names = file.status === "deleted" ? [...readCSharp(path, text).types.keys()].filter((name) => !types.has(name)) : current === undefined ? [] : droppedNames(path, text, current).filter((name) => !types.has(name));
+      return names.length === 0 ? [] : [{ path, names, moved: null }];
+    }
+    if (!there.has(path)) return [{ path, names: null, moved: file.status === "renamed" ? file.path : null }];
+    const names = current === undefined ? [] : droppedNames(path, text, current);
+    return names.length === 0 ? [] : [{ path, names, moved: null }];
+  });
+  return { gone, words: [...new Set(gone.flatMap(({ path, names }) => names ?? [posix.basename(withoutExt(path).replace(/\/(?:index|__init__)$/, ""))]))] };
+}
+
+/** The unchanged files among `outside` that still use what went, found the same way as shared code is. */
+export function leftBehind({ files, before, after, tipSha }: AnalysisInput, gone: readonly Gone[], outside: ReadonlyMap<string, string>): PlanFact[] {
+  const [old, current] = [new Resolver(before.paths), new Resolver(after.paths)];
+  const users = importers({ paths: before.paths, texts: outside, around: new Map([...(before.around ?? []), ...before.texts]) }, old);
+  const now = new Map(files.map((file) => [file.from ?? file.path, file.path]));
+  const facts = gone.flatMap(({ path, names, moved }): PlanFact[] => {
+    const still = [...(users.get(path) ?? [])].filter((user) => {
+      const text = outside.get(user) ?? "";
+      if (names !== null) return names.some((name) => wordIn(text, name));
+      return specifiers(user, text).some((specifier) => old.resolve(user, specifier) === path && current.resolve(user, specifier) === null);
+    }).sort(byPath);
+    if (still.length === 0) return [];
+    const one = still.length === 1;
+    const left = names?.filter((name) => still.some((user) => wordIn(outside.get(user) ?? "", name)));
+    const what = left === undefined ? `${one ? using(path).one : using(path).now} ${path}, which ${moved === null ? "is deleted" : `is now ${moved}`}` : `${one ? "names" : "name"} ${listed(left)}, which ${now.get(path) ?? path} no longer ${CSHARP.test(path) ? "has" : "exports"}`;
+    return [{ id: `left-behind:${path}`, text: `${plural(still.length, "unchanged file")} still ${what}: ${listed(still, CALLERS_SHOWN)}.`, evidence: { sha: tipSha, paths: still.slice(0, PATHS_SHOWN), total: still.length } }];
+  }).sort((a, b) => b.evidence.total - a.evidence.total || byPath(a.id, b.id));
+  const rest = facts.slice(MOVES_MAX);
+  if (rest.length === 0) return facts;
+  return [...facts.slice(0, MOVES_MAX), { id: "left-behind", text: `Unchanged files still use ${rest.length} more files that this change removes, renames or takes a name out of.`, evidence: { sha: tipSha, paths: rest.map((fact) => fact.id.slice("left-behind:".length)).slice(0, PATHS_SHOWN), total: rest.length } }];
+}
+
+const wordIn = (text: string, word: string): boolean => new RegExp(`(?<![\\w$])${word.replace(/\$/g, "\\$&")}(?![\\w$])`).test(text);
+
+/** The names other files could use that one version of a file has and the next doesn't. `export *` passes on names this can't see, so then there are none. */
+function droppedNames(path: string, old: string, current: string): string[] {
+  if (/\bexport\s*\*/.test(old + current)) return [];
+  const names = (text: string): Set<string> => (CSHARP.test(path) ? publicNames(path, text) : canImport(path) && !PYTHON.test(path) ? exportsOf(text) : new Set());
+  const left = names(current);
+  return [...names(old)].filter((name) => !left.has(name));
 }
 
 // ---- questions ----
@@ -271,7 +399,7 @@ const namedIn = (claims: readonly PlanClaim[], path: string): boolean => {
   return claims.some(({ text }) => text.includes(path) || (distinct && new RegExp(`(?<![\\w-])${stem.replace(/[$^*+?.()|[\]{}\\]/g, "\\$&")}(?![\\w-])`, "i").test(text)));
 };
 
-function questionsOf(input: AnalysisInput, shared: readonly SharedDependency[], before: ReadonlyMap<string, ReadonlySet<string>>, after: ReadonlyMap<string, ReadonlySet<string>>): PlanQuestion[] {
+function questionsOf(input: AnalysisInput, shared: readonly SharedDependency[], was: ReadonlyMap<string, ReadonlySet<string>>, before: ReadonlyMap<string, ReadonlySet<string>>, after: ReadonlyMap<string, ReadonlySet<string>>): PlanQuestion[] {
   const { files, claims } = input;
   const code = files.filter((file) => kindOf(file.path) === "code");
   const open = (paths: readonly string[]): string[] => paths.filter((path) => !namedIn(claims, path));
@@ -287,14 +415,15 @@ function questionsOf(input: AnalysisInput, shared: readonly SharedDependency[], 
   // A few files left out of a pattern their neighbours all follow.
   for (const dep of shared) {
     if (dep.state === "removed" || dep.consumers.length < 5) continue;
-    const moved = dep.consumers.filter((path) => !before.get(dep.path)?.has(path)).length;
+    const moved = dep.consumers.filter((path) => !was.get(dep.path)?.has(path)).length;
+    const uses = new Set(dep.consumers);
     if (dep.state === "existing" && moved * 2 < dep.consumers.length) continue;
     const root = commonFolder(dep.consumers);
     const shape = (path: string): string => `${path.split("/").length}|${posix.extname(path)}`;
     const shapes = new Set(dep.consumers.map(shape));
     const names = new Set(dep.consumers.map((path) => posix.basename(path)));
     const peers = code.filter((file) => file.path !== dep.path && file.status !== "deleted" && input.after.texts.has(file.path) && file.path.startsWith(root) && shapes.has(shape(file.path)) && (names.size > dep.consumers.length / 5 || names.has(posix.basename(file.path))));
-    const without = peers.map((file) => file.path).filter((path) => !dep.consumers.includes(path) && !shared.some((other) => other.path === path));
+    const without = peers.map((file) => file.path).filter((path) => !uses.has(path) && !shared.some((other) => other.path === path));
     if (without.length === 0 || without.length > Math.max(3, peers.length / 10)) continue;
     const left = open(without);
     if (left.length === 0) continue;
@@ -312,11 +441,8 @@ function questionsOf(input: AnalysisInput, shared: readonly SharedDependency[], 
     if (dep.state !== "modified") continue;
     const from = files.find((file) => file.path === dep.path)?.from ?? dep.path;
     const [old, current] = [input.before.texts.get(from), input.after.texts.get(dep.path)];
-    // `export *` passes on names this can't see, so nothing is said of a file that has one.
-    if (old === undefined || current === undefined || /\bexport\s*\*/.test(old + current)) continue;
-    const names = (text: string): Set<string> => (CSHARP.test(dep.path) ? publicNames(dep.path, text) : exportsOf(text));
-    const left = names(current);
-    const gone = [...names(old)].filter((name) => !left.has(name) && !claims.some((claim) => claim.text.includes(name)));
+    if (old === undefined || current === undefined) continue;
+    const gone = droppedNames(dep.path, old, current).filter((name) => !claims.some((claim) => claim.text.includes(name)));
     if (gone.length === 0) continue;
     ask({ id: `exports:${dep.path}`, text: `${dep.path} no longer ${CSHARP.test(dep.path) ? "has the public" : "exports"} ${listed(gone)}. Must anything outside this change still work with ${gone.length === 1 ? "it" : "them"}?`, why: `The names are there at ${input.baseSha.slice(0, 8)} and not at ${input.tipSha.slice(0, 8)}, and ${dep.consumers.length} changed files ${using(dep.path).now} this file.`, paths: [dep.path], options: ["Yes, keep old callers working", "No, every caller is updated", "Not sure"] });
   }
@@ -336,7 +462,11 @@ function questionsOf(input: AnalysisInput, shared: readonly SharedDependency[], 
   const apart = open([...areas.values()].filter((area) => area.length <= 2).flat().map((file) => file.path).filter((path) => canImport(path) && !linked.has(path) && !usesShared.has(path) && !gone.includes(path)));
   if (code.length >= 10 && apart.length > 0 && apart.length <= 3) ask({ id: "unrelated", text: `${listed(apart)} ${apart.length === 1 ? "has" : "have"} no link to the rest of the change. Does ${apart.length === 1 ? "it" : "each"} belong in this review?`, why: `No import joins ${apart.length === 1 ? "it" : "them"} to another changed file, and nothing written about the change names ${apart.length === 1 ? "it" : "them"}.`, paths: apart, options: ["Yes, it belongs", "No, it slipped in", "Not sure"] });
 
-  return questions.slice(0, QUESTIONS_MAX);
+  // One kind of question can repeat for every shared file, and mustn't push out the only one of another kind.
+  const kinds = groupBy(questions, (question) => question.id.replace(/:.*$/s, ""));
+  const turn = (question: PlanQuestion): number => [...kinds.values()].find((kind) => kind.includes(question))!.indexOf(question);
+  const chosen = new Set([...questions].sort((a, b) => turn(a) - turn(b)).slice(0, QUESTIONS_MAX));
+  return questions.filter((question) => chosen.has(question));
 }
 
 // ---- chapters ----

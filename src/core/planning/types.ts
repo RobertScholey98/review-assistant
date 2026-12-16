@@ -110,6 +110,8 @@ export type PlanClaim = {
   readonly text: string;
   readonly url: string | null;
   readonly truncated: boolean;
+  /** The commit that says it, for a commit's own message. */
+  readonly sha?: string;
   readonly at?: CommentPlace;
   readonly thread?: ThreadState;
   /** The pull request's own author said it, which is where a decision about the change is usually explained. */
@@ -123,6 +125,9 @@ export type SharedDependency = {
   /** The changed files that import it at the tip, or at the base for a removed one. */
   readonly consumers: readonly string[];
 };
+
+/** Changed files whose edits read the same, line for line, once the names each takes from its own path are set aside. */
+export type SameEdit = { readonly typical: string; readonly files: readonly string[] };
 
 export type PlanChapter = {
   /** Stable while the comparison is, so a choice can name it. */
@@ -180,6 +185,8 @@ export type Plan = {
   readonly facts: readonly PlanFact[];
   readonly claims: readonly PlanClaim[];
   readonly shared: readonly SharedDependency[];
+  /** Left out when no edit repeats. */
+  readonly sameEdits?: readonly SameEdit[];
   readonly chapters: readonly PlanChapter[];
   readonly questions: readonly PlanQuestion[];
   readonly notes: readonly PlanNote[];
@@ -271,7 +278,12 @@ export interface SourceAdapter {
 }
 
 /** Everything outside the repository, for a test to replace. */
-export type PlanOptions = { readonly runTool?: RunHostTool; readonly adapters?: readonly SourceAdapter[] };
+export type PlanOptions = {
+  readonly runTool?: RunHostTool;
+  readonly adapters?: readonly SourceAdapter[];
+  /** Where a host's tool may be installed, for a PATH that is only the system's. Defaults to this machine's own places. */
+  readonly installs?: readonly string[];
+};
 
 // ---- what the writer leaves: review.json's `guide`, and an item's `route` ----
 

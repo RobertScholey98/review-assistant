@@ -115,6 +115,8 @@ describe("planning a change across layers and languages", () => {
     expect(message).toContain("Files that make the same move still differ.");
     expect(message).toContain("One item can hold every generated file.");
     expect(message).toContain(`- ${CONTEXT}: introduced, used by 11 changed files`);
+    // The controller, the entity and the test are named one by one below it, so only the handler in a whole folder is named here.
+    expect(message).toContain(`   - 3 make the edit in src/Fleet.Application/Customers/CreateCustomerHandler.cs, 3 the edit in web/src/features/customers/Detail.tsx. Of the files listed together, not ${HELD_BACK}\n`);
     const small = makeRepo();
     small.write("a.ts", "export const a = 1;\n");
     small.commit("base");
