@@ -1,24 +1,60 @@
-/* Keep Close beside the name when the layout switch needs its own row. */
-[data-viewer="diff"] [data-viewer-head] {
+/* Give the actual file name first claim on the available width. The folder
+   shrinks from its left edge before the file loses any characters. */
+[data-source-dir] {
+  direction: rtl;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+[data-source-stem] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  max-width: 100%;
+}
+[data-source-name]:has([data-source-stem] + bdi) [data-source-stem] {
+  max-width: calc(100% - 8ch);
+}
+[data-viewer="diff"] [data-viewer-head], [data-viewer-tabs] {
   container-type: inline-size;
 }
-@container (max-width: 700px) {
-  [data-file-layouts] {
+[data-short-layout], [data-change-keys] kbd:last-child { display: none; }
+@container (max-width: 48rem) {
+  [data-file-layouts]:has([data-viewer-layout]) {
     order: 1;
     flex-basis: 100%;
   }
+  [data-file-layouts] [data-viewer-plain] { margin-left: auto; }
 }
-@container (max-width: 420px) {
-  [data-file-layouts] [data-viewer-plain] span {
-    display: none;
+@container (max-width: 26rem) {
+  [data-copy-draft] span, [data-back-label], [data-preview-label],
+  [data-file-layouts] [data-viewer-plain] span,
+  [data-wide-layout], [data-change-word] { display: none; }
+  [data-short-layout] { display: inline; }
+  [data-change-keys] [data-slot=kbd] { font-size: var(--text-2xs); }
+  [data-change-nav] :is([data-approve-file], [data-edit-source]) svg { display: none; }
+  [data-viewer-tabs] [data-slot=tab] { max-width: 50cqi; }
+}
+@container (max-width: 22rem) {
+  [data-change-keys] kbd:first-child { display: none; }
+  [data-change-keys] kbd:last-child { display: inline-flex; }
+  [data-change-nav]:has([data-edit-source]) { column-gap: 2px; }
+}
+@container (max-width: 40rem) {
+  [data-inspection="split"] .grid-split { min-width: 0; }
+  [data-inspection="split"] [data-side] { padding-inline: 4px; }
+  [data-inspection="split"] [data-line-number] {
+    min-width: 2.5ch;
+    padding-inline: 4px;
   }
+  [data-inspection] [data-block] > div > button:first-child { flex-basis: 0; }
 }
 
 /* Code can pan underneath these controls. The scrollport excludes classic scrollbars,
    unlike the query container. Leave room inside both edges for keyboard focus. */
-[data-inspection="split"] {
-  min-width: var(--spacing-dialog);
-}
 [data-viewer-body] [data-inspection] > [data-no-dive],
 [data-viewer-body] [data-inspection] [data-block] {
   width: var(--inspection-width, 100%);
@@ -38,7 +74,7 @@
 }
 
 /* Copy only code when a selection crosses a block or hunk boundary. */
-[data-diff] [data-no-dive], [data-inspection] > [data-no-dive] {
+[data-diff] [data-no-dive], [data-inspection] > [data-no-dive]:not([data-file-metadata]) {
   user-select: none;
 }
 [data-plain-source] [data-source-line] {
@@ -61,4 +97,66 @@
 }
 [data-source-line] mark {
   box-shadow: inset 0 -2px var(--accent);
+}
+
+/* Use the same line box for the native control and the non-interactive paint layer.
+   A whole CSS pixel avoids cumulative drift on long files at larger text sizes. */
+[data-code-input] {
+  --gutter: round(up, 4ch + 16px, 1px);
+  line-height: round(nearest, 1.6em, 1px);
+  font-variant-ligatures: none;
+}
+[data-code-input]:has([data-large=true]) { --gutter: round(up, 7ch + 16px, 1px); }
+[data-code-input]:has(textarea:focus-visible) {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+[data-edit-layer], [data-code-input] textarea {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  padding-block: 8px;
+  font: inherit;
+  font-variant-ligatures: none;
+  tab-size: 2;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+[data-code-input] textarea {
+  left: var(--gutter);
+  width: calc(100% - var(--gutter));
+  height: 100%;
+  background: transparent;
+  caret-color: var(--fg);
+}
+[data-edit-code], [data-code-input] textarea { padding-right: 8px; }
+[data-edit-layer] {
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+[data-edit-line] {
+  display: grid;
+  grid-template-columns: var(--gutter) minmax(0, 1fr);
+}
+[data-edit-number], [data-edit-layer][data-large=true] {
+  width: var(--gutter);
+  max-width: var(--gutter);
+  padding-right: 12px;
+  background: var(--card);
+  color: var(--fg-muted);
+  text-align: right;
+}
+[data-edit-number] { position: sticky; left: 0; }
+[data-code-input][data-wrap=true] :is(textarea, [data-edit-code]) {
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+[data-coloured=false] [data-edit-code] { visibility: hidden; }
+@media (forced-colors: none) {
+  [data-code-input][data-coloured=true] textarea { color: transparent; }
+  [data-code-input] textarea::selection { color: HighlightText; background: Highlight; }
+}
+@media (forced-colors: active) {
+  [data-edit-code] { visibility: hidden; }
 }

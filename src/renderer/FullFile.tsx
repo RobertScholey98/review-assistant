@@ -1,10 +1,13 @@
 import { Check, ChevronDown, ChevronUp, Pencil } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Kbd } from "@/components/ui/kbd";
 import { Hint } from "@/components/ui/tooltip";
 import type { FileChange, ItemView, ReviewId } from "../core/types";
 import { DIFF_CAP, type DiffRow } from "./diff";
 import { Split, Unified } from "./DiffView";
+import { FileDetails } from "./inspection/FileDetails";
+import { modifier } from "./inspection/identity";
 import { Block, type ItemActions } from "./inspection/Block";
 import { comparison, coverage, editLine, initialLocation, inspectionWindow, metadataFor, purposes, type InspectionDiff, type Layout } from "./inspection/model";
 import { reveal, savePosition, useInspectionViewport, type Positions } from "./inspection/position";
@@ -13,7 +16,7 @@ import { Prose } from "./page";
 import { useReading } from "./readingState";
 import "./inspection/inspection.css";
 
-type Props = Pick<InspectionDiff, "path" | "text" | "metadata" | "fingerprint" | "annotations" | "changedSinceApproval" | "focusBlock"> & ItemActions & {
+type Props = Pick<InspectionDiff, "path" | "text" | "objects" | "metadata" | "fingerprint" | "annotations" | "changedSinceApproval" | "focusBlock"> & ItemActions & {
   item: ItemView | null;
   wrap: boolean;
   positions: Positions;
@@ -27,6 +30,7 @@ type Props = Pick<InspectionDiff, "path" | "text" | "metadata" | "fingerprint" |
   reviewId?: ReviewId;
   onEdit?: (line: number) => void;
   onCompare?: () => void;
+  onConflict?: () => void;
   draft?: boolean;
 };
 
@@ -42,8 +46,8 @@ function NoText({ change }: { change?: FileChange | null }) {
 
 /** The comparison owns its decisions and position. Only the rows below the controls vary by layout. */
 export function FullFile({
-  text, path, fingerprint, annotations, changedSinceApproval, focusBlock, focusLine, retained, item, wrap, positions, positionKey,
-  layout = "file", from = "", to = "", change, metadata = metadataFor(change), reviewId, onItem, onApproveItem, onEdit, onCompare, draft,
+  text, path, objects, fingerprint, annotations, changedSinceApproval, focusBlock, focusLine, retained, item, wrap, positions, positionKey,
+  layout = "file", from = "", to = "", change, metadata = metadataFor(change), reviewId, onItem, onApproveItem, onEdit, onCompare, onConflict, draft,
 }: Props) {
   const reading = useReading();
   const scope = reviewId ?? positionKey;
@@ -108,7 +112,7 @@ export function FullFile({
     remember();
     body.addEventListener("scroll", remember);
     const keys = (event: KeyboardEvent) => {
-      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.defaultPrevented) return;
+      if (event.isComposing || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.defaultPrevented) return;
       if (event.target instanceof Element && event.target.closest("textarea,input,select,[contenteditable],[data-dive-chat],[data-chain-box]")) return;
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
       event.preventDefault();
@@ -136,7 +140,11 @@ export function FullFile({
   const toggle = (i?: number) => {
     if (!fingerprint || busy) return;
     if (i !== undefined) setIndex(i);
-    void decide(() => reading.save({ kind: "file", path, fingerprint, value: marks.toggle(i) }));
+    void decide(async () => {
+      const saved = await reading.save({ kind: "file", path, fingerprint, ...marks.decision(i) });
+      if (!saved) onConflict?.();
+      return saved;
+    });
   };
   const marker = (row: DiffRow) => {
     const i = markers.get(row);
@@ -157,18 +165,22 @@ export function FullFile({
     <div ref={file} className={layout !== "split" && !wrap && text ? "w-max min-w-full" : undefined} data-diff-view data-inspection={text ? layout : "metadata"} data-full-file={layout === "file" ? "" : undefined}>
       <div className="sticky top-0 left-0 z-sticky border-b border-border bg-card text-xs" data-no-dive data-inspection-controls>
         {initial.line && <span role="status" className="sr-only">Showing line {initial.line} in {path}</span>}
-        <div className="flex flex-wrap items-center gap-1 px-2 py-1.5">
+        <div className="flex flex-wrap items-center gap-1 px-2 py-1" data-change-nav>
           {blocks.length > 0 && (
             <>
-              <Hint label="Previous change" shortcut="Alt ↑" side="bottom">
+              <Hint label="Previous change" shortcut={modifier + " ↑"} side="bottom">
                 <Button size="icon-xs" variant="ghost" aria-label="Previous change" aria-keyshortcuts="Alt+ArrowUp" disabled={index === 0} onClick={() => jump(index - 1)}><ChevronUp aria-hidden /></Button>
               </Hint>
-              <Hint label="Next change" shortcut="Alt ↓" side="bottom">
+              <Hint label="Next change" shortcut={modifier + " ↓"} side="bottom">
                 <Button size="icon-xs" variant="ghost" aria-label="Next change" aria-keyshortcuts="Alt+ArrowDown" disabled={index + 1 >= blocks.length} onClick={() => jump(index + 1)}><ChevronDown aria-hidden /></Button>
               </Hint>
+              {blocks.length > 1 && <span data-change-keys>
+                <Kbd>{modifier + " ↑ ↓"}</Kbd>
+                <Kbd>{(modifier === "Option" ? "⌥" : "Alt") + " ↑↓"}</Kbd>
+              </span>}
               {blocks[index] && (blocks[index].start < start || blocks[index].start >= end) ? (
                 <Button size="xs" variant="ghost" onClick={() => jump(index)}>Go to change {index + 1} / {blocks.length}</Button>
-              ) : <span className="text-fg-muted tabular-nums" aria-live="polite">Change {index + 1} / {blocks.length}</span>}
+              ) : <span className="text-fg-muted tabular-nums" aria-live="polite"><span data-change-word>Change </span>{index + 1} / {blocks.length}</span>}
             </>
           )}
           <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
@@ -183,16 +195,16 @@ export function FullFile({
             )}
           </div>
         </div>
-        {metadata.length > 0 && (
-          <div data-file-metadata className="grid gap-0.5 px-3 pb-2 wrap-anywhere">
-            {metadata.map((label) => <p key={label} className="font-mono">{label}</p>)}
-            {fingerprint && !marks.all && blocks.length > 0 && <p className="text-fg-muted">Approve the file to include these changes.</p>}
-          </div>
+        {metadata.length > 0 && fingerprint && !marks.all && (
+          <p data-metadata-pending className="px-3 pb-1.5 text-fg-muted">
+            {blocks.length > 0 && <>{marks.approved}/{blocks.length} text {blocks.length === 1 ? "block" : "blocks"} approved · </>}
+            <span className="text-warning">Metadata pending</span> · Approve file to include it
+          </p>
         )}
         {stale && (
           <p className="px-3 pb-2 text-warning" role="status">
             <span>This file changed. Review it again.</span>
-            {marks.approved > 0 && <> {marks.approved} of {blocks.length} changes approved.</>}
+            {!metadata.length && marks.approved > 0 && <> {marks.approved} of {blocks.length} text blocks approved.</>}
             {onCompare && <Button size="xs" variant="ghost" onClick={onCompare} data-changes-since>Changes since approval</Button>}
           </p>
         )}
@@ -204,6 +216,7 @@ export function FullFile({
           </div>
         )}
       </div>
+      <FileDetails path={path} change={change} objects={objects} metadata={metadata} />
       {note && <details className="sticky left-0 border-b border-border px-3 py-2 text-sm" data-no-dive><summary className="cursor-pointer font-medium text-accent">Why this file changed</summary><Prose text={note} /></details>}
       {text === null || rows.length === 0 ? <NoText change={change} /> : (
         <div className="tab-2 min-w-full bg-card font-mono text-xs/relaxed">
