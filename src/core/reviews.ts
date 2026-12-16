@@ -12,6 +12,8 @@ import type { SessionControl } from "./bridge/session";
 import { Asks } from "./asks";
 import { Conversations, type Said } from "./learning/conversation";
 import { Learn } from "./learning/learn";
+import type { Starter } from "./learning/session";
+import { SourceCache } from "./learning/source";
 import type { LearnAction, LearnN, LearnStart, LearnView, PrivateSessions, Words } from "./learning/types";
 import { Chains } from "./chains";
 import { locateEvidence } from "./evidence";
@@ -273,6 +275,8 @@ export class Reviews {
   readonly #blobsDir: string;
   readonly #cli: string | null;
   readonly #agentHome: string | null;
+  /** The committed files private questions and Learn read, in a folder beside the database that may be deleted. */
+  readonly #source: SourceCache;
   readonly #now: () => Date;
   readonly #log: (line: string) => void;
   readonly #listeners = new Set<(event: ReviewsEvent) => void>();
@@ -338,15 +342,19 @@ export class Reviews {
       track: (work: Promise<void>) => this.#track(work),
       changed: (review: ReviewId) => this.#emit({ kind: "review", review }),
       shown: (thread: ShownThread, shown: Shown) => this.#shown(thread, shown),
-      start: async (review: ReviewSummary, project: ProjectRow, input: Omit<StartInput, "cwd">): Promise<StartResult> => {
+      start: (async (review, project, input): Promise<StartResult> => {
         if (this.privateRuntime) {
-          const cwd = await this.#git.checkoutOf(project.repoPath, review.tip) ?? project.repoPath;
+          // A question, Learn or suggestion names the folder of its committed files. A checkout never stands in for it.
+          const reads = input.source?.role === "question" || input.source?.role === "learn" || input.source?.role === "suggest";
+          if (reads && input.cwd === undefined) return { kind: "failed", error: "A read-only question needs the committed files, and has none." };
+          const cwd = input.cwd ?? await this.#git.checkoutOf(project.repoPath, review.tip) ?? project.repoPath;
           if (input.agent?.access === "read-only" && !this.#bridge.final && !this.#bridge.answer) return { kind: "failed", error: "This provider can’t return a read-only answer. Check the private runtime." };
           return this.#sessions.start(review.id, { ...input, cwd });
         }
         return this.#startFromFolders(project, await this.#startFolders(review, project), input);
-      },
+      }) satisfies Starter,
     };
+    this.#source = new SourceCache({ dir: join(dirname(options.dbPath), "source"), now: () => this.#now(), log: threads.log });
     this.#dives = new Dives({
       ...threads,
       git: this.#git,
@@ -387,6 +395,7 @@ export class Reviews {
       final: (thread, status, id) => this.#sessions.final(id, thread, status),
       send: (id, thread, message) => this.#sessions.send(id, thread, message),
       stop: (id, thread) => this.#sessions.stop(id, thread),
+      source: (request) => this.#source.prepare(request),
     };
     const privateHost = {
       ...sessions,
@@ -420,7 +429,10 @@ export class Reviews {
     service.#dives.reopen();
     service.#rounds.reopen();
     service.#asks.reopen();
-    if (service.privateRuntime) service.#learn.reopen();
+    if (service.privateRuntime) {
+      service.#learn.reopen();
+      service.#track(service.#source.sweep().catch((e: unknown) => service.#log(`old source copies weren't cleared: ${reason(e)}`)));
+    }
     service.#disposables.reopen();
     service.#askForLinks();
     return service;
@@ -432,7 +444,7 @@ export class Reviews {
     this.#tells.close();
     this.#dives.close();
     this.#listeners.clear();
-    const ended = this.#verification.close();
+    const ended = Promise.all([this.#verification.close(), this.#source.close()]).then(() => {});
     this.#store.close();
     return ended;
   }

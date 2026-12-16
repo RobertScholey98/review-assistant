@@ -177,7 +177,7 @@ const conversation = z.union([
 ]);
 const learnStart = z.union([z.strictObject({ about: chainAnchor, seen }), z.strictObject({ dive: diveN })]);
 const learnAction: z.ZodType<import("../core/learning/types").LearnAction> = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("ask"), text: z.string(), quotes: z.array(z.strictObject({
+  z.strictObject({ kind: z.literal("ask"), text: z.string(), on: z.number().int().positive().optional(), quotes: z.array(z.strictObject({
     passage: z.custom<import("../core/learning/types").PassageId>((p) => typeof p === "string" && /^p\d+$/.test(p)), quote: z.string(), comment: z.string(),
   })).optional() }),
   z.strictObject({ kind: z.literal("rebuild") }),

@@ -947,6 +947,7 @@ export type ChainView = {
     readonly link: string | null;
     readonly problem?: string;
     readonly answers?: Readonly<Record<string, readonly number[]>>;
+    readonly sources?: Readonly<Record<string, import("./learning/types").Delivered>>;
   } | null;
   readonly origin?: import("./learning/types").Origin;
   /** The chain's disposable thread, which Discuss in T3 started for the user to talk the chain through. */
