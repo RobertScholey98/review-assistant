@@ -1,4 +1,4 @@
-import { HANDOFF_INTRO } from "../core/handoff";
+import { messageLabel } from "../core/handoff";
 /** What the `review` command prints for each answer. The commands live in main.ts, and these are the words. */
 import { discussRules, diveSpotText, MODE_LABEL, readInText, syncLeft, tighteningNeeded, behindTurn } from "../core/machines";
 import {
@@ -365,7 +365,7 @@ export function contextLines(c: AgentContext): string[] {
     `repo: ${c.repoPath}`,
     ...(c.git.kind === "ok" ? [] : [`git: unavailable: ${c.git.reason}`]),
     threadLine,
-    ...(thread === null ? [] : [...(thread.message === null || thread.message === "" ? [] : [`  ${thread.message.startsWith(HANDOFF_INTRO) ? "agent handoff" : "user"}: ${JSON.stringify(thread.message)}`]), ...closed, ...where]),
+    ...(thread === null ? [] : [...(thread.message === null || thread.message === "" ? [] : [`  ${messageLabel(thread.message)}: ${JSON.stringify(thread.message)}`]), ...closed, ...where]),
     ...(item === null ? [] : itemLines(item)),
     `chapters:${c.chapters.length === 0 ? " none yet" : ""}`,
     ...byChapter,

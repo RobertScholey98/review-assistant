@@ -4,6 +4,7 @@
 //   - every issue and failure code the server can send has a row in the loop reference, and no row names a code that is gone
 //   - its voice reference lists the validator's banned words and limits exactly, and keeps to its own rules
 //   - its worked example is a working copy the server's own validator accepts, draws no warning a commit of it as new would draw, and places every item in its reading order, and has a PR description
+//   - no part of it, or of start-review, hands work to a subagent, and a round is worked by one writer
 //   - it gives a reading-order group's why the validator's word limit
 //   - its dive limits and its table of sections are the validator's, and its worked dive lands with no warning
 //   - the limits it gives `review ask` and `review reply` and the caps it gives dive.json are the server's
@@ -141,7 +142,7 @@ await build({
   logLevel: "error",
 });
 const bundled = (name) => import(`${pathToFileURL(join(bundles, `${name}.mjs`)).href}?${Date.now()}`);
-const { parseWorkingCopy, parseDive, itemChecks, DIVE_MAX } = await bundled("workingCopy");
+const { parseWorkingCopy, guideIssues, parseDive, itemChecks, DIVE_MAX } = await bundled("workingCopy");
 const { BANNED_WORDS, LIMITS, WHY_WORDS, DIVE_LIMITS, styleFindings, diveIssues } = await bundled("voice");
 const { SECTION_HEADING, ADDED_HEADING } = await bundled("types");
 const { formatAskMessage, formatAskSettledMessage, formatDiscussMessage, formatDiveMessage, formatDiveReply, formatDroppedMessage, formatRoundMessage } = await bundled("machines");
@@ -195,6 +196,17 @@ if (existsSync(voiceFile) && Array.isArray(BANNED_WORDS) && typeof styleFindings
   console.log(`voice.md: ${listed.length} banned words, limits ${rows.map((row) => row.replace(/^\| `(.+)` \| (.+) \|$/, "$1 $2")).join(", ")}`);
 }
 
+// ---- one writer ----
+
+// Each mention of a subagent must be in a sentence that refuses one. A list of things to start can't slip in beside it.
+for (const file of [...mdFiles, join(repo, "skills", "start-review", "SKILL.md")]) {
+  for (const sentence of read(file).split(/(?<=[.:])\s/)) {
+    if (/\bsub-?agents?\b/i.test(sentence)) expect(/\b(?:start )?no subagent\b/.test(sentence), `${shown(file)} tells the agent to start a subagent: "${sentence.trim().slice(0, 100)}"`);
+  }
+}
+const round = /\n## Answer a round\n([\s\S]*?)\n## /.exec(skillMd)?.[1] ?? "";
+expect(round.includes("only writer") && round.includes("one at a time"), "SKILL.md's Answer a round works through its groups one at a time with one writer");
+
 // ---- the reading order ----
 
 expect(Number.isInteger(WHY_WORDS), "src/core/voice.ts exports WHY_WORDS");
@@ -230,6 +242,9 @@ if (typeof parseWorkingCopy === "function") {
     expect(ids.every((id) => placed.includes(id)), `the worked example's reading order places every item; it leaves out ${ids.filter((id) => !placed.includes(id)).join(", ")}`);
     expect(placed.every((id) => ids.includes(id)), `the worked example's reading order names only its own items; it adds ${placed.filter((id) => !ids.includes(id)).join(", ")}`);
     expect(parsed.value.pr !== null, "the worked example has a PR description");
+    expect(parsed.value.guide !== null, "the worked example has a guide");
+    const linked = guideIssues(parsed.value.guide ?? { purpose: "" }, new Set(ids), new Set(parsed.value.items.flatMap((item) => item.content.files)));
+    expect(linked.length === 0, `the worked example's guide names only its own items and files:\n  ${linked.map(line).join("\n  ")}`);
     console.log(`example: ${parsed.value.items.length} item, ${parsed.value.chapters.length} chapter, ${parsed.value.blobs.length} images`);
   }
 }
