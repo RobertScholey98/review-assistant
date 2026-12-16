@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { Tabs } from "@/components/ui/tabs";
 import { progressLabel } from "./labels";
+import { testLabel } from "../verification/status";
 import { Prose } from "../page";
 import { useReading } from "../readingState";
 import { useJournal, type Progress } from "./Changes";
@@ -44,7 +45,7 @@ export default function ReviewProgress({ review, checkpoint, next, onClose, onIt
     }),
     activity: (nextTarget) => { setTarget(nextTarget); setTab("activity"); },
   };
-  const tests = review.tests?.filter((t) => t.offered) ?? [];
+  const tests = review.tests?.filter((t) => t.offered || t.required || t.failure) ?? [];
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent className="@container" size={compact ? "form" : "page"} data-review-status data-status-tab={tab} data-no-dive>
@@ -55,7 +56,7 @@ export default function ReviewProgress({ review, checkpoint, next, onClose, onIt
         </DialogHeader>
         {tab === "activity" ? <>
           <DialogDescription className="sr-only">Sessions, requests and changes for {progressLabel(review, review.review.title)}</DialogDescription>
-          <Activity progress={p} selected={target} turn={turn} />
+          <Activity progress={p} selected={target} turn={turn} refreshView={onRefresh} />
         </> : <DialogBody className="min-w-0 flex-1 content-start">
           <div className="mx-auto grid w-full max-w-sheet min-w-0 gap-4 wrap-anywhere">
             <div className="grid min-w-0 gap-1">
@@ -87,8 +88,9 @@ export default function ReviewProgress({ review, checkpoint, next, onClose, onIt
               <Button variant="ghost" size="choice" onClick={() => verify("tests")}>
                 <span className="min-w-0 flex-1 wrap-anywhere">
                   {!tests.length && "Tests · Check available commands"}
-                  {tests.map((t) => <span className="block" key={t.plan}>{t.plan}{t.required && " · Required"} · {t.run?.outcome.replaceAll("_", " ") ?? "Not run"}
-                    {!!t.stale.length && " · Out of date"}</span>)}
+                  {tests.map((t) => <span className="block" key={t.plan}>{t.plan}{t.required && " · Required"} · {testLabel(t)}
+                    {t.run && <> · <code>{t.run.revision.head.slice(0, 8)}</code></>}
+                    {t.failure && t.failure.run !== t.run?.id && " · Earlier failure unresolved"}</span>)}
                 </span><ArrowRight aria-hidden />
               </Button>
             </section>}

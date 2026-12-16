@@ -1,3 +1,4 @@
+import { closedByUser, type AssignmentView } from "../../core/coordination/types";
 import { roundWords } from "../../core/machines";
 import type { AgentChoice, ReviewSession, ReviewView } from "../../core/types";
 import { plainLabel, privateLabel } from "../navigation/copy";
@@ -29,16 +30,16 @@ export function progressLabel(review: Pick<ReviewView, "privateRuntime">, text: 
     .trim();
 }
 
-export function sessionStatus(session: Pick<ReviewSession, "pending" | "role" | "status">) {
-  if (session.pending) return session.pending + " waiting for input";
-  if (session.status === "unknown") return session.role === "question" ? "Answer unavailable" : "Run unconfirmed";
-  if (session.status === "unreachable") return "Connection lost";
-  return session.status.replaceAll("_", " ");
+export { sessionStatus } from "./session";
+
+/** A group can survive a conflict with its first request set aside. */
+export function workSubject(task: AssignmentView) {
+  return task.requests.find(r => !closedByUser(r.outcome)) ?? task.requests[0];
 }
 
 export function sessionTitle(review: ReviewView, session: ReviewSession) {
   const task = session.thread == null ? undefined : review.coordination?.assignments.findLast(
     (a) => a.attempts.some((attempt) => attempt.thread === session.thread),
   );
-  return roundWords(progressLabel(review, task?.requests[0]?.text ?? session.title)) || roles[session.role];
+  return roundWords(progressLabel(review, (task && workSubject(task)?.text) ?? session.title)) || roles[session.role];
 }

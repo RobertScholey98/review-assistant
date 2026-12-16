@@ -1,0 +1,53 @@
+import type { SessionLast } from "../../core/bridge/record";
+import type { ReviewSession, SessionActivity } from "../../core/types";
+
+type Summary = Pick<ReviewSession, "pending" | "role" | "status" | "last">;
+
+/** A saved count describes the last reading. Only the current session can ask for attention. */
+export function pendingNow({ last, pending, status }: Summary) {
+  if (last && (last.connection !== "connected" || last.state === "finished" || last.state === "unconfirmed")) return 0;
+  return status === "unreachable" || status === "gone" ? 0 : pending;
+}
+
+export function appearsActive(session: ReviewSession) {
+  return pendingNow(session) > 0 || (session.last?.connection === "connected" &&
+    (session.last.state === "waiting" || session.last.state === "working"));
+}
+
+export function lastResult(last: SessionLast) {
+  const { state, run } = last;
+  if (state === "unconfirmed") return "End unconfirmed";
+  if (state === "waiting") return "Was waiting for input";
+  if (state === "working") return last.connection === "connected" ? "In progress" : "Was in progress";
+  if (!run || run.outcome === "unknown" || run.outcome === "open") return "Finished · Outcome unavailable";
+  if (run.outcome === "completed") return "Finished";
+  return run.outcome === "stopped" && run.status === "interrupted" ? "interrupted" : run.outcome;
+}
+
+export function sessionStatus(session: Summary) {
+  const pending = pendingNow(session);
+  const { last, status } = session;
+  if (pending && (last?.activity === "limited" || last?.activity === "unsupported")) return "Input reported · Controls unavailable";
+  if (pending) return pending + " waiting for input";
+  if (last) {
+    const connection = last.connection === "offline" ? " · Offline" : last.connection === "unread" ? " · Not checked yet" :
+      last.activity === "unsupported" ? " · No activity support" : last.activity === "limited" ? " · Messages only" : "";
+    return lastResult(last) + connection;
+  }
+  if (status === "unknown") return session.role === "question" ? "Answer unavailable" : "Run unconfirmed";
+  if (status === "unreachable") return "Connection lost";
+  return status.replaceAll("_", " ");
+}
+
+/** The Activity response is the only source of controls. An asynchronous question can
+ * still be answerable after its run ends. Never offer a request from a different run. */
+export function liveControls(data: SessionActivity | undefined, recorded: ReadonlySet<string>, stopped: string | null) {
+  const session = data?.session;
+  const active = session?.activeRun;
+  const latest = active ?? session?.runs[0]?.id;
+  const run = active && active !== stopped ? active : undefined;
+  const requests = data && session && data.thread.pendingRequestCount > 0 && !(stopped && stopped === latest)
+    ? session.requests.filter(r => r.answerable && !recorded.has(r.id) && (r.run === null || r.run === latest))
+    : [];
+  return { run, requests };
+}
