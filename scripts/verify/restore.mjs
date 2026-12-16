@@ -19,7 +19,7 @@ const browser = await chromium.launch();
 const page = await browser.newPage({ colorScheme: "dark", reducedMotion: "reduce", viewport: { width: 1440, height: 920 } });
 page.setDefaultTimeout(9000);
 const { find, check, click, wait, shot, report, errors } = diagnostics(page, process.argv[2], "restore");
-const make = async (team, seconds) => {
+const make = async (team, seconds, loseWriter = false) => {
   const repo = initRepo(join(temp, team));
   const line = n => "export const delay = " + n + ";";
   const file = "delay.ts";
@@ -34,6 +34,8 @@ const make = async (team, seconds) => {
   set(seconds);
   commit(repo, "Revise timing for " + team);
   const target = await app.create(repo, team + " vehicle schedule");
+  const run = app.bridge.statuses.get(target.thread).status.latestRunId;
+  if (!loseWriter) answers.set(run, { kind: "text", text: "Review committed." });
   const caption = "Send reports every " + seconds + " seconds.";
   const explanation = "The service uses the same clock as the vehicle. ";
   await app.publish(target, [{ n: 1, title: team + " settings", blurb: "Reporting settings." }], {
@@ -44,6 +46,10 @@ const make = async (team, seconds) => {
   }, { guide: { purpose: "Improve route estimates.", explainers: [{ id: "reports", title: "How late reports are detected",
     summary: explanation, body: Array.from({ length: 22 }, (_, i) => "Reading " + (i + 1) + ". " + explanation + "It waits two reporting periods before marking the data stale.").join("\n\n"),
     items: ["timing"], files: [file] }] } });
+  if (loseWriter) {
+    app.bridge.gone(target.thread);
+    await app.server.service.pollAsks();
+  }
   return target.id;
 };
 const reading = "[data-page-scroll]";
@@ -201,6 +207,31 @@ try {
   check("Activity lists the writer and the three individual question sessions",
     await page.locator("[data-activity-session]").count() === 4 && (await app.ui.view(north)).sessions.filter(s => s.role === "question").length === 3);
   await shot("08", "Activity after three completed questions");
+  await esc();
+  await page.keyboard.press("Control+,");
+  await wait("[data-settings]");
+  if (!await find('[data-setting="diffLayout"]').isVisible()) await click('[data-settings-page="appearance"]');
+  await click('[data-diff-layout="split"]');
+  await wait('[data-diff-layout="split"][aria-pressed="true"]');
+  await esc();
+  const east = await make("Eastern", 45, true);
+  await go(east);
+  await start("Eastern");
+  await click("[data-open-diffs]");
+  await wait('[data-diff="split"]');
+  check("A new review respects the selected starting layout", await find('[data-viewer-layout="split"]').getAttribute("aria-pressed") === "true");
+  await esc();
+  const status = await app.ui.view(east);
+  check("Losing contact with a writer keeps its checkout occupied", status.coordination.leases.some(l => l.state === "unknown" && l.session === east));
+  await click("[data-status-open]");
+  const release = "[data-release-checkout]";
+  await wait(release);
+  check("A lost writer cannot be released inadvertently", await find(release + " button").isDisabled());
+  await click(release + " input");
+  await shot("09", "The recovery action requires confirmation after a writer disappears");
+  await click(release + " button");
+  await find(release).waitFor({ state: "hidden" });
+  check("Only the confirmed checkout was released", !(await app.ui.view(east)).coordination.leases.length && (await facts()).length === 3);
   check("No renderer exceptions", !errors.length, errors);
   report({ simulatedElapsedMinutes: 19 });
 } catch (error) {
