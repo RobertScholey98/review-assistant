@@ -766,6 +766,29 @@ describe("a checkout whose writer isn't known to have stopped", () => {
     expect(app.book.leases()).toHaveLength(1);
   });
 
+  it("isn't freed on the user's word while the session waits on them, though the message's own run never showed", async () => {
+    const app = new App();
+    const r = app.review("r1");
+    const one = app.ask(r, item("a"), "Rename the constant");
+    await app.send(r);
+    app.reply(r, one, "Not changed.");
+    app.bridge.finish(app.writer());
+    await app.poll();
+    app.again(r, one, "Look again");
+    app.bridge.sendStartsRun = false;
+    app.bridge.sendMode = "fail";
+    await app.send(r);
+    expect(app.states(r)).toEqual(["done", "unknown"]);
+    app.bridge.request(app.writer(), 1);
+    const confirmed = { kind: "retry", assignment: 2, confirmedStopped: true } as const;
+    expect(await app.coordinate(r, confirmed)).toContain("still at work");
+    expect(app.states(r)).toEqual(["done", "unknown"]);
+    app.bridge.request(app.writer(), 0);
+    app.bridge.sendMode = "deliver";
+    expect(await app.coordinate(r, confirmed)).toBe("ok");
+    expect(app.states(r)).toEqual(["done", "working"]);
+  });
+
   it("takes a word that it stopped for the attempt the user saw and no later one", async () => {
     const app = new App();
     const r = app.review("r1");

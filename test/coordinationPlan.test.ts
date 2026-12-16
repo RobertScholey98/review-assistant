@@ -53,6 +53,7 @@ describe("conflicts", () => {
     ["a comparison with no spaces", "Change condition to x>=1", "Change condition to x <= 1"],
     ["the case of a literal", "Change label to `ABC`", "Change label to `abc`"],
     ["the case of a bare value", "Change label to ABC", "Change label to abc"],
+    ["a sign with no setting verb", "Return -1 here", "Return 1 here"],
     ["a logical operator", "Return a && b", "Return a || b"],
     ["a negation sign", "Change the condition to !enabled", "Change the condition to enabled"],
     ["a decimal", "Change ratio to 0.5", "Change ratio to 5"],
