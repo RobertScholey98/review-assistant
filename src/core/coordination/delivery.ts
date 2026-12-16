@@ -1,0 +1,536 @@
+/**
+ * The coordinator's half that talks to agents. It turns a round's requests into assignments, sends each checkout one at
+ * a time, and reads each writer until its run ends. Every step is stored by `Coordinator` before the next is taken, so
+ * an app that closes at any point finds out on its return what it knows and what it doesn't. Nothing is sent twice
+ * without the user's Retry.
+ */
+import type { TipReading } from "../dives";
+import { authorRun, noTipCheckout, runState, threadTitle } from "../machines";
+import type { ChainRow, ProjectRow, Store } from "../store";
+import {
+  fail,
+  ok,
+  reason,
+  type AgentBridge,
+  type ChainN,
+  type Result,
+  type ReviewId,
+  type ReviewSummary,
+  type RoundN,
+  type RoundStatus,
+  type SendResult,
+  type StartResult,
+  type StatusResult,
+  type T3Reading,
+  type ThreadId,
+  type ThreadN,
+} from "../types";
+import { readingOf, type Since } from "../watch";
+import { branchHead, checkoutOf, commitsBetween, headWhen, readCheckout, versionsAt, type CheckoutState, type Commit } from "./checkout";
+import type { Coordinator, Ending } from "./coordinator";
+import { writerPrompt } from "./prompt";
+import { accountedFor, type Assignment, type ConflictResolution, type Intervening, type PlannedRequest, type RequestBasis, type ReviewCoordination, type Versions } from "./types";
+
+export type DeliveryHost = {
+  readonly store: Store;
+  readonly bridge: AgentBridge;
+  readonly coordination: Coordinator;
+  readonly closed: () => boolean;
+  readonly log: (line: string) => void;
+  /** Keeps background work where the service's `idle` can wait for it. `work` never rejects. */
+  readonly track: (work: Promise<void>) => void;
+  readonly changed: (review: ReviewId) => void;
+  readonly tip: (review: ReviewSummary, project: ProjectRow) => Promise<TipReading>;
+  /** The round's own first lines, which the skill triggers on. */
+  readonly opening: (review: ReviewId, round: RoundN, chains: number) => string;
+  /** Writes the row of a session T3 started, and makes it the review's author. Null when the review is gone. */
+  readonly started: (review: ReviewId, round: RoundN, title: string, thread: ThreadId) => ThreadN | null;
+  /** The round reached a session the review already has, which is its author now. */
+  readonly reached: (review: ReviewId, round: RoundN, thread: ThreadN) => void;
+};
+
+/** What the user can do about an assignment. `Rounds.coordinate` takes one. */
+export type CoordinationAction =
+  /** Reads the writer, the checkout and the commits again now. */
+  | { readonly kind: "check"; readonly assignment: number }
+  /**
+   * Checks again and sends what is still open, to the same session, or with `restart` to a new one. An assignment whose
+   * writer may be running needs `confirmedStopped`, and is refused even then while T3 shows it at work.
+   */
+  | { readonly kind: "retry" | "restart"; readonly assignment: number; readonly confirmedStopped?: boolean }
+  | { readonly kind: "resolve_conflict"; readonly hold: number; readonly resolution: ConflictResolution }
+  | { readonly kind: "account_for_edits"; readonly hold: number; readonly note: string }
+  | { readonly kind: "acknowledge"; readonly assignment: number; readonly note: string }
+  | { readonly kind: "cancel"; readonly assignment: number };
+
+/** How the app last found a writer. `blocked` waits on the user for a permission. */
+export type WriterReading = "unread" | "working" | "blocked" | "idle" | "unreachable" | "gone";
+export type CoordinationView = ReviewCoordination & { readonly writers: Readonly<Record<number, WriterReading>> };
+
+/**
+ * The failures that say no session was started and no message taken. Any other one, a timeout above all, may hide a
+ * writer at work, so its checkout stays taken.
+ */
+const NEVER_SENT =
+  /^(Private runtime (missing|failed to start|is unavailable)|Private server identity changed|Review Assistant is closing|Choose codex or claudeAgent|Unable to register this checkout)|No T3 Code project matches|is not a T3 thread id|is not a ref name/i;
+
+/** How often a checkout that moves while a message is being written is read again before its assignment is held. */
+const DISPATCH_TRIES = 3;
+/** How many readings an unknown writer gets before it waits for the user's check. */
+const UNKNOWN_POLLS = 20;
+
+type Memory = { reading: T3Reading | null; since: Since; polls: number; ended: string | null };
+
+const pick = (versions: Versions, files: readonly string[]): Versions => Object.fromEntries(files.map((file) => [file, versions[file] ?? null]));
+const differs = (files: readonly string[], a: Versions, b: Versions): string[] => files.filter((file) => (a[file] ?? null) !== (b[file] ?? null));
+const sameState = (a: CheckoutState, b: CheckoutState): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+export class Delivery {
+  readonly #host: DeliveryHost;
+  readonly #store: Store;
+  readonly #book: Coordinator;
+  /** One step at a time in each checkout: a dispatch, the end of a run, or the user's action on either. */
+  readonly #lanes = new Map<string, Promise<unknown>>();
+  readonly #memory = new Map<string, Memory>();
+  #polling = false;
+
+  constructor(host: DeliveryHost) {
+    this.#host = host;
+    this.#store = host.store;
+    this.#book = host.coordination;
+  }
+
+  reopen(): void {
+    this.#book.recover();
+    this.#host.track(this.#book.recoverOperations().catch((e: unknown) => this.#host.log(`couldn't check an interrupted write: ${reason(e)}`)));
+  }
+
+  planned(review: ReviewId, round: RoundN): boolean {
+    return this.#book.assignments(review, round).length > 0;
+  }
+
+  // ---- taking requests ----
+
+  #requests(review: ReviewId, round: RoundN | null, chains: readonly ChainRow[]): (PlannedRequest & { readonly requestedAt: string })[] {
+    return chains.flatMap((chain) =>
+      chain.facts.entries.flatMap((entry) =>
+        entry.kind === "request" && entry.round === round ? [{ review, chain: chain.n, seq: entry.seq, anchor: chain.anchor, files: this.#filesOf(chain), text: entry.text, requestedAt: entry.at }] : [],
+      ),
+    );
+  }
+
+  /** The files a chain is about: the one selected in, or its item's. Null when nothing says, as for the whole review. */
+  #filesOf({ review, anchor, goneAt }: ChainRow): readonly string[] | null {
+    if (anchor.kind === "diff") return [anchor.diff.file];
+    if (anchor.kind === "review" || goneAt !== null) return null;
+    const row = this.#store.item(review, anchor.item);
+    return row === null ? null : (this.#store.content(review, anchor.item, row.revision)?.files ?? null);
+  }
+
+  /** Stores the commit each request in the open round was written against, for the ones that have none yet. */
+  async noteRequests(review: ReviewSummary, project: ProjectRow): Promise<void> {
+    const open = this.#requests(review.id, null, this.#store.reviewChains(review.id)).filter((r) => this.#book.basis(r) === null);
+    if (open.length === 0) return;
+    const { git } = await this.#host.tip(review, project);
+    if (git.kind !== "ok") return;
+    const versions = await versionsAt(project.repoPath, git.tipSha, open.flatMap((r) => r.files ?? []));
+    if (this.#host.closed()) return;
+    for (const request of open) this.#book.noteRequest(request, { head: git.tipSha, versions: pick(versions, request.files ?? []), exact: true });
+  }
+
+  /** Takes a round's requests into the queue. `take` writes the round, or names one whose requests were never queued. */
+  async enrol(review: ReviewSummary, project: ProjectRow, from: RoundN | null, take: () => RoundN): Promise<Result<null>> {
+    const { id } = review;
+    const tip = await this.#host.tip(review, project);
+    if (tip.git.kind !== "ok") return fail("git_unavailable", tip.git.reason);
+    if (tip.tipCheckout === null) return fail("invalid_action", `${noTipCheckout(review.tip)} Check it out, then send the round again.`);
+    const head = tip.git.tipSha;
+    let checkout: string;
+    let versions: Versions;
+    const bases = new Map<string, RequestBasis>();
+    const key = (r: PlannedRequest): string => `${r.chain}#${r.seq}`;
+    try {
+      checkout = await checkoutOf(tip.tipCheckout);
+      const requests = this.#requests(id, from, this.#store.reviewChains(id));
+      versions = await versionsAt(checkout, head, requests.flatMap((r) => r.files ?? []));
+      for (const r of requests) {
+        if (this.#book.basis(r) !== null) continue;
+        const then = (await headWhen(checkout, review.tip, r.requestedAt)) ?? head;
+        bases.set(key(r), { head: then, versions: await versionsAt(checkout, then, r.files ?? []).catch(() => pick(versions, r.files ?? [])), exact: false });
+      }
+    } catch (e) {
+      return fail("git_unavailable", `Git can't read the checkout: ${reason(e)}`);
+    }
+    if (this.#host.closed()) return fail("unavailable", "Review Assistant is closing.");
+    this.#store.transaction(() => {
+      const round = take();
+      const requests = this.#requests(id, round, this.#store.reviewChains(id)).map((r) => ({
+        ...r,
+        // One written while git answered was written against the commit it answered with.
+        basis: this.#book.basis(r) ?? bases.get(key(r)) ?? { head, versions: pick(versions, r.files ?? []), exact: false },
+      }));
+      this.#book.enrol({ review: id, round, checkout, branch: review.tip, head, versions, requests });
+    });
+    this.#pump(checkout);
+    this.#host.changed(id);
+    return ok(null);
+  }
+
+  // ---- sending ----
+
+  #inLane<T>(checkout: string, step: () => Promise<T>): Promise<T> {
+    const next = (this.#lanes.get(checkout) ?? Promise.resolve()).then(step);
+    const over = next.then(() => undefined, () => undefined);
+    this.#lanes.set(checkout, over);
+    void over.then(() => {
+      if (this.#lanes.get(checkout) === over) this.#lanes.delete(checkout);
+    });
+    return next;
+  }
+
+  /** Sends the checkout's next assignment once nothing holds it, and the one after when that one is held or refused. */
+  #pump(checkout: string): void {
+    const sending = this.#inLane(checkout, async () => {
+      for (;;) {
+        if (this.#host.closed()) return;
+        const next = this.#book.take(checkout);
+        if (next === null) return;
+        this.#host.changed(next.review);
+        try {
+          await this.#dispatch(next);
+        } catch (e) {
+          if (this.#host.closed()) return;
+          // Before the message was stored as on its way, nothing left the app. After, a writer may have it.
+          if (this.#book.assignment(next.id)?.state === "preparing") this.#book.hold(next.id, "checkout", `The checkout couldn't be read: ${reason(e)}`);
+          else this.#book.uncertain(next.id, `Review Assistant couldn't finish sending this (${reason(e)}). A writer may have it.`);
+        }
+        this.#host.changed(next.review);
+      }
+    });
+    this.#host.track(sending.catch((e: unknown) => this.#host.log(`the queue of ${checkout} stopped: ${reason(e)}`)));
+  }
+
+  async #dispatch(a: Assignment): Promise<void> {
+    for (let tries = 0; ; tries += 1) {
+      const review = this.#store.review(a.review);
+      const project = review === null ? null : this.#store.project(review.projectId);
+      if (review === null || project === null) return void this.#book.cancelTaken(a.id);
+      if (review.settledAt !== null) return this.#book.hold(a.id, "settled", "The review was settled before this was sent.");
+      const tip = await this.#host.tip(review, project);
+      if (this.#host.closed()) return;
+      if (tip.git.kind !== "ok") return this.#book.hold(a.id, "checkout", tip.git.reason);
+      if (review.tip !== a.branch || tip.tipCheckout === null || (await checkoutOf(tip.tipCheckout)) !== a.checkout) {
+        return this.#book.hold(a.id, "checkout", `${a.checkout} no longer has ${review.tip} out. Check it out there, or retry to use the checkout that has it.`);
+      }
+      const state = await readCheckout(a.checkout);
+      if (state.unfinished !== null) return this.#book.hold(a.id, "checkout", `Git is in the middle of ${state.unfinished} in ${a.checkout}. Finish or abort it first.`);
+      const blocking = this.#book.blocking(a.id, state.dirty);
+      if (blocking.length > 0) {
+        const names = blocking.slice(0, 8).map((f) => (f.reason === null ? f.path : `${f.path} (${f.reason})`)).join(", ");
+        const touched = blocking.some((f) => f.touches);
+        const message = touched ? "These uncommitted edits are in files the request covers. Commit them or put them away" : "Nothing accounts for these uncommitted edits. Commit them, put them away, or say they are yours";
+        return this.#book.hold(a.id, "edits", `${message}: ${names}${blocking.length > 8 ? ` and ${blocking.length - 8} more` : ""}.`, { files: blocking });
+      }
+      const done = a.sentHead === null ? [] : await commitsBetween(a.checkout, a.sentHead, state.head);
+      const requests = this.#book.reconcile(a.id, done, this.#approved(a.review));
+      if (requests.length === 0) return this.#book.close(a.id);
+
+      const files = [...new Set(requests.flatMap((r) => r.files ?? []))];
+      const versions = await versionsAt(a.checkout, state.head, files);
+      const sinceRequest = [...new Set(requests.flatMap((r) => (r.basis === null ? [] : differs(r.files ?? [], r.basis.versions, versions))))];
+      const { intervening, untraced } = await this.#intervening(a, requests, state.head);
+      const prior = a.fresh ? null : this.#book.lastThread(a.review, a.checkout, new Set(requests.map((r) => r.chain)));
+      const session = prior === null ? null : await this.#usable(a.review, prior);
+      const last = await readCheckout(a.checkout);
+      if (this.#host.closed()) return;
+      if (!sameState(state, last)) {
+        if (tries + 1 < DISPATCH_TRIES) continue;
+        return this.#book.hold(a.id, "checkout", `${a.checkout} kept changing while the request was being prepared. Retry once it is still.`);
+      }
+      const prompt = [
+        this.#host.opening(a.review, a.round, new Set(requests.map((r) => r.chain)).size),
+        "",
+        writerPrompt({ assignment: a, attempt: this.#book.attempts(a.id).length + 1, head: state.head, requests, sinceRequest, intervening, untraced, accounted: this.#book.accounted(a.id, state.dirty) }),
+      ].join("\n");
+      // The user may have settled the review while git and T3 answered. Nothing waits from here to the send.
+      if (this.#store.review(a.review)?.settledAt !== null) return this.#book.hold(a.id, "settled", "The review was settled before this was sent.");
+      this.#book.dispatching(a.id, {
+        thread: session?.thread ?? null, threadId: session?.threadId ?? null, head: state.head, versions, sinceRequest, sinceAssignment: differs(files, a.versions, versions), prompt,
+        // A session about to start has had no run.
+        knownRun: session === null ? null : session.run,
+      });
+      return this.#send(a, review, session, prompt, tip.tipCheckout);
+    }
+  }
+
+  #approved(review: ReviewId): Set<ChainN> {
+    return new Set(this.#store.reviewChains(review).flatMap((chain) => (chain.facts.approvedAt === null ? [] : [chain.n])));
+  }
+
+  /** The commits since each request that touch its files, with who made them and why. A request about the whole review hears of them all. */
+  async #intervening(a: Assignment, requests: readonly (PlannedRequest & { readonly basis: RequestBasis | null })[], head: string): Promise<{ readonly intervening: Intervening[]; readonly untraced: boolean }> {
+    const found = new Map<string, Commit>();
+    const all = requests.some((r) => r.files === null);
+    const scope = new Set(requests.flatMap((r) => r.files ?? []));
+    let untraced = false;
+    for (const from of new Set(requests.flatMap((r) => (r.basis === null ? [] : [r.basis.head])))) {
+      // Git no longer has the commit once a rewrite of the branch was cleaned up.
+      for (const commit of await commitsBetween(a.checkout, from, head).catch(() => ((untraced = true), []))) found.set(commit.sha, commit);
+    }
+    const order = [...found.values()].filter((commit) => all || commit.files.some((file) => scope.has(file.path)));
+    return {
+      untraced,
+      intervening: order.map((commit) => ({ sha: commit.sha, subject: commit.subject, files: commit.files.map((f) => f.path).filter((path) => all || scope.has(path)), ...this.#book.explain(a.checkout, commit) })),
+    };
+  }
+
+  /** A session a follow-up can go back to, with its newest run, or null for one the user closed or T3 can't show. */
+  async #usable(review: ReviewId, prior: { readonly thread: ThreadN; readonly threadId: ThreadId }): Promise<{ readonly thread: ThreadN; readonly threadId: ThreadId; readonly run: string | null } | null> {
+    if (this.#store.thread(review, prior.thread)?.state !== "started") return null;
+    const read = await this.#status(prior.threadId);
+    return read.kind === "ok" ? { ...prior, run: read.status.latestRunId } : null;
+  }
+
+  #status(thread: ThreadId): Promise<StatusResult> {
+    return this.#host.bridge.status(thread).catch((e: unknown): StatusResult => ({ kind: "unreachable", error: reason(e) }));
+  }
+
+  async #send(a: Assignment, review: ReviewSummary, session: { readonly thread: ThreadN; readonly threadId: ThreadId; readonly run: string | null } | null, message: string, cwd: string): Promise<void> {
+    if (session !== null) {
+      const { thread, threadId, run } = session;
+      const sent = await this.#host.bridge.send(threadId, message).catch((e: unknown): SendResult => ({ kind: "failed", error: `The send broke off: ${reason(e)}` }));
+      if (this.#host.closed()) return;
+      if (sent.kind === "failed") {
+        if (NEVER_SENT.test(sent.error)) return this.#book.undelivered(a.id, sent.error);
+        // T3 may have taken it and lost the answer. A run it did not have before says so.
+        const read = await this.#status(threadId);
+        if (this.#host.closed()) return;
+        if (read.kind !== "ok" || read.status.latestRunId === run) return this.#book.uncertain(a.id, `${sent.error}. T3 may still have the message.`);
+      }
+      if (sent.kind !== "gone") {
+        this.#store.transaction(() => {
+          this.#host.reached(a.review, a.round, thread);
+          this.#book.delivered(a.id, thread, threadId);
+        });
+        return;
+      }
+    }
+    const title = threadTitle({ kind: "review", purpose: "rounds" }, null, review.title);
+    const started = await this.#host.bridge.start({ cwd, title, message, worktree: null }).catch((e: unknown): StartResult => ({ kind: "failed", error: `The start broke off: ${reason(e)}` }));
+    if (this.#host.closed()) return;
+    if (started.kind === "failed") {
+      if (NEVER_SENT.test(started.error)) this.#book.undelivered(a.id, started.error);
+      else this.#book.uncertain(a.id, `${started.error}. A session may have started that the app doesn't know of.`);
+      return;
+    }
+    this.#store.transaction(() => this.#book.delivered(a.id, this.#host.started(a.review, a.round, title, started.thread), started.thread));
+    // A send to a session T3 no longer had started this one, which has had no run before.
+    this.#memory.set(this.#key(a.id), { reading: null, since: { known: null, ran: false }, polls: 0, ended: null });
+  }
+
+  // ---- reading writers ----
+
+  #key(assignment: number): string {
+    return `${assignment}:${this.#book.attempts(assignment).at(-1)?.n ?? 0}`;
+  }
+
+  #memoryOf(assignment: number): Memory {
+    const key = this.#key(assignment);
+    const attempt = this.#book.attempts(assignment).at(-1);
+    const memory = this.#memory.get(key) ?? { reading: null, since: { known: attempt?.knownRun, ran: attempt?.ran ?? false }, polls: 0, ended: null };
+    this.#memory.set(key, memory);
+    return memory;
+  }
+
+  /** Reads each writer that holds a checkout, whatever became of its review, and sends what waits for a free one. */
+  async poll(): Promise<void> {
+    if (this.#polling) return;
+    this.#polling = true;
+    try {
+      const outstanding = this.#book.outstanding();
+      const live = new Set(outstanding.map((a) => this.#key(a.id)));
+      for (const key of this.#memory.keys()) if (!live.has(key)) this.#memory.delete(key);
+      await Promise.all(
+        outstanding.map(async (a) => {
+          const memory = this.#memoryOf(a.id);
+          if (a.state === "unknown" && (memory.polls += 1) > UNKNOWN_POLLS) return;
+          await this.#inLane(a.checkout, () => this.#read(a.id)).catch((e: unknown) => this.#host.log(`a reading of assignment ${a.id} was lost: ${reason(e)}`));
+        }),
+      );
+      if (this.#host.closed()) return;
+      for (const checkout of this.#book.queuedCheckouts()) if (this.#book.lease(checkout) === null) this.#pump(checkout);
+    } finally {
+      this.#polling = false;
+    }
+  }
+
+  /** One reading of a writer, and what it means for its assignment. */
+  async #read(id: number): Promise<void> {
+    const a = this.#book.assignment(id);
+    const thread = this.#book.attempts(id).at(-1)?.threadId ?? null;
+    if (a === null || thread === null || (a.state !== "working" && a.state !== "unknown")) return;
+    const memory = this.#memoryOf(id);
+    const { reading, since } = readingOf(await this.#status(thread), memory.reading, true, memory.since);
+    if (this.#host.closed()) return;
+    const before = this.#writer(memory.reading);
+    Object.assign(memory, { reading, since });
+    this.#book.saw(id, since.known, since.ran);
+    const run = authorRun(reading).kind;
+    if (run === "working") {
+      if (reading.kind === "ok" && since.ran && runState(reading.status) !== "idle") this.#book.seenWorking(id);
+      if (before !== this.#writer(reading) || this.#book.assignment(id)?.state !== a.state) this.#host.changed(a.review);
+      return;
+    }
+    const result = run === "lost" ? "lost" : run === "failed" ? "failed" : since.ran ? "stopped" : "never ran";
+    if (a.state === "unknown" && memory.ended === result) return;
+    memory.ended = result;
+    await this.#finish(a, result, result === "stopped" || result === "failed");
+  }
+
+  async #finish(a: Assignment, result: Ending["result"], stopped: boolean): Promise<void> {
+    try {
+      const state = await readCheckout(a.checkout);
+      const head = (await branchHead(a.checkout, a.branch)) ?? state.head;
+      const commits = a.sentHead === null ? [] : await commitsBetween(a.checkout, a.sentHead, head);
+      if (this.#host.closed()) return;
+      this.#book.finish(a.id, { result, stopped, state, commits, approved: this.#approved(a.review) });
+    } catch (e) {
+      if (this.#host.closed()) return;
+      this.#book.uncertain(a.id, `The writer's run ended, and what it did couldn't be read: ${reason(e)}`);
+    }
+    this.#host.changed(a.review);
+    if (this.#book.lease(a.checkout) === null) this.#pump(a.checkout);
+  }
+
+  /** A reply that came after its assignment stopped or went unknown may be all it was missing. */
+  replied(review: ReviewId, thread: ThreadN): void {
+    const id = this.#book.requestsOf(review, thread)[0]?.assignment ?? null;
+    const a = id === null ? null : this.#book.assignment(id);
+    if (a === null || (a.state !== "attention" && a.state !== "unknown")) return;
+    this.#host.track(this.#inLane(a.checkout, () => this.#check(a.id)).then(() => undefined, (e: unknown) => this.#host.log(`assignment ${a.id} wasn't checked after a reply: ${reason(e)}`)));
+  }
+
+  /** Looks again at an assignment that needs the user, and gives it as it then stands. */
+  async #check(id: number): Promise<Assignment | null> {
+    const a = this.#book.assignment(id);
+    if (a === null) return null;
+    // While another writer has the checkout, its edits can't be told from what this one left.
+    if (a.state === "attention" && this.#book.lease(a.checkout) === null) await this.#finish(a, (this.#book.attempts(id).at(-1)?.result ?? "stopped") as Ending["result"], true);
+    else if (a.state === "unknown" || a.state === "working") {
+      Object.assign(this.#memoryOf(id), { polls: 0, ended: null });
+      // A run has ended once two readings agree.
+      await this.#read(id);
+      await this.#read(id);
+    }
+    return this.#book.assignment(id);
+  }
+
+  // ---- what the user does ----
+
+  async act(review: ReviewSummary, project: ProjectRow, action: CoordinationAction): Promise<Result<null>> {
+    if (action.kind === "resolve_conflict" || action.kind === "account_for_edits") {
+      const hold = this.#book.holdById(action.hold);
+      if (hold === null || hold.review !== review.id) return fail("not_found", `review ${review.id} has no hold ${action.hold}`);
+      const words = action.kind === "account_for_edits" ? action.note : action.resolution.kind === "both" ? action.resolution.guidance : "kept";
+      if (words.trim() === "") return fail("usage", "Say how these fit together, in a few words.");
+      if (action.kind === "resolve_conflict") {
+        if (this.#book.resolveConflict(hold.id, action.resolution) === null) return fail("invalid_action", "That conflict is settled already, or the request isn't part of it.");
+      } else {
+        const refused = this.#book.accountForEdits(hold.id, action.note);
+        if (refused === null) return fail("invalid_action", "That hold is settled already, or isn't about uncommitted edits.");
+        if (refused.length > 0) return fail("invalid_action", `The request covers ${refused.join(", ")}, so a writer would mix its work with yours. Commit those edits or put them away, then retry.`);
+      }
+      return this.#after(hold.checkout, review.id);
+    }
+    const a = this.#book.assignment(action.assignment);
+    if (a === null || a.review !== review.id) return fail("not_found", `review ${review.id} has no assignment ${action.assignment}`);
+    switch (action.kind) {
+      case "acknowledge":
+        return this.#book.acknowledge(a.id, action.note) ? this.#after(a.checkout, a.review) : fail("invalid_action", "Only an assignment whose writer stopped can be closed as it is.");
+      case "cancel":
+        return this.#book.cancel(a.id) ? this.#after(a.checkout, a.review) : fail("invalid_action", "This assignment has a writer, may have one, or is over, so it can't be taken out of the queue.");
+      case "check":
+        await this.#inLane(a.checkout, () => this.#check(a.id));
+        return this.#after(a.checkout, a.review);
+      case "retry":
+      case "restart":
+        return this.#retry(review, project, a, action.kind === "restart", action.confirmedStopped === true);
+    }
+  }
+
+  #after(checkout: string, review: ReviewId): Result<null> {
+    this.#host.changed(review);
+    this.#pump(checkout);
+    return ok(null);
+  }
+
+  async #retry(review: ReviewSummary, project: ProjectRow, { id, checkout }: Assignment, fresh: boolean, confirmed: boolean): Promise<Result<null>> {
+    if (review.settledAt !== null) return fail("invalid_action", "This review is settled. Bring it back first.");
+    const done = await this.#inLane(checkout, async (): Promise<Result<null>> => {
+      let now = this.#book.assignment(id);
+      if (now?.state === "unknown") now = await this.#check(id);
+      if (now?.state === "unknown") {
+        if (!confirmed) return fail("invalid_action", `${now.problem ?? "Its writer may still be running."} Check that nothing is still writing in ${checkout}, then confirm it stopped.`);
+        await this.#finish(now, "confirmed stopped", true);
+        now = this.#book.assignment(id);
+        if (now?.state === "unknown") return fail("git_unavailable", now.problem ?? "The checkout can't be read.");
+      }
+      if (now === null) return fail("not_found", `there is no assignment ${id}`);
+      if (now.state === "done" || now.state === "queued") return ok(null);
+      if (now.state !== "held" && now.state !== "unsent" && now.state !== "attention") return fail("invalid_action", "Its writer is still at work, or it was cancelled.");
+      if (this.#book.assignments(review.id).find((a) => a.id === id)?.hold?.kind === "conflict") return fail("invalid_action", "These requests conflict. Choose between them first.");
+      const tip = await this.#host.tip(review, project);
+      if (tip.git.kind !== "ok") return fail("git_unavailable", tip.git.reason);
+      if (tip.tipCheckout === null) return fail("invalid_action", `${noTipCheckout(review.tip)} Check it out, then retry.`);
+      const home = await checkoutOf(tip.tipCheckout);
+      if (this.#host.closed()) return fail("unavailable", "Review Assistant is closing.");
+      this.#book.rehome(id, home, review.tip);
+      this.#book.requeue(id, fresh);
+      return ok(null);
+    });
+    if (done.ok) this.#after(this.#book.assignment(id)?.checkout ?? checkout, review.id);
+    this.#host.changed(review.id);
+    return done;
+  }
+
+  /** Retry on a round: every assignment of it that can go again without the user deciding anything does. */
+  async retryRound(review: ReviewSummary, project: ProjectRow, round: RoundN): Promise<Result<null>> {
+    let refused: Result<null> | null = null;
+    let went = false;
+    for (const a of this.#book.assignments(review.id, round)) {
+      if (a.state !== "held" && a.state !== "unsent" && a.state !== "attention" && a.state !== "unknown") continue;
+      const done = await this.#retry(review, project, a, false, false);
+      if (done.ok) went = true;
+      else refused ??= done;
+    }
+    return went ? ok(null) : (refused ?? fail("invalid_action", "Nothing in this round can be sent again now."));
+  }
+
+  // ---- what the window reads ----
+
+  #writer(reading: T3Reading | null): WriterReading {
+    if (reading === null) return "unread";
+    if (reading.kind !== "ok") return reading.kind;
+    return reading.status.pending > 0 ? "blocked" : runState(reading.status) === "idle" ? "idle" : "working";
+  }
+
+  view(review: ReviewId): CoordinationView {
+    const status = this.#book.status(review);
+    const active = status.assignments.filter((a) => a.state === "working" || a.state === "unknown");
+    return { ...status, writers: Object.fromEntries(active.map((a) => [a.id, this.#writer(this.#memory.get(this.#key(a.id))?.reading ?? null)])) };
+  }
+
+  /** A changes round as `RoundStatus` has it, from its assignments. Null for a round that was never queued. */
+  roundStatus(review: ReviewId, round: RoundN, approved: ReadonlySet<ChainN>, settled: boolean): RoundStatus | null {
+    const all = this.#book.assignments(review, round);
+    if (all.length === 0) return null;
+    const open = all.filter((a) => a.state !== "done" && a.state !== "cancelled" && (a.state === "working" || a.requests.some((r) => !accountedFor(r.outcome) && !approved.has(r.chain))));
+    if (open.length === 0) return { kind: "answered" };
+    if (open.some((a) => a.state === "working")) return { kind: "working" };
+    if (settled) return { kind: "stopped" };
+    if (open.some((a) => a.state === "queued" || a.state === "preparing" || a.state === "dispatching")) return { kind: "sending" };
+    const stuck = open.find((a) => a.state === "held" || a.state === "unsent" || a.state === "unknown");
+    if (stuck !== undefined) return { kind: "unsent", error: stuck.problem ?? stuck.hold?.message ?? "This needs your decision before it is sent." };
+    return open.some((a) => a.attempts.at(-1)?.result === "failed") ? { kind: "failed" } : { kind: "stopped" };
+  }
+}
