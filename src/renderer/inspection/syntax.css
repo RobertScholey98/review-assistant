@@ -1,0 +1,6 @@
+/* Blend with foreground to preserve contrast on both addition and deletion tints. */
+[data-syntax="keyword"] { color: color-mix(in oklab, var(--info) 78%, var(--fg)); }
+[data-syntax="name"] { color: color-mix(in oklab, var(--accent) 72%, var(--fg)); }
+[data-syntax="string"] { color: color-mix(in oklab, var(--warning) 80%, var(--fg)); }
+[data-syntax="literal"] { color: color-mix(in oklab, var(--danger) 62%, var(--fg)); }
+[data-syntax="comment"] { color: color-mix(in oklab, var(--fg-muted) 78%, var(--fg)); }

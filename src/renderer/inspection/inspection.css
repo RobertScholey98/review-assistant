@@ -1,4 +1,4 @@
-/* Keep Close at the end of the file name row when the layout switch needs a row of its own. */
+/* Keep Close beside the name when the layout switch needs its own row. */
 [data-viewer="diff"] [data-viewer-head] {
   container-type: inline-size;
 }
@@ -8,26 +8,38 @@
     flex-basis: 100%;
   }
 }
+@container (max-width: 420px) {
+  [data-file-layouts] [data-viewer-plain] span {
+    display: none;
+  }
+}
 
-/* Give sticky controls the entire horizontal track to travel on while their contents
-   stay within the visible pane. The code grid can be wider than the pane. */
+/* Code can pan underneath these controls. The scrollport excludes classic scrollbars,
+   unlike the query container. Leave room inside both edges for keyboard focus. */
 [data-inspection="split"] {
   min-width: var(--spacing-dialog);
 }
-[data-inspection] > [data-no-dive] {
-  width: 100cqi;
+[data-viewer-body] [data-inspection] > [data-no-dive],
+[data-viewer-body] [data-inspection] [data-block] {
+  width: var(--inspection-width, 100%);
+  box-sizing: border-box;
 }
 [data-inspection] [data-block] {
-  scroll-margin-block-start: 6rem;
+  scroll-margin-block: 6px;
 }
 [data-inspection] [data-block]:not([aria-current=true]) {
   color: var(--fg-muted);
 }
+[data-inspection] [data-block] [data-block-item] {
+  grid-template-columns: minmax(0, 1fr);
+}
+[data-inspection] [data-block] [data-block-item] button {
+  max-width: 100%;
+}
 
-@container (max-width: 350px) {
-  [data-file-layouts] [data-viewer-plain] span {
-    display: none;
-  }
+/* Copy only code when a selection crosses a block or hunk boundary. */
+[data-diff] [data-no-dive], [data-inspection] > [data-no-dive] {
+  user-select: none;
 }
 [data-plain-source] [data-source-line] {
   line-height: 1.75;
@@ -38,14 +50,15 @@
   }
 }
 
-/* Identify the cited line in the gutter without covering the addition or deletion tint. */
-[data-inspection="file"] [data-row] > [data-no-dive]:has(+ [data-diff-line][aria-current="location"]) {
+/* The location remains visible alongside the addition or deletion tint. */
+[data-inspection="file"] [data-row] > [data-no-dive]:has(+ [data-diff-line][aria-current="location"]),
+[data-source-line][aria-current="location"] > [aria-hidden] {
   box-shadow: inset 2px 0 var(--accent);
   color: var(--accent);
 }
-
-/* Leave the focus outline clear of the scroller on systems with overlay scrollbars. */
-[data-inspection] > [data-inspection-controls] > div,
-[data-inspection] [data-block] {
-  padding-inline-end: 1rem;
+[data-source-line][aria-current="location"] {
+  background-color: var(--hover);
+}
+[data-source-line] mark {
+  box-shadow: inset 0 -2px var(--accent);
 }

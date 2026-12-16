@@ -2,22 +2,11 @@ import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { DIFF_CAP, diffRows, marked, splitRows, type DiffRow, type RowKind } from "./diff";
+import { sourceLine } from "./SourceTokens";
+import { diffTokens, type Token } from "./inspection/syntax";
 
 const FILL: Record<RowKind, string> = { ctx: "bg-card", add: "diff-add", del: "diff-del", hunk: "diff-hunk", meta: "bg-card text-fg-muted" };
 const SIGN: Record<RowKind, string> = { ctx: "", add: "+", del: "−", hunk: "", meta: "" };
-
-/** A changed line with the part that differs from its pair marked. An empty line still holds its row. */
-function Changed({ mine, other, mark }: { mine: string; other: string | null; mark: string }): ReactNode {
-  const m = marked(mine, other);
-  if (m.mid === "") return mine === "" ? " " : mine;
-  return (
-    <>
-      {m.head}
-      <mark className={mark}>{m.mid}</mark>
-      {m.tail}
-    </>
-  );
-}
 
 function More({ hidden, unit, onShow }: { hidden: number; unit: string; onShow: () => void }) {
   return (
@@ -39,7 +28,8 @@ function lineAttrs(row: DiffRow, old: number | null, now: number | null, side?: 
 }
 
 /** One file's diff in one column, as git prints it: both line numbers, the sign, the line. It scrolls sideways unless `wrap`. */
-export function Unified({ rows, wrap, full, marker }: { rows: readonly DiffRow[]; wrap: boolean; full?: boolean; marker?: (index: number) => ReactNode }) {
+export function Unified({ path = "", rows, wrap, full, marker }: { path?: string; rows: readonly DiffRow[]; wrap: boolean; full?: boolean; marker?: (index: number) => ReactNode }) {
+  const tokens = useMemo(() => diffTokens(path, rows), [path, rows]);
   return (
     <div className={cn("pb-2 align-top", wrap ? "block" : "inline-block min-w-full")} data-diff="unified" data-wrap={wrap}>
       {rows.map((r, i) => full && r.kind === "hunk" ? null : (
@@ -47,12 +37,12 @@ export function Unified({ rows, wrap, full, marker }: { rows: readonly DiffRow[]
           {marker?.(i)}
           <div className={cn("flex", FILL[r.kind])} data-row={r.kind}>
             <span className="sticky left-0 flex shrink-0 bg-inherit text-fg-muted tabular-nums select-none" data-no-dive>
-              {!full && <span className="w-10 pr-2 text-right">{r.old ?? ""}</span>}
+              {!full && <span className="min-w-10 pr-2 text-right">{r.old ?? ""}</span>}
               <span className="min-w-10 pr-2 text-right">{r.new ?? (full ? r.old : null) ?? ""}</span>
               <span className="w-4 text-center">{SIGN[r.kind]}</span>
             </span>
             <span className={cn("pr-4", wrap ? "min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere" : "flex-1 whitespace-pre")} {...lineAttrs(r, r.old, r.new)}>
-              {r.text === "" ? " " : r.text}
+              {sourceLine(r.text, tokens.get(r))}
             </span>
           </div>
         </Fragment>
@@ -65,7 +55,7 @@ const NUMBER = "min-w-10 px-2 text-right text-fg-muted tabular-nums select-none"
 const TEXT = "min-w-0 px-2 whitespace-pre-wrap wrap-anywhere";
 
 /** One half of a side-by-side row: its number and its line, or the hatched blank of a side with nothing on it. */
-function Half({ row, pair, side }: { row: DiffRow | null; pair: DiffRow | null | undefined; side: "old" | "new" }) {
+function Half({ row, pair, side, tokens }: { tokens?: readonly Token[]; row: DiffRow | null; pair: DiffRow | null | undefined; side: "old" | "new" }) {
   const edge = side === "new" ? "border-l border-border" : "";
   if (row === null) {
     return (
@@ -75,6 +65,7 @@ function Half({ row, pair, side }: { row: DiffRow | null; pair: DiffRow | null |
       </>
     );
   }
+  const change = pair && marked(row.text, pair.text);
   const fill = pair === undefined ? "bg-card" : side === "old" ? "diff-del" : "diff-add";
   return (
     <>
@@ -82,14 +73,18 @@ function Half({ row, pair, side }: { row: DiffRow | null; pair: DiffRow | null |
         {side === "old" ? row.old : row.new}
       </span>
       <span className={cn(TEXT, fill)} {...(side === "old" ? lineAttrs(row, row.old, null, "before") : lineAttrs(row, null, row.new, "after"))}>
-        {pair === undefined ? row.text === "" ? " " : row.text : <Changed mine={row.text} other={pair?.text ?? null} mark={side === "old" ? "diff-del-mark" : "diff-add-mark"} />}
+        {sourceLine(row.text, tokens, change?.mid ? {
+          start: change.head.length, end: change.head.length + change.mid.length,
+          className: side === "old" ? "diff-del-mark" : "diff-add-mark",
+        } : undefined)}
       </span>
     </>
   );
 }
 
 /** Side by side: a removed line stands against the added line that replaced it, with the part that differs marked. */
-export function Split({ rows, from, to, marker }: { rows: readonly DiffRow[]; from: string; to: string; marker?: (row: DiffRow) => ReactNode }) {
+export function Split({ path = "", rows, from, to, marker }: { path?: string; rows: readonly DiffRow[]; from: string; to: string; marker?: (row: DiffRow) => ReactNode }) {
+  const tokens = useMemo(() => diffTokens(path, rows), [path, rows]);
   const pairs = useMemo(() => splitRows(rows), [rows]);
   const head = "col-span-2 border-b border-border bg-card px-3 py-1.5 font-sans text-xs font-medium wrap-anywhere text-fg-muted";
   return (
@@ -113,16 +108,16 @@ export function Split({ rows, from, to, marker }: { rows: readonly DiffRow[]; fr
         p.kind === "pair" ? (
           <Fragment key={i}>
             {marker?.(p.del ?? p.add!)}
-            <Half row={p.del} pair={p.add} side="old" />
-            <Half row={p.add} pair={p.del} side="new" />
+            <Half row={p.del} tokens={p.del ? tokens.get(p.del) : undefined} pair={p.add} side="old" />
+            <Half row={p.add} tokens={p.add ? tokens.get(p.add) : undefined} pair={p.del} side="new" />
           </Fragment>
         ) : p.kind === "ctx" ? (
           <Fragment key={i}>
-            <Half row={p.row} pair={undefined} side="old" />
-            <Half row={p.row} pair={undefined} side="new" />
+            <Half row={p.row} tokens={tokens.get(p.row)} pair={undefined} side="old" />
+            <Half row={p.row} tokens={tokens.get(p.row)} pair={undefined} side="new" />
           </Fragment>
         ) : (
-          <span key={i} className={cn("col-span-full px-3 py-0.5", p.kind === "hunk" ? "diff-hunk" : "text-fg-muted")} data-row={p.kind} data-no-dive>
+          <span key={i} className={cn("col-span-full min-w-0 px-3 py-0.5 wrap-anywhere", p.kind === "hunk" ? "diff-hunk" : "text-fg-muted")} data-row={p.kind} data-no-dive>
             {p.row.text}
           </span>
         ),
@@ -132,7 +127,7 @@ export function Split({ rows, from, to, marker }: { rows: readonly DiffRow[]; fr
 }
 
 /**
- * One file's diff, drawn from git's own text. Nothing in it is parsed as HTML: each line is a text node. A diff longer
+ * One file's diff, drawn from git's own text. Nothing in it is parsed as HTML: source always stays text. A diff longer
  * than `DIFF_CAP` rows shows its start and a button for the rest, so a generated file can't stall the window.
  */
 export function DiffView({ text, layout, wrap, from, to }: { text: string; layout: "split" | "unified"; wrap: boolean; from: string; to: string }) {
