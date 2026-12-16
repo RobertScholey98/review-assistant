@@ -177,13 +177,22 @@ try {
   await stage(120);
   const before = head();
   write(repo, path, body(360));
+  const requested = page.waitForRequest((r) => r.url().endsWith("/source/commit"));
   const refusal = await save();
+  const draft = (await requested).postDataJSON();
   check("Concurrent uncommitted work survives a refused editor save", [refusal.ok, head(), read()], [false, before, body(360)]);
   await wait("[data-working-copy] [role=alert]");
   await shot("08", "External edits are protected and my unsaved draft is retained");
   const competing = commit(repo, "A second writer raises the threshold to 360");
-  const refusedAgain = await save();
-  check("A newer commit cannot be overwritten", [refusedAgain.ok, head(), read()], [false, competing, body(360)]);
+  await click("[data-compare-source]");
+  await wait("[data-source-comparison]");
+  const comparison = await find("[data-source-comparison]").textContent();
+  check("A fresh comparison keeps both the current code and the draft", ["360", "120"].map((v) => comparison.includes(v)), [true, true]);
+  check("Saving is disabled until the conflict is resolved", await page.locator("[data-commit-source]:enabled").count(), 0);
+  await shot("09", "Compare the newer commit and the unsaved draft without overwriting either");
+  // Even replaying the exact old save outside the disabled control must fail.
+  await assert.rejects(() => ui.call("POST", base + "/source/commit", draft), /invalid_action/);
+  check("A newer commit cannot be overwritten", [head(), read()], [competing, body(360)]);
   check("Renderer exceptions", errors, []);
 } catch (error) {
   await shot("failure", "Inspection failure").catch(() => {});
