@@ -17,9 +17,12 @@ import { ChainLayer, CommentsFoot, type ChainHandle } from "./Chains";
 import { DiveLayer, SectionDives, type DiveHandle } from "./Dives";
 import { Evidence } from "./Evidence";
 import type { Notice } from "./notice";
+import type { ReviewMemory } from "./navigation/storage";
+import { Explainers, Revision } from "./planning/Guide";
+import "./planning/evidence.css";
 import { AddedSections, Diagram, History, Ruling } from "./AddedSections";
 import { NeedsYou, type NeedsHandle } from "./NeedsYou";
-import { PageSection, Points, Prose, Section } from "./page";
+import { Points, Prose, Section } from "./page";
 import { pageOf, sectionAttr, type Fold, type OutlineEntry } from "./sections";
 import { DiveMark, Tag, type Tone } from "./status";
 import { ClosedThreads, ThreadLine, type Act, type OpenBranchDiff } from "./Threads";
@@ -272,7 +275,14 @@ export function ItemPage({
   position,
   bar,
   needs,
+  memory,
+  demo,
+  chatControls,
 }: {
+  memory?: ReviewMemory;
+  /** The host resolves routes against its running checkout and owns the live revision warning. */
+  demo?: ReactNode;
+  chatControls?: ReactNode;
   api: Api;
   review: ReviewView;
   item: ItemView;
@@ -310,10 +320,21 @@ export function ItemPage({
   const { base, tip } = review.review;
   const settled = review.review.settledAt !== null;
   const page = pageOf(item, settled);
-  const hasWhy = !!page.why || item.dives.some((d) => d.section === "why") || item.chains.some((chain) => !aboutWhole(chain.anchor) && chainSection(chain.anchor) === "why");
+  const anchored = (id: string) => item.dives.some((d) => d.section === id) || item.chains.some((chain) => !aboutWhole(chain.anchor) && chainSection(chain.anchor) === id);
+  const hasWhy = (!!page.why && page.why !== c.summary) || anchored("why");
+  const hasEvidence = page.evidence.parts.length > 0 || !!c.noEvidence || ["evidence", "files", "tests", "excerpts"].some(anchored);
+  const outline = page.outline.filter(({ target }) => {
+    if (target === '[data-section="why"]') return hasWhy;
+    if (target === '[data-section="evidence"]') return hasEvidence;
+    return true;
+  });
   const open = item.threads.filter((t) => isOpen(t.phase.kind));
   const closed = item.threads.filter((t) => !isOpen(t.phase.kind));
   const changes = new Map(item.files.map((f) => [f.path, f.change]));
+  const behind = item.freshness === "behind";
+  const stale = item.approval.state === "stale";
+  const leadFile = review.files.find((f) => changes.get(f.path) && f.coverage?.changed)?.path
+    ?? (page.evidence.open && changes.get(page.evidence.open) ? page.evidence.open : page.evidence.files.find((file) => file.change)?.path);
   const diffOn = (path: string) => viewer?.kind === "diff" && viewer.thread === null && viewer.path === path;
   const press = useKeepPressed(viewer !== null);
   // A dive's snippet names no control, so the one with the focus stands for it. It can name a file the item doesn't
@@ -372,24 +393,50 @@ export function ItemPage({
       <ChainLayer ref={chains} api={api} review={review} item={item} act={act} tell={tell} refresh={refresh} showNotice={showNotice} asked={chainAsked} onAsked={onChainAsked} onShow={(n) => onChain(item.id, n)} onShowWhole={(n) => onChain(null, n)} onItem={onItem} onShift={onShift} gone={page.gone}>
         <div className="grid min-w-0">
           <div className="grid min-w-0 gap-6" data-item-blocks>
-            {item.approval.state === "stale" && (
+            <header className="grid min-w-0 gap-2" data-item-head>
+              <div className="flex min-w-0 items-start gap-4">
+                <div className="min-w-0 flex-1">
+                  <PageHeader heading={<Prose text={c.title} />} />
+                </div>
+                <div className="flex shrink-0 items-center" data-no-dive>
+                  <Outline entries={outline} />
+                  <ItemTools api={api} review={review} item={item} showNotice={showNotice} onAllDiffs={onAllDiffs} />
+                </div>
+              </div>
+            </header>
+
+            <section className="min-w-0" {...sectionAttr("summary")}>
+              <h2 className="sr-only" tabIndex={-1} data-section-heading>{sectionHeading("summary", c.sections)}</h2>
+              <p className="max-w-measure text-what wrap-anywhere" data-item-summary>
+                <Prose text={c.summary} />
+              </p>
+              <SectionDives section="summary" />
+            </section>
+
+            {(stale || behind) && (
               <Callout
                 tone="warning"
-                heading="Changed since you approved"
+                heading={stale ? "Changed since you approved" : "These words are behind the code"}
+                data-banner={stale ? "stale" : "behind"}
                 actions={
-                  <Button onClick={() => void act({ kind: "approve", item: item.id })} data-approve-again>
-                    Approve as it is now
-                  </Button>
+                  <>
+                    {leadFile && (
+                      <Button onClick={(e) => {
+                        press(e.currentTarget);
+                        onViewer({ kind: "diff", path: leadFile, thread: null, item: item.id });
+                      }} data-live-file={leadFile}>Open current file</Button>
+                    )}
+                    {stale && (
+                      <Button variant="ghost" onClick={() => void act({ kind: "approve", item: item.id })} data-approve-again>
+                        Approve as it is now
+                      </Button>
+                    )}
+                  </>
                 }
-                data-banner="stale"
               >
-                <p>Later commits touched this item's files after you approved it, {ago(item.approval.at, now)}. Look again, then approve it or say what should change in Comments.</p>
-              </Callout>
-            )}
-            {item.freshness === "behind" && (
-              <Callout tone="warning" heading="These words are behind the code" data-banner="behind">
-                <p>
-                  The code on {tip} moved after this item was written, and nobody has rewritten it. The files and diffs below are live; the summary, excerpts and screenshots may not be.
+                <p className="wrap-anywhere" data-banner={stale && behind ? "behind" : undefined}>
+                  {behind ? "The summary and saved evidence describe an earlier revision. " : "Your previous approval no longer covers this change. "}
+                  {stale && leadFile && "Use Changes since approval in the file viewer to compare."}
                 </p>
               </Callout>
             )}
@@ -417,48 +464,50 @@ export function ItemPage({
               </p>
             ))}
 
-            <header className="grid min-w-0 gap-2" data-item-head>
-              <div className="flex min-w-0 items-start gap-4">
-                <div className="min-w-0 flex-1">
-                  <PageHeader heading={<Prose text={c.title} />} />
-                </div>
-                <div className="flex shrink-0 items-center" data-no-dive>
-                  <Outline entries={page.outline.filter((entry) => hasWhy || entry.target !== '[data-section="why"]')} />
-                  <ItemTools api={api} review={review} item={item} showNotice={showNotice} onAllDiffs={onAllDiffs} />
-                </div>
-              </div>
-            </header>
-
-            <section className="min-w-0" {...sectionAttr("summary")}>
-              <h2 className="sr-only" tabIndex={-1} data-section-heading>{sectionHeading("summary", c.sections)}</h2>
-              <p className="max-w-measure text-what wrap-anywhere" data-item-summary>
-                <Prose text={c.summary} />
-              </p>
-              <SectionDives section="summary" />
-            </section>
-
             {hasWhy && (
-              <PageSection heading="Why this approach" {...sectionAttr("why")}>
+              <section className="grid min-w-0 gap-1.5" {...sectionAttr("why")}>
+                <h2 tabIndex={-1} data-section-heading className="rounded-sm text-sm font-medium text-fg-muted outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                  {c.ruling === "ruled" && !c.partly && c.quotes.length ? "Why this approach" : "Writer’s interpretation"}
+                </h2>
                 {page.why && <p className="max-w-measure text-lg/relaxed wrap-anywhere" data-item-why><Prose text={page.why} /></p>}
                 <SectionDives section="why" />
-              </PageSection>
+              </section>
             )}
 
-            <Evidence
-              api={api}
-              review={review}
-              evidence={page.evidence}
-              shotViewing={(index) => (viewer?.kind === "shot" && viewer.item === item.id && viewer.index === index ? viewer.side : null)}
-              onShot={openShot}
-              diffOn={diffOn}
-              onDiff={openDiff}
-            />
+            <Explainers key={item.id} review={review} item={item.id} memory={memory} onItem={onItem}
+              onFile={(path) => onViewer({ kind: "diff", path, item: changes.has(path) ? item.id : null, thread: null })} />
+
+            {demo && <div className="min-w-0" data-no-dive data-item-route={c.route}>{demo}</div>}
+
+            {hasEvidence && (
+              <div className="grid min-w-0 gap-2" data-earlier-revision={behind || undefined}>
+                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-fg-muted" data-no-dive>
+                  <Revision review={review} />
+                  {(behind || stale) && (c.excerpts.length > 0 || c.shots.length > 0 || c.tests.length > 0 || c.steps) && (
+                    <span className="font-medium text-warning" data-old-evidence>
+                      {behind ? "Saved evidence from an earlier revision" : "Check saved evidence against the current file"}
+                    </span>
+                  )}
+                  {c.tests.length > 0 && <span>Listed tests have no run results here.</span>}
+                </div>
+                <Evidence
+                  api={api}
+                  review={review}
+                  evidence={c.noEvidence || !page.evidence.files.length ? page.evidence : { ...page.evidence, none: null }}
+                  shotViewing={(index) => (viewer?.kind === "shot" && viewer.item === item.id && viewer.index === index ? viewer.side : null)}
+                  onShot={openShot}
+                  diffOn={diffOn}
+                  onDiff={openDiff}
+                />
+              </div>
+            )}
 
             <NeedsYou review={review} item={item} position={position} bar={bar} needs={needs} onChain={(n) => onChain(item.id, n)} />
 
             <AddedSections added={page.added} at={{ api, item, base, tip, costs: page.costs.shown }} />
 
-            <PageSection heading="Further context" tone="quiet" data-on-file>
+            <section className="grid min-w-0 gap-3" data-on-file>
+              <h2 tabIndex={-1} data-section-heading className={page.onFile.length ? "text-sm font-medium text-fg-muted" : "sr-only"}>Further context</h2>
               {page.onFile.length > 0 && (
                 <div className="grid min-w-0">
                   {page.onFile.map((fold) => (
@@ -490,8 +539,9 @@ export function ItemPage({
                   {earlier === null ? "" : ` · ${earlier}`}
                 </p>
               </div>
-            </PageSection>
+            </section>
 
+            {chatControls}
             <CommentsFoot item={item} shown={page.comments} goneDives={page.goneDives} />
 
             {item.threads.length > 0 && (
