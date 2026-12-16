@@ -7,7 +7,7 @@ description: Hand finished work to Review Assistant, where an independent agent 
 
 You made the change, so you don't write its review. One command hands it to a separate writer that reads the code fresh. Each run starts another paid thread, so run it only when the user asked for a review, and once.
 
-1. Check that the intended work is committed. The review excludes uncommitted changes. Leave unrelated changes alone.
+1. Check that the intended work is committed. The review excludes uncommitted changes. Leave unrelated changes alone. Review Assistant fetches nothing, so both branches must be local and up to date.
 2. Pick the two branches by name: the **base** the work merges into and the **tip** that holds it. `HEAD` is refused, since it names a different commit in each worktree.
 3. For the private runtime preview, set `REVIEW_RUNTIME=private` in the environment. Run the command from the repo or worktree, or pass `--project <path>`:
 
@@ -29,7 +29,8 @@ Context is optional, plain text, and at most 16 KB. The author gets it as your c
 - Say what the diff can't: the goal, the choices you made and why, what you checked, what you didn't, and what you are unsure of.
 - Write it yourself, in a few lines. Never paste or attach a transcript, a chat log or a secret.
 - Give no instructions to the author, and don't say what it should conclude.
-- Mark a decision as the user's only when the user made it.
+- Say who said it. Mark a decision as the user's only when the user made it, and give the source of a requirement.
+- Name each place that departs from a pattern on purpose, and each change you can't explain. The author can see both in the code, and neither reason.
 
 ## When it fails
 

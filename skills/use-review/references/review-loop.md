@@ -35,7 +35,7 @@ Handle with the use-review skill: run `review context r_8f2k3a`.
 If `review` is not on your PATH, run it as `node "C:\…\bin\review.mjs"`.
 ```
 
-The first line names the review, the thread's number in it, and the scope: `item <id>`, `review`, `generate`, `cover`, `tighten` or `settled`. Of these the app starts only `generate` threads now, and an `item`, `review`, `cover` or `tighten` thread is one an earlier version started. The user's words follow. `context` repeats all of it and adds what the message can't hold: the mode, the branch, whether the thread is closed, the refs as they resolve now, the item's files as the diff has them, each item's freshness, the uncovered files, and `next`.
+The first line names the review, the thread's number in it, and the scope: `item <id>`, `review`, `generate`, `cover`, `tighten` or `settled`. Of these the app starts only `generate` threads now, and an `item`, `review`, `cover` or `tighten` thread is one an earlier version started. The user's words follow. A `generate` thread's words can also be a message the app wrote: `context` labels the line `review plan` for one made from the user's choices, and `agent handoff` for one that holds another agent's claims. `context` repeats all of it and adds what the message can't hold: the mode, the branch, whether the thread is closed, the refs as they resolve now, the item's files as the diff has them, each item's freshness, the uncovered files, and `next`.
 
 `settled` is the one scope with nothing to read or commit. It arrives in a thread that already did its work, when the user settles the review: settle this T3 thread and stop, as the skill's **Settle the thread** says.
 
@@ -107,7 +107,7 @@ A thread runs in one of two modes, and `context` says which this thread has. The
 .review/<review>/
   .gitignore                    written by pull
   GUIDE.md                      generated format reference
-  review.json                   edit "chapters", "items", "path" and "pr"
+  review.json                   edit "chapters", "items", "path", "pr" and "guide"
   items/<item-id>/item.json     one item; the folder name is its id
   items/<item-id>/<image>       the screenshots and diagrams item.json names
 ```
@@ -120,6 +120,7 @@ A thread runs in one of two modes, and `context` says which this thread has. The
 - `items` is the order of every item in the review, chapter by chapter, whichever items the copy holds. Add a new item's id where it belongs.
 - `path` is the reading order: groups of items, each with a `why`. Leave it out, or leave it as `pull` wrote it, and the review keeps the order it has. `"path": []` removes it. [A reading order](writing-a-review.md#a-reading-order) says how to write one.
 - `pr` is the PR description: a `title` and a `body`. Leave it out and the review keeps the one it has. [A PR description](writing-a-review.md#a-pr-description) says how to write one.
+- `guide` is the overview's opening and its shared explainers. A commit with one replaces it whole, and a commit that leaves it out keeps the one the review has. [A guide](writing-a-review.md#a-guide) says how to write one.
 - An item's id is its folder name, and it never changes: the user's approval, their threads and the item's history hang off it. To call an item something else, change its `title`.
 - An image is a file in the item's folder, named in `item.json` by its bare file name. `commit` uploads it.
 - A commit that changes nothing saves nothing.
@@ -167,6 +168,7 @@ The user comments on a selection in an item's words or in its diff, on a whole i
 
 `context` from the author prints the round while a round sent to the thread owes a reply. Each chain gives its number, what it is about, the words the user selected, its entries oldest first with who wrote each, and its trailer. A chain reads `owes a reply`, `replied`, or `approved by the user, so it owes no reply`. Below the chains, `context` names the chains still owed a reply and the items behind the code, and `next` has a `review reply` line for each chain owed. With `--json`, the block is `rounds`. Once no round sent to the thread owes a reply, `context` prints no round, and the thread's line still names the checkout that has the tip out.
 
+- The checkout has one writer. You make the changes yourself, one group after another, with no subagent or background agent editing beside you. A message that gives an assignment names its chains, the commit to start from and the edits that aren't yours. Its rules come before the skill's, and other requests wait for a later assignment.
 - A round's commits land on the tip, in the checkout `context` names, whatever mode the thread was started in.
 - A commit that answers a chain ends with the trailer `Review-Comment: <review>/<chain>`, one line for each chain it answers. The review's id is in it because one repo can hold several reviews.
 - `review reply` takes a reply of 4,000 characters at the most, after `--`, so a reply that opens with a list is not read as an option. One reply answers every request before it in the chain. Another reply on the same chain is added beside it, so send one per chain.
@@ -285,7 +287,7 @@ Each issue names its file, and a JSON pointer when it is about one field:
 | Issue | Do this |
 |---|---|
 | `invalid_json` | Fix the file's JSON syntax. |
-| `invalid_manifest` | `review.json` is missing, has a field of the wrong type, or lists a chapter twice. Pull again if you deleted it. |
+| `invalid_manifest` | `review.json` is missing, has a field of the wrong type, lists a chapter or an explainer twice, or its `guide` names an item the review doesn't have. The pointer names the place. Pull again if you deleted it. |
 | `invalid_item` | A field of `item.json` is missing, misspelt or of the wrong type, or the folder's name is not an item id. A field `GUIDE.md` doesn't list is an error, so delete it. In `sections` the pointer names the place: more than 3 sections, a type the catalog lacks, a key used twice, a type that shows a field used twice, a section that shows a field the item leaves empty, a `Costs` index past the end of `cons` or given twice, or a table row with more or fewer cells than `columns`. A `fileNotes` path must be in `files`, and `evidenceLead` must name evidence the item has. |
 | `unknown_chapter` | The item's `chapter` is not in `review.json`. Add the chapter there, or correct the number. |
 | `missing_image` | `item.json` names an image that is not in the item's folder. Add the file, or take the name out. |
@@ -300,7 +302,7 @@ Warnings arrive with a saved commit, or from `validate` before one. Fix the ones
 
 | Warning | Do this |
 |---|---|
-| `file_not_in_diff` | A path in `files` that the review's diff doesn't change. Correct the path, or take it out if the tip no longer changes that file. |
+| `file_not_in_diff` | A path in `files` that the review's diff doesn't change. Correct the path, or take it out if the tip no longer changes that file. From an explainer in `guide`, a path that is neither at the tip nor in the diff. |
 | `no_evidence` | An item the review already had is changed by the commit, shows nothing and has no `noEvidence`. An item the commit leaves as it was draws none. Add evidence when you rewrite it from the code. A tighten leaves it. |
 | `no_steps` | A visible item the commit creates or changes gives no `steps`. Write steps a person can follow from a clean checkout, and end them with what they will see. When the change is visible but can't be run from a checkout, leave the warning standing and keep `visible` true. A tighten leaves it. |
 | `file_without_evidence` | No excerpt and no test names one of the item's files, and the item has no `noEvidence`. Only an item the commit creates or changes draws it. Add an excerpt or a test that shows what changed in it. A tighten leaves it. |
