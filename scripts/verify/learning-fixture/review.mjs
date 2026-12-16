@@ -9,7 +9,7 @@ export const code = "export const maximumInterval = 300;";
 export const selection = "five-minute limit";
 export const item = "polling";
 
-export async function start(home) {
+export async function start(home, bridge) {
   // packageRoot() locates the built renderer by walking up from the server bundle.
   accessSync(join(root, "dist/renderer/index.html"));
   const dir = mkdtempSync(join(root, "dist/learning-"));
@@ -20,7 +20,7 @@ export async function start(home) {
       platform: "node", format: "esm", bundle: true, outfile,
     });
     const { launch } = await import(pathToFileURL(outfile).href);
-    return await launch(home);
+    return await launch(home, bridge);
   } finally {
     removeQuietly(dir);
   }
@@ -39,7 +39,6 @@ export async function prepare(server, home, temp) {
   write(repo, file, source(code));
   const tip = commit(repo, "Limit polling intervals to five minutes");
 
-  const ui = uiClient(server);
   const agent = uiClient({ origin: server.origin, uiToken: readJson(join(home, "api.json")).agentToken });
   const { review: { id } } = await agent.call("POST", "/v1/agent/reviews", {
     title: "Vehicle location updates", base: "main", tip: "shorter-interval", path: repo, thread: null,
@@ -61,6 +60,13 @@ export async function prepare(server, home, temp) {
       }),
     },
   });
+  return attach(server, home, repo, { id, base, tip });
+}
+
+export function attach(server, home, repo, { id, base, tip }) {
+  const ui = uiClient(server);
+  const agent = uiClient({ origin: server.origin, uiToken: readJson(join(home, "api.json")).agentToken });
+  const path = "/v1/agent/reviews/" + id;
   return {
     id, base, tip,
     view: () => ui.view(id),
