@@ -38,6 +38,9 @@ export type ChangeHistory = {
   from: string;
   to: string;
   selected?: string;
+  /** Commits on the tip outside the selected commit's history, newest first.
+   * Only paths shared with that commit are included. Dependency checks can also refuse disjoint changes. */
+  subsequent?: readonly { sha: string; subject: string; overlap: readonly string[] }[];
   reverse: boolean;
   files: readonly FileChange[];
   diff: FileDiff | null;

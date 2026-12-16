@@ -144,6 +144,18 @@ describe("undoing an earlier fix", () => {
     expect(r.repo.sha("HEAD^{tree}")).toBe(before);
   });
 
+  it("reports the exact binary objects in an inverse without exposing the file as text", async () => {
+    const r = await reviewed({ "resource.bin": "a\0b" });
+    const before = r.repo.sha("HEAD:resource.bin");
+    const fix = r.fix({ "resource.bin": "b\0a" });
+    const after = r.repo.sha("HEAD:resource.bin");
+    const preview = await r.preview(fix, "resource.bin");
+    expect(preview.diff).toMatchObject({ path: "resource.bin", text: null });
+    expect(preview.diff?.objects?.before).toMatchObject({ oid: after, bytes: 3 });
+    expect(preview.diff?.objects?.after).toMatchObject({ oid: before, bytes: 3 });
+    expect(preview.subsequent).toEqual([]);
+  });
+
   it("accepts documentation without reading code, whatever the code imports", async () => {
     const r = await reviewed();
     const fix = r.fix({ "src/hook.ts": "export const limit = (n: string) => import(n);\n" });
@@ -156,8 +168,12 @@ describe("refusing to undo an earlier fix", () => {
   it("names the later commit that changed the same file, even one that changed it back", async () => {
     const r = await reviewed();
     const fix = r.fix();
-    r.commit("Try more", { "src/hook.ts": "export const limit = 30;\n" });
-    r.commit("Go back", FIX);
+    const changed = r.commit("Try more", { "src/hook.ts": "export const limit = 30;\n" });
+    const reverted = r.commit("Go back", FIX);
+    expect((await r.preview(fix)).subsequent).toEqual([
+      { sha: reverted, subject: "Go back", overlap: ["src/hook.ts"] },
+      { sha: changed, subject: "Try more", overlap: ["src/hook.ts"] },
+    ]);
     await refusal(r, fix, /^src\/hook\.ts changed again in [0-9a-f]{9} \(Go back\), which may depend .*follow-up fix/);
   });
 

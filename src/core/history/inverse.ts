@@ -4,7 +4,7 @@
  * that the later work and the undone files can't reach each other. Anything that can't be shown is refused.
  */
 import { checkoutGit } from "../decisions/checkout";
-import { commitsBetween } from "../coordination/checkout";
+import type { Commit } from "../coordination/checkout";
 import type { Git } from "../git";
 import { SOURCE } from "./imports";
 import { NOTES, Tree, type Note } from "./resolve";
@@ -68,10 +68,9 @@ async function reach(tree: Tree, starts: ReadonlySet<string>, targets: ReadonlyS
 }
 
 /** Why an earlier commit can't be undone under the later ones, or the later commits its inverse would keep. */
-export async function undoUnder(git: Git, repo: string, commit: string, parent: string, head: string): Promise<{ reason: string } | { later: Later }> {
+export async function undoUnder(git: Git, repo: string, commit: string, parent: string, head: string, later: readonly Commit[]): Promise<{ reason: string } | { later: Later }> {
   if (await checkoutGit(repo, ["rev-list", "--merges", "-n", "1", commit + ".." + head]))
     return { reason: "A later merge may depend on this change." + FOLLOW_UP };
-  const later = (await commitsBetween(repo, commit, head)).reverse();
   if (later.length > MAX_LATER) return { reason: "Too many later commits may depend on this change." + FOLLOW_UP };
   const [undone, since] = await Promise.all([entries(repo, commit, parent), entries(repo, commit, head)]);
   if (undone.some((e) => !REGULAR.has(e.mode) || !REGULAR.has(e.fromMode)))
