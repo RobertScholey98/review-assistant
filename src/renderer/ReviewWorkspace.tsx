@@ -726,7 +726,7 @@ export function ReviewWorkspace({
       <>
         {scroll(
           <ItemPage api={api} memory={memory} onTests={() => setVerifying("tests")} demo={shown.content.route
-            ? <RouteLink key={shown.id} service={view.service} route={shown.content.route} onRun={() => setVerifying("application")} />
+            ? <RouteLink key={shown.id} service={view.service} head={view.git.kind === "ok" ? view.git.tipSha : null} route={shown.content.route} onRun={() => setVerifying("application")} />
             : undefined} review={view} item={shown} now={now} act={act} tell={tell} refresh={refreshItem} showNotice={showNotice} dives={dives} viewer={viewer} onViewer={showView} onAllDiffs={() => setTabs({ open: itemDiffs(shown), active: 0 })} chainAsked={chainAsked?.item === shown.id ? chainAsked.n : null} onChainAsked={chainAskedDone} onChain={openChain} onItem={go} onShift={setShift} openFolds={prefs.folds} onFold={setFold} position={position} bar={bar} needs={needs} />,
           true,
         )}
