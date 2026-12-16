@@ -1,0 +1,564 @@
+/**
+ * Learn: a document that grows as the user asks. It starts from a selection, or as a copy of a landed dive, which keeps
+ * its own words. A small model offers questions meanwhile, and blank words give a general explainer.
+ *
+ * Every version is kept, and `current` names the one shown. A question's answer is a new version, written only once its
+ * session's last message has been read, checked against the code and found to fit. Until then, and after any failure, the
+ * version before it stays. Each question gets a read-only session of its own with the document in its message, so a lost
+ * session loses nothing and an undo never leaves a session with another document in mind.
+ *
+ * The rows are private to the review and no agent's context reads them.
+ */
+import { SETTLED_REFUSAL, WORDS_MAX, type TipReading } from "../dives";
+import { fingerprint, type Git } from "../git";
+import { CLOSED_BEFORE_START, Lanes, unfinished } from "../lanes";
+import { roundAtRest } from "../machines";
+import type { ProjectRow, Store } from "../store";
+import {
+  DIVE_QUOTE_MAX,
+  fail,
+  ok,
+  reason,
+  type AgentBridge,
+  type AskStatus,
+  type ChainAnchor,
+  type ItemContent,
+  type ItemId,
+  type Result,
+  type ReviewId,
+  type ReviewSummary,
+  type Shown,
+  type ShownThread,
+  type StartInput,
+  type StartResult,
+  type ThreadId,
+} from "../types";
+import { T3Watch, type Watched } from "../watch";
+import { cite, fromDive, LEARN_MAX, readEdits, readSuggestions, readWritten, revised, written, type At, type Change, type Draft, type Edit } from "./document";
+import { originOf, seenAt } from "./origin";
+import { learnPrompt, suggestPrompt, type LearnJob, type Refused, type Subject } from "./prompt";
+import { answerOf, NO_ANSWER, runStand, startReadOnly } from "./session";
+import type { LearnAction, LearnN, LearnQuestion, LearnQuote, LearnRevision, LearnSource, LearnStart, LearnView, PassageId, PrivateSessions, QuestionState, RevisionCause, Suggestions } from "./types";
+
+export type LearnHost = {
+  readonly store: Store;
+  readonly git: Git;
+  readonly bridge: AgentBridge;
+  readonly sessions: PrivateSessions;
+  readonly now: () => Date;
+  readonly log: (line: string) => void;
+  readonly closed: () => boolean;
+  /** Keeps background work where the service's `idle` can wait for it. `work` never rejects. */
+  readonly track: (work: Promise<void>) => void;
+  readonly changed: (review: ReviewId) => void;
+  readonly shown: (thread: ShownThread, shown: Shown) => void;
+  readonly tip: (review: ReviewSummary, project: ProjectRow) => Promise<TipReading>;
+  readonly start: (review: ReviewSummary, project: ProjectRow, input: Omit<StartInput, "cwd">) => Promise<StartResult>;
+  readonly item: (review: ReviewId, item: ItemId) => ItemContent<unknown> | null;
+};
+
+type Question = Omit<LearnQuestion, "state"> & {
+  readonly state: Exclude<QuestionState, { readonly kind: "blocked" }>;
+  /** The version it was asked to revise, once it is sent. */
+  readonly base: number | null;
+  /** Its one answer that couldn't be used, which a second session is shown. */
+  readonly refused: Refused | null;
+};
+type StoredSuggestions = Exclude<Suggestions, { readonly kind: "working" }> | { readonly kind: "working"; readonly thread: ThreadId | null };
+type Row = {
+  readonly n: LearnN;
+  readonly source: LearnSource;
+  readonly suggestions: StoredSuggestions;
+  readonly questions: readonly Question[];
+  readonly current: number | null;
+  /** The next passage's number. It only grows, so an undone passage's id is never given to another. */
+  readonly nextPassage: number;
+  readonly createdAt: string;
+};
+
+const LEARN = "learn";
+const REVISION = "learn-revision";
+const SUGGESTING = 0;
+const NOT_AT_REST = "Only a question that failed or was stopped can be asked again.";
+const NOT_CHECKED = "Git can't read the code now, so the answer couldn't be checked. Ask again.";
+const keyOf = (review: ReviewId, n: LearnN): string => `${review}:${n}`;
+const doneAll = (questions: readonly Question[]): Question[] => questions.filter((question) => question.state.kind === "done");
+const titled = (words: string): string => {
+  const title = `LEARN - ${words.replace(/\s+/g, " ").trim()}`;
+  return title.length > 80 ? `${title.slice(0, 79).trimEnd()}…` : title;
+};
+
+/** A session a document waits on: one question's, or the suggestions' as question 0. */
+type Job = { readonly review: ReviewId; readonly n: LearnN; readonly question: number; readonly thread: ThreadId };
+
+export class Learn {
+  readonly #host: LearnHost;
+  readonly #store: Store;
+  readonly #watch: T3Watch<AskStatus>;
+  /** One lane for each document, so its questions are answered in order, each on the version before it. */
+  readonly #lanes: Lanes;
+  /** The documents with a session at work. The rows decide, and this spares each poll a read of every review. */
+  readonly #busy = new Map<string, { readonly review: ReviewId; readonly n: LearnN }>();
+
+  constructor(host: LearnHost) {
+    this.#host = host;
+    this.#store = host.store;
+    this.#watch = new T3Watch<AskStatus>({ bridge: host.bridge, closed: host.closed, track: host.track, log: host.log, rests: roundAtRest, shown: host.shown, restPolls: 1 });
+    this.#lanes = new Lanes(host.track);
+  }
+
+  /** What an app that closed left behind. A session at work is read again, and a start that never answered has failed. */
+  reopen(): void {
+    for (const { id, settledAt } of this.#store.reviews()) {
+      for (const row of this.#rows(id)) {
+        const failed = { kind: "failed", error: CLOSED_BEFORE_START } as const;
+        const questions = row.questions.map((question): Question => (question.state.kind === "working" && question.state.thread === null ? { ...question, state: failed } : question));
+        this.#save(id, { ...row, questions, suggestions: row.suggestions.kind === "working" && row.suggestions.thread === null ? failed : row.suggestions });
+        this.#busy.set(keyOf(id, row.n), { review: id, n: row.n });
+        if (settledAt === null) this.#drive(id, row.n);
+      }
+    }
+  }
+
+  // ---- rows ----
+
+  #at(): string {
+    return this.#host.now().toISOString();
+  }
+  #row(id: ReviewId, n: LearnN): Row | null {
+    return this.#store.local<Row>(id, LEARN, String(n));
+  }
+  #rows(id: ReviewId): Row[] {
+    return [...this.#store.locals<Row>(id, LEARN).values()].sort((a, b) => a.n - b.n);
+  }
+  #save(id: ReviewId, row: Row): void {
+    this.#store.setLocal(id, LEARN, String(row.n), row);
+  }
+  #setQuestion(id: ReviewId, n: LearnN, question: number, change: Partial<Question>): void {
+    const row = this.#row(id, n);
+    if (row !== null) this.#save(id, { ...row, questions: row.questions.map((one) => (one.n === question ? { ...one, ...change } : one)) });
+  }
+  #revision(id: ReviewId, n: LearnN, revision: number | null): LearnRevision | null {
+    return revision === null ? null : this.#store.local<LearnRevision>(id, REVISION, `${n}/${revision}`);
+  }
+  #revisions(id: ReviewId, n: LearnN): LearnRevision[] {
+    const found: LearnRevision[] = [];
+    for (let at = this.#revision(id, n, 1); at !== null; at = this.#revision(id, n, at.n + 1)) found.push(at);
+    return found;
+  }
+
+  /** Writes a version and shows it, inside the caller's transaction. */
+  #write(id: ReviewId, row: Row, change: Change, cause: RevisionCause, tip: TipReading | null): LearnRevision {
+    const { about } = row.source;
+    const files = [...new Set([...(about.kind === "diff" ? [about.diff.file] : []), ...change.document.passages.flatMap((passage) => passage.citations.map((cited) => cited.file))])].sort();
+    const revision: LearnRevision = {
+      n: this.#revisions(id, row.n).length + 1,
+      parent: row.current,
+      cause,
+      document: change.document,
+      added: change.added,
+      replaced: change.replaced,
+      tip: tip?.git.kind === "ok" ? tip.git.tipSha : null,
+      blobs: Object.fromEntries((about.kind === "section" || about.kind === "item" ? [...new Set([...files, ...(this.#host.item(id, about.item)?.files ?? [])])] : files).map((file) => [file, tip?.tipBlobs?.get(file) ?? null])),
+      at: this.#at(),
+    };
+    this.#store.setLocal(id, REVISION, `${row.n}/${revision.n}`, revision);
+    this.#save(id, { ...row, current: revision.n, nextPassage: change.next });
+    return revision;
+  }
+
+  // ---- reading ----
+
+  /** A document as its dialog draws it, or null when the review has none by that number. `tip` null leaves `stale` unknown. */
+  view(review: ReviewSummary, n: LearnN, tip: TipReading | null): LearnView | null {
+    const row = this.#row(review.id, n);
+    return row === null ? null : this.#viewOf(review, row, tip);
+  }
+
+  /** Every document of a review, by number, to reopen or to link from the words it began with. */
+  list(review: ReviewSummary, tip: TipReading | null): LearnView[] {
+    return this.#rows(review.id).map((row) => this.#viewOf(review, row, tip));
+  }
+
+  #viewOf(review: ReviewSummary, row: Row, tip: TipReading | null): LearnView {
+    const revisions = this.#revisions(review.id, row.n);
+    const current = revisions.find((revision) => revision.n === row.current) ?? null;
+    const blobs = tip?.tipBlobs ?? null;
+    return {
+      n: row.n,
+      source: row.source,
+      suggestions: row.suggestions.kind === "working" ? { kind: "working" } : row.suggestions,
+      questions: row.questions.map(({ base: _base, refused: _refused, ...question }): LearnQuestion => {
+        const { state } = question;
+        if (state.kind !== "working" || state.thread === null) return question;
+        const blocked = runStand(this.#watch.reading(`${keyOf(review.id, row.n)}:${question.n}`), null) === "blocked";
+        return blocked ? { ...question, state: { kind: "blocked", thread: state.thread } } : question;
+      }),
+      current,
+      revisions: revisions.map(({ document: _document, blobs: _blobs, ...revision }) => revision),
+      canUndo: current !== null && current.parent !== null,
+      // Words copied from a dive whose code had already moved name no commit, so they are behind until they are rebuilt.
+      stale: current === null || blobs === null ? null : current.tip === null || Object.entries(current.blobs).some(([file, blob]) => (blobs.get(file) ?? null) !== blob),
+      createdAt: row.createdAt,
+    };
+  }
+
+  // ---- the user ----
+
+  /**
+   * Opens a document on a selection, or on a landed dive, whose words are its first version. A dive already opened gives
+   * the document it has. `Reviews` runs it in the review's queue.
+   */
+  async open(review: ReviewSummary, project: ProjectRow, from: LearnStart): Promise<Result<{ readonly learn: LearnN }>> {
+    const id = review.id;
+    if ("dive" in from) {
+      const had = this.#rows(id).find((row) => row.source.dive === from.dive);
+      if (had !== undefined) return ok({ learn: had.n });
+    }
+    if (review.settledAt !== null) return fail("invalid_action", SETTLED_REFUSAL);
+    const dive = "dive" in from ? this.#store.dive(id, from.dive) : null;
+    const landed = dive?.facts.kind === "landed" && dive.facts.removedAt === null && dive.facts.goneAt === null ? dive.facts : null;
+    if ("dive" in from && (dive === null || landed === null)) return fail("invalid_action", `Dive ${from.dive} is not a landed dive on the page, so it can't be opened in Learn.`);
+    const about: ChainAnchor = "about" in from ? from.about : dive!.diff !== null ? { kind: "diff", item: dive!.item, diff: dive!.diff, quote: dive!.quote } : { kind: "section", item: dive!.item, section: dive!.section, quote: dive!.quote };
+    const noItem = () => (about.kind !== "review" && this.#host.item(id, about.item) === null ? fail("not_found", `review ${id} has no item ${about.item}`) : null);
+    const missing = noItem();
+    if (missing !== null) return missing;
+    if ((about.kind === "section" || about.kind === "diff") && (about.quote.trim() === "" || about.quote.length > DIVE_QUOTE_MAX)) {
+      return fail("usage", `a selection is 1 to ${DIVE_QUOTE_MAX.toLocaleString("en-GB")} characters`);
+    }
+    const tip = await this.#host.tip(review, project).catch(() => null);
+    const at = this.#atTip(project, tip);
+    const seeded = landed === null ? null : await fromDive(landed.content, at);
+    const gone = noItem();
+    if (gone !== null) return gone;
+    // A dive written against other code than the tip's can't say it was read at this commit.
+    const fresh = landed !== null && tip?.tipBlobs != null && fingerprint(landed.files, tip.tipBlobs) === landed.rev;
+    const now = this.#at();
+    const n = this.#store.transaction((): LearnN => {
+      const next = ((this.#rows(id).at(-1)?.n ?? 0) + 1) as LearnN;
+      const origin = originOf({ about, seen: "about" in from ? seenAt(from.seen) : null, tip: landed === null || fresh ? tip : null, itemRevision: about.kind === "review" ? null : (this.#store.item(id, about.item)?.revision ?? null), at: now });
+      const row: Row = { n: next, source: { about, origin, dive: dive?.n ?? null }, suggestions: landed === null ? { kind: "working", thread: null } : { kind: "none" }, questions: [], current: null, nextPassage: 1, createdAt: now };
+      this.#save(id, row);
+      if (seeded !== null && dive !== null) this.#write(id, row, seeded, { kind: "dive", dive: dive.n }, fresh ? tip : null);
+      return next;
+    });
+    if (landed === null) this.#suggest(id, n);
+    this.#host.changed(id);
+    return ok({ learn: n });
+  }
+
+  /** What the user does to a document. `Reviews` runs it in the review's queue. Undo and Restore need no provider, so a settled review allows them. */
+  act(review: ReviewSummary, n: LearnN, action: LearnAction): Result<null> {
+    const id = review.id;
+    const row = this.#row(id, n);
+    if (row === null) return fail("not_found", `review ${id} has no Learn document ${n}`);
+    if (review.settledAt !== null && action.kind !== "undo" && action.kind !== "restore" && action.kind !== "stop") return fail("invalid_action", SETTLED_REFUSAL);
+    const add = (kind: Question["kind"], text: string, quotes: readonly LearnQuote[]): void =>
+      this.#save(id, { ...row, questions: [...row.questions, { n: (row.questions.at(-1)?.n ?? 0) + 1, kind, text, quotes, at: this.#at(), state: { kind: "waiting" }, base: null, refused: null }] });
+    switch (action.kind) {
+      case "ask": {
+        const text = action.text.trim();
+        const quotes = (action.quotes ?? []).map((quote) => ({ ...quote, comment: quote.comment.trim() }));
+        if (text.length > WORDS_MAX || quotes.some((quote) => quote.comment.length > WORDS_MAX || quote.quote.trim() === "" || quote.quote.length > DIVE_QUOTE_MAX)) {
+          return fail("usage", `a question and each comment are at most ${WORDS_MAX.toLocaleString("en-GB")} characters, and each quoted passage 1 to ${DIVE_QUOTE_MAX.toLocaleString("en-GB")}`);
+        }
+        const passages = new Set((this.#revision(id, n, row.current)?.document.passages ?? []).map((passage) => passage.id));
+        const unknown = quotes.find((quote) => !passages.has(quote.passage));
+        if (unknown !== undefined) return fail("invalid_action", `The document shown has no passage ${unknown.passage}.`);
+        const first = row.current === null && !row.questions.some((question) => question.state.kind === "waiting" || question.state.kind === "working");
+        if (text === "" && !first && !quotes.some((quote) => quote.comment !== "")) return fail("usage", "Write a question, or a comment on a passage you quoted.");
+        add("ask", text, quotes);
+        break;
+      }
+      case "rebuild": {
+        if (row.current === null) return fail("invalid_action", "There is no document to rebuild yet. Ask a question first.");
+        if (row.questions.some((question) => question.kind === "rebuild" && (question.state.kind === "waiting" || question.state.kind === "working"))) return ok(null);
+        add("rebuild", "", []);
+        break;
+      }
+      case "retry": {
+        const question = row.questions.find((one) => one.n === action.question);
+        if (question === undefined) return fail("not_found", `document ${n} has no question ${action.question}`);
+        if (question.state.kind !== "failed" && question.state.kind !== "stopped") return fail("invalid_action", NOT_AT_REST);
+        this.#setQuestion(id, n, question.n, { state: { kind: "waiting" }, refused: null, base: null });
+        break;
+      }
+      case "stop": {
+        const question = row.questions.find((one) => one.n === action.question);
+        if (question === undefined) return fail("not_found", `document ${n} has no question ${action.question}`);
+        // The session may run on in the provider, and what it says is thrown away.
+        if (question.state.kind === "waiting" || question.state.kind === "working") this.#setQuestion(id, n, question.n, { state: { kind: "stopped" } });
+        break;
+      }
+      case "undo": {
+        const parent = this.#revision(id, n, row.current)?.parent ?? null;
+        if (parent === null) return fail("invalid_action", "There is no earlier version to go back to.");
+        this.#save(id, { ...row, current: parent });
+        break;
+      }
+      case "restore": {
+        if (this.#revision(id, n, action.revision) === null) return fail("not_found", `document ${n} has no version ${action.revision}`);
+        this.#save(id, { ...row, current: action.revision });
+        break;
+      }
+      case "suggest": {
+        if (row.suggestions.kind === "working") return ok(null);
+        this.#save(id, { ...row, suggestions: { kind: "working", thread: null } });
+        this.#suggest(id, n);
+        break;
+      }
+    }
+    if (action.kind !== "undo" && action.kind !== "restore") this.#drive(id, n);
+    this.#host.changed(id);
+    return ok(null);
+  }
+
+  // ---- sessions ----
+
+  #atTip(project: ProjectRow, tip: TipReading | null): At | null {
+    const blobs = tip?.tipBlobs ?? null;
+    if (tip === null || tip.git.kind !== "ok" || blobs === null) return null;
+    return {
+      tip: tip.git.tipSha,
+      text: async (file) => {
+        const blob = blobs.get(file);
+        return blob === undefined ? null : this.#host.git.text(project.repoPath, blob);
+      },
+    };
+  }
+
+  #found(id: ReviewId, n: LearnN): { readonly review: ReviewSummary; readonly project: ProjectRow; readonly row: Row } | null {
+    const review = this.#store.review(id);
+    const project = review === null ? null : this.#store.project(review.projectId);
+    const row = this.#row(id, n);
+    return review === null || project === null || row === null || this.#host.closed() ? null : { review, project, row };
+  }
+
+  #subject(id: ReviewId, { source }: Row, tip: TipReading): Subject {
+    return { about: source.about, origin: source.origin, item: source.about.kind === "review" ? null : this.#host.item(id, source.about.item), git: tip.git };
+  }
+
+  /** Asks the small model for questions. It has no lane, so it never holds up what the user types. */
+  #suggest(id: ReviewId, n: LearnN): void {
+    const set = (suggestions: StoredSuggestions): void => {
+      const row = this.#host.closed() ? null : this.#row(id, n);
+      if (row?.suggestions.kind !== "working") return;
+      this.#save(id, { ...row, suggestions });
+      this.#host.changed(id);
+    };
+    const run = async (): Promise<void> => {
+      const found = this.#found(id, n);
+      if (found === null) return;
+      const { review, project, row } = found;
+      const message = suggestPrompt(this.#subject(id, row, await this.#host.tip(review, project)));
+      const started = await startReadOnly(this.#host.sessions, this.#host.start, review, project, "suggest", { title: titled("suggested questions"), message });
+      if (started.kind === "failed") return set({ kind: "failed", error: started.error });
+      set({ kind: "working", thread: started.thread });
+      this.#reads({ review: id, n, question: SUGGESTING, thread: started.thread });
+    };
+    this.#host.track(run().catch((e: unknown) => set({ kind: "failed", error: unfinished(e) })));
+  }
+
+  /** Puts the document's next question behind whatever its lane is doing. Calling it twice is harmless. */
+  #drive(id: ReviewId, n: LearnN): void {
+    this.#lanes.add(
+      keyOf(id, n),
+      () => this.#next(id, n),
+      (e: unknown) => {
+        this.#host.log(`Learn document ${n} of review ${id} couldn't go on: ${reason(e)}`);
+        if (this.#host.closed()) return;
+        const row = this.#row(id, n);
+        for (const question of row?.questions ?? []) if (question.state.kind === "working" && question.state.thread === null) this.#setQuestion(id, n, question.n, { state: { kind: "failed", error: unfinished(e) } });
+        this.#host.changed(id);
+      },
+    );
+  }
+
+  /** Starts the oldest waiting question's session, unless one is at work. One that can't start has failed, and the next is tried. */
+  async #next(id: ReviewId, n: LearnN): Promise<void> {
+    for (;;) {
+      const found = this.#found(id, n);
+      if (found === null || found.review.settledAt !== null) return;
+      const { review, project, row } = found;
+      const question = row.questions.find((one) => one.state.kind === "waiting");
+      if (question === undefined || row.questions.some((one) => one.state.kind === "working")) return;
+      const since = this.#at();
+      this.#setQuestion(id, n, question.n, { state: { kind: "working", thread: null, since }, base: row.current });
+      this.#host.changed(id);
+      const tip = await this.#host.tip(review, project);
+      if (this.#host.closed()) return;
+      const document = this.#revision(id, n, row.current)?.document ?? null;
+      const started: StartResult =
+        tip.git.kind !== "ok"
+          ? { kind: "failed", error: tip.git.reason }
+          : await startReadOnly(this.#host.sessions, this.#host.start, review, project, "learn", {
+              title: titled(question.kind === "rebuild" ? (document?.title ?? "") : question.text === "" ? "explain" : question.text),
+              message: learnPrompt({ subject: this.#subject(id, row, tip), job: this.#job(row, question, document), refused: question.refused }),
+            });
+      if (this.#host.closed()) return;
+      const now = this.#row(id, n)?.questions.find((one) => one.n === question.n)?.state;
+      // The user stopped it, or the review was deleted, while the provider answered.
+      if (now === undefined) return;
+      if (now.kind !== "working") continue;
+      if (started.kind === "failed") {
+        this.#setQuestion(id, n, question.n, { state: { kind: "failed", error: started.error } });
+        this.#host.changed(id);
+        continue;
+      }
+      this.#setQuestion(id, n, question.n, { state: { kind: "working", thread: started.thread, since } });
+      this.#host.changed(id);
+      this.#reads({ review: id, n, question: question.n, thread: started.thread });
+      return;
+    }
+  }
+
+  #job(row: Row, question: Question, document: LearnRevision["document"] | null): LearnJob {
+    if (document === null) return { kind: "create", question };
+    const earlier = doneAll(row.questions);
+    return question.kind === "rebuild" ? { kind: "rebuild", document, earlier } : { kind: "revise", document, question, earlier };
+  }
+
+  // ---- the poller ----
+
+  #jobs(id: ReviewId, n: LearnN): Job[] {
+    const row = this.#row(id, n);
+    if (row === null) return [];
+    const { suggestions } = row;
+    return [
+      ...(suggestions.kind === "working" && suggestions.thread !== null ? [{ review: id, n, question: SUGGESTING, thread: suggestions.thread }] : []),
+      ...row.questions.flatMap((question) => (question.state.kind === "working" && question.state.thread !== null ? [{ review: id, n, question: question.n, thread: question.state.thread }] : [])),
+    ];
+  }
+  #still(job: Job): boolean {
+    return this.#jobs(job.review, job.n).some((one) => one.question === job.question && one.thread === job.thread);
+  }
+
+  #reads(job: Job): void {
+    this.#busy.set(keyOf(job.review, job.n), { review: job.review, n: job.n });
+    const watched = this.#watched(job);
+    // A second session for the same question starts with nothing read of the first.
+    this.#watch.forget(watched.key);
+    this.#watch.readNow(watched);
+  }
+
+  #watched(job: Job): Watched<AskStatus> {
+    return {
+      key: `${keyOf(job.review, job.n)}:${job.question}`,
+      thread: job.thread,
+      kind: "ask",
+      name: `a session of Learn document ${job.n} of review ${job.review}`,
+      now: () =>
+        this.#still(job)
+          ? (reading) => {
+              const stand = runStand(reading, null);
+              return { kind: stand === "ended" ? "working" : stand };
+            }
+          : null,
+      link: () => false,
+      changed: () => this.#host.changed(job.review),
+    };
+  }
+
+  /** The poller's tick: one reading of each session at work, then what the ended ones said. A settled review's are left alone. */
+  async poll(): Promise<void> {
+    if (this.#host.closed()) return;
+    const due = (): Job[] =>
+      [...this.#busy].flatMap(([key, { review, n }]) => {
+        const row = this.#row(review, n);
+        const jobs = this.#jobs(review, n);
+        const waits = row?.questions.some((question) => question.state.kind === "waiting") ?? false;
+        if (jobs.length === 0 && !waits) this.#busy.delete(key);
+        if (this.#store.review(review)?.settledAt !== null) return [];
+        // A question left waiting by a settle goes once the review is brought back.
+        if (jobs.every((job) => job.question === SUGGESTING) && waits) this.#drive(review, n);
+        return jobs;
+      });
+    await this.#watch.poll(() => due().map((job) => this.#watched(job)));
+    if (this.#host.closed()) return;
+    await Promise.all([...this.#busy.values()].flatMap(({ review, n }) => (this.#store.review(review)?.settledAt === null ? this.#jobs(review, n) : [])).map((job) => this.#collect(job).catch((e: unknown) => this.#fail(job, `The answer couldn't be used: ${reason(e)}`))));
+  }
+
+  #fail(job: Job, error: string): void {
+    if (this.#host.closed() || !this.#still(job)) return;
+    if (job.question === SUGGESTING) {
+      const row = this.#row(job.review, job.n);
+      if (row !== null) this.#save(job.review, { ...row, suggestions: { kind: "failed", error } });
+    } else this.#setQuestion(job.review, job.n, job.question, { state: { kind: "failed", error } });
+    this.#host.changed(job.review);
+    this.#drive(job.review, job.n);
+  }
+
+  async #collect(job: Job): Promise<void> {
+    const reading = this.#watch.reading(this.#watched(job).key);
+    const stand = runStand(reading, null);
+    if (stand === "lost") return this.#fail(job, "The session is gone. Ask again to start another.");
+    if (stand === "stopped") return this.#fail(job, NO_ANSWER);
+    if (stand !== "ended") return;
+    const answer = await answerOf(this.#host.sessions, job.thread, reading);
+    if (answer === null || this.#host.closed() || !this.#still(job)) return;
+    if (answer.kind === "failed") return this.#fail(job, answer.error);
+    if (job.question !== SUGGESTING) return this.#land(job, answer.text);
+    const parsed = readSuggestions(answer.text);
+    if (!parsed.ok) return this.#fail(job, "No questions could be read from the answer.");
+    const row = this.#row(job.review, job.n);
+    if (row !== null) this.#save(job.review, { ...row, suggestions: { kind: "ready", questions: parsed.data } });
+    this.#host.changed(job.review);
+  }
+
+  /** Checks an answer against the code at the tip and writes it as the next version. One that doesn't fit is asked for once more. */
+  async #land(job: Job, output: string): Promise<void> {
+    const { review: id, n } = job;
+    const found = this.#found(id, n);
+    const question = found?.row.questions.find((one) => one.n === job.question);
+    if (found === null || question === undefined) return;
+    const base = this.#revision(id, n, question.base);
+    const tip = await this.#host.tip(found.review, found.project);
+    const at = this.#atTip(found.project, tip);
+    if (at === null) return this.#fail(job, NOT_CHECKED);
+
+    const revising = base !== null && question.kind === "ask";
+    const parsed = revising ? readEdits(output) : readWritten(output);
+    if (!parsed.ok) return this.#refuse(job, question, { output, issues: parsed.issues });
+    const drafts: { readonly draft: Draft; readonly pointer: string }[] =
+      "edits" in parsed.data ? parsed.data.edits.map((edit, i) => ({ draft: edit.with, pointer: `/edits/${i}/with` })) : parsed.data.passages.map((draft, i) => ({ draft, pointer: `/passages/${i}` }));
+    const cited = await Promise.all(drafts.map(({ draft, pointer }) => cite(draft, at, pointer)));
+    const issues = cited.flatMap((one) => one.issues);
+    if (issues.length > 0) return this.#refuse(job, question, { output, issues });
+    const words = drafts.map(({ draft }, i) => ({ heading: draft.heading, text: draft.text, aside: draft.aside, citations: cited[i]!.citations }));
+    if (this.#host.closed()) return;
+
+    const { data } = parsed;
+    const error = this.#store.transaction((): string | null => {
+      const row = this.#row(id, n);
+      if (row === null || !this.#still(job) || this.#store.review(id)?.settledAt !== null) return null;
+      const shown = this.#revision(id, n, row.current)?.document ?? null;
+      let change: Change;
+      if ("edits" in data) {
+        const quoted = new Set<PassageId>(question.quotes.map((quote) => quote.passage));
+        const near = shown?.passages.findLast((passage) => quoted.has(passage.id))?.id ?? null;
+        const edits = data.edits.map((edit, i): Edit => ({ ...edit, with: words[i]! }));
+        const made = shown === null || base === null ? null : revised(shown, base.document, data.title, edits, near, row.nextPassage);
+        if (made === null) return "The document changed while this was written. Ask again.";
+        if (!made.ok) return made.error;
+        change = made.change;
+      } else {
+        change = written(data.title, words.map((one, i) => ({ ...one, id: data.passages[i]?.id })), question.kind === "rebuild" ? shown : null, row.nextPassage);
+      }
+      const revision = this.#write(id, row, change, { kind: question.kind === "rebuild" ? "rebuilt" : "question", question: question.n }, tip);
+      this.#setQuestion(id, n, question.n, { state: { kind: "done", revision: revision.n }, refused: null });
+      return null;
+    });
+    if (error !== null) return this.#fail(job, error);
+    this.#host.changed(id);
+    this.#drive(id, n);
+  }
+
+  /** An answer that can't be used: the first is sent back to a new session with what was wrong, and the second fails the question. */
+  #refuse(job: Job, question: Question, refused: Refused): void {
+    const [first] = refused.issues;
+    if (question.refused !== null) return this.#fail(job, `The answer couldn't be used, twice: ${first?.message ?? "it did not fit the document"}.`);
+    this.#setQuestion(job.review, job.n, question.n, { state: { kind: "waiting" }, refused: { output: refused.output.slice(0, 2 * LEARN_MAX.text), issues: refused.issues } });
+    this.#host.changed(job.review);
+    this.#drive(job.review, job.n);
+  }
+}
