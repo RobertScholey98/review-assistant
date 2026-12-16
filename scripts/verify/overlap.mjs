@@ -150,6 +150,69 @@ try {
   await click("[data-guide-pin]");
   await click("[data-diff-open]");
   await wait('[data-approve-block="1"]');
+  // Open a second window at the exact same revision. Delay only its outbound click,
+  // leaving all reads, invalidations and writes on the real server.
+  const button = (block, pressed) => '[data-approve-block="' + block + '"][aria-pressed="' + pressed + '"]';
+  await click(button(0, false));
+  await wait(button(0, true));
+  const second = await browser.newPage({ viewport: { width: 1440, height: 920 }, reducedMotion: "reduce", colorScheme: "light" });
+  second.setDefaultTimeout(7000);
+  second.on("pageerror", e => errors.push(e.name));
+  await second.goto(app.url);
+  await second.locator('[data-review-card="' + id + '"] [data-card-open]').click();
+  await second.locator("[data-review-panel-head]").first().waitFor();
+  if (!await second.locator(button(0, true)).isVisible()) {
+    await second.locator("[data-sidebar-tab=files]").click();
+    await second.locator('[data-tree-file="queue.ts"]').click();
+  }
+  const workspace = "/v1/ui/reviews/" + id + "/workspace";
+  async function concurrent(selector, advance) {
+    let started;
+    const unlock = Promise.withResolvers();
+    const route = async request => {
+      const write = request.request();
+      if (write.method() === "POST" && write.postDataJSON()?.kind === "file") {
+        started = write.postDataJSON();
+        await unlock.promise;
+      }
+      await request.continue();
+    };
+    await second.route("**" + workspace, route);
+    const response = second.waitForResponse(r => new URL(r.url()).pathname === workspace &&
+      r.request().method() === "POST" && r.request().postDataJSON()?.kind === "file");
+    try {
+      await second.locator(selector).first().click();
+      await eventually(() => started !== undefined);
+      await advance(started);
+    } finally {
+      unlock.resolve();
+    }
+    const result = await response;
+    await second.unroute("**" + workspace, route);
+    return result;
+  }
+  const undo = await concurrent(button(0, true), async sent => {
+    check("An undo names the observed block and prior checks", [sent.block, sent.previous, sent.value], [0, [0], []]);
+    await click(button(1, false));
+    await wait(button(1, true));
+    await eventually(async () => (await coverage(target)).approved);
+  });
+  check("An independent block change can finish after another window approves the file", undo.ok(), true);
+  await second.locator(button(1, true)).waitFor();
+  await second.locator(button(0, false)).waitFor();
+  await wait(button(0, false));
+  check("Undo preserves the other window's decision", (await coverage(target)).selection, [1]);
+  await shot("windows", "An undo in a second window left the independently reviewed block approved");
+  const staleFile = await concurrent("[data-approve-file][aria-pressed=false]", async sent => {
+    check("The file action names its observed selection", [sent.previous, sent.value], [[1], "all"]);
+    await click(button(1, true));
+    await wait(button(1, false));
+    await eventually(async () => !(await coverage(target)).covered);
+  });
+  check("An out-of-date whole-file click is refused", (await staleFile.json()).error?.code, "invalid_action");
+  await second.locator(button(1, false)).waitFor();
+  check("The stale approval changes neither the file nor either behaviour", [(await coverage(target)).selection, await approvals()], [[], ["none", "none"]]);
+  await second.close();
   const expand = async () => {
     if (!(await page.locator('[data-block-item="attempt-window"]').isVisible()))
       await click('[data-block="0"] button[aria-expanded=false]');
@@ -209,6 +272,13 @@ try {
     await idle();
     const summary = await page.locator("[data-viewer-body]").innerText();
     check(name + " has inspectable code or a reason", summary.trim().length > 0, true);
+    if (binary || kind === "renamed") {
+      const oid = git(repo, "rev-parse", "HEAD:" + name).trim();
+      const after = await page.locator('[data-file-object="after"]').innerText();
+      check(name + " shows the exact committed object and size", after.includes(oid) && after.includes(binary ? "6 bytes" : "bytes"), true);
+      const from = await page.locator('[data-file-object="before"]').innerText();
+      check(name + " shows the right old path or missing side", binary ? from.includes("New file") : from.includes("old.md") && from.includes(oid), true);
+    }
     await shot(key, "An explicit file decision is available for " + name + " (" + key + ")");
     await click("[data-approve-file]");
     await wait("[data-approve-file][aria-pressed=true]");
