@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { checkoutGit as git, advanceCheckout } from "./checkout";
 import { lstat, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -16,22 +16,6 @@ type Target = {
 const LIMIT = 1024 * 1024;
 const CHECK = "The checkout changed. Keep your draft and reload the file before saving.";
 const DIRTY = "This file has local changes. Commit or put them aside before editing it here.";
-
-function git(cwd: string, args: string[], stdin?: string, index?: string): Promise<string> {
-  const env: NodeJS.ProcessEnv = { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" };
-  for (const key of ["GIT_INDEX_FILE", "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"]) delete env[key];
-  if (index) env.GIT_INDEX_FILE = index;
-  return new Promise((done, fail) => {
-    const child = execFile("git", ["--literal-pathspecs", ...args], {
-      cwd, encoding: "utf8", env, timeout: 15_000, maxBuffer: 4 * LIMIT, windowsHide: true,
-    }, (error, stdout, stderr) => {
-      if (error) fail(new Error(stderr.trim().split("\n")[0] || "Git couldn't verify the edit."));
-      else done(stdout.trimEnd());
-    });
-    child.stdin?.on("error", () => {}); // A refused git command can close the pipe first.
-    child.stdin?.end(stdin);
-  });
-}
 
 function reviewFile({ live, path }: Target) {
   const file = live.files.find((f) => f.path === path);
@@ -107,13 +91,7 @@ export async function commitSource(target: Target, revision: string, text: strin
     const title = "Review edit in " + path.replace(/[\x00-\x1f]/g, " ");
     const sha = await write(["commit-tree", tree, "-p", file.head, "-m", title, "-m", "Review-Edit: " + review]);
     if (!await current() || (await inspect(target)).revision !== revision) throw new Error(CHECK);
-    await git(folder, ["read-tree", "-m", "-u", file.head, sha]);
-    try {
-      if (await git(folder, ["symbolic-ref", "-q", "HEAD"]) !== "refs/heads/" + branch) throw new Error(CHECK);
-      await git(folder, ["update-ref", "-m", title, "refs/heads/" + branch, sha, file.head]);
-    } catch {
-      throw new Error("The branch moved before Git could commit. Inspect the staged edit in your checkout before continuing.");
-    }
+    await advanceCheckout(folder, branch, title, file.head, sha);
     return { sha };
   } finally {
     await rm(scratch, { recursive: true, force: true }).catch(() => {});

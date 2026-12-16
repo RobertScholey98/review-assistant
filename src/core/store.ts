@@ -272,6 +272,16 @@ const MIGRATIONS: readonly Migration[] = [
   ALTER TABLE review ADD COLUMN pr_json TEXT;
   `,
   DECISION_SCHEMA,
+  // Application-owned review records. Never copied into agent context, preferences or exports.
+  `
+  CREATE TABLE IF NOT EXISTS review_private (
+    review_id TEXT NOT NULL REFERENCES review(id) ON DELETE CASCADE,
+    namespace TEXT NOT NULL,
+    name TEXT NOT NULL,
+    value_json TEXT NOT NULL,
+    PRIMARY KEY(review_id, namespace, name)
+  );
+  `,
 ];
 
 type Row = Record<string, unknown>;
@@ -1356,6 +1366,21 @@ export class Store {
   }
 
   // ---- preferences ----
+
+  /** Per-review server data. There is deliberately no generic HTTP interface for these records. */
+  local<T>(id: ReviewId, namespace: string, name: string): T | null {
+    const row = this.#get("SELECT value_json FROM review_private WHERE review_id = ? AND namespace = ? AND name = ?", id, namespace, name);
+    return row ? JSON.parse(str(row.value_json)) as T : null;
+  }
+  locals<T>(id: ReviewId, namespace: string): Map<string, T> {
+    return new Map(this.#all("SELECT name, value_json FROM review_private WHERE review_id = ? AND namespace = ?", id, namespace)
+      .map((row) => [str(row.name), JSON.parse(str(row.value_json)) as T]));
+  }
+  setLocal(id: ReviewId, namespace: string, name: string, value: unknown): void {
+    if (value === null) this.#run("DELETE FROM review_private WHERE review_id = ? AND namespace = ? AND name = ?", id, namespace, name);
+    else this.#run(`INSERT INTO review_private(review_id, namespace, name, value_json) VALUES (?, ?, ?, ?)
+      ON CONFLICT(review_id, namespace, name) DO UPDATE SET value_json = excluded.value_json`, id, namespace, name, JSON.stringify(value));
+  }
 
   /** Browser origin changes when the loopback server restarts. Documents and drafts need stable private storage.
    * A late keepalive from a previous window may only supersede older values of the same fields. */
