@@ -8,7 +8,7 @@
  *   esbuild scripts/verify/provider-control.ts --platform=node --bundle --format=esm --outfile=dist/verify-provider.mjs
  *   node dist/verify-provider.mjs [codex|claudeAgent]
  *
- * KEEP=1 keeps the throwaway home. TRACE=<folder> saves each model request.
+ * ONLY=recovers runs one group of checks. KEEP=1 keeps the throwaway home. TRACE=<folder> saves each model request.
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -18,8 +18,11 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { createPrivateRuntime } from "../../src/core/bridge/private";
+import { checkModel } from "../../src/core/bridge/models";
+import { ReviewSessions } from "../../src/core/bridge/registry";
 import type { Access, AgentOptions, Provider, SessionState } from "../../src/core/bridge/session";
-import type { ThreadId } from "../../src/core/types";
+import { Store } from "../../src/core/store";
+import { ok, type ProjectId, type ReviewId, type ThreadId } from "../../src/core/types";
 import { startMockModel, MODEL, SECRET } from "./provider-fixture/model";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "review-provider-")));
@@ -34,6 +37,10 @@ const project = dir("project");
 const canary = join(root, "canary");
 const runtimeEntry = fileURLToPath(new URL("../runtime/dist/bin.mjs", import.meta.url));
 const generalEntry = join(root, "general.mjs");
+/** The runtime, with a connection this script can break. While `cut` exists no command reaches the server, and `lose` drops one reply. */
+const flakyEntry = join(root, "flaky.mjs");
+const cut = join(root, "cut");
+const lose = join(root, "lose");
 
 // ---- a hostile home, repository and runtime: every setting that could widen a session or start another model ----
 
@@ -461,6 +468,152 @@ async function carriesOn(provider: Provider) {
   passed("a run cut short by a restart is carried on once, at one model call, and its answer waits for that");
 }
 
+/**
+ * The review's own registry over the real runtime, through a connection that breaks. The server must outlive that with
+ * the same run, and every message and decision must reach the agent once.
+ */
+async function recovers(provider: Provider) {
+  const own = runtime;
+  const home = join(root, `recovery-${provider}`);
+  const dbPath = join(root, `recovery-${provider}.db`);
+  const id = "r1" as ReviewId;
+  const open = () => {
+    let closed = false;
+    const store = new Store(dbPath);
+    const opened = createPrivateRuntime({ ...options, home, entry: flakyEntry });
+    const sessions = new ReviewSessions({
+      bridge: opened.bridge, store, closed: () => closed, changed: () => undefined, agent: () => ok(agent(provider, "ask")), at: () => new Date().toISOString(),
+    });
+    runtime = opened;
+    return { store, sessions, bridge: opened.bridge, close: async () => { if (!closed) { closed = true; store.close(); await opened.close(); } } };
+  };
+  let app = open();
+  try {
+    const at = new Date().toISOString();
+    app.store.upsertProject({ id: "p1" as ProjectId, repoGit: join(project, ".git"), repoPath: project, name: "project" }, at);
+    app.store.insertReview({ id, projectId: "p1" as ProjectId, title: "Recovery", base: "main", tip: "main", createdAt: at, settledAt: null });
+    const start = async (access: Access, message: string) => {
+      const started = await app.sessions.start(id, { cwd: project, title: "Recovery", message, worktree: null, agent: agent(provider, access), source: { role: access === "read-only" ? "question" : "other" } });
+      if (started.kind !== "started") throw new Error(started.error);
+      return { thread: started.thread, run: started.run!, key: app.sessions.key(id, started.thread) };
+    };
+    const row = (key: string) => app.sessions.list(id).find((s) => s.key === key)!;
+    const poll = async (key: string, what: string, test: (seen: ReturnType<typeof row>) => boolean) => {
+      for (const deadline = Date.now() + 60_000; ;) {
+        await app.sessions.poll();
+        const seen = row(key);
+        if (test(seen)) return seen;
+        if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}: ${JSON.stringify(seen)}`);
+        await sleep(250);
+      }
+    };
+    const serverFile = join(home, "runtime", "userdata", "server-runtime.json");
+    const pid = () => JSON.parse(readFileSync(serverFile, "utf8")).pid as number;
+    const alive = (process_: number) => { try { process.kill(process_, 0); return true; } catch { return false; } };
+
+    // ---- the models, before anything runs ----
+    const before = requests.length;
+    const unread = await app.bridge.models();
+    assert.ok(unread.providers.every((p) => p.source === "none" && p.models.length === 0));
+    assert.ok(!existsSync(join(home, "runtime")), "reading the saved models opened the runtime");
+    const catalog = await app.bridge.models({ start: true });
+    assert.equal(catalog.problem, null);
+    const listed = catalog.providers.find((p) => p.provider === provider)!;
+    assert.equal(listed.source, "live");
+    assert.deepEqual([checkModel(listed, MODEL[provider]), checkModel(listed, "my-own-model").kind], [{ kind: "listed" }, listed.complete ? "unlisted" : "unknown"]);
+    const near = checkModel(listed, `${MODEL[provider]}x`);
+    assert.ok(near.kind === "unlisted" && near.suggestions[0] === MODEL[provider], JSON.stringify(near));
+    assert.equal(requests.length, before, "listing the models reached a model");
+    console.log(`      lists${listed.complete ? "" : " (incomplete)"}: ${listed.models.map((m) => m.id).join(", ")}`);
+    passed("the models are listed on request alone, with no model call, and a typo is told from a listed name");
+
+    // ---- a connection that breaks while a run is under way ----
+    const working = await start("read-only", "MOCK hang");
+    while (hung.size === 0) await sleep(100);
+    const live = await poll(working.key, "the run to be seen", (s) => s.last?.status === "running");
+    assert.deepEqual([live.last?.state, live.last?.connection, live.last?.run?.id], ["working", "connected", working.run]);
+    const server = pid();
+    const calls = requests.length;
+    writeFileSync(cut, "");
+    const off = await poll(working.key, "the break to show", (s) => s.last?.connection === "offline");
+    assert.deepEqual([off.status, off.last?.state, off.last?.run?.id], ["unreachable", "working", working.run]);
+    rmSync(cut);
+    const back = await poll(working.key, "the connection to return", (s) => s.last?.connection === "connected");
+    assert.deepEqual([back.status, back.last?.state, back.last?.run?.id], ["running", "working", working.run]);
+    assert.deepEqual([pid(), alive(server), hung.size, requests.length], [server, true, 1, calls], "the break stopped the server or repeated the run");
+    passed("a broken connection leaves the server and its run alone, and the session is followed again");
+
+    // ---- replies that are lost after the runtime did the work ----
+    writeFileSync(lose, "");
+    assert.deepEqual(await app.sessions.control(id, working.key, { action: "interrupt", run: working.run }), { ok: true, data: { action: "interrupt", run: working.run, status: "stopped" } });
+    assert.ok(!existsSync(lose), "no reply was lost");
+    const stopped = await poll(working.key, "the stop", (s) => s.last?.state === "finished");
+    assert.deepEqual([stopped.last?.run?.outcome, stopped.last?.activity], ["stopped", "full"]);
+
+    const from = requests.length;
+    writeFileSync(lose, "");
+    const sent = await app.sessions.send(id, working.thread, "MOCK say carried over");
+    assert.ok(!existsSync(lose) && sent.kind === "sent" && sent.run && sent.run !== working.run, JSON.stringify(sent));
+    const answered = await poll(working.key, "the answer", (s) => s.last?.state === "finished");
+    assert.deepEqual([answered.last?.run?.id, answered.last?.run?.outcome, answered.last?.run?.answered], [sent.run, "completed", true]);
+    assert.ok(answered.last!.events.length > 0 && answered.last!.events.every((e) => e.position !== null), JSON.stringify(answered.last));
+    const status = await app.bridge.status(working.thread);
+    assert.ok(status.kind === "ok");
+    assert.deepEqual(await app.sessions.final(id, working.thread, status.status), { kind: "text", text: "carried over" });
+    await onlyChosen(provider, from, 1, "a message whose reply was lost");
+
+    const target = join(project, `${provider}-recovered`);
+    const asking = await start("ask", `MOCK shell mkdir ${target}`);
+    await poll(asking.key, "the permission", (s) => s.pending > 0);
+    const request = (await state(asking.thread)).requests[0]!.id;
+    writeFileSync(lose, "");
+    const unsure = await app.sessions.control(id, asking.key, { action: "approve_once", request });
+    assert.ok(!unsure.ok && /may have been recorded/.test(unsure.error.message), JSON.stringify(unsure));
+    const twice = await app.sessions.control(id, asking.key, { action: "approve_once", request });
+    assert.ok(!twice.ok && twice.error.code === "invalid_action", JSON.stringify(twice));
+    const made = await poll(asking.key, "the approved command", (s) => s.last?.state === "finished");
+    assert.deepEqual([made.last?.run?.outcome, existsSync(target)], ["completed", true]);
+    assert.equal(app.store.coordination.lease(project), null, "the checkout wasn't given back");
+    passed("a lost reply to a stop, a message and an approval is read back, and none is sent again");
+
+    const failing = await start("read-only", "MOCK fail");
+    const failed = await poll(failing.key, "the failure", (s) => s.last?.state === "finished");
+    assert.equal(failed.last?.run?.outcome, "failed");
+    assert.match(failed.last?.error ?? "", /mock refused/);
+
+    // ---- the app closes and opens again ----
+    const never = join(project, `${provider}-never`);
+    const left = await start("ask", `MOCK shell mkdir ${never}`);
+    await poll(left.key, "the last permission", (s) => s.pending > 0);
+    const old = (await state(left.thread)).requests[0]!.id;
+    const last = pid();
+    await app.close();
+    assert.ok(!alive(last) && !existsSync(serverFile), "the runtime outlived the app");
+    for (const file of readdirSync(root).filter((name) => name.startsWith(`recovery-${provider}.db`))) {
+      const bytes = readFileSync(join(root, file), "latin1");
+      for (const word of [SECRET, "MOCK ", "carried over", target, never, old]) assert.ok(!bytes.includes(word), `${file} keeps ${word === SECRET ? "a credential" : word}`);
+    }
+    app = open();
+    for (const [key, outcome] of [[working.key, "completed"], [asking.key, "completed"], [failing.key, "failed"]] as const) {
+      const seen = row(key).last;
+      assert.deepEqual([seen?.connection, seen?.state, seen?.run?.outcome, seen?.activity], ["unread", "finished", outcome, "full"], JSON.stringify(seen));
+    }
+    assert.deepEqual([row(left.key).pending, row(left.key).last?.state, row(left.key).last?.pending], [0, "waiting", 1]);
+    const saved = await app.bridge.models();
+    assert.ok(saved.providers.every((p) => p.source === "saved" && p.models.length > 0));
+    // The server writes this file as it opens, and removes it as it closes.
+    assert.ok(!existsSync(serverFile), "showing the saved sessions and models opened the runtime");
+    const late = await app.sessions.control(id, left.key, { action: "approve_once", request: old });
+    assert.ok(!late.ok && !existsSync(never), JSON.stringify(late));
+    passed("after a restart the sessions still say how they ended, with nothing to act on, no secret kept and no runtime opened");
+  } finally {
+    rmSync(cut, { force: true });
+    rmSync(lose, { force: true });
+    await app.close();
+    runtime = own;
+  }
+}
+
 async function models(provider: Provider) {
   const before = requests.length;
   for (const choice of [{ ...agent(provider), model: "no-such-model" }, { ...agent(provider), model: MODEL[provider === "codex" ? "claudeAgent" : "codex"] }]) {
@@ -514,11 +667,29 @@ try {
   // `bin.mjs` runs only as the entry point, so the general runtime is a copy of it that first drops the app's mark.
   const dist = new URL("../runtime/dist/", import.meta.url).href;
   writeFileSync(generalEntry, `delete process.env.REVIEW_RUNTIME;\n${readFileSync(runtimeEntry, "utf8").replaceAll(`"./`, `"${dist}`)}`);
+  writeFileSync(flakyEntry, `import { spawnSync } from "node:child_process";
+import { existsSync, rmSync } from "node:fs";
+const [command, action] = process.argv.slice(2);
+if (command === "thread" && existsSync(${JSON.stringify(cut)})) {
+  console.error("Could not reach the T3 Code server.");
+  process.exit(1);
+}
+if (command === "thread" && ["start", "send", "control"].includes(action) && existsSync(${JSON.stringify(lose)})) {
+  rmSync(${JSON.stringify(lose)});
+  spawnSync(process.execPath, [${JSON.stringify(runtimeEntry)}, ...process.argv.slice(2)], { stdio: ["inherit", "ignore", "ignore"] });
+  console.error("The T3 Code server did not reply.");
+  process.exit(1);
+}
+${readFileSync(runtimeEntry, "utf8").replaceAll(`"./`, `"${dist}`).replace(/^#!.*\n/, "")}`);
   const profiles = PROFILES.map((file) => readFileSync(file, "utf8"));
 
   const only = process.argv[2];
   for (const provider of (["codex", "claudeAgent"] as const).filter((p) => !only || p === only)) {
     console.log(provider);
+    if (process.env.ONLY === "recovers") {
+      await recovers(provider);
+      continue;
+    }
     const first = requests.length;
     await models(provider);
     const reading = await readOnly(provider);
@@ -529,6 +700,7 @@ try {
     await questions(provider);
     await restarts(provider, reading);
     await carriesOn(provider);
+    await recovers(provider);
     await writes(provider);
     const strays = [...new Set(requests.slice(first).map((r) => r.model))].filter((name) => name !== MODEL[provider]);
     assert.deepEqual(strays, [], "an app session reached another model");

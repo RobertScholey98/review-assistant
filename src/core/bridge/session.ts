@@ -23,7 +23,7 @@ export type AgentOptions = {
 };
 
 // It goes on a command line as its own argument, so it cannot start like a flag.
-const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,99}$/;
+export const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,99}$/;
 export const agentOptionsShape: z.ZodType<AgentOptions> = z.strictObject({
   provider: z.enum(PROVIDERS),
   model: z.string().regex(MODEL, "is not a model name"),
@@ -74,10 +74,15 @@ export type SessionRequest = {
   readonly questions: readonly SessionQuestion[];
 };
 
+export const EVENT_KINDS = [
+  "user", "agent", "reasoning", "command", "file_change", "search", "tool", "plan", "approval", "question", "subagent", "stopped", "error", "other",
+] as const;
 export type SessionEvent = {
   readonly id: string;
+  /** Counts up along the session, so a reader can tell whether it has seen an event. */
+  readonly position?: number;
   readonly run: string | null;
-  readonly kind: "user" | "agent" | "reasoning" | "command" | "file_change" | "search" | "tool" | "plan" | "approval" | "question" | "subagent" | "stopped" | "error" | "other";
+  readonly kind: (typeof EVENT_KINDS)[number];
   readonly status: string;
   readonly at: string;
 };
@@ -144,7 +149,7 @@ export const shownShape = z.object({
   error: z.string().nullable().default(null),
   modelSelection: z.object({ options: z.array(z.object({ id: z.string(), value: z.union([z.string(), z.boolean()]) })).optional() }).optional(),
   runs: z.array(z.object({ runId: z.string(), status: z.string(), model: z.string(), executedModel: z.string().nullish() })).max(10).optional(),
-  events: z.array(z.object({ itemId: z.string(), runId: z.string().nullable(), type: z.string(), status: z.string(), updatedAt: z.string() })).max(50).optional(),
+  events: z.array(z.object({ itemId: z.string(), position: z.number().int().optional(), runId: z.string().nullable(), type: z.string(), status: z.string(), updatedAt: z.string() })).max(50).optional(),
   requests: z
     .array(
       z.object({
@@ -230,7 +235,7 @@ export function readActivity(shown: z.infer<typeof shownShape>): ControllableAct
           required: q.required !== false,
         })),
       })),
-      events: events.map((e) => ({ id: e.itemId, run: e.runId, kind: EVENT_KIND[e.type] ?? "other", status: e.status, at: e.updatedAt })),
+      events: events.map((e) => ({ id: e.itemId, ...(e.position === undefined ? {} : { position: e.position }), run: e.runId, kind: EVENT_KIND[e.type] ?? "other", status: e.status, at: e.updatedAt })),
     },
   };
 }
