@@ -149,7 +149,7 @@ export function NoteDialog({ about, host, close }: { about: ItemAnchor; host: Co
               <SelectTrigger className="min-w-0 flex-1" aria-label="Notes on this item" data-note-picker><SelectValue className="min-w-0" /></SelectTrigger>
               <SelectContent>
                 {labels.map((label, i) => <SelectItem value={i} key={i} data-note-index={i}><span className="wrap-anywhere">{label}</span></SelectItem>)}
-                {!notes[index] && <SelectItem value={notes.length}>New note</SelectItem>}
+                <SelectItem value={notes.length}>New note</SelectItem>
               </SelectContent>
             </Select>
             {notes[index] && <Button size="xs" variant="ghost" disabled={busy || dirty} onClick={() => {
