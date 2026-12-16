@@ -1,4 +1,4 @@
-import type { ItemView } from "../core/types";
+import { parseItemId, parseThreadN, type ItemView, type ReviewView } from "../core/types";
 import type { ViewerState } from "./Viewer";
 
 /** The panel's views in the order their tabs stand, and the one it shows. No views means the panel is shut. */
@@ -73,7 +73,10 @@ export function dropTabs(tabs: ViewerTabs, drop: (state: ViewerState) => boolean
  * the panel had more than one, or else its first.
  */
 export function followItem(tabs: ViewerTabs, item: ItemView | null, overview: boolean): ViewerTabs {
-  if (overview) return dropTabs(tabs, (s) => s.kind === "shot" || (!s.pinned && s.item !== null && s.thread === null));
+  if (overview) {
+    const specific = (s: ViewerState) => s.kind === "shot" || (!s.pinned && s.item !== null && s.thread === null);
+    return tabs.open.some(specific) ? dropTabs(tabs, specific) : tabs;
+  }
   if (item === null) return tabs;
   const left = (s: ViewerState) => (s.kind !== "diff" || !s.pinned) && s.item !== null && s.item !== item.id;
   if (!tabs.open.some(left)) return tabs;
@@ -96,4 +99,43 @@ export function followItem(tabs: ViewerTabs, item: ItemView | null, overview: bo
     }
   }
   return settle(entries, tabs.active);
+}
+
+/** Read only viewer addresses, never arbitrary data from an earlier version of the app. */
+export function readTabs(value: unknown): ViewerTabs {
+  if (!value || typeof value !== "object" || !("open" in value) || !Array.isArray(value.open)) return NO_TABS;
+  const active = "active" in value && typeof value.active === "number" && Number.isSafeInteger(value.active) ? value.active : 0;
+  const entries: Entry[] = [];
+  for (const [i, raw] of value.open.entries()) {
+    if (!raw || typeof raw !== "object") continue;
+    const item = typeof raw.item === "string" ? parseItemId(raw.item) : null;
+    const shown = i === active;
+    if (raw.kind === "shot" && item && Number.isSafeInteger(raw.index) && raw.index >= 0) {
+      const side = raw.side === "before" || raw.side === "after" ? raw.side : "both";
+      entries.push({ state: { kind: "shot", item, index: raw.index, side }, shown });
+    } else if (raw.kind === "diff" && typeof raw.path === "string" && raw.path) {
+      const thread = parseThreadN(raw.thread);
+      if (raw.thread !== null && !thread) continue;
+      entries.push({ state: { kind: "diff", item, path: raw.path, thread, ...(raw.pinned === true && !thread && { pinned: true }) }, shown });
+    }
+  }
+  return settle(entries, active);
+}
+
+/** A temporary Git failure says nothing about whether a file was removed. */
+export function availableTabs(tabs: ViewerTabs, review: ReviewView, item: ItemView | null): ViewerTabs {
+  if (!tabs.open.length) return tabs;
+  const paths = new Set(review.files.map((file) => file.path));
+  const ids = new Set(review.items.map((row) => row.id));
+  const keep = (state: ViewerState) => {
+    if (state.kind === "shot") return ids.has(state.item) && (state.item !== item?.id || state.index < item.content.shots.length);
+    if (review.review.settledAt !== null) return false;
+    if (state.thread === null) return review.git.kind !== "ok" || paths.has(state.path);
+    const thread = review.threads.find((row) => row.n === state.thread);
+    return !!thread && (!thread.work || thread.work.files.some((file) => file.path === state.path));
+  };
+  const available = tabs.open.every(keep) ? tabs : dropTabs(tabs, (state) => !keep(state));
+  const removed = (state: ViewerState) => state.kind === "diff" && state.item !== null && !ids.has(state.item);
+  if (!available.open.some(removed)) return available;
+  return { ...available, open: available.open.map((state) => state.kind === "diff" && removed(state) ? { ...state, item: null } : state) };
 }

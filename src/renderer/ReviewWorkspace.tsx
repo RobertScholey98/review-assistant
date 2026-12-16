@@ -1,5 +1,5 @@
 import { CloudOff, FileX } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type SetStateAction } from "react";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { ScrollPane } from "@/components/ui/scroll-pane";
@@ -7,7 +7,7 @@ import { SidebarInset } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "cn";
 import { nextUnreviewed, walkOrder } from "../core/machines";
-import type { UiPrefs, UiPrefsPatch } from "../core/prefs";
+import { applyPrefs, type UiPrefs, type UiPrefsPatch } from "../core/prefs";
 import { FOLD_SECTIONS, type ChainN, type FoldId, type ItemId, type ItemView, type ReviewId, type ReviewSummary, type ReviewView, type UserAction } from "../core/types";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
@@ -19,6 +19,13 @@ import type { DiveHandle } from "./Dives";
 import { clampWidth, usePaneWidth, type PaneLimits } from "./hooks/use-pane-width";
 import { ItemPage } from "./ItemPage";
 import type { NeedsHandle } from "./NeedsYou";
+import { watchComposer } from "./navigation/drafts";
+import { CatchUp } from "./navigation/Controls";
+import type { Target } from "./navigation/notifications";
+import { useFilePositions, usePassages } from "./navigation/positions";
+import { reconcile, reviewPrefs, visit, type Route } from "./navigation/state";
+import type { ReviewMemory } from "./navigation/storage";
+import { useCatchUp, type Notifications } from "./navigation/useNotifications";
 import { failedTitle, type Notice } from "./notice";
 import { Overview } from "./Overview";
 import { ReadingContext, useReviewReading } from "./readingState";
@@ -32,7 +39,7 @@ import { ReviewBar, TopBar } from "./TopBar";
 import type { TreeFilter } from "./tree";
 import { VerdictBar, VerdictBarSkeleton } from "./VerdictBar";
 import { stepViewer, Viewer, type ViewerState } from "./Viewer";
-import { closeTab, dropTabs, followItem, itemDiffs, NO_TABS, openTab, replaceTab, shownTab, type ViewerTabs } from "./viewerTabs";
+import { availableTabs, closeTab, followItem, itemDiffs, NO_TABS, openTab, replaceTab, shownTab, type ViewerTabs } from "./viewerTabs";
 
 /** How often the open review asks git for news, besides on window focus. */
 const CHECK_MS = 15_000;
@@ -40,7 +47,6 @@ const VIEWER: PaneLimits = { fallback: 640, min: 360, max: 1600 };
 /** The least the page keeps beside the panel, so an item is still readable with a diff open. */
 const PAGE_MIN = 400;
 
-/** What the main panel shows of an open review. The Comments page's filter is part of its address, so Back returns to it. */
 /** A page of the review. The Comments page keeps the chain it last opened, whose row takes the focus when Back returns to it. */
 export type Page = { readonly kind: "overview" } | { readonly kind: "item"; readonly item: ItemId } | { readonly kind: "comments"; readonly filter: ChainFilter; readonly at?: ChainN };
 
@@ -93,23 +99,29 @@ function PageSkeleton() {
   );
 }
 
+// Accept both the legacy reading hook and the version that refreshes decisions from the current view.
+const useReadingForView: (api: Api, id: ReviewId, item: ItemId | undefined, notify: (notice: Notice) => void, view: ReviewView | null) => ReturnType<typeof useReviewReading> = useReviewReading;
+
 /** One open review. It is keyed by review, so everything here starts fresh when another one opens. */
 export function ReviewWorkspace({
   api,
   reviewId,
   title,
   revision,
-  page,
-  onPage,
+  memory,
+  route,
+  onRoute,
+  jump,
+  receive,
+  tab,
+  onTab: setTab,
   onBack,
   sidebar,
-  onInspection,
   homePanel,
   onHome,
   onSettle,
   onDelete,
-  prefs,
-  savePrefs,
+  prefs: defaults,
   showNotice,
   clearNotice,
   toast,
@@ -120,12 +132,15 @@ export function ReviewWorkspace({
   title: string;
   /** Bumped each time the server says this review changed. */
   revision: number;
-  page: Page;
-  /** Shows a page, after the one shown in the window's own history, or in its place with `replace`. */
-  onPage: (page: Page, replace?: boolean) => void;
+  memory: ReviewMemory;
+  route: Route;
+  onRoute: (change: (route: Route) => Route, reveal?: boolean) => void;
+  jump?: Target;
+  receive: Notifications["receive"];
+  tab: SidebarTab;
+  onTab: (tab: SidebarTab) => void;
   /** Goes back to the page shown before, or null when there is none. */
   onBack: (() => void) | null;
-  onInspection: (open: boolean) => void;
   sidebar: (panel: ReactNode) => ReactNode;
   /** The home list in the sidebar's place, while the user picks another review with this one still open. */
   homePanel: ReactNode | null;
@@ -135,7 +150,6 @@ export function ReviewWorkspace({
   /** Asks whether to delete it, once it is settled. */
   onDelete: (review: ReviewSummary) => void;
   prefs: UiPrefs;
-  savePrefs: (patch: UiPrefsPatch) => void;
   showNotice: (notice: Notice) => void;
   clearNotice: () => void;
   toast: ReactNode;
@@ -144,29 +158,46 @@ export function ReviewWorkspace({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [item, setItem] = useState<ItemView | null>(null);
   const [itemError, setItemError] = useState<string | null>(null);
-  const filePositions = useRef(new Map<string, [number, number]>());
-  const [tabs, setTabs] = useState<ViewerTabs>(NO_TABS);
+  const { page } = route;
+  const itemId = page.kind === "item" ? page.item : null;
+  const known = view?.items.some((row) => row.id === itemId) === true;
+  const shown = known && item?.id === itemId ? item : null;
+  const tabs = useMemo(() => view ? availableTabs(route.tabs, view, shown) : route.tabs, [route.tabs, view, shown]);
+  const catchUp = useCatchUp(memory, view, !!jump, receive);
+  const [prefs, setPrefs] = useState(() => reviewPrefs(memory.fields, defaults));
+  const savePrefs = useCallback((patch: UiPrefsPatch) => {
+    setPrefs((old) => applyPrefs(old, patch));
+    memory.patch(patch);
+  }, [memory]);
+  const filePositions = useFilePositions(memory);
+  const setTabs = useCallback((change: SetStateAction<ViewerTabs>) => onRoute((at) => {
+    const tabs = typeof change === "function" ? change(at.tabs) : change;
+    return tabs === at.tabs ? at : { ...at, tabs };
+  }), [onRoute]);
   const viewer = shownTab(tabs);
   /** A page opens a view in a tab, or shuts the tab it shows with null. */
-  const showView = useCallback((state: ViewerState | null) => setTabs((t) => (state === null ? closeTab(t, t.active) : openTab(t, state))), []);
-  const [tab, setTab] = useState<SidebarTab>("items");
-  const inspecting = viewer !== null && tab === "items";
-  useLayoutEffect(() => {
-    onInspection(inspecting);
-    return () => onInspection(false);
-  }, [inspecting, onInspection]);
-  const [treeFilter, setTreeFilter] = useState<TreeFilter>("all");
+  const showView = useCallback((state: ViewerState | null) => setTabs((t) => (state === null ? closeTab(t, t.active) : openTab(t, state))), [setTabs]);
+  const [treeFilter, changeTreeFilter] = useState<TreeFilter>(() => {
+    const filter = memory.fields.treeFilter;
+    return filter === "open" || filter === "uncovered" ? filter : "all";
+  });
+  const setTreeFilter = (treeFilter: TreeFilter) => {
+    changeTreeFilter(treeFilter);
+    memory.patch({ treeFilter });
+  };
   const [attempt, setAttempt] = useState(0);
   const [viewTurn, setViewTurn] = useState(0);
   const [itemTurn, setItemTurn] = useState(0);
   const [shift, setShift] = useState<PageShift>({ px: 0, glide: false });
   const moved = movedBy(shift);
-  const itemId = page.kind === "item" ? page.item : null;
-  const shown = item !== null && item.id === itemId ? item : null;
-  const reading = useReviewReading(api, reviewId, shown?.id, showNotice);
+  const reading = useReadingForView(api, reviewId, shown?.id, showNotice, view);
   const settled = view !== null && view.review.settledAt !== null;
   const loaded = useRef(false);
   const scroller = useRef<HTMLDivElement>(null);
+  const onPage = useCallback((page: Page, replace = false) => {
+    const top = scroller.current?.scrollTop;
+    onRoute((at) => visit(at, page, replace, top), true);
+  }, [onRoute]);
   const dives = useRef<DiveHandle>(null);
   const needs = useRef<NeedsHandle>(null);
   /** The element over the page scroller that holds an item's bar, while an item is on the page. */
@@ -174,27 +205,45 @@ export function ReviewWorkspace({
   /** The chain asked to open, on its item or on the overview for one about the whole review, until that page meets the ask or drops it. */
   const [chainAsked, setChainAsked] = useState<{ readonly item: ItemId | null; readonly n: ChainN } | null>(null);
   const now = useNow();
+  // Reads, focus checks and actions can overlap. A late response must not roll back
+  // the Status facts, the list of valid destinations or the next review's notices.
+  const mounted = useRef(true);
+  const issued = useRef(0);
+  const applied = useRef(0);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const accept = useCallback((number: number, data: ReviewView) => {
+    if (!mounted.current || number < applied.current || data.review.id !== reviewId) return;
+    applied.current = number;
+    loaded.current = true;
+    setView(data);
+    setLoadError(null);
+  }, [reviewId]);
 
   // The review, read again whenever the server says it changed.
   useEffect(() => {
     let live = true;
+    const number = ++issued.current;
     void api.view(reviewId).then((r) => {
       if (!live) return;
-      if (r.ok) {
-        loaded.current = true;
-        setView(r.data);
-        setLoadError(null);
-      } else if (loaded.current) showNotice({ title: failedTitle("load"), detail: r.error.message });
+      if (r.ok) accept(number, r.data);
+      else if (loaded.current) showNotice({ title: failedTitle("load"), detail: r.error.message });
       else setLoadError(r.error.message);
     });
     return () => {
       live = false;
     };
-  }, [api, reviewId, revision, attempt, viewTurn, showNotice]);
+  }, [api, reviewId, revision, attempt, viewTurn, showNotice, accept]);
 
   // The item on the page, read again with the review, and after each of the user's actions.
   useEffect(() => {
-    if (itemId === null) return;
+    setItemError(null);
+    if (itemId === null || !known) {
+      setItem(null);
+      return;
+    }
     let live = true;
     void api.item(reviewId, itemId).then((r) => {
       if (!live) return;
@@ -206,37 +255,55 @@ export function ReviewWorkspace({
     return () => {
       live = false;
     };
-  }, [api, reviewId, itemId, revision, itemTurn]);
+  }, [api, reviewId, itemId, revision, itemTurn, known]);
 
+  const displayed = useRef<ItemView | null>(null);
+  useLayoutEffect(() => {
+    displayed.current = shown;
+    return () => { displayed.current = null; };
+  }, [shown]);
   const send = useCallback(
     async (action: UserAction): Promise<ReviewView | null> => {
-      const result = await api.act(reviewId, action);
+      let request = action;
+      if (action.kind === "approve" || action.kind === "unapprove") {
+        if (!shown || shown !== displayed.current || shown.id !== action.item) return null;
+        // Consent applies to exactly what the user saw, including for the approval shortcut.
+        const expected = (shown as ItemView & { decisionToken?: string }).decisionToken;
+        if (expected) {
+          const guarded = { ...action, expected };
+          request = guarded;
+        }
+      }
+      const number = ++issued.current;
+      const result = await api.act(reviewId, request);
+      if (!mounted.current) return result.ok ? result.data : null;
       if (!result.ok) {
         showNotice({ title: failedTitle(action), detail: result.error.message });
         return null;
       }
       clearNotice();
-      setView(result.data);
+      accept(number, result.data);
       setItemTurn((n) => n + 1);
       return result.data;
     },
-    [api, reviewId, showNotice, clearNotice],
+    [api, reviewId, showNotice, clearNotice, shown, accept],
   );
   const act: Act = useCallback(async (action) => (await send(action)) !== null, [send]);
-  // An item the review no longer has, as Back can reach or a removal leaves on screen, gives way to the overview.
-  useEffect(() => {
-    if (view !== null && itemId !== null && !view.items.some((i) => i.id === itemId)) onPage({ kind: "overview" }, true);
-  }, [view, itemId, onPage]);
+  // Skip removed items in history and fall back to Overview if the current item disappeared.
+  useLayoutEffect(() => {
+    if (view) onRoute((at) => reconcile(at, view));
+  }, [view, onRoute, page]);
   // A dive's chat shows a refusal itself, beside the words it could not send, so this raises no notice. The item is read
   // again either way, since a refusal says the dive is not where the page thought.
   const tell = useCallback(
     async (action: UserAction): Promise<string | null> => {
+      const number = ++issued.current;
       const result = await api.act(reviewId, action);
-      if (result.ok) setView(result.data);
+      if (result.ok) accept(number, result.data);
       setItemTurn((n) => n + 1);
       return result.ok ? null : result.error.message;
     },
-    [api, reviewId],
+    [api, reviewId, accept],
   );
   const refreshItem = useCallback(() => setItemTurn((n) => n + 1), []);
   const refreshView = useCallback(() => setViewTurn((n) => n + 1), []);
@@ -245,7 +312,8 @@ export function ReviewWorkspace({
   useEffect(() => {
     const check = () => {
       if (document.hidden) return;
-      void api.act(reviewId, { kind: "check" }).then((r) => r.ok && setView(r.data));
+      const number = ++issued.current;
+      void api.act(reviewId, { kind: "check" }).then((r) => r.ok && accept(number, r.data));
     };
     const timer = setInterval(check, CHECK_MS);
     addEventListener("focus", check);
@@ -253,25 +321,10 @@ export function ReviewWorkspace({
       clearInterval(timer);
       removeEventListener("focus", check);
     };
-  }, [api, reviewId]);
+  }, [api, reviewId, accept]);
 
-  // A settled review's diffs are not read, so a diff left open closes with it.
-  useEffect(() => {
-    if (settled) setTabs((t) => dropTabs(t, (s) => s.kind === "diff"));
-  }, [settled]);
-
-  // Reading and inspection have different line lengths. Remember a place in each, including on Back.
-  const places = useRef(new Map<string, number>());
-  const location = shown ? `${shown.id}:${shown.revision.n}:${!!viewer}` : page.kind;
-  useLayoutEffect(() => {
-    const pane = scroller.current;
-    if (!pane) return;
-    const top = places.current.get(location);
-    if (top !== undefined) pane.scrollTop = top;
-    const remember = () => places.current.set(location, pane.scrollTop);
-    pane.addEventListener("scroll", remember);
-    return () => { pane.removeEventListener("scroll", remember); remember(); };
-  }, [location, !!view]);
+  // Wait for the actual content, not the loading skeleton, before restoring either pane.
+  usePassages(memory, scroller, page, shown?.revision.n ?? 0, !!viewer, !!view && (!itemId || !!shown), route.restored);
 
   // An item rewritten while the user is on it says so, since its words change under them without a click.
   const seen = useRef<{ readonly id: ItemId; readonly n: number } | null>(null);
@@ -283,11 +336,13 @@ export function ReviewWorkspace({
     showNotice({ title: "This item was rewritten", detail: shown.revision.thread === null ? "Its words changed just now." : `Thread ${shown.revision.thread} changed its words just now.`, tone: "success" });
   }, [shown, showNotice]);
 
-  // Moving to another item keeps the panel open, on that item's screenshots and diffs (followItem). A page of the whole
-  // review closes an item's own tabs, as the overview does.
-  useEffect(() => {
-    setTabs((t) => followItem(t, shown, page.kind !== "item"));
-  }, [shown, page.kind, viewer?.kind === "diff" && viewer.pinned]);
+  // Follow only after the destination has loaded. In particular, a pending item must not
+  // be mistaken for an overview and drop the tabs we are in the middle of restoring.
+  useLayoutEffect(() => {
+    if (!view) return;
+    const next = followItem(tabs, shown, page.kind !== "item");
+    if (next !== route.tabs) setTabs((old) => old === route.tabs ? next : old);
+  }, [view, shown, page.kind, tabs, route.tabs, setTabs]);
 
   // The items in the order the user walks them: the review's own, or its reading order with In order on.
   const items = useMemo(() => (view === null ? [] : walkOrder(view.items, view.path, prefs.inOrder)), [view, prefs.inOrder]);
@@ -298,6 +353,12 @@ export function ReviewWorkspace({
   const boundary = current?.items.at(-1)?.id === itemId;
   const position = itemId === null ? -1 : items.findIndex((i) => i.id === itemId);
   const go = useCallback((target: ItemId) => onPage({ kind: "item", item: target }), [onPage]);
+  const advance = useCallback(() => {
+    if (itemId !== null && !shown) return;
+    const after = items[position + 1];
+    if (shown && (boundary || !after)) setStatus("checkpoint");
+    else if (after) go(after.id);
+  }, [itemId, shown, boundary, items, position, go]);
   const nextOpen = useMemo(() => nextUnreviewed(items, itemId), [items, itemId]);
   const goNext = nextOpen === null ? null : () => go(nextOpen.id);
   // A step to the page already shown would only put the review's panel back in the sidebar's place.
@@ -314,23 +375,54 @@ export function ReviewWorkspace({
   useEffect(() => {
     setChainAsked((asked) => (asked !== null && asked.item !== itemId ? null : asked));
   }, [itemId]);
+  const handled = useRef<Target | undefined>(undefined);
+  useEffect(() => {
+    if (!view || !jump || jump === handled.current) return;
+    handled.current = jump;
+    if (jump.status) setStatus("review");
+    if (jump.chain && [...view.chains, ...view.itemChains].some((chain) => chain.n === jump.chain)) {
+      setChainAsked({ item: itemId, n: jump.chain });
+    }
+  }, [view, jump, itemId]);
+  const approving = useRef(false);
+  const pageTurn = useRef(0);
+  useLayoutEffect(() => { pageTurn.current++; }, [page]);
   const approveNext = useCallback(async () => {
-    if (shown === null) return;
+    if (shown === null || approving.current) return;
+    const turn = pageTurn.current;
+    approving.current = true;
     const after = shown.approval.state === "approved" ? view : await send({ kind: "approve", item: shown.id });
-    if (after === null) return;
+    approving.current = false;
+    if (after === null || turn !== pageTurn.current || displayed.current?.id !== shown.id) return;
     const next = nextUnreviewed(walkOrder(after.items, after.path, prefs.inOrder), shown.id);
     onPage(next === null ? { kind: "overview" } : { kind: "item", item: next.id });
   }, [shown, view, send, onPage, prefs.inOrder]);
   const setInOrder = useCallback((inOrder: boolean) => savePrefs({ inOrder }), [savePrefs]);
   const setFold = useCallback((fold: FoldId, open: boolean) => savePrefs({ folds: FOLD_SECTIONS.filter((id) => (id === fold ? open : prefs.folds.includes(id))) }), [savePrefs, prefs.folds]);
 
+  // Keyboard opening focuses the dialog's Close button. Its tooltip otherwise
+  // consumes the first Escape and leaves the checkpoint over the reading surface.
+  useEffect(() => {
+    if (!status && !catchUp.groups.length) return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.repeat || event.isComposing || typing(event.target)) return;
+      if (!(event.target instanceof Element) || !event.target.closest("[data-review-status], [data-catch-up]")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.target.closest("[data-catch-up]")) catchUp.close();
+      else setStatus(null);
+    };
+    window.addEventListener("keydown", escape, true);
+    return () => window.removeEventListener("keydown", escape, true);
+  }, [status, catchUp.groups, catchUp.close]);
+
   // Alt+Left and a mouse's back button go Back, as in a browser.
   useEffect(() => {
     if (onBack === null) return;
     const onKey = (e: KeyboardEvent) => {
-      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.key !== "ArrowLeft" || backHeld(e.target)) return;
+      if (e.defaultPrevented || e.isComposing || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.key !== "ArrowLeft" || backHeld(e.target)) return;
       e.preventDefault();
-      onBack();
+      if (!e.repeat) onBack();
     };
     const onMouse = (e: MouseEvent) => {
       if (e.button !== BACK_BUTTON || backHeld(e.target)) return;
@@ -348,7 +440,7 @@ export function ReviewWorkspace({
   // The page's own keys. A text box, a dialog and a menu keep theirs.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey || e.altKey || busyElsewhere(e.target)) return;
+      if (e.defaultPrevented || e.isComposing || e.repeat || e.ctrlKey || e.metaKey || e.altKey || busyElsewhere(e.target)) return;
       const key = e.key.toLowerCase();
       if (viewer !== null && view !== null) {
         if (key === "escape") return setTabs(NO_TABS);
@@ -363,9 +455,8 @@ export function ReviewWorkspace({
           return;
         }
       }
-      const at = items[position + 1];
       const before = items[position - 1];
-      if (key === "j" && at !== undefined) go(at.id);
+      if (key === "j") advance();
       else if (key === "k" && position > 0 && before !== undefined) go(before.id);
       else if (key === "n" && nextOpen !== null) go(nextOpen.id);
       // Q goes to the item's questions, on a settled review too, since it only moves the page.
@@ -383,11 +474,14 @@ export function ReviewWorkspace({
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [viewer, view, shown, items, position, nextOpen, go, approveNext, settled, page.kind]);
+  }, [viewer, view, shown, items, position, nextOpen, go, approveNext, settled, page.kind, advance, setTabs]);
 
   // The panel never takes more than leaves the page readable, however wide the user left it in a wider window.
   const row = useRef<HTMLDivElement>(null);
   const [room, setRoom] = useState(0);
+  useLayoutEffect(() => {
+    if (row.current && itemId) return watchComposer(row.current, memory, itemId);
+  }, [memory, itemId]);
   useLayoutEffect(() => {
     const el = row.current;
     if (el === null) return;
@@ -398,7 +492,7 @@ export function ReviewWorkspace({
     return () => sizes.disconnect();
   }, []);
   const sizing = { ...VIEWER, fallback: clampWidth(room * 0.55, VIEWER) };
-  const [viewerWidth, setViewerWidth] = usePaneWidth(prefs.panes.viewer, sizing, (w) => savePrefs({ panes: { viewer: w } }));
+  const [viewerWidth, setViewerWidth] = usePaneWidth(prefs.panes.viewer, sizing, (viewerWidth) => memory.patch({ viewerWidth }));
   const limits = useMemo<PaneLimits>(() => ({ ...sizing, max: Math.max(VIEWER.min, room - PAGE_MIN) }), [room]);
   const stacked = room > 0 && room < PAGE_MIN + VIEWER.min;
   const width = stacked ? room : clampWidth(viewerWidth, limits);
@@ -406,6 +500,7 @@ export function ReviewWorkspace({
   const file = viewer?.kind === "diff" && viewer.item === null && viewer.thread === null ? viewer.path : null;
   const panel = homePanel ?? (
     <ReviewPanel
+      memory={memory}
       review={view}
       failed={loadError !== null}
       current={itemId}
@@ -554,7 +649,7 @@ export function ReviewWorkspace({
           act={act}
           onPrevious={before === undefined ? null : () => go(before.id)}
           key={shown.id}
-          onNext={() => boundary || !after ? setStatus("checkpoint") : go(after.id)}
+          onNext={advance}
           checkpoint={boundary}
           nextTitle={after === undefined ? null : plainProse(after.title)}
           onComment={() => { if (!dives.current?.comment()) commentOnWhole(scroller.current); }}
@@ -617,20 +712,27 @@ export function ReviewWorkspace({
               onTabs={setTabs}
               width={width}
               limits={limits}
-              onWidth={setViewerWidth}
+              onWidth={(width) => { memory.patch({ viewerWidth: width }); setViewerWidth(width); }}
               diff={prefs.diff}
               onDiffPrefs={(diff) => savePrefs({ diff })}
             />
           )}
         </div>
       </SidebarInset>
+      {view && <CatchUp groups={catchUp.groups} title={view.review.title} onClose={catchUp.close} onDismiss={catchUp.remove} />}
       {status && view && <ReviewStatus
         review={view}
         checkpoint={status === "checkpoint" ? current ?? null : null}
         next={groups[atGroup + 1] ?? null}
         onClose={() => setStatus(null)}
         onItem={go}
-        onFile={(path) => showView({ kind: "diff", path, thread: null, item: null })}
+        onFile={(path) => {
+          const top = scroller.current?.scrollTop;
+          onRoute((at) => ({
+            ...visit(at, at.page, false, top, true),
+            tabs: openTab(at.tabs, { kind: "diff", path, thread: null, item: null }),
+          }), true);
+        }}
         onOverview={() => onPage({ kind: "overview" })}
         onComments={(filter) => onPage({ kind: "comments", filter })}
       />}

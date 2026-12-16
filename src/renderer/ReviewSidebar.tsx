@@ -30,7 +30,14 @@ import { FilterChips } from "./FilterChips";
 import { useBusy, useSay } from "./hooks";
 import { useReading } from "./readingState";
 import { DiveMark, firstDiveMark, ReplyMark, StatusMark } from "./status";
+import type { ReviewMemory } from "./navigation/storage";
+import * as tree from "./tree";
 import type { TreeFilter } from "./tree";
+
+// Older views report just the list of items covering a file.
+const { fileHasGaps = (file) => file.items.length === 0 } = tree as typeof tree & {
+  fileHasGaps?: (file: ReviewView["files"][number]) => boolean;
+};
 
 export type SidebarTab = "items" | "files";
 const TREE_FILTERS: Record<TreeFilter, string> = { all: "All files", open: "Not yet approved", uncovered: "No item covers" };
@@ -188,6 +195,7 @@ function CommentsRow({ review, active, onComments }: { review: ReviewView; activ
  * one's items sit indented under it.
  */
 export function ReviewPanel({
+  memory,
   review,
   failed,
   current,
@@ -207,6 +215,7 @@ export function ReviewPanel({
   onItem,
   onSync,
 }: {
+  memory: ReviewMemory;
   /** Null while the review loads. */
   review: ReviewView | null;
   failed: boolean;
@@ -233,7 +242,7 @@ export function ReviewPanel({
   onSync: () => Promise<boolean>;
 }) {
   const { parked, read, notes } = useReading();
-  const uncovered = useMemo(() => (review?.files ?? []).filter((f) => f.items.length === 0).length, [review]);
+  const uncovered = useMemo(() => (review?.files ?? []).filter(fileHasGaps).length, [review]);
   const groups = useMemo(() => (review === null ? [] : contentsGroups(review, inOrder)), [review, inOrder]);
   const followed = followedPath(review?.path ?? null, inOrder) !== null;
   const currentGroup = current === null ? null : (groups.find((group) => group.items.some((i) => i.id === current))?.key ?? null);
@@ -241,10 +250,16 @@ export function ReviewPanel({
 
   // The one open group, or null with every group shut, as on the overview: there the list is the review's groups and
   // their counts and nothing else. Arriving at an item opens its group.
-  const [open, setOpen] = useState<string | null>(null);
-  useEffect(() => {
-    if (currentGroup !== null) setOpen(currentGroup);
-  }, [currentGroup]);
+  const [open, setOpen] = useState<string | null>(() => typeof memory.fields.chapter === "string" ? memory.fields.chapter : null);
+  const previous = useRef(memory.fields.chapterItem);
+  useLayoutEffect(() => {
+    if (!review) return;
+    if (currentGroup && (previous.current !== current || open && !groups.some((g) => g.key === open))) {
+      setOpen(currentGroup);
+      memory.patch({ chapter: currentGroup, chapterItem: current });
+    } else memory.patch({ chapter: open, chapterItem: current });
+    previous.current = current;
+  }, [review, currentGroup, current, open, groups, memory]);
   // The row of the item on the page stays in sight as J, K and Next unreviewed move it.
   useEffect(() => {
     if (current === null || tab !== "items") return;
