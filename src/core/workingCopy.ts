@@ -357,18 +357,11 @@ export function parseWorkingCopy(files: WireFiles, expect: ReviewId | null): Par
   return issues.length > 0 ? { ok: false, issues } : { ok: true, value: { chapters, order, path, pr, items, blobs: [...blobs], warnings } };
 }
 
-/**
- * What a commit asks of an item besides its shape: why it is done this way, and what shows it. Either missing is an
- * error on a new item, and only a warning on one the review already has, since writing either needs the code and a
- * tighten reads none. `file` is the working copy path the issues name.
- */
+/** Simple changes can explain their purpose in the summary. New claims still need evidence or a named gap. */
 export function itemChecks(content: ItemContent<unknown>, file: string, isNew: boolean): Issue[] {
   const at = (pointer: string, severity: Issue["severity"]) => ({ file, pointer, severity });
   const missing = isNew ? "error" : "warning";
   const issues: Issue[] = [];
-  if (content.why === null) {
-    issues.push(issue("missing_why", `the item doesn't say why it is done this way; write a why of at most ${LIMITS.whySentences} sentences`, at("/why", missing)));
-  }
   if (!EVIDENCE_KINDS.some((kind) => HAS_EVIDENCE[kind](content)) && content.noEvidence === null) {
     issues.push(issue("no_evidence", "nothing shows this item; give an excerpt, a test, a screenshot or steps, or say in noEvidence why nothing can", at("/noEvidence", missing)));
   }
@@ -539,7 +532,7 @@ are not in this folder are left alone, so a pull of one item (\`review pull <rev
 ## item.json
 
 An item is one behaviour or decision the user can say yes or no to. \`chapter\`, \`title\`, \`summary\` and \`files\` are
-required, and a new item also needs a \`why\` and its evidence. A small item can end there.
+required. Include evidence or a specific gap. Use \`why\` only for a decision or rationale the summary leaves open.
 
 \`\`\`json
 {
@@ -612,9 +605,8 @@ a specific trade-off worth reviewing. Either can stand alone. A chapter can have
 - An image is a file in the item's folder, named in item.json by its bare file name: png, webp, jpg, gif or svg. Every
   image item.json names must be there. An image nothing names draws a warning and isn't kept.
 - \`same: true\` on a shot says no pixel differs, which is worth showing when a reader would expect a change.
-- A new item with no \`why\` is a \`missing_why\` error. One with no excerpt, test, screenshot or steps, and no \`noEvidence\`,
-  is a \`no_evidence\` error. An item the review already has draws each as a warning, and only when the commit changes
-  it, so an older item still commits and one left as it was draws nothing.
+- A new item needs an excerpt, test, screenshot or steps, or a reason in \`noEvidence\`. Otherwise the app returns
+  \`no_evidence\`. An existing item that changes gets a warning.
 - A visible item with no \`steps\` draws a \`no_steps\` warning. A file that no excerpt and no test names draws a
   \`file_without_evidence\` warning, unless the item has a \`noEvidence\`. Each comes only for an item the commit creates
   or changes.

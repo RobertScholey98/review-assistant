@@ -293,7 +293,6 @@ Each issue names its file, and a JSON pointer when it is about one field:
 | `unexpected_file` | Delete it. A working copy holds `review.json`, and in each item's folder `item.json` and its images. |
 | `review_mismatch` | The copy belongs to another review. Pull this review into its own folder. |
 | `invalid_path` | A group of `review.json`'s `path` breaks a rule, and the pointer names the place. Give the group a `why` of at most 5 words and at least one item. Name each item once in the whole `path`, and only items the review has or this copy adds. |
-| `missing_why` | A new item has no `why`. Write why it is done this way, as [Write each field](writing-a-review.md#write-each-field) says. An item the review already has draws a warning instead, and only when the commit changes it. |
 | `no_evidence` | A new item has no excerpt, test, screenshot or `steps`, and no `noEvidence`. Point at what shows it, or say in `noEvidence` in one sentence why nothing can. An item the review already has draws a warning instead, and only when the commit changes it. |
 | `invalid_dive` | `dive.json` lacks a `topic` or an `answer`, has a field the shape doesn't list, runs past a cap, or holds a snippet the tip doesn't have. The message says which, and the pointer names the place. For a snippet, copy whole lines that sit next to each other in the file as the tip has it, with no ellipsis. Then run `review dive` again. |
 
@@ -302,7 +301,6 @@ Warnings arrive with a saved commit, or from `validate` before one. Fix the ones
 | Warning | Do this |
 |---|---|
 | `file_not_in_diff` | A path in `files` that the review's diff doesn't change. Correct the path, or take it out if the tip no longer changes that file. |
-| `missing_why` | An item the review already had is changed by the commit and has no `why`. An item the commit leaves as it was draws none. Write one when you rewrite the item from the code. A tighten leaves it, since it reads no code. |
 | `no_evidence` | An item the review already had is changed by the commit, shows nothing and has no `noEvidence`. An item the commit leaves as it was draws none. Add evidence when you rewrite it from the code. A tighten leaves it. |
 | `no_steps` | A visible item the commit creates or changes gives no `steps`. Write steps a person can follow from a clean checkout, and end them with what they will see. When the change is visible but can't be run from a checkout, leave the warning standing and keep `visible` true. A tighten leaves it. |
 | `file_without_evidence` | No excerpt and no test names one of the item's files, and the item has no `noEvidence`. Only an item the commit creates or changes draws it. Add an excerpt or a test that shows what changed in it. A tighten leaves it. |

@@ -571,21 +571,22 @@ describe("an item's why and its evidence", () => {
   const warned = (result: CommitResult) => result.warnings.map((w) => [w.code, w.file, w.pointer, w.message]);
   const NEW = "items/new-one/item.json";
 
-  it("refuses a new item with no why, at validate and at commit, and writes nothing", async () => {
+  it("accepts an evidenced change whose purpose fits in its summary", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
-    const item = { [NEW]: itemJson({ title: "A new one", files: ["src/added.ts"], why: null }) };
-    expect(await refusedFor(send(ctx, id, "validate", item))).toEqual([["missing_why", "error", NEW, "/why"]]);
-    expect(await refusedFor(send(ctx, id, "commit", item))).toEqual([["missing_why", "error", NEW, "/why"]]);
-    expect((await view(ctx, id)).items.map((i) => i.id)).toEqual(["app-constants", "rename-helper"]);
+    const item = { [NEW]: itemJson({ title: "Enable the new screen", summary: "The screen is available in settings.", files: ["src/added.ts"], why: null, noEvidence: null,
+      excerpts: [{ file: "src/added.ts", before: null, after: "export const added = true;", caption: "The flag is enabled." }] }) };
+    expect(warned(await good(send(ctx, id, "validate", item)))).toEqual([]);
+    expect((await good(send(ctx, id, "commit", item))).created).toEqual(["new-one"]);
+    expect((await itemView(ctx, id, "new-one")).content.why).toBeNull();
   });
 
-  it("warns of an item the review has that is rewritten with no why, commits it, and doesn't count it toward Tighten", async () => {
+  it("keeps a concise rewrite without generating a warning or a Tighten request", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
     const done = await good(send(ctx, id, "commit", { "items/rename-helper/item.json": itemJson({ ...RENAME, title: "The helper is renamed", why: null }) }));
     expect(done.changed).toEqual(["rename-helper"]);
-    expect(warned(done)).toEqual([["missing_why", "items/rename-helper/item.json", "/why", "the item doesn't say why it is done this way; write a why of at most 3 sentences"]]);
+    expect(warned(done)).toEqual([]);
     expect((await itemView(ctx, id, "rename-helper")).content.why).toBeNull();
     expect((await view(ctx, id)).needsTightening).toBe(0);
   });
@@ -609,7 +610,6 @@ describe("an item's why and its evidence", () => {
     const old = { [OLD]: itemJson({ ...RENAME, visible: true, why: null, noEvidence: null }) };
     const first = await good(send(ctx, id, "commit", old));
     expect(warned(first).map(([code, file]) => [code, file])).toEqual([
-      ["missing_why", OLD],
       ["no_evidence", OLD],
       ["no_steps", OLD],
       ["file_without_evidence", OLD],

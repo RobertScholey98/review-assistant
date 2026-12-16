@@ -71,11 +71,11 @@ The overview ends with a PR description the user copies into the pull request: a
 
 `GUIDE.md` in the working copy gives each field's type. This is what to put in it. [The worked example](example/items/order-save-banner/item.json) shows one item written this way.
 
-Use [the length and voice rules](voice.md) for the fields you need. A small item can be complete with its purpose, why it matters, the evidence and the files. Leave out everything that does not change how someone would review it. They give the limits, the plain voice an item is written in, and the warnings `review validate` prints for a break. The user decides from the top of the item page, which shows the summary, the why, the evidence and the `open` questions.
+Use [the length and voice rules](voice.md) for the fields you need. A small item can be complete with its purpose, evidence and files. Leave out everything that does not change how someone would review it. They give the limits, the plain voice an item is written in, and the warnings `review validate` prints for a break. The user decides from the top of the item page, which shows the summary, the why, the evidence and the `open` questions.
 
 **`summary`.** This is what the item does. Say what the reviewed app did on the base and what it does on the tip, in the terms of someone using it: the words on screen, the sizes, the order things happen in. Name files only in an under-the-hood item. Stay within [the limit](voice.md#limits).
 
-**`why`.** Explain the purpose, the constraint or the decision this follows. Name the source of recorded intent. Label an explanation inferred from the implementation as an inference. If intent is unknown, say what the code establishes and what remains unknown. Treat an author handoff as a claim to check. Do not say again what it does. A new item without a `why` is refused. Stay within [the limit](voice.md#limits).
+**`why`.** Explain the purpose, the constraint or the decision this follows. Name the source of recorded intent. Label an explanation inferred from the implementation as an inference. If intent is unknown, say what the code establishes and what remains unknown. Treat an author handoff as a claim to check. Do not say again what it does. Omit `why` when the summary already makes the purpose clear. Stay within [the limit](voice.md#limits).
 
 **Evidence.** For each thing the summary claims, point at something that shows it: an excerpt, a test, a screenshot pair or `steps`. Pick the one that shows it best in `evidenceLead`: `"shots"`, `"code"`, `"tests"` or `"steps"`. If nothing shows the item, say so in one sentence in `noEvidence`, and leave `steps` null. A new item with no evidence and no `noEvidence` is refused.
 

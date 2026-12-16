@@ -220,7 +220,7 @@ if (typeof parseWorkingCopy === "function") {
   const line = (i) => `${i.file ?? "the example"}${i.pointer ? `#${i.pointer}` : ""}: ${i.code}: ${i.message}`;
   expect(parsed.ok, `the worked example is a valid working copy${parsed.ok ? "" : `:\n  ${parsed.issues.map(line).join("\n  ")}`}`);
   if (parsed.ok) {
-    // A commit asks a new item for its why and its evidence, which a parse alone doesn't check.
+    // A commit asks a new item for its evidence, which a parse alone doesn't check.
     const warnings = [...parsed.value.warnings, ...parsed.value.items.flatMap((item) => itemChecks(item.content, `items/${item.id}/item.json`, true))];
     expect(warnings.length === 0, `the worked example draws no warning:\n  ${warnings.map(line).join("\n  ")}`);
     // The server checks a reading order against the review's items, which a parse alone doesn't know.

@@ -102,7 +102,6 @@ export type IssueCode =
   /** `dive.json` breaks its shape, or a snippet of it is not code the tip has. Always an error. */
   | "invalid_dive"
   /** An item has no `why`. An error on a new item, and a warning on one the review already has. */
-  | "missing_why"
   /** An item has no excerpt, test, screenshot or steps, and no `noEvidence` to say why. An error on a new item, and a warning on one the review already has. */
   | "no_evidence"
   /** A visible item has no `steps`. Always a warning. */
