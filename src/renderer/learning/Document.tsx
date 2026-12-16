@@ -1,17 +1,17 @@
-import { ArrowUp, Quote, RotateCcw, Undo2, X } from "lucide-react";
+import { Quote, RotateCcw, Undo2 } from "lucide-react";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/textarea";
+import { FollowUp } from "./FollowUp";
+import { AnswerSource } from "../feedback/EvidenceLabel";
 import { Truncate } from "@/components/ui/truncate";
 import type { LearnAction, LearnN, LearnQuote, LearnSource, LearnStart, LearnView, Passage } from "../../core/learning/types";
 import type { ItemId, ReviewView } from "../../core/types";
 import type { Api } from "../api";
 import { Markdown } from "../Markdown";
 import { CodeBox } from "../page";
-import { sendOnChord } from "../sendOnChord";
-import { targetName } from "../feedback/conversation";
+import { privateProblem, targetName } from "../feedback/conversation";
 import { LearnIntegration } from "./integration";
-import { activeQuestion, questionTitle, readDraft, selectedQuotes, type Draft, type Position } from "./model";
+import { activeQuestion, addQuotes, askAction, learnMemory, questionTitle, readDraft, selectedQuotes, withSuggestion, type Draft, type Position } from "./model";
 
 type Props = {
   api: Api;
@@ -25,9 +25,6 @@ type Props = {
   close: () => void;
 };
 
-// A window without a navigation host still remembers documents while switching items.
-const session = new Map<string, unknown>();
-
 export function Document({ api, review, refresh, target, start, item, onItem, onDiff, close }: Props) {
   const { memory, onSource, onFile } = useContext(LearnIntegration);
   const id = review.review.id;
@@ -37,7 +34,9 @@ export function Document({ api, review, refresh, target, start, item, onItem, on
   const [busy, setBusy] = useState(false);
   const [history, toggle] = useState(false);
   const [selection, select] = useState<LearnQuote[]>([]);
+  const { load, save } = learnMemory(id, memory);
   const [draft, setDraft] = useState(() => readDraft(n ? load("draft", n) : null));
+  const earlyDraft = useRef<Draft | undefined>(undefined);
   const box = useRef<HTMLTextAreaElement>(null);
   const page = useRef<HTMLDivElement>(null);
   const pending = useRef(false);
@@ -45,36 +44,33 @@ export function Document({ api, review, refresh, target, start, item, onItem, on
   const current = doc?.current;
   const settled = review.review.settledAt !== null;
   const active = doc?.questions.some(activeQuestion);
-  const initial = !current && !active;
   const changed = !!current && current.parent !== null;
   const source = doc?.source;
   const about = source?.about ?? (typeof target === "object" && "about" in target ? target.about : undefined);
 
-  function load(key: string, num: LearnN) {
-    const field = "learn-" + num + "-" + key;
-    return memory?.id === id ? memory.fields[field] : session.get(id + field);
-  }
-  function save(key: string, value: unknown) {
-    if (!n) return;
-    const field = "learn-" + n + "-" + key;
-    if (memory?.id === id) memory.patch({ [field]: value });
-    else session.set(id + field, value);
-  }
-  const edit = (next: Draft) => { setDraft(next); save("draft", next); };
+  const edit = (next: Draft) => {
+    setDraft(next);
+    if (n) save("draft", n, next);
+    else earlyDraft.current = next;
+  };
 
   useEffect(() => {
     let live = true;
     void start?.then((r) => {
-      if (!live) return;
+      // The question box is available immediately, even if the dialog closes before creation finishes.
       if (r.ok) {
-        setDraft((old) => old.text || old.quotes.length ? old : readDraft(load("draft", r.data.learn)));
-        setN(r.data.learn);
-      }
-      else fail(r.error.message);
+        const num = r.data.learn;
+        const saved = readDraft(load("draft", num));
+        const early = earlyDraft.current;
+        const next = early?.text ? withSuggestion(saved, early.text) : saved;
+        if (early?.text) save("draft", num, next);
+        if (!live) return;
+        setDraft(next);
+        setN(num);
+      } else if (live) fail(privateProblem(r.error.message));
     });
     return () => { live = false; };
   }, [start]);
-  useEffect(() => { if (n) save("draft", draft); }, [n]);
 
   // Only the latest read may replace the visible revision. Never retry a mutation.
   const request = async (action?: LearnAction) => {
@@ -82,15 +78,24 @@ export function Document({ api, review, refresh, target, start, item, onItem, on
     const ticket = ++seq.current;
     if (action) { pending.current = true; setBusy(true); }
     fail("");
-    const result = await api.learn(id, n, action);
-    if (action) { pending.current = false; setBusy(false); }
-    if (ticket !== seq.current) return;
-    if (!result.ok) return fail(result.error.message);
-    update(result.data);
-    if (action?.kind === "ask" && load("draft", n) === draft) edit({ text: "", quotes: [] });
-    if (action) refresh();
+    const sent = load("draft", n);
+    try {
+      const result = await api.learn(id, n, action);
+      if (ticket !== seq.current) return;
+      if (!result.ok) return fail(privateProblem(result.error.message));
+      update(result.data);
+      // Closing, reopening and editing another draft while the request travels must not clear it.
+      if (action?.kind === "ask" && load("draft", n) === sent) edit({ text: "", quotes: [] });
+      if (action?.kind === "restore") toggle(false);
+      if (action) refresh();
+    } catch {
+      if (ticket === seq.current) fail("Couldn’t read the explanation. Reload before trying again.");
+    } finally {
+      if (action) { pending.current = false; setBusy(false); }
+    }
   };
-  useEffect(() => { void request(); }, [n]);
+  const tip = review.git.kind === "ok" ? review.git.tipSha : undefined;
+  useEffect(() => { void request(); }, [n, tip]);
   // Poll only while a read-only job is outstanding. Closing leaves it running.
   useEffect(() => {
     if (error || busy || !doc || (!active && doc.suggestions.kind !== "working")) return;
@@ -110,7 +115,7 @@ export function Document({ api, review, refresh, target, start, item, onItem, on
     select([]);
     const remember = () => {
       const block = [...root.querySelectorAll<HTMLElement>("[data-passage]")].find((el) => el.offsetTop + el.offsetHeight > root.scrollTop);
-      save("position", { top: root.scrollTop, passage: block?.dataset.passage, offset: root.scrollTop - (block?.offsetTop ?? 0) });
+      save("position", n, { top: root.scrollTop, passage: block?.dataset.passage, offset: root.scrollTop - (block?.offsetTop ?? 0) });
     };
     root.addEventListener("scroll", remember);
     return () => root.removeEventListener("scroll", remember);
@@ -137,24 +142,39 @@ export function Document({ api, review, refresh, target, start, item, onItem, on
     const destination = section ? document.querySelector(`[data-section="${CSS.escape(section)}"]`) : document.querySelector("[data-item-head]");
     destination?.scrollIntoView({ block: "center" });
   };
-  const outdated = !!doc && draft.quotes.some((q) => !current?.document.passages.some((p) => p.id === q.passage));
-  const canAsk = !!doc && !busy && !outdated && (initial || !!draft.text.trim() || draft.quotes.some((q) => q.comment.trim()));
-  const ask = () => {
-    if (canAsk) void request({ kind: "ask", ...draft });
+  const quotedElsewhere = draft.quotes.length > 0 && draft.on !== current?.n;
+  const add = (quotes: LearnQuote[]) => {
+    if (!current || busy || quotedElsewhere) return;
+    edit(addQuotes(draft, quotes, current.n));
+    document.getSelection()?.removeAllRanges();
+    select([]);
+    requestAnimationFrame(() => {
+      const fields = page.current?.parentElement?.querySelectorAll<HTMLTextAreaElement>("[data-learn-quote] textarea");
+      fields?.[draft.quotes.length]?.focus();
+    });
   };
+  const ask = () => {
+    const action = doc && askAction(doc, draft);
+    if (!busy && action) {
+      box.current?.focus();
+      void request(action);
+    }
+  };
+  const restore = (revision: number) => void request({ kind: "restore", revision });
+  const read = current && doc?.questions.find((q) => q.state.kind === "done" && q.state.revision === current.n)?.read;
   return (
     <>
       {about && <div className="flex min-w-0 shrink-0 items-center gap-2 border-b border-border px-4 py-2 text-xs text-fg-muted" data-learn-origin>
-        <Truncate className="min-w-0 flex-1">{targetName(about) + ("quote" in about ? " · “" + about.quote + "”" : "")}</Truncate>
+        <Truncate className="min-w-0 flex-1">{targetName(about, review) + ("quote" in about ? " · “" + about.quote + "”" : "")}</Truncate>
         {source?.origin.tip && <span className="font-mono">{source.origin.tip.slice(0, 8)}</span>}
         {source && (onSource || (about.kind !== "review" && (item === about.item || onItem))) &&
           <Button size="xs" variant="ghost" onClick={() => jump(source)} data-learn-jump>Source</Button>}
-        {current && <Button size="xs" variant="ghost" aria-pressed={history} onClick={() => { select([]); toggle(!history); }} data-learn-history>Revision {current.n}</Button>}
+        {current && <Button size="xs" variant="ghost" aria-pressed={history} onClick={() => { select([]); toggle(!history); }} data-learn-history>{history ? "Back to explanation" : "History · " + current.n}</Button>}
       </div>}
       {error && <div role="alert" className="flex max-h-shot shrink-0 items-center gap-2 overflow-auto px-4 py-2 text-sm text-danger wrap-anywhere">{error}
         {n && <Button size="xs" onClick={() => void request()}>Reload</Button>}
       </div>}
-      <div ref={page} className="relative min-h-0 flex-1 overflow-y-auto px-6 py-5" data-learn-scroll>
+      <div ref={page} tabIndex={0} aria-label={history ? "Revision history" : "Explanation"} className="relative min-h-0 flex-1 overflow-y-auto px-5 py-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring" data-learn-scroll>
         <div className="mx-auto grid max-w-measure min-w-0 gap-5" data-learn={n}>
           {history && doc ? (
             <div className="grid min-w-0 gap-3">
@@ -166,10 +186,17 @@ export function Document({ api, review, refresh, target, start, item, onItem, on
                   <div className="min-w-0 flex-1 wrap-anywhere">
                     <p className="text-xs text-fg-muted">Revision {r.n} · {new Date(r.at).toLocaleString()}</p>
                     {question ? questionTitle(question) : "Personal copy"}
-                    {question && question.quotes.map((q, i) => <p className="text-xs text-fg-muted" key={i}>“{q.quote}” {q.comment}</p>)}
+                    {question && question.quotes.length > 0 && <details className="mt-1 text-xs text-fg-muted">
+                      <summary className="cursor-pointer rounded-sm focus-visible:ring-2 focus-visible:ring-ring">Quoted passages{question.on && " · Revision " + question.on}</summary>
+                      {question.quotes.map((q, i) => <div key={i} className="mt-1 border-l-2 border-border pl-2 whitespace-pre-wrap">
+                        <blockquote>{q.quote}</blockquote>
+                        {q.comment && <p className="font-medium text-fg">{q.comment}</p>}
+                      </div>)}
+                    </details>}
+                    {question && question.read && <AnswerSource source={question.read} git={review.git} />}
                   </div>
                   {current?.n === r.n ? <span className="text-xs text-fg-muted">Current</span> :
-                    <Button size="xs" disabled={busy || active} data-learn-restore={r.n} onClick={() => { toggle(false); void request({ kind: "restore", revision: r.n }); }}>Restore</Button>}
+                    <Button size="xs" disabled={busy || active} data-learn-restore={r.n} onClick={() => restore(r.n)}>Restore</Button>}
                 </div>;
               })}
             </div>
@@ -178,15 +205,23 @@ export function Document({ api, review, refresh, target, start, item, onItem, on
               <div className="grid min-w-0 gap-2">
                 <h2 className="text-lg font-semibold wrap-anywhere">{current.document.title}</h2>
                 <div className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
-                  <span>{doc?.stale ? "The code has changed" : "Personal explanation"}</span>
+                  <span>Personal explanation · Revision {current.n}</span>
                   {doc?.canUndo && <Button size="xs" variant="ghost" disabled={busy || active} onClick={() => void request({ kind: "undo" })} data-learn-undo><Undo2 />Undo</Button>}
                   {!settled && <Button size="xs" variant="ghost" disabled={busy || active} onClick={() => void request({ kind: "rebuild" })} data-learn-rebuild><RotateCcw />Rebuild</Button>}
                 </div>
+                {read && <AnswerSource source={read} git={review.git} />}
+                {doc?.stale && <p className="text-sm text-warning" data-learn-stale>The code has changed. Rebuild to check the whole explanation against the latest code.</p>}
+                {doc?.stale === null && <p className="text-xs text-fg-muted">Couldn’t check whether the code has changed.</p>}
+                {about && "quote" in about && <details className="text-xs text-fg-muted">
+                  <summary className="cursor-pointer rounded-sm focus-visible:ring-2 focus-visible:ring-ring">Original selection</summary>
+                  <blockquote className="mt-1 border-l-2 border-border pl-3 whitespace-pre-wrap wrap-anywhere">{about.quote}</blockquote>
+                </details>}
               </div>
               {current.document.passages.map((passage) => (
                 <PassageBlock key={passage.id} passage={passage} openFile={file && ((path, line, revision) => { close(); file(path, line, revision); })} canOpen={(path) => !!onFile || review.files.some((f) => f.path === path)}
                   change={changed && current.added.includes(passage.id) ? "New" : changed && current.replaced.includes(passage.id) ? "Updated" : undefined}
-                  quote={settled || busy ? undefined : () => { edit({ ...draft, quotes: [...draft.quotes, { passage: passage.id, quote: passage.text, comment: "" }] }); box.current?.focus(); }} />
+                  behind={current.behind?.includes(passage.id)} tip={tip}
+                  quote={settled || busy || quotedElsewhere ? undefined : () => add([{ passage: passage.id, quote: passage.text, comment: "" }])} />
               ))}
             </>
           ) : (
@@ -194,11 +229,11 @@ export function Document({ api, review, refresh, target, start, item, onItem, on
               <h2 className="text-lg font-semibold">{active ? "Writing your explanation…" : "What would you like to understand?"}</h2>
               {about && "quote" in about && <blockquote className="max-h-shot overflow-y-auto border-l-2 border-border pl-3 text-sm whitespace-pre-wrap text-fg-muted wrap-anywhere">{about.quote}</blockquote>}
               {!active && !settled && <p className="text-sm text-fg-muted">Ask a question or leave the box blank for a general explanation.</p>}
-              {!active && doc?.suggestions.kind === "working" && <p role="status" className="text-xs text-fg-muted">Finding suggested questions…</p>}
+              {!active && doc?.suggestions.kind === "working" && <p role="status" className="text-xs text-fg-muted">Finding suggestions… You can ask now.</p>}
               {!active && doc?.suggestions.kind === "ready" && !settled && <div className="grid gap-1">
-                {doc.suggestions.questions.map((q, i) => <Button key={i} size="choice" variant="ghost" data-learn-suggestion={i} disabled={busy} onClick={() => { edit({ ...draft, text: q }); box.current?.focus(); }}>{q}</Button>)}
+                {doc.suggestions.questions.map((q, i) => <Button key={i} size="choice" variant="ghost" data-learn-suggestion={i} disabled={busy} onClick={() => { edit(withSuggestion(draft, q)); box.current?.focus(); }}>{q}</Button>)}
               </div>}
-              {!active && doc?.suggestions.kind === "failed" && <p className="text-sm text-fg-muted wrap-anywhere">{doc.suggestions.error} {!settled && <Button size="xs" disabled={busy} onClick={() => void request({ kind: "suggest" })}>Retry suggestions</Button>}</p>}
+              {!active && doc?.suggestions.kind === "failed" && <p className="text-sm text-fg-muted wrap-anywhere">{privateProblem(doc.suggestions.error)} {!settled && <Button size="xs" disabled={busy} onClick={() => void request({ kind: "suggest" })}>Retry suggestions</Button>}</p>}
             </div>
           )}
         </div>
@@ -206,40 +241,19 @@ export function Document({ api, review, refresh, target, start, item, onItem, on
       {doc && <div className="max-h-shot shrink-0 overflow-y-auto empty:hidden" role="status">
         {doc.questions.filter((q) => q.state.kind !== "done").map((q) =>
           <div key={q.n} className="flex min-w-0 items-center gap-2 px-4 py-1.5 text-xs" data-learn-question={q.state.kind}>
-            <span className="min-w-0 flex-1 wrap-anywhere">{questionTitle(q)} · {q.state.kind === "failed" ? <span className="text-danger">{q.state.error}</span> :
-              q.state.kind === "blocked" ? "Waiting for input" : activeQuestion(q) ? "Writing in the background" : "Stopped"}</span>
+            <span className="min-w-0 flex-1 wrap-anywhere">{questionTitle(q)} · {q.state.kind === "failed" ? <span className="text-danger">{privateProblem(q.state.error)}</span> :
+              q.state.kind === "blocked" ? "Needs input · Check Activity" : q.state.kind === "waiting" ? "Queued" : activeQuestion(q) ? "Writing in the background" : "Stopped"}</span>
             {(activeQuestion(q) || !settled) && <Button size="xs" variant="ghost" disabled={busy} onClick={() => void request({ kind: activeQuestion(q) ? "stop" : "retry", question: q.n })} data-learn-recovery={q.n}>{activeQuestion(q) ? "Stop" : "Retry"}</Button>}
           </div>)}
       </div>}
-      {!settled && !history && <div className="grid max-h-1/2 min-w-0 shrink-0 gap-2 overflow-y-auto border-t border-border px-4 py-3">
-        {outdated && <p className="text-xs text-warning">A quoted passage is missing from this revision. Restore its revision or remove the quote.</p>}
-        {!!selection.length && <Button size="xs" className="justify-self-start" disabled={busy} onMouseDown={(e) => e.preventDefault()} onClick={() => {
-          edit({ ...draft, quotes: [...draft.quotes, ...selection] });
-          document.getSelection()?.removeAllRanges();
-          select([]);
-          box.current?.focus();
-        }} data-quote-selection><Quote />Quote selection</Button>}
-        {!!draft.quotes.length && <div className="grid max-h-path min-w-0 gap-2 overflow-y-auto">
-          {draft.quotes.map((q, i) => <div key={i} className="grid min-w-0 gap-1 border-l-2 border-accent pl-2" data-learn-quote={q.passage}>
-            <div className="flex min-w-0 items-center gap-1 text-xs text-fg-muted">
-              <Truncate className="min-w-0 flex-1">{q.quote}</Truncate>
-              <Button size="icon-xs" variant="ghost" aria-label={"Remove quote " + (i + 1)} disabled={busy} onClick={() => edit({ ...draft, quotes: draft.quotes.filter((_, j) => j !== i) })}><X /></Button>
-            </div>
-            <Textarea aria-label={"Comment on quote " + (i + 1)} placeholder="Comment on this passage" className="max-h-shot min-h-7 resize-none py-1" rows={1} readOnly={busy}
-              value={q.comment} onChange={(e) => edit({ ...draft, quotes: draft.quotes.map((prev, j) => i === j ? { ...prev, comment: e.target.value } : prev) })} />
-          </div>)}
-        </div>}
-        <div className="flex min-w-0 items-end gap-2">
-          <Textarea ref={box} aria-label="Ask about this explanation" rows={2} className="max-h-shot min-h-10 resize-none" placeholder={current ? "Ask a follow-up or select text to quote…" : "Ask a question (optional)"}
-            value={draft.text} onChange={(e) => edit({ ...draft, text: e.target.value })} onKeyDown={(e) => sendOnChord(e, ask)} readOnly={busy} data-learn-words />
-          <Button variant="accent" disabled={!canAsk} onClick={ask} data-learn-ask><ArrowUp />{current ? "Ask" : "Explain"}</Button>
-        </div>
-      </div>}
+      {!settled && !history && <FollowUp doc={doc} draft={draft} busy={busy} box={box} selection={selection} edit={edit} add={add} restore={restore} ask={ask} />}
     </>
   );
 }
 
-function PassageBlock({ passage, change, quote, openFile, canOpen }: {
+function PassageBlock({ passage, change, quote, openFile, canOpen, behind, tip }: {
+  behind?: boolean;
+  tip?: string;
   canOpen: (path: string) => boolean;
   passage: Passage;
   change?: string;
@@ -251,17 +265,18 @@ function PassageBlock({ passage, change, quote, openFile, canOpen }: {
       <div className="flex min-w-0 items-center gap-2">
         {!passage.aside && passage.heading && <h3 className="text-base font-semibold wrap-anywhere">{passage.heading}</h3>}
         {change && !passage.aside && <span className="text-xs font-medium text-accent">{change}</span>}
-        {quote && <Button className="ml-auto" variant="ghost" size="icon-xs" aria-label="Quote passage" onClick={quote} data-quote-passage={passage.id}><Quote /></Button>}
+        {quote && <Button className="ml-auto" variant="ghost" size="icon-xs" aria-label={passage.heading ? "Quote passage · " + passage.heading : "Quote passage"} onClick={quote} data-quote-passage={passage.id}><Quote /></Button>}
       </div>
+      {behind && <p className="text-xs text-warning" data-learn-behind>This passage still describes earlier code.</p>}
       <div data-quote-body={passage.id}><Markdown source={passage.text} className="text-base/relaxed" /></div>
       {passage.citations.map((c, i) =>
         <div key={i} className="grid min-w-0 gap-1.5 text-sm wrap-anywhere" data-learn-citation={c.file}>
           <div className="flex min-w-0 items-center gap-2 text-xs text-fg-muted">
             <span className="min-w-0 flex-1 font-mono">{c.file}{c.lines ? " · " + c.lines.from + (c.lines.to === c.lines.from ? "" : "–" + c.lines.to) : ""}</span>
-            {c.revision && openFile && canOpen(c.file) && <Button size="xs" variant="ghost" onClick={() => openFile(c.file, c.lines?.from, c.revision ?? undefined)}>Open file</Button>}
+            {c.revision && openFile && canOpen(c.file) && <Button size="xs" variant="ghost" onClick={() => openFile(c.file, c.lines?.from, c.revision ?? undefined)}>{c.revision === tip ? "Open file" : "Open latest file"}</Button>}
           </div>
           <p>{c.caption}</p>
-          <CodeBox text={c.code} label={c.revision ? "At " + c.revision.slice(0, 8) : "Earlier code"} />
+          <CodeBox text={c.code} label={c.revision ? (c.revision === tip ? "Latest · " : tip ? "Earlier code · " : "At ") + c.revision.slice(0, 8) : "Earlier code"} />
         </div>)}
     </>
   );

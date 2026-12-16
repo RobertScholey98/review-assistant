@@ -5,6 +5,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import type { ChainN, ItemId, ReviewView } from "../core/types";
 import { CHAIN_FILTERS, chainCounts, commentGroups, copiedLine, copyText, EMPTY_LINE, FILTER_LABEL, filterLine, GONE_LINE, type ChainFilter, type CommentGroup, type CommentRow } from "./commentsPage";
 import type { Api } from "./api";
+import { targetName } from "./feedback/conversation";
 import { Message } from "./feedback/Message";
 import { LearnTools, Learning } from "./learning/Learning";
 import { FilterChips } from "./FilterChips";
@@ -16,6 +17,7 @@ import type { Act } from "./Threads";
 
 /** How long Copy all reads Copied after a copy. */
 const COPIED_MS = 2000;
+const MESSAGE_FILTERS = { all: "All", open: "Open", working: "In progress", waiting: "Reply ready", approved: "Resolved" };
 
 /**
  * One chain as a row: its state, what it is about, the start of the user's first words and of the latest reply, and how
@@ -27,7 +29,7 @@ function Row({ row, gone, onOpen, onApprove, children }: { children?: ReactNode;
   return (
     <li tabIndex={-1} className="grid min-w-0 gap-1.5 rounded-md p-3 ring-1 ring-border outline-none focus-visible:ring-2 focus-visible:ring-ring" data-comment-row={row.n} data-chain-state={row.state}>
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-        <ChainStateTag state={row.state} />
+        {!children && <ChainStateTag state={row.state} />}
         <span className="min-w-0 text-xs text-fg-muted wrap-anywhere" data-comment-about>
           <Prose text={row.about} />
         </span>
@@ -42,9 +44,9 @@ function Row({ row, gone, onOpen, onApprove, children }: { children?: ReactNode;
             </Button>
           )}
           {gone && onApprove !== null && (
-            <Button variant="ghost" size="xs" aria-label={`Approve ${row.name}`} disabled={busy} onClick={() => void run(onApprove)} data-comment-approve>
+            <Button variant="ghost" size="xs" aria-label={`${children ? "Resolve" : "Approve"} ${row.name}`} disabled={busy} onClick={() => void run(onApprove)} data-comment-approve>
               <Check aria-hidden />
-              Approve
+              {children ? "Resolve" : "Approve"}
             </Button>
           )}
         </span>
@@ -139,7 +141,7 @@ export function CommentsPage({
 
   const pick = (next: ChainFilter) => {
     onFilter(next);
-    say(filterLine(next, counts[next]));
+    say(privateMode ? MESSAGE_FILTERS[next] + " · " + counts[next] + (counts[next] === 1 ? " conversation" : " conversations") : filterLine(next, counts[next]));
   };
   const copy = () => {
     const text = copyText(review, filter);
@@ -154,7 +156,7 @@ export function CommentsPage({
   /** Approves a removed item's chain. Its button goes with the approval, so the row keeps the focus. */
   const approve = (n: ChainN) => async () => {
     if (!(await act({ kind: "approve_chain", chain: n }))) return;
-    say("Comment approved.");
+    say(privateMode ? "Conversation resolved." : "Comment approved.");
     page.current?.querySelector<HTMLElement>(`[data-comment-row="${n}"]`)?.focus();
   };
 
@@ -173,19 +175,20 @@ export function CommentsPage({
       {privateMode && api && <Learning api={api} review={review} refresh={refresh ?? (() => {})}>
         <div className="flex flex-wrap gap-1"><LearnTools about={{ kind: "review" }} /></div>
       </Learning>}
-      <FilterChips label="Which comments to show" labels={FILTER_LABEL} counts={counts} keep={CHAIN_FILTERS} value={filter} onChange={pick} />
+      <FilterChips label={privateMode ? "Which conversations to show" : "Which comments to show"} labels={privateMode ? MESSAGE_FILTERS : FILTER_LABEL} counts={counts} keep={CHAIN_FILTERS} value={filter} onChange={pick} />
       {groups.length === 0 ? (
         <p className="text-sm text-fg-muted" data-comments-empty>
-          {EMPTY_LINE[filter]}
+          {privateMode ? filter === "all" ? "Ask a question on the review or select a passage to start a conversation." : "No conversations match this filter." : EMPTY_LINE[filter]}
         </p>
       ) : (
         groups.map((group) => (
-          <Section key={group.key} heading={group.title} aside={group.gone && group.item !== null ? <span className="font-mono text-xs text-fg-muted">{group.item}</span> : undefined} data-comment-group={group.key}>
+          <Section key={group.key} heading={group.title} aside={!privateMode && group.gone && group.item !== null ? <span className="font-mono text-xs text-fg-muted">{group.item}</span> : undefined} data-comment-group={group.key}>
             <ul className="grid min-w-0 gap-2">
               {group.rows.map((row) => {
                 const chain = chains.get(row.n);
-                return <Row key={row.n} row={row} gone={group.gone} onOpen={() => onOpen(group.item, row.n)} onApprove={group.gone && !settled && row.state !== "approved" ? approve(row.n) : null}>
-                  {privateMode && chain ? <Message review={review} chain={chain} api={api} /> : null}
+                const message = privateMode && chain?.anchor.kind === "diff" ? { ...row, about: targetName(chain.anchor) } : row;
+                return <Row key={row.n} row={message} gone={group.gone} onOpen={() => onOpen(group.item, row.n)} onApprove={group.gone && !settled && row.state !== "approved" ? approve(row.n) : null}>
+                  {privateMode && chain ? <Message review={review} chain={chain} api={api} refresh={refresh} /> : null}
                 </Row>;
               })}
             </ul>
