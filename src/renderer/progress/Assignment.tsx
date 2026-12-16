@@ -196,7 +196,7 @@ export function Assignment({ progress: p, assignment: a, sessions, busy, submit 
         <h4 className="font-semibold">Requested fixes · {a.requests.length}</h4>
         <FilteredList rows={a.requests} name="requested fixes" label="request, outcome or file" match={matchesRequest} threshold={4}>{(r) => {
           const response = r.recovered ? recoveredResponse(p.review, r) : requestReply(p.review, r);
-          return <Button key={requestKey(r)} size="choice" variant="ghost" onClick={() => p.chain(r.chain)} data-request-ref={ref(r)} data-request-outcome={r.outcome ?? "pending"}>
+          return <Button key={requestKey(r)} size="choice" variant="ghost" onClick={() => p.chain(r.chain, r.seq)} data-request-ref={ref(r)} data-request-outcome={r.outcome ?? "pending"}>
             <span className="min-w-0 wrap-anywhere">{r.text}
               <span className="block text-xs font-normal text-fg-muted">
                 {requestOutcome(r)}

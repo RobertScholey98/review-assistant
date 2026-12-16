@@ -36,11 +36,11 @@ export default function ReviewProgress({ review, checkpoint, next, onClose, onIt
     changeAgent: onChangeAgent && (() => visit(onChangeAgent)),
     item: (id) => visit(() => onItem(id)),
     file: (path) => visit(() => onFile(path)),
-    chain: (n) => visit(() => {
+    chain: (n, seq) => visit(() => {
       const origin = review.itemChains.find((chain) => chain.n === n);
       if (!onChain || origin?.gone) return onComments("all", n);
-      if (origin && origin.anchor.kind !== "review") return onChain(origin.anchor.item, n);
-      if (review.chains.some((chain) => chain.n === n)) return onChain(null, n);
+      if (origin && origin.anchor.kind !== "review") return onChain(origin.anchor.item, n, seq);
+      if (review.chains.some((chain) => chain.n === n)) return onChain(null, n, seq);
       onComments("all", n);
     }),
     activity: (nextTarget) => { setTarget(nextTarget); setTab("activity"); },

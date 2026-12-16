@@ -641,7 +641,14 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         return action.ok ? service.control(id, key, action.data) : action;
       }),
     },
-    { method: "GET", path: /^\/v1\/ui\/reviews\/([^/]+)\/journal$/, auth: "ui", handle: withReview(async (id) => service.journal(id)) },
+    { method: "GET", path: /^\/v1\/ui\/reviews\/([^/]+)\/journal$/, auth: "ui", handle: withReview(async (id, { query }) => {
+      if (!query.has("before")) return service.journal(id);
+      const [before, extra] = query.getAll("before");
+      if (!before || extra !== undefined || !/^[1-9]\d*$/.test(before) || !Number.isSafeInteger(Number(before))) {
+        return usage("Provide one valid event number.");
+      }
+      return service.journal(id, Number(before));
+    }) },
     { method: "DELETE", path: /^\/v1\/ui\/reviews\/([^/]+)$/, auth: "ui", handle: withReview((id) => service.deleteReview(id)) },
     {
       method: "GET",

@@ -839,10 +839,12 @@ export class Coordinator {
     }));
   }
 
-  /** What happened, oldest first. `after` is the last `seq` already read. */
-  journal(where: { readonly review?: ReviewId; readonly checkout?: string; readonly assignment?: number; readonly after?: number; readonly limit?: number } = {}): JournalEntry[] {
+  /** Oldest first for forward readers. Activity reads newest first with an exclusive cursor. */
+  journal(where: { readonly review?: ReviewId; readonly checkout?: string; readonly assignment?: number; readonly after?: number; readonly limit?: number; readonly newest?: boolean; readonly before?: number } = {}): JournalEntry[] {
     const filter = { review_id: where.review, checkout: where.checkout, assignment_id: where.assignment };
-    return this.#filtered("coordination_event", filter, `AND seq > ${Math.trunc(where.after ?? 0)} ORDER BY seq LIMIT ${Math.trunc(where.limit ?? 500)}`).map((r) => ({
+    const before = where.before === undefined ? "" : " AND seq < " + Math.trunc(where.before);
+    const order = where.newest ? "DESC" : "ASC";
+    return this.#filtered("coordination_event", filter, `AND seq > ${Math.trunc(where.after ?? 0)}${before} ORDER BY seq ${order} LIMIT ${Math.trunc(where.limit ?? 500)}`).map((r) => ({
       seq: Number(r.seq), at: str(r.at), kind: str(r.kind), checkout: strOrNull(r.checkout), review: strOrNull(r.review_id) as ReviewId | null, assignment: numOrNull(r.assignment_id),
       attempt: numOrNull(r.attempt), operation: numOrNull(r.operation_id), detail: json(r.detail_json),
     }));

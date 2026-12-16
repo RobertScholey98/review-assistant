@@ -31,7 +31,7 @@ export type StatusProps = {
   onRefresh?: () => void;
   onVerify?: Verify;
   onLearn?: (n: LearnN) => void;
-  onChain?: (item: ItemId | null, chain: ChainN) => void;
+  onChain?: (item: ItemId | null, chain: ChainN, seq?: number) => void;
 };
 
 export function ReviewStatus(props: StatusProps) {

@@ -1,4 +1,4 @@
-import { exactQuestions } from "./conversation";
+import { entryLabel, exactQuestions, replyText } from "./conversation";
 import type { CoordinatedRequest } from "../../core/coordination/types";
 import type { Seen } from "../../core/learning/types";
 import type { ChainEntry, ChainN, ChainView, ListedChain, ReviewView } from "../../core/types";
@@ -17,9 +17,17 @@ export function replyRequests(review: ReviewView, chain: ChainN, entry: ChainEnt
     r.review === review.review.id && r.chain === chain && r.replySeq === entry.seq));
 }
 
-export function replyTargets(review: ReviewView, chain: ListedChain | ChainView, entry: ChainEntry) {
-  return entry.kind === "reply" && entry.by.kind === "author"
-    ? replyRequests(review, chain.n, entry) : exactQuestions(entry, chain);
+/** Only an assignment record can attribute a message to the app. A writer can quote the recovery notice. */
+export function entryDetails(review: ReviewView, chain: ListedChain | ChainView, entry: ChainEntry) {
+  const writer = entry.kind === "reply" && entry.by.kind === "author";
+  const requests = writer ? replyRequests(review, chain.n, entry) : [];
+  const recovered = requests.some(r => r.recovered);
+  return {
+    targets: writer ? requests : exactQuestions(entry, chain),
+    recovered,
+    label: recovered ? "Recovered by Review Assistant" : entryLabel(entry, chain),
+    text: replyText(entry.text, recovered),
+  };
 }
 
 export function replyImpact(requests: readonly CoordinatedRequest[]) {

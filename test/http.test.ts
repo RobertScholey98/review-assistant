@@ -7768,6 +7768,45 @@ describe("private planning, session ownership and review guides", () => {
     expect(after.bridge.started).toHaveLength(1);
   });
 
+  it("pages the journal from the newest event without losing earlier requests as work arrives", async () => {
+    const { ctx } = await isolated();
+    const id = await seeded(ctx);
+    const url = "/v1/ui/reviews/" + id + "/journal";
+    type Page = { events: { seq: number; review: string }[]; older?: number };
+    const read = (before?: number) => good(ui<Page>(ctx, "GET", url + (before === undefined ? "" : "?before=" + before)));
+    const db = new DatabaseSync(dbFile(ctx.home));
+    const insert = db.prepare("INSERT INTO coordination_event(at, kind, review_id, detail_json) VALUES(?,?,?,?)");
+    const add = (review: string) => Number(insert.run("2026-06-01T00:00:00.000Z", "queued", review, "{}").lastInsertRowid);
+    const seen: number[] = [];
+    try {
+      db.exec("BEGIN");
+      for (let n = 0; n < 503; n++) {
+        if (n % 10 === 1) add("other-review");
+        seen.push(add(id));
+      }
+      db.exec("COMMIT");
+      let page = await read();
+      expect(page.events[0]?.seq).toBe(seen.at(-1));
+      expect(page.events.length).toBe(100);
+      const latest = add(id);
+      const rows = [...page.events];
+      while (page.older && rows.length <= seen.length) {
+        expect(page.older).toBe(rows.at(-1)!.seq);
+        page = await read(page.older);
+        rows.push(...page.events);
+      }
+      expect(rows.every(e => e.review === id)).toBe(true);
+      expect(rows.map(e => e.seq)).toEqual(seen.toReversed());
+      expect((await read()).events[0]?.seq).toBe(latest);
+      for (const raw of ["0", "-1", "9.5", "1e3", "9007199254740992", "2&before=3"]) {
+        expect((await bad(ui(ctx, "GET", url + "?before=" + raw))).status).toBe(400);
+      }
+      await bad(agent(ctx, "GET", url));
+    } finally {
+      db.close();
+    }
+  });
+
   it("opens a shared file only at the reviewed tip and locates unambiguous excerpts", async () => {
     const { ctx } = await isolated();
     const id = await seeded(ctx);

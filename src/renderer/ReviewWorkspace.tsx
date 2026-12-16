@@ -413,8 +413,10 @@ export function ReviewWorkspace({
   const nextOpen = useMemo(() => nextUnreviewed(items, itemId), [items, itemId]);
   const goNext = nextOpen === null ? null : () => go(nextOpen.id);
   // A step to the page already shown would only put the review's panel back in the sidebar's place.
+  const entryToShow = useRef<string | null>(null);
   const openChain = useCallback(
-    (target: ItemId | null, n: ChainN) => {
+    (target: ItemId | null, n: ChainN, seq?: number) => {
+      entryToShow.current = seq === undefined ? null : n + "-" + seq;
       if (target === null && page.kind !== "overview") onPage({ kind: "overview" });
       else if (target !== null && itemId !== target) go(target);
       setChainAsked({ item: target, n });
@@ -422,6 +424,19 @@ export function ReviewWorkspace({
     [go, itemId, onPage, page.kind],
   );
   const chainAskedDone = useCallback(() => setChainAsked(null), []);
+  // A journal link addresses one specific request or reply. The relevant card
+  // is mounted by the chain layer, which acknowledges it before the next paint.
+  useLayoutEffect(() => {
+    const key = entryToShow.current;
+    if (chainAsked || !key) return;
+    const frame = requestAnimationFrame(() => {
+      entryToShow.current = null;
+      const entry = scroller.current?.querySelector<HTMLElement>(`[data-chain-seq="${key}"]`);
+      entry?.focus({ preventScroll: true });
+      entry?.scrollIntoView({ block: "center", behavior: "instant" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [chainAsked]);
   // An ask whose page the user left before it showed is dropped with it.
   useEffect(() => {
     setChainAsked((asked) => (asked !== null && asked.item !== itemId ? null : asked));
@@ -913,7 +928,7 @@ export function ReviewWorkspace({
         initialTab={status === "activity" || typeof status === "object" ? "activity" : "status"}
         initialTarget={typeof status === "object" ? status : undefined}
         onRefresh={refreshView}
-        onChain={openChain}
+        onChain={(item, n, seq) => { if (maximised) maximise(false); openChain(item, n, seq); }}
         onLearn={setLearn}
         onVerify={setVerifying}
         review={view}

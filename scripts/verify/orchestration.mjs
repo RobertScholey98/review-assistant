@@ -304,13 +304,58 @@ try {
   check("The original behaviour requires review again", last.items.find(i => i.id === "frequency").approval.state === "stale");
   await activity();
   await click("[data-open-journal]");
+  const row = chain => find('[data-journal-request="' + chain + '.1"]');
+  await row(follow).waitFor();
+  check("Each submitted request is accounted for, including an unchanged decision and the rejected alternative",
+    await page.locator("[data-journal-request]").count() === 5 &&
+    await row(keep).locator('[data-request-outcome="unchanged"]').count() === 1 &&
+    await row(remove).locator('[data-request-outcome="superseded"]').count() === 1 &&
+    await row(remove).locator("[data-journal-commit],[data-journal-reply]").count() === 0);
+  check("Only the original requests show the recovered reply",
+    (await row(one).innerText()).includes("Reply recovered by Review Assistant") &&
+    (await row(duplicate).innerText()).includes("Repeated request") &&
+    (await row(follow).innerText()).includes("The reporting interval is now 45 seconds.") &&
+    !(await row(follow).innerText()).includes("Recovered"));
+  const sessionKey = job => last.sessions.find(s => s.thread === job.attempts[0].thread)?.key;
+  const writerKey = chain => row(chain).locator("[data-journal-writer]").getAttribute("data-journal-writer");
+  check("The first commit and the follow-up identify their own writers and exact patches",
+    !!sessionKey(done) && !!sessionKey(thirdJob) && sessionKey(done) !== sessionKey(thirdJob) &&
+    await writerKey(one) === sessionKey(done) && await writerKey(follow) === sessionKey(thirdJob) &&
+    await row(one).locator('[data-journal-commit="' + firstSha + '"]').count() === 1 &&
+    await row(follow).locator('[data-journal-commit="' + nextSha + '"]').count() === 1, [sessionKey(done), sessionKey(thirdJob)]);
+  await shot("04b", "The requests behind each commit, with separate writer and recovered replies");
+  const search = page.locator("[data-journal] input[type=search]");
+  await search.fill(firstSha.slice(0, 12));
+  check("Searching by commit includes only its two linked requests",
+    await page.locator("[data-journal-request]").count() === 2 && await row(one).isVisible() && await row(duplicate).isVisible());
+  await search.fill("");
+  await row(follow).locator("[data-journal-writer]").click();
+  await wait('[data-session-panel="' + thirdJob.attempts[0].thread + '"]');
+  check("Opening the writer selects the exact session responsible for that commit",
+    await find('[data-activity-session="' + sessionKey(thirdJob) + '"]').getAttribute("aria-pressed") === "true");
+  await click("[data-open-journal]");
+  await click('[data-journal-group="events"]');
+  await wait("[data-journal-event]");
+  const newest = await find("[data-journal-event] summary").innerText();
+  check("The latest event uses the request subject and its result", newest.includes("45 second interval") && newest.includes("Work complete"), newest);
+  await shot("04c", "Detailed activity names the request and writer step behind each event");
+  await click('[data-journal-group="files"]');
   await wait("[data-file-effect]");
   const journal = await find("[data-journal]").innerText();
   const references = await page.locator("[data-journal] [data-request-ref]").evaluateAll(nodes => nodes.map(node => node.dataset.requestRef));
   check("Journal has both commits and references to the corresponding requests", journal.includes(firstSha.slice(0, 8)) &&
     journal.includes(nextSha.slice(0, 8)) && [one, duplicate, follow].every(n => references.includes(n + ".1")), { journal: journal.slice(0, 500), references });
   await shot("05", "File effects link both changes to their assignments and each originating conversation");
-  await close();
+  await click('[data-journal-group="requests"]');
+  await row(duplicate).locator("[data-journal-reply]").click();
+  await find("[data-review-status]").waitFor({ state: "hidden" });
+  await wait('[data-chain-seq="' + duplicate + '-2"]:focus');
+  const recoveredEntry = find("[data-chain-seq]:focus");
+  check("A recovered reply opens at the exact entry in the right conversation",
+    (await recoveredEntry.locator("[data-chain-head]").innerText()).includes("Recovered by Review Assistant") &&
+    (await recoveredEntry.locator("[data-reply-impact]").innerText()).includes("Recovered commit") &&
+    await recoveredEntry.locator('[data-changed-in="' + firstSha + '"]').count() === 1);
+  await shot("05b", "Revisit the exact recovered reply, even for a repeated request");
   await wait("[data-chapter-label]");
   if (await find("[data-chapter-label]").getAttribute("aria-expanded") !== "true") await click("[data-chapter-label]");
   await click('[data-item-row="frequency"]');

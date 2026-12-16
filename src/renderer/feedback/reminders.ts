@@ -60,13 +60,13 @@ export function reminderLink(value: LinkedReminder, review: ReviewView) {
     : assignment && ["held", "unsent", "unknown", "attention"].includes(assignment.state) ? "Check the request in Activity"
     : question.kind === "ask" && question.delivery?.state === "sent" ? reasons.waiting
     : chain.state === "open" ? "Check the conversation" : reasons[value.reason];
-  return { status, question, reply, chain };
+  return { status, question, reply, chain, recovered: !!request?.recovered };
 }
 
 export function reminderStatus(value: LinkedReminder, review: ReviewView) {
   if (value.chain === undefined) return reasons[value.reason];
   const linked = reminderLink(value, review);
   if (!linked) return "Linked conversation unavailable";
-  const snippet = privateLabel(linked.reply ? replyText(linked.reply.text) : linked.question.text).replace(/\s+/g, " ");
+  const snippet = privateLabel(linked.reply ? replyText(linked.reply.text, linked.recovered) : linked.question.text).replace(/\s+/g, " ");
   return linked.status + " · " + (snippet.length > 80 ? snippet.slice(0, 79) + "…" : snippet);
 }

@@ -807,10 +807,17 @@ export class Reviews {
     return this.#sessions.control(id, key, action);
   }
 
-  journal(id: ReviewId) {
+  journal(id: ReviewId, before?: number) {
     if (!this.#store.review(id)) return this.#missing(id);
     const journal = this.#store.coordination;
-    return ok({ events: journal.journal({ review: id }), effects: journal.effects({ review: id }) });
+    const rows = journal.journal({ review: id, newest: true, before, limit: 101 });
+    const events = rows.slice(0, 100);
+    return ok({
+      events,
+      ...(rows.length > events.length && { older: events.at(-1)!.seq }),
+      // Effects are shared across requests and events. Only send them with the initial page.
+      effects: before === undefined ? journal.effects({ review: id }) : [],
+    });
   }
 
   async activity(id: ReviewId, n: ThreadN): Promise<Result<SessionActivity>> {

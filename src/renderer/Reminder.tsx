@@ -89,7 +89,7 @@ export function ReminderBar({ review, item, onConversation }: {
               <span className="font-medium">{selected.status}</span>
               <span className="text-fg-muted" data-reminder-origin>{targetName(selected.chain.anchor, review)}{selected.chain.origin?.tip && " · " + selected.chain.origin.tip.slice(0, 8)}</span>
               <span>{selected.question.text}</span>
-              {selected.reply && <span className="text-fg-muted">{privateLabel(replyText(selected.reply.text))}</span>}
+              {selected.reply && <span className="text-fg-muted">{privateLabel(replyText(selected.reply.text, selected.recovered))}</span>}
             </div>}
           </div>}
           <label className="grid gap-2 text-sm">{prompts[draft.reason]}

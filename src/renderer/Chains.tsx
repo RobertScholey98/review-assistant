@@ -1,4 +1,4 @@
-import { Check, ChevronDown, GitCommitHorizontal, PenLine, Reply, Sparkles, X } from "lucide-react";
+import { Check, ChevronDown, GitCommitHorizontal, History, PenLine, Reply, Sparkles, X } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore, type ComponentProps, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactElement, type ReactNode, type Ref } from "react";
 import { Button } from "@/components/ui/button";
 import { SubmitKey } from "@/components/ui/kbd";
@@ -13,8 +13,8 @@ import { type AddedSection, type ChainAnchor, type ChainEntry, type ChainN, type
 import { plainProse } from "../core/voice";
 import { CommentActions, useAccess } from "./feedback/Composer";
 import { DismissClarification } from "./feedback/Clarification";
-import { replyTargets } from "./feedback/evidence";
-import { clarificationPair, converse, entryLabel, outcome, privateProblem, replyText, seenIn, type CommentIntent } from "./feedback/conversation";
+import { entryDetails } from "./feedback/evidence";
+import { clarificationPair, converse, outcome, privateProblem, seenIn, type CommentIntent } from "./feedback/conversation";
 import { FeedbackButton } from "./feedback/Promotion";
 import { OriginLabel, ReplyEvidence } from "./feedback/EvidenceLabel";
 import { Learning, LearnTools } from "./learning/Learning";
@@ -734,9 +734,9 @@ function StatusLine({ of, status, line, name, link, retry }: { of: "ask" | "disc
   );
 }
 
-/** The round face an agent's entry sits beside: a pen for the author, a spark for the thread that answers Asks. It sits level with the bubble under the head, or `flush` with a bubble that has none. */
-function Face({ by, flush = false }: { by: "author" | "ask"; flush?: boolean }) {
-  const Icon = by === "author" ? PenLine : Sparkles;
+/** A recovery is an app event. Keep its history icon distinct from a writer or a read-only answer. */
+function Face({ by, flush = false }: { by: "author" | "ask" | "recovered"; flush?: boolean }) {
+  const Icon = by === "recovered" ? History : by === "author" ? PenLine : Sparkles;
   return (
     <span aria-hidden className={cn("grid size-7 shrink-0 place-items-center rounded-full bg-muted text-fg-muted", !flush && "mt-6")}>
       <Icon className="size-3.5" />
@@ -754,16 +754,17 @@ function Face({ by, flush = false }: { by: "author" | "ask"; flush?: boolean }) 
  */
 function Entry({ chain, entry, note = null, answers = null, quote = null, round = null }: { chain: ChainView; entry: ChainEntry; note?: string | null; answers?: ChainEntry | null; quote?: ReactNode; round?: RoundN | null }) {
   const chains = useContext(ChainContext);
-  const questions = chains ? replyTargets(chains.host.review, chain, entry) : [];
   const peer = chains?.host.review.ownership === "peer";
   const privateMode = peer || chains?.host.review.privateRuntime;
   const mine = entry.kind !== "reply";
-  const name = privateMode ? entryLabel(entry, chain) : entryName(entry);
+  const details = privateMode && chains ? entryDetails(chains.host.review, chain, entry) : undefined;
+  const questions = details?.targets ?? [];
+  const name = details?.label ?? entryName(entry);
   const tag = privateMode ? null : entryTag(entry);
   const clock = clockOf(entry.at);
   return (
-    <div className={cn("flex min-w-0 items-start gap-3", mine && "flex-row-reverse")} data-chain-entry={entry.kind} tabIndex={-1} data-chain-seq={chain.n + "-" + entry.seq}>
-      {entry.kind === "reply" && (!privateMode || aboutWhole(chain.anchor)) && <Face by={entry.by.kind} />}
+    <div className={cn("flex min-w-0 items-start gap-3 rounded-md focus:outline-2 focus:outline-offset-2 focus:outline-ring", mine && "flex-row-reverse")} data-chain-entry={entry.kind} tabIndex={-1} data-chain-seq={chain.n + "-" + entry.seq}>
+      {entry.kind === "reply" && (!privateMode || aboutWhole(chain.anchor)) && <Face by={details?.recovered ? "recovered" : entry.by.kind} />}
       <div className={cn("grid min-w-0 gap-1", privateMode && !aboutWhole(chain.anchor) ? "max-w-full" : "max-w-bubble", mine ? "justify-items-end" : "justify-items-start")}>
         <p className="sr-only">
           <span data-chain-who>
@@ -802,7 +803,7 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
           {quote}
           {entry.kind === "reply" ? (
             <div className="min-w-0" data-chain-text>
-              <AnswerMarkdown source={privateMode ? replyText(entry.text) : entry.text}
+              <AnswerMarkdown source={details?.text ?? entry.text}
                 read={entry.by.kind === "ask" ? chain.ask?.sources?.[entry.seq] : undefined} git={chains?.host.review.git} className="text-base/relaxed" />
             </div>
           ) : (

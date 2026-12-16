@@ -38,8 +38,8 @@ export function privateProblem(message: string) {
 }
 
 /** Recovery reports describe commits with internal review trailers. The patch links carry the evidence. */
-export function replyText(text: string) {
-  return text.startsWith("Recovered by Review Assistant.") && text.includes("Review-Comment:")
+export function replyText(text: string, recovered: boolean) {
+  return recovered
     ? "Review Assistant found changes after work stopped without a reply. Check the patch before resolving this conversation."
     : text;
 }
