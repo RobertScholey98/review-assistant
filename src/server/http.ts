@@ -497,6 +497,13 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
     },
     { method: "GET", path: /^\/v1\/ui\/agent-defaults$/, auth: "ui", handle: async () => service.agentDefaults() },
     {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/agent$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(z.strictObject({ token: sourceVersion, agent: agentOptionsShape, retry: z.boolean() }), body);
+        return parsed.ok ? service.changeAgent(id, parsed.data) : parsed;
+      }),
+    },
+    {
       method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/verify$/, auth: "ui",
       handle: withReview(async (id, { body }) => {
         const parsed = parseBody(verificationRequest, body);

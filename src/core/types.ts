@@ -424,6 +424,10 @@ export type SendResult =
   | { readonly kind: "gone"; readonly error: string }
   | { readonly kind: "failed"; readonly error: string };
 
+/** A choice applies to newly started sessions. Retry only the reviewed generation attempt. */
+export type AgentChange = { token: string; agent: AgentChoice; retry: boolean };
+export type AgentSetup = { token: string; blocked?: string; retry?: { thread: ThreadN; reason: string; blocked?: string } };
+
 export type AgentChoice = { provider: "codex" | "claudeAgent"; model: string; effort: "low" | "medium" | "high"; access?: "read-only" | "ask" | "write" };
 export type StartInput = {
   readonly source?: Pick<ReviewSession, "role" | "chain" | "learn">;
@@ -1137,6 +1141,7 @@ export type ReviewView = {
   readonly completedAt?: string;
   readonly ownership?: "mine" | "peer";
   readonly agent?: AgentChoice;
+  readonly agentSetup?: AgentSetup;
   readonly coordination?: import("./coordination/types").CoordinationView;
   readonly attention?: readonly {
     id: string; title: string; detail: string; item?: ItemId; at: string;

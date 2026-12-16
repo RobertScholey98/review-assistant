@@ -22,6 +22,8 @@ import type { ChangeHistory, HistoryQuery } from "./history/types";
 import { pendingToken } from "./coordination/delivery";
 import type { CoordinationAction } from "./coordination/types";
 import { commitSource, openSource, type Source } from "./decisions/editor";
+import { agentSetup, comparisonKey, retryProblem, sessionBusy } from "./bridge/choices";
+import { agentOptionsShape } from "./bridge/session";
 import { digest, fileIdentity, metadataFor } from "./decisions/ranges";
 import { draftMessage, localDraft, parseDraft, textAgent } from "./verification/drafts";
 import { readiness, type DraftSuggestion, type Completion, type Verification, type VerificationAction, type VerificationTarget, type VerificationView } from "./verification";
@@ -141,9 +143,6 @@ const NOTE_MAX = 500;
 const TITLE_MAX = 200;
 const BLOB_MAX_BYTES = 32 * 1024 * 1024;
 const IMAGE_MIMES = new Set(Object.values(IMAGE_TYPES));
-function sessionBusy(session: ReviewSession) {
-  return session.pending > 0 || ["starting", "preparing", "running", "unreachable", "blocked"].includes(session.status);
-}
 
 /** What the t3 CLI says of a folder that is in no project it knows. */
 const NO_T3_PROJECT = /No T3 Code project matches/i;
@@ -852,6 +851,12 @@ export class Reviews {
     const coordination = this.#rounds.coordination(id);
     const attention: Array<NonNullable<ReviewView["attention"]>[number]> = [];
     const sessions = this.privateRuntime ? this.#sessions.list(id) : [];
+    const setup = this.privateRuntime && !review.settledAt
+      ? agentSetup(this.#store, id, live.git, agent.ok ? agent.data : null, sessions, coordination) : undefined;
+    if (setup?.retry) attention.push({
+      id: "writer/" + setup.retry.thread + "/" + setup.token, kind: "request", title: "The review writer needs you",
+      detail: setup.retry.blocked ?? setup.retry.reason, at: this.#store.thread(id, setup.retry.thread)?.activeAt ?? review.createdAt,
+    });
     for (const s of sessions) {
       // A terminal failure is recorded in Activity. Any work still owed has its own assignment
       // or unanswered conversation. Historical failures must not permanently block a resolved review.
@@ -895,7 +900,7 @@ export class Reviews {
       review,
       project: { id: project.id, name: project.name, repoPath: project.repoPath },
       ...(this.privateRuntime ? {
-        privateRuntime: true, sessions, batchToken: pendingToken(id, live, chains), ...(agent.ok ? { agent: agent.data } : {}), learning: this.#learn.list(review, live),
+        privateRuntime: true, sessions, agentSetup: setup, batchToken: pendingToken(id, live, chains), ...(agent.ok ? { agent: agent.data } : {}), learning: this.#learn.list(review, live),
       } : {}),
       ownership: this.#store.local<"mine" | "peer">(id, "settings", "ownership") ?? "mine",
       ...(runState?.service ? { service: runState.service } : {}),
@@ -1094,6 +1099,38 @@ export class Reviews {
   #agent(id: ReviewId) {
     const selected = this.#store.local<import("./types").AgentChoice>(id, "settings", "agent");
     return selected ? ok(selected) : this.agentDefaults();
+  }
+
+  changeAgent(id: ReviewId, change: import("./types").AgentChange): Promise<Result<null>> {
+    return this.#inTurn(id, async (): Promise<Result<null>> => {
+      const found = this.#found(id);
+      if (!found) return this.#missing(id);
+      if (!this.privateRuntime) return fail("invalid_action", "This review uses an external provider.");
+      const { review, project } = found;
+      if (review.settledAt) return fail("invalid_action", SETTLED_REFUSAL);
+      const choice = agentOptionsShape.safeParse(change.agent);
+      if (!choice.success) return fail("invalid_action", "Check the provider, model and effort.");
+      if (choice.data.access === "read-only" || (choice.data.access === "write" && this.#store.local(id, "settings", "ownership") === "peer"))
+        return fail("invalid_action", "Choose Ask first for the review writer.");
+      const live = await this.#liveOf(review, project, true);
+      const agent = this.#agent(id);
+      const setup = agentSetup(this.#store, id, live.git, agent.ok ? agent.data : null, this.#sessions.list(id), this.#rounds.coordination(id));
+      if (setup.blocked) return fail("invalid_action", setup.blocked);
+      if (setup.token !== change.token) return fail("invalid_action", "The comparison or writer settings changed. Reopen the settings to see what changed.");
+      const retry = change.retry && setup.retry ? this.#store.thread(id, setup.retry.thread) : null;
+      if (change.retry && (!retry || setup.retry?.blocked)) return fail("invalid_action", setup.retry?.blocked ?? "This writer can no longer be retried.");
+      this.#store.transaction(() => {
+        this.#store.setLocal(id, "settings", "agent", { access: "ask", ...choice.data });
+        this.#store.setLocal(id, "settings", "agentVersion", randomBytes(16).toString("hex"));
+        if (retry) this.#store.updateThread(id, retry.n, { state: "closed", closedAt: this.#at() });
+      });
+      if (retry) {
+        const started = this.#startWriter(review, live, retry.message ?? "", retry.mode);
+        if (!started.ok) return started;
+      }
+      this.#changed(id);
+      return ok(null);
+    });
   }
 
   #textAgent(id: ReviewId) {
@@ -1551,7 +1588,10 @@ export class Reviews {
     if (this.privateRuntime && !agent.ok) return agent;
     this.#store.transaction(() => {
       this.#store.insertReview(review);
-      if (this.privateRuntime && agent.ok) this.#store.setLocal(review.id, "settings", "agent", { access: "ask", ...agent.data });
+      if (this.privateRuntime && agent.ok) {
+        this.#store.setLocal(review.id, "settings", "agent", { access: "ask", ...agent.data });
+        this.#store.setLocal(review.id, "settings", "generationComparison", comparisonKey(live.git));
+      }
       if (settings) {
         this.#store.setLocal(review.id, "settings", "ownership", settings.ownership);
         this.#store.setLocal(review.id, "settings", "plan", {
@@ -1652,8 +1692,9 @@ export class Reviews {
       const pinned = row.purpose === "generate" && row.mode === "tip" ? await this.#pinnedCheckout(review, project) : undefined;
       const cwd = row.mode === "tip" ? pinned?.path ?? await this.#git.checkoutOf(project.repoPath, review.tip) : project.repoPath;
       const plan = row.purpose === "generate" ? this.#store.local<Pick<Plan, "base" | "tip" | "mergeBase">>(id, "settings", "plan") : null;
-      const compared = plan ? await this.#git.state(project.repoPath, review.base, review.tip) : null;
-      result = this.#closed || !this.#store.review(id) || (plan && (compared?.kind !== "ok" || compared.baseSha !== plan.base.sha || compared.tipSha !== plan.tip.sha || compared.mergeBase !== plan.mergeBase))
+      const pinnedComparison = row.purpose === "generate" && this.#store.local<string>(id, "settings", "generationComparison");
+      const compared = plan || pinnedComparison ? await this.#git.state(project.repoPath, review.base, review.tip) : null;
+      result = this.#closed || !this.#store.review(id) || (pinnedComparison && (!compared || comparisonKey(compared) !== pinnedComparison)) || (plan && (compared?.kind !== "ok" || compared.baseSha !== plan.base.sha || compared.tipSha !== plan.tip.sha || compared.mergeBase !== plan.mergeBase))
         ? { kind: "failed", error: "The comparison changed before the writer started. Check a fresh preview." }
         : cwd === null
         ? { kind: "failed", error: "The review branch is no longer checked out. Restore its checkout and retry." }
@@ -1939,6 +1980,11 @@ export class Reviews {
         if (row.state !== "start_failed") return fail("invalid_action", "Only a thread that failed to start can be started again.");
         const live = await this.#liveOf(review, project, true);
         if (live.git.kind !== "ok") return fail("git_unavailable", live.git.reason);
+        if (this.privateRuntime && row.purpose === "generate") {
+          const conflict = retryProblem(this.#store, id, row, live.git);
+          if (conflict) return fail("invalid_action", conflict);
+          if (this.#store.items(id).length) return fail("invalid_action", "The review already has items. Continue from the overview.");
+        }
         this.#store.updateThread(id, row.n, { state: "starting", error: null, startSha: live.git.tipSha, activeAt: this.#at() });
         this.#launch(id, row.n);
         this.#changed(id);
