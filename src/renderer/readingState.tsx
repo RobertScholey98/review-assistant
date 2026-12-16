@@ -5,6 +5,7 @@ import type { Notice } from "./notice";
 
 type FileMark = Extract<WorkspaceMark, { kind: "file" }>;
 type Reading = {
+  ready: boolean;
   read: Set<ItemId>;
   parked: Set<ItemId>;
   notes: Map<ItemId, string>;
@@ -69,14 +70,14 @@ export function useReviewReading(api: Api, id: ReviewId, item: ItemId | undefine
   }, [api, id, notify]);
   const ready = marks !== null;
   const reading = useMemo(() => {
-    const result: Reading = { read: new Set(), parked: new Set(), notes: new Map(), decisions: new Map(), save };
+    const result: Reading = { ready, read: new Set(), parked: new Set(), notes: new Map(), decisions: new Map(), save };
     for (const mark of marks?.values() ?? []) {
       if (mark.kind === "file") result.decisions.set(mark.path, mark);
       else if (mark.kind === "note") { if (mark.value) result.notes.set(mark.item, mark.value); }
       else if (mark.value) (mark.kind === "park" ? result.parked : result.read).add(mark.item);
     }
     return result;
-  }, [marks, save]);
+  }, [ready, marks, save]);
   const read = item !== undefined && reading.read.has(item);
   useEffect(() => {
     if (ready && item !== undefined && !read) void save({ kind: "read", item, value: true });

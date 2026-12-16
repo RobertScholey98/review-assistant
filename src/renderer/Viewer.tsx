@@ -13,7 +13,7 @@ import type { FileChange, ItemId, ItemView, ReviewView, Shot, StoredImage, Threa
 import type { Api } from "./api";
 import { FullFile } from "./FullFile";
 import type { ItemActions } from "./inspection/Block";
-import { WorkingCopy, draftsOf, type SourceApi } from "./inspection/WorkingCopy";
+import { WorkingCopy, draftsOf } from "./inspection/WorkingCopy";
 import type { InspectionDiff, Layout } from "./inspection/model";
 import type { PaneLimits } from "./hooks/use-pane-width";
 import { plainProse } from "../core/voice";
@@ -156,7 +156,7 @@ export function Viewer({
   onApproveItem,
   onSaved,
 }: ItemActions & {
-  api: Api & Partial<SourceApi>;
+  api: Api;
   /** Refresh the workspace and its decisions after a local commit. */
   onSaved?: () => void;
   review: ReviewView;
@@ -318,8 +318,8 @@ export function Viewer({
     const diff = result?.ok ? result.diff : null;
     const fingerprint = state.thread === null && review.review.settledAt === null ? diff?.fingerprint : undefined;
     const draft = diff ? draftsOf(id).has(diff.path) : false;
-    const source = fingerprint && api.source && api.saveSource && (draft || (diff?.text !== null && !change?.binary && change?.status !== "deleted"))
-      ? { api: api as SourceApi, fingerprint }
+    const source = fingerprint && (draft || (diff?.text !== null && !change?.binary && change?.status !== "deleted"))
+      ? { api, fingerprint }
       : null;
     const editing = source && editor?.path === diff?.path && editor;
     tools = editing ? null : (
@@ -384,6 +384,7 @@ export function Viewer({
         <div className="relative min-w-full" data-dive-surface data-dive-file={state.thread === null && item !== null && review.review.settledAt === null && result.diff.text !== null ? result.diff.path : undefined}>
           <FullFile
             key={positionKey} {...result.diff} fingerprint={fingerprint} focusBlock={result.diff.focusBlock ?? carry}
+            changedSinceApproval={state.thread === null ? review.files.find((f) => f.path === result.diff.path)?.coverage?.changed ?? result.diff.changedSinceApproval : false}
             layout={layout} reviewId={id} change={change} item={state.thread === null ? item : null}
             wrap={prefs.wrap} positions={positions} positionKey={positionKey}
             onItem={onItem} onApproveItem={onApproveItem}

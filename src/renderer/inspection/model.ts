@@ -1,22 +1,9 @@
-import type { Excerpt, FileDiff, ItemId, WorkspaceMark } from "../../core/types";
+import type { Excerpt, FileDiff, ChangeAnnotation, WorkspaceMark } from "../../core/types";
 import { blockCaptions, changeBlocks, DIFF_CAP, diffRows } from "../diff";
 
 export type Layout = "file" | "unified" | "split";
-export type Annotation = {
-  readonly block: number;
-  readonly item: ItemId;
-  readonly title: string;
-  readonly summary: string;
-  readonly caption: string;
-  readonly approved: boolean;
-  readonly decisionToken: string;
-};
-
-export type InspectionDiff = FileDiff & {
-  readonly annotations?: readonly Annotation[];
-  readonly changedSinceApproval?: boolean;
-  readonly focusBlock?: number;
-};
+export type Annotation = ChangeAnnotation;
+export type InspectionDiff = FileDiff;
 
 type FileMark = Extract<WorkspaceMark, { kind: "file" }>;
 
@@ -42,14 +29,14 @@ export function purposes({ rows, blocks }: ReturnType<typeof comparison>, annota
   return blocks.map(({ start }, i) => ({ links: links.get(i) ?? [], captions: legacy.get(start) ?? [] }));
 }
 
-export function coverage(count: number, fingerprint: string | undefined, prior?: FileMark) {
+export function coverage(count: number, fingerprint: string | undefined, prior?: FileMark, changed = false) {
   const stale = !!prior && prior.fingerprint !== fingerprint;
   const value = stale ? undefined : prior?.value;
   const marked = new Set(value === "all" ? [] : value);
   const checked = (i: number) => value === "all" || marked.has(i);
   const indices = Array.from({ length: count }, (_, i) => i);
   const approved = indices.filter(checked).length;
-  const all = value === "all" || (count > 0 && approved === count);
+  const all = value === "all" || (!changed && count > 0 && approved === count);
 
   function toggle(block?: number): FileMark["value"] {
     if (block === undefined) return all ? [] : "all";

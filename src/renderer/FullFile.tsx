@@ -46,13 +46,13 @@ export function FullFile({
   const reading = useReading();
   const scope = reviewId ?? positionKey;
   const writing = useWriting(scope);
-  const busy = writing || ("ready" in reading && reading.ready === false);
+  const busy = writing || !reading.ready;
   const model = useMemo(() => comparison(text), [text]);
   const { blocks, rows, markers } = model;
   const labels = useMemo(() => purposes(model, annotations, item?.content.excerpts.filter((x) => x.file === path) ?? []),
     [model, annotations, item?.content.excerpts, path]);
   const prior = reading.decisions.get(path);
-  const marks = useMemo(() => coverage(blocks.length, fingerprint, prior), [blocks.length, fingerprint, prior]);
+  const marks = useMemo(() => coverage(blocks.length, fingerprint, prior, changedSinceApproval), [blocks.length, fingerprint, prior, changedSinceApproval]);
   const [error, setError] = useState<string>();
   const [index, setIndex] = useState(() => {
     const i = focusBlock ?? positions.current.get(positionKey)?.[1] ?? 0;
