@@ -869,10 +869,18 @@ export class Reviews {
       id: "writer/" + setup.retry.thread + "/" + setup.token, kind: "request", title: "The review writer needs you",
       detail: setup.retry.blocked ?? setup.retry.reason, at: this.#store.thread(id, setup.retry.thread)?.activeAt ?? review.createdAt,
     });
+    const heldSessions = coordination?.leases.filter(l => l.session === id && l.state === "unknown") ?? [];
+    for (const held of heldSessions) {
+      attention.push({
+        id: "release/" + held.holder.id, kind: "request", title: "Check the writer before freeing this checkout",
+        detail: "A writer may still have access. Confirm that it stopped before starting another edit.",
+        at: held.since,
+      });
+    }
     for (const s of sessions) {
       // A terminal failure is recorded in Activity. Any work still owed has its own assignment
       // or unanswered conversation. Historical failures must not permanently block a resolved review.
-      if (!s.pending && !(s.status === "unreachable" && s.agent?.access !== "read-only")) continue;
+      if (!s.pending && !(s.status === "unreachable" && s.agent?.access !== "read-only" && !heldSessions.length)) continue;
       attention.push({
         id: "session/" + s.key + "/" + s.at, kind: "request", title: s.pending ? "Session needs a response" : "Check this session",
         detail: s.title + (s.error ? " · " + s.error : ""), at: s.at,

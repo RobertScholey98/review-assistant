@@ -244,6 +244,9 @@ try {
   const answered = (await view()).itemChains.filter(c => [one, duplicate].includes(c.n));
   check("Each recovered reply is labelled, names the commit and approves nothing", answered.length === 2 && answered.every(c => c.state === "waiting" &&
     c.entries.at(-1).text.startsWith("Recovered by Review Assistant") && c.entries.at(-1).text.includes(firstSha)), answered);
+  const late = await fixture.server.service.reply(id, { thread: first, chain: one, text: "Unrequested late reply." });
+  check("The interrupted writer cannot replace a recovered reply", !late.ok && late.error.code === "invalid_action");
+  check("Both recovered replies identify their commit's actual file", done.requests.every(r => r.commitFiles?.[firstSha]?.includes(file)));
   await assignment(blocked.id);
   await find("[data-conflict]").getByText("Keep " + keep + ".1", { exact: false }).click();
   await click("[data-resolve-conflict]");
@@ -306,6 +309,71 @@ try {
   check("The dependent edit prevents a destructive revert", reason.trim() && !await page.locator("[data-history-revert]").count() &&
     head() === nextSha && git(repo, "rev-list", "--count", initial + "..HEAD") === "2" && git(repo, "status", "--porcelain") === "", reason);
   await shot("08", "The original fix cannot safely be reversed over the later edit");
+  // A reply and a clean tree are insufficient proof of a stopped writer. Keep another
+  // review of the same checkout queued until this precise attempt is accounted for.
+  await page.goto("about:blank");
+  const original = id;
+  const other = await fixture.create(repo, "Timing across vehicles");
+  await fixture.publish(other, [{ n: 1, title: "Maximum delay", blurb: "Bound the reporting delay." }], {
+    ceiling: { chapter: 1, title: "Keep the ten-minute limit", summary: "Reduce the maximum delay to 600 seconds.",
+      files: [limit], excerpts: [{ file: limit, caption: "The limit is in seconds.", before: "export const limit = 900;", after: "export const limit = 600;" }] },
+  });
+  const shorter = await request("frequency", "Report every 30 seconds.");
+  await send();
+  const missing = current();
+  const active = (await assignments()).find(a => a.state === "working");
+  const started = bridge.started.length;
+  id = other.id;
+  const queued = await request("ceiling", "Set the maximum delay to 500 seconds.");
+  await send();
+  check("A second review queues its change on the same checkout", (await assignments())[0]?.state === "queued" && bridge.started.length === started);
+  id = original;
+  save(30);
+  const missingSha = commitFor("Set the new interval", shorter);
+  await reply(missing, shorter, "Changed the interval to 30 seconds.");
+  bridge.gone(missing);
+  await tick();
+  const held = async message => {
+    const a = (await assignments()).find(a => a.id === active.id);
+    const b = (await fixture.ui.view(other.id)).coordination.assignments[0];
+    const leases = (await view()).coordination.leases;
+    check(message, a.state === "unknown" && b.state === "queued" && leases.length === 1 && leases[0].state === "unknown"
+      && leases[0].holder.id === a.id && bridge.started.length === started && head() === missingSha, [a.state, b.state, leases.length]);
+  };
+  await held("A lost writer stays exclusive even after committing and replying");
+  await record("After lost writer");
+  fixture = await fixture.restart();
+  await tick();
+  await held("Restart preserves both the missing writer and the queued review");
+  await open();
+  await activity();
+  await assignment(active.id);
+  await shot("09", "A clean committed change still waits for the missing writer to be confirmed stopped.");
+  const recovery = (await view()).coordination.recovery[active.id];
+  const retry = { kind: "retry", assignment: active.id, attempt: recovery.attempt };
+  const refused = async body => {
+    try { await call("assignments", body); } catch (e) { return e.message.includes("invalid_action"); }
+    return false;
+  };
+  check("Neither a bare Retry nor confirmation of the wrong attempt frees a writer",
+    recovery.retry === "confirm_first" && await refused(retry)
+      && await refused({ ...retry, confirmedStopped: true, attempt: recovery.attempt + 1 }));
+  await held("Invalid confirmation did not dispatch the second writer");
+  await call("assignments", { ...retry, confirmedStopped: true });
+  await tick();
+  const otherWriter = current();
+  check("Only the second review starts after confirmation", bridge.started.length === started + 1 && otherWriter !== missing
+    && (await assignments()).find(a => a.id === active.id).state === "done" && (await fixture.ui.view(other.id)).coordination.assignments[0].state === "working");
+  id = other.id;
+  write(repo, limit, "export const limit = 500;\n");
+  const limitSha = commitFor("Limit the maximum delay", queued);
+  await reply(otherWriter, queued, "The limit is now 500 seconds.");
+  bridge.finish(otherWriter);
+  await tick();
+  await record("Second review finishes its independent change");
+  check("Both commits remain intact with no repeat and no lease", (await assignments())[0].state === "done" &&
+    !(await view()).coordination.leases.length && head() === limitSha && git(repo, "show", "HEAD:" + file).includes(interval(30))
+    && git(repo, "rev-list", "--count", nextSha + "..HEAD") === "2" && !git(repo, "status", "--porcelain"));
   check("No renderer exceptions", errors.length === 0, errors);
   report({ log, controls });
 } catch (error) {

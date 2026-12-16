@@ -246,7 +246,7 @@ export function Overview({
     <Button variant={recovery ? "accent" : "outline"} onClick={onChangeAgent} data-change-agent>
       {recovery ? "Review settings and retry" : "Change provider or model"}
     </Button>;
-  const writerError = !!writer?.error || ["failed", "error", "interrupted", "cancelled", "unreachable"].includes(writer?.status ?? "");
+  const writerError = !!writer?.error || ["failed", "error", "interrupted", "cancelled", "unreachable", "unknown"].includes(writer?.status ?? "");
   const emptyResult = !review.items.length && !!writer && !writing && !writer.pending;
   const unread = (id: ItemId) => !reading?.ready || !reading.read.has(id);
   const path = review.path?.groups.find((group) => group.items.some(unread));
@@ -409,7 +409,7 @@ export function Overview({
             </EmptyMedia>
             <EmptyTitle>{!review.privateRuntime ? "This review has no items yet" : settled ? "No items to show" :
               recovery ? (recovery.blocked ? "The comparison changed" : "The writer couldn’t finish") :
-              writer?.pending ? "The writer needs your input" : writer?.status === "unreachable" ? "Waiting to reconnect" :
+              writer?.pending ? "The writer needs your input" : writer?.status === "unreachable" ? "Check the writer in Activity" :
               writing || !writer && writerStarted ? "Writing the review…" : "The writer hasn’t published any items"}</EmptyTitle>
             {settled ? (
               <EmptyDescription>{review.privateRuntime ? "Restore the review to continue." : "It was settled before an agent wrote any. Bring it back to have an agent write them."}</EmptyDescription>
