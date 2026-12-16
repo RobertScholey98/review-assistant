@@ -7504,6 +7504,36 @@ describe("private planning, session ownership and review guides", () => {
     expect(after.bridge.started).toHaveLength(1);
   });
 
+  it("opens a shared file only at the reviewed tip and locates unambiguous excerpts", async () => {
+    const { ctx } = await isolated();
+    const id = await seeded(ctx);
+    const url = "/v1/ui/reviews/" + id;
+    const read = (path: string) => ui<FileDiff>(ctx, "GET", url + "/diff?context=file&path=" + encodeURIComponent(path));
+    ctx.repo.write("docs/notes.md", "These uncommitted words are private.");
+    ctx.repo.write("untracked.md", "Untracked.");
+    const snapshot = await good(read("docs/notes.md"));
+    const comparison = (await view(ctx, id)).git;
+    expect(comparison.kind).toBe("ok");
+    expect(snapshot).toEqual({
+      path: "docs/notes.md", text: null, from: "main", to: "feature",
+      plain: { revision: comparison.kind === "ok" ? comparison.tipSha : null, text: "# Notes\n" },
+    });
+    await bad(agent(ctx, "GET", url + "/diff?context=file&path=docs%2Fnotes.md"));
+    for (const badPath of ["untracked.md", "../notes.md", ".git/config", "HEAD:docs/notes.md"]) await bad(read(badPath));
+    await bad(ui(ctx, "GET", url + "/diff?path=docs%2Fnotes.md"));
+    const file = "src/app.ts";
+    const data = { ...CONSTANTS, noEvidence: null, excerpts: [
+      { file, caption: "More b.", before: "export const b = 2;", after: "export const b = 20;" },
+      { file, caption: "A final constant.", before: null, after: "export const d = 4;" },
+    ] };
+    await good(agent(ctx, "POST", "/v1/agent/reviews/" + id + "/commit", {
+      thread: null, files: { "review.json": manifest(id), "items/app-constants/item.json": itemJson(data) },
+    }));
+    expect((await itemView(ctx, id, "app-constants")).locations).toMatchObject({
+      revision: snapshot.plain?.revision, lines: [2, 4], available: ["src/app.ts", "src/added.ts"],
+    });
+  });
+
   it("keeps guide references and in-app routes in a partial working copy and checks them on validate and save", async () => {
     const { ctx } = await isolated();
     const id = await seeded(ctx);

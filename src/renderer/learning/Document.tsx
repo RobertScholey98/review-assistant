@@ -184,7 +184,7 @@ export function Document({ api, review, refresh, target, start, item, onItem, on
                 </div>
               </div>
               {current.document.passages.map((passage) => (
-                <PassageBlock key={passage.id} passage={passage} openFile={file && ((path, line) => { close(); file(path, line); })} canOpen={(path) => !!onFile || review.files.some((f) => f.path === path)}
+                <PassageBlock key={passage.id} passage={passage} openFile={file && ((path, line, revision) => { close(); file(path, line, revision); })} canOpen={(path) => !!onFile || review.files.some((f) => f.path === path)}
                   change={changed && current.added.includes(passage.id) ? "New" : changed && current.replaced.includes(passage.id) ? "Updated" : undefined}
                   quote={settled || busy ? undefined : () => { edit({ ...draft, quotes: [...draft.quotes, { passage: passage.id, quote: passage.text, comment: "" }] }); box.current?.focus(); }} />
               ))}
@@ -244,7 +244,7 @@ function PassageBlock({ passage, change, quote, openFile, canOpen }: {
   passage: Passage;
   change?: string;
   quote?: () => void;
-  openFile?: (path: string, line?: number) => void;
+  openFile?: (path: string, line?: number, revision?: string) => void;
 }) {
   const content = (
     <>
@@ -258,7 +258,7 @@ function PassageBlock({ passage, change, quote, openFile, canOpen }: {
         <div key={i} className="grid min-w-0 gap-1.5 text-sm wrap-anywhere" data-learn-citation={c.file}>
           <div className="flex min-w-0 items-center gap-2 text-xs text-fg-muted">
             <span className="min-w-0 flex-1 font-mono">{c.file}{c.lines ? " · " + c.lines.from + (c.lines.to === c.lines.from ? "" : "–" + c.lines.to) : ""}</span>
-            {c.revision && openFile && canOpen(c.file) && <Button size="xs" variant="ghost" onClick={() => openFile(c.file, c.lines?.from)}>Open file</Button>}
+            {c.revision && openFile && canOpen(c.file) && <Button size="xs" variant="ghost" onClick={() => openFile(c.file, c.lines?.from, c.revision ?? undefined)}>Open file</Button>}
           </div>
           <p>{c.caption}</p>
           <CodeBox text={c.code} label={c.revision ? "At " + c.revision.slice(0, 8) : "Earlier code"} />

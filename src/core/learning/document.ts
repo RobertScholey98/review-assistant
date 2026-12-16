@@ -1,3 +1,4 @@
+import { linesOf } from "../evidence";
 /**
  * A Learn document and what may be done to it. A version is never changed: each operation gives the next one. Nothing
  * here reads git or the database. `check` is handed the files.
@@ -64,19 +65,6 @@ export const readEdits = (text: string): Parsed<Edits> => read(revision, text);
 export function readSuggestions(text: string): Parsed<readonly string[]> {
   const parsed = read(suggestions, text);
   return parsed.ok ? { ok: true, data: [...new Set(parsed.data.questions)].slice(0, LEARN_MAX.suggestions) } : parsed;
-}
-
-/** The lines `code` takes up in a file, or null when they can't be told apart from another run of the same lines. */
-function linesOf(code: string, text: string): Citation["lines"] {
-  const bare = (value: string): string[] => value.split(/\r?\n/).map((line) => line.trim());
-  const want = bare(code);
-  while (want[0] === "") want.shift();
-  while (want.at(-1) === "") want.pop();
-  const file = bare(text);
-  const found: number[] = [];
-  for (let at = 0; at + want.length <= file.length && found.length < 2; at += 1) if (want.every((line, i) => file[at + i] === line)) found.push(at);
-  const [from] = found;
-  return from === undefined || found.length > 1 ? null : { from: from + 1, to: from + want.length };
 }
 
 /** The commit citations are checked at, and its files. `text` null is a file that isn't there or can't be read as text. */

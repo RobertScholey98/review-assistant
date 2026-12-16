@@ -1,4 +1,4 @@
-import { ChevronRight, Code2, Footprints, ImageIcon, ImageOff } from "lucide-react";
+import { ArrowUpRight, ChevronRight, Code2, Footprints, ImageIcon, ImageOff } from "lucide-react";
 import { useId, useMemo, useState, type ReactNode } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -68,16 +68,25 @@ function ShotPair({ api, shot, index, viewing, onOpen, base, tip }: { api: Api; 
   );
 }
 
-function ExcerptBlock({ excerpt: x, base }: { excerpt: Excerpt; base: string }) {
+type Sources = {
+  available: readonly string[];
+  line: (excerpt: Excerpt) => number | null;
+  open: (path: string, from: HTMLElement, line?: number) => void;
+};
+
+function ExcerptBlock({ excerpt: x, base, links }: { excerpt: Excerpt; base: string; links?: Sources }) {
+  const line = links?.line(x);
   const [keptBefore, keptAfter] = useMemo(() => (x.before !== null && x.after !== null ? lineDiff(x.before.split("\n"), x.after.split("\n")) : [null, null]), [x.before, x.after]);
   return (
     <div className="grid min-w-0 gap-2" data-excerpt={x.file}>
-      <p className="text-base">
-        <Prose text={x.caption} />
-      </p>
-      <div className="grid-pair grid gap-3">
-        {x.before === null ? <Absent>{`New: nothing here on ${base}.`}</Absent> : <CodeBox label="Before" text={x.before} kept={keptBefore} tint="diff-del" />}
-        {x.after === null ? <Absent>Removed: nothing here now.</Absent> : <CodeBox label="After" text={x.after} kept={keptAfter} tint="diff-add" />}
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+        <p className="min-w-0 text-base wrap-anywhere"><Prose text={x.caption} /></p>
+        {line && links && <Button variant="ghost" size="xs" onClick={(e) => links.open(x.file, e.currentTarget, line)}
+          aria-label={"Open " + x.file + " at line " + line} data-excerpt-location={line}>Line {line}<ArrowUpRight aria-hidden /></Button>}
+      </div>
+      <div className={cn("grid gap-3", (!links || x.before && x.after) && "grid-pair")}>
+        {links && x.before === null ? null : x.before === null ? <Absent>{`New: nothing here on ${base}.`}</Absent> : <CodeBox label="Before" text={x.before} kept={keptBefore} tint="diff-del" />}
+        {links && x.after === null ? null : x.after === null ? <Absent>Removed: nothing here now.</Absent> : <CodeBox label="After" text={x.after} kept={keptAfter} tint="diff-add" />}
       </div>
     </div>
   );
@@ -148,8 +157,9 @@ function StepsList({ steps }: { steps: Steps }) {
  * One of the item's files: its path, its line counts, what shows it and Full diff on one line, its note under them, and
  * the excerpts and tests that show it when the row is open. A row that nothing shows has nothing to open.
  */
-function FileLine({ row, base, gitLine, open, onOpen, viewing, onDiff }: { row: FileRow; base: string; gitLine: boolean; open: boolean; onOpen: (open: boolean) => void; viewing: boolean; onDiff: (path: string, from: HTMLElement) => void }) {
+function FileLine({ row, base, gitLine, open, onOpen, viewing, onDiff, links }: { links?: Sources; row: FileRow; base: string; gitLine: boolean; open: boolean; onOpen: (open: boolean) => void; viewing: boolean; onDiff: (path: string, from: HTMLElement) => void }) {
   const opens = row.excerpts.length + row.tests.length > 0;
+  const available = links?.available.includes(row.path);
   const body = useId();
   return (
     <li className="grid min-w-0 gap-1 border-t border-border py-3 first:border-t-0 first:pt-0 last:pb-0" data-file={row.path} data-file-row={open ? "open" : "shut"}>
@@ -173,10 +183,13 @@ function FileLine({ row, base, gitLine, open, onOpen, viewing, onDiff }: { row: 
           </span>
         )}
         <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1" data-file-aside>
-          {row.change !== null ? <Lines change={row.change} /> : row.listed && gitLine && <span className="shrink-0 text-xs text-fg-muted">No longer changed</span>}
+          {row.change !== null ? <Lines change={row.change} /> : available ? <span className="text-xs text-fg-muted">Unchanged</span> : row.listed && gitLine && <span className="shrink-0 text-xs text-fg-muted">No longer changed</span>}
           {row.shownBy && !open && <span className="text-xs text-fg-muted">{row.shownBy}</span>}
-          {row.change !== null && (
-            <Button size="xs" aria-pressed={viewing} aria-label={`Full file for ${row.path}`} onClick={(e) => onDiff(row.path, e.currentTarget)} data-diff-open={row.path}>
+          {(row.change !== null || available) && (
+            <Button size="xs" aria-pressed={viewing} aria-label={`Full file for ${row.path}`} onClick={(e) => {
+              if (links && !row.change && !viewing) links.open(row.path, e.currentTarget);
+              else onDiff(row.path, e.currentTarget);
+            }} data-diff-open={row.path}>
               Full file
             </Button>
           )}
@@ -192,7 +205,7 @@ function FileLine({ row, base, gitLine, open, onOpen, viewing, onDiff }: { row: 
           {row.excerpts.length > 0 && (
             <div className="grid min-w-0 gap-4" {...sectionAttr("excerpts")}>
               {row.excerpts.map((x, i) => (
-                <ExcerptBlock key={i} excerpt={x} base={base} />
+                <ExcerptBlock key={i} excerpt={x} base={base} links={links} />
               ))}
             </div>
           )}
@@ -218,6 +231,7 @@ export function Evidence({
   api,
   review,
   evidence: e,
+  links,
   shotViewing,
   onShot,
   diffOn,
@@ -226,6 +240,7 @@ export function Evidence({
   api: Api;
   review: ReviewView;
   evidence: EvidenceView;
+  links?: Sources;
   /** The side the panel shows of a pair, by the pair's index. */
   shotViewing: (index: number) => Side | null;
   onShot: (index: number, side: Side, from: HTMLElement) => void;
@@ -278,6 +293,7 @@ export function Evidence({
               <FileLine
                 key={row.path}
                 row={row}
+                links={links}
                 base={base}
                 gitLine={review.git.kind === "ok"}
                 open={open.has(row.path)}

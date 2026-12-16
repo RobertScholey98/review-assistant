@@ -14,6 +14,7 @@ import { Conversations, type Said } from "./learning/conversation";
 import { Learn } from "./learning/learn";
 import type { LearnAction, LearnN, LearnStart, LearnView, PrivateSessions, Words } from "./learning/types";
 import { Chains } from "./chains";
+import { locateEvidence } from "./evidence";
 import { Coverage, decisionToken } from "./coverage";
 import { inspectHistory, reverseChange } from "./history/inspection";
 import { possibleImpacts } from "./history/impacts";
@@ -140,11 +141,11 @@ const NOTE_MAX = 500;
 const TITLE_MAX = 200;
 const BLOB_MAX_BYTES = 32 * 1024 * 1024;
 const IMAGE_MIMES = new Set(Object.values(IMAGE_TYPES));
-/** What the t3 CLI says of a folder that is in no project it knows. */
 function sessionBusy(session: ReviewSession) {
   return session.pending > 0 || ["starting", "preparing", "running", "unreachable", "blocked"].includes(session.status);
 }
 
+/** What the t3 CLI says of a folder that is in no project it knows. */
 const NO_T3_PROJECT = /No T3 Code project matches/i;
 /** How many folders a start is tried from before giving up. */
 const START_FOLDERS_MAX = 8;
@@ -937,6 +938,9 @@ export class Reviews {
     const revision = history.find((r) => r.n === row.revision) ?? { n: row.revision, at: row.createdAt, thread: row.threadN, note: row.note };
     return ok({
       id: itemId,
+      ...(this.privateRuntime && live.git.kind === "ok" && live.tipBlobs ? {
+        locations: await locateEvidence(content, live.git.tipSha, live.tipBlobs, (blob) => this.#git.text(project.repoPath, blob)),
+      } : {}),
       decisionToken: listing.decisionToken,
       content,
       revision,
@@ -1006,7 +1010,17 @@ export class Reviews {
     try {
       if (threadN === null) {
         const change = live.files.find((f) => f.path === path || f.from === path);
-        if (change === undefined) return fail("not_found", `the review's diff doesn't change ${path}`);
+        if (change === undefined) {
+          // A pattern explained in the review may come from a file the change only uses.
+          // Never resolve window input against the filesystem or pass it as a Git revision.
+          const blob = full && this.privateRuntime ? live.tipBlobs?.get(path) : undefined;
+          if (blob) {
+            const text = await this.#git.text(repo, blob);
+            if (text === null) return fail("invalid_action", "This reference is binary, unreadable or larger than 1 MB.");
+            return ok({ path, from: review.base, to: review.tip, text: null, plain: { text, revision: live.git.tipSha } });
+          }
+          return fail("not_found", `the review's diff doesn't change ${path}`);
+        }
         const text = change.binary ? null : await this.#git.diff(repo, live.git.mergeBase, live.git.tipSha, change.path, change.from, full);
         const proof = await this.#coverage.proof(repo, live, change);
         const items = this.#items(id).filter(({ content }) => content.files.some((path) => path === change.path || path === change.from));

@@ -91,7 +91,7 @@ export function Explainers({ review, item, memory, onFile, onItem }: {
                 {current.files.length > 0 && (
                   <section className="grid min-w-0 gap-2 border-t border-border pt-4">
                     <h3 className="text-sm font-semibold">Source files</h3>
-                    {current.files.map((path) => review.files.some((file) => file.path === path) ? (
+                    {current.files.map((path) => review.git.kind === "ok" && (review.privateRuntime || review.files.some((file) => file.path === path)) ? (
                       <button type="button" key={path} className={linkClass} onClick={() => { select(null); onFile(path); }} data-explainer-file={path}>
                         <span className="font-mono text-sm">{path}</span><ArrowUpRight className="size-3 shrink-0" aria-hidden />
                       </button>

@@ -578,6 +578,8 @@ export type FileCoverage = {
   readonly selection: "all" | readonly number[];
 };
 export type FileDiff = {
+  /** An unchanged source from this revision. There is no approval or editing authority. */
+  readonly plain?: { text: string; revision: string };
   readonly annotations?: readonly ChangeAnnotation[];
   readonly changedSinceApproval?: boolean;
   readonly focusBlock?: number;
@@ -1164,6 +1166,8 @@ export type ItemRevision = {
 };
 
 export type ItemView = {
+  /** Navigation targets for an excerpt at the displayed tip. */
+  readonly locations?: import("./evidence").Locations;
   readonly decisionToken?: string;
   readonly id: ItemId;
   readonly content: ItemContent<StoredImage>;

@@ -27,6 +27,7 @@ import { ReadingContext } from "./readingState";
 import { NEXT_UNREVIEWED } from "./TopBar";
 import { ActivityButton } from "./SessionActivity";
 import { ClosedThreads, ThreadLine, type Act, type OpenBranchDiff } from "./Threads";
+import { sourceLink } from "./sourceLink";
 import type { ViewerState } from "./Viewer";
 
 
@@ -370,7 +371,7 @@ export function Overview({
 
       <GuideIntro review={review} />
       <Explainers key={review.review.id} review={review} memory={memory} onItem={onItem}
-        onFile={(path) => onViewer({ kind: "diff", path, item: null, thread: null })} />
+        onFile={(path) => onViewer(sourceLink(path, null))} />
       {chatControls}
 
       {review.items.length === 0 ? (

@@ -29,6 +29,7 @@ import { DiveMark, Tag, type Tone } from "./status";
 import { ClosedThreads, ThreadLine, type Act, type OpenBranchDiff } from "./Threads";
 import { ago } from "./time";
 import { VsCodeIcon } from "./VsCodeIcon";
+import { sourceLink } from "./sourceLink";
 import type { Side, ViewerState } from "./Viewer";
 
 /** Why a tool on the item's header is off, or null when it is on. */
@@ -329,6 +330,7 @@ export function ItemPage({
     if (target === '[data-section="evidence"]') return hasEvidence;
     return true;
   });
+  const locations = review.git.kind === "ok" && item.locations?.revision === review.git.tipSha ? item.locations : null;
   const open = item.threads.filter((t) => isOpen(t.phase.kind));
   const closed = item.threads.filter((t) => !isOpen(t.phase.kind));
   const tags = rulingTags(c);
@@ -478,7 +480,7 @@ export function ItemPage({
             )}
 
             <Explainers key={item.id} review={review} item={item.id} memory={memory} onItem={onItem}
-              onFile={(path) => onViewer({ kind: "diff", path, item: changes.has(path) ? item.id : null, thread: null })} />
+              onFile={(path) => onViewer(sourceLink(path, changes.get(path) ? item.id : null))} />
 
             {demo && <div className="min-w-0" data-no-dive data-item-route={c.route}>{demo}</div>}
 
@@ -491,6 +493,14 @@ export function ItemPage({
                 <Evidence
                   api={api}
                   review={review}
+                  links={locations ? {
+                    available: locations.available,
+                    line: (excerpt) => locations.lines[c.excerpts.indexOf(excerpt)] ?? null,
+                    open: (path, from, line) => {
+                      press(from);
+                      onViewer(sourceLink(path, changes.get(path) ? item.id : null, line));
+                    },
+                  } : undefined}
                   evidence={c.noEvidence || !page.evidence.files.length ? page.evidence : { ...page.evidence, none: null }}
                   shotViewing={(index) => (viewer?.kind === "shot" && viewer.item === item.id && viewer.index === index ? viewer.side : null)}
                   onShot={openShot}
