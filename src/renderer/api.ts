@@ -36,6 +36,10 @@ export type Api = {
   item(id: ReviewId, item: ItemId): Promise<Result<ItemView>>;
   /** One file's diff: the review's own, or with `thread` what that worktree thread's branch changes against the tip. */
   workspace(id: ReviewId): Promise<Result<WorkspaceMark[]>>;
+  source(id: ReviewId, path: string, fingerprint: string): Promise<Result<{ text: string; revision: string }>>;
+  saveSource(id: ReviewId, path: string, revision: string, text: string): Promise<Result<{ sha: string }>>;
+  navigation(id: ReviewId): Promise<Result<Record<string, unknown>>>;
+  saveNavigation(id: ReviewId, patch: Record<string, unknown>): Promise<Result<null>>;
   mark(id: ReviewId, mark: WorkspaceMark): Promise<Result<WorkspaceMark>>;
   diff(id: ReviewId, path: string, thread?: ThreadN, full?: boolean): Promise<Result<FileDiff>>;
   /** Opens the item's files in VS Code, from the checkout that has the tip out. */
@@ -88,9 +92,10 @@ export function createApi(token: string): Api {
   const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
   const blobs = new Map<BlobHash, Promise<string | null>>();
 
-  async function call<T>(method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<Result<T>> {
+  async function call<T>(method: "GET" | "POST" | "DELETE", path: string, body?: unknown, keepalive = false): Promise<Result<T>> {
     try {
-      const res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+      const data = body === undefined ? undefined : JSON.stringify(body);
+      const res = await fetch(path, { method, headers, body: data, keepalive: keepalive && data !== undefined && new Blob([data]).size < 60_000 });
       return (await res.json()) as Result<T>;
     } catch {
       return { ok: false, error: { code: "unavailable", message: "Review Assistant's server didn't answer. If it happens again, restart the app." } };
@@ -152,6 +157,10 @@ export function createApi(token: string): Api {
     view: (id) => call("GET", `/v1/ui/reviews/${id}`),
     item: (id, item) => call("GET", `/v1/ui/reviews/${id}/items/${item}`),
     workspace: (id) => call("GET", `/v1/ui/reviews/${id}/workspace`),
+    source: (id, path, fingerprint) => call("POST", `/v1/ui/reviews/${id}/source`, { path, fingerprint }),
+    saveSource: (id, path, revision, text) => call("POST", `/v1/ui/reviews/${id}/source/commit`, { path, revision, text }),
+    navigation: (id) => call("GET", `/v1/ui/reviews/${id}/navigation`),
+    saveNavigation: (id, patch) => call("POST", `/v1/ui/reviews/${id}/navigation`, patch, true),
     mark: (id, mark) => call("POST", `/v1/ui/reviews/${id}/workspace`, mark),
     diff: (id, path, thread, full) => {
       const query = new URLSearchParams({ path });

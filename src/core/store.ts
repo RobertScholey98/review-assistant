@@ -2,6 +2,7 @@
 import { existsSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { DECISION_SCHEMA, DecisionHistory } from "./decisions/history";
 import type {
   WorkspaceMark,
   AskThread,
@@ -270,6 +271,7 @@ const MIGRATIONS: readonly Migration[] = [
   `
   ALTER TABLE review ADD COLUMN pr_json TEXT;
   `,
+  DECISION_SCHEMA,
 ];
 
 type Row = Record<string, unknown>;
@@ -582,6 +584,7 @@ function saveCopy(db: DatabaseSync, path: string, version: number): void {
 
 export class Store {
   readonly #db: DatabaseSync;
+  readonly decisions: DecisionHistory;
 
   /**
    * Opens the database and brings it to this build's schema. A database that already holds data is copied beside itself
@@ -590,6 +593,7 @@ export class Store {
    */
   constructor(path: string) {
     this.#db = new DatabaseSync(path);
+    this.decisions = new DecisionHistory(this.#db);
     try {
       const version = num((this.#db.prepare("PRAGMA user_version").get() as Row).user_version);
       if (version > MIGRATIONS.length) {
@@ -1352,6 +1356,23 @@ export class Store {
   }
 
   // ---- preferences ----
+
+  /** Browser origin changes when the loopback server restarts. Documents and drafts need stable private storage.
+   * A late keepalive from a previous window may only supersede older values of the same fields. */
+  navigation(id: ReviewId): Record<string, unknown> {
+    return Object.fromEntries(this.#all("SELECT field, value_json FROM review_navigation WHERE review_id = ?", id)
+      .map((row) => [str(row.field), JSON.parse(str(row.value_json))]));
+  }
+  saveNavigation(id: ReviewId, patch: Record<string, unknown>, at: number): void {
+    this.transaction(() => {
+      const save = this.#db.prepare(`INSERT INTO review_navigation(review_id, field, saved_at, value_json) VALUES (?, ?, ?, ?)
+        ON CONFLICT(review_id, field) DO UPDATE SET saved_at = excluded.saved_at, value_json = excluded.value_json
+        WHERE excluded.saved_at >= review_navigation.saved_at`);
+      for (const [field, value] of Object.entries(patch)) {
+        if (field !== "_writtenAt") save.run(id, field, at, JSON.stringify(value));
+      }
+    });
+  }
 
   // Keep private marks out of general preferences and every agent-facing review representation.
   workspace(id: ReviewId): WorkspaceMark[] {

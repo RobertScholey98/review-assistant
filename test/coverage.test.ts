@@ -1,0 +1,151 @@
+import { DatabaseSync } from "node:sqlite";
+import { symlinkSync, unlinkSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterAll, describe, expect, it, onTestFinished } from "vitest";
+import { Coverage, decisionToken } from "../src/core/coverage";
+import { DECISION_SCHEMA, DecisionHistory } from "../src/core/decisions/history";
+import { openSource, commitSource } from "../src/core/decisions/editor";
+import { fileIdentity, mapChanges, verifiedBlocks, type Comparison } from "../src/core/decisions/ranges";
+import { Git } from "../src/core/git";
+import type { Excerpt, FileChange, ItemId, ReviewId } from "../src/core/types";
+import { disposeTemps, git, makeRepo, type TestRepo } from "./helpers";
+
+afterAll(disposeTemps);
+
+const review = "r_8ch32s" as ReviewId;
+const path = "screen #1 [main].ts";
+const file: FileChange = { path, status: "modified", from: null, added: 5, removed: 5, binary: false };
+const pair = (i: number, next = "changed"): Excerpt => ({ file: path, before: "field " + i, after: next + " " + i, caption: "Validation " + i });
+const item = (name: string, ...excerpts: Excerpt[]) => ({
+  row: { id: name as ItemId, revision: 1, hash: name }, content: { title: name, summary: "An example", files: [path], excerpts },
+});
+const reader = new Git();
+async function read(repo: TestRepo) {
+  const state = await reader.state(repo.root, "main", "feature");
+  if (state.kind !== "ok") throw Error(state.reason);
+  return {
+    git: state, files: await reader.changes(repo.root, state.mergeBase, state.tipSha),
+    baseBlobs: await reader.blobs(repo.root, state.mergeBase), tipBlobs: await reader.blobs(repo.root, state.tipSha),
+  };
+}
+
+function fixture() {
+  const repo = makeRepo();
+  const body = (label: string) => Array.from({ length: 5 }, (_, i) => label + " " + i + "\ncontext " + i + "\n").join("");
+  repo.write(path, body("field"));
+  repo.commit("before");
+  git(repo.root, "checkout", "-q", "-b", "feature");
+  const text = body("changed");
+  repo.write(path, text);
+  repo.commit("after");
+  const db = new DatabaseSync(":memory:");
+  onTestFinished(() => db.close());
+  db.exec("CREATE TABLE review(id TEXT PRIMARY KEY); INSERT INTO review VALUES ('" + review + "');" + DECISION_SCHEMA);
+  const history = new DecisionHistory(db);
+  const coverage = new Coverage(reader, history);
+  return { repo, history, coverage, text };
+}
+
+describe("evidence-backed coverage", () => {
+  it("unions overlapping excerpts once, preserves a gap and keeps behaviour decisions independent of file undo", async () => {
+    const { repo, history, coverage } = fixture();
+    const live = await read(repo);
+    const items = [item("first", pair(0), pair(1)), item("second", pair(1), pair(2), pair(3))];
+    const proof = await coverage.proof(repo.root, live, file);
+    const check = async () => (await coverage.files(repo.root, review, live, items, [])).get(path);
+    expect(proof.map.blocks).toHaveLength(5);
+    expect(coverage.manual(proof, [5])).toBeNull();
+    expect(coverage.manual(proof, [3, 3])).toBeNull();
+    history.record(review, live.git, "start", coverage.manual(proof, "all")!);
+    expect(history.latest(review, "item").size).toBe(0);
+    history.record(review, live.git, "undo", coverage.manual(proof, [])!);
+    for (const entry of items) {
+      const { files, decision } = await coverage.approve(repo.root, review, live, entry);
+      history.record(review, live.git, entry.row.id, decision);
+      for (const f of files) history.record(review, live.git, entry.row.id, f);
+    }
+    expect(await check()).toMatchObject({ gaps: [4], covered: 4, total: 5, selection: [0, 1, 2, 3], approved: false });
+    const annotations = coverage.annotations(proof, live, items, new Map());
+    expect(annotations.filter((a) => a.block === 1).map((a) => a.item)).toEqual(["first", "second"]);
+    history.record(review, live.git, "whole", coverage.manual(proof, "all")!);
+    expect(await check()).toMatchObject({ approved: true });
+    history.record(review, live.git, "undo-1", coverage.manual(proof, [0, 2, 3, 4])!);
+    expect(history.latest(review, "item").size).toEqual(2);
+    expect(await check()).toMatchObject({ selection: [0, 2, 3, 4], approved: false });
+    expect(history.history(review, "file", path).map((h) => h.at)).toEqual(["undo-1", "whole", "second", "first", "undo", "start"]);
+  });
+
+  it("retains shifted ranges, withdraws a removed approval and refuses to auto-renew an entire file", async () => {
+    const { repo, history, coverage, text } = fixture();
+    const live = await read(repo);
+    const initial = await coverage.proof(repo.root, live, file);
+    const entry = item("one", pair(1));
+    const { decision } = await coverage.approve(repo.root, review, live, entry);
+    history.record(review, live.git, "whole", coverage.manual(initial, "all")!);
+    repo.write(path, text.replace("changed 0", "longer\nchange").replace("changed 3", "field 3"));
+    repo.commit("move and remove");
+    const next = await read(repo);
+    const check = async () => (await coverage.files(repo.root, review, await read(repo), [entry], [])).get(path);
+    expect(await check()).toMatchObject({ selection: [1, 2, 3], changed: true, approved: false, total: 4 });
+    expect(await coverage.stillApproved(repo.root, next, entry, decision, false)).toBe(true);
+    expect(decisionToken(live, entry.row)).not.toBe(decisionToken(next, entry.row));
+    repo.write(path, text.replace("changed 1", "field 1"));
+    repo.commit("remove the reviewed behaviour");
+    expect(await check()).toMatchObject({ covered: 4, total: 4, changed: true, approved: false });
+    expect(await coverage.stillApproved(repo.root, await read(repo), entry, decision, false)).toBe(false);
+    const base = repo.worktree("main");
+    repo.write(path, "new base\n", base);
+    repo.commit("changed baseline", base);
+    const other = await read(repo);
+    expect(fileIdentity(file, other)).toEqual(fileIdentity(file, await read(repo)));
+    expect(decisionToken(other, entry.row)).not.toEqual(decisionToken(live, entry.row));
+    git(repo.root, "checkout", "--quiet", "-b", "rewritten", "main");
+    repo.write(path, text);
+    repo.commit("repeat the same tip on another base");
+    git(repo.root, "branch", "-f", "feature", "rewritten");
+    expect(await check()).toMatchObject({ approved: false, changed: true, covered: 0 });
+  });
+
+  it("requires every changed line on both sides and unambiguous whole-line quotes", () => {
+    const comparison: Comparison = {
+      git: { kind: "ok", baseSha: "a", tipSha: "b", mergeBase: "a" }, files: [file],
+      baseBlobs: new Map([[path, "a"]]), tipBlobs: new Map([[path, "b"]]),
+    };
+    const map = mapChanges(file, comparison, "@@ -1,5 +1,5 @@\n agreed\n-field 1\n-field 2\n+changed 1\n+changed 2\n tail\n changed 1\n");
+    expect(verifiedBlocks(map, pair(1))).toEqual([]);
+    expect(verifiedBlocks(map, { ...pair(1), after: "changed 1\nchanged 2" })).toEqual([]);
+    expect(verifiedBlocks(map, { ...pair(1), before: "field 1\nfield 2", after: "changed 1\nchanged 2" })).toEqual([0]);
+    const repeated = mapChanges(file, comparison, "@@ -1,2 +1,2 @@\n-field 1\n+changed 1\n changed 1\n");
+    expect(verifiedBlocks(repeated, pair(1))).toEqual([]);
+    const deleted = mapChanges(file, comparison, "@@ -1 +0,0 @@\n-field 1\n");
+    expect(verifiedBlocks(deleted, { ...pair(1), after: null })).toEqual([0]);
+    const added = mapChanges(file, comparison, "@@ -0,0 +1 @@\n+changed 1\n");
+    expect(verifiedBlocks(added, { ...pair(1), before: null })).toEqual([0]);
+  });
+});
+
+describe("checkout guard", () => {
+  it("preserves an external edit that lands while a commit is being prepared", async () => {
+    const { repo } = fixture();
+    const live = await read(repo);
+    const target = { live, folder: repo.root, path, review, branch: "feature" };
+    const { revision } = await openSource(target, fileIdentity(file, live));
+    await expect(commitSource(target, revision, "my draft", async () => {
+      repo.write(path, "external");
+      return true;
+    })).rejects.toThrow(/local changes/);
+    expect(repo.sha("HEAD")).toBe(live.git.tipSha);
+    expect(readFileSync(join(repo.root, path), "utf8")).toBe("external");
+    expect(git(repo.root, "diff", "--cached", "--name-only")).toBe("");
+  });
+
+  it.skipIf(process.platform === "win32")("does not follow a symlink substituted for a tracked path", async () => {
+    const { repo, text } = fixture();
+    const live = await read(repo);
+    const target = { live, folder: repo.root, path, review, branch: "feature" };
+    repo.write("untouched", text);
+    unlinkSync(join(repo.root, path));
+    symlinkSync("untouched", join(repo.root, path));
+    await expect(openSource(target, fileIdentity(file, live))).rejects.toThrow(/symbolic link/);
+  });
+});

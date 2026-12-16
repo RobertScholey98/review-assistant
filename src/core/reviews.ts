@@ -7,6 +7,9 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { dirname, join, resolve, sep } from "node:path";
 import { Asks } from "./asks";
 import { Chains } from "./chains";
+import { Coverage, decisionToken } from "./coverage";
+import { commitSource, openSource, type Source } from "./decisions/editor";
+import { fileIdentity } from "./decisions/ranges";
 import { Dives, SETTLED_REFUSAL, WORDS_MAX } from "./dives";
 import { Disposables } from "./disposables";
 import { fingerprint, Git } from "./git";
@@ -168,12 +171,6 @@ type Live = {
   readonly tipCheckout: string | null;
 };
 
-/** Both versions matter. Moving an unrelated part of the branch must not invalidate reviewed lines. */
-function fileIdentity(file: FileChange, live: Live): string {
-  const before = file.from ?? file.path;
-  return createHash("sha256").update(JSON.stringify([before, live.baseBlobs.get(before), file.path, live.tipBlobs?.get(file.path), file.status])).digest("hex");
-}
-
 type Loaded = { readonly row: ItemRow; readonly content: ItemContent<StoredImage> };
 
 /** A thread as it reads now: its row, what git says of its branch, and the phase that follows from both. */
@@ -245,6 +242,8 @@ const unplacedWarnings = (path: readonly PathGroup[] | null, items: readonly Ite
 export class Reviews {
   readonly #store: Store;
   readonly #git: Git;
+  readonly #coverage: Coverage;
+  readonly #editing = new Set<string>();
   readonly #bridge: AgentBridge;
   readonly #blobsDir: string;
   readonly #cli: string | null;
@@ -290,6 +289,7 @@ export class Reviews {
   private constructor(options: ReviewsOptions) {
     this.#store = new Store(options.dbPath);
     this.#git = options.git ?? new Git();
+    this.#coverage = new Coverage(this.#git, this.#store.decisions);
     this.#bridge = options.bridge;
     this.#blobsDir = options.blobsDir;
     this.#tells = new Tells({ bridge: this.#bridge, closed: () => this.#closed, log: (line) => this.#log(line) });
@@ -603,12 +603,19 @@ export class Reviews {
    */
   async #listings(id: ReviewId, repo: string, live: Live, items: readonly Loaded[], threads: readonly ThreadNow[], commented: ReadonlySet<ItemId>, dives: ReadonlyMap<ItemId, "asking" | "trouble"> | null = null): Promise<ItemListing[]> {
     const verdicts = this.#store.verdicts(id);
+    const decisions = this.#store.decisions.latest(id, "item");
     const rows = threads.map((t) => t.row);
     const listings: ItemListing[] = [];
     for (const item of items) {
       const { row, content } = item;
       const tipRev = live.tipBlobs === null ? null : fingerprint(content.files, live.tipBlobs);
-      const approval = approvalOf(verdicts.get(row.id) ?? null, tipRev);
+      const verdict = verdicts.get(row.id);
+      let approval = approvalOf(verdict ?? null, tipRev);
+      const decision = decisions.get(row.id);
+      if (verdict && decision?.approved && live.git.kind === "ok") {
+        const valid = await this.#coverage.stillApproved(repo, live, item, decision, approval.state === "approved").catch(() => false);
+        approval = { state: valid ? "approved" : "stale", at: verdict.at };
+      }
       const freshness = await this.#freshness(repo, live, rows, item, tipRev);
       const open = threads.flatMap((t) => {
         const phase = t.phase.kind;
@@ -616,6 +623,7 @@ export class Reviews {
       });
       listings.push({
         id: row.id,
+        decisionToken: decisionToken(live, row),
         chapter: content.chapter,
         title: content.title,
         visible: content.visible,
@@ -713,9 +721,11 @@ export class Reviews {
     const covers = new Map<string, ItemId[]>();
     for (const { row, content } of items) for (const path of content.files) (covers.get(path) ?? covers.set(path, []).get(path)!).push(row.id);
     const chapterOf = new Map(items.map(({ row, content }) => [row.id, content.chapter]));
+    const coverage = await this.#coverage.files(project.repoPath, id, live, items, this.#store.workspace(id));
     const files: FileView[] = live.files.map((change) => ({
       ...change,
       fingerprint: fileIdentity(change, live),
+      coverage: coverage.get(change.path),
       items: [...new Set([...(covers.get(change.path) ?? []), ...(change.from === null ? [] : (covers.get(change.from) ?? []))])],
     }));
     const chapters: ChapterView[] = this.#store.chapters(id).map((c) => ({
@@ -792,6 +802,7 @@ export class Reviews {
     const revision = history.find((r) => r.n === row.revision) ?? { n: row.revision, at: row.createdAt, thread: row.threadN, note: row.note };
     return ok({
       id: itemId,
+      decisionToken: listing.decisionToken,
       content,
       revision,
       history: history.filter((r) => r.n !== row.revision),
@@ -862,8 +873,16 @@ export class Reviews {
         const change = live.files.find((f) => f.path === path || f.from === path);
         if (change === undefined) return fail("not_found", `the review's diff doesn't change ${path}`);
         const text = change.binary ? null : await this.#git.diff(repo, live.git.mergeBase, live.git.tipSha, change.path, change.from, full);
-        const identity = full && text !== null ? { fingerprint: fileIdentity(change, live) } : {};
-        return ok({ path: change.path, text, from: review.base, to: review.tip, ...identity });
+        const proof = await this.#coverage.proof(repo, live, change);
+        const items = this.#items(id).filter(({ content }) => content.files.some((path) => path === change.path || path === change.from));
+        const listings = await this.#listings(id, repo, live, items, [], new Set());
+        const previous = this.#store.decisions.latest(id, "file").get(change.path);
+        const changed = previous && previous.value.length > 0 && previous.fingerprint !== proof.version;
+        return ok({
+          path: change.path, text, from: review.base, to: review.tip, fingerprint: proof.version,
+          annotations: this.#coverage.annotations(proof, live, items, new Map(listings.map((l) => [l.id, l.approval]))),
+          ...(changed ? { changedSinceApproval: true } : {}),
+        });
       }
       const row = this.#store.thread(id, threadN);
       if (row === null) return fail("not_found", `review ${id} has no thread ${threadN}`);
@@ -885,20 +904,102 @@ export class Reviews {
     return info === null ? fail("not_found", `${path} is not inside a git repository`) : ok(info);
   }
 
-  workspace(id: ReviewId): Result<WorkspaceMark[]> {
-    return this.#found(id) === null ? this.#missing(id) : ok(this.#store.workspace(id));
+  async source(id: ReviewId, path: string, expected: string): Promise<Result<Source>> {
+    const found = this.#found(id);
+    if (!found) return this.#missing(id);
+    const { review, project } = found;
+    if (review.settledAt) return fail("invalid_action", SETTLED_REFUSAL);
+    const live = await this.#liveOf(review, project, true);
+    if (!live.tipCheckout) return fail("invalid_action", "Check out the reviewed branch before editing here.");
+    try {
+      return ok(await openSource({ folder: live.tipCheckout, review: id, branch: review.tip, path, live }, expected));
+    } catch (e) {
+      return fail("invalid_action", reason(e));
+    }
+  }
+
+  async saveSource(id: ReviewId, path: string, revision: string, text: string): Promise<Result<{ sha: string }>> {
+    return this.#inTurn(id, async (): Promise<Result<{ sha: string }>> => {
+      const found = this.#found(id);
+      if (!found) return this.#missing(id);
+      const { review, project } = found;
+      if (review.settledAt) return fail("invalid_action", SETTLED_REFUSAL);
+      const live = await this.#liveOf(review, project, true);
+      const folder = live.tipCheckout;
+      if (!folder) return fail("invalid_action", "Check out the reviewed branch before saving here.");
+      if (this.#editing.has(folder)) return fail("invalid_action", "A write is already in progress in this checkout.");
+      this.#editing.add(folder);
+      try {
+        const result = await commitSource({ folder, review: id, branch: review.tip, path, live }, revision, text,
+          () => this.#stillCurrent(review, project, live));
+        return ok(result);
+      } catch (e) {
+        return fail("invalid_action", reason(e));
+      } finally {
+        this.#editing.delete(folder);
+        this.#live.delete(id);
+        this.#changed(id);
+      }
+    });
+  }
+
+  navigation(id: ReviewId): Result<Record<string, unknown>> {
+    return this.#found(id) === null ? this.#missing(id) : ok(this.#store.navigation(id));
+  }
+
+  saveNavigation(id: ReviewId, patch: Record<string, unknown>): Result<null> {
+    if (this.#found(id) === null) return this.#missing(id);
+    const at = patch._writtenAt ?? Date.now();
+    if (typeof at !== "number" || !Number.isFinite(at) || at < 0 || at > Date.now() + 60_000 ||
+      Object.keys(patch).length > 128 || Object.keys(patch).some((key) => ["__proto__", "constructor", "prototype"].includes(key)) ||
+      Buffer.byteLength(JSON.stringify(patch)) > 2_000_000) return fail("usage", "Invalid workspace data or timestamp.");
+    this.#store.saveNavigation(id, patch, at);
+    return ok(null);
+  }
+
+  async workspace(id: ReviewId): Promise<Result<WorkspaceMark[]>> {
+    const found = this.#found(id);
+    if (!found) return this.#missing(id);
+    const live = await this.#liveUnlessSettled(found.review, found.project);
+    return ok(await this.#coverage.workspace(found.project.repoPath, id, live, this.#store.workspace(id)));
   }
 
   async mark(id: ReviewId, mark: WorkspaceMark): Promise<Result<WorkspaceMark>> {
-    if (this.#found(id) === null) return this.#missing(id);
-    if (mark.kind === "file") {
-      const result = await this.diff(id, mark.path, null, true, true);
-      if (!result.ok) return result;
-      if (result.data.fingerprint !== mark.fingerprint || result.data.path !== mark.path)
+    return this.#inTurn(id, async (): Promise<Result<WorkspaceMark>> => {
+      const found = this.#found(id);
+      if (!found) return this.#missing(id);
+      if (mark.kind !== "file") {
+        if (this.#store.item(id, mark.item) === null) return fail("not_found", "This item is no longer in the review.");
+        this.#store.mark(id, mark);
+        if (mark.kind === "park") this.#emit({ kind: "review", review: id });
+        return ok(mark);
+      }
+      const { review, project } = found;
+      if (review.settledAt !== null) return fail("invalid_action", SETTLED_REFUSAL);
+      const live = await this.#liveOf(review, project, true);
+      if (live.git.kind !== "ok") return fail("git_unavailable", live.git.reason);
+      const file = live.files.find((f) => f.path === mark.path);
+      if (!file || fileIdentity(file, live) !== mark.fingerprint) {
+        this.#changed(id);
         return fail("invalid_action", "The comparison changed. Refresh the file before approving it.");
-    } else if (this.#store.item(id, mark.item) === null) return fail("not_found", "This item is no longer in the review.");
-    this.#store.mark(id, mark);
-    return ok(mark);
+      }
+      const proof = await this.#coverage.proof(project.repoPath, live, file).catch(() => null);
+      if (!proof) return fail("git_unavailable", "Couldn't verify this file. Refresh the comparison and try again.");
+      const decision = this.#coverage.manual(proof, mark.value);
+      if (!decision) return fail("invalid_action", "That change is outside the displayed file. Refresh the file and try again.");
+      if (!await this.#stillCurrent(review, project, live)) return fail("invalid_action", "The comparison changed. Refresh the file before approving it.");
+      this.#store.decisions.record(id, live.git, this.#at(), decision);
+      this.#changed(id);
+      return ok(mark);
+    });
+  }
+
+  async #stillCurrent(review: ReviewSummary, project: ProjectRow, live: Live): Promise<boolean> {
+    const now = await this.#git.state(project.repoPath, review.base, review.tip);
+    if (live.git.kind === "ok" && now.kind === "ok" && live.git.tipSha === now.tipSha && live.git.baseSha === now.baseSha) return true;
+    this.#live.delete(review.id);
+    this.#changed(review.id);
+    return false;
   }
 
   // ---- preferences ----
@@ -1291,10 +1392,36 @@ export class Reviews {
         const row = this.#store.item(id, action.item);
         if (row === null) return fail("not_found", `review ${id} has no item ${action.item}`);
         const live = await this.#liveOf(review, project, true);
-        const rev = live.tipBlobs === null ? null : fingerprint(this.#content(id, row).files, live.tipBlobs);
+        if (live.git.kind !== "ok" || !live.tipBlobs) return fail("git_unavailable", "Reopen the comparison before approving this change.");
+        const comparison = live.git;
+        // The older external client did not send a token. The private app always requires one.
+        if ((this.privateRuntime || action.expected !== undefined) && action.expected !== decisionToken(live, row)) {
+          this.#changed(id);
+          return fail("invalid_action", "The item or its code changed. Review the current version before approving.");
+        }
+        const content = this.#content(id, row);
+        const rev = fingerprint(content.files, live.tipBlobs);
+        const evidence = await this.#coverage.approve(project.repoPath, id, live, { row, content }).catch(() => null);
+        if (!evidence) return fail("git_unavailable", "Couldn't verify the code for this item. Refresh the comparison and try again.");
+        if (!await this.#stillCurrent(review, project, live) || this.#store.item(id, action.item)?.revision !== row.revision)
+          return fail("invalid_action", "The review changed while you were approving it. Check the latest version.");
+        const questions: ChainN[] = [];
+        if (this.privateRuntime) for (const chain of this.#store.reviewChains(id)) {
+          if (chain.anchor.kind === "review" || chain.anchor.item !== row.id || chain.goneAt || chain.facts.approvedAt) continue;
+          const entries = chain.facts.entries;
+          const reply = entries.at(-1);
+          if (entries.some((entry) => entry.kind === "request"))
+            return fail("invalid_action", "Resolve the change request on this item before approving it.");
+          if (reply?.kind === "reply" && reply.by.kind === "ask") questions.push(chain.n);
+          else if (entries.some((entry) => entry.kind === "ask"))
+            return fail("invalid_action", "A question on this item is still waiting for an answer.");
+        }
         const at = this.#at();
         this.#store.transaction(() => {
           this.#store.setVerdict(id, action.item, rev, at);
+          this.#store.decisions.record(id, comparison, at, evidence.decision);
+          for (const file of evidence.files) this.#store.decisions.record(id, comparison, at, file);
+          for (const n of questions) this.#store.setChainApproved(id, n, at);
           // Approving says the user is done with the item, so its threads are done with too.
           for (const t of this.#store.threads(id)) {
             if (t.item === action.item && t.state !== "closed") this.#store.updateThread(id, t.n, { state: "closed", closedAt: at });
@@ -1304,7 +1431,13 @@ export class Reviews {
         return ok(null);
       }
       case "unapprove": {
-        this.#store.clearVerdict(id, action.item);
+        const previous = this.#store.decisions.latest(id, "item").get(action.item);
+        this.#store.transaction(() => {
+          this.#store.clearVerdict(id, action.item);
+          if (previous) this.#store.decisions.record(id, previous.comparison, this.#at(), {
+            kind: "item", item: action.item, revision: previous.revision, bindings: previous.bindings, approved: false,
+          });
+        });
         this.#changed(id);
         return ok(null);
       }

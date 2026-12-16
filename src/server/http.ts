@@ -64,6 +64,8 @@ const STATUS: Record<FailureCode, number> = {
 
 const threadId = zBranded(z.string(), parseThreadId, "T3 thread id");
 const itemId = zBranded(z.string(), parseItemId, "item id");
+const sourcePath = z.string().min(1).max(4096);
+const sourceVersion = z.string().regex(/^[a-f0-9]{64}$/);
 const workspaceMark = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.enum(["read", "park"]), item: itemId, value: z.boolean() }),
   z.strictObject({ kind: z.literal("note"), item: itemId, value: z.string().max(16000) }),
@@ -140,8 +142,8 @@ const chainFrom: z.ZodType<ChainFrom> = z.strictObject({ about: chainAnchor, tex
 const clientKey = z.string().min(1).max(100);
 
 const ACTIONS: { readonly [K in UserAction["kind"]]: z.ZodType<Extract<UserAction, { kind: K }>> } = {
-  approve: z.strictObject({ kind: z.literal("approve"), item: itemId }),
-  unapprove: z.strictObject({ kind: z.literal("unapprove"), item: itemId }),
+  approve: z.strictObject({ kind: z.literal("approve"), item: itemId, expected: z.string().regex(/^[a-f0-9]{64}$/).optional() }),
+  unapprove: z.strictObject({ kind: z.literal("unapprove"), item: itemId, expected: z.string().regex(/^[a-f0-9]{64}$/).optional() }),
   retry_start: z.strictObject({ kind: z.literal("retry_start"), thread: threadN }),
   close_thread: z.strictObject({ kind: z.literal("close_thread"), thread: threadN }),
   reopen_thread: z.strictObject({ kind: z.literal("reopen_thread"), thread: threadN }),
@@ -412,6 +414,28 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       },
     },
     { method: "GET", path: /^\/v1\/ui\/reviews\/([^/]+)$/, auth: "ui", handle: withReview((id) => service.view(id)) },
+    { method: "GET", path: /^\/v1\/ui\/reviews\/([^/]+)\/navigation$/, auth: "ui", handle: withReview(async (id) => service.navigation(id)) },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/source$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(z.strictObject({ path: sourcePath, fingerprint: sourceVersion }), body);
+        return parsed.ok ? service.source(id, parsed.data.path, parsed.data.fingerprint) : parsed;
+      }),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/source\/commit$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(z.strictObject({ path: sourcePath, revision: sourceVersion, text: z.string().max(1024 * 1024) }), body);
+        return parsed.ok ? service.saveSource(id, parsed.data.path, parsed.data.revision, parsed.data.text) : parsed;
+      }),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/navigation$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const patch = parseBody(z.record(z.string().min(1).max(256), z.unknown()), body);
+        return patch.ok ? service.saveNavigation(id, patch.data) : patch;
+      }),
+    },
     {
       method: "GET",
       path: /^\/v1\/ui\/reviews\/([^/]+)\/threads\/([0-9]+)\/activity$/,

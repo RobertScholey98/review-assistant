@@ -519,7 +519,32 @@ export type WorkspaceMark =
   | { kind: "note"; item: ItemId; value: string }
   | { kind: "file"; path: string; fingerprint: string; value: "all" | number[] };
 
+export type ChangeAnnotation = {
+  readonly block: number;
+  readonly item: ItemId;
+  readonly title: string;
+  readonly summary: string;
+  readonly caption: string;
+  readonly approved: boolean;
+  readonly decisionToken: string;
+};
+
+/** Gaps are unmapped changes, independent of the user's own block and file decisions. */
+export type FileCoverage = {
+  readonly total: number | null;
+  readonly covered: number;
+  readonly approved: boolean;
+  readonly changed: boolean;
+  readonly gaps: readonly number[];
+  /** No verifiable excerpt, including a file with no text hunks, or an unavailable comparison. */
+  readonly unmapped: boolean;
+  readonly previousTip?: string;
+  readonly selection: "all" | readonly number[];
+};
 export type FileDiff = {
+  readonly annotations?: readonly ChangeAnnotation[];
+  readonly changedSinceApproval?: boolean;
+  readonly focusBlock?: number;
   /** Identity of the complete comparison, for private file and block decisions. */
   readonly fingerprint?: string;
   readonly path: string;
@@ -955,6 +980,7 @@ export type ItemChainStand = { readonly item: ItemId; readonly gone: boolean; re
 export type ItemStatus = "failed" | "thread" | "stale" | "approved" | "behind" | "commented" | "none";
 
 export type ItemListing = {
+  readonly decisionToken?: string;
   readonly id: ItemId;
   readonly chapter: ChapterN;
   readonly title: string;
@@ -987,7 +1013,7 @@ export type ChapterView = Chapter & {
 };
 
 /** A changed file, and the items that cover it. No items means nothing in the review describes it. */
-export type FileView = FileChange & { readonly items: readonly ItemId[]; readonly fingerprint?: string };
+export type FileView = FileChange & { readonly items: readonly ItemId[]; readonly fingerprint?: string; readonly coverage?: FileCoverage };
 
 export type ReviewSummary = {
   readonly id: ReviewId;
@@ -1029,6 +1055,10 @@ export type ReviewListing = ReviewSummary & {
 };
 
 export type ReviewView = {
+  readonly attention?: readonly {
+    id: string; title: string; detail: string; item?: ItemId; at: string;
+    kind: "request" | "fix" | "question" | "test" | "changed" | "assignment";
+  }[];
   readonly review: ReviewSummary;
   readonly project: { readonly id: ProjectId; readonly name: string; readonly repoPath: string };
   readonly git: GitState;
@@ -1076,6 +1106,7 @@ export type ItemRevision = {
 };
 
 export type ItemView = {
+  readonly decisionToken?: string;
   readonly id: ItemId;
   readonly content: ItemContent<StoredImage>;
   readonly revision: ItemRevision;
@@ -1104,8 +1135,8 @@ export type ItemView = {
 // ---- what the user does ----
 
 export type UserAction =
-  | { readonly kind: "approve"; readonly item: ItemId }
-  | { readonly kind: "unapprove"; readonly item: ItemId }
+  | { readonly kind: "approve"; readonly item: ItemId; readonly expected?: string }
+  | { readonly kind: "unapprove"; readonly item: ItemId; readonly expected?: string }
   /** Tries a start that failed again, with the same message. */
   | { readonly kind: "retry_start"; readonly thread: ThreadN }
   | { readonly kind: "close_thread"; readonly thread: ThreadN }

@@ -1,0 +1,210 @@
+import type { Git } from "./git";
+import type { DecisionHistory, FileDecision, FileMark, ItemDecision, Recorded } from "./decisions/history";
+import { anchorKeys, changeFor, digest, fileIdentity, identityAt, mapChanges, retainedBlocks, verifiedBlocks, type ChangeMap, type Comparison } from "./decisions/ranges";
+import type { Approval, ChangeAnnotation, FileChange, FileCoverage, ItemContent, ItemId, ReviewId, WorkspaceMark } from "./types";
+
+type Item = {
+  row: { id: ItemId; revision: number; hash: string };
+  content: Pick<ItemContent<unknown>, "title" | "summary" | "files" | "excerpts">;
+};
+type Selected = FileMark["value"];
+type FileProof = { file: FileChange; version: string; map: ChangeMap };
+type Previous = Recorded<FileDecision> | undefined;
+
+export function decisionToken(live: Comparison, item: Item["row"]): string | undefined {
+  if (live.git.kind !== "ok") return undefined;
+  return digest([item.id, item.revision, item.hash, live.git.baseSha, live.git.mergeBase, live.git.tipSha]);
+}
+
+function selection(proof: FileProof, prior: Previous): Selected {
+  if (!prior) return [];
+  if (prior.fingerprint === proof.version) return prior.value;
+  return retainedBlocks(proof.map, prior.anchors);
+}
+
+function indexes(map: ChangeMap, value: Selected): number[] {
+  return value === "all" ? map.blocks.map((_, i) => i) : value;
+}
+
+function fileDecision(proof: FileProof, value: Selected, via: FileDecision["via"]): FileDecision {
+  const { map, file, version } = proof;
+  return {
+    kind: "file", path: file.path, fingerprint: version, value, via,
+    count: map.blocks.length, anchors: anchorKeys(map, indexes(map, value)),
+  };
+}
+
+function describes(file: FileChange, path: string): boolean {
+  return path === file.path || path === file.from;
+}
+
+function matched(proof: FileProof, item: Item): Map<number, string> {
+  const blocks = new Map<number, string>();
+  if (!item.content.files.some((p) => describes(proof.file, p))) return blocks;
+  for (const excerpt of item.content.excerpts) {
+    if (!describes(proof.file, excerpt.file)) continue;
+    for (const n of verifiedBlocks(proof.map, excerpt)) blocks.set(n, excerpt.caption);
+  }
+  return blocks;
+}
+
+/** Map a modest number of files at a time. An item can span hundreds of files. */
+async function bounded<A, B>(values: readonly A[], read: (value: A) => Promise<B>): Promise<B[]> {
+  const result: B[] = [];
+  let cursor = 0;
+  async function next() {
+    while (cursor < values.length) {
+      const i = cursor++;
+      result[i] = await read(values[i]!);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(6, values.length) }, next));
+  return result;
+}
+
+/** Only decisions on exact Git objects flow into this projection. The UI cannot supply its own evidence map. */
+export class Coverage {
+  readonly #history: DecisionHistory;
+  readonly #git: Git;
+  readonly #maps = new Map<string, Promise<ChangeMap>>();
+
+  constructor(git: Git, history: DecisionHistory) {
+    this.#git = git;
+    this.#history = history;
+  }
+
+  async proof(repo: string, live: Comparison, file: FileChange): Promise<FileProof> {
+    if (live.git.kind !== "ok") throw new Error("The comparison is unavailable.");
+    const version = fileIdentity(file, live);
+    let pending = this.#maps.get(version);
+    if (!pending) {
+      const text = file.binary ? Promise.resolve(null) : this.#git.diff(repo, live.git.mergeBase, live.git.tipSha, file.path, file.from, true);
+      pending = text.then((full) => mapChanges(file, live, full));
+      this.#maps.set(version, pending);
+      pending.then((map) => {
+        // Do not retain very large sources in both the Git reader and this small derived cache.
+        if (map.before.length + map.after.length > 1_000_000) this.#maps.delete(version);
+      }, () => this.#maps.delete(version));
+      if (this.#maps.size > 384) this.#maps.delete(this.#maps.keys().next().value!);
+    }
+    return { file, version, map: await pending };
+  }
+
+  async stillApproved(repo: string, live: Comparison, item: Item, previous: ItemDecision, sameTipFiles: boolean): Promise<boolean> {
+    const paths = new Set(item.content.files);
+    if (paths.size !== previous.bindings.length || !previous.approved) return false;
+    for (const binding of previous.bindings) {
+      if (!paths.has(binding.path)) return false;
+      if (identityAt(binding.path, live) === binding.fingerprint) continue;
+      // Merging the reviewed commit into the base removes its diff. The reviewed blobs still exist.
+      if (sameTipFiles && !changeFor(live, binding.path)) continue;
+      if (!binding.anchors.length) return false;
+      const file = changeFor(live, binding.path);
+      if (!file) return false;
+      const proof = await this.proof(repo, live, file);
+      if (retainedBlocks(proof.map, binding.anchors).length !== binding.anchors.length) return false;
+    }
+    return true;
+  }
+
+  /** Prepare the whole mutation before entering SQLite's synchronous transaction. */
+  async approve(repo: string, id: ReviewId, live: Comparison, item: Item) {
+    const prior = this.#history.latest(id, "file");
+    const files: FileDecision[] = [];
+    const bindings = await bounded([...new Set(item.content.files)], async (path) => {
+      const file = changeFor(live, path);
+      const fingerprint = identityAt(path, live);
+      if (!file || !item.content.excerpts.some((x) => describes(file, x.file))) return { path, fingerprint, anchors: [] };
+      const proof = await this.proof(repo, live, file);
+      const verified = [...matched(proof, item).keys()];
+      if (verified.length && !files.some((d) => d.path === file.path)) {
+        const old = indexes(proof.map, selection(proof, prior.get(file.path)));
+        const union = [...new Set([...old, ...verified])].sort((a, b) => a - b);
+        files.push(fileDecision(proof, union.length === proof.map.blocks.length ? "all" : union, item.row.id));
+      }
+      return { path, fingerprint, anchors: anchorKeys(proof.map, verified) };
+    });
+    const decision: ItemDecision = { kind: "item", revision: item.row.revision, item: item.row.id, approved: true, bindings };
+    return { files, decision };
+  }
+
+  manual(proof: FileProof, selected: Selected): FileDecision | null {
+    if (selected === "all") return fileDecision(proof, "all", "file");
+    const value = [...new Set(selected)].sort((a, b) => a - b);
+    if (value.length !== selected.length || value.some((n) => !Number.isInteger(n) || n < 0 || n >= proof.map.blocks.length)) return null;
+    return fileDecision(proof, value, "block");
+  }
+
+  annotations(proof: FileProof, live: Comparison, items: readonly Item[], approvals: ReadonlyMap<ItemId, Approval>): ChangeAnnotation[] {
+    return items.flatMap((item) => [...matched(proof, item)].map(([block, caption]) => ({
+      block, caption, item: item.row.id, title: item.content.title, summary: item.content.summary,
+      approved: approvals.get(item.row.id)?.state === "approved", decisionToken: decisionToken(live, item.row)!,
+    })));
+  }
+
+  async files(repo: string, id: ReviewId, live: Comparison, items: readonly Item[], privateMarks: readonly WorkspaceMark[]): Promise<Map<string, FileCoverage>> {
+    const latest = this.#history.latest(id, "file");
+    const previous = new Map(privateMarks.flatMap((m) => m.kind === "file" ? [[m.path, m] as const] : []));
+    const claims = new Map<string, Item[]>();
+    for (const item of items) {
+      for (const path of new Set(item.content.excerpts.map((x) => x.file))) {
+        const file = changeFor(live, path);
+        if (file) (claims.get(file.path) ?? claims.set(file.path, []).get(file.path)!).push(item);
+      }
+    }
+    const result = new Map<string, FileCoverage>();
+    await bounded(live.files, async (file) => {
+      const prior = latest.get(file.path);
+      const old = previous.get(file.path);
+      const version = fileIdentity(file, live);
+      const marked = prior ?? old;
+      const changed = !!marked && marked.value.length > 0 && marked.fingerprint !== version;
+      const evidence = claims.get(file.path) ?? [];
+      let selected: Selected = marked?.fingerprint === version ? marked.value : [];
+      let total = prior?.fingerprint === version ? Math.max(1, prior.count) : null;
+      let gaps: number[] = [];
+      let unmapped = true;
+      if (evidence.length || (changed && prior?.anchors.length)) {
+        try {
+          const proof = await this.proof(repo, live, file);
+          if (prior) selected = selection(proof, prior);
+          const bound = new Set(evidence.flatMap((item) => [...matched(proof, item).keys()]));
+          unmapped = !bound.size;
+          total = Math.max(1, proof.map.blocks.length);
+          gaps = proof.map.blocks.flatMap((_, i) => bound.has(i) ? [] : [i]);
+        } catch {
+          // An unavailable file cannot inherit an earlier affirmative decision.
+          selected = [];
+          total = null;
+        }
+      }
+      const covered = selected === "all" ? total ?? 1 : selected.length;
+      // Removing a previously changed block also changes the file. Retain surviving ranges, never
+      // renew the whole-file verdict from an earlier comparison without another explicit decision.
+      const approved = !changed && (selected === "all" || (total !== null && covered === total));
+      result.set(file.path, {
+        approved, total, covered, gaps, changed, unmapped, selection: approved ? "all" : selected,
+        ...(prior && changed ? { previousTip: prior.comparison.tipSha } : {}),
+      });
+    });
+    return result;
+  }
+
+  async workspace(repo: string, id: ReviewId, live: Comparison, original: readonly WorkspaceMark[]): Promise<WorkspaceMark[]> {
+    const latest = this.#history.latest(id, "file");
+    const legacy = original.filter((mark) => mark.kind !== "file" || !latest.has(mark.path));
+    const files = await bounded([...latest.values()].filter((entry) => entry.value.length), async (entry): Promise<FileMark> => {
+      const { path, value, fingerprint } = entry;
+      const file = changeFor(live, path);
+      if (file && file.path === path && fileIdentity(file, live) !== fingerprint && entry.anchors.length) {
+        const proof = await this.proof(repo, live, file).catch(() => null);
+        if (proof) {
+          const retained = selection(proof, entry);
+          if (retained.length) return { kind: "file", path, fingerprint: proof.version, value: retained };
+        }
+      }
+      return { kind: "file", path, fingerprint, value };
+    });
+    return [...legacy, ...files];
+  }
+}

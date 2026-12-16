@@ -56,7 +56,7 @@ export function VerdictBar({ review, item, act, onPrevious, onNext, checkpoint, 
         <span className="ml-auto flex min-w-0 items-center gap-2">
           <ApprovalHint side="top" label={settled ? "This review is settled. Bring it back to change your verdict." : approved ? "Take back approval" : "Approve this item"} data-verdict-settled={settled || undefined}>
             <Button variant="outline" aria-label={approved ? "Undo approval" : "Approve item"} aria-pressed={approved} disabled={settled}
-              onClick={() => void act({ kind: approved ? "unapprove" : "approve", item: item.id })}
+              onClick={() => void act({ kind: approved ? "unapprove" : "approve", item: item.id, expected: item.decisionToken })}
               {...(approved ? { "data-approved": "" } : { "data-approve": "" })}>
               <Check aria-hidden />
               <span className="@max-sm:sr-only">{approved ? "Approved" : "Approve"}</span>

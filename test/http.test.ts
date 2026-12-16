@@ -7104,3 +7104,86 @@ describe("a thread T3 gave a worktree it did not ask for", () => {
     expect([heard, ctx.bridge.started.length]).toEqual([[], 3]);
   });
 });
+
+describe("versioned review decisions", () => {
+  const path = "src/app.ts";
+
+  it("refuses a click for obsolete code, including before a UI refresh", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const item = await itemView(ctx, id, "app-constants");
+    const file = (await view(ctx, id)).files.find((file) => file.path === path)!;
+    expect(item.decisionToken).toMatch(/^[a-f0-9]{64}$/);
+    ctx.repo.write(path, "export const b = 77;\n");
+    ctx.repo.commit("someone edited the displayed code");
+    expect((await refused(ctx, id, { kind: "approve", item: item.id, expected: item.decisionToken })).message).toMatch(/changed/i);
+    expect((await bad(ui(ctx, "POST", "/v1/ui/reviews/" + id + "/workspace", { kind: "file", path, value: "all", fingerprint: file.fingerprint }))).message).toMatch(/changed/i);
+    expect((await itemView(ctx, id, item.id)).approval.state).toBe("none");
+    expect(rows(ctx, "SELECT * FROM review_decision")).toEqual([]);
+  });
+
+  it("commits just the inspected file, retains unrelated staged work and revokes affected approvals", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const base = "/v1/ui/reviews/" + id;
+    const item = await itemView(ctx, id, "app-constants");
+    const accepted = await act(ctx, id, { kind: "approve", item: item.id, expected: item.decisionToken });
+    const file = accepted.files.find((file) => file.path === path)!;
+    expect(file.coverage).toMatchObject({ approved: false, unmapped: true }); // Named without line evidence.
+    const fingerprint = file.fingerprint;
+    await good(ui(ctx, "POST", base + "/workspace", { kind: "file", path, value: "all", fingerprint }));
+    const { text, revision } = await good(ui<{ text: string; revision: string }>(ctx, "POST", base + "/source", { path, fingerprint }));
+    const root = ctx.repo.root;
+    ctx.repo.write("docs/notes.md", "Local staged note\n");
+    git(root, "add", "--", "docs/notes.md");
+    ctx.repo.write("other.md", "Untracked\n");
+    const edited = text.replace("b = 20", "b = 21");
+    const { sha } = await good(ui<{ sha: string }>(ctx, "POST", base + "/source/commit", { path, revision, text: edited }));
+    expect(sha).toEqual(ctx.repo.sha("HEAD"));
+    expect(git(root, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD")).toEqual(path);
+    expect(git(root, "diff", "--cached", "--name-only")).toEqual("docs/notes.md");
+    expect(readFileSync(join(root, "other.md"), "utf8")).toEqual("Untracked\n");
+    expect(readFileSync(join(root, path), "utf8")).toBe(edited);
+    const after = await view(ctx, id);
+    expect(after.items.find((i) => i.id === item.id)?.approval.state).toBe("stale");
+    expect(after.files.find((file) => file.path === path)?.coverage).toMatchObject({ approved: false, changed: true, covered: 1 });
+    expect((await bad(ui(ctx, "POST", base + "/source/commit", { path, revision, text }))).message).toMatch(/changed/);
+    expect(ctx.repo.sha("HEAD")).toBe(sha);
+  });
+
+  it("denies the agent token, out of scope paths and dirty or intervening writes", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const endpoint = "/v1/ui/reviews/" + id + "/source";
+    const fingerprint = (await view(ctx, id)).files.find((file) => file.path === path)!.fingerprint;
+    expect((await bad(agent(ctx, "POST", endpoint, { path, fingerprint }))).status).toBeGreaterThanOrEqual(400);
+    for (const name of ["../.git/config", "docs/notes.md", "legacy.txt", ":(glob)**"]) {
+      expect((await bad(ui(ctx, "POST", endpoint, { path: name, fingerprint }))).code).toBe("invalid_action");
+    }
+    const { revision } = await good(ui<{ revision: string }>(ctx, "POST", endpoint, { path, fingerprint }));
+    const before = ctx.repo.sha("HEAD");
+    ctx.repo.write(path, "external edit\n");
+    const save = () => ui(ctx, "POST", endpoint + "/commit", { path, text: "my edit\n", revision });
+    expect((await bad(save())).message).toMatch(/local changes/);
+    expect(ctx.repo.sha("HEAD")).toEqual(before);
+    expect(readFileSync(join(ctx.repo.root, path), "utf8")).toEqual("external edit\n");
+    const head = ctx.repo.commit("external edit");
+    expect((await bad(save())).message).toMatch(/changed/);
+    expect(ctx.repo.sha("HEAD")).toEqual(head);
+  });
+
+  it("saves private state field by field and ignores stale keepalive values from another window", async () => {
+    const ctx = await setup();
+    const author = "5a000000-0000-4000-8000-0000000000aa" as ThreadId;
+    const id = await seeded(ctx, author);
+    const other = await seeded(ctx);
+    const endpoint = (review: ReviewId) => "/v1/ui/reviews/" + review + "/navigation";
+    await good(ui(ctx, "POST", endpoint(id), { _writtenAt: 40, page: "new", draft: "PRIVATE READING DRAFT" }));
+    await good(ui(ctx, "POST", endpoint(id), { _writtenAt: 20, page: "old", editor: "src/app.ts" }));
+    expect(await good(ui(ctx, "GET", endpoint(id)))).toEqual({ page: "new", draft: "PRIVATE READING DRAFT", editor: "src/app.ts" });
+    expect(await good(ui(ctx, "GET", endpoint(other)))).toEqual({});
+    expect((await bad(agent(ctx, "GET", endpoint(id)))).status).toBeGreaterThanOrEqual(400);
+    expect(JSON.stringify(await contextOf(ctx, id, author))).not.toContain("PRIVATE READING DRAFT");
+    expect((await bad(ui(ctx, "POST", endpoint(id), { _writtenAt: 9999999999999999, page: "bad" }))).code).toBe("usage");
+  });
+});
