@@ -1,4 +1,5 @@
 // From the built app root: node scripts/verify/learning.mjs [output-directory]
+import { capturePrivate } from "../lib/privateCapture.mjs";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -59,8 +60,8 @@ async function shot(name, label) {
     await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
   });
   const file = "learning-" + name + ".png";
-  await page.screenshot({ path: join(output, file), animations: "disabled", mask: [page.getByText(sensitive)] });
-  files.push({ file, label, ...page.viewportSize(), theme: "light", reduced: true });
+  const masked = await capturePrivate(page, { path: join(output, file) });
+  files.push({ file, masked, label, ...page.viewportSize(), theme: "light", reduced: true });
 }
 
 async function openItem() {

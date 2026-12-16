@@ -1,5 +1,6 @@
 // After npm run build: node scripts/verify/migration.mjs [output-directory]
 // Uses Playwright Chromium, Git and POSIX sh for the two offline provider executables.
+import { capturePrivate } from "../lib/privateCapture.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
@@ -57,17 +58,8 @@ async function shot(name, label) {
     await document.fonts.ready;
     await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
   });
-  await page.screenshot({
-    path: join(output, file), animations: "disabled", maskColor: "#CBD2DA",
-    // Redact in place on the reading surface so a mask behind a modal cannot obscure its contents.
-    style: "[data-item-written] { visibility: hidden !important } [data-comparison-revision] .font-mono { color: transparent !important; background: #CBD2DA !important }",
-    mask: [
-      find("[data-repo-path], [data-plan-url], [data-checkout] > p.font-mono"),
-      page.getByText(/\b[0-9a-f]{8,}\b|\br_[a-z0-9]+\b|\b[\w-]{32,}\b|\/Users\/|\/private\/|\/var\/folders\/|\/tmp\/|\/home\/|https?:\/\/|#\d+|Linked work · \d+|thread \d+/i)
-        .and(find(":not([data-item-written], [data-comparison-revision] *)")).filter({ visible: true }),
-    ],
-  });
-  report.files.push({ file, label, ...page.viewportSize(), theme: "light", reduced: true });
+  const masked = await capturePrivate(page, { path: join(output, file) }, { extra: ["https?://[^\\s]+"] });
+  report.files.push({ file, masked, label, ...page.viewportSize(), theme: "light", reduced: true });
   save();
 }
 
@@ -129,6 +121,48 @@ async function inspect(action, url) {
   await wait('[data-inspection="ready"]');
   check("Preview uses the exact local base, merge base and tip", plan.base.sha === fixture.base && plan.mergeBase === fixture.base && plan.tip.sha === fixture.tip);
   return plan;
+}
+
+// Begin from a fresh New review dialog. No platform tokens are used: the process
+// can run only Git and the synthetic gh/az fixtures created in setup().
+async function startPR(provider, url, sequence) {
+  stage = "Start " + provider + " from its comparison preview";
+  await find("[data-new-review]").first().click();
+  if((await find('[data-plan-source="pr"]').getAttribute("aria-pressed"))!=="true") await click('[data-plan-source="pr"]');
+  await find("[data-repo-path]").fill(fixture.repo);
+  const plan = await inspect(() => find("[data-plan-url]").fill(url), url);
+  await contains("[data-plan-pr]", provider);
+  await wait('[data-plan-ownership="peer"][aria-pressed=true]');
+  const title = provider + " linked checkout";
+  await find("[data-review-title-field]").fill(title);
+  const [response] = await Promise.all([
+    page.waitForResponse((r) => r.url().endsWith("/v1/ui/plans/create")),
+    click("[data-new-review-start]"),
+  ]);
+  const id = data(await response.json()).review;
+  const sent = response.request().postDataJSON();
+  check(provider + " starts its previewed comparison in peer mode",
+    sent.input.url === url && sent.token === plan.token && sent.ownership === "peer");
+  await reads(async () => bridge.started.length, sequence, stage);
+  const { message, cwd, agent, thread, worktree } = bridge.started.at(-1);
+  const review = data(await server.service.view(id));
+  check(provider + " created the correct review and comparison",
+    review.git.kind === "ok" && review.git.baseSha === fixture.base && review.git.tipSha === fixture.tip
+    && review.git.mergeBase === plan.mergeBase && review.review.title === title && review.ownership === "peer");
+  check(provider + " writer uses the selected checkout, approval mode and pull request", cwd === fixture.repo
+    && worktree === null && agent.model === "scripted-writer" && agent.access === "ask"
+    && message.includes(plan.source.url) && message.includes(fixture.base) && message.includes(fixture.tip)
+    && message.includes("uncommitted work") && !dirty.test(message));
+  check(provider + " writer is independent", new Set(bridge.started.map(s => s.thread)).size, sequence);
+  const files = author(id, fixture, plan.chapters, message, false);
+  const result = data(await server.service.commit(id, { thread, files, note: null }));
+  bridge.finish(thread);
+  await server.service.pollAsks();
+  await server.service.idle();
+  check(provider + " writer submitted the 304-file review", result.created.length, 304);
+  await contains("[data-guide-purpose]", purpose);
+  await shot(provider === "GitHub" ? "github-start" : "azure-start", "Synthetic " + provider + " pull request after its independent writer submitted the migration review");
+  await click("[data-back]");
 }
 
 async function previewPR(provider, url, state, checks) {
@@ -249,8 +283,11 @@ try {
   await click("[data-back]");
   const id = await generate(false);
   await readReview(ui, id);
+  await click("[data-review-panel-head] [data-back]");
+  await startPR("GitHub", GITHUB + "/pull/12", 3);
+  await startPR("Azure DevOps", AZURE + "/pullrequest/34", 4);
   check("The original refs, staged, unstaged and untracked work survive", fixture.unchanged());
-  check("Only two scripted writers started", bridge.started.length, 2);
+  check("Two local and two pull request writers started", bridge.started.length, 4);
   check("Renderer errors and external requests", [report.rendererErrors, report.externalRequests], [0, 0]);
   report.status = "passed";
 } catch (error) {

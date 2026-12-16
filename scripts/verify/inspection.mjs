@@ -1,4 +1,5 @@
 /** Offline regression for the built editor, dependency decisions and history. Optional output folder for screenshots. */
+import { capturePrivate } from "../lib/privateCapture.mjs";
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -37,8 +38,8 @@ const shot = async (name, label) => {
     await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
   });
   const file = "inspect-" + name + ".png";
-  await page.screenshot({ path: join(output, file), animations: "disabled" });
-  files.push({ file, label, ...page.viewportSize(), theme: "light", reduced: true });
+  const masked = await capturePrivate(page, { path: join(output, file) });
+  files.push({ file, masked, label, ...page.viewportSize(), theme: "light", reduced: true });
 };
 
 function prepare() {
