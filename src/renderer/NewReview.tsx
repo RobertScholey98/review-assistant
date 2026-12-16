@@ -244,7 +244,7 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, privateRun
               } />
               <PopoverContent size="lg" side="top" align="start">
                 <PopoverHeader heading="Review writer" />
-                <WriterFields scope="plan" agent={agent} choose={choose} defaults={defaults} ownership={ownership} />
+                <WriterFields api={api} scope="plan" agent={agent} choose={choose} defaults={defaults} ownership={ownership} />
               </PopoverContent>
             </Popover>
           )}

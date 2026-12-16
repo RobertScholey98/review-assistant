@@ -5,10 +5,10 @@ import { Button } from "@/components/ui/button";
 import type { Excerpt, ReviewView, Shot, Steps, StoredImage, TestRef } from "../core/types";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
-import { lineDiff } from "./diff";
 import { SectionDives } from "./Dives";
 import { Absent, BlobImage, Lines, PageSection, PathText, Prose } from "./page";
-import { CodeSample } from "./document/CodeSample";
+import { CodeSample, UnifiedSample } from "./document/CodeSample";
+import { citationLine, excerptRows } from "./document/excerpt";
 import { LONG_LIST, References } from "./document/References";
 import { folder } from "./document/referenceIndex";
 import { strings } from "./navigation/state";
@@ -84,24 +84,26 @@ function shortExample(row: FileRow) {
   return [before, after].every(side => side === null || (side.length <= 240 && side.split("\n").length <= 3));
 }
 
-function LineLink({ excerpt: x, links }: { excerpt: Excerpt; links?: Sources }) {
-  const line = links?.line(x);
+function LineLink({ excerpt: x, rows, links }: { excerpt: Excerpt; rows: ReturnType<typeof excerptRows>; links?: Sources }) {
+  const line = citationLine(rows, links?.line(x));
   return line && links ? <Button variant="ghost" size="xs" onClick={(e) => links.open(x.file, e.currentTarget, line)}
     aria-label={"Open " + x.file + " at line " + line} data-excerpt-location={line}>Line {line}<ArrowUpRight aria-hidden /></Button> : null;
 }
 
-function ExcerptBlock({ excerpt: x, links, compact }: { excerpt: Excerpt; links?: Sources; compact: boolean }) {
-  const [keptBefore, keptAfter] = useMemo(() => (x.before !== null && x.after !== null ? lineDiff(x.before.split("\n"), x.after.split("\n")) : [null, null]), [x.before, x.after]);
+function ExcerptBlock({ excerpt: x, links, compact, rows }: {
+  excerpt: Excerpt; links?: Sources; compact: boolean; rows: ReturnType<typeof excerptRows>;
+}) {
   return (
     <div className="grid min-w-0 gap-2" data-excerpt={x.file}>
       {!compact && <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-        <p className="min-w-0 text-base/relaxed wrap-anywhere"><Prose text={x.caption} /></p>
-        <LineLink excerpt={x} links={links} />
+        {x.caption && <p className="min-w-0 text-base/relaxed wrap-anywhere"><Prose text={x.caption} /></p>}
+        <LineLink excerpt={x} rows={rows} links={links} />
       </div>}
-      <div className="grid min-w-0 overflow-hidden rounded-md bg-muted">
-        {x.before !== null && <CodeSample side="Before" path={x.file} text={x.before} kept={keptBefore} />}
-        {x.after !== null && <CodeSample side="After" path={x.file} text={x.after} kept={keptAfter} />}
-      </div>
+      {!rows.length ? <p className="text-sm text-fg-muted" data-no-dive>No code supplied for this example.</p> :
+        <div className="grid min-w-0 overflow-hidden rounded-md bg-muted py-1.5">
+          {x.before && x.after ? <UnifiedSample path={x.file} rows={rows} />
+            : <CodeSample side={x.before ? "Before" : "After"} path={x.file} text={x.before || x.after!} kept={null} />}
+        </div>}
     </div>
   );
 }
@@ -110,11 +112,11 @@ function TestBlock({ test: t, index }: { test: TestRef; index: number }) {
   return (
     <div className="grid min-w-0 gap-1" data-test={index}>
       <span className="flex min-w-0 items-start gap-2 text-base">
-        <Tag>{t.kind ?? "test"}</Tag>
+        <Tag>{t.kind ? "Cited · " + t.kind : "Cited test"}</Tag>
         <span className="min-w-0 wrap-anywhere">{t.name}</span>
       </span>
       <span className="text-base text-fg-muted wrap-anywhere">
-        <Prose text={t.proves} />
+        {t.proves.trim() ? <Prose text={t.proves} /> : <span data-no-dive>What this test checks wasn’t recorded.</span>}
       </span>
       {t.mutation !== null && (
         <span className="text-xs text-fg-muted wrap-anywhere">
@@ -172,6 +174,7 @@ function StepsList({ steps }: { steps: Steps }) {
  */
 function FileLine({ row, compact, gitLine, open, onOpen, viewing, onDiff, links }: { links?: Sources; row: FileRow; compact: boolean; gitLine: boolean; open: boolean; onOpen: (open: boolean) => void; viewing: boolean; onDiff: (path: string, from: HTMLElement) => void }) {
   const opens = row.excerpts.length + row.tests.length > 0;
+  const examples = useMemo(() => open ? row.excerpts.map(excerptRows) : [], [open, row.excerpts]);
   const single = compact ? row.excerpts[0] : undefined;
   const available = links?.available.includes(row.path);
   const body = useId();
@@ -199,7 +202,7 @@ function FileLine({ row, compact, gitLine, open, onOpen, viewing, onDiff, links 
         <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1" data-file-aside>
           {row.change !== null ? <Lines change={row.change} /> : available ? <span className="text-xs text-fg-muted">Unchanged</span> : row.listed && gitLine && <span className="shrink-0 text-xs text-fg-muted">No longer changed</span>}
           {row.shownBy && !open && <span className="text-xs text-fg-muted">{row.shownBy}</span>}
-          {single && open && <LineLink excerpt={single} links={links} />}
+          {single && open && <LineLink excerpt={single} rows={examples[0]!} links={links} />}
           {(row.change !== null || available) && (
             <Button size="xs" aria-pressed={viewing} aria-label={`Full file for ${row.path}`} onClick={(e) => {
               if (links && !row.change && !viewing) links.open(row.path, e.currentTarget);
@@ -220,7 +223,7 @@ function FileLine({ row, compact, gitLine, open, onOpen, viewing, onDiff, links 
           {row.excerpts.length > 0 && (
             <div className="grid min-w-0 gap-4" {...sectionAttr("excerpts")}>
               {row.excerpts.map((x, i) => (
-                <ExcerptBlock key={i} excerpt={x} compact={x === single} links={links} />
+                <ExcerptBlock key={i} excerpt={x} rows={examples[i]!} compact={x === single} links={links} />
               ))}
             </div>
           )}
@@ -353,7 +356,7 @@ export function Evidence({
                 key={row.path}
                 row={row}
                 links={links}
-                compact={row.excerpts.length === 1 && introductoryText.includes(row.excerpts[0]!.caption)}
+                compact={row.excerpts.length === 1 && (!row.excerpts[0]!.caption || introductoryText.includes(row.excerpts[0]!.caption))}
                 gitLine={review.git.kind === "ok"}
                 open={open.has(row.path)}
                 onOpen={(next) => expand(row.path, next)}

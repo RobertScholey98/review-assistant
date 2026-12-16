@@ -1,6 +1,7 @@
 import { ArrowUpRight, BookOpen } from "lucide-react";
 import { useCallback, useContext, useRef, useState } from "react";
 import { Dialog, DialogContent, DialogHeader } from "@/components/ui/dialog";
+import { Popover, PopoverContent, PopoverHeader, PopoverTrigger } from "@/components/ui/popover";
 import { PageHeader } from "@/components/ui/page-header";
 import type { ItemId, ReviewView } from "../../core/types";
 import { plainProse } from "../../core/voice";
@@ -15,11 +16,22 @@ import { explainersFor, explainerTop, restoreExplainer } from "./explainerState"
 
 export function Revision({ review }: { review: ReviewView }) {
   if (review.git.kind !== "ok") return null;
-  const { mergeBase, tipSha } = review.git;
+  const { mergeBase, tipSha, baseSha } = review.git;
   return (
-    <span data-comparison-revision={tipSha} className="text-xs text-fg-muted">
-      Git diff <span className="font-mono">{mergeBase.slice(0, 8)}..{tipSha.slice(0, 8)}</span>
-    </span>
+    <Popover>
+      <PopoverTrigger type="button" data-comparison-revision={tipSha}
+        className="rounded-sm text-left text-xs text-fg-muted underline decoration-dotted underline-offset-4 outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring">
+        Current diff <span className="font-mono">{mergeBase.slice(0, 8)}..{tipSha.slice(0, 8)}</span>
+      </PopoverTrigger>
+      <PopoverContent size="lg" align="start" data-no-dive>
+        <PopoverHeader heading="Current Git comparison" description="The diff runs from the merge base to the tip." />
+        <dl className="grid min-w-0 gap-2 text-xs">
+          {Object.entries({ Tip: tipSha, "Merge base": mergeBase, Base: baseSha }).map(([name, sha]) => (
+            <div key={name}><dt className="text-fg-muted">{name}</dt><dd className="font-mono wrap-anywhere select-text">{sha}</dd></div>
+          ))}
+        </dl>
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -28,12 +40,15 @@ export function GuideIntro({ review, onItem, memory }: {
 }) {
   const reading = useContext(ReadingContext);
   const guide = review.guide;
-  if (!guide) return null;
+  if (!guide) return review.privateRuntime && review.items.length > 0
+    ? <p className="text-sm text-fg-muted" data-guide-missing>The writer hasn’t supplied an overview. Start with the items below.</p>
+    : null;
   const { attentionItems } = guide as typeof guide & { attentionItems?: readonly ItemId[] };
   const items = new Map(review.items.map(item => [item.id, item]));
   const targets = [...new Set(attentionItems)].flatMap(id => items.get(id) ?? []);
   return (
     <div className="grid min-w-0 gap-4 wrap-anywhere" data-section="guide">
+      {review.privateRuntime && <h2 className="text-sm font-medium text-fg-muted">Writer’s overview</h2>}
       <p className="max-w-measure text-lg/relaxed" data-guide-purpose><Prose text={guide.purpose} /></p>
       {guide.approach && guide.approach !== guide.purpose && <p className="max-w-measure text-lg/relaxed" data-guide-approach><Prose text={guide.approach} /></p>}
       {(guide.attention || targets.length > 0) && (
