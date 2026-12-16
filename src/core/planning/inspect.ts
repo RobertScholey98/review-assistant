@@ -8,15 +8,18 @@ import { resolve } from "node:path";
 import { Git, type Repo, type Worktree } from "../git";
 import { plainLines } from "../handoff";
 import { fail, ok, REF_PATTERN, type Failure, type FileChange, type Result } from "../types";
-import { ADAPTERS, hostToolRunner } from "./adapters";
-import { analyse, canRead, humanise, listed, SHARED_BY } from "./analysis";
+import { ADAPTERS } from "./adapters";
+import { analyse, canRead, goneFrom, humanise, leftBehind, listed, SHARED_BY, type AnalysisInput } from "./analysis";
 import { companions } from "./csharp";
+import { hostToolRunner } from "./hostTool";
 import { GitReadError, PlanningGit, SHA, type CommitWords } from "./repository";
 import type { Plan, PlanCheckout, PlanClaim, PlanInput, PlanNote, PlanOptions, PlanRef, PlanSource, PullRequestDetails, PullRequestLocator, SourceAdapter, SourceComment } from "./types";
 
 const TITLE_MAX = 120;
 /** Unchanged C# files read for the types they declare. */
 const COMPANIONS_MAX = 300;
+/** Unchanged files read for what they still use of something the change removed. With more to read, nothing is said of it. */
+const OUTSIDE_MAX = 1500;
 const COMMITS_READ = 200;
 const COMMITS_QUOTED = 20;
 const CLAIM_MAX = { description: 8000, commit: 600, conversation: 800, "linked-work": 2000 } as const;
@@ -142,7 +145,7 @@ async function pullRequestSides(scope: Scope, input: PlanInput, options: PlanOpt
     const known = identities.flatMap((r) => (r.repository === null ? [] : [`${r.name} is ${r.repository}`]));
     return fail("usage", `This checkout isn't a clone of ${pr.repository}${known.length === 0 ? ": none of its remotes names a repository there" : `: ${known.join(", ")}`}. Choose a local clone of ${pr.repository}.`);
   }
-  const run = options.runTool ?? hostToolRunner([scope.repo.root, scope.repo.gitDir, scope.path, ...scope.worktrees.map((tree) => tree.path)]);
+  const run = options.runTool ?? hostToolRunner([scope.repo.root, scope.repo.gitDir, scope.path, ...scope.worktrees.map((tree) => tree.path)], options.installs);
   const details = await adapter.read(pr, run);
   if (!details.ok) return details;
   const first = details.data;
@@ -263,7 +266,7 @@ async function planOf(scope: Scope, sides: Sides): Promise<Result<Plan>> {
   if (files.length === 0) return fail("invalid_action", mergeBase === tip.sha ? `${named(base.ref)} already has everything on ${named(tip.ref)}, so there is nothing to review. Check that your work is committed and that the two sides are the right way round.` : `${named(tip.ref)} changes no file against ${named(base.ref)}, so there is nothing to review.`);
 
   const commits = await read.commits(path, mergeBase, tip.sha, COMMITS_READ);
-  const claims = [...sides.claims, ...quotedCommits(commits).flatMap((c) => claim("commit", c.author, commitWords(c), null))];
+  const claims = [...sides.claims, ...quotedCommits(commits).flatMap((c) => claim("commit", c.author, commitWords(c), null).map((words) => ({ ...words, sha: c.sha })))];
   const { analysis, unread } = await analysed(path, mergeBase, tip.sha, files, claims);
 
   const changed = new Set(files.flatMap((file) => (file.from === null ? [file.path] : [file.path, file.from])));
@@ -336,7 +339,20 @@ async function analysed(path: string, from: string, to: string, files: readonly 
     const found = near.length === 0 ? new Map<string, string>() : (await read.texts(path, near.map(([, blob]) => blob))).texts;
     return { paths, texts: own, around: new Map(near.flatMap(([name, blob]) => (found.has(blob) ? [[name, found.get(blob)!] as const] : []))) };
   };
-  return { unread: partial ? unread : 0, analysis: analyse({ files, baseSha: from, tipSha: to, claims, before: await side(before, old), after: await side(after, current) }) };
+  const input: AnalysisInput = { files, baseSha: from, tipSha: to, claims, before: await side(before, old), after: await side(after, current), edits: await read.edits(path, from, to) };
+  const { facts: [first, ...facts], ...analysis } = analyse(input);
+  return { unread: partial ? unread : 0, analysis: { ...analysis, facts: [first!, ...(await stillUsed(path, after, input)), ...facts] } };
+}
+
+/** Where files the change leaves alone still use something it removed, which no diff shows. */
+async function stillUsed(path: string, tree: ReadonlyMap<string, string>, input: AnalysisInput) {
+  const { gone, words } = goneFrom(input);
+  if (words.length === 0 || words.length > OUTSIDE_MAX) return [];
+  const changed = new Set(input.files.map((file) => file.path));
+  const near = (await read.holding(path, input.tipSha, words))?.filter((name) => canRead(name) && !changed.has(name) && tree.has(name)) ?? [];
+  if (near.length === 0 || near.length > OUTSIDE_MAX) return [];
+  const { texts } = await read.texts(path, near.map((name) => tree.get(name)!));
+  return leftBehind(input, gone, new Map(near.flatMap((name) => (texts.has(tree.get(name)!) ? [[name, texts.get(tree.get(name)!)!] as const] : []))));
 }
 
 const holds = (at: { readonly branch: string | null; readonly head: string | null }, tip: PlanRef): boolean => (tip.kind === "branch" ? at.branch === tip.ref : at.head === tip.sha);

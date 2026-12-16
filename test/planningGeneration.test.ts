@@ -82,6 +82,14 @@ describe("planning a migration of 300 screens", () => {
     for (const path of move?.evidence.paths ?? []) expect(git(repo.root, "show", `${plan.tip.sha}:${path}`)).not.toContain("formStore");
   });
 
+  it("finds the one screen whose edit does more than the others, and names the file to read first", () => {
+    expect(plan.sameEdits?.map((same) => [same.files.length, same.files.includes(BEHAVIOUR)])).toEqual([[297, false]]);
+    expect(plan.facts.find((f) => f.id.startsWith("edit-differs:"))?.evidence).toEqual({ sha: plan.tip.sha, paths: [BEHAVIOUR], total: 1 });
+    const message = generationMessage(plan, { kind: "skip" });
+    expect(message).toContain("Read the shared code and src/screens/alerts/AlertsScreen00.tsx first");
+    for (const path of [BEHAVIOUR, UNEXPLAINED_EXCEPTION, EXPLAINED_EXCEPTION]) expect(message).toContain(`29 make the edit in src/screens/alerts/AlertsScreen00.tsx. Of the files listed together, not ${path}\n`);
+  });
+
   it("asks only what the evidence leaves open, and not what a commit explains", () => {
     expect(plan.questions.map((q) => [q.id, q.paths])).toEqual([
       [`exception:${FORM}`, [UNEXPLAINED_EXCEPTION]],

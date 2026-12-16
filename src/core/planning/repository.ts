@@ -115,6 +115,21 @@ export function parseStatus(out: string): Omit<Uncommitted, "overlapping"> & { r
   return { ...count, clean: all.length + count.untracked === 0, paths: all.slice(0, UNCOMMITTED_SHOWN), all };
 }
 
+/**
+ * `diff --unified=0`, with `a/` and `b/` before the names: each changed file's edits by its path at the tip, one string of
+ * removed and added lines for each. A file whose name git has to quote is left out, as is one with no lines to show.
+ */
+export function parseEdits(out: string): Map<string, readonly string[]> {
+  // Only a header starts a line with either mark, since a line of a file follows its own `+`, `-` or space.
+  return new Map(
+    `\n${out}`.split("\ndiff --git ").slice(1).flatMap((part) => {
+      const [head = "", ...hunks] = part.split("\n@@ ");
+      const path = /\n\+\+\+ b\/([^\n]*?)\t?$/.exec(head)?.[1];
+      return path === undefined || hunks.length === 0 ? [] : [[path, hunks.map((hunk) => hunk.slice(hunk.indexOf("\n") + 1).replace(/\n$/, ""))] as const];
+    }),
+  );
+}
+
 export type CommitWords = { readonly sha: string; readonly author: string; readonly subject: string; readonly body: string };
 export type Tree = ReadonlyMap<string, string>;
 
@@ -162,6 +177,20 @@ export class PlanningGit {
     const out = textOf(await run(repo, ["diff", "--raw", "--numstat", "-z", "-M", "--no-ext-diff", "--no-textconv", from, to]));
     if (out === null) throw new GitReadError("Git couldn't compare the two sides from this clone alone. If it is a partial clone, fetch the files of both commits and try again.");
     return parseChanges(out);
+  }
+
+  /** What each changed file's edits say, as git shows them. Empty when there is more than one read may hold. */
+  async edits(repo: string, from: string, to: string): Promise<ReadonlyMap<string, readonly string[]>> {
+    const out = textOf(await run(repo, ["diff", "--unified=0", "--inter-hunk-context=0", "-M", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", from, to]));
+    return out === null ? new Map() : parseEdits(out);
+  }
+
+  /** The files at a commit that hold any of `words` whole, or null when git can't say. */
+  async holding(repo: string, commit: string, words: readonly string[]): Promise<readonly string[] | null> {
+    const found = await run(repo, ["grep", "-l", "-z", "-I", "-w", "-F", "--no-color", "--no-textconv", "--no-recurse-submodules", "--full-name", ...words.flatMap((word) => ["-e", word]), commit, "--", ":/"]);
+    if (found.code === 1) return [];
+    // Each name follows the commit it was read at.
+    return textOf(found)?.split("\0").flatMap((name) => (name === "" ? [] : [name.slice(commit.length + 1)])) ?? null;
   }
 
   async commitCount(repo: string, from: string, to: string): Promise<number> {
