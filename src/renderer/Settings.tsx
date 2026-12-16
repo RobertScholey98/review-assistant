@@ -44,6 +44,16 @@ const SHORTCUTS: readonly { readonly keys: string; readonly title: string; reado
   { keys: "Esc", title: "Close the panel", description: "Close the screenshot and diff panel, or a dialog." },
 ];
 
+const PRIVATE_SHORTCUTS: typeof SHORTCUTS = [
+  ...SHORTCUTS.slice(0, 5),
+  { keys: "Alt+←", title: "Back", description: "Return to your previous place in the review." },
+  { keys: "C", title: "Comment", description: "Start a conversation about the selection or the open item." },
+  { keys: "D", title: "Learn", description: "Explain the selected passage." },
+  { keys: "Ctrl+Enter", title: "Send", description: "Submit a question or add a change to the pending batch." },
+  { keys: "Alt+Enter", title: "Ask read-only", description: "Send a question without granting access to edit files." },
+  ...SHORTCUTS.slice(9),
+];
+
 function folderButton(folder: Openable, label = "Open") {
   return (
     <Button nativeButton={false} render={<a href={openFolderPath(folder)} target="_blank" rel="noreferrer" />} data-open-folder={folder}>
@@ -149,6 +159,25 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
           ),
         },
         {
+          id: "textSize",
+          title: "Text size",
+          description: "Enlarge the review, code and controls.",
+          control: (
+            <Segmented
+              aria-label="Text size"
+              fit
+              itemData="textSize"
+              value={s.textSize ?? "standard"}
+              onValueChange={(v) => setting("textSize", v)}
+              options={[
+                { value: "standard", label: "100%" },
+                { value: "medium", label: "110%" },
+                { value: "large", label: "125%" },
+              ]}
+            />
+          ),
+        },
+        {
           id: "palette",
           title: "Colours",
           description: "The colours the app is drawn in.",
@@ -190,8 +219,8 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
         },
         {
           id: "diffLayout",
-          title: "Diff layout",
-          description: "How a file's diff opens in the panel. A narrow panel is unified whichever you choose.",
+          title: "Starting layout",
+          description: "New reviews start here. Each review remembers your last layout. Line references open with the full source.",
           control: (
             <Segmented
               aria-label="Diff layout"
@@ -200,8 +229,9 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
               value={prefs.diff.layout}
               onValueChange={(layout) => save({ diff: { ...prefs.diff, layout } })}
               options={[
+                { value: "file", label: "Full file" },
+                { value: "unified", label: "Diff" },
                 { value: "split", label: "Side by side" },
-                { value: "unified", label: "Unified" },
               ]}
             />
           ),
@@ -212,9 +242,23 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
       id: "agent",
       label: "Agent",
       icon: Bot,
-      heading: "The /use-review skill",
-      rows:
-        about?.skill === null
+      heading: about?.privateRuntime ? "Agents" : "The /use-review skill",
+      rows: [
+        ...(about?.privateRuntime ? [{
+          id: "textProvider",
+          title: "Short writing tasks",
+          description: "Use Terra for Codex or Sonnet for Claude at low effort for Learn suggestions and share drafts. Follow review uses the review writer’s provider.",
+          control: (
+            <Segmented aria-label="Short writing tasks" itemData="text-provider" fit="content"
+              value={s.textProvider ?? "review"} onValueChange={(provider) => setting("textProvider", provider)}
+              options={[
+                { value: "review", label: "Follow review" },
+                { value: "codex", label: "Terra" },
+                { value: "claudeAgent", label: "Sonnet" },
+              ]} />
+          ),
+        }] : []),
+        ...(about?.skill === null
           ? [
               {
                 id: "skill",
@@ -244,7 +288,8 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
                   </>
                 ),
               },
-            ],
+            ]),
+      ],
     },
     {
       id: "files",
@@ -312,7 +357,7 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
       label: "Shortcuts",
       icon: Keyboard,
       heading: "Keyboard shortcuts",
-      rows: SHORTCUTS.map((k) => ({ id: `key-${k.title}`, title: k.title, description: k.description, control: <Kbd>{k.keys}</Kbd> })),
+      rows: (about?.privateRuntime ? PRIVATE_SHORTCUTS : SHORTCUTS).map((k) => ({ id: `key-${k.title}`, title: k.title, description: k.description, control: <Kbd>{k.keys}</Kbd> })),
     },
   ];
 }

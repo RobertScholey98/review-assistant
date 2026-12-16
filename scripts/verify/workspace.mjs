@@ -27,6 +27,7 @@ async function open() {
   await card.or(find("[data-review-panel-head]")).first().waitFor();
   if (await card.isVisible()) await card.click();
   await find("[data-review-panel-head]").waitFor();
+  await find("[data-chapter-label]").waitFor();
   for (const label of await page.locator("[data-chapter-label]").all()) {
     if ((await label.getAttribute("aria-expanded")) !== "true") await label.click();
     if (await find('[data-item-row="colour-tokens"]').count()) break;
@@ -88,6 +89,8 @@ try {
   await find('[data-approve-block][aria-pressed="true"]').waitFor();
   await click("[data-approve-file]");
   await find('[data-approve-file][aria-pressed="true"]').waitFor();
+  const accepted = await page.locator('[data-approve-block][aria-pressed="true"]').count();
+  assert.ok(accepted > 0);
   await page.keyboard.press("Escape");
   await click('[data-item-row="spinner-busy-state"]');
   await find('[data-item-page="spinner-busy-state"]').waitFor();
@@ -107,7 +110,8 @@ try {
   await page.getByRole("button", { name: file, exact: true }).click();
   await find('[data-approve-file][aria-pressed="false"]').waitFor();
   await page.getByText("This file changed. Review it again.", { exact: true }).waitFor();
-  assert.equal(await page.locator('[data-approve-block][aria-pressed="true"]').count(), 0);
+  assert.equal(await page.locator('[data-approve-block][aria-pressed="true"]').count(), accepted);
+  assert.equal(await page.locator('[data-approve-block][aria-pressed="false"]').count(), 1);
   assert.deepEqual(errors, []);
   console.log("Review workspace passed");
 } catch (e) {

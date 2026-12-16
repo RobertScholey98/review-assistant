@@ -1,0 +1,51 @@
+/* Keep Close at the end of the file name row when the layout switch needs a row of its own. */
+[data-viewer="diff"] [data-viewer-head] {
+  container-type: inline-size;
+}
+@container (max-width: 700px) {
+  [data-file-layouts] {
+    order: 1;
+    flex-basis: 100%;
+  }
+}
+
+/* Give sticky controls the entire horizontal track to travel on while their contents
+   stay within the visible pane. The code grid can be wider than the pane. */
+[data-inspection="split"] {
+  min-width: var(--spacing-dialog);
+}
+[data-inspection] > [data-no-dive] {
+  width: 100cqi;
+}
+[data-inspection] [data-block] {
+  scroll-margin-block-start: 6rem;
+}
+[data-inspection] [data-block]:not([aria-current=true]) {
+  color: var(--fg-muted);
+}
+
+@container (max-width: 350px) {
+  [data-file-layouts] [data-viewer-plain] span {
+    display: none;
+  }
+}
+[data-plain-source] [data-source-line] {
+  line-height: 1.75;
+}
+@container (max-width: 520px) {
+  [data-plain-source] [data-source-line] {
+    font-size: 0.75rem;
+  }
+}
+
+/* Identify the cited line in the gutter without covering the addition or deletion tint. */
+[data-inspection="file"] [data-row] > [data-no-dive]:has(+ [data-diff-line][aria-current="location"]) {
+  box-shadow: inset 2px 0 var(--accent);
+  color: var(--accent);
+}
+
+/* Leave the focus outline clear of the scroller on systems with overlay scrollbars. */
+[data-inspection] > [data-inspection-controls] > div,
+[data-inspection] [data-block] {
+  padding-inline-end: 1rem;
+}

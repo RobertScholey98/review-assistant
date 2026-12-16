@@ -22,6 +22,52 @@ Every source file reachable from `apps/server/src/bin.ts` and `claude-history-wo
 | `apps/server/src/telemetry/AnalyticsService.ts` | Telemetry is off unless `T3CODE_TELEMETRY_ENABLED=true`; upstream defaults to on |
 | `packages/provider-cursor/src/server/credentialStore.ts` | Declares the one type it took from `@cursor/sdk` |
 | `apps/server/src/workflows/WorkflowStore.ts`, `packages/source-control-tanstack-source/src/server/{tanStackSourceJson,TanStackSourcePullRequestProvider}.ts` | Typecheck fixes with no change in behaviour |
+| `packages/contracts/src/{providerPolicy,managedPolicy}.ts`, `apps/server/src/mcp/{McpInvocationContext,delegatedTaskModes}.ts`, `apps/server/src/provider/acp/AntigravityAcpSupport.ts` | Adds the `read-only` runtime mode, below every other one |
+| `apps/server/src/orchestration-v2/RuntimePolicy.ts` | Refuses a read-only thread on a provider that cannot enforce it |
+| `apps/server/src/orchestration-v2/appManagedSessions.ts` | New. True when `REVIEW_RUNTIME=private`; see [App-managed sessions](#app-managed-sessions) |
+| `apps/server/src/orchestration-v2/ProviderSessionManager.ts` | Gives a read-only or app-managed thread no T3 MCP credential and no user MCP servers. App-managed threads get no prompt suggestions or background compaction |
+| `apps/server/src/textGeneration/TextGeneration.ts` | Refuses every generated title, branch name, message and guide in an app-managed server |
+| `apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts` | Read-only threads: no shell, delegation, web, hooks, plugins or user MCP servers; files come from `read-only-files.ts`. No prompt suggestions. The turn is refused if Codex cannot list its MCP servers, and the thread is reloaded if it was loaded another way. App-managed threads: the same MCP and delegation limits, with the shell kept |
+| `apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts` | Read-only threads: only Read, Glob and Grep, every permission request denied, no hooks, MCP servers, project settings, launch arguments, Chrome or prompt suggestions. App-managed threads: a fixed tool list, no MCP servers, skills, launch arguments, Chrome or repository settings, and no fallback model |
+| `apps/server/src/read-only-files.ts`, `build.mjs` | New. The stdio MCP server those Codex threads read one folder with |
+| `apps/server/src/mcp/toolkits/thread/{tools,handlers}.ts`, `packages/shared/src/t3McpToolPresentation.ts` | New `t3_thread_requests` tool: lists pending approvals and questions, and approves once, denies or answers one. Hidden from and refused to agents |
+| `apps/server/src/cli/thread.ts` | `thread start --runtime-mode`, `thread show --json --session`, and `thread control` |
+
+## App-managed sessions
+
+Review Assistant gives each piece of work to one agent on one model and shows what it costs. It starts this server with `REVIEW_RUNTIME=private`, and then a Codex or Claude session at any access level makes only the model calls of its own turns. With the variable unset, nothing in this section applies.
+
+| | Codex | Claude |
+| --- | --- | --- |
+| T3 tools and the user's T3 MCP servers | No credential is issued, so neither is configured | Same |
+| Native subagents | `agents.enabled=false` | `Agent`, `Workflow` and `SendMessage` are not in the tool list |
+| Other MCP servers | Each one in the Codex config is switched off, and apps and plugins are off. The turn is refused if the list cannot be read | `strictMcpConfig`, and claude.ai connectors are off |
+| Later turns | `features.goals=false` | No `ScheduleWakeup`, `Cron` or `Monitor` |
+| Other models | No image generation or memories | No `WebFetch`, `WebSearch` or skills, which call models themselves. `fallbackModel` is empty, and the advisor, auto-memory and idle compaction are off |
+| Repository settings | Its MCP servers are off like any other. The rest is as before | Not loaded, since their hooks run without approval. `CLAUDE.md` still is, in ask and write |
+
+Ask and write keep the shell, file editing and questions, and the user's own hooks and permission rules still apply.
+
+Limits:
+
+- A shell can start anything the user could, including `claude` or `codex`. Ask shows such a command for approval, unless the user's own rules already allow it. Write does not ask.
+- A user hook of type `prompt` or `agent` in Claude's settings calls a model. Hooks stay on because they may also be what guards the machine.
+- Codex may still search the web inside its own turn, on the chosen model.
+- A provider can reroute a request on its side. Codex reports that, and the session shows it.
+- Claude's `/compact` and other slash commands do not run. Automatic compaction does, on the chosen model.
+- The check covers the `CLAUDE.md` at the top of the project. Nested ones and `CLAUDE.local.md` are untested.
+
+## Checking a session's limits
+
+`scripts/verify/provider-control.ts` in the repository root checks the access levels, the controls and the limits above with the installed Codex and Claude CLIs against a local mock model. It uses throwaway homes whose settings try to widen each session, refuses every proxied connection, and repeats the attempts with `REVIEW_RUNTIME` unset to show that they work there. Run it after changing an adapter or updating either CLI, since a new CLI version can offer a tool or make a call these settings do not remove.
+
+```sh
+node build.mjs && cd ..
+npx esbuild scripts/verify/provider-control.ts --platform=node --bundle --format=esm --outfile=dist/verify-provider.mjs
+node dist/verify-provider.mjs [codex|claudeAgent]
+```
+
+Last run on 2026-12-16 with codex-cli 0.177.4 on `gpt-6.1-terra` and Claude Code 2.1.346 on `claude-sonnet-5-5`, both at low effort.
 
 The server still imports small parts of the other provider packages for settings, secrets and usage history, so those packages are here although their providers are not registered.
 

@@ -5,6 +5,9 @@
  * (`asks.ts`), and Discuss in T3 starts a disposable thread (`disposables.ts`). A chain's rows store facts only, and `chainState` derives its state on each read.
  */
 import { readInOf, SETTLED_REFUSAL, WORDS_MAX, type TipReading } from "./dives";
+import { originOf, seenAt } from "./learning/origin";
+import { ORIGIN } from "./learning/questions";
+import type { Origin, Seen } from "./learning/types";
 import { anchorHeading, chainRound, chainState, disposableThread } from "./machines";
 import type { ChainRow, ProjectRow, Store } from "./store";
 import {
@@ -14,8 +17,10 @@ import {
   type AgentDiscuss,
   type AskStatus,
   type ChainAnchor,
+  type ChainFacts,
   type ChainFrom,
   type ChainN,
+  type ChainState,
   type ChainView,
   type ItemContent,
   type ItemId,
@@ -56,6 +61,17 @@ function roundOf(chain: ChainRow, rounds: ReadonlyMap<RoundN, RoundStatus>): Cha
   const round = chainRound(chain.facts.entries);
   const status = round === null ? null : (rounds.get(round) ?? null);
   return round === null || status === null ? null : { n: round, status };
+}
+
+/**
+ * A chain's state. A private session can answer one question while a later one is already written, and then the reply is
+ * last in the log with a question still owed. Such a chain waits on the agent, or is open when the question is at rest.
+ */
+function stateOf(facts: ChainFacts, round: RoundStatus | null, ask: AskStatus | null): ChainState {
+  const last = facts.entries.at(-1);
+  const owed = facts.approvedAt === null && last?.kind === "reply" && last.by.kind === "ask" && ask !== null && ask.kind !== "answered";
+  if (!owed) return chainState(facts, round, ask);
+  return ask.kind === "sending" || ask.kind === "working" || ask.kind === "blocked" ? "working" : "open";
 }
 
 /** What the chains need of the service they are part of. */
@@ -111,7 +127,7 @@ export class Chains {
       return {
         n,
         anchor,
-        state: chainState(facts, round?.status ?? null, asked?.status ?? null),
+        state: stateOf(facts, round?.status ?? null, asked?.status ?? null),
         entries: facts.entries,
         round,
         ask: asked,
@@ -130,26 +146,41 @@ export class Chains {
     return rows.flatMap((chain): ListedChain[] => {
       const { n, anchor, facts, goneAt } = chain;
       if (anchor.kind === "review") return [];
-      return [{ n, anchor, state: chainState(facts, roundOf(chain, rounds)?.status ?? null, ask(chain)), entries: facts.entries, gone: goneAt !== null, sectionHeading: anchorHeading(anchor, chainItem(chain, items)) }];
+      return [{ n, anchor, state: stateOf(facts, roundOf(chain, rounds)?.status ?? null, ask(chain)), entries: facts.entries, gone: goneAt !== null, sectionHeading: anchorHeading(anchor, chainItem(chain, items)) }];
     });
   }
 
   /**
    * The user's start of a chain, with their first words as a request in the open round, as an Ask that `Asks` then
    * sends, or as a plain comment that a disposable thread then discusses. `Reviews` runs it in the review's queue. A
-   * start posted twice makes two chains.
+   * start posted twice makes two chains. The exact selection and the commit it was made at are kept beside the chain.
    */
-  async start(review: ReviewSummary, project: ProjectRow, from: ChainFrom, kind: "request" | "ask" | "comment"): Promise<Result<{ readonly chain: ChainN }>> {
+  async start(review: ReviewSummary, project: ProjectRow, from: ChainFrom & { readonly seen?: Seen }, kind: "request" | "ask" | "comment"): Promise<Result<{ readonly chain: ChainN }>> {
     const id = review.id;
     if (review.settledAt !== null) return fail("invalid_action", SETTLED_REFUSAL);
     const text = wordsOf(from.text);
     if (text === null) return fail("usage", WORDS_USAGE);
     const anchor = await this.#checked(review, project, from.about);
     if (!anchor.ok) return anchor;
+    const { about } = from;
+    const seen = seenAt(from.seen);
+    // Git that can't be read leaves the commit unknown, which refuses nobody's words.
+    const tip = seen === null ? await this.#host.tip(review, project).catch(() => null) : null;
+    if (about.kind !== "review" && this.#host.item(id, about.item) === null) return fail("not_found", `review ${id} has no item ${about.item}`);
     const at = this.#at();
-    const n = this.#store.transaction(() => this.#store.insertChain(id, anchor.data, { kind, text }, at));
+    const origin = originOf({ about, seen, tip, itemRevision: about.kind === "review" ? null : (this.#store.item(id, about.item)?.revision ?? null), at });
+    const n = this.#store.transaction(() => {
+      const made = this.#store.insertChain(id, anchor.data, { kind, text }, at);
+      this.#store.setLocal(id, ORIGIN, String(made), origin);
+      return made;
+    });
     this.#host.changed(id);
     return ok({ chain: n });
+  }
+
+  /** The exact words the user selected and the commit they saw, or null for a chain from before this was kept. */
+  origin(id: ReviewId, chain: ChainN): Origin | null {
+    return this.#store.local<Origin>(id, ORIGIN, String(chain));
   }
 
   /** What a chain is about, once the review is found to have it, with the selection trimmed. */

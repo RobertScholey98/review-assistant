@@ -26,7 +26,7 @@ const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
  * no reading of a branch it says that instead, so a count of none never reads as every branch merged. `review` is
  * null while the dialog is shut.
  */
-export function SettleDialog({ api, review, onClose, onSettled }: { api: Api; review: ReviewSummary | null; onClose: () => void; onSettled: (id: ReviewId) => void }) {
+export function SettleDialog({ api, review, onClose, onSettled, privateRuntime }: { privateRuntime?: boolean; api: Api; review: ReviewSummary | null; onClose: () => void; onSettled: (id: ReviewId) => void }) {
   const shown = useLast(review);
   const [counts, setCounts] = useState<Threads>({ kind: "reading" });
   const [settling, setSettling] = useState(false);
@@ -59,7 +59,7 @@ export function SettleDialog({ api, review, onClose, onSettled }: { api: Api; re
   return (
     <Dialog open={review !== null} onOpenChange={(open) => !open && onClose()}>
       <DialogContent size="confirm" data-settle-dialog>
-        <DialogHeader heading="Settle this review?" />
+        <DialogHeader heading={privateRuntime ? "Archive this review?" : "Settle this review?"} />
         {shown !== null && (
           <DialogBody>
             {/* The warnings arrive once the threads are read. Their box is in the dialog from the start, so a screen reader
@@ -85,6 +85,13 @@ export function SettleDialog({ api, review, onClose, onSettled }: { api: Api; re
                 </Callout>
               )}
             </div>
+            {privateRuntime ? <>
+              <DialogDescription className="wrap-anywhere">
+                <span className="font-medium">{shown.title}</span> moves to Archived. Your decisions, messages and notes stay here. Restore it at any time to continue.
+              </DialogDescription>
+              <p>Archiving skips the completion checks and stops local tests and services. To check readiness and prepare a draft, choose Finish in Run and verify.</p>
+              {counts.kind === "reading" && <p className="text-fg-muted" role="status">Checking sessions…</p>}
+            </> : <>
             <DialogDescription className="wrap-anywhere">
               <span className="font-medium">{shown.title}</span> moves to Settled. Your approvals stay as you gave them, and git is no longer read for it.
             </DialogDescription>
@@ -106,8 +113,9 @@ export function SettleDialog({ api, review, onClose, onSettled }: { api: Api; re
               )}
             </div>
             <p className="text-fg-muted">Nothing in git changes. Bring back undoes the settle, and leaves the threads closed.</p>
+            </>}
             {error !== null && (
-              <Callout tone="danger" heading="The review wasn't settled" data-settle-error>
+              <Callout tone="danger" heading={privateRuntime ? "Couldn’t archive the review" : "The review wasn't settled"} data-settle-error>
                 <p className="wrap-anywhere">{error}</p>
               </Callout>
             )}
@@ -119,7 +127,7 @@ export function SettleDialog({ api, review, onClose, onSettled }: { api: Api; re
           </Button>
           <Button variant="accent" disabled={counts.kind === "reading" || settling} onClick={() => void settle()} data-settle-confirm>
             {settling && <Spinner data-icon="inline-start" aria-hidden />}
-            Settle
+            {privateRuntime ? "Archive" : "Settle"}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -159,7 +167,7 @@ export function DeleteDialog({ api, review, onClose, onDeleted }: { api: Api; re
             <DialogDescription className="wrap-anywhere" data-delete-what>
               <span className="font-medium">{shown.title}</span> goes for good: its items, your approvals, its thread records, and each image no other review uses.
             </DialogDescription>
-            <p className="text-fg-muted">Git and T3 are untouched. Its branches, worktrees and T3 threads stay as they are.</p>
+            <p className="text-fg-muted">Deleting a review leaves its branches, worktrees and provider sessions intact.</p>
             {error !== null && (
               <Callout tone="danger" heading="The review wasn't deleted" data-delete-error>
                 <p className="wrap-anywhere">{error}</p>

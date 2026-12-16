@@ -1,4 +1,4 @@
-import { ChevronRight, CircleCheck, CloudOff, FileSearch, GitCompareArrows, GitMerge, Plus, Trash2, Undo2 } from "lucide-react";
+import { Archive, ChevronRight, CircleCheck, CloudOff, FileSearch, GitCompareArrows, GitMerge, Plus, Trash2, Undo2 } from "lucide-react";
 import { useMemo } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -45,6 +45,8 @@ function ReviewCard({
 }) {
   const settled = r.settledAt !== null;
   const t = r.tally;
+  const privateReview = r.activity !== undefined;
+  const archive = privateReview ? "Archive" : "Settle";
   return (
     <div
       className={cn(
@@ -63,7 +65,7 @@ function ReviewCard({
       </span>
       {r.generating ? (
         <span className="text-sm text-fg-muted" data-card-writing>
-          A thread was started to write it
+          {privateReview ? r.activity?.waiting ? "The writer needs your input" : "Writing the review…" : "A thread was started to write it"}
         </span>
       ) : t.total === 0 ? (
         <span className="text-sm text-fg-muted">No items yet</span>
@@ -81,8 +83,8 @@ function ReviewCard({
           <span className="min-w-0 flex-1 wrap-anywhere">
             Merged into <Code>{r.base}</Code>
           </span>
-          <Button size="xs" onClick={onSettle} aria-label={`Settle ${r.title}`} data-settle={r.id}>
-            Settle
+          <Button size="xs" onClick={onSettle} aria-label={archive + " " + r.title} data-settle={r.id}>
+            {archive}
           </Button>
         </span>
       )}
@@ -93,18 +95,22 @@ function ReviewCard({
             {r.threads.failed} couldn't start
           </span>
         )}
-        {!settled && r.threads.open > 0 && (
+        {!settled && !r.generating && r.activity && r.activity.active > 0 && (
+          <span data-card-sessions>{r.activity.waiting > 0
+            ? r.activity.waiting + " need attention" : r.activity.active + (r.activity.active === 1 ? " session running" : " sessions running")}</span>
+        )}
+        {!settled && !privateReview && r.threads.open > 0 && (
           <span data-card-threads>
             {r.threads.open} thread{r.threads.open === 1 ? "" : "s"} open
           </span>
         )}
-        <span>{settled ? `Settled ${age(r.settledAt ?? r.activeAt, now)}` : age(r.activeAt, now)}</span>
+        <span>{settled ? (privateReview ? "Archived " : "Settled ") + age(r.settledAt ?? r.activeAt, now) : age(r.activeAt, now)}</span>
       </span>
       {!r.merged && (
         <span className="absolute right-3 bottom-3 flex items-center gap-1 text-fg-muted opacity-0 transition-opacity group-focus-within/card:opacity-100 group-hover/card:opacity-100">
           {settled ? (
             <>
-              <Hint label="Bring it back among the reviews. Its threads stay closed." side="top" align="end">
+              <Hint label={privateReview ? "Restore this review" : "Bring it back among the reviews. Its threads stay closed."} side="top" align="end">
                 <Button variant="ghost" size="xs" onClick={onBringBack} aria-label={`Bring back ${r.title}`} data-bring-back={r.id}>
                   <Undo2 aria-hidden />
                   Bring back
@@ -118,10 +124,10 @@ function ReviewCard({
               </Hint>
             </>
           ) : (
-            <Hint label="Close its threads and put it away. Your approvals are kept." side="top" align="end">
-              <Button variant="ghost" size="xs" onClick={onSettle} aria-label={`Settle ${r.title}`} data-settle={r.id}>
-                <CircleCheck aria-hidden />
-                Settle
+            <Hint label={privateReview ? "Archive without finishing. Keep all decisions." : "Close its threads and put it away. Your approvals are kept."} side="top" align="end">
+              <Button variant="ghost" size="xs" onClick={onSettle} aria-label={archive + " " + r.title} data-settle={r.id}>
+                {privateReview ? <Archive aria-hidden /> : <CircleCheck aria-hidden />}
+                {archive}
               </Button>
             </Hint>
           )}
@@ -133,6 +139,7 @@ function ReviewCard({
 
 /** The main panel with no review open: every review as a card, by project, and the way to start one. */
 export function HomeOverview({
+  privateRuntime = false,
   reviews,
   error,
   onRetry,
@@ -142,6 +149,7 @@ export function HomeOverview({
   onBringBack,
   onDelete,
 }: {
+  privateRuntime?: boolean;
   /** Null while the first list is loading. */
   reviews: readonly ReviewListing[] | null;
   error: string | null;
@@ -173,9 +181,8 @@ export function HomeOverview({
               <PageHeader
                 heading="All reviews"
                 description={
-                  <span>
-                    A review is everything on one branch that is not yet on another. Start one here, or run <Code>/use-review</Code> in a T3 thread.
-                  </span>
+                  privateRuntime ? <span>Compare local changes or open a pull request from GitHub or Azure DevOps.</span> :
+                    <span>A review is everything on one branch that is not yet on another. Start one here, or run <Code>/use-review</Code> in a T3 thread.</span>
                 }
               />
             </div>
@@ -209,7 +216,8 @@ export function HomeOverview({
                   <FileSearch aria-hidden />
                 </EmptyMedia>
                 <EmptyTitle>No reviews yet</EmptyTitle>
-                <EmptyDescription>Pick a repository and two branches, and an agent writes the review of what is on one and not the other.</EmptyDescription>
+                <EmptyDescription>{privateRuntime ? <>Start here or hand over a branch from your coding agent with <Code>/start-review</Code>.</> :
+                  "Pick a repository and two branches, and an agent writes the review of what is on one and not the other."}</EmptyDescription>
               </EmptyHeader>
               <EmptyContent>
                 <Button onClick={onNew}>
@@ -233,7 +241,7 @@ export function HomeOverview({
             <>
               {groups.length === 0 && (
                 <p className="text-sm text-fg-muted" data-all-settled>
-                  Every review is settled.
+                  {privateRuntime ? "All reviews are archived." : "Every review is settled."}
                 </p>
               )}
               {groups.map((group) => (
@@ -249,7 +257,7 @@ export function HomeOverview({
                 <Collapsible>
                   <CollapsibleTrigger className="group/fold flex h-7 items-center gap-1 rounded-md pr-2 text-sm font-medium text-fg-muted outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring" data-home-settled>
                     <ChevronRight aria-hidden className="size-4 transition-transform group-data-[panel-open]/fold:rotate-90" />
-                    Settled
+                    {privateRuntime ? "Archived" : "Settled"}
                     <Count className="pl-1">{settled.length}</Count>
                   </CollapsibleTrigger>
                   <CollapsibleContent className="pt-3">

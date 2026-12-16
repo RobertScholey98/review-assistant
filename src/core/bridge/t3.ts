@@ -60,7 +60,8 @@ function runThread(cli: string, args: readonly string[], stdin: string, timeoutM
   });
 }
 
-const startShape = z.object({ threadId: zBranded(z.string(), parseThreadId, "thread id") });
+const startShape = z.object({ threadId: zBranded(z.string(), parseThreadId, "thread id"), runId: z.string().nullish() });
+const sentShape = z.object({ runId: z.string() });
 /**
  * The worktree a thread runs in. The app only tells the user of one, so a field T3 drops or reshapes reads as none and
  * never costs the rest of the reading.
@@ -78,6 +79,7 @@ const statusShape = z.object({
     activeRunId: z.string().nullable(),
     latestRunId: z.string().nullable(),
     pendingRequestCount: z.number().default(0),
+    pendingBackgroundTasks: z.array(z.unknown()).optional(),
     link: z.string().optional(),
     worktreePath,
   }),
@@ -129,10 +131,13 @@ export function createT3Bridge(options: { cli?: string; timeoutMs?: number; star
 
 export type ThreadRunner = (args: readonly string[], stdin: string, timeoutMs: number, cwd?: string) => Promise<Run>;
 
-/** The same thread protocol is available in the private server, where external links have no destination. */
+/**
+ * The same thread protocol is available in the private server, where external links have no destination. With `runs`,
+ * a start or send also names the run it made, so its answer can be told from an earlier one.
+ */
 export function createThreadBridge(
   invoke: ThreadRunner,
-  options: { unavailable?: string; links?: boolean; timeoutMs?: number; startTimeoutMs?: number; statusTimeoutMs?: number } = {},
+  options: { unavailable?: string; links?: boolean; runs?: boolean; timeoutMs?: number; startTimeoutMs?: number; statusTimeoutMs?: number } = {},
 ): AgentBridge {
   const timeoutMs = options.timeoutMs ?? TIMEOUT_MS;
   const startTimeoutMs = options.startTimeoutMs ?? START_TIMEOUT_MS;
@@ -160,7 +165,9 @@ export function createThreadBridge(
       const run = await invoke(args, message, limit, cwd);
       if (run.code !== 0 || run.timedOut) return { kind: "failed", error: describeFailure(run, limit) };
       const parsed = parseJson(run.stdout, startShape, "start");
-      return parsed.ok ? { kind: "started", thread: parsed.value.threadId } : { kind: "failed", error: parsed.error };
+      if (!parsed.ok) return { kind: "failed", error: parsed.error };
+      const { threadId, runId } = parsed.value;
+      return { kind: "started", thread: threadId, ...(options.runs && runId ? { run: runId } : {}) };
     },
 
     /**
@@ -184,8 +191,12 @@ export function createThreadBridge(
     async send(thread, message): Promise<SendResult> {
       if (!usable) return { kind: "failed", error: unusable };
       if (parseThreadId(thread) === null) return { kind: "failed", error: `"${thread}" is not a T3 thread id` };
-      const run = await invoke(["send", thread, "-"], message, timeoutMs);
-      if (run.code === 0 && !run.timedOut) return { kind: "sent" };
+      const run = await invoke(["send", thread, ...(options.runs ? ["--json"] : []), "-"], message, timeoutMs);
+      if (run.code === 0 && !run.timedOut) {
+        // A message that answered a question joins the run that asked, and prints no run of its own.
+        const sent = options.runs ? parseJson(run.stdout, sentShape, "send") : null;
+        return { kind: "sent", ...(sent?.ok ? { run: sent.value.runId } : {}) };
+      }
       const error = describeFailure(run, timeoutMs);
       return !run.timedOut && (run.stderr + run.stdout).includes(sendGone(thread)) ? { kind: "gone", error } : { kind: "failed", error };
     },
@@ -203,10 +214,11 @@ export function createThreadBridge(
       }
       const parsed = parseJson(run.stdout, statusShape, "show");
       if (!parsed.ok) return { kind: "unreachable", error: parsed.error };
-      const { status, activeRunId, latestRunId, pendingRequestCount, link, worktreePath } = parsed.value.thread;
+      const { status, activeRunId, latestRunId, pendingRequestCount, link, worktreePath, pendingBackgroundTasks } = parsed.value.thread;
+      const background = pendingBackgroundTasks?.length ?? 0;
       return {
         kind: "ok",
-        status: { status, activeRunId, latestRunId, pending: pendingRequestCount, link: link !== undefined && options.links !== false && WEB_LINK.test(link) ? link : null, worktreePath },
+        status: { status, activeRunId, latestRunId, pending: pendingRequestCount, ...(background ? { background } : {}), link: link !== undefined && options.links !== false && WEB_LINK.test(link) ? link : null, worktreePath },
       };
     },
   };

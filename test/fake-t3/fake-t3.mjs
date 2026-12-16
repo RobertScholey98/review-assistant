@@ -97,6 +97,7 @@ const threadJson = (id, t) => ({
   latestRunId: t.latestRunId ?? null,
   activeRunId: t.activeRunId ?? null,
   pendingRequestCount: t.pendingRequestCount ?? 0,
+  pendingBackgroundTasks: t.pendingBackgroundTasks,
   worktreePath: t.worktreePath ?? null,
   branch: t.branch ?? null,
   archived: false,

@@ -54,7 +54,10 @@ export function AppSidebar({
       <SidebarHeader className="-mt-2 h-12 flex-row items-center gap-2 px-1 py-0" data-drag-region data-window-start>
         <SidebarTrigger />
         <Mark size={20} />
-        <Truncate className="min-w-0 flex-1 whitespace-nowrap text-sm font-semibold">{guide ? "Review guide" : "Review Assistant"}</Truncate>
+        <span className="min-w-0 flex-1 whitespace-nowrap text-sm font-semibold" data-sidebar-title>
+          <span>{guide ? "Review guide" : "Review Assistant"}</span>
+          <span>{guide ? "Guide" : "Reviews"}</span>
+        </span>
         {guide && !isMobile && (
           <Hint label={guide.pinned ? "Unpin review guide" : "Keep the guide open while inspecting code"} side="right">
             <Button size="icon-xs" variant="ghost" aria-label="Pin review guide" aria-pressed={guide.pinned} onClick={guide.toggle} data-guide-pin>
@@ -183,7 +186,7 @@ export function HomePanel({
       {settled.length > 0 && (
         <Collapsible render={<SidebarGroup className="py-1" data-settled-group />}>
           <SidebarGroupLabel render={<CollapsibleTrigger />} className="group/label w-full cursor-pointer gap-1 hover:bg-hover hover:text-fg">
-            <Truncate>Settled</Truncate>
+            <Truncate>{settled.some((r) => r.activity) ? "Archived" : "Settled"}</Truncate>
             <span className="ml-auto flex shrink-0 items-center gap-1.5">
               <Count>{settled.length}</Count>
               <ChevronRight aria-hidden className={GROUP_CHEVRON} />

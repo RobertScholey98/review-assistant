@@ -18,7 +18,10 @@ import { arrowFocus } from "./arrowFocus";
 import { sendOnChord } from "./sendOnChord";
 import { draftsOf, ENDED_TITLE, stranded } from "./diveDrafts";
 import { diveNews, diveSpot, diveSteps, diveTarget, diveTree, hasClock, missedLanding, nestedIn, phaseLine, quoteLine, quoteOf, turnNote, type DiveNode, type DiveTarget, type LandedDive, type OpenDive, type PhaseLine } from "./divePage";
-import type { Commenting } from "./chainPage";
+import { anchorOf, type Commenting, type SelectionAnchor } from "./chainPage";
+import { LearnContext, SourceLinks, useLearning } from "./learning/Learning";
+import { NoteDialog } from "./feedback/Promotion";
+import { seenIn } from "./feedback/conversation";
 import { useSay } from "./hooks";
 import { Markdown } from "./Markdown";
 import { failedTitle, NEWS_MS, type Notice } from "./notice";
@@ -107,20 +110,20 @@ function wordsOf(range: Range, scope: Element, keep: (holder: Element) => boolea
  * words. The range ends where its section's own words end, or its dive's, so a selection across two sections belongs
  * to the one it starts in.
  */
-function readSelection(page: HTMLElement): Picked | null {
+function readSelection(page: HTMLElement, exact: boolean): Picked | null {
   const selection = document.getSelection();
   if (selection === null || selection.rangeCount === 0 || selection.isCollapsed) return null;
   const range = selection.getRangeAt(0).cloneRange();
   const start = elementOf(range.startContainer);
   if (start === null) return null;
-  if (!page.contains(start)) return readDiffSelection(range, start);
+  if (!page.contains(start)) return readDiffSelection(range, start, exact);
   const section = start.closest<HTMLElement>("[data-section]");
   const body = start.closest<HTMLElement>("[data-dive-body]");
   const scope = body ?? section;
   if (scope === null || !page.contains(scope)) return null;
   clip(range, scope);
   const { blocks, words } = wordsOf(range, scope);
-  const quote = quoteOf(blocks);
+  const quote = exact ? blocks.join("\n") : quoteOf(blocks);
   const target = diveTarget({
     quote,
     inPage: true,
@@ -139,7 +142,7 @@ const lineNumber = (raw: string | undefined): number | null => (raw === undefine
  * in, so a drag down the page never mixes the before and after of a line. Line numbers, signs and hunk headers are no
  * words.
  */
-function readDiffSelection(range: Range, start: Element): Picked | null {
+function readDiffSelection(range: Range, start: Element, exact: boolean): Picked | null {
   const surface = start.closest<HTMLElement>("[data-dive-surface]");
   const file = surface?.dataset.diveFile;
   const scope = surface?.querySelector("[data-diff-view]");
@@ -147,7 +150,7 @@ function readDiffSelection(range: Range, start: Element): Picked | null {
   clip(range, scope);
   const side = start.closest<HTMLElement>("[data-side]")?.dataset.side;
   const { blocks, words } = wordsOf(range, scope, side === undefined ? undefined : (holder) => holder.closest<HTMLElement>("[data-side]")?.dataset.side === side);
-  const quote = quoteOf(blocks);
+  const quote = exact ? blocks.join("\n") : quoteOf(blocks);
   if (quote === "") return null;
   const lines = words.flatMap((stretch) => {
     const line = elementOf(stretch.startContainer)?.closest<HTMLElement>("[data-diff-line]");
@@ -220,38 +223,58 @@ export function useCaret(box: RefObject<HTMLTextAreaElement | null>, placed: boo
 export const where = (node: ReactNode, surface: HTMLElement | null): ReactNode => (surface === null ? node : createPortal(node, surface));
 
 /** Keeps something `width` wide and centred on `x` inside the page's sides, and answers its left edge. */
-export function useLeft(x: number, pad: number): { readonly ref: RefObject<HTMLDivElement | null>; readonly left: number | null } {
-  const el = useRef<HTMLDivElement>(null);
-  const [left, setLeft] = useState<number | null>(null);
+export function useLeft(x: number, pad: number) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [place, setPlace] = useState<{ left: number | null; maxWidth?: number }>({ left: null });
   useLayoutEffect(() => {
-    const node = el.current;
+    const node = ref.current;
     const frame = node?.offsetParent;
-    if (node === null || frame == null) return;
-    setLeft(Math.max(pad, Math.min(x - node.offsetWidth / 2, frame.clientWidth - node.offsetWidth - pad)));
+    if (!node || !frame) return;
+    const viewport = frame.closest("[data-viewer-body]");
+    const measure = () => {
+      // The diff can extend far to either side of its viewport when panned.
+      const start = viewport ? viewport.getBoundingClientRect().left - frame.getBoundingClientRect().left : 0;
+      const maxWidth = Math.min(viewport?.clientWidth ?? frame.clientWidth, frame.clientWidth) - 2 * pad;
+      const width = Math.min(node.offsetWidth, maxWidth);
+      const left = Math.max(start + pad, Math.min(x - width / 2, start + pad + maxWidth - width));
+      setPlace((old) => old.left === left && old.maxWidth === maxWidth ? old : { left, maxWidth });
+    };
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(frame);
+    watch.observe(node);
+    if (viewport) watch.observe(viewport);
+    return () => watch.disconnect();
   }, [x, pad]);
-  return { ref: el, left };
+  return { ref, ...place };
 }
 
 /** A press on the pill keeps the selection painted, so the button takes neither the focus nor the selection. */
 const keepSelection = { onPointerDown: (e: { preventDefault(): void }) => e.preventDefault(), onMouseDown: (e: { preventDefault(): void }) => e.preventDefault() };
 
 /**
- * The two buttons a selection gets, Learn and Comment, in a tooltip's look, beside the words and never over them.
+ * Selection actions use the tooltip surface. Private reviews also offer a note.
  * They take no focus, so the selection stays painted while the user reaches for them.
  */
-function SelectionPill({ at, target, onStart, onComment }: { at: Place & { readonly above: boolean }; target: DiveTarget; onStart: () => void; onComment: () => void }) {
-  const { ref, left } = useLeft(at.x, EDGE);
+function SelectionPill({ at, target, onStart, onComment, onNote }: { onNote?: () => void; at: Place & { readonly above: boolean }; target: DiveTarget; onStart: () => void; onComment: () => void }) {
+  const { ref, left, maxWidth } = useLeft(at.x, EDGE);
   return (
     <div
       ref={ref}
       className={cn("absolute z-popover select-none", at.above && "-translate-y-full", left === null && "invisible")}
-      style={{ top: at.top, left: left ?? 0 }}
+      style={{ top: at.top, left: left ?? 0, maxWidth }}
       data-no-dive
       data-dive-pill
       data-pill-section={target.section}
       data-pill-parent={target.parent ?? undefined}
     >
-      <TooltipLabel>
+      {onNote ? (
+        <TooltipLabel>
+          <TooltipAction first tabIndex={-1} aria-keyshortcuts="C" {...keepSelection} onClick={onComment} data-pill-comment>Comment <Kbd tone="inverse">C</Kbd></TooltipAction>
+          <TooltipAction tabIndex={-1} aria-keyshortcuts="D" {...keepSelection} onClick={onStart} data-pill-dive>Learn <Kbd tone="inverse">D</Kbd></TooltipAction>
+          <TooltipAction tabIndex={-1} aria-keyshortcuts="Alt+N" {...keepSelection} onClick={onNote} data-pill-note>Note <Kbd tone="inverse">Alt N</Kbd></TooltipAction>
+        </TooltipLabel>
+      ) : <TooltipLabel>
         <TooltipAction first tabIndex={-1} aria-keyshortcuts="D" {...keepSelection} onClick={onStart} data-pill-dive>
           Learn
           <Kbd tone="inverse">D</Kbd>
@@ -260,7 +283,7 @@ function SelectionPill({ at, target, onStart, onComment }: { at: Place & { reado
           Comment
           <Kbd tone="inverse">C</Kbd>
         </TooltipAction>
-      </TooltipLabel>
+      </TooltipLabel>}
     </div>
   );
 }
@@ -727,6 +750,7 @@ const holdsOpen = (nodes: readonly DiveNode[]): boolean => nodes.some((node) => 
  * a dive nested in this one.
  */
 function DiveFold({ node, depth }: { node: DiveNode & { readonly dive: LandedDive }; depth: number }) {
+  const learn = useContext(LearnContext);
   const layer = useContext(LayerContext);
   const id = useId();
   if (layer === null) return null;
@@ -764,7 +788,8 @@ function DiveFold({ node, depth }: { node: DiveNode & { readonly dive: LandedDiv
             </CollapsibleTrigger>
           </div>
           {dive.link !== null && <OpenInT3 link={dive.link} name={`dive "${topic}"`} icon data-dive-open />}
-          {!layer.settled && (
+          {learn && !layer.settled && <Button size="xs" variant="ghost" onClick={() => learn.open({ dive: dive.n })} data-learn-copy={dive.n}>Personal copy</Button>}
+          {!learn && !layer.settled && (
             <Hint label="Remove" side="top" align="end">
               <Button variant="ghost" size="icon-xs" aria-label={`Remove dive: ${topic}`} onClick={(e) => layer.ops.remove(dive, e.currentTarget)} data-dive-remove>
                 <Trash2 aria-hidden />
@@ -778,7 +803,7 @@ function DiveFold({ node, depth }: { node: DiveNode & { readonly dive: LandedDiv
             <Tag tone="warning" data-dive-stale>
               Written before the code changed
             </Tag>
-            {canAskAgain && (
+            {!learn && canAskAgain && (
               <Button size="xs" aria-label={`Ask again: ${topic}`} onClick={() => layer.ops.again(dive)} data-dive-again>
                 Ask again
               </Button>
@@ -836,7 +861,7 @@ function DiveList({ nodes, depth }: { nodes: readonly DiveNode[]; depth: number 
 /** The dives at the foot of a section of the item page. It draws nothing when the section has none. */
 export function SectionDives({ section }: { section: SectionId }) {
   const layer = useContext(LayerContext);
-  return layer === null ? null : <DiveList nodes={layer.tree.get(section) ?? []} depth={0} />;
+  return layer === null ? null : <><DiveList nodes={layer.tree.get(section) ?? []} depth={0} /><SourceLinks section={section} /></>;
 }
 
 // ---- the layer ----
@@ -923,6 +948,8 @@ export function DiveLayer({
 }) {
   const page = useRef<HTMLDivElement>(null);
   const dives = item.dives;
+  const { tools, dialog } = useLearning({ api, review, refresh, item: item.id, onDiff });
+  const [note, setNote] = useState<SelectionAnchor>();
   const reviewId = review.review.id;
   const settled = review.review.settledAt !== null;
   const tree = useMemo(() => diveTree(dives), [dives]);
@@ -1052,7 +1079,19 @@ export function DiveLayer({
     [],
   );
 
+  const selectionAnchor = (from: Picked) => anchorOf(item.id, { section: from.target.section, diff: from.diff, quote: from.quote });
+  const takeNote = (from: Picked) => {
+    document.getSelection()?.removeAllRanges();
+    setPicked(null);
+    setNote(selectionAnchor(from));
+  };
   const begin = (from: Picked & { readonly at: Place }) => {
+    if (tools) {
+      document.getSelection()?.removeAllRanges();
+      setPicked(null);
+      tools.open({ about: selectionAnchor(from), seen: seenIn(review) });
+      return;
+    }
     paint("dive", from.words);
     document.getSelection()?.removeAllRanges();
     setPicked(null);
@@ -1315,7 +1354,7 @@ export function DiveLayer({
   const read = (): typeof picked => {
     const root = page.current;
     if (root === null || state.current.settled) return null;
-    const next = readSelection(root);
+    const next = readSelection(root, !!tools);
     if (next === null || document.getSelection()?.toString() === dismissed.current) return null;
     return { ...next, at: pillPlace(boxOf(next), next.surface ?? root) };
   };
@@ -1361,6 +1400,10 @@ export function DiveLayer({
       if (e.key !== "Escape") look();
     };
     const onKeyDown = (e: KeyboardEvent) => {
+      if (tools && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.code === "KeyN" && !e.repeat && !e.defaultPrevented) {
+        const from = state.current.picked ?? read();
+        if (from) { e.preventDefault(); takeNote(from); }
+      }
       if (e.key !== "Escape") return;
       clearTimeout(timer);
       dismissed.current = document.getSelection()?.toString() ?? null;
@@ -1379,12 +1422,12 @@ export function DiveLayer({
       document.removeEventListener("keyup", onKeyUp);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [settled]);
+  }, [settled, review.privateRuntime, review.ownership]);
   // A screen reader is told once on each item page that a selection can start a dive or a comment.
   useEffect(() => {
     if (picked === null || offered.current) return;
     offered.current = true;
-    say("Learn and Comment are available. Press D or C.");
+    say(tools ? "Press C to comment, D to learn, or Alt N for a private note." : "Learn and Comment are available. Press D or C.");
   }, [picked]);
   // The painted selection goes with the page.
   useEffect(() => () => paint("dive", null), []);
@@ -1417,8 +1460,10 @@ export function DiveLayer({
       }}
       data-item-page={item.id}
     >
-      <LayerContext.Provider value={layer}>{children}</LayerContext.Provider>
-      {picked !== null && !settled && where(<SelectionPill at={picked.at} target={picked.target} onStart={() => begin(picked)} onComment={() => comment(picked)} />, picked.surface)}
+      <LayerContext.Provider value={layer}><LearnContext.Provider value={tools}>{children}</LearnContext.Provider></LayerContext.Provider>
+      {dialog}
+      {note && !settled && <NoteDialog about={note} host={{ api, review, tell, refresh, showNotice }} close={() => setNote(undefined)} />}
+      {picked !== null && !settled && where(<SelectionPill at={picked.at} target={picked.target} onStart={() => begin(picked)} onNote={tools ? () => takeNote(picked) : undefined} onComment={() => comment(picked)} />, picked.surface)}
       {chat !== null &&
         where(
         <DiveChat

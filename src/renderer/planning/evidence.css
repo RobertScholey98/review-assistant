@@ -1,0 +1,10 @@
+/* Repeat the provenance at each saved example, even when the warning has scrolled away.
+   Keep generated labels outside text nodes used to anchor comments and selections. */
+[data-earlier-revision] :is([data-excerpt], [data-shot], [data-test])::before {
+  content: "Earlier revision";
+  display: block;
+  font-size: var(--text-xs);
+  line-height: var(--text-xs--line-height);
+  font-weight: var(--font-weight-medium);
+  color: var(--warning);
+}

@@ -19,8 +19,8 @@ export type UiPrefs = {
   readonly settings: AppSettings;
 };
 
-export type DiffPrefs = { readonly layout: "split" | "unified"; readonly wrap: boolean };
-export const DEFAULT_DIFF: DiffPrefs = { layout: "split", wrap: false };
+export type DiffPrefs = { readonly layout: "file" | "split" | "unified"; readonly wrap: boolean };
+export const DEFAULT_DIFF: DiffPrefs = { layout: "file", wrap: false };
 
 /** `system` follows the OS. */
 export type ThemeChoice = "system" | "light" | "dark";
@@ -37,6 +37,9 @@ export type NotifyChoice = "off" | "silent" | "sound";
  */
 export type AppSettings = {
   readonly theme: ThemeChoice;
+  readonly textSize?: "standard" | "medium" | "large";
+  /** Short, read-only suggestions and optional share text use this provider at low effort. */
+  readonly textProvider?: "review" | "codex" | "claudeAgent";
   readonly palette: PaletteChoice;
   /** The imported theme, kept while another palette is chosen. Only its name and colours are stored. */
   readonly customTheme: ThemeDefinition | null;
@@ -67,7 +70,7 @@ export const NO_PREFS: UiPrefs = {
 };
 
 const width = z.number().int().min(120).max(2400);
-const diff: z.ZodType<DiffPrefs> = z.strictObject({ layout: z.enum(["split", "unified"]), wrap: z.boolean() });
+const diff: z.ZodType<DiffPrefs> = z.strictObject({ layout: z.enum(["file", "split", "unified"]), wrap: z.boolean() });
 /** The folds among `ids` that the app knows, each once and in page order. */
 const knownFolds = (ids: readonly unknown[]): FoldId[] => FOLD_SECTIONS.filter((id) => ids.includes(id));
 
@@ -85,6 +88,8 @@ const customTheme: z.ZodType<ThemeDefinition> = z.strictObject({
 /** One schema per setting, so each stored row reads back on its own and a bad one costs only itself. */
 const SETTING = {
   theme: z.enum(["system", "light", "dark"]),
+  textSize: z.enum(["standard", "medium", "large"]),
+  textProvider: z.enum(["review", "codex", "claudeAgent"]),
   palette: z.enum(PALETTES),
   customTheme: customTheme.nullable(),
   notifications: z.enum(["off", "silent", "sound"]),

@@ -1,0 +1,84 @@
+import { ArrowUpRight, Check, ChevronDown, ChevronRight } from "lucide-react";
+import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import type { ItemId } from "../../core/types";
+import { plainProse } from "../../core/voice";
+import { Prose } from "../page";
+import type { Annotation } from "./model";
+
+export type ItemActions = {
+  onItem?: (item: ItemId) => void;
+  /** The parent validates this specific item revision and refreshes both review and reading state. */
+  onApproveItem?: (item: ItemId, decisionToken: string) => Promise<unknown>;
+};
+
+export function Block({
+  index, current, added, removed, links, captions, verified, approved, busy, onSelect, onToggle, onItem, onApproveItem,
+}: ItemActions & {
+  index: number;
+  current: boolean;
+  added: number;
+  removed: number;
+  links: readonly Annotation[];
+  captions: readonly string[];
+  verified: boolean;
+  approved: boolean;
+  busy: boolean;
+  onSelect: () => void;
+  onToggle?: () => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const first = links[0];
+  const caption = first ? plainProse(first.caption || first.title) : captions.map((text) => plainProse(text)).join(" ");
+  const label = caption
+    ? <span data-block-purpose>{caption}</span>
+    : <span>{verified ? "No linked item" : `Change ${index + 1}`} · +{added} −{removed}</span>;
+
+  return (
+    <div
+      className="change-marker sticky left-0 col-span-full border-y border-border bg-muted px-2 py-1 font-sans text-xs"
+      data-no-dive data-block={index} aria-current={current}
+      onFocus={onSelect}
+    >
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          className="flex min-w-0 items-center gap-1 rounded-sm px-1 py-0.5 text-left font-medium wrap-anywhere outline-none hover:text-accent focus-visible:ring-2 focus-visible:ring-ring"
+          aria-expanded={first ? expanded : undefined}
+          onClick={() => { onSelect(); if (first) setExpanded(!expanded); }}
+        >
+          {first && (expanded ? <ChevronDown className="size-3.5 shrink-0" aria-hidden /> : <ChevronRight className="size-3.5 shrink-0" aria-hidden />)}
+          <span className={first && !expanded ? "line-clamp-2" : undefined}>{label}</span>
+          {links.length > 1 && <span className="shrink-0 text-fg-muted">+{links.length - 1}</span>}
+        </button>
+        {onToggle && (
+          <Button
+            className="ml-auto" size="xs" variant="ghost" disabled={busy} aria-pressed={approved}
+            aria-label={approved ? `Undo approval of block ${index + 1}` : `Approve block ${index + 1}`}
+            onClick={onToggle} data-approve-block={index}
+          >
+            <Check aria-hidden />{approved ? "Approved" : "Approve block"}
+          </Button>
+        )}
+      </div>
+      {expanded && links.map((link, i) => (
+        <section key={`${link.item}:${i}`} className="mx-1 mt-1 grid gap-1 border-t border-border py-2 text-sm wrap-anywhere text-fg" data-block-item={link.item}>
+          <h3 className="font-medium"><Prose text={link.title} /></h3>
+          {i > 0 && link.caption && <p data-block-purpose><Prose text={link.caption} /></p>}
+          {link.summary && <p className="leading-relaxed text-fg-muted"><Prose text={link.summary} /></p>}
+          {link.partial && <p className="text-xs text-warning">The excerpt covers part of this change. Review the block separately.</p>}
+          <div className="flex flex-wrap items-center gap-2">
+            {onItem && <Button variant="ghost" size="xs" onClick={() => onItem(link.item)}>Open item <ArrowUpRight aria-hidden /></Button>}
+            {link.approved ? (
+              <span className="flex items-center gap-1 text-xs text-success"><Check className="size-3.5" aria-hidden />Item approved</span>
+            ) : onApproveItem && link.decisionToken && (
+              <Button size="xs" disabled={busy} data-approve-item={link.item} onClick={() => void onApproveItem(link.item, link.decisionToken)}>
+                <Check aria-hidden />Approve item
+              </Button>
+            )}
+          </div>
+        </section>
+      ))}
+    </div>
+  );
+}

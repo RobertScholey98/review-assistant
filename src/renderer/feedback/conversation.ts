@@ -1,0 +1,105 @@
+import type { Access, Seen } from "../../core/learning/types";
+import type { ChainAnchor, ChainEntry, ChainN, ChainView, ListedChain, ReviewId, ReviewView, UserAction } from "../../core/types";
+import type { Api } from "../api";
+import type { Notice } from "../notice";
+
+export type CommentIntent = { access: Access; now: boolean; seen?: Seen };
+export type Context = {
+  review: ReviewView;
+  api: Pick<Api, "converse" | "view">;
+  tell: (action: UserAction) => Promise<string | null>;
+  refresh: () => void;
+  showNotice: (notice: Notice) => void;
+};
+
+export function seenIn(review: ReviewView): Seen | undefined {
+  return review.git.kind === "ok" ? { tip: review.git.tipSha, base: review.git.mergeBase } : undefined;
+}
+
+export function targetName(about: ChainAnchor) {
+  if (about.kind === "review") return "Whole review";
+  if (about.kind === "item") return about.item;
+  if (about.kind === "section") return about.item + " · " + about.section;
+  const { file, lines } = about.diff;
+  return file + (lines ? " · " + lines.side + " " + lines.from + "–" + lines.to : "");
+}
+
+export function exactQuestions(entry: ChainEntry, chain: Pick<ChainView, "entries"> & Partial<Pick<ChainView, "ask">>) {
+  if (entry.kind !== "reply" || entry.by.kind !== "ask") return [];
+  const seqs = chain.ask?.answers?.[entry.seq];
+  return seqs ? chain.entries.filter((e) => e.kind === "ask" && seqs.includes(e.seq)) : [];
+}
+
+type Summary = Pick<ListedChain, "entries" | "state"> & Partial<Pick<ChainView, "ask" | "round">>;
+export function outcome(chain: Summary) {
+  const last = chain.entries.findLast((e) => e.kind !== "reply");
+  if (chain.state === "approved") return "Resolved";
+  if (chain.entries.some((e) => e.kind === "request" && e.round === null)) return "Pending review";
+  if (last?.kind === "request") {
+    const status = chain.round?.status.kind;
+    if (status && ["unsent", "stopped", "failed", "lost"].includes(status)) return "Round " + last.round + " · " + status;
+    return "Round " + last.round + (chain.state === "waiting" ? " · Reply ready" : " · Change requested");
+  }
+  if (last?.kind !== "ask") return "Comment";
+  if (chain.ask?.problem || chain.state === "open") return "Question needs attention";
+  if (chain.ask?.status.kind === "blocked") return "Waiting for you";
+  if (chain.ask?.answers && Object.values(chain.ask.answers).some((seqs) => seqs.includes(last.seq))) return "Answered privately";
+  if (!chain.ask?.answers && chain.entries.some((e) => e.kind === "reply" && e.by.kind === "ask" && e.seq > last.seq)) return "Answered privately";
+  // The stored Ask doesn't distinguish a forced read-only question from auto clarification.
+  return "Investigating · Read-only";
+}
+
+/** send_round takes every request. Check even the individual entries, since multiple
+ * requests on one chain occupy a single row in rounds.open. */
+export function onlyRequest(view: ReviewView, n: ChainN, text: string) {
+  const open = view.rounds.open;
+  if (view.ownership === "peer" || view.review.settledAt !== null || open.length !== 1 || open[0]?.chain !== n) return false;
+  const pending = [...view.chains, ...view.itemChains].flatMap((chain) =>
+    chain.entries.filter((e) => e.kind === "request" && e.round === null).map((e) => ({ chain: chain.n, text: e.text })));
+  return pending.length === 1 && pending[0]?.chain === n && pending[0].text === text;
+}
+
+// Keep a second composer in this window from adding words between the batch check
+// and send_round. The service still owns ordering between separate clients.
+const submissions = new Map<ReviewId, Promise<unknown>>();
+export async function converse(host: Context, target: ChainAnchor | ChainN, text: string, intent: CommentIntent) {
+  const id = host.review.review.id;
+  const previous = submissions.get(id);
+  const run = () => submit(host, target, text, intent);
+  const task = previous ? previous.then(run, run) : run();
+  submissions.set(id, task);
+  try {
+    return await task;
+  } finally {
+    if (submissions.get(id) === task) submissions.delete(id);
+  }
+}
+
+async function submit(host: Context, target: ChainAnchor | ChainN, text: string, intent: CommentIntent) {
+  const { review, api, showNotice, refresh } = host;
+  const id = review.review.id;
+  const peer = review.ownership === "peer";
+  const access = peer ? "read-only" : intent.access;
+  const from = typeof target === "number" ? { chain: target } : { about: target, seen: intent.seen };
+  const result = await api.converse(id, { ...from, access, text });
+  if (!result.ok) return { refused: { title: "Couldn't add your comment", why: result.error.message } } as const;
+  const { chain, route } = result.data;
+  const report = (title: string, detail: string, warning = false) => {
+    refresh();
+    showNotice({ title, detail, tone: warning ? "warning" : "info", ms: warning ? undefined : 5000 });
+    return { chain };
+  };
+  if (route.kind === "clarify") return report("Clarifying your comment", "No changes requested. Reply here to confirm what should change.");
+  if (route.kind === "investigate") return report("Checking the code", "Read-only. The answer will appear in this conversation.");
+  if (access === "read-only") return report("Unexpected change request", "Check the pending review. No round was sent from here.", true);
+  if (!intent.now) return report("Added to pending review", "Use Send changes when you're ready.");
+  // Once converse succeeded, never invite a second submission even if delivery fails.
+  if (review.rounds.open.length) return report("Added to pending review", "Other requests are pending. Nothing was sent.", true);
+  const fresh = await api.view(id);
+  if (!fresh.ok) return report("Couldn't check pending requests", fresh.error.message, true);
+  if (fresh.data.review.id !== id || !onlyRequest(fresh.data, chain, text)) return report("Check pending requests", "The batch changed. No round was sent from here.", true);
+  const entry = [...fresh.data.chains, ...fresh.data.itemChains].find(c => c.n === chain)?.entries.find(e => e.kind === "request" && e.round === null);
+  if (!entry) return report("Check pending requests", "This request has already been handled.", true);
+  const error = await host.tell({ kind: "send_round", ...(fresh.data.batchToken && { batchToken: fresh.data.batchToken }), only: { chain, seq: entry.seq } });
+  return error === null ? report("Change submitted", "Follow the request in Messages.") : report("Request saved, couldn't confirm delivery", error, true);
+}

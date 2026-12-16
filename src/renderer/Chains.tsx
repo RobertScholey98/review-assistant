@@ -11,6 +11,11 @@ import { cn } from "cn";
 import { CHAIN_STATE_LABEL } from "../core/machines";
 import { type AddedSection, type ChainAnchor, type ChainEntry, type ChainN, type ChainView, type DisposableThread, type ItemId, type ItemView, type ReviewId, type ReviewView, type RoundN, type SectionId, type UserAction } from "../core/types";
 import { plainProse } from "../core/voice";
+import { CommentActions, useAccess } from "./feedback/Composer";
+import { converse, exactQuestions, outcome, seenIn, type CommentIntent } from "./feedback/conversation";
+import { FeedbackButton, ItemNote } from "./feedback/Promotion";
+import { HistoryButton } from "./history/History";
+import { Learning, LearnTools } from "./learning/Learning";
 import type { Api } from "./api";
 import { commentDraftsOf } from "./chainDrafts";
 import {
@@ -87,7 +92,9 @@ const refusedNotice = (refusal: Refusal, text: string): Notice => ({ title: refu
 ${text}` });
 
 /** What the page's parts ask of the chain layer. */
+type Submission = Press | CommentIntent;
 type Chains = {
+  readonly host: ChainHost;
   /** True on a settled review, whose chains are read and take nothing. */
   readonly settled: boolean;
   /** The words left in each box of the review, by `draftKey`. */
@@ -106,8 +113,8 @@ type Chains = {
   readonly drawn: (key: string) => boolean;
   readonly showNotice: (notice: Notice) => void;
   /** Each of these answers why the server refused the words, or null once it has them. */
-  readonly start: (about: ChainAnchor, text: string, as: Press) => Promise<Refusal | null>;
-  readonly add: (n: ChainN, text: string, as: Press) => Promise<Refusal | null>;
+  readonly start: (about: ChainAnchor, text: string, as: Submission) => Promise<Refusal | null>;
+  readonly add: (n: ChainN, text: string, as: Submission) => Promise<Refusal | null>;
   readonly approve: (n: ChainN) => Promise<boolean>;
   /**
    * Sends a round that was not sent, stopped, failed or was lost again, unless `retryBlocked` says why it can't go, from
@@ -142,7 +149,8 @@ type ChainHost = {
 };
 
 /** Starts a chain with a comment, an Ask or a discussion, and answers why the server refused it, or the chain's number. */
-async function beginChain(host: ChainHost, about: ChainAnchor, text: string, as: Press): Promise<{ readonly refused: Refusal } | { readonly chain: ChainN }> {
+async function beginChain(host: ChainHost, about: ChainAnchor, text: string, as: Submission): Promise<{ readonly refused: Refusal } | { readonly chain: ChainN }> {
+  if (typeof as !== "string") return converse(host, about, text, as);
   const result = await host.api[pressWords(as).starts](host.review.review.id, { about, text });
   if (!result.ok) return { refused: { title: failedTitle(pressWords(as).start), why: result.error.message } };
   host.say(startedLine(as, about.kind === "section" || about.kind === "diff" ? plainHeading(chainSection(about), host.sections) : null, host.layout()));
@@ -157,6 +165,7 @@ async function beginChain(host: ChainHost, about: ChainAnchor, text: string, as:
 function chainActions(host: ChainHost): Chains {
   const { review, act, tell, say } = host;
   return {
+    host,
     settled: review.review.settledAt !== null,
     drafts: commentDraftsOf(review.review.id),
     ...host.sends,
@@ -166,6 +175,10 @@ function chainActions(host: ChainHost): Chains {
       return "refused" in done ? done.refused : null;
     },
     add: async (n, text, as) => {
+      if (typeof as !== "string") {
+        const done = await converse(host, n, text, as);
+        return "refused" in done ? done.refused : null;
+      }
       const action: UserAction = { kind: pressWords(as).action, chain: n, text };
       const why = await tell(action);
       if (why !== null) return { title: failedTitle(action), why };
@@ -274,7 +287,7 @@ function WordsBox({
   onEscape,
 }: {
   draft: DraftFor;
-  confirm: (text: string, as: Press) => Promise<Refusal | null>;
+  confirm: (text: string, as: Submission) => Promise<Refusal | null>;
   label: string;
   placeholder: string;
   /** A box over the page has its buttons in a footer. Its tuck or close button names Esc, so the footer has no hint beside the two chords. */
@@ -312,11 +325,17 @@ function WordsBox({
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const words = useRef<HTMLTextAreaElement | null>(null);
   const [inside, setInside] = useState(false);
+  const [access, select] = useAccess(chains?.drafts, key);
+  const [seen] = useState(() => chains ? seenIn(chains.host.review) : undefined);
   if (chains === null) return null;
   const text = chains.drafts.get(key) ?? "";
   const sent = chains.sent.get(key);
   const sending = sent?.kind === "sending";
   const refused = sent?.kind === "refused" ? `${sent.refusal.title}. ${sent.refusal.why}` : null;
+  const { review } = chains.host;
+  const privateMode = review.privateRuntime || review.ownership === "peer";
+  const followsReply = privateMode && draft.kind === "chain" &&
+    (review.chains.find((c) => c.n === draft.n) ?? review.itemChains.find((c) => c.n === draft.n))?.entries.some((e) => e.kind === "reply") === true;
   const said = !sending && text.trim() !== "";
   const can: Record<Press, boolean> = { ask: said, request: said, discuss: !sending && discussOn(text, thread) };
   const write = (next: string) => {
@@ -331,12 +350,13 @@ function WordsBox({
     if (typeof boxRef === "function") boxRef(el);
     else if (boxRef != null) boxRef.current = el;
   };
-  const send = async (as: Press) => {
-    if (!can[as]) return;
+  const send = async (as: Submission) => {
+    if (typeof as === "string" ? !can[as] : !said) return;
     // The button is about to switch off, so the caret goes to the box rather than fall to the page, where Esc would miss it.
     words.current?.focus({ preventScroll: true });
     chains.setSent(key, { kind: "sending" });
-    const refusal = await confirm(text.trim(), as);
+    const refusal = await confirm(text.trim(), typeof as === "string" ? as : { ...as, seen: "quote" in draft ? seen : seenIn(review) });
+    if (!refusal && privateMode) select("auto");
     // The words go from the drafts before the page draws again, so whichever box shows them by then is empty.
     if (refusal === null) chains.drafts.delete(key);
     chains.setSent(key, refusal === null ? null : { kind: "refused", refusal });
@@ -387,7 +407,7 @@ function WordsBox({
   );
   const hintLine = hint ?? (conversation ? BOX_HINT : null);
   const shown = !reveal || inside || text !== "" || sent !== undefined;
-  const described = [describedBy, hintLine === null ? undefined : line].filter((id) => id !== undefined).join(" ") || undefined;
+  const described = [describedBy, privateMode ? (shown ? line : undefined) : hintLine === null ? undefined : line].filter((id) => id !== undefined).join(" ") || undefined;
   const body = (
     <>
       <div className="grid min-w-0 gap-1.5">
@@ -404,7 +424,8 @@ function WordsBox({
             const as = chordOf(e);
             if (as === null) return;
             e.preventDefault();
-            void send(as);
+            if (privateMode) void send({ access: as === "ask" ? "read-only" : access, now: false });
+            else void send(as);
           }}
           placeholder={placeholder}
           aria-label={label}
@@ -416,7 +437,9 @@ function WordsBox({
           data-chain-words
         />
       </div>
-      {footer ? (
+      {privateMode ? (
+        shown && <CommentActions review={review} access={access} select={select} text={text} followsReply={followsReply} sending={sending} send={send} id={line} />
+      ) : footer ? (
         <PopoverFooter lead={discuss}>{buttons}</PopoverFooter>
       ) : (
         <div className={cn("flex min-w-0 flex-wrap items-center justify-end gap-1.5", !shown && "hidden")} data-box-buttons>
@@ -467,10 +490,10 @@ type Box = { readonly id: number; readonly about: SelectionAnchor; readonly at: 
  * The box a comment starts in, at the selection it quotes. It is a dialog that is not modal, named Comment and
  * described by the quote. Esc, the tuck button and a press outside tuck it away, and its words wait.
  */
-function CommentBox({ open, onConfirm, onTuck }: { open: Box; onConfirm: (text: string, as: Press) => Promise<Refusal | null>; onTuck: () => void }) {
+function CommentBox({ open, onConfirm, onTuck }: { open: Box; onConfirm: (text: string, as: Submission) => Promise<Refusal | null>; onTuck: () => void }) {
   const id = useId();
   const [heading, quote] = [`${id}-heading`, `${id}-quote`];
-  const { ref: panel, left } = useLeft(open.at.x, 0);
+  const { ref: panel, left, maxWidth } = useLeft(open.at.x, 0);
   const box = useRef<HTMLTextAreaElement>(null);
   useCaret(box, left !== null, "[data-chain-box]");
   return (
@@ -481,7 +504,7 @@ function CommentBox({ open, onConfirm, onTuck }: { open: Box; onConfirm: (text: 
       aria-modal="false"
       aria-labelledby={heading}
       aria-describedby={quote}
-      style={{ top: open.at.top, left: left ?? 0, visibility: left === null ? "hidden" : undefined }}
+      style={{ maxWidth, top: open.at.top, left: left ?? 0, visibility: left === null ? "hidden" : undefined }}
       onKeyDown={onEscape(onTuck)}
       data-no-dive
       data-chain-box={open.about.kind}
@@ -570,7 +593,7 @@ function RoundLine({ chain }: { chain: ChainView }) {
       <p className="min-w-0 flex-1 text-xs text-fg-muted wrap-anywhere" data-chain-round-line>
         {line}
       </p>
-      {!chains.settled && (
+      {!chains.settled && chains.host.review.ownership !== "peer" && (
         <RetryButton
           name={`round ${round.n}`}
           blocked={chains.retryBlocked}
@@ -594,13 +617,20 @@ function AskLine({ chain }: { chain: ChainView }) {
   const now = useSeconds(chain.ask?.status.kind === "working");
   const line = chains === null ? null : askLine(chain, now, chains.settled);
   if (chains === null || chain.ask === null || line === null) return null;
+  const privateText: Partial<Record<typeof chain.ask.status.kind, string>> = {
+    sending: "Sending your private question…",
+    blocked: "Your question needs input. Check Activity.",
+    lost: "The session is unavailable. Retry to start a new one.",
+    unsent: chain.ask.status.kind === "unsent" ? chain.ask.status.error : "",
+  };
+  const message = chains.host.review.privateRuntime ? privateText[chain.ask.status.kind] ?? line.text : line.text;
   return (
     <StatusLine
       of="ask"
       status={chain.ask.status.kind}
-      line={line}
+      line={chain.ask.problem ? { ...line, text: chain.ask.problem, tone: "danger" } : { ...line, text: message }}
       name={`question in the ${chainName(chain)}`}
-      link={line.open ? chain.ask.link : null}
+      link={line.open && !chains.host.review.privateRuntime ? chain.ask.link : null}
       retry={line.retry ? () => chains.retryAsk(chain.n) : null}
     />
   );
@@ -682,12 +712,15 @@ function Face({ by, flush = false }: { by: "author" | "ask"; flush?: boolean }) 
  * and `quote` what the chain quotes, inside its first bubble. An agent's reply is drawn from the Markdown subset, and the
  * user's words stay plain.
  */
-function Entry({ entry, note = null, answers = null, quote = null, round = null }: { entry: ChainEntry; note?: string | null; answers?: ChainEntry | null; quote?: ReactNode; round?: RoundN | null }) {
+function Entry({ chain, entry, note = null, answers = null, quote = null, round = null }: { chain: ChainView; entry: ChainEntry; note?: string | null; answers?: ChainEntry | null; quote?: ReactNode; round?: RoundN | null }) {
+  const chains = useContext(ChainContext);
+  const questions = exactQuestions(entry, chain);
+  const peer = chains?.host.review.ownership === "peer";
   const mine = entry.kind !== "reply";
   const tag = entryTag(entry);
   const clock = clockOf(entry.at);
   return (
-    <div className={cn("flex min-w-0 items-start gap-3", mine && "flex-row-reverse")} data-chain-entry={entry.kind}>
+    <div className={cn("flex min-w-0 items-start gap-3", mine && "flex-row-reverse")} data-chain-entry={entry.kind} tabIndex={-1} data-chain-seq={chain.n + "-" + entry.seq}>
       {entry.kind === "reply" && <Face by={entry.by.kind} />}
       <div className={cn("grid max-w-bubble min-w-0 gap-1", mine ? "justify-items-end" : "justify-items-start")}>
         <p className="sr-only">
@@ -707,7 +740,17 @@ function Entry({ entry, note = null, answers = null, quote = null, round = null 
           {note !== null && <span className={note === "not sent" ? "text-danger" : undefined}>{note}</span>}
         </div>
         <div className={cn("grid max-w-full min-w-0 gap-2 px-3 py-2 text-base/relaxed", mine ? "mine-wash rounded-xl rounded-tr-sm" : "rounded-xl rounded-tl-sm bg-muted")}>
-          {answers !== null && (
+          {questions.map((question) => (
+            <button key={question.seq} type="button" data-answer-to={question.seq} className="flex min-w-0 items-center gap-1.5 rounded-sm text-left text-xs text-fg-muted hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={(e) => {
+                const target = e.currentTarget.closest("[role=log]")?.querySelector<HTMLElement>(`[data-chain-seq="${chain.n}-${question.seq}"]`);
+                target?.focus({ preventScroll: true });
+                target?.scrollIntoView({ block: "center" });
+              }}>
+              <Reply aria-hidden className="size-3 shrink-0" /><Truncate>{question.text}</Truncate>
+            </button>
+          ))}
+          {answers !== null && !(entry.kind === "reply" && entry.by.kind === "ask" && chain.ask?.answers) && (
             <p className="flex min-w-0 items-center gap-1.5 text-xs text-fg-muted" data-chain-answers>
               <Reply aria-hidden className="size-3 shrink-0" />
               <Truncate>{`${answers.kind === "reply" ? entryName(answers) : "Your comment"}: ${quoteLine(answers.text)}`}</Truncate>
@@ -724,6 +767,7 @@ function Entry({ entry, note = null, answers = null, quote = null, round = null 
             </p>
           )}
         </div>
+        {peer && mine && <FeedbackButton about={chain.anchor} tip={chain.origin?.tip} text={entry.text} />}
       </div>
     </div>
   );
@@ -733,14 +777,14 @@ function Entry({ entry, note = null, answers = null, quote = null, round = null 
 const noteOf = (chain: ChainView, entry: ChainEntry): string | null => (entry.kind === "ask" ? askNote(entry, chain.ask?.status ?? null) : null);
 
 /** What a chain on a selection quotes, inside its first bubble: the place in the diff, and the words, under "The agent's question" for an answer from the box under a Needs you question. */
-function ChainQuote({ anchor }: { anchor: ChainAnchor }) {
+function ChainQuote({ anchor, excerpt }: { anchor: ChainAnchor; excerpt?: string | null }) {
   if (aboutWhole(anchor)) return null;
   return (
     <div className="grid min-w-0 gap-1 border-l-2 border-border-strong pl-3">
       {anchor.kind === "diff" && <FromDiff spot={anchor.diff} />}
       {anchor.kind === "section" && anchor.section === "needs" && <p className="text-xs font-semibold text-fg-muted">The agent's question</p>}
-      <blockquote className="min-w-0 whitespace-pre-line text-fg-muted wrap-anywhere" data-chain-quote>
-        {anchor.quote}
+      <blockquote className="min-w-0 whitespace-pre-wrap text-fg-muted wrap-anywhere" data-chain-quote>
+        {excerpt ?? anchor.quote}
       </blockquote>
     </div>
   );
@@ -753,12 +797,31 @@ function ChainWords({ chain }: { chain: ChainView }) {
       <ol role="log" aria-label="The comment so far" className="grid min-w-0 gap-3" data-chain-log>
         {chain.entries.map((entry, i) => (
           <li key={entry.seq} className="min-w-0">
-            <Entry entry={entry} note={noteOf(chain, entry)} quote={i === 0 ? <ChainQuote anchor={chain.anchor} /> : null} />
+            <Entry chain={chain} entry={entry} note={noteOf(chain, entry)} quote={i === 0 ? <ChainQuote anchor={chain.anchor} excerpt={chain.origin?.excerpt} /> : null} />
           </li>
         ))}
       </ol>
+      <PrivateStatus chain={chain} />
       <AlsoChanged chain={chain} />
     </>
+  );
+}
+
+function PrivateStatus({ chain }: { chain: ChainView }) {
+  const host = useContext(ChainContext)?.host;
+  if (!host || !(host.review.privateRuntime || host.review.ownership === "peer")) return null;
+  const fixes = host.review.coordination?.assignments.flatMap((a) => a.requests)
+    .filter((r) => r.chain === chain.n && r.review === host.review.review.id && r.commits.length);
+  const latest = fixes?.at(-1);
+  const path = chain.anchor.kind === "diff" ? chain.anchor.diff.file : latest?.files?.length === 1 ? latest.files[0] : undefined;
+  const fixed = !!latest || chain.entries.some((e) => e.kind === "reply" && e.by.kind === "author");
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-fg-muted" data-message-outcome>
+      {outcome(chain)}
+      {chain.origin?.tip && <span className="font-mono" data-origin={chain.origin.tip}>· {chain.origin.tip.slice(0, 8)}</span>}
+      {fixed && path && host.review.ownership !== "peer" && typeof host.api.history === "function" &&
+        <HistoryButton label="File history" path={path} commit={latest?.commits.at(-1)} api={host.api} review={host.review.review.id} onSaved={host.refresh} />}
+    </div>
   );
 }
 
@@ -812,7 +875,7 @@ type Paints = { readonly onFocus: () => void; readonly onBlur: (e: FocusEvent<HT
 function ChainCard({ chain, at, gone, caret, paints, onClose }: { chain: ChainView; at: Place; gone: boolean; caret: boolean; paints: Paints; onClose: () => void }) {
   const id = useId();
   const heading = `${id}-heading`;
-  const { ref: panel, left } = useLeft(at.x, 0);
+  const { ref: panel, left, maxWidth } = useLeft(at.x, 0);
   const placed = left !== null;
   const box = useRef<HTMLTextAreaElement>(null);
   useCaret(box, placed && caret, "[data-chain-card]");
@@ -831,7 +894,7 @@ function ChainCard({ chain, at, gone, caret, paints, onClose }: { chain: ChainVi
       aria-modal="false"
       aria-labelledby={heading}
       tabIndex={-1}
-      style={{ top: at.top, left: left ?? 0, visibility: placed ? undefined : "hidden" }}
+      style={{ maxWidth, top: at.top, left: left ?? 0, visibility: placed ? undefined : "hidden" }}
       onKeyDown={onEscape(onClose)}
       {...paints}
       data-no-dive
@@ -925,6 +988,7 @@ const WHOLE = {
  * left, where its answer lands. A settled review offers no Reply.
  */
 function ChainFoot({ chain, mine, onReply }: { chain: ChainView; mine: boolean; onReply: (() => void) | null }) {
+  const chains = useContext(ChainContext);
   const answering = chain.ask?.status.kind === "working";
   return (
     <>
@@ -937,7 +1001,8 @@ function ChainFoot({ chain, mine, onReply }: { chain: ChainView; mine: boolean; 
             </Button>
           )}
         </ChainHead>
-        {inOpenRound(chain) && (
+        <PrivateStatus chain={chain} />
+        {inOpenRound(chain) && !chains?.host.review.privateRuntime && chains?.host.review.ownership !== "peer" && (
           <p className="text-xs text-fg-muted" data-chain-open-round>
             {IN_OPEN_ROUND}
           </p>
@@ -1032,7 +1097,7 @@ function WholeComments({ about, chains: all, shown, goneDives = [] }: { about: E
    */
   const sendTo =
     (to: ChainN | null) =>
-    async (text: string, as: Press): Promise<Refusal | null> => {
+    async (text: string, as: Submission): Promise<Refusal | null> => {
       const refusal = to === null ? await chains.start(about, text, as) : await chains.add(to, text, as);
       const still = pointedNow.current.to === to;
       if (refusal !== null && !still) chains.showNotice(refusedNotice(refusal, text));
@@ -1052,7 +1117,7 @@ function WholeComments({ about, chains: all, shown, goneDives = [] }: { about: E
             </li>,
           ]),
       <li key={`${one.chain} ${one.entry.seq}`} className="min-w-0" data-entry-chain={chain.n}>
-        <Entry entry={one.entry} note={noteOf(chain, one.entry)} answers={one.answers} round={one.round} />
+        <Entry chain={chain} entry={one.entry} note={noteOf(chain, one.entry)} answers={one.answers} round={one.round} />
       </li>,
       ...(one.last
         ? [
@@ -1067,6 +1132,12 @@ function WholeComments({ about, chains: all, shown, goneDives = [] }: { about: E
   const empty = chains.settled ? (whole.length === 0 ? "A comment on a section the page no longer draws sits here." : null) : said.length === 0 ? words.empty : null;
   const body = (
     <>
+      {(chains.host.review.privateRuntime || chains.host.review.ownership === "peer") && (
+        <div className="flex flex-wrap items-center gap-1">
+          <LearnTools about={about} />
+          {!chains.settled && about.kind === "item" && <ItemNote about={about} host={chains.host} />}
+        </div>
+      )}
       {goneDives.map((id) => (
         <div key={id} className="grid min-w-0 gap-2" data-gone-dives={id}>
           <p className="text-xs text-fg-muted">{GONE}</p>
@@ -1221,7 +1292,9 @@ export function ReviewComments({
   return (
     <div ref={frame} className="grid min-w-0">
       <ChainContext.Provider value={chains}>
-        <WholeComments about={{ kind: "review" }} chains={review.chains} />
+        <Learning api={api} review={review} refresh={refresh} onItem={onItem}>
+          <WholeComments about={{ kind: "review" }} chains={review.chains} />
+        </Learning>
       </ChainContext.Provider>
       {live}
     </div>
@@ -1445,7 +1518,7 @@ export function ChainLayer({
   };
   const host: ChainHost = { api, review, act, tell, refresh, say, layout: () => state.current.layout, openItem: onItem, sections: item.content.sections, sends, showNotice };
   /** The comment box's start: the box goes once its chain starts, and the focus to the chain or back to the diff. */
-  const startFrom = async (open: Box, text: string, as: Press): Promise<Refusal | null> => {
+  const startFrom = async (open: Box, text: string, as: Submission): Promise<Refusal | null> => {
     const done = await beginChain(host, open.about, text, as);
     const still = state.current.box?.id === open.id;
     if ("refused" in done) {
@@ -1534,7 +1607,7 @@ export function ChainLayer({
   useEffect(() => {
     const onDown = (e: PointerEvent) => {
       const el = e.target instanceof Element ? e.target : null;
-      if (el === null || el.closest("[data-slot='toast']") !== null) return;
+      if (el === null || el.closest("[data-slot='toast'], [data-slot='dialog-content'], [data-slot='dialog-overlay']") !== null) return;
       if (state.current.box !== null && el.closest("[data-chain-box]") === null) tuck();
       const n = state.current.card;
       if (n !== null && el.closest(`[data-chain-card="${n}"], [data-chain-marker="${n}"]`) === null) setCard(null);

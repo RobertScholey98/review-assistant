@@ -1,9 +1,12 @@
 import { ArrowRight, Check, Copy } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/page-header";
 import type { ChainN, ItemId, ReviewView } from "../core/types";
 import { CHAIN_FILTERS, chainCounts, commentGroups, copiedLine, copyText, EMPTY_LINE, FILTER_LABEL, filterLine, GONE_LINE, type ChainFilter, type CommentGroup, type CommentRow } from "./commentsPage";
+import type { Api } from "./api";
+import { Message } from "./feedback/Message";
+import { LearnTools, Learning } from "./learning/Learning";
 import { FilterChips } from "./FilterChips";
 import { useBusy, useSay } from "./hooks";
 import type { Notice } from "./notice";
@@ -19,7 +22,7 @@ const COPIED_MS = 2000;
  * many entries it has, as plain words the user can select and copy. Open takes the user to the chain. A chain whose item
  * was removed opens nowhere and says so, and while the user hasn't approved it, Approve is the one place it can be.
  */
-function Row({ row, gone, onOpen, onApprove }: { row: CommentRow; gone: boolean; onOpen: () => void; onApprove: (() => Promise<void>) | null }) {
+function Row({ row, gone, onOpen, onApprove, children }: { children?: ReactNode; row: CommentRow; gone: boolean; onOpen: () => void; onApprove: (() => Promise<void>) | null }) {
   const [busy, run] = useBusy();
   return (
     <li tabIndex={-1} className="grid min-w-0 gap-1.5 rounded-md p-3 ring-1 ring-border outline-none focus-visible:ring-2 focus-visible:ring-ring" data-comment-row={row.n} data-chain-state={row.state}>
@@ -51,15 +54,19 @@ function Row({ row, gone, onOpen, onApprove }: { row: CommentRow; gone: boolean;
           {row.quote}
         </p>
       )}
-      <p className="min-w-0 text-sm wrap-anywhere" data-comment-first>
-        <span className="text-fg-muted">{row.first.who}: </span>
-        {row.first.words}
-      </p>
-      {row.reply !== null && (
-        <p className="min-w-0 text-sm wrap-anywhere" data-comment-reply>
-          <span className="text-fg-muted">{row.reply.who}: </span>
-          {row.reply.words}
-        </p>
+      {children ?? (
+        <>
+          <p className="min-w-0 text-sm wrap-anywhere" data-comment-first>
+            <span className="text-fg-muted">{row.first.who}: </span>
+            {row.first.words}
+          </p>
+          {row.reply !== null && (
+            <p className="min-w-0 text-sm wrap-anywhere" data-comment-reply>
+              <span className="text-fg-muted">{row.reply.who}: </span>
+              {row.reply.words}
+            </p>
+          )}
+        </>
       )}
       {gone && (
         <p className="text-xs text-fg-muted" data-comment-gone>
@@ -78,6 +85,8 @@ function Row({ row, gone, onOpen, onApprove }: { row: CommentRow; gone: boolean;
  */
 export function CommentsPage({
   review,
+  api,
+  refresh,
   filter,
   onFilter,
   onOpen,
@@ -86,6 +95,8 @@ export function CommentsPage({
   showNotice,
 }: {
   review: ReviewView;
+  api?: Api;
+  refresh?: () => void;
   filter: ChainFilter;
   onFilter: (filter: ChainFilter) => void;
   /** Opens a chain on its item, or on the overview for one about the whole review. */
@@ -99,6 +110,8 @@ export function CommentsPage({
   const page = useRef<HTMLDivElement>(null);
   const [copied, setCopied] = useState(false);
   const settled = review.review.settledAt !== null;
+  const privateMode = review.privateRuntime || review.ownership === "peer";
+  const chains = useMemo(() => new Map([...review.chains, ...review.itemChains].map((chain) => [chain.n, chain])), [review]);
   const counts = chainCounts(review);
   const groups: readonly CommentGroup[] = useMemo(() => commentGroups(review, filter), [review, filter]);
   const showing = groups.reduce((sum, group) => sum + group.rows.length, 0);
@@ -149,13 +162,17 @@ export function CommentsPage({
     <div ref={page} className="grid min-w-0 gap-4" data-comments-page={filter}>
       <header className="flex min-w-0 items-start gap-4">
         <div className="min-w-0 flex-1">
-          <PageHeader heading="Comments" description="Every comment on this review, with what came back. Open takes you to a comment where you made it." />
+          {privateMode ? <PageHeader heading="Messages" description={review.ownership === "peer" ? "Private conversations. Preview a message to copy feedback for the author." : "Review private answers and track change requests. Open a conversation at its source to reply."} /> :
+          <PageHeader heading="Comments" description="Every comment on this review, with what came back. Open takes you to a comment where you made it." />}
         </div>
-        <Button variant="ghost" size="xs" disabled={showing === 0} onClick={copy} data-comments-copy={copied ? "copied" : "ready"}>
+        {!privateMode && <Button variant="ghost" size="xs" disabled={showing === 0} onClick={copy} data-comments-copy={copied ? "copied" : "ready"}>
           {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
           {copied ? "Copied" : "Copy all"}
-        </Button>
+        </Button>}
       </header>
+      {privateMode && api && <Learning api={api} review={review} refresh={refresh ?? (() => {})}>
+        <div className="flex flex-wrap gap-1"><LearnTools about={{ kind: "review" }} /></div>
+      </Learning>}
       <FilterChips label="Which comments to show" labels={FILTER_LABEL} counts={counts} keep={CHAIN_FILTERS} value={filter} onChange={pick} />
       {groups.length === 0 ? (
         <p className="text-sm text-fg-muted" data-comments-empty>
@@ -165,9 +182,12 @@ export function CommentsPage({
         groups.map((group) => (
           <Section key={group.key} heading={group.title} aside={group.gone && group.item !== null ? <span className="font-mono text-xs text-fg-muted">{group.item}</span> : undefined} data-comment-group={group.key}>
             <ul className="grid min-w-0 gap-2">
-              {group.rows.map((row) => (
-                <Row key={row.n} row={row} gone={group.gone} onOpen={() => onOpen(group.item, row.n)} onApprove={group.gone && !settled && row.state !== "approved" ? approve(row.n) : null} />
-              ))}
+              {group.rows.map((row) => {
+                const chain = chains.get(row.n);
+                return <Row key={row.n} row={row} gone={group.gone} onOpen={() => onOpen(group.item, row.n)} onApprove={group.gone && !settled && row.state !== "approved" ? approve(row.n) : null}>
+                  {privateMode && chain ? <Message review={review} chain={chain} api={api} /> : null}
+                </Row>;
+              })}
             </ul>
           </Section>
         ))

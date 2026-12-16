@@ -1,12 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import type { ItemId, ReviewId, WorkspaceMark } from "../core/types";
+import type { ItemId, Reminder, ReviewId, ReviewView, WorkspaceMark } from "../core/types";
 import type { Api } from "./api";
 import type { Notice } from "./notice";
 
 type FileMark = Extract<WorkspaceMark, { kind: "file" }>;
 type Reading = {
+  ready: boolean;
   read: Set<ItemId>;
   parked: Set<ItemId>;
+  reminders: Map<ItemId, Reminder>;
   notes: Map<ItemId, string>;
   decisions: Map<string, FileMark>;
   save: (mark: WorkspaceMark) => Promise<boolean>;
@@ -23,7 +25,7 @@ export function markKey(mark: WorkspaceMark): string {
   return mark.kind + ":" + (mark.kind === "file" ? mark.path : mark.item);
 }
 
-export function useReviewReading(api: Api, id: ReviewId, item: ItemId | undefined, notify: (n: Notice) => void): Reading {
+export function useReviewReading(api: Api, id: ReviewId, item: ItemId | undefined, notify: (n: Notice) => void, view?: ReviewView | null): Reading {
   const [marks, setMarks] = useState<Map<string, WorkspaceMark> | null>(null);
   const writes = useRef(Promise.resolve());
   useEffect(() => {
@@ -35,6 +37,22 @@ export function useReviewReading(api: Api, id: ReviewId, item: ItemId | undefine
     });
     return () => { current = false; };
   }, [api, id, notify]);
+  // An item approval, an edit, or another window can change coverage without this hook making a write.
+  // Use the same projection as the guide. Keep private local state (and an obsolete mark for its banner).
+  useEffect(() => {
+    if (!view) return;
+    setMarks((current) => {
+      if (!current) return current;
+      const next = new Map(current);
+      for (const { path, coverage, fingerprint } of view.files) {
+        if (!coverage || !fingerprint) continue;
+        if (coverage.selection.length) {
+          next.set("file:" + path, { kind: "file", path, fingerprint, value: coverage.selection === "all" ? "all" : [...coverage.selection] });
+        } else if (!coverage.changed) next.delete("file:" + path);
+      }
+      return next;
+    });
+  }, [view, marks === null]);
   const save = useCallback((mark: WorkspaceMark) => {
     const request = writes.current.then(() => api.mark(id, mark));
     writes.current = request.then(() => {});
@@ -53,14 +71,17 @@ export function useReviewReading(api: Api, id: ReviewId, item: ItemId | undefine
   }, [api, id, notify]);
   const ready = marks !== null;
   const reading = useMemo(() => {
-    const result: Reading = { read: new Set(), parked: new Set(), notes: new Map(), decisions: new Map(), save };
+    const result: Reading = { ready, read: new Set(), parked: new Set(), reminders: new Map(), notes: new Map(), decisions: new Map(), save };
     for (const mark of marks?.values() ?? []) {
       if (mark.kind === "file") result.decisions.set(mark.path, mark);
       else if (mark.kind === "note") { if (mark.value) result.notes.set(mark.item, mark.value); }
-      else if (mark.value) (mark.kind === "park" ? result.parked : result.read).add(mark.item);
+      else if (mark.value && mark.kind === "park") {
+        result.parked.add(mark.item);
+        if (mark.reminder) result.reminders.set(mark.item, mark.reminder);
+      } else if (mark.value) result.read.add(mark.item);
     }
     return result;
-  }, [marks, save]);
+  }, [ready, marks, save]);
   const read = item !== undefined && reading.read.has(item);
   useEffect(() => {
     if (ready && item !== undefined && !read) void save({ kind: "read", item, value: true });

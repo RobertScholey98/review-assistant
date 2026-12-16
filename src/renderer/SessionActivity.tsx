@@ -1,63 +1,163 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { RefreshCw, Square } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogHeader } from "@/components/ui/dialog";
-import type { Result, ReviewId, SessionActivity, ThreadView } from "../core/types";
+import type { SessionControl, SessionState } from "../core/bridge/session";
+import type { AgentChoice, ReviewId, SessionActivity, ThreadN, ThreadView } from "../core/types";
 import type { Api } from "./api";
+import { Request } from "./progress/Requests";
 
-/** Fetch only on demand. The snapshot stays still while the reviewer reads it. */
-export function ActivityButton({ api, review, thread }: { api: Api; review: ReviewId; thread: ThreadView }) {
-  const [open, setOpen] = useState(false);
-  const [refresh, setRefresh] = useState(0);
-  const [result, setResult] = useState<Result<SessionActivity> | null>(null);
-  const [loading, setLoading] = useState(false);
+const limits: Record<SessionState["agent"]["access"], string> = {
+  "read-only": "Read-only", ask: "Approval required", write: "Full access", other: "Custom access",
+};
+
+function providerName(provider: string) {
+  return provider === "codex" ? "Codex" : provider === "claudeAgent" ? "Claude" : provider;
+}
+
+function Events({ session }: { session: SessionState }) {
+  return (
+    <details className="border-t border-border pt-3" data-session-events>
+      <summary className="cursor-pointer rounded-sm font-medium focus-visible:outline-2 focus-visible:outline-ring">
+        Run and event details · {session.runs.length} {session.runs.length === 1 ? "run" : "runs"} · {session.events.length} {session.events.length === 1 ? "event" : "events"}
+      </summary>
+      <p className="my-2 text-xs text-fg-muted">Latest 10 runs and 50 events at most · {session.agent.runtimeMode}</p>
+      {session.runs.map((run) => <p key={run.id} className="py-1 text-xs">
+        <code>{run.id}</code> · {run.status}{run.reroutedTo && " · Rerouted to " + run.reroutedTo}
+      </p>)}
+      <ol className="mt-2 grid gap-2">
+        {session.events.map((event) => <li key={event.id} className="border-t border-border pt-2 text-xs">
+          <p>{event.kind.replaceAll("_", " ")} · {event.status} · {new Date(event.at).toLocaleString()}</p>
+          <p className="font-mono text-fg-muted">{event.id}{event.run && " · " + event.run}</p>
+        </li>)}
+      </ol>
+    </details>
+  );
+}
+
+/** Key this panel by session. Refreshing retains typed answers only for the same request.
+ * A failed read keeps the last transcript available with all controls disabled. */
+export function SessionPanel({ api, review, target, title, requested, stamp, onRefresh, origin }: {
+  api: Api; review: ReviewId; target: ThreadN | string; title: string; requested?: AgentChoice; stamp?: string; onRefresh?: () => void; origin?: ReactNode;
+}) {
+  const [refresh, reload] = useState(0);
+  const [data, setData] = useState<SessionActivity>();
+  const [loading, setLoading] = useState(true);
+  const [failure, setFailure] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const locked = useRef(false);
+  const recorded = useRef(new Set<string>());
+  const stopped = useRef<string | null>(null);
   useEffect(() => {
-    if (!open) return;
     let current = true;
     setLoading(true);
-    void api.activity(review, thread.n).then((value) => {
+    const read = typeof target === "number" ? api.activity(review, target) : api.session(review, target);
+    void read.then((value) => {
       if (!current) return;
-      setResult(value);
-      setLoading(false);
-    });
+      setFailure(value.ok ? "" : value.error.message);
+      if (value.ok) setData(value.data);
+    }).catch(() => {
+      if (current) setFailure("The private runtime didn’t answer.");
+    }).finally(() => { if (current) setLoading(false); });
     return () => { current = false; };
-  }, [api, review, thread.n, open, refresh]);
+  }, [api, review, target, refresh, stamp]);
 
-  const session = result?.ok ? result.data : null;
+  const session = data?.session;
+  const agent = session?.agent;
+  const run = session?.activeRun;
+  const latest = run ? session?.runs.find((r) => r.id === run) : session?.runs[0];
+  const disabled = busy || loading || !!failure;
+  const refreshAll = () => { reload((n) => n + 1); onRefresh?.(); };
+
+  async function control(action: SessionControl) {
+    if (locked.current || disabled) return;
+    if (action.action === "interrupt" ? stopped.current === action.run : recorded.current.has(action.request)) return;
+    locked.current = true;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const response = await api.control(review, target, action);
+      if (!response.ok) return setError(response.error.message);
+      const ack = response.data;
+      if (ack.action === "interrupt") {
+        stopped.current = ack.run;
+        setNotice(ack.status === "stopped" ? "Run stopped." : "Stop requested. Waiting for the provider to confirm.");
+      } else {
+        recorded.current.add(ack.request);
+        setNotice(ack.action === "answer" ? "Answer recorded." : ack.action === "deny" ? "Permission denied." : "Approved once.");
+      }
+    } catch {
+      setError("Couldn’t confirm the action. Check the latest session before trying again.");
+    } finally {
+      locked.current = false;
+      setLoading(true);
+      setBusy(false);
+      refreshAll();
+    }
+  }
+
+  return (
+    <div className="grid min-w-0 content-start gap-4 wrap-anywhere" data-session-panel={target}>
+      <div className="grid min-w-0 gap-1">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="min-w-0 grow basis-picker text-lg font-semibold">{title}</h3>
+          <Button variant="ghost" size="xs" disabled={busy || loading} onClick={refreshAll}>
+            <RefreshCw aria-hidden />{loading ? "Reading…" : "Refresh"}
+          </Button>
+          {run && <Button size="xs" disabled={disabled || stopped.current === run} onClick={() => void control({ action: "interrupt", run })} data-session-interrupt={run}>
+            <Square aria-hidden />Interrupt run
+          </Button>}
+        </div>
+        {data && <p>{providerName(agent?.provider ?? data.thread.providerInstanceId)} · {agent?.model ?? data.thread.model}
+          {agent?.effort && " · " + agent.effort + " effort"} · {agent ? limits[agent.access] : "Access unknown"}
+        </p>}
+        {requested && !agent && <p className="text-xs text-fg-muted">Requested · {providerName(requested.provider)} · {requested.model} · {requested.effort} effort{requested.access && " · " + limits[requested.access]}</p>}
+        {latest?.reroutedTo && <p className="text-warning">Rerouted to {latest.reroutedTo}</p>}
+        {data && <p className="text-xs text-fg-muted" data-session-state>
+          {failure && "Last known state · "}{data.thread.pendingRequestCount > 0 ? "Waiting for your response" : "Session · " + data.thread.status}
+          {latest && latest.status !== data.thread.status && " · Latest run · " + latest.status}
+        </p>}
+        {origin}
+      </div>
+      {failure && <p role="alert" className="text-danger">Disconnected · {failure} Refresh to reconnect.</p>}
+      {data?.error && <p role="alert" className="text-danger">{data.error}</p>}
+      {error && <p role="alert" className="text-danger">{error}</p>}
+      {notice && <p role="status" className="text-fg-muted">{notice}</p>}
+      {data && data.thread.pendingRequestCount > (session?.requests.length ?? 0) &&
+        <p role="status" className="text-warning">Waiting for input. Some requests are unavailable in this snapshot.</p>}
+      {session?.requests.map((request) => <Request key={request.id} request={request} control={control}
+        disabled={disabled || recorded.current.has(request.id) || (!!request.run && request.run === stopped.current)} />)}
+      {session && <Events session={session} />}
+      {data && <section className="grid min-w-0 gap-3 border-t border-border pt-3" data-session-transcript>
+        <h4 className="font-medium">Recent messages{data.messages.length === 20 && " · Latest 20"}</h4>
+        {!data.messages.length && <p className="text-fg-muted">No messages yet.</p>}
+        {data.messages.toReversed().map((message, i) => (
+          <div key={i} className="grid min-w-0 gap-1">
+            <h5 className="text-xs font-medium text-fg-muted">{message.role === "assistant" ? "Assistant" : message.role === "system" ? "System" : "Request"}</h5>
+            <p className="whitespace-pre-wrap">{message.text}</p>
+          </div>
+        ))}
+      </section>}
+    </div>
+  );
+}
+
+export function ActivityButton({ api, review, thread }: { api: Api; review: ReviewId; thread: ThreadView }) {
+  const [open, setOpen] = useState(false);
   return (
     <>
-      <Button variant="ghost" size="xs" onClick={() => { setResult(null); setOpen(true); }} aria-label={`Activity for ${thread.title}`}>
-        Activity
-      </Button>
-      <Dialog open={open} onOpenChange={setOpen}>
+      <Button variant="ghost" size="xs" onClick={() => setOpen(true)} aria-label={`Activity for ${thread.title}`}>Activity</Button>
+      {open && <Dialog open onOpenChange={setOpen}>
         <DialogContent aria-describedby={undefined} data-session-activity>
-          <DialogHeader heading="Session activity">
-            <Button variant="ghost" size="xs" disabled={loading} onClick={() => setRefresh((n) => n + 1)}>
-              {loading ? "Reading…" : "Refresh"}
-            </Button>
-          </DialogHeader>
-          <DialogBody aria-busy={loading}>
-            <div>
-              <h3 className="font-medium wrap-anywhere">{thread.title}</h3>
-              {session && <p className="text-fg-muted">{session.thread.providerInstanceId} · {session.thread.model} · {session.thread.status}</p>}
-            </div>
-            {result && !result.ok && <p role="alert" className="text-danger wrap-anywhere">{result.error.message}</p>}
-            {session && (
-              <>
-                {session.error && <p role="alert" className="text-danger wrap-anywhere">{session.error}</p>}
-                {session.thread.pendingRequestCount > 0 && <p role="status" className="text-warning">Waiting for input. This preview can only display the session.</p>}
-                {session.messages.length === 0 && <p className="text-fg-muted">No messages yet.</p>}
-                {session.messages.length === 20 && <p className="text-fg-muted">Showing the latest 20 messages.</p>}
-                {session.messages.map((message, i) => (
-                  <section key={i} className="grid gap-1 border-t border-border pt-3">
-                    <h4 className="text-xs font-medium text-fg-muted">{message.role === "assistant" ? "Assistant" : message.role === "system" ? "System" : "Request"}</h4>
-                    <p className="whitespace-pre-wrap wrap-anywhere">{message.text}</p>
-                  </section>
-                ))}
-              </>
-            )}
+          <DialogHeader heading="Session activity" />
+          <DialogBody className="content-start">
+            <SessionPanel api={api} review={review} target={thread.n} title={thread.title} />
           </DialogBody>
         </DialogContent>
-      </Dialog>
+      </Dialog>}
     </>
   );
 }

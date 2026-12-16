@@ -1,0 +1,85 @@
+import { FOLD_SECTIONS, parseChainN, parseItemId, type ItemId, type ReviewView } from "../../core/types";
+import type { UiPrefs } from "../../core/prefs";
+import type { Page } from "../ReviewWorkspace";
+import { CHAIN_FILTERS } from "../commentsPage";
+import { readTabs, type ViewerTabs } from "../viewerTabs";
+import type { Fields } from "./storage";
+
+const BACK_MAX = 50;
+export const overview = { kind: "overview" } as const;
+type Stop = { page: Page; tabs: ViewerTabs; top?: number };
+export type Route = { page: Page; tabs: ViewerTabs; back: readonly Stop[]; restored?: Stop };
+
+export function record(value: unknown): Fields {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Fields : {};
+}
+
+export function strings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((s): s is string => typeof s === "string") : [];
+}
+
+export const itemId = (value: unknown): ItemId | null => typeof value === "string" ? parseItemId(value) : null;
+export const offset = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n >= 0;
+
+function readPage(value: unknown): Page | null {
+  const p = record(value);
+  if (p.kind === "overview") return overview;
+  const item = itemId(p.item);
+  if (p.kind === "item" && item) return { kind: "item", item };
+  if (p.kind !== "comments") return null;
+  const filter = CHAIN_FILTERS.find((f) => p.filter === f) ?? "all";
+  const at = typeof p.at === "number" && parseChainN(p.at);
+  return at ? { kind: "comments", filter, at } : { kind: "comments", filter };
+}
+
+export function readRoute({ page, tabs, back }: Fields): Route {
+  return {
+    page: readPage(page) ?? overview,
+    tabs: readTabs(tabs),
+    back: Array.isArray(back) ? back.slice(-BACK_MAX).flatMap((value): Stop[] => {
+      const row = record(value);
+      const page = readPage(row.page);
+      return page ? [{ page, tabs: readTabs(row.tabs), top: offset(row.top) ? row.top : undefined }] : [];
+    }) : [],
+  };
+}
+
+export function visit(at: Route, page: Page, replace = false, top?: number, detour = false): Route {
+  if (!detour && JSON.stringify(at.page) === JSON.stringify(page)) return at;
+  const stop = { page: at.page, tabs: at.tabs, top };
+  return { page, tabs: at.tabs, back: replace ? at.back : [...at.back, stop].slice(-BACK_MAX) };
+}
+
+export function previous(at: Route): Route {
+  const stop = at.back.at(-1);
+  return stop ? { page: stop.page, tabs: stop.tabs, restored: stop, back: at.back.slice(0, -1) } : at;
+}
+
+export function reconcile(at: Route, review: ReviewView): Route {
+  const ids = new Set(review.items.map((i) => i.id));
+  const valid = (p: Page) => p.kind !== "item" || ids.has(p.item);
+  const back = at.back.filter((s) => valid(s.page));
+  if (!valid(at.page)) return { page: overview, back, tabs: at.tabs };
+  return back.length === at.back.length ? at : { ...at, back };
+}
+
+export function readGuide(fields: Fields) {
+  const guide = record(fields.guide);
+  return {
+    pinned: guide.pinned === true, open: guide.open !== false, peek: guide.peek === true,
+    width: offset(guide.width) ? guide.width : undefined,
+  };
+}
+
+/** Old installations keep their chosen defaults. Subsequent changes belong to the review. */
+export function reviewPrefs(fields: Fields, defaults: UiPrefs): UiPrefs {
+  const diff = record(fields.diff);
+  const folds = fields.folds;
+  return {
+    ...defaults,
+    inOrder: typeof fields.inOrder === "boolean" ? fields.inOrder : defaults.inOrder,
+    folds: Array.isArray(folds) ? FOLD_SECTIONS.filter((id) => folds.includes(id)) : defaults.folds,
+    diff: (diff.layout === "file" || diff.layout === "split" || diff.layout === "unified") && typeof diff.wrap === "boolean" ? { layout: diff.layout, wrap: diff.wrap } : defaults.diff,
+    panes: { ...defaults.panes, viewer: offset(fields.viewerWidth) ? fields.viewerWidth : defaults.panes.viewer },
+  };
+}

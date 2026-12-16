@@ -1,0 +1,322 @@
+/** Rehearse the failure between a writer's commit and its reply. Only the provider is simulated.
+ * Uses the real private service, SQLite file, Git checkout, IPC actions and built renderer. */
+import { join } from "node:path";
+import { chromium } from "playwright";
+import { commit, git, initRepo, removeQuietly, tempDir, write } from "../lib/harness.mjs";
+import { diagnostics, privateFixture } from "../lib/privateFixture.mjs";
+
+const temp = tempDir("verify-writers-");
+const repo = initRepo(join(temp, "telemetry"));
+const controls = [];
+const pending = new Map();
+const ok = data => ({ ok: true, data });
+const failed = message => ({ ok: false, error: { code: "invalid_action", message } });
+const status = thread => fixture.bridge.statuses.get(thread)?.status;
+const time = () => new Date().toISOString();
+
+function configure(bridge) {
+  const start = bridge.start.bind(bridge);
+  const send = bridge.send.bind(bridge);
+  bridge.start = async (input) => {
+    const result = await start(input);
+    if (result.thread) result.run = status(result.thread).latestRunId;
+    return result;
+  };
+  bridge.send = async (thread, message) => {
+    const result = await send(thread, message);
+    if (result.kind === "sent") result.run = status(thread).latestRunId;
+    return result;
+  };
+  bridge.activity = async thread => {
+    const reading = status(thread);
+    if (!reading) return failed("No connection to the provider.");
+    const agent = bridge.started.find(s => s.thread === thread).agent;
+    const request = pending.get(thread);
+    const run = reading.latestRunId;
+    return ok({
+      thread: { status: reading.status, providerInstanceId: agent.provider, model: agent.model, pendingRequestCount: reading.pending },
+      session: {
+        agent: { ...agent, runtimeMode: "approval-required" }, activeRun: reading.activeRunId,
+        runs: [{ id: run, status: reading.status, answer: null, reroutedTo: null }],
+        requests: request ? [request] : [],
+        events: [{ id: "event-1", kind: "plan", status: "completed", at: time(), run }],
+      },
+      messages: [{ role: "assistant", text: request ? "The two requests describe the same reporting interval. I'll handle them together." : "Checked the interval used by the vehicle." }],
+      error: null,
+    });
+  };
+  bridge.control = async (thread, command) => {
+    const { action, request, run } = command;
+    if (action === "interrupt") {
+      if (!run || run !== status(thread)?.activeRunId) return failed("That run has ended.");
+      bridge.finish(thread, true);
+      controls.push(command);
+      return ok({ action, run, status: "stopped" });
+    }
+    if (pending.get(thread)?.id !== request) return failed("This request is no longer open.");
+    pending.delete(thread);
+    bridge.request(thread, 0);
+    controls.push(command);
+    return ok({ action, request, status: "recorded" });
+  };
+}
+let fixture = await privateFixture(join(temp, "review"), configure);
+const { bridge } = fixture;
+const browser = await chromium.launch();
+const page = await browser.newPage({ colorScheme: "light", reducedMotion: "reduce", viewport: { width: 1440, height: 920 } });
+page.setDefaultTimeout(9000);
+const { find, check, click, wait, shot, report, errors } = diagnostics(page, process.argv[2], "orchestration");
+const current = () => bridge.started.at(-1).thread;
+const head = () => git(repo, "rev-parse", "HEAD");
+const interval = n => "export const interval = " + n + ";";
+const file = "interval.ts";
+const save = (n) => write(repo, file, interval(n) + "\n");
+const limit = "limit.ts";
+let id;
+const base = () => "/v1/ui/reviews/" + id;
+const view = () => fixture.ui.view(id);
+const call = (path, body) => fixture.ui.call("POST", base() + "/" + path, body);
+const act = action => fixture.ui.act(id, action);
+const assignments = async () => (await view()).coordination.assignments;
+const request = async (item, text) => (await call("conversation", { about: { kind: "item", item }, text, access: "change" })).chain;
+const send = async () => {
+  await act({ kind: "send_round", batchToken: (await view()).batchToken });
+  await tick();
+};
+async function tick() {
+  const service = fixture.server.service;
+  await service.idle();
+  // Two consecutive readings distinguish a brief idle transition from an ended provider run.
+  for (let i = 0; i < 2; i++) {
+    await service.pollRounds();
+    await service.pollAsks();
+    await service.idle();
+  }
+}
+async function until(predicate, title) {
+  for (let i = 0; i < 45; i++) {
+    if (await predicate()) return;
+    await new Promise(done => setTimeout(done, 125));
+  }
+  throw Error(title);
+}
+const open = async () => {
+  await page.goto(fixture.server.url);
+  await click('[data-review-card="' + id + '"] [data-card-open]');
+  await wait("[data-status-open]");
+};
+const activity = async () => {
+  await click("[data-status-open]");
+  await click('[data-progress-tab="activity"]');
+  await wait("[data-review-activity]");
+};
+const close = async () => {
+  await page.keyboard.press("Escape");
+  await find("[data-review-status]").waitFor({ state: "hidden" });
+};
+const assignment = async n => {
+  await click('[data-activity-assignment="' + n + '"]');
+  await wait('[data-assignment-detail="' + n + '"]');
+};
+const selectSession = async key => {
+  await click('[data-activity-session="' + key + '"]');
+  await wait("[data-session-panel]");
+};
+const ask = async (thread, id, kind, summary, questions = []) => {
+  pending.set(thread, { id, kind, at: time(), answerable: true, summary, questions, reason: "Confirm before applying the two requests.", run: status(thread).activeRunId });
+  bridge.request(thread, 1);
+  await tick();
+};
+const reply = async (thread, chain, text) => {
+  const result = await fixture.server.service.reply(id, { thread, chain, text });
+  if (!result.ok) throw Error(JSON.stringify(result.error));
+};
+const log = [];
+const record = async step => {
+  const { assignments, leases } = (await view()).coordination;
+  log.push({ step, head: head(), writers: leases.length, assignments: assignments.map(a => ({
+    id: a.id, state: a.state, attempts: a.attempts.length, hold: a.hold?.kind, problem: a.problem,
+    requests: a.requests.map(({ chain, seq, outcome, replySeq, duplicateOf }) => ({ chain, seq, outcome, replySeq, duplicateOf })),
+  })) });
+  check(step + " · at most one checkout writer", leases.length <= 1, leases.length);
+};
+const commitFor = (title, ...chains) => commit(repo, title + "\n\n" + chains.map(n => "Review-Comment: " + id + "/" + n).join("\n"));
+try {
+  save(300);
+  write(repo, limit, "export const limit = 900;\n");
+  commit(repo, "Existing reports");
+  git(repo, "checkout", "-qb", "feature");
+  save(120);
+  write(repo, limit, "export const limit = 600;\n");
+  const initial = commit(repo, "More frequent updates");
+  const target = await fixture.create(repo, "Vehicle reporting intervals");
+  id = target.id;
+  const caption = "Telemetry is sent every two minutes.";
+  await fixture.publish(target, [{ n: 1, title: "Reporting", blurb: "Vehicle reporting settings." }], {
+    frequency: { chapter: 1, title: "Report more often", summary: caption, files: [file],
+      excerpts: [{ caption, file, before: interval(300), after: interval(120) }] },
+    limit: { chapter: 1, title: "Cap the longest delay", summary: "The maximum delay falls to ten minutes.", files: [limit],
+      excerpts: [{ file: limit, caption: "The limit is in seconds.", before: "export const limit = 900;", after: "export const limit = 600;" }] },
+  });
+  const item = (await view()).items.find(i => i.id === "frequency");
+  await act({ kind: "approve", item: item.id, expected: item.decisionToken });
+  const keep = await request("limit", "Keep the constant exported");
+  const remove = await request("limit", "Remove the constant");
+  const one = await request("frequency", "Report every 60 seconds");
+  const duplicate = await request("frequency", "report every 60 seconds.");
+  const batch = (await view()).batchToken;
+  await send();
+  const first = current();
+  const groups = await assignments();
+  const blocked = groups.find(a => a.hold?.kind === "conflict");
+  const running = groups.find(a => a.state === "working");
+  check("Independent work starts while two conflicting requests wait", groups.length === 2 && blocked?.requests.length === 2 && running && bridge.started.length === 2,
+    groups.map(a => [a.state, a.hold?.kind, a.problem]));
+  check("Repeated requests use one writer and retain both origins", running.requests.length === 2 &&
+    running.requests.find(r => r.chain === duplicate)?.duplicateOf?.chain === one && bridge.started.at(-1).message.includes("It repeats chain " + one));
+  check("Held requests remain out of the writer's prompt", !bridge.started.at(-1).message.includes("Remove the constant"));
+  let replay;
+  try { await act({ kind: "send_round", batchToken: batch }); } catch (e) { replay = e.message; }
+  check("A stale send is rejected without another writer", replay?.includes("invalid_action") && bridge.started.length === 2, replay);
+  await record("After dispatch");
+  await ask(first, "check-install", "command", "npm install");
+  await open();
+  await activity();
+  await assignment(blocked.id);
+  await wait("[data-conflict]");
+  await shot("01", "The conflict is held while an independent correction runs");
+  const writer = (await view()).sessions.find(s => s.role === "fix");
+  check("Activity names the blocked writer and the requested access", writer?.pending === 1 && writer.agent.access === "ask" && writer.status === "blocked", writer);
+  await selectSession(writer.key);
+  await wait("[data-session-deny]");
+  await shot("02", "A specific command waits for the reviewer in Activity");
+  await click("[data-session-deny]");
+  await until(() => controls.length === 1, "No denial recorded");
+  await tick();
+  check("Deny identifies this permission and preserves the checkout", controls[0].action === "deny" && controls[0].request === "check-install" && head() === initial, controls);
+  await ask(first, "confirm-interval", "question", "Should this affect uploads too?", [{
+    id: "scope", header: "Scope", question: "Which interval should change?", multiple: false, custom: false, required: true,
+    options: [{ label: "Reports only", description: "Keep upload timing.", value: "reports" }, { label: "Both", description: "Include uploads.", value: "all" }],
+  }]);
+  await click('[data-review-status] [aria-label="Refresh review"]');
+  await wait("[data-session-answer]");
+  await find("[data-session-request]").getByRole("button", { name: /^Reports only/ }).click();
+  await shot("03", "The writer asks which interval to update");
+  await click("[data-session-answer]");
+  await until(() => controls.length === 2, "No answer recorded");
+  check("The clarification belongs to this request", controls[1].request === "confirm-interval" && controls[1].answers.scope === "reports", controls[1]);
+  await tick();
+  save(60);
+  const firstSha = commitFor("Report every minute", one, duplicate);
+  await record("After commit, before reply");
+  await page.goto("about:blank");
+  fixture = await fixture.restart();
+  await tick();
+  const recovered = await view();
+  check("Restart retains the busy checkout without resending", recovered.coordination.leases.length === 1 && current() === first && !bridge.sent.length);
+  await open();
+  await activity();
+  await selectSession(writer.key);
+  const run = status(first).activeRunId;
+  await wait("[data-session-interrupt]");
+  await click("[data-session-interrupt]");
+  await until(() => controls.length === 3, "No interrupt delivered");
+  check("Interrupt refers to precisely the writer run", controls[2].run === run && !status(first).activeRunId, controls[2]);
+  await tick();
+  await act({ kind: "check" });
+  await record("After interrupt");
+  const interrupted = (await assignments()).find(a => a.id === running.id);
+  check("Committed and unanswered is distinct from unstarted", interrupted.state === "attention" &&
+    interrupted.requests.every(r => r.outcome === "committed" && r.replySeq == null), interrupted.problem);
+  await click('[data-review-status] [aria-label="Refresh review"]');
+  await assignment(running.id);
+  await wait('[data-assignment-action="retry"]');
+  await shot("04", "Recovered after restart with both unanswered requests linked to the existing commit");
+  await click('[data-assignment-action="retry"]');
+  await until(() => bridge.sent.length === 1, "No recovery message delivered");
+  await tick();
+  const resume = bridge.sent[0];
+  check("Recovery instructs the same writer to reply only for both requests", resume.thread === first &&
+    resume.message.split("Already committed in " + firstSha + ". Make no change for it.").length === 3);
+  await reply(first, one, "Reports now run once a minute.");
+  await reply(first, duplicate, "The same interval covers this request too.");
+  bridge.finish(first);
+  await tick();
+  await record("After reply recovery");
+  const done = (await assignments()).find(a => a.id === running.id);
+  check("One commit, two linked replies and no duplicate implementation", head() === firstSha && done.state === "done" &&
+    done.attempts.length === 2 && done.requests.every(r => r.outcome === "changed" && r.replySeq === 2), done.state);
+  await assignment(blocked.id);
+  await find("[data-conflict]").getByText("Keep " + keep + ".1", { exact: false }).click();
+  await click("[data-resolve-conflict]");
+  await until(() => bridge.started.length === 3, "Resolving the conflict did not resume independent writing");
+  const second = current();
+  const prompt = bridge.started.at(-1).message;
+  check("Only the selected instruction reaches the next session", second !== first && prompt.includes("The user chose chain " + keep) && !prompt.includes("Remove the constant"));
+  await reply(second, keep, "Not changed. The constant remains exported.");
+  bridge.finish(second);
+  await tick();
+  await record("After conflict resolution");
+  const superseded = (await assignments()).flatMap(a => a.requests).find(r => r.chain === remove);
+  check("Superseded work remains traceable and unapplied", superseded.outcome === "superseded" && git(repo, "show", "HEAD:" + limit).includes("export const limit = 600;"));
+  await close();
+  const follow = await request("frequency", "Use a 45 second interval for reports instead");
+  await send();
+  const third = current();
+  check("A second batch has one new writer on the current revision", [first, second].every(w => w !== third) && (await view()).coordination.leases.length === 1 && head() === firstSha);
+  save(45);
+  const nextSha = commitFor("Tighten report timing", follow);
+  await reply(third, follow, "The reporting interval is now 45 seconds.");
+  await tick();
+  check("The writer keeps its lease until the run ends", (await view()).coordination.leases.length === 1);
+  bridge.finish(third);
+  await tick();
+  await act({ kind: "check" });
+  await record("After second round");
+  const last = await view();
+  check("Every assignment is accounted for with no active lease", last.coordination.assignments.every(a => a.state === "done") && !last.coordination.leases.length,
+    last.coordination.assignments.map(a => a.state));
+  check("The original behaviour requires review again", last.items.find(i => i.id === "frequency").approval.state === "stale");
+  await activity();
+  await click("[data-open-journal]");
+  await wait("[data-file-effect]");
+  const journal = await find("[data-journal]").innerText();
+  check("Journal has both commits and references to the corresponding requests", journal.includes(firstSha.slice(0, 8)) &&
+    journal.includes(nextSha.slice(0, 8)) && [one, duplicate, follow].every(n => journal.includes("Request " + n + ".1")), journal.slice(0, 500));
+  await shot("05", "File effects link both changes to their assignments and each originating conversation");
+  await close();
+  await wait("[data-chapter-label]");
+  if (await find("[data-chapter-label]").getAttribute("aria-expanded") !== "true") await click("[data-chapter-label]");
+  await click('[data-item-row="frequency"]');
+  await wait('[data-item-page="frequency"] h1');
+  await click("[data-diff-open]");
+  await click("[data-changes-since]");
+  await wait("[data-history-body]");
+  const changes = await call("history", { path: file });
+  const cumulative = await find("[data-history-body]").innerText();
+  check("The cumulative diff starts at the approved version and ends at the current version",
+    cumulative.includes("120") && cumulative.includes("45") && !cumulative.includes("60;") && [firstSha, nextSha].every(sha => JSON.stringify(changes).includes(sha)), cumulative);
+  await shot("06", "Approval to current version across both rounds");
+  await click('[data-history-commit="' + firstSha + '"]');
+  await wait("[data-history-preview]");
+  const delta = await find("[data-history-body]").innerText();
+  check("A single assignment can be inspected in isolation", delta.includes("120") && delta.includes("60") && !delta.includes("45;"), delta);
+  await shot("07", "One fix in isolation");
+  await click("[data-history-preview]");
+  await wait("[data-revert-reason]");
+  const reason = await find("[data-revert-reason]").innerText();
+  check("The dependent edit prevents a destructive revert", reason.trim() && !await page.locator("[data-history-revert]").count() &&
+    head() === nextSha && git(repo, "rev-list", "--count", initial + "..HEAD") === "2" && git(repo, "status", "--porcelain") === "", reason);
+  await shot("08", "The original fix cannot safely be reversed over the later edit");
+  check("No renderer exceptions", errors.length === 0, errors);
+  report({ log, controls });
+} catch (error) {
+  await shot("failure", "Failure location").catch(() => {});
+  report({ log, controls, failure: error.message });
+  console.error(error);
+  process.exitCode = 1;
+} finally {
+  await browser.close();
+  await fixture.server.close();
+  removeQuietly(temp);
+}

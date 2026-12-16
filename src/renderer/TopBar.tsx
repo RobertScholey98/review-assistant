@@ -1,11 +1,12 @@
 import { Activity, ArrowLeft, ArrowRight, ChevronRight, GitCompareArrows } from "lucide-react";
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Count } from "@/components/ui/count";
 import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
-import { BlockedHint, Hint } from "@/components/ui/tooltip";
+import { BlockedHint, Hint, HintAnchor } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import type { Tally } from "../core/types";
+import { GlobalActions, ReviewSwitcher } from "./navigation/Controls";
 import { Mark } from "./Mark";
 import { Meter, tallyText } from "./Meter";
 
@@ -16,14 +17,15 @@ import { Meter, tallyText } from "./Meter";
 export function TopBar({ children }: { children?: ReactNode }) {
   const { state, isMobile } = useSidebar();
   return (
-    <header className="titlebar-inset flex h-12 shrink-0 items-center gap-3 pl-1" data-topbar data-drag-region data-sidebar-state={isMobile ? "collapsed" : state}>
+    <header className="titlebar-inset flex h-12 shrink-0 items-center gap-1.5 pl-1" data-topbar data-drag-region data-sidebar-state={isMobile ? "collapsed" : state}>
       {(state === "collapsed" || isMobile) && (
         <div className="flex shrink-0 items-center gap-2" data-window-start>
           <SidebarTrigger />
           <Mark size={20} />
         </div>
       )}
-      {children}
+      {children ?? <ReviewSwitcher />}
+      <GlobalActions />
     </header>
   );
 }
@@ -48,6 +50,7 @@ export function ReviewBar({
   page,
   onOverview,
   onStatus,
+  verify,
   onBack,
   onNext,
   rounds,
@@ -62,6 +65,7 @@ export function ReviewBar({
   page: string | null;
   onOverview: () => void;
   onStatus: () => void;
+  verify?: ReactNode;
   /** Goes back to the page shown before, or null when there is none. */
   onBack: (() => void) | null;
   /** Null when nothing is left to review. */
@@ -69,6 +73,7 @@ export function ReviewBar({
   /** Send changes and its dropdown, once the review has loaded. */
   rounds: ReactNode;
 }) {
+  const actions = useRef<HTMLDivElement>(null);
   return (
     <>
       {onBack === null ? (
@@ -102,6 +107,7 @@ export function ReviewBar({
         >
           <Truncate>{title}</Truncate>
         </button>
+        <ReviewSwitcher />
         {page !== null && (
           <>
             <ChevronRight aria-hidden className="size-3.5 shrink-0 text-fg-muted" />
@@ -111,7 +117,8 @@ export function ReviewBar({
           </>
         )}
       </nav>
-      <div className="ml-auto flex shrink-0 items-center gap-3" data-header-actions>
+      <HintAnchor.Provider value={{ anchor: () => actions.current, text: () => null }}>
+      <div ref={actions} className="ml-auto flex shrink-0 items-center gap-3" data-header-actions>
         {base !== null && tip !== null && (
           <Hint label={`Everything on ${tip} that is not yet on ${base}`} side="left">
             <span className="hidden max-w-xs min-w-0 items-center gap-1.5 font-mono text-xs text-fg-muted xl:flex" tabIndex={0} data-refs>
@@ -128,7 +135,8 @@ export function ReviewBar({
             </span>
           </Hint>
         )}
-        <Button variant="ghost" onClick={onStatus} data-status-open><Activity aria-hidden />Status</Button>
+        {verify}
+        <Button variant="ghost" onClick={onStatus} aria-label="Status" data-status-open><Activity aria-hidden /><span>Status</span></Button>
         {onNext === null ? (
           <BlockedHint label={NEXT_UNREVIEWED.none} side="left">
             <Button variant="ghost" size="icon-xs" disabled aria-label="Next unreviewed" data-next-unreviewed>
@@ -144,6 +152,7 @@ export function ReviewBar({
         )}
         {rounds}
       </div>
+      </HintAnchor.Provider>
     </>
   );
 }

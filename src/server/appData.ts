@@ -34,6 +34,19 @@ export function reviewHome(env: NodeJS.ProcessEnv = process.env, platform: NodeJ
 
 export const apiFile = (home: string): string => join(home, "api.json");
 
+/** A side-by-side build must choose the same isolated profile in its CLI and its window, even when
+ * opened from Finder without a shell. Keep the original preview's data where it already lives. */
+export function usePrivatePreview(env: NodeJS.ProcessEnv = process.env, marker = new URL("runtime/preview", packageRoot())): void {
+  if (!existsSync(marker)) return;
+  const id = readFileSync(marker, "utf8").trim();
+  env.REVIEW_RUNTIME = "private";
+  if (id === "private") return;
+  if (!/^hc-[0-9a-f]{12}$/.test(id)) throw new Error("Unrecognised Review Assistant preview. Check the installed package.");
+  if (!env.REVIEW_HOME) env.REVIEW_HOME = reviewHome(env) + "-" + id;
+  env.REVIEW_EFFORT ??= "low";
+  env.REVIEW_MODEL ??= env.REVIEW_PROVIDER === "claudeAgent" ? "claude-sonnet-5-5" : "gpt-6.1-terra";
+}
+
 /** An explicit REVIEW_HOME must never replay a review's thread ids through the other runtime.
  * Existing unmarked databases belong to the external bridge. Check before connecting as well as before opening SQLite. */
 export function checkReviewHome(home: string, mode: string | undefined, initialise = false): void {

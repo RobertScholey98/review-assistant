@@ -264,8 +264,8 @@ export async function roundSteps({ app, page, t3, seed, env, shot, say, at, same
   await changedFor.waitFor({ timeout: 30_000 });
   same(
     [await changedFor.innerText(), await touchedPage.evaluate((el) => [...el.querySelectorAll("[data-banner], [data-changed-for], [data-item-head]")].map((one) => one.dataset.banner ?? (one.hasAttribute("data-item-head") ? "head" : "changed for")))],
-    [`Changed for a comment on ${itemTitle}`, ["behind", "changed for", "head"]],
-    "the line on the touched item, under its banners and above its title",
+    [`Changed for a comment on ${itemTitle}`, ["head", "behind", "changed for"]],
+    "the line on the touched item, after its title and revision warning",
   );
   await shot("chain-touched-line");
   await changedFor.locator("[data-changed-for-item]").click();

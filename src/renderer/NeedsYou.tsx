@@ -10,6 +10,7 @@ import { parseSectionId, sectionHeading, type ChainN, type ItemView, type Review
 import { plainProse } from "../core/voice";
 import { draftKey } from "./chainPage";
 import { commentDraftsOf } from "./chainDrafts";
+import { outcome } from "./feedback/conversation";
 import { QuestionBox } from "./Chains";
 import { SectionDives } from "./Dives";
 import { chainsOnQuestion, dismissedLine, isDismissed, jumpTarget, needsChip, placeAt, placeOnJump, questionAnchor, questionsOf, questionStatus, scrollBackBy, setDismissed, type ReadingPlace, type Spot } from "./needsPage";
@@ -351,7 +352,10 @@ export function NeedsYou({
             {questions.map((q) => {
               const asked = `${item.id}-question-${q.i}`;
               const chains = chainsOnQuestion(item, q.text);
-              const line = q.latest === null ? null : questionStatus(q.latest, settled);
+              const line = q.latest === null ? null : !review.privateRuntime ? questionStatus(q.latest, settled) : {
+                text: q.latest.ask?.problem ?? outcome(q.latest),
+                trouble: !!q.latest.ask?.problem || questionStatus(q.latest, settled).trouble,
+              };
               return (
                 <li key={q.i} className="grid min-w-0 gap-2 rounded-md outline-offset-4" data-question={q.i} data-replied={q.latest === null ? undefined : chains.length}>
                   <p id={asked} className="max-w-measure min-w-0 text-lg/relaxed font-medium wrap-anywhere">

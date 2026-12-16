@@ -280,8 +280,8 @@ export async function choreSteps({ page, t3, seed, env, shot, say, at, same, ope
   at("an item behind the code");
   await openItem(BEHIND_ITEM);
   const behind = page.locator(`[data-item-page="${BEHIND_ITEM}"] [data-banner="behind"]`);
-  await reads(async () => [await behind.locator("p[data-callout-tone]").innerText(), await behind.locator("button").count()], ["These words are behind the code", 0], "the banner on an item behind the code", 10_000);
-  await say("an item behind the code says so in its banner, with no button");
+  await reads(async () => [await behind.locator("p[data-callout-tone]").innerText(), await behind.locator("[data-live-file]").count()], ["The code has changed", 1], "the banner on an item behind the code", 10_000);
+  await say("an outdated item opens the latest file from the warning below its purpose");
 
   at("no thread composer or thread mode anywhere");
   /** Checks `where` has no part of a thread composer once `drawn` shows the page is drawn. */

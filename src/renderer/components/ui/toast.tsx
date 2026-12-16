@@ -46,7 +46,7 @@ function Toast({
       data-slot="toast"
       data-open=""
       data-tone={tone}
-      className={cn(overlaySurface(), "flex max-w-sm items-start gap-2 py-2 pr-1 pl-3 text-sm", edge)}
+      className={cn(overlaySurface(), "flex max-w-sm items-start gap-2 py-2 pr-1 pl-3 text-sm [&_button]:pointer-events-auto", edge)}
     >
       <Icon aria-hidden className={cn("mt-0.5 size-4 shrink-0", ink)} />
       <div className="grid min-w-0 flex-1 gap-0.5 py-0.5">
@@ -66,13 +66,11 @@ function Toast({
 }
 
 /**
- * Where the notices sit: the bottom right of the region that holds them, 16 px off the bottom and 16 px off the scrollbar
- * that region's scroller keeps at its right, so they never cover the Inspector or its feedback actions. They stack upward,
- * the newest lowest.
+ * Keep the bottom-right send controls reachable. Only the toast's buttons capture pointer events.
  */
 function ToastStack({ children }: { children: ReactNode }) {
   return (
-    <div data-slot="toast-stack" className="absolute right-[calc(var(--spacing-4)+var(--scrollbar))] bottom-4 z-toast grid justify-items-end gap-2">
+    <div data-slot="toast-stack" className="pointer-events-none absolute bottom-4 left-4 z-toast grid max-w-full justify-items-start gap-2">
       {children}
     </div>
   )

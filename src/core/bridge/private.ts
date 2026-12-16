@@ -4,15 +4,28 @@ import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { fail, ok, parseThreadId, type Result, type SessionActivity, type ThreadId } from "../types";
+import { fail, ok, parseThreadId, type AgentBridge, type Result, type SendResult, type StartInput, type StartResult, type ThreadId } from "../types";
 import { packageRoot } from "../packageRoot";
+import {
+  agentOptionsShape, controlMessage, readActivity, readAnswer, readControl, RUNTIME_MODE, safeText, sessionControlShape, shownShape,
+  type AgentOptions, type ControlAck, type ControllableActivity, type RunAnswer, type SessionControl,
+} from "./session";
 import { createThreadBridge, type Run } from "./t3";
 
-const activityShape = z.object({
-  thread: z.object({ status: z.string(), model: z.string(), providerInstanceId: z.string(), pendingRequestCount: z.number().int().nonnegative() }),
-  messages: z.array(z.object({ role: z.enum(["user", "assistant", "system"]), text: z.string() })).max(20),
-  error: z.string().nullable().default(null),
-});
+/** The bridge the private runtime gives the service: the external one, plus choosing an agent and controlling it. */
+export type PrivateBridge = Omit<AgentBridge, "activity" | "start" | "send"> & {
+  start(input: StartInput & { readonly agent?: AgentOptions }): Promise<StartResult & { readonly run?: string }>;
+  send(thread: ThreadId, message: string): Promise<SendResult & { readonly run?: string }>;
+  activity(thread: ThreadId): Promise<Result<ControllableActivity>>;
+  control(thread: ThreadId, input: SessionControl): Promise<Result<ControlAck>>;
+  /** The final text of a run that `start` or `send` named, for the app to store. Null while the run is under way. */
+  answer(thread: ThreadId, run: string): Promise<Result<RunAnswer | null>>;
+};
+
+const DEFAULT_MODEL = { codex: "gpt-6.1-terra", claudeAgent: "claude-sonnet-5-5" };
+const EFFORT_OPTION = { codex: "reasoningEffort", claudeAgent: "effort" };
+
+const issues = (error: z.ZodError) => error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ");
 
 type Options = {
   home: string;
@@ -130,38 +143,89 @@ export function createPrivateRuntime(options: Options) {
     }
   }
 
-  async function activity(thread: ThreadId): Promise<Result<SessionActivity>> {
+  /** What a start without its own choice runs: REVIEW_PROVIDER, REVIEW_MODEL and REVIEW_EFFORT, or the defaults. */
+  function defaultAgent(): AgentOptions {
+    const provider = env.REVIEW_PROVIDER || "codex";
+    if (provider !== "codex" && provider !== "claudeAgent") throw new Error("Choose codex or claudeAgent as REVIEW_PROVIDER.");
+    const chosen = agentOptionsShape.safeParse({ provider, model: env.REVIEW_MODEL || DEFAULT_MODEL[provider], effort: env.REVIEW_EFFORT || "low" });
+    if (!chosen.success) throw new Error(`Check REVIEW_MODEL and REVIEW_EFFORT. ${issues(chosen.error)}`);
+    return chosen.data;
+  }
+
+  async function activity(thread: ThreadId): Promise<Result<ControllableActivity>> {
     if (!parseThreadId(thread)) return fail("usage", "Invalid thread id.");
     try {
-      const result = await command(["thread", "show", thread, "--json", "--messages", "20"], "", 15_000, dir);
-      if (result.code !== 0) return fail("unavailable", result.stderr || "Unable to read session activity.");
-      const parsed = activityShape.safeParse(JSON.parse(result.stdout));
-      return parsed.success ? ok(parsed.data) : fail("unavailable", "The private runtime returned an unfamiliar session record.");
+      const result = await command(["thread", "show", thread, "--json", "--session", "--messages", "20"], "", 15_000, dir);
+      if (result.code !== 0) return fail("unavailable", safeText(result.stderr) || "Unable to read session activity.");
+      const parsed = shownShape.safeParse(JSON.parse(result.stdout));
+      return parsed.success ? ok(readActivity(parsed.data)) : fail("unavailable", "The private runtime returned an unfamiliar session record.");
     } catch (error) {
       return fail("unavailable", errorText(error));
     }
   }
 
-  const bridge = createThreadBridge(async (args, message, timeoutMs, cwd = dir) => {
+  async function answer(thread: ThreadId, run: string): Promise<Result<RunAnswer | null>> {
+    const read = await activity(thread);
+    return read.ok ? readAnswer(read.data, run) : read;
+  }
+
+  async function control(thread: ThreadId, input: SessionControl): Promise<Result<ControlAck>> {
+    if (!parseThreadId(thread)) return fail("usage", "Invalid thread id.");
+    const checked = sessionControlShape.safeParse(input);
+    if (!checked.success) return fail("usage", issues(checked.error));
     try {
-      if (args[0] === "start") {
-        const provider = env.REVIEW_PROVIDER || "codex";
-        const model = env.REVIEW_MODEL || (provider === "codex" ? "gpt-6.3-astra" : "claude-opus-5-5");
-        if (provider !== "codex" && provider !== "claudeAgent") throw new Error("Choose codex or claudeAgent as REVIEW_PROVIDER.");
-        const effort = provider === "codex" ? "reasoningEffort=high" : "effort=high";
-        args = ["start", "--provider", provider, "--model", model, "--option", effort, ...args.slice(1)];
-        await register(cwd);
-        message += `\nRead the bundled use-review instructions at ${JSON.stringify(skill)} before starting.`;
-        message += `\nUse REVIEW_RUNTIME=private and node ${JSON.stringify(cli)} for every review command, even if another version is on PATH.`;
-      }
-      return await command(["thread", ...args], message, timeoutMs, cwd);
+      // An interrupt waits up to 15 s for the provider to confirm it.
+      const result = await command(["thread", "control", thread, "-"], controlMessage(checked.data), 45_000, dir);
+      if (result.timedOut) return fail("unavailable", "The session did not confirm in time. Check its state before trying again.");
+      if (result.code !== 0) return fail("unavailable", safeText(result.stderr) || "The session could not be reached.");
+      return readControl(checked.data, JSON.parse(result.stdout));
+    } catch (error) {
+      return fail("unavailable", errorText(error));
+    }
+  }
+
+  const invoke = async (args: readonly string[], message: string, timeoutMs: number, cwd = dir): Promise<Run> => {
+    try {
+      const run = await command(["thread", ...args], message, timeoutMs, cwd);
+      return run.code === 0 ? run : { ...run, stderr: safeText(run.stderr) };
     } catch (e) {
       return { code: null, stdout: "", stderr: errorText(e), timedOut: false };
     }
-  }, { links: false, statusTimeoutMs: 15_000, timeoutMs: 30_000 });
+  };
+  const settings = { links: false, runs: true, statusTimeoutMs: 15_000, timeoutMs: 30_000 };
+  const threads = createThreadBridge(invoke, settings);
+
+  /** The runtime refuses a model or effort the provider does not list, so a start never runs on another one. */
+  async function start({ agent, ...input }: StartInput & { readonly agent?: AgentOptions }): Promise<StartResult> {
+    let chosen: AgentOptions;
+    try {
+      const checked = agent === undefined ? null : agentOptionsShape.safeParse(agent);
+      if (checked?.success === false) return { kind: "failed", error: `This agent cannot be started. ${issues(checked.error)}` };
+      chosen = checked?.data ?? defaultAgent();
+      await register(input.cwd);
+    } catch (e) {
+      return { kind: "failed", error: safeText(errorText(e)) };
+    }
+    const { provider, model, effort, access } = chosen;
+    const flags = [
+      "--provider", provider, "--model", model, "--option", `${EFFORT_OPTION[provider]}=${effort}`,
+      ...(access === undefined ? [] : ["--runtime-mode", RUNTIME_MODE[access]]),
+    ];
+    // A read-only session has no way to run the CLI. The app reads its last message instead.
+    const instructions = access === "read-only"
+      ? "You can read files here and nothing else. Give your whole answer in your last message."
+      : `Read the bundled use-review instructions at ${JSON.stringify(skill)} before starting.` +
+        `\nUse REVIEW_RUNTIME=private and node ${JSON.stringify(cli)} for every review command, even if another version is on PATH.`;
+    return createThreadBridge(
+      ([command = "start", ...args], message, timeoutMs, cwd) => invoke([command, ...flags, ...args], message, timeoutMs, cwd),
+      settings,
+    ).start({ ...input, message: `${input.message}\n${instructions}` });
+  }
+
+  const bridge: PrivateBridge = { ...threads, defaultAgent, start, activity, answer, control, registersCheckout: true };
 
   return {
-    bridge: { ...bridge, activity, registersCheckout: true }, ready, register,
+    bridge, ready, register,
     close() {
       shutdown.abort();
       return closing ??= active ? stop(active) : Promise.resolve();

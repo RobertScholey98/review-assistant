@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { HANDOFF_CONTEXT_MAX_BYTES, type HandoffResult } from "../core/handoff";
 import { readArtifact } from "../core/importArtifact";
 import { installedExecutable } from "../core/installedApp";
-import { checkReviewHome, logFile, reviewHome, readApi, type ApiInfo } from "../server/appData";
+import { checkReviewHome, logFile, reviewHome, readApi, usePrivatePreview, type ApiInfo } from "../server/appData";
 import { asksForJson, parseCommandArgs, type ArgsSpec, type Flags, type Parsed } from "./args";
 import { askLines, commitLines, contextLines, diveLines, failureLines, issueLine, plural, replyLines } from "./lines";
 import {
@@ -114,6 +114,8 @@ let connected: ApiInfo | null = null;
 
 async function connect(): Promise<ApiInfo | Failure> {
   if (connected !== null) return connected;
+  // A CLI can also be a stand-alone bundle. Its packaged location is dist/cli/main.js.
+  usePrivatePreview(process.env, new URL("../../runtime/preview", import.meta.url));
   const home = reviewHome();
   try {
     checkReviewHome(home, process.env.REVIEW_RUNTIME);

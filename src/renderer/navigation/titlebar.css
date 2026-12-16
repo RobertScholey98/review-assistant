@@ -1,0 +1,37 @@
+[data-notifications] { position: relative; }
+
+/* Fit the space left by the resizable guide and the native window controls. */
+[data-topbar] { container: review-bar / inline-size; }
+@container review-bar (max-width: 1040px) {
+  [data-header-actions] [data-refs] { display: none; }
+}
+@container review-bar (max-width: 800px) {
+  [data-header-actions] [data-progress] { display: none; }
+  [data-header-actions] { gap: var(--spacing-1); }
+  [data-title-home], [data-title-settings] { display: none; }
+  [data-status-open] span { display: none; }
+  [data-breadcrumb] > :not([data-review-title], [data-review-switcher]) { display: none; }
+  [data-breadcrumb] [data-review-title] { max-width: calc(100% - 30px); }
+}
+@container review-bar (max-width: 570px) {
+  [data-window-start] [data-mark] { display: none; }
+  [data-rounds] [data-send-changes] { font-size: 0; gap: 0; padding-inline: var(--spacing-1); }
+  [data-send-changes]:enabled [data-send-count] { font-size: var(--text-xs); margin-left: var(--spacing-1); }
+}
+@container review-bar (max-width: 420px) {
+  [data-next-unreviewed] { display: none; }
+}
+
+/* The Mac window buttons occupy part of this row, even when the sidebar is wide. */
+[data-slot="sidebar-header"][data-window-start] { container: sidebar-title / inline-size; }
+[data-sidebar-title] span:last-child { display: none; }
+@container sidebar-title (max-width: 14rem) {
+  [data-sidebar-title] span:first-child { display: none; }
+  [data-sidebar-title] span:last-child { display: inline; }
+}
+@container sidebar-title (max-width: 9rem) {
+  [data-window-start] [data-mark] { display: none; }
+}
+@container sidebar-title (max-width: 7rem) {
+  [data-sidebar-title] span:last-child { display: none; }
+}

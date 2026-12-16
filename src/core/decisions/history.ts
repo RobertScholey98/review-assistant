@@ -1,0 +1,92 @@
+import type { DatabaseSync } from "node:sqlite";
+import type { GitState, ItemId, ReviewId, WorkspaceMark } from "../types";
+
+export type FileMark = Extract<WorkspaceMark, { kind: "file" }>;
+export type ReviewedRevision = Extract<GitState, { kind: "ok" }>;
+
+export type Binding = {
+  path: string;
+  fingerprint: string;
+  /** Empty when no entire change could be verified. Fall back to requiring the exact file. */
+  anchors: string[];
+};
+
+export type ItemDecision = {
+  kind: "item";
+  item: ItemId;
+  revision: number;
+  bindings: Binding[];
+  approved: boolean;
+};
+
+export type FileDecision = {
+  kind: "file";
+  path: string;
+  fingerprint: string;
+  value: FileMark["value"];
+  anchors: string[];
+  via: "file" | "block" | ItemId;
+  count: number;
+};
+
+export type Recorded<T extends ItemDecision | FileDecision> = T & {
+  at: string;
+  comparison: ReviewedRevision;
+};
+
+export const DECISION_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS review_decision (
+    seq INTEGER PRIMARY KEY,
+    review_id TEXT NOT NULL REFERENCES review(id) ON DELETE CASCADE,
+    scope TEXT NOT NULL CHECK(scope IN ('item','file')),
+    subject TEXT NOT NULL,
+    record_json TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS decisions_by_subject ON review_decision(review_id, scope, subject, seq DESC);
+  CREATE TABLE IF NOT EXISTS review_navigation (
+    review_id TEXT NOT NULL REFERENCES review(id) ON DELETE CASCADE,
+    field TEXT NOT NULL,
+    saved_at REAL NOT NULL,
+    value_json TEXT NOT NULL,
+    PRIMARY KEY(review_id, field)
+  );
+`;
+
+export class DecisionHistory {
+  readonly #db: DatabaseSync;
+  constructor(db: DatabaseSync) {
+    this.#db = db;
+  }
+
+  record(id: ReviewId, comparison: ReviewedRevision, at: string, decision: FileDecision | ItemDecision): void {
+    this.#db.prepare("INSERT INTO review_decision(review_id, scope, subject, record_json) VALUES (?, ?, ?, ?)")
+      .run(id, decision.kind, decision.kind === "file" ? decision.path : decision.item, JSON.stringify({ ...decision, at, comparison }));
+  }
+
+  /** One current projection per subject. Undo is another entry, so earlier reviews remain inspectable. */
+  latest<K extends "file" | "item">(id: ReviewId, kind: K): Map<string, Recorded<K extends "file" ? FileDecision : ItemDecision>> {
+    const rows = this.#db.prepare(`
+      SELECT subject, record_json FROM review_decision WHERE seq IN (
+        SELECT MAX(seq) FROM review_decision WHERE review_id = ? AND scope = ? GROUP BY subject
+      )`).all(id, kind);
+    return new Map(rows.map((row) => [String(row.subject), JSON.parse(String(row.record_json))]));
+  }
+
+  /** Include item approvals even when the writer supplied no mappable ranges for this file. */
+  forPath(id: ReviewId, path: string): Recorded<FileDecision | ItemDecision>[] {
+    const records = this.#db.prepare(`
+      SELECT record_json FROM review_decision
+      WHERE review_id = ? AND (
+        (scope = 'file' AND subject = ?) OR
+        (scope = 'item' AND json_extract(record_json, '$.approved') = 1 AND EXISTS (
+          SELECT 1 FROM json_each(record_json, '$.bindings') b WHERE json_extract(b.value, '$.path') = ?
+        ))
+      ) ORDER BY seq DESC LIMIT 500`).all(id, path, path);
+    return records.map((row) => JSON.parse(String(row.record_json)));
+  }
+
+  history(id: ReviewId, scope: "file" | "item", subject: string): Recorded<FileDecision | ItemDecision>[] {
+    return this.#db.prepare("SELECT record_json FROM review_decision WHERE review_id = ? AND scope = ? AND subject = ? ORDER BY seq DESC LIMIT 200")
+      .all(id, scope, subject).map((row) => JSON.parse(String(row.record_json)));
+  }
+}

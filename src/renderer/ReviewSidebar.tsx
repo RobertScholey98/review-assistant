@@ -30,10 +30,11 @@ import { FilterChips } from "./FilterChips";
 import { useBusy, useSay } from "./hooks";
 import { useReading } from "./readingState";
 import { DiveMark, firstDiveMark, ReplyMark, StatusMark } from "./status";
-import type { TreeFilter } from "./tree";
+import type { ReviewMemory } from "./navigation/storage";
+import { fileHasGaps, type TreeFilter } from "./tree";
 
 export type SidebarTab = "items" | "files";
-const TREE_FILTERS: Record<TreeFilter, string> = { all: "All files", open: "Not yet approved", uncovered: "No item covers" };
+const TREE_FILTERS: Record<TreeFilter, string> = { all: "All files", open: "Not yet approved", uncovered: "Evidence gaps" };
 const NO_READING_ORDER = "This review has no reading order yet";
 
 /** What a shut group says of the threads inside it: one that couldn't start, else that one is open. */
@@ -148,7 +149,7 @@ function CommentsRow({ review, active, onComments }: { review: ReviewView; activ
   const button = (
     <SidebarMenuButton isActive={active} aria-current={active ? "page" : undefined} onClick={onComments} data-comments-entry>
       <MessagesSquare aria-hidden />
-      <span>Comments</span>
+      <span>{review.privateRuntime ? "Messages" : "Comments"}</span>
       {waiting > 0 && (
         <>
           <span aria-hidden className="ml-auto">
@@ -188,6 +189,7 @@ function CommentsRow({ review, active, onComments }: { review: ReviewView; activ
  * one's items sit indented under it.
  */
 export function ReviewPanel({
+  memory,
   review,
   failed,
   current,
@@ -207,6 +209,7 @@ export function ReviewPanel({
   onItem,
   onSync,
 }: {
+  memory: ReviewMemory;
   /** Null while the review loads. */
   review: ReviewView | null;
   failed: boolean;
@@ -233,7 +236,7 @@ export function ReviewPanel({
   onSync: () => Promise<boolean>;
 }) {
   const { parked, read, notes } = useReading();
-  const uncovered = useMemo(() => (review?.files ?? []).filter((f) => f.items.length === 0).length, [review]);
+  const uncovered = useMemo(() => (review?.files ?? []).filter(fileHasGaps).length, [review]);
   const groups = useMemo(() => (review === null ? [] : contentsGroups(review, inOrder)), [review, inOrder]);
   const followed = followedPath(review?.path ?? null, inOrder) !== null;
   const currentGroup = current === null ? null : (groups.find((group) => group.items.some((i) => i.id === current))?.key ?? null);
@@ -241,10 +244,16 @@ export function ReviewPanel({
 
   // The one open group, or null with every group shut, as on the overview: there the list is the review's groups and
   // their counts and nothing else. Arriving at an item opens its group.
-  const [open, setOpen] = useState<string | null>(null);
-  useEffect(() => {
-    if (currentGroup !== null) setOpen(currentGroup);
-  }, [currentGroup]);
+  const [open, setOpen] = useState<string | null>(() => typeof memory.fields.chapter === "string" ? memory.fields.chapter : null);
+  const previous = useRef(memory.fields.chapterItem);
+  useLayoutEffect(() => {
+    if (!review) return;
+    if (currentGroup && (previous.current !== current || open && !groups.some((g) => g.key === open))) {
+      setOpen(currentGroup);
+      memory.patch({ chapter: currentGroup, chapterItem: current });
+    } else memory.patch({ chapter: open, chapterItem: current });
+    previous.current = current;
+  }, [review, currentGroup, current, open, groups, memory]);
   // The row of the item on the page stays in sight as J, K and Next unreviewed move it.
   useEffect(() => {
     if (current === null || tab !== "items") return;
@@ -384,7 +393,7 @@ export function ReviewPanel({
                                 size="tall"
                                 isActive={item.id === current}
                                 aria-current={item.id === current ? "true" : undefined}
-                                className="w-full"
+                                className="w-full scroll-mt-10 scroll-mb-1"
                                 onClick={() => onItem(item.id)}
                                 data-item-row={item.id}
                                 data-status={item.status}
@@ -415,7 +424,11 @@ export function ReviewPanel({
       {review && review.items.length > 0 && (
         <div className="grid shrink-0 gap-2 px-4 py-3 text-xs" data-guide-progress>
           <span className="flex justify-between">Approved <strong className="tabular-nums">{review.tally.approved} / {review.items.length}</strong></span>
-          <div className="flex h-3 items-center overflow-hidden" aria-hidden>
+          <div className={review.items.length <= 44 ? "flex h-3 items-center" : "guide-grid"}
+            style={review.items.length <= 44 ? undefined : {
+              gridTemplateColumns: "repeat(" + Math.ceil(review.items.length / Math.min(6, Math.ceil(review.items.length / 56))) + ", minmax(0, 1fr))",
+            }}
+            aria-hidden>
             {groups.flatMap((g) => g.items).map((item) => (
               <span key={item.id} className="guide-step" data-current={item.id === current} data-progress-state={parked.has(item.id) ? "held" : item.approval.state === "approved" ? "done" : read.has(item.id) ? "read" : "todo"} />
             ))}

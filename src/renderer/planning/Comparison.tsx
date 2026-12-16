@@ -1,0 +1,134 @@
+import { GitCompareArrows, RefreshCw } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Callout } from "@/components/ui/callout";
+import { Spinner } from "@/components/ui/spinner";
+import type { Plan, PlanCheckout } from "../../core/planning/types";
+import { Lines } from "../page";
+
+export const disclosure = "min-w-0 cursor-pointer rounded-sm py-1 text-sm font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring";
+
+function Checkout({ checkout, label }: { checkout: PlanCheckout; label: string }) {
+  const { uncommitted: work } = checkout;
+  return (
+    <div className="grid min-w-0 gap-1 text-xs" data-checkout={checkout.path}>
+      <p className="text-fg-muted">{label} · <span className="font-mono">{checkout.branch ?? checkout.head?.slice(0, 8) ?? "Detached"}</span></p>
+      <p className="font-mono">{checkout.path}</p>
+      {work.clean ? <p className="text-fg-muted">No uncommitted changes</p> : (
+        <div className="grid gap-1 border-l-2 border-warning pl-3" data-plan-excluded>
+          <p className="font-medium text-warning">Excluded from review</p>
+          <p>{work.staged} staged · {work.unstaged} unstaged · {work.untracked} untracked{work.conflicted > 0 && ` · ${work.conflicted} conflicted`}</p>
+          {work.overlapping.length > 0 && <p>The copies on disk differ from the reviewed files below.</p>}
+          {work.overlapping.map((path) => <p key={path} className="font-mono">{path}</p>)}
+          {work.paths.some((p) => !work.overlapping.includes(p)) && (
+            <details>
+              <summary className={disclosure}>Tracked edits</summary>
+              {work.paths.map((p) => <p key={p} className="font-mono">{p}</p>)}
+            </details>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Preview({ plan }: { plan: Plan }) {
+  const { source, tip, base, totals, checkout, tipCheckout } = plan;
+  const pr = source.kind === "pull-request" ? source : null;
+  return (
+    <div className="grid min-w-0 gap-4 text-sm/relaxed wrap-anywhere" data-plan-preview>
+      {pr && (
+        <div data-plan-pr>
+          <p className="font-medium">{pr.provider === "github" ? "GitHub" : "Azure DevOps"} · {pr.repository} #{pr.number} · {pr.state}</p>
+          <p className="text-xs text-fg-muted">{pr.tipBranch} into {pr.baseBranch}{pr.author && ` · ${pr.author}`}{pr.fork && " · fork"}</p>
+        </div>
+      )}
+      <div className="grid min-w-0 gap-1.5">
+        {([["Tip", tip], ["Base", base]] as const).map(([label, ref]) => (
+          <div key={label} className="flex items-baseline gap-2">
+            <span className="w-10 shrink-0 text-xs text-fg-muted">{label}</span>
+            <span className="min-w-0 flex-1 font-mono">{ref.kind === "branch" ? ref.ref : "Fixed commit"}</span>
+            <span className="font-mono text-xs">{ref.sha.slice(0, 8)}</span>
+          </div>
+        ))}
+        <p className="text-xs text-fg-muted">From merge base <span className="font-mono">{plan.mergeBase.slice(0, 8)}</span> · {plan.commits} {plan.commits === 1 ? "commit" : "commits"}</p>
+        <details data-plan-files>
+          <summary className={disclosure}>
+            {totals.files} changed {totals.files === 1 ? "file" : "files"}<span className="ml-3 text-success">+{totals.added}</span> <span className="text-danger">−{totals.removed}</span>
+            {totals.binary > 0 && ` · ${totals.binary} binary`}
+          </summary>
+          <ul className="grid gap-2 pt-1">
+            {plan.files.map((file) => (
+              <li key={file.path} className="flex flex-wrap items-baseline justify-between gap-1 text-xs">
+                <span className="font-mono">{file.from && `${file.from} → `}{file.path}</span>
+                <span className="flex items-center gap-1 text-fg-muted">{file.status} <Lines change={file} /></span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      </div>
+      <div className="grid min-w-0 gap-3 border-t border-border pt-4">
+        <Checkout checkout={checkout} label={plan.project.path !== plan.project.root ? "Selected worktree" : "Selected checkout"} />
+        {tipCheckout && tipCheckout.path !== checkout.path && <Checkout checkout={tipCheckout} label="Checkout with the tip" />}
+        {!tipCheckout && <p className="text-warning">No checkout has the tip. The review uses the committed comparison.</p>}
+        {plan.notes.filter((note) => note.code !== "uncommitted" && (note.code !== "tip_not_checked_out" || tipCheckout)).map((note, i) => <p key={i} className="text-xs text-warning">{note.text}</p>)}
+      </div>
+      <div className="grid min-w-0 gap-1 border-t border-border pt-3">
+        <details data-plan-facts>
+          <summary className={disclosure}>Git facts and revisions</summary>
+          <div className="grid min-w-0 gap-2 py-2">
+            <div className="font-mono text-xs text-fg-muted"><p>Base {base.sha}</p><p>Merge base {plan.mergeBase}</p><p>Tip {tip.sha}</p></div>
+            {plan.facts.map((fact) => (
+              <div key={fact.id}>
+                <p>{fact.text}</p>
+                <p className="font-mono text-xs text-fg-muted">{fact.evidence.sha.slice(0, 8)} · {fact.evidence.paths.join(", ")}{fact.evidence.total > fact.evidence.paths.length && ` and ${fact.evidence.total - fact.evidence.paths.length} more`}</p>
+              </div>
+            ))}
+          </div>
+        </details>
+        {pr && (
+          <details>
+            <summary className={disclosure}>PR checks and linked work</summary>
+            <div className="grid gap-1 py-2">
+              <p>Reported at <span className="font-mono">{tip.sha.slice(0, 8)}</span></p>
+              {pr.checks === null ? "Checks unavailable" : pr.checks.length === 0 ? "No checks reported" : pr.checks.map((c, i) => <p key={i}>{c.name} · {c.state}</p>)}
+              {pr.linkedWork.map((w) => <p key={w.id}>Linked work · {w.id}{w.title && ` · ${w.title}`}</p>)}
+              <p>{pr.conversations === null ? "Conversations unavailable" : `Conversations · ${pr.conversations}`}</p>
+            </div>
+          </details>
+        )}
+        {plan.claims.length > 0 && (
+          <details data-plan-claims>
+            <summary className={disclosure}>{pr ? "PR and commit claims" : "Commit claims"} · unverified</summary>
+            {plan.claims.map((claim, i) => (
+              <blockquote className="grid gap-1 py-2" key={i}>
+                <p className="text-xs font-medium text-fg-muted">{claim.from.replace("-", " ")}{claim.who && ` · ${claim.who}`}{claim.truncated && " · excerpt"}</p>
+                <p className="whitespace-pre-wrap">{claim.text}</p>
+              </blockquote>
+            ))}
+          </details>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export type Inspection = { kind: "idle" | "loading" } | { kind: "failed"; message: string } | { kind: "ready"; plan: Plan };
+
+export function Comparison({ inspection, refresh }: { inspection: Inspection; refresh: () => void }) {
+  return (
+    <section aria-label="Git comparison" className="min-w-0 flex-1 overflow-y-auto bg-canvas p-5" data-inspection={inspection.kind}>
+      <div className="mb-4 flex items-center gap-2">
+        <GitCompareArrows aria-hidden className="size-4 text-fg-muted" />
+        <h3 className="mr-auto text-base font-semibold">Git comparison</h3>
+        {inspection.kind === "ready" && <Button variant="ghost" size="xs" onClick={refresh} data-plan-refresh><RefreshCw aria-hidden /> Refresh</Button>}
+      </div>
+      <div role="status" className="text-sm text-fg-muted">
+        {inspection.kind === "idle" && "Choose a checkout and two branches or a pull request to see the commits, files and excluded edits."}
+        {inspection.kind === "loading" && <span className="flex items-center gap-2"><Spinner aria-hidden /> Checking the comparison…</span>}
+        {inspection.kind === "ready" && <span className="sr-only">{inspection.plan.totals.files} files changed. Comparison ready.</span>}
+      </div>
+      {inspection.kind === "failed" && <Callout tone="danger" heading="Couldn't compare these revisions" role="alert" actions={<Button onClick={refresh}>Try again</Button>}><p className="wrap-anywhere">{inspection.message}</p></Callout>}
+      {inspection.kind === "ready" && <Preview plan={inspection.plan} />}
+    </section>
+  );
+}

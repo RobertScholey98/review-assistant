@@ -13,6 +13,7 @@ import {
   formatSearchToolLabel,
 } from "@t3tools/shared/toolActivity";
 import { field, text } from "../unknownField.ts";
+import { appManagedSessions } from "../appManagedSessions.ts";
 import { shouldPrepareBackgroundCompaction } from "../BackgroundCompaction.ts";
 import { mergeWorkflowAgentMetadata, type WorkflowAgentMetadata } from "../workflowAgentAnswers.ts";
 import {
@@ -914,6 +915,44 @@ export interface ClaudeAgentSdkQueryPresetTools {
 export type ClaudeAgentSdkQueryTools = ClaudeAgentSdkQueryToolList | ClaudeAgentSdkQueryPresetTools;
 
 export const CLAUDE_READ_ONLY_ALLOWED_TOOLS = ["Read", "Glob", "Grep"] as const;
+
+/**
+ * What an app-managed session may use, in ask and in write. A list rather than exclusions, so a
+ * tool a later Claude Code adds stays out until someone has looked at it. Left out are the tools
+ * that start an agent, a session or a later turn (Agent, Workflow, SendMessage, ScheduleWakeup,
+ * Cron, Monitor), Skill, whose skills can name another model or run as a subagent, and WebFetch
+ * and WebSearch, which make model calls of their own.
+ */
+const CLAUDE_APP_MANAGED_TOOLS = [
+  "Bash",
+  "Read",
+  "Glob",
+  "Grep",
+  "Edit",
+  "Write",
+  "NotebookEdit",
+  "AskUserQuestion",
+  "TaskCreate",
+  "TaskGet",
+  "TaskList",
+  "TaskUpdate",
+  // Stops a background command. It starts nothing.
+  "TaskStop",
+] as const;
+
+// The settings half of the same limit. They go in as flag settings, above the user's own.
+const CLAUDE_APP_MANAGED_SETTINGS = {
+  // An overloaded or flagged turn fails instead of finishing on a model nobody chose.
+  fallbackModel: [],
+  switchModelsOnFlag: false,
+  disableWorkflows: true,
+  disableClaudeAiConnectors: true,
+  // Each of these is a model call beside or after the turn.
+  autoMemoryEnabled: false,
+  autoDreamEnabled: false,
+  idleCompaction: false,
+  precomputeCompactionEnabled: false,
+} satisfies ClaudeSdkSettings;
 
 function claudeAgentSdkQueryToolsForSdk(
   tools: ClaudeAgentSdkQueryTools,
@@ -2979,6 +3018,17 @@ export function makeClaudeQueryOptions(input: {
    * CLAUDE_CODE_ENABLE_CFC=1. Claude Code still lets user and managed settings turn it off.
    */
   readonly claudeInChrome?: boolean;
+  /**
+   * The thread may only read. `tools` already limits Claude to its read tools; this keeps out what
+   * would reach past them: MCP servers of any source, hooks, plugins, launch arguments and the
+   * settings a repository under review carries.
+   */
+  readonly readOnly?: boolean;
+  /**
+   * The host app assigned this session one agent on one model. Keeps out MCP servers, skills and
+   * the repository's own settings, whose hooks run commands that nobody approved.
+   */
+  readonly appManaged?: boolean;
 }): ClaudeAgentSdkQueryOptions {
   const compiledSelection = compileClaudeModelSelection(input.modelSelection, input.modelCatalog);
   const {
@@ -3184,8 +3234,38 @@ export function makeClaudeQueryOptions(input: {
     ...(input.attachmentsDir === undefined ? [] : [input.attachmentsDir]),
     ...claudeLaunchArgDirectories(input.settings?.launchArgs),
   ];
+  const scoped: ClaudeAgentSdkQueryOptions =
+    input.readOnly === true || input.appManaged === true
+      ? {
+          ...options,
+          settingSources: ["user"],
+          strictMcpConfig: true,
+          settings: {
+            ...(typeof options.settings === "object" ? options.settings : {}),
+            ...(input.readOnly === true ? { disableAllHooks: true } : {}),
+            ...(input.appManaged === true
+              ? {
+                  ...CLAUDE_APP_MANAGED_SETTINGS,
+                  env: {
+                    ...(typeof options.settings === "object" ? options.settings.env : {}),
+                    CLAUDE_CODE_DISABLE_ADVISOR_TOOL: "1",
+                    // Without the project's settings Claude skips its CLAUDE.md, unless an added
+                    // directory brings it. The working directory is one of those below.
+                    ...(input.readOnly === true
+                      ? {}
+                      : { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: "1" }),
+                  },
+                }
+              : {}),
+          } as ClaudeSdkSettings,
+          // A message that opens with a skill's name would otherwise run it, on the skill's model.
+          ...(input.appManaged === true
+            ? { extraArgs: { ...options.extraArgs, "disable-slash-commands": null } }
+            : {}),
+        }
+      : options;
   const withDirectories =
-    additionalDirectories.length === 0 ? options : { ...options, additionalDirectories };
+    additionalDirectories.length === 0 ? scoped : { ...scoped, additionalDirectories };
   return input.cwd === null ? withDirectories : { ...withDirectories, cwd: input.cwd };
 }
 
@@ -4298,6 +4378,7 @@ const isClaudeRuntimeReadOnlyFullAccessSandboxPolicy = Schema.is(
 function sandboxPolicyKindForClaudeRuntimePolicy(
   runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy,
 ): ClaudeRuntimeSandboxPolicyKindName | undefined {
+  if (runtimePolicy.runtimeMode === "read-only") return "readOnly";
   return runtimePolicy.sandboxPolicy !== undefined &&
     isClaudeRuntimeSandboxPolicyKind(runtimePolicy.sandboxPolicy)
     ? runtimePolicy.sandboxPolicy.type
@@ -4316,6 +4397,9 @@ function readOnlyPolicyAllowsGlobalReads(
 function permissionModeForClaudeRuntimePolicy(
   runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy,
 ): PermissionMode {
+  if (runtimePolicy.runtimeMode === "read-only") {
+    return "dontAsk";
+  }
   if (runtimePolicy.interactionMode === "plan") {
     return "plan";
   }
@@ -6943,6 +7027,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     adapterOptions.environment,
   ).pipe(Effect.provideService(Path.Path, path));
   const hostEnvironment = yield* HostProcess.Environment;
+  const appManaged = yield* appManagedSessions;
   const hostPlatform = yield* HostProcess.Platform;
   const hostHome = yield* HostProcess.HomeDirectory;
   const customHome =
@@ -14827,6 +14912,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               toolUseID: callbackOptions.toolUseID,
             } satisfies PermissionResult;
           }
+          // Claude asks only about what its own read-only rules leave open, so the answer is no.
+          if (context.input.runtimePolicy.runtimeMode === "read-only") {
+            return {
+              behavior: "deny",
+              message: "This is a read-only session. Answer from the files in the workspace.",
+              toolUseID: callbackOptions.toolUseID,
+            } satisfies PermissionResult;
+          }
 
           const nativeRequestId = callbackOptions.toolUseID;
           const nativeToolInput = claudeNativeToolInputFromRecord(toolInput);
@@ -15562,6 +15655,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           nativeThreadId: string,
           queryPolicy: Effect.Success<ReturnType<typeof queryPolicyForTurn>>,
         ) {
+          const readOnly = turnInput.runtimePolicy.runtimeMode === "read-only";
+          // Launch arguments can add directories, tools and settings, or pick a permission mode.
+          const settings =
+            readOnly || appManaged
+              ? { ...adapterOptions.settings, launchArgs: "" }
+              : adapterOptions.settings;
           const mcpSession = yield* mcpSessions.read(turnInput.threadId);
           // Claude Code defers its goal Stop hook only for its own background tasks, so a goal
           // re-prompts in a loop while T3 work that will wake this thread is still running.
@@ -15672,7 +15771,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             existing.queryPolicyKey === queryPolicyKey &&
             !existing.stopping;
           const readLaunchSettings = readClaudeLaunchArgSettings({
-            settings: adapterOptions.settings,
+            settings,
             cwd: turnInput.runtimePolicy.cwd,
             fileSystem,
             path,
@@ -15772,7 +15871,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             yield* Effect.all(
               [
                 readClaudeAppendSystemPromptFile({
-                  settings: adapterOptions.settings,
+                  settings,
                   cwd: turnInput.runtimePolicy.cwd,
                   fileSystem,
                   path,
@@ -15839,9 +15938,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               ? {}
               : { workspace: turnInput.runtimePolicy.workspace }),
             attachmentsDir,
-            settings: adapterOptions.settings,
-            // Delegated threads have no one typing, so they never ask for suggestions.
+            settings,
+            // Delegated and read-only threads have no one typing, so they never ask for suggestions.
             promptSuggestions:
+              !readOnly &&
               !isDelegatedAppThread(turnInput.appThread) && (yield* promptSuggestionsEnabled),
             ...(sdkSettings === undefined ? {} : { sdkSettings }),
             environment: claudeQueryEnvironment(
@@ -15852,7 +15952,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 : undefined,
               shouldResume,
             ),
-            tools: queryPolicy.tools ?? CLAUDE_CODE_PRESET_TOOLS,
+            tools:
+              queryPolicy.tools ??
+              (appManaged ? CLAUDE_APP_MANAGED_TOOLS : CLAUDE_CODE_PRESET_TOOLS),
             ...(mcpOverrides.allowedTools === undefined
               ? {}
               : { allowedTools: mcpOverrides.allowedTools }),
@@ -15878,7 +15980,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             supportedDialogKinds: ["resume_return"],
             ...(appendSystemPromptFileText === undefined ? {} : { appendSystemPromptFileText }),
             ...(toolSearchOverride === undefined ? {} : { toolSearchOverride }),
-            claudeInChrome,
+            claudeInChrome: claudeInChrome && !readOnly && !appManaged,
+            readOnly,
+            appManaged,
           });
           if (shouldResume) {
             yield* adoptClaudeSessionTaskList({

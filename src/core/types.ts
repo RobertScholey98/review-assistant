@@ -102,7 +102,6 @@ export type IssueCode =
   /** `dive.json` breaks its shape, or a snippet of it is not code the tip has. Always an error. */
   | "invalid_dive"
   /** An item has no `why`. An error on a new item, and a warning on one the review already has. */
-  | "missing_why"
   /** An item has no excerpt, test, screenshot or steps, and no `noEvidence` to say why. An error on a new item, and a warning on one the review already has. */
   | "no_evidence"
   /** A visible item has no `steps`. Always a warning. */
@@ -244,6 +243,7 @@ export type AddedSection =
 
 /** Everything an item says. `I` is how its images are named: file names in a working copy, stored blobs in the window. */
 export type ItemContent<I> = {
+  readonly route?: string;
   readonly chapter: ChapterN;
   readonly title: string;
   /** True when a user of the reviewed app would see the change; false for what is under the hood. */
@@ -389,6 +389,7 @@ export type PrStanding = "ok" | "missing" | "warned";
 
 /** A working copy's `review.json`. */
 export type ReviewManifest = {
+  readonly guide?: import("./planning/types").ReviewGuide;
   readonly format: 1;
   readonly review: ReviewId;
   readonly title: string;
@@ -413,15 +414,18 @@ export type WireFiles = Readonly<Record<string, WireFile>>;
 
 // ---- T3, through the bridge ----
 
-export type StartResult = { readonly kind: "started"; readonly thread: ThreadId } | { readonly kind: "failed"; readonly error: string };
+export type StartResult = { readonly kind: "started"; readonly thread: ThreadId; readonly run?: string } | { readonly kind: "failed"; readonly error: string };
 
 /** `gone` is a thread T3 no longer has, with T3's own words for it. */
 export type SendResult =
-  | { readonly kind: "sent" }
+  | { readonly kind: "sent"; readonly run?: string }
   | { readonly kind: "gone"; readonly error: string }
   | { readonly kind: "failed"; readonly error: string };
 
+export type AgentChoice = { provider: "codex" | "claudeAgent"; model: string; effort: "low" | "medium" | "high"; access?: "read-only" | "ask" | "write" };
 export type StartInput = {
+  readonly source?: Pick<ReviewSession, "role" | "chain" | "learn">;
+  readonly agent?: AgentChoice;
   /** A folder inside the T3 project. The CLI runs there and names the project as `.`, so no path reaches a command line. */
   readonly cwd: string;
   readonly title: string;
@@ -441,6 +445,8 @@ export type ThreadStatus = Shown & {
   readonly latestRunId: string | null;
   /** How many requests of the agent's own, such as a permission, wait on the user in T3. */
   readonly pending: number;
+  /** Work reported by the provider that outlives the foreground run. */
+  readonly background?: number;
 };
 
 /**
@@ -462,13 +468,34 @@ export type StatusResult = { readonly kind: "ok"; readonly status: ThreadStatus 
  * thread or the review's author for its status. `src/core/bridge/t3.ts` implements it over the `t3` CLI.
  */
 /** Bounded, read-only snapshot of a private session. The renderer never receives server credentials. */
+export type ReviewSession = {
+  /** Opaque handle, scoped to this review. */
+  key: string;
+  title: string;
+  role: "writer" | "fix" | "question" | "learn" | "suggest" | "summary" | "other";
+  thread?: ThreadN;
+  chain?: ChainN;
+  learn?: number;
+  status: string;
+  pending: number;
+  at: string;
+  agent?: AgentChoice;
+  error?: string;
+};
+
 export type SessionActivity = {
+  readonly session?: import("./bridge/session").SessionState;
   readonly thread: { status: string; model: string; providerInstanceId: string; pendingRequestCount: number };
   readonly messages: readonly { role: "user" | "assistant" | "system"; text: string }[];
   readonly error: string | null;
 };
 
 export interface AgentBridge {
+  defaultAgent?(): AgentChoice;
+  /** The last assistant response for precisely the idle run read from this thread. */
+  final?: import("./learning/types").PrivateSessions["final"];
+  answer?(thread: ThreadId, run: string): Promise<Result<import("./bridge/session").RunAnswer | null>>;
+  control?(thread: ThreadId, input: import("./bridge/session").SessionControl): Promise<Result<import("./bridge/session").ControlAck>>;
   activity?(thread: ThreadId): Promise<Result<SessionActivity>>;
   /** The private service registers the exact checkout. External T3 needs an existing project folder. */
   readonly registersCheckout?: boolean;
@@ -513,13 +540,51 @@ export type EditorFiles = {
   readonly files: readonly string[];
 };
 
+/** Only the reviewer's private workspace can read a reminder. Linking a message never posts to it. */
+export type Reminder = {
+  readonly reason: "ask" | "waiting" | "later" | "feedback";
+  readonly text: string;
+  readonly chain?: ChainN;
+};
+
 /** Personal reading state, available only through the window's API. */
 export type WorkspaceMark =
-  | { kind: "read" | "park"; item: ItemId; value: boolean }
+  | { kind: "read"; item: ItemId; value: boolean }
+  | { kind: "park"; item: ItemId; value: boolean; reminder?: Reminder }
   | { kind: "note"; item: ItemId; value: string }
   | { kind: "file"; path: string; fingerprint: string; value: "all" | number[] };
 
+export type ChangeAnnotation = {
+  /** A verifiable location that does not account for every line of the change. */
+  readonly partial?: boolean;
+  readonly block: number;
+  readonly item: ItemId;
+  readonly title: string;
+  readonly summary: string;
+  readonly caption: string;
+  readonly approved: boolean;
+  readonly decisionToken: string;
+};
+
+/** Gaps are unmapped changes, independent of the user's own block and file decisions. */
+export type FileCoverage = {
+  readonly total: number | null;
+  readonly covered: number;
+  readonly approved: boolean;
+  readonly changed: boolean;
+  readonly gaps: readonly number[];
+  /** No verifiable excerpt, including a file with no text hunks, or an unavailable comparison. */
+  readonly unmapped: boolean;
+  readonly previousTip?: string;
+  readonly reviewedAt?: string;
+  readonly selection: "all" | readonly number[];
+};
 export type FileDiff = {
+  /** An unchanged source from this revision. There is no approval or editing authority. */
+  readonly plain?: { text: string; revision: string };
+  readonly annotations?: readonly ChangeAnnotation[];
+  readonly changedSinceApproval?: boolean;
+  readonly focusBlock?: number;
   /** Identity of the complete comparison, for private file and block decisions. */
   readonly fingerprint?: string;
   readonly path: string;
@@ -863,7 +928,13 @@ export type ChainView = {
    * How the chain's Asks stand, and its thread's page in T3. Null for a chain with no Ask. A chain whose Ask was not
    * sent, stopped, failed or was lost is open again, and this says why.
    */
-  readonly ask: { readonly status: AskStatus; readonly link: string | null } | null;
+  readonly ask: {
+    readonly status: AskStatus;
+    readonly link: string | null;
+    readonly problem?: string;
+    readonly answers?: Readonly<Record<string, readonly number[]>>;
+  } | null;
+  readonly origin?: import("./learning/types").Origin;
   /** The chain's disposable thread, which Discuss in T3 started for the user to talk the chain through. */
   readonly discuss: DisposableThread;
   readonly createdAt: string;
@@ -872,7 +943,7 @@ export type ChainView = {
 };
 
 /** A chain as the Comments page lists it, which may be about an item the review no longer has. */
-export type ListedChain = Pick<ChainView, "n" | "anchor" | "state" | "entries"> & {
+export type ListedChain = Pick<ChainView, "n" | "anchor" | "state" | "entries" | "origin"> & {
   /** True once the chain's item was removed from the review. Such a chain shows on no item's page. */
   readonly gone: boolean;
   /** The heading of the section the user selected words in, as the item is now. Null for any chain not on a selection in an item's words. */
@@ -883,7 +954,7 @@ export type ListedChain = Pick<ChainView, "n" | "anchor" | "state" | "entries"> 
 export type ChangedFor = { readonly chain: ChainN; readonly item: { readonly id: ItemId; readonly title: string } | null };
 
 /** The user's first words in a new chain, and what the chain is about. */
-export type ChainFrom = { readonly about: ChainAnchor; readonly text: string };
+export type ChainFrom = { readonly about: ChainAnchor; readonly text: string; readonly seen?: { tip: string; base: string | null } };
 
 // ---- rounds ----
 
@@ -955,6 +1026,7 @@ export type ItemChainStand = { readonly item: ItemId; readonly gone: boolean; re
 export type ItemStatus = "failed" | "thread" | "stale" | "approved" | "behind" | "commented" | "none";
 
 export type ItemListing = {
+  readonly decisionToken?: string;
   readonly id: ItemId;
   readonly chapter: ChapterN;
   readonly title: string;
@@ -987,7 +1059,7 @@ export type ChapterView = Chapter & {
 };
 
 /** A changed file, and the items that cover it. No items means nothing in the review describes it. */
-export type FileView = FileChange & { readonly items: readonly ItemId[]; readonly fingerprint?: string };
+export type FileView = FileChange & { readonly items: readonly ItemId[]; readonly fingerprint?: string; readonly coverage?: FileCoverage };
 
 export type ReviewSummary = {
   readonly id: ReviewId;
@@ -1014,6 +1086,8 @@ export type Tally = {
 };
 
 export type ReviewListing = ReviewSummary & {
+  /** Sessions still doing work, as distinct from historical thread handles. */
+  readonly activity?: { readonly active: number; readonly waiting: number };
   readonly projectName: string;
   readonly tally: Tally;
   /** By phase: `open` counts the threads that are starting or started, and `failed` the ones whose start failed. */
@@ -1029,6 +1103,24 @@ export type ReviewListing = ReviewSummary & {
 };
 
 export type ReviewView = {
+  readonly guide?: import("./planning/types").ReviewGuide;
+  readonly privateRuntime?: boolean;
+  readonly sessions?: readonly ReviewSession[];
+  /** Snapshot of the pending requests and comparison the reviewer can send. */
+  readonly batchToken?: string;
+  readonly learning?: readonly import("./learning/types").LearnView[];
+  readonly impacts?: readonly import("./history/types").Impact[];
+  /** Available once a command has run. Use the on-demand completion endpoint for fresh plans and logs. */
+  readonly service?: import("./verification/types").ServiceView;
+  readonly tests?: readonly import("./verification/types").TestStanding[];
+  readonly completedAt?: string;
+  readonly ownership?: "mine" | "peer";
+  readonly agent?: AgentChoice;
+  readonly coordination?: import("./coordination/types").CoordinationView;
+  readonly attention?: readonly {
+    id: string; title: string; detail: string; item?: ItemId; at: string;
+    kind: "request" | "fix" | "question" | "test" | "changed" | "assignment";
+  }[];
   readonly review: ReviewSummary;
   readonly project: { readonly id: ProjectId; readonly name: string; readonly repoPath: string };
   readonly git: GitState;
@@ -1076,6 +1168,9 @@ export type ItemRevision = {
 };
 
 export type ItemView = {
+  /** Navigation targets for an excerpt at the displayed tip. */
+  readonly locations?: import("./evidence").Locations;
+  readonly decisionToken?: string;
   readonly id: ItemId;
   readonly content: ItemContent<StoredImage>;
   readonly revision: ItemRevision;
@@ -1104,8 +1199,8 @@ export type ItemView = {
 // ---- what the user does ----
 
 export type UserAction =
-  | { readonly kind: "approve"; readonly item: ItemId }
-  | { readonly kind: "unapprove"; readonly item: ItemId }
+  | { readonly kind: "approve"; readonly item: ItemId; readonly expected?: string }
+  | { readonly kind: "unapprove"; readonly item: ItemId; readonly expected?: string }
   /** Tries a start that failed again, with the same message. */
   | { readonly kind: "retry_start"; readonly thread: ThreadN }
   | { readonly kind: "close_thread"; readonly thread: ThreadN }
@@ -1141,7 +1236,7 @@ export type UserAction =
    */
   | { readonly kind: "discuss_chain"; readonly chain: ChainN; readonly text: string }
   /** Sends the open round to the review's author as one message, or starts an author with it. */
-  | { readonly kind: "send_round" }
+  | { readonly kind: "send_round"; readonly batchToken?: string; readonly only?: { readonly chain: ChainN; readonly seq: number } }
   /** Sends a round of any kind that is unsent, stopped, failed or lost again. */
   | { readonly kind: "retry_round"; readonly round: RoundN }
   /** Sends the author a sync round: bring each item behind the code up to date, and cover each changed file no item lists. */
@@ -1150,6 +1245,15 @@ export type UserAction =
   | { readonly kind: "send_tighten" };
 
 /** The New review dialog: a review the app creates empty and hands to a new T3 thread to write. */
+export type PlannedReview = {
+  input: import("./planning/types").PlanInput;
+  token: string;
+  choice: import("./planning/types").PlanChoice;
+  title: string;
+  ownership: "mine" | "peer";
+  agent?: AgentChoice;
+};
+
 export type NewReviewInput = {
   /** A folder inside the repo, which must be a T3 project. */
   readonly path: string;

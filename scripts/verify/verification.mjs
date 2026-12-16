@@ -1,0 +1,282 @@
+/** Run a real per-review application and tests. The writer and clipboard are local stand-ins. */
+import { join } from "node:path";
+import { chromium } from "playwright";
+import { commit, git, initRepo, removeQuietly, tempDir, write } from "../lib/harness.mjs";
+import { diagnostics, privateFixture } from "../lib/privateFixture.mjs";
+
+const temp = tempDir("verify-review-");
+const repo = initRepo(join(temp, "fleet"));
+const answers = new Map();
+const { server, create, publish, ui, bridge } = await privateFixture(join(temp, "review"), (bridge) => {
+  const start = bridge.start.bind(bridge);
+  bridge.start = async input => {
+    const result = await start(input);
+    if (result.thread) result.run = bridge.statuses.get(result.thread).status.latestRunId;
+    return result;
+  };
+  bridge.answer = async (thread, run) => ({
+    ok: true,
+    data: bridge.statuses.get(thread)?.status.latestRunId === run ? answers.get(thread) ?? null : null,
+  });
+});
+const browser = await chromium.launch();
+const page = await browser.newPage({ colorScheme: "dark", reducedMotion: "reduce", viewport: { width: 1440, height: 920 } });
+page.setDefaultTimeout(14000);
+const { find, check, click, wait, shot, report, errors } = diagnostics(page, process.argv[2], "verification");
+const route = "/vehicle/configuration/telematics";
+const file = "interval.cjs";
+const line = (n) => "module.exports = " + n + ";\n";
+const close = async () => {
+  await page.keyboard.press("Escape");
+  await find("[data-verify]").waitFor({ state: "hidden" });
+};
+const tab = (t) => click('[data-verify-tab="' + t + '"]');
+const state = (id) => ui.call("POST", "/v1/ui/reviews/" + id + "/verify", { kind: "check" });
+const mark = (id, input) => ui.call("POST", "/v1/ui/reviews/" + id + "/workspace", input);
+const statuses = async (id) => (await state(id)).readiness.blockers.map((b) => b.code);
+const approve = async (id) => {
+  const view = await ui.view(id);
+  for (const item of view.items) await ui.act(id, { kind: "approve", item: item.id, expected: item.decisionToken });
+  for (const f of view.files) await mark(id, { kind: "file", path: f.path, fingerprint: f.fingerprint, value: "all" });
+};
+const visit = async (id) => {
+  await page.goto(server.url);
+  await click('[data-review-card="' + id + '"] [data-card-open]');
+  await wait("[data-chapter-label]");
+  if ((await find("[data-chapter-label]").getAttribute("aria-expanded")) !== "true") await click("[data-chapter-label]");
+  await click('[data-item-row="interval"]');
+  await wait('[data-item-page="interval"] h1');
+};
+const fixture = async (ownership, n) => {
+  const target = await create(repo, "Tracking settings", ownership);
+  const caption = "The example vehicle reports its location every " + n + " seconds.";
+  answers.set(target.thread, { kind: "text", text: "Published the review." });
+  await publish(target, [{ n: 1, title: "Vehicle configuration", blurb: "How the interval changes on the device." }], {
+    interval: { title: "Set the reporting interval", chapter: 1, summary: caption, files: [file], route,
+      excerpts: [{ caption, file, before: line(300).trim(), after: line(n).trim() }] },
+  }, { pr: { title: "Adjust tracking frequency", body: caption } });
+  return target.id;
+};
+const copy = async (body) => {
+  await find("[data-pr-body]").fill(body);
+  await click("[data-copy-draft]");
+  await page.waitForFunction(value => window.__lastCopy === value, body);
+};
+const poll = async (condition, why) => {
+  for (let i = 0; i < 60; i++) {
+    if (await condition()) return;
+    await new Promise((done) => setTimeout(done, 150));
+  }
+  throw Error(why);
+};
+const head = () => git(repo, "rev-parse", "HEAD");
+const tick = async () => {
+  for (let i = 0; i < 3; i++) {
+    await server.service.idle();
+    await server.service.pollAsks();
+    await server.service.pollRounds();
+  }
+  await server.service.idle();
+};
+const suggest = async (review, text, model) => {
+  const before = bridge.started.length;
+  const mine = await find("[data-pr-body]").inputValue();
+  await click("[data-suggest-text]");
+  await wait('[data-suggestion="writing"]');
+  const { token } = await state(review);
+  // A second window opening the in-progress request must see the same session.
+  const another = await ui.call("POST", "/v1/ui/reviews/" + review + "/draft", { token });
+  const writer = bridge.started.at(-1);
+  check("One low-effort, read-only suggestion on " + model, another.suggestion?.kind === "writing" &&
+    bridge.started.length === before + 1 && writer.agent.model === model && writer.agent.effort === "low" &&
+    writer.agent.access === "read-only" && !writer.worktree, writer.agent);
+  check("The writing request includes the current commit and excludes private text",
+    writer.message.includes(head()) && !writer.message.includes("Private reminder") && !writer.message.includes("my editing buffer"));
+  if (review === id) check("Owner suggestion uses the final patch and omits the old evidence",
+    writer.message.includes("module.exports = 90;") && !writer.message.includes("every 0 seconds"));
+  answers.set(writer.thread, { kind: "text", text: JSON.stringify(text) });
+  bridge.finish(writer.thread);
+  await tick();
+  await click("[data-refresh-checks]");
+  await wait("[data-suggested-text]");
+  check("The suggested text waits for explicit acceptance", await find("[data-pr-body]").inputValue() === mine &&
+    (await find("[data-suggested-text]").innerText()).includes(text.body));
+  await click("[data-use-suggestion]");
+  check("Use this text updates the editable draft", await find("[data-pr-body]").inputValue() === text.body);
+};
+const change = async (n) => {
+  write(repo, file, line(n));
+  const sha = commit(repo, "Set the polling interval to " + n);
+  await ui.act(id, { kind: "check" });
+  await click("[data-refresh-checks]");
+  await poll(async () => (await state(id)).head === sha, "The comparison did not follow the new commit");
+  return sha;
+};
+let id;
+try {
+  await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", {
+    value: { writeText: async (text) => { window.__lastCopy = text; } },
+  }));
+  write(repo, "package.json", JSON.stringify({ name: "fleet", private: true, scripts: { dev: "node demo.cjs", test: "node --test interval.test.cjs" } }));
+  write(repo, "demo.cjs", [
+    'const n = require("./interval.cjs");',
+    'if (n < 1) throw Error("Tracking needs a positive interval.");',
+    'require("node:http").createServer((req, res) => {',
+    '  res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });',
+    '  res.end(req.url + " · every " + n + " seconds");',
+    '}).listen(Number(process.env.PORT), process.env.HOST);', "",
+  ].join("\n"));
+  write(repo, "interval.test.cjs", 'require("node:test")("positive interval", () => require("node:assert")(require("./interval.cjs") > 0));\n');
+  write(repo, file, line(300));
+  commit(repo, "Add the demo vehicle");
+  git(repo, "checkout", "-qb", "feature");
+  write(repo, file, line(0));
+  commit(repo, "Change the default interval");
+  id = await fixture("mine", 0);
+  await visit(id);
+  await click("[data-item-run]");
+  await wait('[data-run-service="start"]');
+  await shot("01", "The runnable script is visible before consent");
+  await click("[data-run-service]");
+  await wait('[data-service-state="failed"]');
+  check("Application failure reaches the reviewer", (await find("[data-verify]").innerText()).includes("positive interval"));
+  await shot("02", "A failing local service with the cause in the output");
+  await tab("tests");
+  await click("[data-run-tests]");
+  await wait('[data-test-state="Failed"]');
+  await shot("03", "Failed test output remains available");
+  await tab("finish");
+  await wait('[data-blocker="tests_failed"]');
+  const blockers = await statuses(id);
+  check("Missing decision, file coverage and a failing command all block completion",
+    ["item_unapproved", "file_unapproved", "tests_failed"].every(c => blockers.includes(c)), blockers);
+  await shot("04", "Completion links to each unfinished decision");
+  const repaired = await change(60);
+  await tab("application");
+  await click("[data-run-service]");
+  await wait('[data-service-state="ready"]');
+  const initial = (await state(id)).verification.service;
+  check("Real service binds a loopback port at the repaired commit", initial.revision.head === repaired && /^http:\/\/127\.0\.0\.1:\d+/.test(initial.state.origin), initial.state);
+  await shot("05", "A ready local application on a dynamic port");
+  await click("[data-run-service=restart]");
+  await poll(async () => {
+    const current = (await state(id)).verification.service;
+    return current.run !== initial.run && current.state.kind === "ready";
+  }, "Restart did not provide a new ready process");
+  await wait('[data-service-state="ready"]');
+  await close();
+  await wait("[data-item-page] [data-service-link]");
+  const link = await find("[data-item-page] [data-service-link]").getAttribute("href");
+  const restarted = (await state(id)).verification.service;
+  check("Restarted service replaces the first run and supplies the precise item link", new URL(link).origin === new URL(restarted.state.origin).origin && new URL(link).pathname === route, link);
+  const popup = page.waitForEvent("popup");
+  await click("[data-item-page] [data-service-link]");
+  const demo = await popup;
+  const text = (await demo.locator("body").innerText()).trim();
+  check("Following the link exercises the configured route", text === route + " · every 60 seconds", text);
+  await demo.close();
+  await shot("06", "The item links to the exact screen");
+  await click("[data-verification]");
+  await tab("application");
+  await click("[data-stop-service]");
+  await wait("[data-service-state=stopped]");
+  const unreachable = await fetch(link, { signal: AbortSignal.timeout(1200) }).then(() => false, () => true);
+  check("Stop closes the listening socket", unreachable);
+  await tab("tests");
+  await wait('[data-test-state="Out of date"]');
+  await click("[data-run-tests]");
+  await wait('[data-test-state="Passed"]');
+  const run = (await state(id)).verification.tests[0].run;
+  check("A successful test is bound to the repaired revision", run.revision.head === repaired && run.outcome === "passed", run.outcome);
+  const latest = await change(90);
+  await wait('[data-test-state="Out of date"]');
+  check("Moving the branch withdraws test credit", (await statuses(id)).includes("tests_stale"));
+  await shot("07", "Passing results from a previous commit are out of date");
+  await click("[data-run-tests]");
+  await wait('[data-test-state="Passed"]');
+  check("Rerunning verifies the new commit", (await state(id)).verification.tests[0].run.revision.head === latest);
+  await shot("08", "The latest test result and output");
+  const ask = (text, access) => ui.call("POST", "/v1/ui/reviews/" + id + "/conversation", { about: { kind: "review" }, text, access });
+  const refusal = async (why, token) => {
+    let error;
+    try { await ui.call("POST", "/v1/ui/reviews/" + id + "/finish", { token }); }
+    catch (e) { error = e.message; }
+    check(why, error?.includes("invalid_action") && !(await state(id)).completedAt, error);
+  };
+  await approve(id);
+  const firstReady = await state(id);
+  check("Local draft stays offline until asked", firstReady.readiness.ready && bridge.started.length === 1, firstReady.readiness.blockers);
+  const question = await ask("Which file supplies the interval?", "read-only");
+  await tick();
+  const questionThread = bridge.started.at(-1).thread;
+  await refusal("An unanswered question revokes readiness", firstReady.token);
+  answers.set(questionThread, { kind: "text", text: "The interval comes from interval.cjs." });
+  bridge.finish(questionThread);
+  await tick();
+  await ui.act(id, { kind: "approve_chain", chain: question.chain });
+  const changeRequest = await ask("Set the interval to 90 seconds", "change");
+  await refusal("An unsent request blocks completion", firstReady.token);
+  await ui.act(id, { kind: "send_round", batchToken: (await ui.view(id)).batchToken });
+  await tick();
+  const writer = bridge.started.at(-1);
+  const ack = await server.service.reply(id, { thread: writer.thread, chain: changeRequest.chain, text: "Not changed. It already uses 90 seconds." });
+  if (!ack.ok) throw Error(ack.error.message);
+  await ui.act(id, { kind: "approve_chain", chain: changeRequest.chain });
+  const underway = await statuses(id);
+  check("The agent remains outstanding even after its reply is accepted", underway.includes("work_open") && !underway.some(k => k.startsWith("conversation_")), underway);
+  await refusal("An active writer blocks completion after resolving the request", firstReady.token);
+  await shot("working", "Accepted feedback with a writer still holding the checkout");
+  bridge.finish(writer.thread);
+  await tick();
+  await mark(id, { kind: "note", item: "interval", value: "Private reminder only" });
+  await mark(id, { kind: "park", item: "interval", value: true });
+  await approve(id);
+  await tab("finish");
+  await click("[data-refresh-checks]");
+  await wait('[data-blocker="item_parked"]');
+  const parked = await statuses(id);
+  check("The last parked decision still withholds readiness", parked.length === 1 && parked[0] === "item_parked", parked);
+  await mark(id, { kind: "park", item: "interval", value: false });
+  await click("[data-refresh-checks]");
+  await wait("[data-completion=ready]");
+  await wait("[data-pr-title]");
+  const draft = await find("[data-pr-body]").inputValue();
+  check("Private note neither blocks nor leaks into the owner draft", !draft.includes("Private reminder") && draft.includes(latest.slice(0, 8)));
+  check("The outdated PR description is flagged and excluded", !draft.includes("every 0 seconds") && await find("[data-outdated-description]").isVisible());
+  await find("[data-pr-body]").fill("my editing buffer");
+  await suggest(id, { title: "Change the tracking interval", body: "Report the vehicle location every 90 seconds." }, "gpt-6.1-terra");
+  await copy("Adjusted to 90 seconds. Verified locally.");
+  await shot("09", "The edited owner description, ready to copy");
+  await click("[data-finish-review]");
+  await wait("[data-completion=finished]");
+  check("Finish records a local decision without moving the branch", !!(await state(id)).completedAt && head() === latest);
+  await close();
+  await page.goto("about:blank");
+  const peer = await fixture("peer", 90);
+  await approve(peer);
+  await visit(peer);
+  await click("[data-verification]");
+  await tab("tests");
+  await click("[data-run-tests]");
+  await wait('[data-test-state="Passed"]');
+  await tab("finish");
+  await wait("[data-completion=ready]");
+  check("The peer sees a short reply instead of a PR title", !(await find("[data-pr-title]").count()) && (await find("[data-pr-body]").inputValue()).includes("LGTM"));
+  await ui.call("POST", "/v1/ui/prefs", { settings: { textProvider: "claudeAgent" } });
+  await click("[data-refresh-checks]");
+  await find("[data-suggestion]").getByText(/claude-sonnet-5-5/).waitFor();
+  await suggest(peer, { title: "", body: "LGTM 🦉 Looks like we’re right on time." }, "claude-sonnet-5-5");
+  await suggest(peer, { title: "", body: "LGTM 🦉 The update interval checks out." }, "claude-sonnet-5-5");
+  await copy("LGTM 🦉 The tracking interval checks out.");
+  await shot("10", "The peer can edit and copy a reply");
+  check("Copying a reply leaves the repository alone", head() === latest && !git(repo, "status", "--porcelain"));
+  check("Renderer exceptions", !errors.length, errors);
+} catch (error) {
+  await shot("failure", "Verification stopped").catch(() => {});
+  throw error;
+} finally {
+  report({ clipboard: "Local writeText spy. No access to the system clipboard." });
+  await browser.close();
+  await server.close();
+  removeQuietly(temp);
+}

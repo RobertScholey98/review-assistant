@@ -1,0 +1,107 @@
+import { useState } from "react";
+import { ArrowRight, Send } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { roundWords } from "../../core/machines";
+import { plainProse } from "../../core/voice";
+import { chainCounts, FILTER_LABEL, type ChainFilter } from "../commentsPage";
+import { roundGroups } from "../chainPage";
+import type { Progress } from "./Changes";
+import { pendingEntries } from "./model";
+import { checkBatch, useBatch } from "./useBatch";
+
+export function Pending({ progress: p, compact }: { progress: Progress; compact: boolean }) {
+  const { review, api } = p;
+  const batch = useBatch(review);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const pending = pendingEntries(review);
+  const count = pending.length;
+  if (!count && !notice && !error) return null;
+  const send = () => batch.send(async (key) => {
+    if (!api) return false;
+    setError("");
+    setNotice("");
+    try {
+      const blocked = await checkBatch(api, review.review.id, key);
+      if (blocked) {
+        setError(blocked);
+        return false;
+      }
+      const r = await api.act(review.review.id, { kind: "send_round", batchToken: review.batchToken });
+      if (!r.ok) { setError(r.error.message); return false; }
+      setNotice("Requests submitted. You can follow them in Activity.");
+      return true;
+    } catch {
+      setError("Couldn’t confirm the send. Check Activity before trying again.");
+      return false;
+    } finally {
+      p.refresh();
+    }
+  });
+  return (
+    <section className="grid min-w-0 gap-2 border-t border-border pt-3" data-pending-review>
+      {count > 0 && <>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-semibold">Pending requests · {count}</h3>
+          {api && <Button onClick={() => void send()} disabled={batch.busy || !!batch.blocked} data-status-send>
+            <Send aria-hidden />Send changes
+          </Button>}
+        </div>
+        {batch.blocked && <p className="text-warning">{batch.blocked}</p>}
+        <details open={!compact && count <= 4}>
+          <summary className="cursor-pointer rounded-sm text-xs text-fg-muted focus-visible:outline-2 focus-visible:outline-ring">
+            Send together across the whole review{compact && " · You can continue without sending"}
+          </summary>
+          {roundGroups(pending).map((group) => <div key={group.key} className="mt-2 grid min-w-0 gap-1">
+            <h4 className="text-xs font-medium text-fg-muted">{group.title}</h4>
+            {group.chains.map((row, i) => <Button key={row.chain + "/" + i} variant="ghost" size="choice" onClick={() => p.chain(row.chain)} data-pending-chain={row.chain}>
+              <span className="min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere">{row.words}</span><ArrowRight aria-hidden />
+            </Button>)}
+          </div>)}
+        </details>
+      </>}
+      {error && <p role="alert" className="text-danger">{error}</p>}
+      {notice && <p role="status" className="text-fg-muted">{notice}</p>}
+    </section>
+  );
+}
+
+export function Conversations({ progress: p, comments, compact }: {
+  progress: Progress; comments: (filter: ChainFilter) => void; compact: boolean;
+}) {
+  const { review } = p;
+  const counts = chainCounts(review);
+  if (!counts.all) return null;
+  const titles = new Map(review.items.map((i) => [i.id, plainProse(i.title)]));
+  const pending = new Set(review.rounds.open.map((r) => r.chain));
+  const outstanding = [...review.chains, ...review.itemChains].filter((c) => !pending.has(c.n));
+  return (
+    <section className="grid min-w-0 gap-2 border-t border-border pt-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="mr-auto font-semibold">Comments across this review</h3>
+        {(["waiting", "working", "open", "all"] as const).filter((filter) => counts[filter]).map((filter) => (
+          <Button key={filter} size="xs" variant="outline" onClick={() => comments(filter)}>{FILTER_LABEL[filter]} · {counts[filter]}</Button>
+        ))}
+      </div>
+      {!compact && (["waiting", "working", "open"] as const).map((state) => {
+        const chains = outstanding.filter((c) => c.state === state);
+        const label = { waiting: "Replies to review", working: "In progress", open: "Open conversations" }[state];
+        return chains.length > 0 && <details key={state} open={state === "waiting" && chains.length <= 4}>
+          <summary className="cursor-pointer rounded-sm py-1 font-medium focus-visible:outline-2 focus-visible:outline-ring">{label} · {chains.length}</summary>
+          {chains.map(({ n, anchor, entries }) => {
+            const latest = entries.at(-1);
+            const title = anchor.kind === "review" ? "Whole review" : titles.get(anchor.item) ?? "Removed item";
+            const kind = latest?.kind === "ask" ? "Question" : latest?.kind === "request" ? "Request" : latest?.kind === "reply" ? "Reply" : "Comment";
+            return <Button variant="ghost" size="choice" key={n} onClick={() => p.chain(n)} data-status-chain={n}>
+              <span className="min-w-0 flex-1 wrap-anywhere">
+                <span className="block text-xs font-normal text-fg-muted">{kind} {n} · {title}</span>
+                {roundWords(plainProse(latest?.text ?? ""))}
+              </span>
+              <ArrowRight aria-hidden />
+            </Button>;
+          })}
+        </details>;
+      })}
+    </section>
+  );
+}

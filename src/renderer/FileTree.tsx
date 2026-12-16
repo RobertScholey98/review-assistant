@@ -114,8 +114,8 @@ function DirRows({
 }
 
 /**
- * The changed files as a tree, read from git now. Each folder rolls up the files under it, and a file turns green once
- * every item that covers it is approved. Choosing a file opens its diff in the panel and lists the items that cover it.
+ * The changed files as a tree, read from git now. An approved file requires a file decision or
+ * complete change coverage. Its behaviour items may have separate outstanding decisions.
  */
 export function FileTree({
   review,
@@ -135,7 +135,7 @@ export function FileTree({
   const tree = useMemo(() => buildTree(review.files, (id) => items.get(id)?.status, filter, (file) => {
     const decision = decisions.get(file.path);
     if (!decision) return undefined;
-    if (decision.fingerprint !== file.fingerprint) return "stale";
+    if (decision.fingerprint !== file.fingerprint || file.coverage?.changed) return "stale";
     return decision.value === "all" ? "approved" : "partial";
   }), [review.files, items, filter, decisions]);
   // The user's own opens and shuts, over the default: top folders open in a small tree, and the way to the chosen file.
@@ -147,7 +147,7 @@ export function FileTree({
   if (tree.total === 0) {
     return (
       <p className="px-2 py-3 text-sm/relaxed text-fg-muted" data-tree-empty>
-        {filter === "uncovered" ? "Every changed file is covered by an item." : filter === "open" ? "Every file is approved." : "The diff changes no files."}
+        {filter === "uncovered" ? "Every change has evidence in an item." : filter === "open" ? "Every file is approved." : "The diff changes no files."}
       </p>
     );
   }

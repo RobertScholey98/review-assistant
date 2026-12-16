@@ -272,6 +272,10 @@ try {
   await openItem("errors-say-what-failed");
   // The next item in the reading order opens the next group. In the review's own order it would be toast-becomes-notice.
   await page.keyboard.press("j");
+  const boundary = page.locator("[data-review-status]");
+  await boundary.waitFor();
+  if (!(await boundary.innerText()).includes("Tokens the rest uses")) throw new Error("The checkpoint omits the next reading group");
+  await boundary.getByRole("button", { name: "Continue", exact: true }).click();
   await page.locator('[data-item-page="colour-tokens"]').waitFor();
   await page.locator('[data-path-group-items="2"] [data-item-row="colour-tokens"][aria-current="true"]').waitFor();
   await page.keyboard.press("k");
@@ -320,7 +324,7 @@ try {
   // The item's agent added three sections: a BeforeAfter, a Costs that names two of the three costs, and a Ruling. They
   // follow Needs you, and the costs the Costs leaves out stay in Also on file, in a row that is the section risk too.
   same(await sections(), ["summary", "why", "evidence", "shot", "shots", "steps", "files", "excerpts", "tests", "needs", "page:change", "risk", "ruling", "risk", "weigh", "threads"], "the item's sections, top to bottom");
-  same(await itemPage.locator("[data-section-heading]").allInnerTexts(), ["What it does", "Why this approach", "Evidence", "Needs you", "The dark theme", "What it costs", "What you ruled", "Further context", "Comments", "Threads"], "the item's blocks, top to bottom");
+  same(await itemPage.locator("[data-section-heading]").allInnerTexts(), ["What it does", "Writer’s interpretation", "Evidence", "Needs you", "The dark theme", "What it costs", "What you ruled", "Further context", "Comments", "Threads"], "the item's blocks, top to bottom");
   if (!(await itemPage.locator("[data-item-summary]").innerText()).startsWith("On main the stylesheet had a variable per colour")) throw new Error(`the summary reads "${await itemPage.locator("[data-item-summary]").innerText()}"`);
   if (!(await itemPage.locator("[data-item-why]").innerText()).startsWith("The user ruled that the dark theme comes from the tokens")) throw new Error(`the why reads "${await itemPage.locator("[data-item-why]").innerText()}"`);
   await drawn('[data-item-page] [data-section="shot"] [data-shot="0"]', "the first screenshot pair");
@@ -426,13 +430,16 @@ try {
   );
   const cost = section("risk").locator("li").first();
   same([await cost.innerText(), await cost.locator("code").allInnerTexts()], ["Callers that passed outline now fail to compile until they drop it.", ["outline"]], "a cost that names code");
-  const bannerFirst = await itemPage.evaluate((el) => {
-    const [banner, head] = [el.querySelector('[data-banner="stale"]'), el.querySelector("[data-item-head]")];
-    return banner !== null && head !== null && (banner.compareDocumentPosition(head) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+  const bannerPlaced = await itemPage.evaluate((el) => {
+    const banner = el.querySelector('[data-banner="stale"]');
+    const above = el.querySelector("[data-item-summary]");
+    const below = el.querySelector('[data-evidence]');
+    return banner && above && below && (above.compareDocumentPosition(banner) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 &&
+      (banner.compareDocumentPosition(below) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
   });
-  if (!bannerFirst) throw new Error("the stale approval's banner isn't above the item's title");
+  if (!bannerPlaced) throw new Error("the stale approval's banner isn't between the item's purpose and the evidence");
   await shot("3c-item-no-shot");
-  say("an item with no screenshot says why where the pictures go, opens the file of its lead test, leaves out Needs you, draws what sits between backticks as code, and shows its banner above the title");
+  say("an item with no screenshot says why where the pictures go, opens the file of its lead test, leaves out Needs you, draws what sits between backticks as code, and shows the approval warning between its purpose and the evidence");
 
   step = "the open row after a reload";
   await page.reload();
@@ -693,7 +700,7 @@ try {
   await written.locator("[data-card-open]").click();
   await page.locator("[data-overview] [data-review-empty]").waitFor();
   const emptyWords = await page.locator("[data-review-empty]").innerText();
-  if (!/^This review has no items yet\nAn agent writes them from the diff: the thread the New review dialog started, or one where you run \/use-review in T3 on \S+\.$/.test(emptyWords)) throw new Error(`a review with no items reads ${JSON.stringify(emptyWords)}`);
+  if (!/^This review has no items yet\nStart a writer from New review or run \/use-review in T3 on \S+\.$/.test(emptyWords)) throw new Error(`a review with no items reads ${JSON.stringify(emptyWords)}`);
   same(await page.locator("[data-review-empty] button").count(), 0, "the buttons of a review with no items");
   const heading = await page.locator('[data-overview] [data-section="threads"]').getByRole("heading").first().innerText();
   if (heading !== "A thread was started to write this review") throw new Error(`the threads of a review with no items are headed "${heading}"`);
@@ -726,6 +733,8 @@ try {
   const openReview = async () => {
     if ((await page.locator("[data-review-panel-head] [data-back]").count()) === 1) await goHome();
     await storefront.locator("[data-card-open]").click();
+    // The review remembers the Files tab we were using. Switch back to Items for the per-item checks.
+    await page.locator('[data-sidebar-tab="items"]').click();
     await page.locator("[data-chapter-label]").first().waitFor();
   };
 
@@ -930,6 +939,8 @@ try {
 
   step = "the settled review's pages";
   await settledCard.locator("[data-card-open]").click();
+  await page.locator('[data-item-page="errors-say-what-failed"]').waitFor();
+  await page.locator("[data-review-panel-head] [data-overview]").click();
   const callout = page.locator('[data-overview] [data-banner="settled"]');
   await callout.waitFor();
   const calloutText = await callout.innerText();

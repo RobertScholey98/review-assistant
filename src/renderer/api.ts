@@ -1,3 +1,4 @@
+import type { LearnAction, LearnN, LearnStart, LearnView, Words, Route } from "../core/learning/types";
 import type { AppAbout, SkillInstall } from "../core/about";
 import type { AppUpdateState } from "../core/appUpdate";
 import type { UiPrefs, UiPrefsPatch } from "../core/prefs";
@@ -30,12 +31,33 @@ import type {
 export type Api = {
   reviews(): Promise<Result<ReviewListing[]>>;
   /** Makes an empty review and starts the T3 thread that writes it. */
+  session(id: ReviewId, key: string): Promise<Result<SessionActivity>>;
+  control(id: ReviewId, key: string | ThreadN, action: import("../core/bridge/session").SessionControl): Promise<Result<import("../core/bridge/session").ControlAck>>;
+  journal(id: ReviewId): Promise<Result<{ effects: import("../core/coordination/types").FileEffect[]; events: import("../core/coordination/types").JournalEntry[] }>>;
   activity(id: ReviewId, thread: ThreadN): Promise<Result<SessionActivity>>;
+  converse(id: ReviewId, input: Words & (ChainFrom | { chain: ChainN })): Promise<Result<{ chain: ChainN; route: Route }>>;
+  openLearn(id: ReviewId, input: LearnStart): Promise<Result<{ learn: LearnN }>>;
+  learn(id: ReviewId, n: LearnN, action?: LearnAction): Promise<Result<LearnView>>;
+  learnList(id: ReviewId): Promise<Result<LearnView[]>>;
+  agentDefaults(): Promise<Result<import("../core/types").AgentChoice>>;
+  verify(id: ReviewId, action?: import("../core/verification/types").VerificationAction): Promise<Result<import("../core/verification/types").Completion>>;
+  suggestDraft(id: ReviewId, token: string): Promise<Result<import("../core/verification/types").Completion>>;
+  finish(id: ReviewId, token: string): Promise<Result<import("../core/verification/types").Completion>>;
+  inspectPlan(input: import("../core/planning/types").PlanInput): Promise<Result<import("../core/planning/types").Plan>>;
+  createPlan(input: import("../core/types").PlannedReview): Promise<Result<{ readonly review: ReviewId }>>;
+  history(id: ReviewId, query: import("../core/history/types").HistoryQuery): Promise<Result<import("../core/history/types").ChangeHistory>>;
+  revert(id: ReviewId, input: { path: string; commit: string; token: string }): Promise<Result<{ sha: string }>>;
+  reassess(id: ReviewId, token: string, reopen: readonly ItemId[]): Promise<Result<null>>;
   newReview(input: NewReviewInput): Promise<Result<{ readonly review: ReviewId }>>;
   view(id: ReviewId): Promise<Result<ReviewView>>;
   item(id: ReviewId, item: ItemId): Promise<Result<ItemView>>;
   /** One file's diff: the review's own, or with `thread` what that worktree thread's branch changes against the tip. */
   workspace(id: ReviewId): Promise<Result<WorkspaceMark[]>>;
+  coordinate(id: ReviewId, action: import("../core/coordination/types").CoordinationAction): Promise<Result<null>>;
+  source(id: ReviewId, path: string, fingerprint: string): Promise<Result<{ text: string; revision: string }>>;
+  saveSource(id: ReviewId, path: string, revision: string, text: string): Promise<Result<{ sha: string }>>;
+  navigation(id: ReviewId): Promise<Result<Record<string, unknown>>>;
+  saveNavigation(id: ReviewId, patch: Record<string, unknown>): Promise<Result<null>>;
   mark(id: ReviewId, mark: WorkspaceMark): Promise<Result<WorkspaceMark>>;
   diff(id: ReviewId, path: string, thread?: ThreadN, full?: boolean): Promise<Result<FileDiff>>;
   /** Opens the item's files in VS Code, from the checkout that has the tip out. */
@@ -88,9 +110,10 @@ export function createApi(token: string): Api {
   const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
   const blobs = new Map<BlobHash, Promise<string | null>>();
 
-  async function call<T>(method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<Result<T>> {
+  async function call<T>(method: "GET" | "POST" | "DELETE", path: string, body?: unknown, keepalive = false): Promise<Result<T>> {
     try {
-      const res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+      const data = body === undefined ? undefined : JSON.stringify(body);
+      const res = await fetch(path, { method, headers, body: data, keepalive: keepalive && data !== undefined && new Blob([data]).size < 60_000 });
       return (await res.json()) as Result<T>;
     } catch {
       return { ok: false, error: { code: "unavailable", message: "Review Assistant's server didn't answer. If it happens again, restart the app." } };
@@ -147,11 +170,32 @@ export function createApi(token: string): Api {
 
   return {
     reviews: () => call("GET", "/v1/ui/reviews"),
+    session: (id, key) => call("GET", `/v1/ui/reviews/${id}/session/${key}`),
+    control: (id, key, action) => call("POST", `/v1/ui/reviews/${id}/session/${key}/control`, action),
+    journal: (id) => call("GET", `/v1/ui/reviews/${id}/journal`),
     activity: (id, thread) => call("GET", `/v1/ui/reviews/${id}/threads/${thread}/activity`),
+    converse: (id, input) => call("POST", `/v1/ui/reviews/${id}/conversation`, input),
+    openLearn: (id, input) => call("POST", `/v1/ui/reviews/${id}/learn`, input),
+    learn: (id, n, action) => action === undefined ? call("GET", `/v1/ui/reviews/${id}/learn/${n}`) : call("POST", `/v1/ui/reviews/${id}/learn/${n}`, action),
+    learnList: (id) => call("GET", `/v1/ui/reviews/${id}/learn`),
+    agentDefaults: () => call("GET", "/v1/ui/agent-defaults"),
+    verify: (id, action) => call("POST", `/v1/ui/reviews/${id}/verify`, action ?? { kind: "check" }),
+    suggestDraft: (id, token) => call("POST", `/v1/ui/reviews/${id}/draft`, { token }),
+    finish: (id, token) => call("POST", `/v1/ui/reviews/${id}/finish`, { token }),
+    inspectPlan: (input) => call("POST", "/v1/ui/plans", input),
+    createPlan: (input) => call("POST", "/v1/ui/plans/create", input),
+    history: (id, query) => call("POST", `/v1/ui/reviews/${id}/history`, query),
+    revert: (id, input) => call("POST", `/v1/ui/reviews/${id}/history/revert`, input),
+    reassess: (id, token, reopen) => call("POST", `/v1/ui/reviews/${id}/impacts`, { token, reopen }),
     newReview: (input) => call("POST", "/v1/ui/reviews", input),
     view: (id) => call("GET", `/v1/ui/reviews/${id}`),
     item: (id, item) => call("GET", `/v1/ui/reviews/${id}/items/${item}`),
     workspace: (id) => call("GET", `/v1/ui/reviews/${id}/workspace`),
+    coordinate: (id, action) => call("POST", `/v1/ui/reviews/${id}/assignments`, action),
+    source: (id, path, fingerprint) => call("POST", `/v1/ui/reviews/${id}/source`, { path, fingerprint }),
+    saveSource: (id, path, revision, text) => call("POST", `/v1/ui/reviews/${id}/source/commit`, { path, revision, text }),
+    navigation: (id) => call("GET", `/v1/ui/reviews/${id}/navigation`),
+    saveNavigation: (id, patch) => call("POST", `/v1/ui/reviews/${id}/navigation`, patch, true),
     mark: (id, mark) => call("POST", `/v1/ui/reviews/${id}/workspace`, mark),
     diff: (id, path, thread, full) => {
       const query = new URLSearchParams({ path });
