@@ -214,6 +214,7 @@ export function generationMessage(plan: Plan, choice: PlanChoice): string {
     "- Cover every changed file and every separate behaviour in it. A file that follows a shared pattern still needs its own excerpt, and its own words wherever it differs. Explaining the pattern covers none of the files that use it.",
     "- Quote both sides of a change as the merge base and the tip have them, so the app can match each excerpt to its lines.",
     "- Say whose words give a reason. Call a reason you worked out from the code an inference, and say so when the code fits more than one. Where nothing explains a change, write that plainly and ask.",
+    "- If an item has a why, set whySource to commit, reviewer, handoff, inference or unknown as supported by the evidence. Use reviewer only for an actual answer. Link overview cautions to the relevant item IDs in guide.attentionItems.",
     "- Say a test ran only if you ran it on this tip or a check above did. Add a cost, a benefit or a concern only when the code shows one. A chapter with none is a good result.",
     "- Change no code. Finish when `review context` lists no uncovered file.",
   ].join("\n");

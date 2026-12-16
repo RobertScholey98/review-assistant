@@ -255,6 +255,8 @@ export type ItemContent<I> = {
   readonly summary: string;
   /** Why it is done this way and not another. Null on an item written before items had one. */
   readonly why: string | null;
+  /** Origin of the reason given in why. Do not infer this from a routing flag or ruling. */
+  readonly whySource?: "commit" | "reviewer" | "handoff" | "inference" | "unknown";
   /** How the item got to where it is, when that isn't obvious from the change. */
   readonly history: string | null;
   readonly quotes: readonly Quote[];

@@ -155,6 +155,7 @@ const itemShape = z
     partly: z.boolean().default(false),
     summary: text,
     why: optionalText,
+    whySource: z.enum(["commit", "reviewer", "handoff", "inference", "unknown"]).optional(),
     history: optionalText,
     quotes: z.array(quote).default([]),
     notRuled: lines,
@@ -175,6 +176,7 @@ const itemShape = z
     route: route.nullable().optional().transform(value => value ?? undefined),
   })
   .superRefine((item, ctx) => {
+    if (item.whySource && !item.why) ctx.addIssue({ code: "custom", path: ["whySource"], message: "Give the reason in why before labelling its source." });
     for (const path of Object.keys(item.fileNotes)) {
       if (!item.files.includes(path)) ctx.addIssue({ code: "custom", path: ["fileNotes", path], message: `${path} is not in files; a note is about one of the item's files` });
     }
@@ -204,6 +206,7 @@ const guideShape = z
     purpose: upTo(GUIDE_MAX.purpose),
     approach: upTo(GUIDE_MAX.approach).optional(),
     attention: upTo(GUIDE_MAX.attention).optional(),
+    attentionItems: z.array(itemId).transform((ids) => [...new Set(ids)]).optional(),
     explainers: z.array(explainerShape).max(GUIDE_MAX.explainers, `a guide has at most ${GUIDE_MAX.explainers} explainers`).optional(),
   })
   .superRefine((guide, ctx) => {
@@ -304,10 +307,12 @@ function guideVoiceIssues(guide: ReviewGuide): Issue[] {
  */
 export function guideIssues(guide: ReviewGuide, items: ReadonlySet<ItemId>, paths: ReadonlySet<string>): Issue[] {
   const at = (pointer: string, severity: Issue["severity"]) => ({ file: MANIFEST_FILE, pointer, severity });
-  return (guide.explainers ?? []).flatMap((explainer, e) => [
+  const cautions = (guide.attentionItems ?? []).flatMap((id, i) => items.has(id) ? []
+    : [issue("invalid_manifest", "The review has no item " + id + ". Link the caution to an item in this review.", at("/guide/attentionItems/" + i, "error"))]);
+  return cautions.concat((guide.explainers ?? []).flatMap((explainer, e) => [
     ...explainer.items.flatMap((id, i) => (items.has(id) ? [] : [issue("invalid_manifest", `the review has no item ${id}; name an item it has or that this copy adds`, at(`/guide/explainers/${e}/items/${i}`, "error"))])),
     ...explainer.files.flatMap((path, i) => (paths.has(path) ? [] : [issue("file_not_in_diff", `${path} is neither at the tip nor in the diff; correct the path, or take it out`, at(`/guide/explainers/${e}/files/${i}`, "warning"))])),
-  ]);
+  ]));
 }
 
 /**
@@ -599,6 +604,7 @@ are not in this folder are left alone, so a pull of one item (\`review pull <rev
     "purpose": "Shoppers keep their place when they look at a product and come back.",
     "approach": "The results page saves its place on leaving and restores it on return.",
     "attention": "Nothing says how long a saved place should last. The code keeps it until the tab closes.",
+    "attentionItems": ["search-back-position"],
     "explainers": [
       { "id": "saved-place", "title": "Where the place is kept", "summary": "One store holds the scroll position for each search.", "body": "\`place.ts\` keys each position by the search's URL.", "files": [ "src/search/place.ts" ], "items": [ "search-back-position" ] }
     ]
@@ -660,6 +666,7 @@ a specific trade-off worth reviewing. Either can stand alone. A chapter can have
   "partly": true,                  // with "ruled": only part of the item was ruled on
   "summary": "What it does now and what it did before, in plain words.",
   "why": "The purpose, constraint or recorded decision. Label any inference.",
+  "whySource": "inference",        // optional with why. One of commit, reviewer, handoff, inference or unknown
   "history": null,               // how it got here, when the change alone doesn't say
   "quotes": [                      // answer null: recorded as their decision, without their words
     { "question": "Should Back restore the scroll position or only the page number?", "answer": "The position. I lose my place every time.", "date": "2026-03-02", "source": "docs/decisions.md" }

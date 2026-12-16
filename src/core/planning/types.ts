@@ -248,6 +248,7 @@ export type ReviewGuide = {
   readonly purpose: string;
   readonly approach?: string;
   readonly attention?: string;
+  readonly attentionItems?: readonly ItemId[];
   readonly explainers?: readonly GuideExplainer[];
 };
 

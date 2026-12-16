@@ -38,11 +38,13 @@ const special = {
   [OFFLINE]: {
     title: "Workshop keeps its offline drafts on the old store",
     summary: "Workshop 03 trims its label without switching to the new form.",
+    whySource: "commit",
     why: "The migration commit says the team will move offline drafts first.",
   },
   [UNCERTAIN]: {
     title: "Telematics stops requesting mounted tabs",
     summary: "Tracking switches to the shared form and removes `keepMounted` from its layout.",
+    whySource: "inference",
     why: "The commit gives no reason. I infer that leaving a tab could discard an edit.",
     open: ["Should tracking keep unsaved edits when switching tabs?"],
     route: "/settings/telematics",
@@ -84,7 +86,7 @@ export function author(review, fixture, chapters, message, leaveGap) {
         summary: "This screen passes its name to `useSettingsForm` and keeps the existing tab setting.",
       };
       const intent = file !== MISSED ? {} : message.includes(answer)
-        ? { why: "The reviewer says this screen should have moved too." }
+        ? { whySource: "reviewer", why: "The reviewer says this screen should have moved too." }
         : { open: ["Should Reports also use the shared form?"] };
       const excerpts = edits.get(file).map((edit, i) => ({
         ...edit, caption: edits.get(file).length === 1 ? words.title : i ? "Read the fields used in this layout." : "Import the shared form.",
@@ -96,6 +98,7 @@ export function author(review, fixture, chapters, message, leaveGap) {
   const consumers = [...edits.keys()].filter((file) => file.startsWith("src/screens/") && file !== MISSED && file !== OFFLINE);
   const guide = {
     purpose,
+    attentionItems: [OFFLINE, MISSED, UNCERTAIN].map(slug),
     attention: "Workshop stays behind for offline drafts. Reports also stays behind. Check what happens to unsaved edits in Telematics.",
     explainers: [{
       id: "shared-form", title: "How screens read settings", summary: "The shared form replaces the old store in 298 screens.",

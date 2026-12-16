@@ -2571,8 +2571,9 @@ export class Reviews {
     const dropped = this.#store.transaction(() => {
       for (const item of input.items) this.#store.deleteItem(id, item);
       const guide = this.#store.local<ReviewGuide>(id, "settings", "guide");
-      if (guide?.explainers) this.#store.setLocal(id, "settings", "guide", { ...guide,
-        explainers: guide.explainers.map(e => ({ ...e, items: e.items.filter(item => !input.items.includes(item)) })),
+      if (guide?.explainers || guide?.attentionItems) this.#store.setLocal(id, "settings", "guide", { ...guide,
+        attentionItems: guide.attentionItems?.filter(item => !input.items.includes(item)),
+        explainers: guide.explainers?.map(e => ({ ...e, items: e.items.filter(item => !input.items.includes(item)) })),
       });
       // A thread about an item that is gone has nothing left to show under.
       for (const t of this.#store.threads(id)) {
