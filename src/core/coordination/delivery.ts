@@ -600,9 +600,24 @@ export class Delivery {
 
   view(review: ReviewId): CoordinationView {
     const status = this.#book.status(review);
+    const paths = new Map<string, Set<string>>();
+    if (status.assignments.some(a => a.requests.some(r => r.commits.length))) {
+      for (const effect of this.#book.effects({ review })) {
+        if (!effect.commit || effect.source.kind !== "assignment") continue;
+        const files = paths.get(effect.commit) ?? new Set<string>();
+        files.add(effect.path);
+        paths.set(effect.commit, files);
+      }
+    }
     const active = status.assignments.filter((a) => a.state === "working" || a.state === "unknown");
     return {
       ...status,
+      assignments: status.assignments.map(a => ({
+        ...a,
+        requests: a.requests.map(r => r.commits.length ? {
+          ...r, commitFiles: Object.fromEntries(r.commits.map(sha => [sha, Array.from(paths.get(sha) ?? [])])),
+        } : r),
+      })),
       writers: Object.fromEntries(active.map((a) => [a.id, this.#writer(this.#memory.get(this.#key(a.id))?.reading ?? null)])),
       recovery: Object.fromEntries(status.assignments.filter((a) => a.state !== "done" && a.state !== "cancelled").map((a) => [a.id, recoveryOf(a)])),
     };

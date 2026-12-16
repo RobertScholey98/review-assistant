@@ -56,6 +56,8 @@ export type CoordinatedRequest = PlannedRequest & {
   readonly claim: Claim | null;
   /** The commits that carry its chain's trailer, made since its assignment was first sent. */
   readonly commits: readonly string[];
+  /** Actual changed files in each of the linked commits, even when different from the proposed scope. */
+  readonly commitFiles?: Readonly<Record<string, readonly string[]>>;
   /** The app wrote the reply from those commits, since its writer stopped without one. */
   readonly recovered: boolean;
 };
