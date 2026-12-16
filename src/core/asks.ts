@@ -255,6 +255,8 @@ export class Asks {
       keyOf(id, chain),
       () => this.#private?.send(id, chain, SETTLED_FIRST) ?? this.#sendWaiting(id, chain),
       (e: unknown) => {
+        // On shutdown the next open accounts for any undelivered words.
+        if (this.#host.closed()) return;
         this.#host.log(`an Ask in chain ${chain} of review ${id} was not sent: ${reason(e)}`);
         this.#store.failUnansweredAsks({ review: id, n: chain }, unfinished(e), unfinished(e));
         this.#host.changed(id);

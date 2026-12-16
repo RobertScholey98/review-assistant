@@ -142,9 +142,11 @@ export async function rig(options: { readonly repo?: TestRepo; readonly dbPath?:
     /** The app closes with whatever is in flight, and opens again on the same database. */
     reopened: async () => {
       closed = true;
+      // The real service closes SQLite immediately. Do not let a late read or
+      // failed send sneak a write in during the test's cleanup.
+      store.close();
       provider.bridge.release();
       await idle();
-      store.close();
       await cache.close();
       return rig({ repo, dbPath, provider, sourceDir, limits: options.limits });
     },

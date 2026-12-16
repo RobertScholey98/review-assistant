@@ -226,15 +226,16 @@ export class Questions {
    * chain's lane. `settled` is what a question on a settled review is refused with.
    */
   async send(id: ReviewId, n: ChainN, settled: string): Promise<void> {
-    for (;;) {
+    while (!this.#host.closed()) {
       const review = this.#store.review(id);
       const project = review === null ? null : this.#store.project(review.projectId);
-      if (this.#host.closed() || review === null || project === null) return;
+      if (review === null || project === null) return;
       const waiting = this.#ready(id, n);
       if (waiting === null) return;
       const { entries: said } = waiting.facts;
       const known = this.#asked(id, n).sources;
       const tip = await this.#host.private.tip(review, project);
+      if (this.#host.closed()) return;
       const source = await sourceFor(this.#host.private, project, tip.git, {
         about: waiting.anchor,
         origin: this.#store.local<Origin>(id, ORIGIN, String(n)),
@@ -245,9 +246,10 @@ export class Questions {
         commits: Object.keys(known).map(Number).sort((a, b) => b - a).map((seq) => known[seq]?.tip ?? null),
       });
       // The rows are read again once the files are there. From here to the send nothing waits, so what is sent is what is marked.
+      if (this.#host.closed()) return;
       const now = this.#store.review(id);
       const row = this.#ready(id, n);
-      if (this.#host.closed() || now === null || row === null) return;
+      if (now === null || row === null) return;
       const asks = this.#owed(row);
       // A question asked meanwhile may name files of its own.
       if (asks.at(-1)?.seq !== this.#owed(waiting).at(-1)?.seq) continue;
@@ -372,7 +374,10 @@ export class Questions {
       });
     await this.#watch.poll(() => due().map(({ review, n, thread }) => this.#watched(review, n, thread)));
     if (this.#host.closed()) return;
-    for (const { review, n, thread } of due()) await this.#collect(review, n, thread);
+    for (const { review, n, thread } of due()) {
+      if (this.#host.closed()) return;
+      await this.#collect(review, n, thread);
+    }
   }
 
   /** Writes an ended run's last message into the chain as the answer to the questions it was sent, once. */

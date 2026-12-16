@@ -407,6 +407,33 @@ describe("an answer that can't be used", () => {
 });
 
 describe("across a restart and a settle", () => {
+  it("keeps the last version and the question when closing during the revision lookup", async () => {
+    const r = await rig();
+    const n = await explained(r);
+    const sessions = r.bridge.started.length;
+    good(r.learn.act(r.review(), n, { kind: "ask", text: "How does it change?" }));
+    // Let the lane begin its Git read. The provider has not received the question.
+    await Promise.resolve();
+    const again = await r.reopened();
+    const saved = await view(again, n);
+    expect(saved.current?.n).toBe(1);
+    expect(saved.questions.at(-1)).toMatchObject({ text: "How does it change?", state: { kind: "failed", error: expect.stringContaining("closed before") } });
+    expect(r.bridge.started).toHaveLength(sessions);
+    expect(r.logs).toEqual([]);
+  });
+
+  it("never starts suggestions from a source copy that completed after shutdown", async () => {
+    const r = await rig();
+    let reopening: Promise<Rig> | undefined;
+    r.provider.prepared = () => { reopening = r.reopened(); };
+    const n = await open(r);
+    expect(reopening).toBeDefined();
+    const saved = await view(await reopening!, n);
+    expect(saved.suggestions.kind).toBe("failed");
+    expect(r.bridge.started).toHaveLength(0);
+    expect(r.logs).toEqual([]);
+  });
+
   it("lands what a session said while the app was closed, and fails a start nobody heard back from", async () => {
     const r = await rig();
     const n = await explained(r);

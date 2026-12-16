@@ -574,6 +574,32 @@ describe("a private question", () => {
       expect(r.bridge.sent.length).toBe(1);
     });
 
+    it("can quit as the committed files arrive without touching the closed database or starting a run", async () => {
+      const r = await rig();
+      let opening: Promise<Rig> | undefined;
+      r.provider.prepared = () => { opening = r.reopened(); };
+      await start(r, "Why?");
+      expect(opening).toBeDefined();
+      const again = await opening!;
+      expect(r.logs).toEqual([]);
+      expect(ask(again)?.status.kind).toBe("unsent");
+      expect(log(again)).toEqual(["ask: Why?"]);
+      expect(r.bridge.started).toHaveLength(0);
+    });
+
+    it("keeps the follow-up unsent if the app closes while locating its commits", async () => {
+      const r = await rig();
+      await start(r, "Why?");
+      r.provider.say(r.provider.session().thread, "The first explanation.");
+      await r.polls();
+      good(r.talk.say(r.review(), { chain: 1 as ChainN, text: "What else uses it?", access: "read-only" }));
+      const again = await r.reopened();
+      expect(r.logs).toEqual([]);
+      expect(log(again)).toEqual(["ask: Why?", "reply: The first explanation.", "ask: What else uses it?"]);
+      expect(ask(again)?.status.kind).toBe("unsent");
+      expect(r.bridge.sent).toHaveLength(0);
+    });
+
     it("never sends again by itself a question whose start went unanswered as the app closed", async () => {
       const r = await rig();
       r.bridge.startMode = "hang";
