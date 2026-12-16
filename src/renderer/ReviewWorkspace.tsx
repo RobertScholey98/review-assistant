@@ -191,14 +191,19 @@ export function ReviewWorkspace({
   }), [onRoute]);
   const viewer = shownTab(tabs);
   const [sourceOnly, setSourceOnly] = useState(() => memory.fields.sourceOnly === true);
-  const maximised = sourceOnly && !!viewer;
+  // A notification can briefly reveal a passage beside a maximised file. Back
+  // restores the file's layout unless the reviewer explicitly changes it here.
+  const [layoutChoice, setLayoutChoice] = useState<Target | undefined>();
+  const revealPassage = jump && jump !== layoutChoice && (jump.chain || jump.page.kind !== "overview");
+  const maximised = sourceOnly && !!viewer && !revealPassage;
   const maximise = useCallback((value: boolean) => {
     setSourceOnly(value);
+    setLayoutChoice(jump);
     memory.patch({ sourceOnly: value });
-  }, [memory]);
+  }, [memory, jump]);
   useEffect(() => {
-    if (!viewer && sourceOnly) maximise(false);
-  }, [viewer, sourceOnly, maximise]);
+    if (view && !viewer && sourceOnly && !route.tabs.open.length) maximise(false);
+  }, [view, viewer, sourceOnly, maximise, route.tabs.open.length]);
   /** A page opens a view in a tab, or shuts the tab it shows with null. */
   const showView = useCallback((state: ViewerState | null) => setTabs((t) => (state === null ? closeTab(t, t.active) : openTab(t, state))), [setTabs]);
   const [treeFilter, changeTreeFilter] = useState<TreeFilter>(() => {
@@ -219,10 +224,10 @@ export function ReviewWorkspace({
   const loaded = useRef(false);
   const scroller = useRef<HTMLDivElement>(null);
   const onPage = useCallback((page: Page, replace = false) => {
-    if (maximised) maximise(false);
+    if (sourceOnly) maximise(false);
     const top = scroller.current?.scrollTop;
     onRoute((at) => visit(at, page, replace, top), true);
-  }, [onRoute, maximised, maximise]);
+  }, [onRoute, sourceOnly, maximise]);
   const dives = useRef<DiveHandle>(null);
   const needs = useRef<NeedsHandle>(null);
   /** The element over the page scroller that holds an item's bar, while an item is on the page. */
@@ -502,7 +507,14 @@ export function ReviewWorkspace({
       // Q goes to the item's questions, on a settled review too, since it only moves the page.
       else if (key === "q" && shown !== null && needs.current?.jump() === true) e.preventDefault();
       else if (settled) return;
-      else if (key === "a" && shown !== null) void approveNext();
+      else if (key === "a" && shown !== null) {
+        const target = e.target;
+        const inDocument = target === document.body || (target instanceof HTMLElement &&
+          (scroller.current?.contains(target) || target.closest("[data-verdict-bar]")));
+        if (!inDocument || e.shiftKey || window.getSelection()?.isCollapsed === false) return;
+        e.preventDefault();
+        void approveNext();
+      }
       else if (key === "d" && dives.current?.start() === true) e.preventDefault();
       else if (key === "c" && (shown !== null || page.kind === "overview")) {
         // With no selection, C points the box at the foot of Comments at a new comment on the whole item, or on the
@@ -655,6 +667,20 @@ export function ReviewWorkspace({
         act={act}
         showNotice={showNotice}
       />,
+    );
+  } else if (!known) {
+    // Keep a restored deep link while a writer publishes the guide in stages.
+    content = (
+      <Empty data-item-pending>
+        <EmptyHeader>
+          <EmptyTitle>Waiting for this item</EmptyTitle>
+          <EmptyDescription role="status">Your saved place will open when the guide includes this item.</EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent>
+          <Button onClick={() => onPage({ kind: "overview" })}>View overview</Button>
+          <Button variant="ghost" onClick={refreshView}>Check again</Button>
+        </EmptyContent>
+      </Empty>
     );
   } else if (shown === null && itemError !== null) {
     content = (

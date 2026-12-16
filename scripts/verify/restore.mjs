@@ -126,6 +126,19 @@ try {
   await wait("[data-full-file] [data-row]");
   await click("[data-viewer-pin]");
   await settle();
+  await find("[data-viewer-pin]").focus();
+  await page.keyboard.press("a");
+  await find(reading).focus();
+  await page.keyboard.press("Shift+a");
+  await page.locator("[data-item-page] h1").evaluate(title => {
+    const selection = getSelection();
+    selection.selectAllChildren(title);
+  });
+  await page.keyboard.press("a");
+  await page.evaluate(() => getSelection().removeAllRanges());
+  await settle();
+  check("Source focus, Shift+A and a selected passage cannot approve the item",
+    (await app.ui.view(north)).items[0].approval.state !== "approved" && await find("[data-item-page]").isVisible());
   letter = { prose: await scroll(reading, 178), code: await scroll(panel, 842) };
   check("The fixture has distinct non-zero scroll positions", letter.code > 500 && letter.prose > 40, letter);
   await shot("01", "Two files and an independently scrolled item before changing reviews");
@@ -156,6 +169,9 @@ try {
   await esc();
   await find(details).waitFor({ state: "hidden" });
   await expectWorkspace("After service restart");
+  await click("[data-viewer-maximise]");
+  await wait("[data-viewer]");
+  await find("[data-review-page]").waitFor({ state: "hidden" });
   await go(south);
   await wait(draft);
   check("The second draft survived restart separately", await find(draft).inputValue() === secondDraft);
@@ -173,7 +189,9 @@ try {
   await click(group + " [data-notification-open]");
   await wait('[data-comment-row="' + first.chain + '"]');
   await wait('[data-comment-row="' + next.chain + '"]');
-  await shot("05", "Following the group opens the two waiting conversations");
+  check("The destination is readable even though its file was maximised",
+    await find("[data-review-page]").isVisible() && await find("[data-viewer]").isVisible());
+  await shot("05", "Following the group opens the two waiting conversations beside the pinned file");
   await click("[data-page-back]");
   await wait(draft);
   check("Back after a notification detour restores the second draft", await find(draft).inputValue() === secondDraft);
@@ -182,6 +200,13 @@ try {
   await find(group).waitFor({ state: "hidden" });
   check("Dismissing the group leaves both conversations unresolved", (await facts()).length === 2);
   await esc();
+  await go(north);
+  await wait("[data-viewer-maximise]");
+  await settle();
+  check("Returning from the detour preserves Northern’s maximised file and pin",
+    !await find("[data-review-page]").isVisible() && await find("[data-viewer-pin]").getAttribute("aria-pressed") === "true");
+  await click("[data-viewer-maximise]");
+  await expectWorkspace("After restoring the maximised file");
   await page.goto("about:blank");
   const active = await nav(north);
   // Simulate a long absence by ageing only the last visit. Both questions and the later reply are real service events.

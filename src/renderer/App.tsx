@@ -235,7 +235,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
     if (list.ok) {
       loaded.current = true;
       if (lastList.current !== null) {
-        raise(alertsBetween(lastList.current, list.data), notify.current, (id) => openReview(id, { page: { kind: "overview" } }));
+        raise(alertsBetween(lastList.current, list.data), notify.current, (id) => openReview(id, { page: { kind: "overview" }, status: list.data.some(r => r.id === id && r.activity !== undefined) }));
         const remaining = new Set(list.data.map((r) => r.id));
         for (const row of lastList.current) {
           if (remaining.has(row.id)) continue;
