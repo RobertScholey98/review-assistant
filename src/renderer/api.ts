@@ -54,7 +54,7 @@ export type Api = {
   /** One file's diff: the review's own, or with `thread` what that worktree thread's branch changes against the tip. */
   workspace(id: ReviewId): Promise<Result<WorkspaceMark[]>>;
   coordinate(id: ReviewId, action: import("../core/coordination/types").CoordinationAction): Promise<Result<null>>;
-  source(id: ReviewId, path: string, fingerprint: string): Promise<Result<{ text: string; revision: string }>>;
+  source(id: ReviewId, path: string, fingerprint: string): Promise<Result<{ text: string; revision: string; tip?: string }>>;
   saveSource(id: ReviewId, path: string, revision: string, text: string): Promise<Result<{ sha: string }>>;
   navigation(id: ReviewId): Promise<Result<Record<string, unknown>>>;
   saveNavigation(id: ReviewId, patch: Record<string, unknown>): Promise<Result<null>>;
