@@ -1,5 +1,5 @@
 import { ChevronRight, LayoutGrid, Pin, Plus } from "lucide-react";
-import { useMemo, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, type ReactNode } from "react";
 import { arrowFocus } from "./arrowFocus";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Button } from "@/components/ui/button";
@@ -26,6 +26,7 @@ import { Truncate } from "@/components/ui/truncate";
 import type { AppUpdateState } from "../core/appUpdate";
 import type { ProjectId, ReviewId, ReviewListing } from "../core/types";
 import type { PaneLimits } from "./hooks/use-pane-width";
+import { plainLabel } from "./navigation/copy";
 import { Mark } from "./Mark";
 import { StatusMark } from "./status";
 import { age, useNow } from "./time";
@@ -47,9 +48,17 @@ export function AppSidebar({
   update: { state: AppUpdateState | null; onSettings: () => void; onCheck: () => void; onDownload: () => void; onInstall: () => void };
   children: ReactNode;
 }) {
-  const { isMobile } = useSidebar();
+  const { isMobile, state } = useSidebar();
+  // The sidebar toggle changes parents when the guide closes. Keep keyboard
+  // focus on its visible counterpart instead of the offscreen guide.
+  useLayoutEffect(() => {
+    if (isMobile || state !== "collapsed") return;
+    if (document.activeElement?.closest("[data-slot=sidebar-container]")) {
+      document.querySelector<HTMLElement>("[data-topbar] [data-sidebar=trigger]")?.focus();
+    }
+  }, [isMobile, state]);
   return (
-    <Sidebar variant="inset" collapsible="offcanvas">
+    <Sidebar variant="inset" collapsible="offcanvas" inert={!isMobile && state === "collapsed"}>
       {/* The sidebar's share of the window header: it moves the window, with the toggle at its left as in T3 Code. */}
       <SidebarHeader className="-mt-2 h-12 flex-row items-center gap-2 px-1 py-0" data-drag-region data-window-start>
         <SidebarTrigger />
@@ -213,7 +222,7 @@ function ReviewRow({ review: r, now, active, onOpen }: { review: ReviewListing; 
   return (
     <SidebarMenuItem>
       <SidebarMenuButton isActive={active} tone={settled ? "quiet" : "default"} onClick={onOpen} data-review-row={r.id}>
-        <Truncate className="flex-1">{r.title}</Truncate>
+        <Truncate className="flex-1">{plainLabel(r.title)}</Truncate>
         <span className="flex shrink-0 items-center gap-1.5 text-xs font-normal text-fg-muted tabular-nums">
           {!settled && r.threads.failed > 0 && (
             <>

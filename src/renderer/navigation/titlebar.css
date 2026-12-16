@@ -2,24 +2,50 @@
 
 /* Fit the space left by the resizable guide and the native window controls. */
 [data-topbar] { container: review-bar / inline-size; }
-@container review-bar (max-width: 1040px) {
+[data-breadcrumb] { container: breadcrumb / inline-size; position: relative; height: 2.125rem; }
+[data-breadcrumb][data-has-page] [data-review-title] {
+  max-width: 34%;
+  color: var(--fg-muted);
+  font-weight: var(--font-weight-normal);
+}
+[data-breadcrumb]:not([data-has-page]) [data-review-title] { max-width: calc(100% - 36px); }
+[data-topbar] [data-header-actions] { gap: var(--spacing-1); }
+[data-topbar] [data-refs] { max-width: min(18cqi, 18rem); }
+[data-topbar][data-sidebar-state=expanded] [data-progress] [data-meter] { display: none; }
+@container review-bar (max-width: 83rem) {
   [data-header-actions] [data-refs] { display: none; }
 }
-@container review-bar (max-width: 800px) {
+@container review-bar (max-width: 64rem) {
   [data-header-actions] [data-progress] { display: none; }
-  [data-header-actions] { gap: var(--spacing-1); }
-  [data-title-home], [data-title-settings] { display: none; }
-  [data-status-open] span { display: none; }
-  [data-breadcrumb] > :not([data-review-title], [data-review-switcher]) { display: none; }
-  [data-breadcrumb] [data-review-title] { max-width: calc(100% - 30px); }
 }
-@container review-bar (max-width: 570px) {
-  [data-window-start] [data-mark] { display: none; }
+@container review-bar (max-width: 45rem) {
+  [data-topbar]:has([data-review-title]) [data-title-settings], [data-header-actions] [data-verification] span { display: none; }
+}
+@container review-bar (max-width: 36rem) {
+  [data-window-start] [data-mark], [data-status-open] span { display: none; }
   [data-rounds] [data-send-changes] { font-size: 0; gap: 0; padding-inline: var(--spacing-1); }
   [data-send-changes]:enabled [data-send-count] { font-size: var(--text-xs); margin-left: var(--spacing-1); }
 }
-@container review-bar (max-width: 420px) {
-  [data-next-unreviewed] { display: none; }
+
+/* Measure the breadcrumb itself. Long branch names, action labels and native
+   window controls all change this budget independently of the window width. */
+@container breadcrumb (max-width: 37rem) {
+  [data-breadcrumb] > svg, [data-breadcrumb] [data-project-name] { display: none; }
+  [data-breadcrumb][data-has-page] [data-review-title] {
+    position: absolute;
+    top: 0;
+    left: 0;
+    max-width: calc(100% - 32px);
+    font-size: var(--text-xs);
+    line-height: var(--text-xs--line-height);
+  }
+  [data-breadcrumb][data-has-page] [data-review-switcher] { margin-left: auto; }
+  [data-breadcrumb][data-has-page] span[aria-current=page] {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    max-width: calc(100% - 32px);
+  }
 }
 
 /* The Mac window buttons occupy part of this row, even when the sidebar is wide. */
@@ -35,3 +61,57 @@
 @container sidebar-title (max-width: 7rem) {
   [data-sidebar-title] span:last-child { display: none; }
 }
+
+:is([data-topbar], [data-sidebar=sidebar], [data-verdict-bar], [data-home], [data-slot=toast-stack], [data-notification-list], [data-review-picker])
+  :is(button, [tabindex]):focus-visible,
+[data-review-page] button:focus-visible,
+[data-page-scroll]:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+/* The stretched button's hit area includes the entire review card. */
+[data-review-card] [data-card-open]:focus-visible { outline: none; text-decoration: underline; text-underline-offset: 2px; }
+[data-review-card] [data-card-open]:focus-visible::after {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+[data-slot=dialog-content] > [data-slot=toast-stack] { order: -1; }
+[data-slot=dialog-content]:has(> [data-slot=toast-stack]) > [data-slot=dialog-header] { order: -2; }
+
+[data-verdict-column] { container: verdict / inline-size; }
+[data-verdict-decisions] { max-width: 58%; }
+[data-verdict-controls] [data-next] {
+  max-width: 20rem;
+  height: auto;
+  min-height: var(--spacing-7);
+  padding-block: var(--spacing-1);
+}
+[data-next] [data-next-title] { white-space: normal; text-align: left; }
+[data-verdict-controls] [data-reading-action] { min-height: var(--spacing-7); font-weight: var(--font-weight-medium); }
+@container verdict (max-width: 40rem) {
+  [data-verdict-controls] { flex-wrap: wrap; gap: var(--spacing-1); }
+  [data-verdict-decisions] { flex: 1 0 100%; max-width: 100%; }
+  [data-verdict-controls] [data-next] { flex: 1; max-width: none; }
+  [data-reading-actions] { flex: 1; justify-content: space-between; }
+}
+@container verdict (max-width: 21rem) {
+  [data-reading-action] svg { display: none; }
+}
+@container verdict (max-width: 17rem) {
+  [data-reading-action] span { display: none; }
+  [data-reading-action] svg { display: block; }
+  [data-verdict-decisions] { flex-wrap: wrap; }
+  [data-verdict-controls] [data-next] { flex-basis: 100%; }
+}
+
+[data-guide-progress] .guide-grid { column-gap: 1px; }
+[data-guide-progress] .guide-grid .guide-step { height: 3px; }
+[data-guide-progress] .guide-grid .guide-step[data-current=true] { outline-width: 1px; }
+[data-sidebar-panel=review] :is([data-chapter-label], [data-path-group-label]) {
+  height: auto;
+  min-height: var(--spacing-8);
+  gap: var(--spacing-1);
+  padding-block: var(--spacing-1.5);
+}
+[data-sidebar-panel=review] [data-current-group] [data-group-title] { font-weight: var(--font-weight-semibold); }
+[data-sidebar-panel=review] [data-item-row][aria-current] [data-item-row-title] { -webkit-line-clamp: 3; }
