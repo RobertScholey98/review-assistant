@@ -31,6 +31,9 @@ export type Api = {
   reviews(): Promise<Result<ReviewListing[]>>;
   /** Makes an empty review and starts the T3 thread that writes it. */
   activity(id: ReviewId, thread: ThreadN): Promise<Result<SessionActivity>>;
+  agentDefaults(): Promise<Result<import("../core/types").AgentChoice>>;
+  verify(id: ReviewId, action?: import("../core/verification/types").VerificationAction): Promise<Result<import("../core/verification/types").Completion>>;
+  finish(id: ReviewId, token: string): Promise<Result<import("../core/verification/types").Completion>>;
   inspectPlan(input: import("../core/planning/types").PlanInput): Promise<Result<import("../core/planning/types").Plan>>;
   createPlan(input: import("../core/types").PlannedReview): Promise<Result<{ readonly review: ReviewId }>>;
   history(id: ReviewId, query: import("../core/history/types").HistoryQuery): Promise<Result<import("../core/history/types").ChangeHistory>>;
@@ -159,6 +162,9 @@ export function createApi(token: string): Api {
   return {
     reviews: () => call("GET", "/v1/ui/reviews"),
     activity: (id, thread) => call("GET", `/v1/ui/reviews/${id}/threads/${thread}/activity`),
+    agentDefaults: () => call("GET", "/v1/ui/agent-defaults"),
+    verify: (id, action) => call("POST", `/v1/ui/reviews/${id}/verify`, action ?? { kind: "check" }),
+    finish: (id, token) => call("POST", `/v1/ui/reviews/${id}/finish`, { token }),
     inspectPlan: (input) => call("POST", "/v1/ui/plans", input),
     createPlan: (input) => call("POST", "/v1/ui/plans/create", input),
     history: (id, query) => call("POST", `/v1/ui/reviews/${id}/history`, query),

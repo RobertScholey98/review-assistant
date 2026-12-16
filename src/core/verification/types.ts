@@ -200,3 +200,14 @@ export type RouteLink =
   /** The route has parameters the user must fill in, such as `id` in `/vehicles/:id`. */
   | { readonly kind: "needs"; readonly params: readonly string[] }
   | { readonly kind: "refused"; readonly reason: string };
+
+/** A current decision and a private clipboard draft, never an instruction to publish or merge. */
+export type Completion = {
+  readonly readiness: Readiness;
+  readonly verification: VerificationView | null;
+  readonly head: string | null;
+  readonly ownership: "mine" | "peer";
+  readonly draft: null | { title: string; body: string };
+  readonly token: string | null;
+  readonly completedAt: string | null;
+};

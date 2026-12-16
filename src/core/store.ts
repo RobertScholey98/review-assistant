@@ -4,6 +4,7 @@ import { basename, dirname, extname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { DECISION_SCHEMA, DecisionHistory } from "./decisions/history";
 import { Coordinator } from "./coordination/coordinator";
+import { Verification } from "./verification/verification";
 import type {
   WorkspaceMark,
   AskThread,
@@ -631,6 +632,10 @@ export class Store {
       this.#db.close();
       throw e;
     }
+  }
+
+  openVerification(changed: (id: ReviewId) => void): Verification {
+    return new Verification(this.#db, changed, { claim: (folder) => this.coordination.claimTests(folder) });
   }
 
   close(): void {

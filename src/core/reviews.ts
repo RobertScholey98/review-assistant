@@ -13,7 +13,8 @@ import { possibleImpacts } from "./history/impacts";
 import type { ChangeHistory, HistoryQuery } from "./history/types";
 import type { CoordinationAction } from "./coordination/types";
 import { commitSource, openSource, type Source } from "./decisions/editor";
-import { fileIdentity } from "./decisions/ranges";
+import { digest, fileIdentity } from "./decisions/ranges";
+import { readiness, type Completion, type Verification, type VerificationAction, type VerificationTarget, type VerificationView } from "./verification";
 import { Dives, SETTLED_REFUSAL, WORDS_MAX } from "./dives";
 import { Disposables } from "./disposables";
 import { fingerprint, Git } from "./git";
@@ -247,6 +248,7 @@ export class Reviews {
   readonly #store: Store;
   readonly #git: Git;
   readonly #coverage: Coverage;
+  readonly #verification: Verification;
   readonly #bridge: AgentBridge;
   readonly #blobsDir: string;
   readonly #cli: string | null;
@@ -293,6 +295,7 @@ export class Reviews {
     this.#store = new Store(options.dbPath);
     this.#git = options.git ?? new Git();
     this.#coverage = new Coverage(this.#git, this.#store.decisions);
+    this.#verification = this.#store.openVerification((id) => this.#changed(id));
     this.#bridge = options.bridge;
     this.#blobsDir = options.blobsDir;
     this.#tells = new Tells({ bridge: this.#bridge, closed: () => this.#closed, log: (line) => this.#log(line) });
@@ -374,12 +377,15 @@ export class Reviews {
     return service;
   }
 
-  close(): void {
+  close(): Promise<void> {
+    if (this.#closed) return this.#verification.close();
     this.#closed = true;
     this.#tells.close();
     this.#dives.close();
     this.#listeners.clear();
+    const ended = this.#verification.close();
     this.#store.close();
+    return ended;
   }
 
   /** Resolves once no thread start, no asking for a link and no settled message is in flight. Tests wait on it; the server never needs to. */
@@ -739,6 +745,8 @@ export class Reviews {
     const toSync = syncOf(items, listings, live);
     const titles = titlesOf(items);
     const statuses = this.#rounds.statuses(review, chains);
+    const runState = review.settledAt === null && this.#verification.hasRuns(id)
+      ? await this.#verification.view(this.#target(review, live, project)).catch(() => null) : null;
     const impacts = await possibleImpacts(this.#store, this.#git, project.repoPath, id, live, listings);
     const coordination = this.#rounds.coordination(id);
     const attention: Array<NonNullable<ReviewView["attention"]>[number]> = [];
@@ -750,6 +758,18 @@ export class Reviews {
         detail: a.hold?.message ?? a.problem ?? "Open Activity to review the request.",
         at: a.hold?.createdAt ?? a.endedAt ?? a.attempts.at(-1)?.startedAt ?? a.createdAt,
       });
+    }
+    for (const t of runState?.tests ?? []) {
+      if (!t.offered || !t.run || t.run.outcome === "running" || (!t.stale.length && t.run.outcome === "passed")) continue;
+      attention.push({
+        id: "test/" + t.run.id + "/" + t.stale.join("-"), kind: "test",
+        title: t.stale.length ? "Tests need another run" : "Tests didn’t pass",
+        detail: t.plan, at: t.run.finishedAt ?? t.run.startedAt,
+      });
+    }
+    if (runState?.service?.state.kind === "failed") {
+      const s = runState.service;
+      attention.push({ id: "service/" + s.run, kind: "test", title: "Application stopped", detail: runState.service.state.reason, at: runState.service.state.at });
     }
     for (const f of files) if (f.coverage?.changed) {
       attention.push({
@@ -764,6 +784,8 @@ export class Reviews {
       review,
       project: { id: project.id, name: project.name, repoPath: project.repoPath },
       ownership: this.#store.local<"mine" | "peer">(id, "settings", "ownership") ?? "mine",
+      ...(runState?.service ? { service: runState.service } : {}),
+      ...(runState?.tests.length ? { tests: runState.tests } : {}),
       ...(impacts.length ? { impacts } : {}),
       ...(coordination ? { coordination } : {}),
       ...(attention.length ? { attention } : {}),
@@ -928,6 +950,84 @@ export class Reviews {
   async repo(path: string): Promise<Result<RepoInfo>> {
     const info = existsSync(path) ? await this.#git.info(path) : null;
     return info === null ? fail("not_found", `${path} is not inside a git repository`) : ok(info);
+  }
+
+  #target(review: ReviewSummary, live: Live, project: ProjectRow): VerificationTarget {
+    // A missing tip checkout cannot start a command. Its saved process may still need stopping.
+    return { id: review.id, folder: live.tipCheckout ?? project.repoPath, branch: review.tip, head: live.git.kind === "ok" ? live.git.tipSha : "" };
+  }
+
+  agentDefaults(): Result<import("./types").AgentChoice> {
+    const provider = process.env.REVIEW_PROVIDER ?? "codex";
+    if (provider !== "codex" && provider !== "claudeAgent") return fail("invalid_action", "Select Codex or Claude as the review provider.");
+    const model = process.env.REVIEW_MODEL || (provider === "codex" ? "gpt-6.1-terra" : "claude-sonnet-5-5");
+    const value = process.env.REVIEW_EFFORT;
+    return ok({ provider, model, effort: value === "high" || value === "medium" ? value : "low", access: "ask" });
+  }
+
+  async verify(id: ReviewId, action?: VerificationAction): Promise<Result<Completion>> {
+    if (!action) return this.#completion(id);
+    return this.#inTurn(id, async (): Promise<Result<Completion>> => {
+      const found = this.#found(id);
+      if (!found) return this.#missing(id);
+      const { review, project } = found;
+      if (review.settledAt) return fail("invalid_action", SETTLED_REFUSAL);
+      const live = await this.#liveOf(review, project, true);
+      if ((!live.tipCheckout || live.git.kind !== "ok") && action.kind !== "stop_service" && action.kind !== "stop_tests")
+        return fail("invalid_action", "Check out the reviewed branch before running a command.");
+      const result = await this.#verification.act(this.#target(review, live, project), action);
+      if (!result.ok) return result;
+      this.#changed(id);
+      return this.#completion(id);
+    });
+  }
+
+  async #completion(id: ReviewId): Promise<Result<Completion>> {
+    const found = this.#found(id);
+    if (!found) return this.#missing(id);
+    const { review, project } = found;
+    if (review.settledAt) return fail("invalid_action", SETTLED_REFUSAL);
+    const live = await this.#liveOf(review, project, true);
+    const read = await this.view(id);
+    if (!read.ok) return read;
+    const view = read.data;
+    const head = live.git.kind === "ok" ? live.git.tipSha : null;
+    const verification: VerificationView | null = live.tipCheckout || this.#verification.hasRuns(id)
+      ? await this.#verification.view(this.#target(review, live, project)) : null;
+    const work = (view.coordination?.assignments ?? [])
+      .filter((a) => a.state !== "done" && a.state !== "cancelled")
+      .map((a) => ({ id: "assignment-" + a.id, title: "Assignment " + a.id + " is " + a.state + "." }));
+    for (const impact of view.impacts ?? []) work.push({ id: "impact-" + impact.token, title: "Check the related approvals for " + impact.path + "." });
+    const marks = this.#store.workspace(id);
+    const check = readiness({ review: view, marks, verification, work });
+    const ownership = view.ownership ?? "mine";
+    const token = check.ready ? digest([id, live.git, ownership, view.items.map((item) => [item.id, item.approval]),
+      view.files.map((f) => f.fingerprint), verification?.tests.filter((t) => t.required).map((t) => t.run?.id), view.pr]) : null;
+    const record = this.#store.local<{ at: string; token: string }>(id, "settings", "completed");
+    const completedAt = record?.token === token ? record.at : null;
+    let draft: PrDescription | null = null;
+    if (token && head) {
+      const tested = verification?.tests.filter((t) => t.required).map((t) => t.plan).join(", ");
+      const summary = view.pr?.body || view.items.map((item) => "- " + item.title).join("\n");
+      draft = ownership === "peer"
+        ? { title: "", body: "LGTM 🦉 I gave " + head.slice(0, 8) + " a second look. All checks passed." }
+        : { title: view.pr?.title || review.title, body: summary + "\n\nVerified on " + head.slice(0, 8) + " with " + tested + "." };
+    }
+    return ok({ readiness: check, verification, head, ownership, token, completedAt, draft });
+  }
+
+  async finish(id: ReviewId, token: string): Promise<Result<Completion>> {
+    return this.#inTurn(id, async (): Promise<Result<Completion>> => {
+      const result = await this.#completion(id);
+      if (!result.ok) return result;
+      const state = result.data;
+      if (!state.readiness.ready || !state.token || state.token !== token)
+        return fail("invalid_action", state.readiness.blockers[0]?.message ?? "The review changed. Check the latest results before finishing.");
+      const completedAt = state.completedAt ?? this.#at();
+      this.#store.setLocal(id, "settings", "completed", { token, at: completedAt });
+      this.#changed(id);
+      return ok({ ...state, completedAt });
+    });
   }
 
   async history(id: ReviewId, query: HistoryQuery): Promise<Result<ChangeHistory>> {
@@ -1613,6 +1713,9 @@ export class Reviews {
           return ok(null);
         }
         const at = this.#at();
+        const busy = this.#rounds.coordination(id)?.assignments.some((a) => ["preparing", "dispatching", "working", "unknown"].includes(a.state));
+        if (busy) return fail("invalid_action", "Stop active assignments before archiving this review.");
+        await this.#verification.stopFor(id);
         const { closed, dropped } = this.#store.transaction(() => {
           this.#store.updateReview(id, { settledAt: at });
           // A thread that reads merged is stored as started, so it closes too.

@@ -136,6 +136,20 @@ export class Verification {
     this.#graceMs = options.graceMs ?? 5000;
   }
 
+  /** When a checkout moves or disappears the reviewer can still stop an active process. */
+  hasRuns(id: ReviewId): boolean {
+    return this.#services.has(id) || this.#history.runs(id).length > 0;
+  }
+
+  async stopFor(id: ReviewId): Promise<void> {
+    const service = this.#services.get(id);
+    if (service) await this.#end(service);
+    for (const test of this.#tests.values()) if (test.review === id) {
+      this.#cut(test, "stopped");
+      await test.done;
+    }
+  }
+
   // ---- what the window reads ----
 
   async view(target: VerificationTarget): Promise<VerificationView> {
@@ -524,6 +538,6 @@ export class Verification {
         console.error("An interrupted test run couldn't be stored.", e);
       }
     }
-    return ended.then(() => undefined);
+    return ended.then(async () => { await Promise.all(tests.map((test) => test.done)); });
   }
 }

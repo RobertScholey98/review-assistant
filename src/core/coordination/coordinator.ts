@@ -159,6 +159,25 @@ export class Coordinator {
     }
   }
 
+  /** The test runner already canonicalised the checkout. Claim it synchronously before it spawns a process. */
+  claimTests(checkout: string): (() => void) | null {
+    const token = randomUUID();
+    running.add(token);
+    let id: number;
+    try {
+      id = this.#beginOperation(checkout, "Run project tests", token);
+    } catch (error) {
+      running.delete(token);
+      if (error instanceof CheckoutBusyError) return null;
+      throw error;
+    }
+    return () => {
+      if (!running.delete(token)) return;
+      // A closed process leaves an interrupted operation, recovered by the next opening.
+      if (this.#db.isOpen) this.#endOperation(id, checkout, "done", null);
+    };
+  }
+
   #beginOperation(checkout: string, reason: string, token: string): number {
     return this.#tx(() => {
       const lease = this.lease(checkout);

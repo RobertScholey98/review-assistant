@@ -1063,6 +1063,10 @@ export type ReviewListing = ReviewSummary & {
 export type ReviewView = {
   readonly guide?: import("./planning/types").ReviewGuide;
   readonly impacts?: readonly import("./history/types").Impact[];
+  /** Available once a command has run. Use the on-demand completion endpoint for fresh plans and logs. */
+  readonly service?: import("./verification/types").ServiceView;
+  readonly tests?: readonly import("./verification/types").TestStanding[];
+  readonly completedAt?: string;
   readonly ownership?: "mine" | "peer";
   readonly agent?: AgentChoice;
   readonly coordination?: import("./coordination/types").CoordinationView;

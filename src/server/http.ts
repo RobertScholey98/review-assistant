@@ -67,6 +67,16 @@ const itemId = zBranded(z.string(), parseItemId, "item id");
 const sourcePath = z.string().min(1).max(4096);
 const historyRevision = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
 const sourceVersion = z.string().regex(/^[a-f0-9]{64}$/);
+const planRun = { plan: z.string().min(1).max(240), token: z.string().min(1).max(240) };
+const run = z.string().min(1).max(100);
+const verificationRequest = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("check") }),
+  z.strictObject({ kind: z.literal("run_tests"), ...planRun }),
+  z.strictObject({ kind: z.literal("stop_tests"), run }),
+  z.strictObject({ kind: z.literal("start_service"), ...planRun }),
+  z.strictObject({ kind: z.literal("stop_service"), run }),
+  z.strictObject({ kind: z.literal("restart_service"), ...planRun, run }),
+]);
 const workspaceMark = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.enum(["read", "park"]), item: itemId, value: z.boolean() }),
   z.strictObject({ kind: z.literal("note"), item: itemId, value: z.string().max(16000) }),
@@ -417,6 +427,21 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
     },
 
     // ---- window ----
+    { method: "GET", path: /^\/v1\/ui\/agent-defaults$/, auth: "ui", handle: async () => service.agentDefaults() },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/verify$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(verificationRequest, body);
+        return parsed.ok ? service.verify(id, parsed.data.kind === "check" ? undefined : parsed.data) : parsed;
+      }),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/finish$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(z.strictObject({ token: sourceVersion }), body);
+        return parsed.ok ? service.finish(id, parsed.data.token) : parsed;
+      }),
+    },
     { method: "GET", path: /^\/v1\/ui\/reviews$/, auth: "ui", handle: () => service.list() },
     {
       method: "POST",

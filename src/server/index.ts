@@ -132,7 +132,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
         // A request still open, such as a thread start waiting on T3, would otherwise hold the server up.
         server.closeAllConnections();
       });
-      service.close();
+      await service.close();
       await runtime?.close();
     },
   };
