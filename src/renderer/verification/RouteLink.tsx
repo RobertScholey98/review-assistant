@@ -15,8 +15,12 @@ function PageTarget({ service, route, busy, execute, onRun }: Pick<CheckProps, "
   const { origin } = service.state;
   const pattern = resolveRoute(origin, route);
   const resolved = resolveRoute(origin, route, params);
-  if (resolved.kind === "refused") return <p className="text-xs text-warning" role="status">{resolved.reason}</p>;
+  if (resolved.kind === "refused") return <div className="flex flex-wrap items-center gap-2 text-xs text-warning" role="status">
+    {resolved.reason}
+    {onRun && <Button onClick={onRun} variant="ghost" size="xs" data-item-run>Check another path</Button>}
+  </div>;
   const result = resolved.kind === "ok" ? service.checks.find((c) => c.url === resolved.url) : undefined;
+  const stale = !!result?.stale.length;
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm" data-no-dive data-route>
       {pattern.kind === "needs" && pattern.params.map((name) => (
@@ -28,7 +32,7 @@ function PageTarget({ service, route, busy, execute, onRun }: Pick<CheckProps, "
       ))}
       {resolved.kind === "ok" ? (
         <a className="inline-flex min-h-7 min-w-0 items-center gap-1 rounded-sm text-accent underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring"
-          data-service-link href={resolved.url} target="_blank" rel="noopener noreferrer">
+          aria-label={"Open application in browser at " + resolved.url} data-service-link href={resolved.url} target="_blank" rel="noopener noreferrer">
           <ArrowUpRight className="size-4 shrink-0" aria-hidden />
           <span className="font-mono text-xs wrap-anywhere">{resolved.url.slice("http://".length)}</span>
         </a>
@@ -36,30 +40,35 @@ function PageTarget({ service, route, busy, execute, onRun }: Pick<CheckProps, "
       {execute ? <Button data-check-route className="ml-auto" disabled={busy || resolved.kind !== "ok"}
         onClick={() => execute({ kind: "check_route", run: service.run, route, params })}>
         {result ? "Recheck page" : "Check page"}
-      </Button> : <span className="text-xs text-fg-muted">Local · {service.revision.head.slice(0, 8)}</span>}
+      </Button> : <span className="text-xs text-fg-muted">Local · {service.revision.head.slice(0, 8)}{!!service.revision.uncommitted && " + edits"}</span>}
       {execute && route.includes("#") && <p className="w-full text-xs text-fg-muted">The browser handles the fragment after #. The check only requests the page.</p>}
       {resolved.kind === "ok" && <div className={execute ? "grid w-full gap-1" : "text-xs"} role="status"
         data-route-outcome={result?.outcome ?? "unchecked"}>
-        <span className={!result ? "text-fg-muted" : result.outcome === "working" && !result.stale.length ? "text-success" : "text-warning"}>
+        <span className={stale || (result && result.outcome !== "working") ? "text-warning" : "text-fg-muted"}>
           {result ? routeLabel(result, service) : "Page not checked"}
           {execute && result && <span className="text-xs text-fg-muted"> · {new Date(result.checkedAt).toLocaleTimeString()}</span>}
         </span>
-        {execute && result && result.outcome !== "working" && <p className="wrap-anywhere">{result.detail} {result.outcome === "redirected" && "The check stopped at the redirect."}</p>}
+        {stale ? <p className="text-warning">This response is out of date. Recheck the page.</p>
+          : result?.outcome === "working" ? <p className="text-xs text-fg-muted">
+            {execute ? "A single-page app can return its shell even for an unknown path. Open the link and test the behaviour in your browser." : "HTTP only. Test the behaviour in your browser."}
+          </p>
+          : result?.outcome === "redirected" ? <p className="wrap-anywhere">{execute && result.detail} Redirect not followed.</p>
+          : execute && result && <p className="wrap-anywhere">{result.detail}</p>}
       </div>}
-      {onRun && <Button onClick={onRun} variant="ghost" size="xs" data-item-run>Page checks…</Button>}
+      {onRun && <Button onClick={onRun} variant="ghost" size="xs" data-item-run>Check page…</Button>}
     </div>
   );
 }
 
-export function RouteLink({ service, route, onRun }: { service?: ServiceView | null; route: string; onRun?: () => void }) {
-  if (service?.state.kind === "ready" && !service.stale.length) {
+export function RouteLink({ service, route, onRun, head }: { service?: ServiceView | null; route: string; onRun?: () => void; head?: string | null }) {
+  if (service?.state.kind === "ready" && !service.stale.length && (head === undefined || head === service.revision.head)) {
     return <PageTarget key={service.run + route} service={service} route={route} onRun={onRun} />;
   }
   if (!onRun) return null;
   return (
     <div className="flex flex-wrap items-center gap-2 text-sm text-fg-muted" data-no-dive>
       <Button onClick={onRun} size="xs" data-item-run><Play aria-hidden />
-        {service?.state.kind === "starting" ? "Starting…" : service?.state.kind === "ready" ? "Review outdated app" : service?.state.kind === "failed" ? "Check failed start" : "Run application"}
+        {service?.state.kind === "starting" ? "Starting…" : service?.state.kind === "ready" ? "Application out of date" : service?.state.kind === "failed" ? "Check failed start" : "Run application"}
       </Button>
       <span className="font-mono text-xs wrap-anywhere">{route}</span>
     </div>
@@ -73,7 +82,7 @@ export function RouteChecks({ service, route, busy, execute }: CheckProps) {
     <section className="grid min-w-0 gap-2">
       {!stale && <>
         <label className="grid min-w-0 gap-1">
-          <span className="font-medium">Page path <span className="text-xs font-normal text-fg-muted">· GET on this app only</span></span>
+          <span className="font-medium">Page path <span className="text-xs font-normal text-fg-muted">· Check page sends a GET without browser cookies</span></span>
           <Input data-route-path className="font-mono" value={path} maxLength={4096} disabled={busy}
             placeholder="/vehicles/:id" onChange={(e) => edit(e.currentTarget.value)} />
         </label>
@@ -83,7 +92,7 @@ export function RouteChecks({ service, route, busy, execute }: CheckProps) {
         <h4 className="text-xs text-fg-muted">{stale ? "Previous page checks" : "Recent checks"}</h4>
         <ul className="max-h-meter overflow-y-auto">
           {service.checks.map((c) => (
-            <li key={c.path} className="flex items-center gap-2 text-xs" data-checked-path={c.path}>
+            <li key={c.path} className="flex flex-wrap items-center gap-2 text-xs" data-checked-path={c.path}>
               <span className="min-w-0 flex-1 font-mono wrap-anywhere">{c.path}</span>
               <span className={stale || c.stale.length || c.outcome !== "working" ? "text-warning" : "text-fg-muted"}>{routeLabel(c, service)}</span>
               {!stale && <Button variant="ghost" size="xs" disabled={busy} aria-label={"Select path " + c.path} onClick={() => edit(c.path)}>Select</Button>}
