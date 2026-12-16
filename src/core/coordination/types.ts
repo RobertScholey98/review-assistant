@@ -1,0 +1,220 @@
+/** What the coordinator stores and what it answers with. Nothing here talks to git, T3 or the database. */
+import type { ChainAnchor, ChainN, ItemId, ReviewId, RoundN, ThreadId, ThreadN } from "../types";
+
+/** One of the user's requests: an entry of a chain's log. */
+export type RequestRef = { readonly review: ReviewId; readonly chain: ChainN; readonly seq: number };
+export const requestKey = ({ review, chain, seq }: RequestRef): string => `${review}/${chain}#${seq}`;
+
+/** A file's content by path: a git blob id, a hash of what is on disk, or null where the file isn't there. */
+export type Versions = Readonly<Record<string, string | null>>;
+
+/** A request as the planner reads it. `files` is null for one about the whole review, which may touch anything. */
+export type PlannedRequest = RequestRef & { readonly anchor: ChainAnchor; readonly files: readonly string[] | null; readonly text: string };
+
+/** The commit the user was looking at. `exact` is false when it was worked out from the branch's reflog later. */
+export type RequestBasis = { readonly head: string; readonly versions: Versions; readonly exact: boolean };
+
+/**
+ * What became of a request. The first three rows need nothing more. A request with a null outcome has not been worked
+ * on, or its writer is still at work.
+ */
+export type Outcome =
+  /** Replied to, and a commit on the branch carries its trailer. */
+  | "changed"
+  /** Replied to with "Not changed", or with a question for the user. */
+  | "unchanged"
+  | "asked"
+  /** The user approved the chain before a writer took it. */
+  | "resolved"
+  /** The user picked a conflicting request over this one. */
+  | "superseded"
+  | "cancelled"
+  /** The user read what the writer left and took it as it is. */
+  | "acknowledged"
+  /** A commit carries its trailer and no reply says so. Only the reply is missing, so nothing writes it again. */
+  | "committed"
+  /** The reply claims a change that no commit carries. */
+  | "unverified"
+  /** Neither a commit nor a reply. */
+  | "unanswered";
+
+export type Claim = "change" | "none" | "question";
+
+const SETTLED_OUTCOMES: ReadonlySet<Outcome> = new Set(["changed", "unchanged", "asked", "resolved", "superseded", "cancelled", "acknowledged"]);
+export const accountedFor = (outcome: Outcome | null): boolean => outcome !== null && SETTLED_OUTCOMES.has(outcome);
+
+export type CoordinatedRequest = PlannedRequest & {
+  readonly round: RoundN | null;
+  readonly requestedAt: string;
+  readonly basis: RequestBasis | null;
+  readonly assignment: number | null;
+  readonly duplicateOf: RequestRef | null;
+  readonly outcome: Outcome | null;
+  /** The entry that answered it, once the assigned writer replied. */
+  readonly replySeq: number | null;
+  /** What that reply says it did. */
+  readonly claim: Claim | null;
+  /** The commits that carry its chain's trailer, made since its assignment was first sent. */
+  readonly commits: readonly string[];
+};
+
+/**
+ * `queued` waits for the checkout. `preparing` and `dispatching` hold it: nothing has left the app in the first, and T3
+ * may have the message in the second. `working` holds it until the writer's run ends. `unknown` still holds it, since a
+ * writer may be running. The rest hold nothing.
+ */
+export type AssignmentState = "queued" | "held" | "preparing" | "dispatching" | "working" | "unknown" | "unsent" | "attention" | "done" | "cancelled";
+
+export type Assignment = {
+  readonly id: number;
+  readonly review: ReviewId;
+  readonly round: RoundN;
+  readonly checkout: string;
+  readonly branch: string;
+  readonly state: AssignmentState;
+  /** Why these requests share a writer. */
+  readonly grouping: string;
+  /** The commit and file versions when the group was made. */
+  readonly head: string;
+  readonly versions: Versions;
+  /** The commit its first attempt was sent at, which its trailers are looked for after. */
+  readonly sentHead: string | null;
+  /** Why it needs the user, or null. */
+  readonly problem: string | null;
+  /** What the user said when they settled a conflict, which the writer is told. */
+  readonly guidance: string | null;
+  /** Retry in a new session, whatever the last one was. */
+  readonly fresh: boolean;
+  readonly createdAt: string;
+  readonly endedAt: string | null;
+};
+
+export type Attempt = {
+  readonly assignment: number;
+  readonly n: number;
+  /** The review's thread and its T3 id, null until T3 gives them. */
+  readonly thread: ThreadN | null;
+  readonly threadId: ThreadId | null;
+  readonly head: string;
+  readonly versions: Versions;
+  readonly sinceRequest: readonly string[];
+  readonly sinceAssignment: readonly string[];
+  readonly prompt: string;
+  /** The thread's newest run before the send, undefined while unknown, and whether a newer one was seen. */
+  readonly knownRun: string | null | undefined;
+  readonly ran: boolean;
+  readonly result: string | null;
+  /** The files it left uncommitted. */
+  readonly leftovers: Versions;
+  readonly startedAt: string;
+  readonly endedAt: string | null;
+};
+
+export type HoldKind =
+  /** Two requests ask for opposite things. The user picks. */
+  | "conflict"
+  /** The checkout has edits nothing accounts for, or that the request would touch. */
+  | "edits"
+  /** The branch isn't checked out, git is in the middle of something, or git can't be read. */
+  | "checkout"
+  /** The review was settled first. */
+  | "settled";
+
+export type HoldDetail = { readonly requests?: readonly RequestRef[]; readonly files?: readonly DirtyFile[] };
+
+export type Hold = {
+  readonly id: number;
+  readonly assignment: number;
+  readonly review: ReviewId;
+  readonly checkout: string;
+  readonly kind: HoldKind;
+  readonly message: string;
+  readonly detail: HoldDetail;
+  readonly createdAt: string;
+  readonly resolvedAt: string | null;
+  readonly resolution: string | null;
+};
+
+/** An uncommitted file. `reason` is what the app knows of it, and `touches` whether a held request covers it. */
+export type DirtyFile = { readonly path: string; readonly version: string | null; readonly reason: string | null; readonly touches: boolean };
+
+export type ConflictResolution =
+  /** One request goes ahead, and the others of the conflict are superseded. */
+  | { readonly kind: "keep"; readonly request: RequestRef }
+  /** Both go ahead, with the user's words on how. */
+  | { readonly kind: "both"; readonly guidance: string };
+
+/** Who may write in a checkout now. `interrupted` is an app write whose process is gone. */
+export type Lease = {
+  readonly checkout: string;
+  readonly holder: { readonly kind: "assignment"; readonly id: number } | { readonly kind: "operation"; readonly id: number };
+  readonly reason: string;
+  readonly since: string;
+  readonly state: "active" | "unknown" | "interrupted";
+};
+
+export type Operation = {
+  readonly id: number;
+  readonly checkout: string;
+  readonly reason: string;
+  readonly state: "running" | "done" | "failed" | "interrupted";
+  readonly headBefore: string | null;
+  readonly headAfter: string | null;
+  readonly error: string | null;
+  readonly startedAt: string;
+  readonly endedAt: string | null;
+};
+
+/** What one write did to one file. `commit` is null for an edit left uncommitted. */
+export type FileEffect = {
+  readonly id: number;
+  readonly checkout: string;
+  readonly source: Lease["holder"];
+  readonly review: ReviewId | null;
+  readonly attempt: number | null;
+  readonly commit: string | null;
+  readonly path: string;
+  readonly change: "added" | "modified" | "deleted";
+  readonly before: string | null;
+  readonly after: string | null;
+  /** The requests whose chains the commit names. Empty when it names none of the assignment's. */
+  readonly requests: readonly RequestRef[];
+  readonly at: string;
+};
+
+export type JournalEntry = {
+  readonly seq: number;
+  readonly at: string;
+  readonly kind: string;
+  readonly checkout: string | null;
+  readonly review: ReviewId | null;
+  readonly assignment: number | null;
+  readonly attempt: number | null;
+  readonly operation: number | null;
+  readonly detail: Readonly<Record<string, unknown>>;
+};
+
+/** A commit made between a request and its dispatch, with the reason the journal has for it. */
+export type Intervening = { readonly sha: string; readonly subject: string; readonly files: readonly string[]; readonly who: string; readonly why: string | null };
+
+export type AssignmentView = Assignment & { readonly requests: readonly CoordinatedRequest[]; readonly attempts: readonly Attempt[]; readonly hold: Hold | null };
+
+/** Everything a review's Status needs: its work, and who holds each checkout it is queued for. */
+export type ReviewCoordination = { readonly assignments: readonly AssignmentView[]; readonly leases: readonly Lease[] };
+
+/** The checkout has a writer, or may have one. Nothing was run. */
+export class CheckoutBusyError extends Error {
+  override readonly name = "CheckoutBusyError";
+  readonly lease: Lease;
+  constructor(lease: Lease) {
+    const by = lease.holder.kind === "assignment" ? `assignment ${lease.holder.id}` : "another write in the app";
+    super(
+      lease.state === "active"
+        ? `${lease.checkout} is being written by ${by} (${lease.reason}). Wait for it to finish.`
+        : `${lease.checkout} may still have a writer: ${by} (${lease.reason}) ended without the app seeing how. Check it, then release it.`,
+    );
+    this.lease = lease;
+  }
+}
+
+export type { ChainAnchor, ItemId };
