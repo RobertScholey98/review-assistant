@@ -894,7 +894,13 @@ export type ChainView = {
    * How the chain's Asks stand, and its thread's page in T3. Null for a chain with no Ask. A chain whose Ask was not
    * sent, stopped, failed or was lost is open again, and this says why.
    */
-  readonly ask: { readonly status: AskStatus; readonly link: string | null } | null;
+  readonly ask: {
+    readonly status: AskStatus;
+    readonly link: string | null;
+    readonly problem?: string;
+    readonly answers?: Readonly<Record<string, readonly number[]>>;
+  } | null;
+  readonly origin?: import("./learning/types").Origin;
   /** The chain's disposable thread, which Discuss in T3 started for the user to talk the chain through. */
   readonly discuss: DisposableThread;
   readonly createdAt: string;
@@ -903,7 +909,7 @@ export type ChainView = {
 };
 
 /** A chain as the Comments page lists it, which may be about an item the review no longer has. */
-export type ListedChain = Pick<ChainView, "n" | "anchor" | "state" | "entries"> & {
+export type ListedChain = Pick<ChainView, "n" | "anchor" | "state" | "entries" | "origin"> & {
   /** True once the chain's item was removed from the review. Such a chain shows on no item's page. */
   readonly gone: boolean;
   /** The heading of the section the user selected words in, as the item is now. Null for any chain not on a selection in an item's words. */
@@ -1062,6 +1068,8 @@ export type ReviewListing = ReviewSummary & {
 
 export type ReviewView = {
   readonly guide?: import("./planning/types").ReviewGuide;
+  readonly privateRuntime?: boolean;
+  readonly learning?: readonly import("./learning/types").LearnView[];
   readonly impacts?: readonly import("./history/types").Impact[];
   /** Available once a command has run. Use the on-demand completion endpoint for fresh plans and logs. */
   readonly service?: import("./verification/types").ServiceView;

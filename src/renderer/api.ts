@@ -1,3 +1,4 @@
+import type { LearnAction, LearnN, LearnStart, LearnView, Words, Route } from "../core/learning/types";
 import type { AppAbout, SkillInstall } from "../core/about";
 import type { AppUpdateState } from "../core/appUpdate";
 import type { UiPrefs, UiPrefsPatch } from "../core/prefs";
@@ -31,6 +32,10 @@ export type Api = {
   reviews(): Promise<Result<ReviewListing[]>>;
   /** Makes an empty review and starts the T3 thread that writes it. */
   activity(id: ReviewId, thread: ThreadN): Promise<Result<SessionActivity>>;
+  converse(id: ReviewId, input: Words & (ChainFrom | { chain: ChainN })): Promise<Result<{ chain: ChainN; route: Route }>>;
+  openLearn(id: ReviewId, input: LearnStart): Promise<Result<{ learn: LearnN }>>;
+  learn(id: ReviewId, n: LearnN, action?: LearnAction): Promise<Result<LearnView>>;
+  learnList(id: ReviewId): Promise<Result<LearnView[]>>;
   agentDefaults(): Promise<Result<import("../core/types").AgentChoice>>;
   verify(id: ReviewId, action?: import("../core/verification/types").VerificationAction): Promise<Result<import("../core/verification/types").Completion>>;
   finish(id: ReviewId, token: string): Promise<Result<import("../core/verification/types").Completion>>;
@@ -162,6 +167,10 @@ export function createApi(token: string): Api {
   return {
     reviews: () => call("GET", "/v1/ui/reviews"),
     activity: (id, thread) => call("GET", `/v1/ui/reviews/${id}/threads/${thread}/activity`),
+    converse: (id, input) => call("POST", `/v1/ui/reviews/${id}/conversation`, input),
+    openLearn: (id, input) => call("POST", `/v1/ui/reviews/${id}/learn`, input),
+    learn: (id, n, action) => action === undefined ? call("GET", `/v1/ui/reviews/${id}/learn/${n}`) : call("POST", `/v1/ui/reviews/${id}/learn/${n}`, action),
+    learnList: (id) => call("GET", `/v1/ui/reviews/${id}/learn`),
     agentDefaults: () => call("GET", "/v1/ui/agent-defaults"),
     verify: (id, action) => call("POST", `/v1/ui/reviews/${id}/verify`, action ?? { kind: "check" }),
     finish: (id, token) => call("POST", `/v1/ui/reviews/${id}/finish`, { token }),
