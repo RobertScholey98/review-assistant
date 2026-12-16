@@ -455,14 +455,25 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
 /* Several short rows leave room for an actual mark and a visible current position on a large review. */
 .guide-grid {
   display: grid;
-  row-gap: 2px;
+  position: relative;
+  max-height: 54px;
+  padding-block: 2px;
+  overflow: hidden;
+  gap: 2px 1px;
   & .guide-step {
     height: 4px;
     min-width: 0;
     border-radius: 0;
     box-shadow: none;
+    &[data-progress-state="todo"] { background: color-mix(in srgb, var(--fg-muted) 32%, var(--app)); }
     &[data-current="true"] { position: relative; outline: 2px solid var(--accent); outline-offset: 0; }
   }
+}
+/* Keep a readable chapter name when the document shares a narrow window with pinned code. */
+[data-item-place] > [data-slot="truncate"] { max-width: max(35cqi, calc(100cqi - 18rem)); }
+@container (max-width: 29rem) {
+  [data-item-place] > [data-slot="truncate"] { max-width: calc(100cqi - 9rem); }
+  [data-item-back] { max-width: 45cqi; }
 }
 [data-viewer-body] { container-type: inline-size; }
 [data-full-file] { font-size: 0.8125rem; }

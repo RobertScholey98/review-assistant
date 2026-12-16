@@ -241,6 +241,13 @@ export function ReviewPanel({
   const groups = useMemo(() => (review === null ? [] : contentsGroups(review, inOrder)), [review, inOrder]);
   const order = useMemo(() => groups.flatMap(group => group.items), [groups]);
   const progress = guideProgress(order, read, parked, current);
+  const marks = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const box = marks.current;
+    if (!box || !progress.columns) return;
+    const active = box.querySelector<HTMLElement>('[data-current="true"]');
+    box.scrollTop = active ? Math.max(0, active.offsetTop - box.clientHeight / 2) : 0;
+  }, [progress.columns, progress.position, progress.total]);
   const followed = followedPath(review?.path ?? null, inOrder) !== null;
   const currentGroup = current === null ? null : (groups.find((group) => group.items.some((i) => i.id === current))?.key ?? null);
   const replies = useMemo(() => (review === null ? new Set<ItemId>() : waitingItems(review)), [review]);
@@ -441,7 +448,7 @@ export function ReviewPanel({
             <span>{progress.position ? `Item ${progress.position} of ${progress.total}` : `${progress.total} ${progress.total === 1 ? "item" : "items"}`}</span>
             <span className="font-medium">{review.tally.approved} approved</span>
           </div>
-          <div className={progress.columns ? "guide-grid" : "flex h-3 items-center"} aria-hidden
+          <div ref={marks} className={progress.columns ? "guide-grid" : "flex h-3 items-center"} aria-hidden
             style={progress.columns ? { gridTemplateColumns: `repeat(${progress.columns}, minmax(0, 1fr))` } : undefined}>
             {order.map(item => (
               <span key={item.id} className="guide-step" data-current={item.id === current} data-progress-state={parked.has(item.id) ? "held" : item.approval.state === "approved" ? "done" : read.has(item.id) ? "read" : "todo"} />
