@@ -55,7 +55,7 @@ export async function confirmPlan(input: PlanInput, token: string, options: Plan
   if (!plan.ok || plan.data.token === token) return plan;
   const [base, tip] = token.split(".");
   const moved = [base === plan.data.base.sha ? null : `the base is now ${short(plan.data.base.sha)}`, tip === plan.data.tip.sha ? null : `the tip is now ${short(plan.data.tip.sha)}`].filter((m) => m !== null);
-  return fail("invalid_action", `The comparison changed since you planned it${moved.length === 0 ? "" : `: ${moved.join(" and ")}`}. Inspect it again before you start the review.`);
+  return fail("invalid_action", `The comparison changed since you planned it: ${moved.length === 0 ? "a branch moved or was renamed, or the pull request has another target" : moved.join(" and ")}. Inspect it again before you start the review.`);
 }
 
 // ---- where ----

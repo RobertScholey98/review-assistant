@@ -257,7 +257,7 @@ function questionsOf(input: AnalysisInput, shared: readonly SharedDependency[], 
   // Code that went, with nothing of its name in its place.
   const kept = new Set(code.filter((file) => file.status !== "deleted").map((file) => stemOf(file.path).toLowerCase()));
   const replaced = new Set(shared.filter((dep) => dep.state === "removed").map((dep) => dep.path));
-  const gone = open(code.filter((file) => file.status === "deleted" && !replaced.has(file.path) && !kept.has(stemOf(file.path).toLowerCase())).map((file) => file.path));
+  const gone = open(code.filter((file) => file.status === "deleted" && CODE.test(file.path) && !replaced.has(file.path) && !kept.has(stemOf(file.path).toLowerCase())).map((file) => file.path));
   if (gone.length > 0) ask({ id: "removed", text: `${listed(gone)} ${gone.length === 1 ? "is" : "are"} deleted. Is ${gone.length === 1 ? "its" : "their"} behaviour meant to go?`, why: "No file of the same name is added or kept by this change.", paths: gone, options: ["Yes, it goes", "It moved elsewhere", "Not sure"] });
 
   // A file or two with no tie to the rest.
@@ -351,7 +351,9 @@ function chaptersOf(files: readonly FileChange[], shared: readonly SharedDepende
     let key = `${kind}:${at}`;
     for (let n = 2; keys.has(key); n += 1) key = `${kind}:${at}#${n}`;
     keys.add(key);
-    chapters.push({ key, kind, title, why, files: group, uses: uses(group) });
+    // Two folders of the same name read apart only by where they are.
+    const taken = chapters.some((chapter) => chapter.title === title);
+    chapters.push({ key, kind, title: taken && at !== "" ? `${title} (${at})` : title, why, files: group, uses: uses(group) });
   };
   add("shared", "", "Shared code", "Other changed files import these, so reading them first explains the rest.", withTests(0));
   areas.forEach((area, i) => {
