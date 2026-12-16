@@ -24,6 +24,13 @@ function issuesOf(files: Record<string, WireFile>) {
 }
 
 describe("parseWorkingCopy", () => {
+  it("accepts the short writer example with evidence and no trade-offs, questions or extra sections", () => {
+    const example = GUIDE.match(/`{3}json\n(\{\n  "chapter"[\s\S]+?)\n`{3}/)?.[1];
+    if (!example) throw new Error("Missing short example");
+    const copy = parsed({ "review.json": manifest(), "items/colours/item.json": { text: example } });
+    expect(copy.items[0]?.content).toMatchObject({ pros: [], cons: [], open: [], sections: [], excerpts: [{ after: "resetFilters()" }] });
+  });
+
   it("reads a review.json and an item.json that start with a byte order mark, as Windows PowerShell 5.1 writes one", () => {
     const marked = (file: WireFile): WireFile => ("text" in file ? { text: `﻿${file.text}` } : file);
     const copy = parsed({ "review.json": marked(manifest()), "items/colours/item.json": marked(item()) });

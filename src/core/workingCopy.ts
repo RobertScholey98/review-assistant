@@ -539,7 +539,22 @@ are not in this folder are left alone, so a pull of one item (\`review pull <rev
 ## item.json
 
 An item is one behaviour or decision the user can say yes or no to. \`chapter\`, \`title\`, \`summary\` and \`files\` are
-required, and a new item also needs a \`why\` and its evidence.
+required, and a new item also needs a \`why\` and its evidence. A small item can end there.
+
+\`\`\`json
+{
+  "chapter": 1,
+  "title": "Keep the search term when clearing filters",
+  "summary": "Clearing filters now leaves the search term in place.",
+  "why": "The search term is stored separately from filters. I infer that users should be able to broaden a search without retyping it.",
+  "files": ["src/search/filters.ts"],
+  "excerpts": [{ "file": "src/search/filters.ts", "before": "resetAll()", "after": "resetFilters()" }]
+}
+\`\`\`
+
+The full field reference follows. Choose only the details that matter here. Label inferred intent, check claims in
+the handoff against the code, and keep the evidence close to the claim. Omit \`pros\` and \`cons\` unless there is
+a specific trade-off worth reviewing. Either can stand alone. A chapter can have no concerns.
 
 \`\`\`jsonc
 {
@@ -550,7 +565,7 @@ required, and a new item also needs a \`why\` and its evidence.
                                    // without their words. "not-ruled" (the default): nobody recorded a decision of theirs.
   "partly": true,                  // with "ruled": only part of the item was ruled on
   "summary": "What it does now and what it did before, in plain words.",
-  "why": "Why this way and not another: the option turned down, the constraint, or the ruling it follows.",
+  "why": "The purpose, constraint or recorded decision. Label any inference.",
   "history": null,               // how it got here, when the change alone doesn't say
   "quotes": [                      // answer null: recorded as their decision, without their words
     { "question": "Should Back restore the scroll position or only the page number?", "answer": "The position. I lose my place every time.", "date": "2026-03-02", "source": "docs/decisions.md" }
