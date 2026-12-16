@@ -4,19 +4,22 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader } from "@/components/ui/dialog";
 import { Segmented } from "@/components/ui/segmented";
 import { Hint } from "@/components/ui/tooltip";
-import type { ChangeHistory, HistoryCommit, HistoryQuery } from "../../core/history/types";
+import type { ChangeHistory, HistoryCommit, HistoryQuery, ItemChanges } from "../../core/history/types";
 import type { ChainN, ReviewId } from "../../core/types";
 import type { Api } from "../api";
 import { FullFile } from "../FullFile";
 import type { Layout } from "../inspection/model";
 import { approval, comparison, short, switchDirection } from "./comparison";
-import { ChangedFiles, CompareFrom, Revisions, Subsequent } from "./Revisions";
+import { ChangedFiles, CompareFrom, Revisions, RevisitFiles, Subsequent } from "./Revisions";
 
 type Props = {
   api: Pick<Api, "history" | "revert">;
   review: ReviewId;
   path: string;
   commit?: string;
+  scope?: ItemChanges;
+  /** Return to the item's explicit decision dialog, never approve in a historical view. */
+  onReview?: () => void;
   layout?: Layout;
   onSaved?: (sha: string) => void;
   onChain?: (n: ChainN) => void;
@@ -66,13 +69,15 @@ function HistoryNav({ result, query, saving, select, since }: {
 }
 
 export function HistoryDialog(props: Props & { onClose: () => void }) {
-  return <HistoryView key={JSON.stringify([props.review, props.path, props.commit])} {...props} />;
+  return <HistoryView key={JSON.stringify([props.review, props.scope ? props.scope.since : props.path, props.commit])} {...props} />;
 }
 
-function HistoryView({ api, review, path, commit, onClose, onSaved, onChain, onFollowUp, layout: initial = "unified" }: Props & { onClose: () => void }) {
+function HistoryView({ api, review, path: first, commit, onClose, onSaved, onChain, onFollowUp, scope: current, onReview, layout: initial = "unified" }: Props & { onClose: () => void }) {
+  const [scope] = useState(current);
   const [layout, setLayout] = useState(initial);
-  const [since, setSince] = useState<string>();
-  const [query, choose] = useState<HistoryQuery>({ path, commit, full: initial === "file" });
+  const [since, setSince] = useState(scope?.since);
+  const [query, choose] = useState<HistoryQuery>({ path: first, commit, since, full: initial === "file" });
+  const path = query.path;
   const [loaded, setLoaded] = useState<{ query: HistoryQuery; data: ChangeHistory }>();
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -83,6 +88,8 @@ function HistoryView({ api, review, path, commit, onClose, onSaved, onChain, onF
   const view = result && comparison(result, query);
   const selected = view?.commit;
   const diff = result?.diff;
+  const moved = !!scope && (scope.head !== current?.head || (result && result.head !== scope.head));
+  const original = !!scope && !query.commit && query.since === scope.since;
   const key = JSON.stringify([path, result?.from, result?.to, diff?.path, layout]);
   useEffect(() => {
     let active = true;
@@ -141,13 +148,16 @@ function HistoryView({ api, review, path, commit, onClose, onSaved, onChain, onF
             if ((v === "file") !== query.full) choose({ ...query, full: v === "file" });
           }} />
         </DialogHeader>
+        {moved && <p className="border-b border-border px-4 py-2 text-sm text-warning" role="alert" data-history-moved>
+          The branch moved during this comparison. Close and reopen it to check which files changed.
+        </p>}
         <div className="flex min-h-0 flex-1">
-          <HistoryNav result={loaded?.data} since={since} query={query} saving={saving} select={select} />
+          <HistoryNav result={loaded?.data.path === path ? loaded.data : undefined} since={since} query={query} saving={saving} select={select} />
           <div ref={panel} tabIndex={-1} role="region" aria-label="Comparison" className="flex min-w-0 flex-1 flex-col focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
             aria-busy={(!error && !result) || saving}>
             {error ? (
               <div className="grid justify-items-start gap-3 overflow-auto p-4 text-sm"><p role="alert" className="wrap-anywhere text-danger">{error}</p>
-                <Button variant="outline" onClick={() => select({ path })}>Reload comparison</Button>
+                <Button variant="outline" onClick={() => select({ path, since })}>Reload comparison</Button>
               </div>
             ) : !result || !view ? <p className="p-4 text-sm text-fg-muted" role="status">Reading changes…</p> : (
               <>
@@ -208,6 +218,10 @@ function HistoryView({ api, review, path, commit, onClose, onSaved, onChain, onF
             )}
           </div>
         </div>
+        {scope && !query.reverse && <RevisitFiles scope={scope} path={path} disabled={saving} original={original}
+          onChange={path => select({ path, since: scope.since })}
+          onReview={!moved && onReview && result && result.from === scope.since && result.to === scope.head
+            ? () => { onClose(); onReview(); } : undefined} />}
       </DialogContent>
     </Dialog>
   );

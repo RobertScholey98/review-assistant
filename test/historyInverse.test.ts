@@ -3,9 +3,9 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, onTestFinished } from "vitest";
 import { Git } from "../src/core/git";
-import { inspectHistory, reverseChange, type Inspection } from "../src/core/history/inspection";
+import { changesSinceApproval, inspectHistory, reverseChange, type Inspection } from "../src/core/history/inspection";
 import { Store } from "../src/core/store";
-import type { ProjectId, ReviewId } from "../src/core/types";
+import type { ItemId, ProjectId, ReviewId } from "../src/core/types";
 import { disposeTemps, git, makeRepo, tempDir } from "./helpers";
 
 afterAll(disposeTemps);
@@ -47,7 +47,7 @@ async function reviewed(start: Files = {}) {
     };
   };
   return {
-    repo, store, commit,
+    repo, store, commit, context,
     /** A commit the app recorded as its own, which is the only kind it may undo. */
     fix(files: Files = FIX) {
       const sha = commit("Raise the limit", files);
@@ -75,6 +75,54 @@ const refusal = async (r: Rig, sha: string, why: RegExp, path?: string) => {
   expect(r.head()).toBe(head);
   expect(git(r.repo.root, "status", "--porcelain")).toBe("");
 };
+
+describe("revisiting an item", () => {
+  async function approved() {
+    const r = await reviewed();
+    const sha = r.fix();
+    const ctx = await r.context();
+    const state = ctx.live.git;
+    if (state.kind !== "ok") throw new Error(state.reason);
+    const item = "hook" as ItemId;
+    const path = "src/hook.ts";
+    ctx.db.decisions.record(id, state, "then", {
+      kind: "item", item, revision: 1, approved: true, bindings: [{ path, fingerprint: "old", anchors: [] }],
+    });
+    return { r, ctx, path, sha, decision: ctx.db.decisions.item(id, item)! };
+  }
+
+  it("uses the original path for a renamed file and keeps its current name for inspection", async () => {
+    const { r, path, sha, decision } = await approved();
+    const name = "src/cap.ts";
+    r.commit("Move hook", { [path]: null, [name]: FIX[path]! });
+    const ctx = await r.context();
+    const delta = await changesSinceApproval(ctx.git, ctx.repo, ctx.live, decision, [name]);
+    expect(delta).toMatchObject({ since: sha, introduced: [name], excluded: [path],
+      files: [{ path, change: { path: name, status: "renamed", from: path } }] });
+    const history = await inspectHistory(ctx, { path, since: sha });
+    expect(history.files).toEqual([delta!.files[0]!.change]);
+    expect(history.diff?.path).toBe(name);
+  });
+
+  it("still shows a deleted file even when the revised item excludes it", async () => {
+    const { r, path, sha, decision } = await approved();
+    r.commit("Delete hook", { [path]: null });
+    const ctx = await r.context();
+    const delta = await changesSinceApproval(ctx.git, ctx.repo, ctx.live, decision, []);
+    expect(delta).toMatchObject({ excluded: [path], files: [{ path, change: { status: "deleted" } }] });
+    expect((await inspectHistory(ctx, { path, since: sha })).diff?.text).toContain("limit = 20");
+  });
+
+  it("distinguishes a new comparison base, a missing commit and a revoked decision", async () => {
+    const { ctx, path, decision } = await approved();
+    const { git, repo, live } = ctx;
+    const prior = { ...decision, comparison: { ...decision.comparison, mergeBase: "0".repeat(40) } };
+    expect(await changesSinceApproval(git, repo, live, prior, [path])).toMatchObject({ baseChanged: true, files: [] });
+    const lost = { ...decision, comparison: { ...decision.comparison, tipSha: "0".repeat(40) } };
+    expect(await changesSinceApproval(git, repo, live, lost, [path])).toMatchObject({ unavailable: true, files: [] });
+    expect(await changesSinceApproval(git, repo, live, { ...decision, approved: false }, [path])).toBeUndefined();
+  });
+});
 
 describe("undoing an earlier fix", () => {
   it("can inspect the inverse even when it restored the base and there was no approval", async () => {

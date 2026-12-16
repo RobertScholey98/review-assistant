@@ -3,12 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { commitsBetween, readCheckout, type Commit } from "../coordination/checkout";
 import { advanceCheckout, checkoutGit } from "../decisions/checkout";
+import type { ItemDecision, Recorded } from "../decisions/history";
 import { digest, metadataFor, type Comparison } from "../decisions/ranges";
 import type { Git } from "../git";
 import type { Store } from "../store";
 import type { ChainN, FileChange, ReviewSummary } from "../types";
 import { treeWithout, undoUnder, type Later } from "./inverse";
-import type { ChangeHistory, HistoryCommit, HistoryPoint, HistoryQuery } from "./types";
+import type { ChangeHistory, HistoryCommit, HistoryPoint, HistoryQuery, ItemChanges } from "./types";
 
 export type Inspection = {
   db: Store;
@@ -23,6 +24,34 @@ const short = (sha: string) => sha.slice(0, 9);
 
 function samePath(change: FileChange, path: string) {
   return change.path === path || change.from === path;
+}
+
+/** The file log normally starts from the most recent approval of any kind.
+ * A stale item's starting point is always the approval of that particular item. */
+export async function changesSinceApproval(git: Pick<Git, "changes">, repo: string, live: Comparison,
+  decision: Recorded<ItemDecision> | undefined, current: readonly string[]): Promise<ItemChanges | undefined> {
+  if (!decision?.approved || live.git.kind !== "ok") return;
+  const { tipSha: head, mergeBase } = live.git;
+  const since = decision.comparison.tipSha;
+  const approved = new Set(decision.bindings.map(b => b.path));
+  const listed = new Set(current);
+  const result = {
+    head, since, baseChanged: mergeBase !== decision.comparison.mergeBase,
+    introduced: [...listed].filter(path => !approved.has(path)),
+    excluded: [...approved].filter(path => !listed.has(path)),
+  };
+  if (head === since) return { ...result, files: [] };
+  try {
+    const changes = await git.changes(repo, since, head);
+    const files = changes.flatMap(change => {
+      const path = change.from && approved.has(change.from) ? change.from : change.path;
+      return approved.has(path) ? [{ path, change }] : [];
+    });
+    return { ...result, files };
+  } catch {
+    // A rewritten branch can outlive its old commit. Keep the stale decision visible.
+    return { ...result, files: [], unavailable: true };
+  }
 }
 
 /** Trailers help people navigate. Only a locally recorded operation can confer a right to undo. */

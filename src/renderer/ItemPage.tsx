@@ -22,7 +22,7 @@ import { rationale } from "./document/content";
 import type { Notice } from "./notice";
 import type { ReviewMemory } from "./navigation/storage";
 import { Explainers, Revision } from "./planning/Guide";
-import { HistoryButton } from "./history/History";
+import { HistoryButton, HistoryDialog } from "./history/History";
 import "./planning/evidence.css";
 import { AddedSections, Diagram, History, Ruling } from "./AddedSections";
 import { NeedsYou, type NeedsHandle } from "./NeedsYou";
@@ -368,7 +368,6 @@ export function ItemPage({
     const evidence = outline.findIndex(e => e.target === '[data-section="evidence"]');
     if (question > evidence && evidence >= 0) outline.splice(evidence, 0, ...outline.splice(question, 1));
   }
-  const questions = <NeedsYou review={review} item={item} position={position} bar={bar} needs={needs} onChain={(n) => onChain(item.id, n)} />;
   const locations = review.git.kind === "ok" && item.locations?.revision === review.git.tipSha ? item.locations : null;
   const open = item.threads.filter((t) => isOpen(t.phase.kind));
   const closed = item.threads.filter((t) => !isOpen(t.phase.kind));
@@ -376,7 +375,23 @@ export function ItemPage({
   const changes = new Map(item.files.map((f) => [f.path, f.change]));
   const behind = item.freshness === "behind";
   const stale = item.approval.state === "stale";
-  const leadFile = review.files.find((f) => changes.get(f.path) && f.coverage?.changed)?.path
+  const scope = stale ? item.sinceApproval : undefined;
+  const affected = scope?.files[0];
+  const check = stale ? review.items.find(i => i.id === item.id)?.reviewCheck : undefined;
+  const [comparing, setComparing] = useState<string | null>(null);
+  const comparisonKey = scope && affected ? JSON.stringify([item.id, scope.since]) : null;
+  const compare = scope && affected ? (
+    <Hint label="See the changes since you approved this item" side="bottom">
+      <Button size="xs" variant="caution" data-warn data-status="stale" data-compare-item
+        onClick={() => setComparing(comparisonKey)}>
+        <FileDiff aria-hidden />Compare {scope.files.length === 1 ? "change" : scope.files.length + " changed files"}
+      </Button>
+    </Hint>
+  ) : null;
+  const questions = <NeedsYou review={review} item={item} position={position} bar={bar} needs={needs}
+    onChain={(n) => onChain(item.id, n)} changes={review.privateRuntime ? compare : null} />;
+  const leadFile = (affected && review.files.find(f => f.path === affected.change.path)?.path)
+    ?? review.files.find((f) => changes.get(f.path) && f.coverage?.changed)?.path
     ?? (page.evidence.open && changes.get(page.evidence.open) ? page.evidence.open : page.evidence.files.find((file) => file.change)?.path);
   const diffOn = (path: string) => viewer?.kind === "diff" && viewer.thread === null && viewer.path === path;
   const press = useKeepPressed(viewer !== null);
@@ -436,6 +451,12 @@ export function ItemPage({
       onComment={(from) => chains.current?.comment(from)}
     >
       <ChainLayer ref={chains} api={api} review={review} item={item} act={act} tell={tell} refresh={refresh} showNotice={showNotice} asked={chainAsked} onAsked={onChainAsked} onShow={(n) => onChain(item.id, n)} onShowWhole={(n) => onChain(null, n)} onItem={onItem} onShift={onShift} gone={page.gone}>
+        {scope && affected && comparing === comparisonKey && <HistoryDialog path={affected.path} scope={scope} api={api}
+          review={review.review.id} onClose={() => setComparing(null)} onSaved={refresh} onChain={n => {
+            const anchor = review.itemChains.find(c => c.n === n)?.anchor;
+            onChain(anchor && anchor.kind !== "review" ? anchor.item : null, n);
+          }} onReview={check?.tip === scope.head
+            ? () => void act({ kind: "approve", item: item.id }) : undefined} />}
         <div className="grid min-w-0">
           <div className="grid min-w-0 gap-6" data-item-blocks>
             <header className="grid min-w-0 gap-2" data-item-head>
@@ -470,26 +491,43 @@ export function ItemPage({
             {(stale || behind) && (
               <Callout
                 tone="warning"
-                heading={stale ? "Changed since your approval" : "The code has changed"}
+                heading={scope && affected ? <span data-since-approval={scope.since}>
+                  {scope.files.length === 1 ? "1 file changed" : scope.files.length + " files changed"} since your approval at{" "}
+                  <span className="font-mono">{scope.since.slice(0, 9)}</span>
+                </span> : stale ? "Changed since your approval" : "The code has changed"}
                 data-banner={stale ? "stale" : "behind"}
                 actions={
                   <>
+                    {scope && affected && <Button size="xs" variant="accent" data-file-history onClick={() => setComparing(comparisonKey)}>
+                      <FileDiff aria-hidden />Changes since approval
+                    </Button>}
                     {leadFile && (
                       <Button onClick={(e) => {
                         press(e.currentTarget);
-                        onViewer({ kind: "diff", path: leadFile, thread: null, item: item.id });
+                        onViewer({ kind: "diff", path: leadFile, thread: null, item: changes.has(leadFile) ? item.id : null });
                       }} data-live-file={leadFile}>Open current file</Button>
                     )}
-                    {stale && leadFile && <HistoryButton label="Changes since approval" path={leadFile} api={api}
+                    {stale && !scope && leadFile && <HistoryButton label="File history" path={leadFile} api={api}
                       review={review.review.id} onSaved={refresh} />}
-                    {stale && <Button variant="ghost" size="xs" onClick={() => void act({ kind: "approve", item: item.id })} data-approve-again>
+                    {stale && !review.privateRuntime && <Button variant="ghost" size="xs" onClick={() => void act({ kind: "approve", item: item.id })} data-approve-again>
                       Approve again
                     </Button>}
                   </>
                 }
               >
+                {scope && (!affected || scope.baseChanged || scope.introduced.length > 0 || scope.excluded.length > 0) &&
+                <div className="grid gap-1 wrap-anywhere">
+                  {scope.unavailable ? <p>Git couldn’t read the revision you approved. Check the current files before deciding.</p>
+                    : !affected && <p>No code changes in the original files since <span className="font-mono">{scope.since.slice(0, 9)}</span>.</p>}
+                  {scope.baseChanged && <p>The comparison base also changed. Check the current comparison before deciding.</p>}
+                  {!!(scope.introduced.length || scope.excluded.length) && <details>
+                    <summary className="cursor-pointer">This item now covers different files</summary>
+                    {scope.introduced.map(path => <p key={path}>Now included · <bdi className="font-mono">{path}</bdi></p>)}
+                    {scope.excluded.map(path => <p key={path}>Previously included · <bdi className="font-mono">{path}</bdi></p>)}
+                  </details>}
+                </div>}
                 <p className="wrap-anywhere" data-banner={stale && behind ? "behind" : undefined}>
-                  {behind ? "This summary and its examples describe an earlier revision." : "Review the updated code before approving it again."}
+                  {behind ? "This summary and its examples describe an earlier revision." : "Check the current evidence before approving again."}
                 </p>
               </Callout>
             )}

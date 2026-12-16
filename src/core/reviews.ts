@@ -19,7 +19,7 @@ import { Chains } from "./chains";
 import { locateEvidence } from "./evidence";
 import { Coverage, decisionToken } from "./coverage";
 import { beforeApproval, type ApprovalUndo } from "./decisions/undo";
-import { inspectHistory, reverseChange } from "./history/inspection";
+import { changesSinceApproval, inspectHistory, reverseChange } from "./history/inspection";
 import { scanImpacts } from "./history/impacts";
 import type { ChangeHistory, HistoryQuery } from "./history/types";
 import { pendingToken } from "./coordination/delivery";
@@ -1055,6 +1055,9 @@ export class Reviews {
     const revision = history.find((r) => r.n === row.revision) ?? { n: row.revision, at: row.createdAt, thread: row.threadN, note: row.note };
     return ok({
       id: itemId,
+      ...(listing.approval.state === "stale" && {
+        sinceApproval: await changesSinceApproval(this.#git, project.repoPath, live, this.#store.decisions.item(id, itemId), content.files),
+      }),
       ...(content.whyCommit ? { reasonSource: await this.#git.reasonSource(project.repoPath, live.git, content.whyCommit) } : {}),
       ...(this.privateRuntime && live.git.kind === "ok" && live.tipBlobs ? {
         locations: await locateEvidence(content, live.git.tipSha, live.tipBlobs,

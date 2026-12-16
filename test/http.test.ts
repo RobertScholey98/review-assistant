@@ -7475,6 +7475,42 @@ describe("private learning and completion through the window", () => {
     return { id, ctx: isolated, respond, url, seen, about };
   }
 
+  it("revisits all files changed since the item decision even after a later file approval", async () => {
+    const { id, ctx, url, about, seen } = await privateExample();
+    const item = await itemView(ctx, id, about.item);
+    await act(ctx, id, { kind: "approve", item: item.id, expected: item.decisionToken });
+    const path = "src/app.ts";
+    const update = (b: number) => {
+      ctx.repo.write(path, "export const a = 1;\nexport const b = " + b + ";\nexport const c = 3;\nexport const d = 4;\n");
+      ctx.repo.commit("Set b to " + b);
+      return ctx.repo.sha("feature");
+    };
+    const middle = update(21);
+    const file = (await refresh(ctx, id)).files.find(f => f.path === path)!;
+    await good(ui(ctx, "POST", url + "/workspace", {
+      kind: "file", path, fingerprint: file.fingerprint, value: "all", previous: file.coverage?.selection ?? [],
+    }));
+    ctx.repo.write("src/added.ts", "export const added = false;\n");
+    ctx.repo.write("src/unrelated.ts", "export const c = 5;\n");
+    const head = update(22);
+    await refresh(ctx, id);
+    const stale = await itemView(ctx, id, about.item);
+    expect(stale.approval.state).toBe("stale");
+    const changes = stale.sinceApproval;
+    expect(changes).toMatchObject({ since: seen.tip, head, baseChanged: false });
+    expect(changes!.files.map(f => f.path).sort()).toEqual(["src/added.ts", path]);
+    const inspect = (since?: string) =>
+      good(ui<import("../src/core/history/types").ChangeHistory>(ctx, "POST", url + "/history", { path, since }));
+    expect((await inspect()).from).toBe(middle);
+    const total = await inspect(changes!.since);
+    expect(total.from).toBe(seen.tip);
+    expect(total.to).toBe(head);
+    expect(total.diff?.text).toContain("b = 20");
+    expect(total.diff?.text).toContain("b = 22");
+    expect(total.diff?.text).not.toContain("b = 21");
+    expect((await itemView(ctx, id, about.item)).approval.state).toBe("stale");
+  });
+
   it("can reverse an approval shortcut once, including its automatic question resolution", async () => {
     const { id, ctx, respond, url, about, seen } = await privateExample();
     await good(ui(ctx, "POST", url + "/conversation", { about, seen, text: "What does b contain?", access: "read-only" }));

@@ -1230,6 +1230,8 @@ export type ItemRevision = {
 };
 
 export type ItemView = {
+  /** Computed only for a stale item with a recorded decision and a known tip. */
+  readonly sinceApproval?: import("./history/types").ItemChanges;
   /** Only when a commit is cited. The text comes from Git, never from the writer. */
   readonly reasonSource?: { readonly sha: string; readonly message: string; readonly truncated: boolean } | null;
   /** Navigation targets for an excerpt at the displayed tip. */

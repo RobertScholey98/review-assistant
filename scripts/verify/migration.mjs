@@ -3,13 +3,13 @@
 import { capturePrivate } from "../lib/privateCapture.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { build } from "esbuild";
 import { chromium } from "playwright";
-import { reads, removeQuietly, root, tempDir, uiClient } from "../lib/harness.mjs";
+import { commit, reads, removeQuietly, root, tempDir, uiClient, write } from "../lib/harness.mjs";
 import { answer, author, groupedAuthor, purpose, revised, slug } from "./migration-fixture/author.mjs";
 import { AZURE, BRANCH, FORM, GAP, GITHUB, LAYOUT, MISSED, OFFLINE, TEST, UNCERTAIN, dirty, prepare, providers } from "./migration-fixture/repo.mjs";
 
@@ -667,4 +667,93 @@ async function finishMigration() {
     !await find("[data-toast-action]").count() && (await ui.call("POST", "/v1/ui/reviews/" + id + "/verify", { kind: "check" })).completedAt !== null);
   check("Completing the review leaves the clean checkout intact and starts no extra writer", clean.unchanged() && bridge.started.length === 5);
   await shot("finished", "Migration review complete locally, with no publication or push");
+  await revisitGroup(ui, clean, id, groups[0]);
+}
+
+async function revisitGroup(ui, clean, id, group) {
+  stage = "Revisit a completed item after two commits and an intermediate file approval";
+  const post = (path, body) => ui.call("POST", "/v1/ui/reviews/" + id + path, body);
+  const refresh = async () => {
+    await server.service.tick();
+    return ui.act(id, { kind: "check" });
+  };
+  await page.keyboard.press("Escape");
+  await find("[data-verify]").waitFor({ state: "hidden" });
+  const [first, second] = [...group.paths].sort();
+  const name = path => path.split("/").at(-1).split(".")[0];
+  const changeLabel = (path, label) => {
+    const original = readFileSync(join(clean.repo, path), "utf8");
+    const next = original.replace(/useSettingsForm\("[^"]+"\)/, 'useSettingsForm("' + label + '")');
+    assert.notEqual(next, original);
+    write(clean.repo, path, next);
+  };
+  changeLabel(first, "First draft");
+  const middle = commit(clean.repo, "Try a new label on the first screen");
+  const file = (await refresh()).files.find(f => f.path === first);
+  await post("/workspace", { kind: "file", path: first, value: "all", previous: file.coverage.selection, fingerprint: file.fingerprint });
+  check("A separate decision covers the first version of the first screen",
+    (await ui.view(id)).files.find(f => f.path === first).coverage.approved);
+  changeLabel(first, "Fleet summary");
+  changeLabel(second, "Fleet details");
+  const head = commit(clean.repo, "Use separate titles for the two fleet screens");
+  const changed = await refresh();
+  const stale = await ui.item(id, group.id);
+  const changes = stale.sinceApproval;
+  check("The item still compares with its own original approval", [stale.approval.state, changes?.since, changes?.head,
+    changes?.files.map(f => f.path)], ["stale", clean.tip, head, [first, second]]);
+  const untouched = changed.files.filter(f => group.paths.includes(f.path) && f.path !== first && f.path !== second);
+  check("Other screens in the same group retain their decisions", untouched.length === group.paths.length - 2 && untouched.every(f => f.coverage.approved));
+  const verification = await post("/verify", { kind: "check" });
+  check("New commits retire the earlier completion and test result",
+    verification.completedAt === null && !verification.readiness.ready &&
+    verification.readiness.blockers.some(b => b.code === "tests_stale"));
+  await contains('[data-section="progress"]', "1 changed since approval");
+  await click("[data-continue]");
+  await wait('[data-item-page="' + group.id + '"] h1');
+  check("Continue goes straight to the one stale item", await find('[data-item-page="' + group.id + '"] h1').isVisible());
+  await contains("[data-since-approval]", "2 files changed");
+  await contains("[data-compare-item]", "Compare 2 changed files");
+  const before = await find("[data-page-scroll]").evaluate(el => el.scrollTop);
+  await shot("returned-group", "The comparison stays accessible when returning to an example below the original warning");
+  await click("[data-compare-item]");
+  await wait("[data-revisit-files]");
+  await page.keyboard.press("Escape");
+  await find("[data-history]").waitFor({ state: "hidden" });
+  check("Checking the change from the sticky item bar keeps the original reading position",
+    Math.abs(before - await find("[data-page-scroll]").evaluate(el => el.scrollTop)) < 3);
+  await find('[data-banner="stale"]').evaluate(el => el.scrollIntoView({ block: "center" }));
+  await shot("reopened-group", "Two edited screens need review inside the previously approved group");
+  await click('[data-banner="stale"] [data-file-history]');
+  await wait("[data-history-body]");
+  const revisions = async () => Promise.all(["from", "to", "head"].map(attr =>
+    find("[data-history-" + attr + "]").getAttribute("data-history-" + attr)));
+  const labels = () => find("[data-history-body]").innerText();
+  check("The comparison spans both commits", await revisions(), [clean.tip, head, head]);
+  check("The first file compares the original title with the final one", (await labels()).includes(name(first)) &&
+    (await labels()).includes("Fleet summary") && !(await labels()).includes("First draft"));
+  await contains("[data-revisit-files]", "File 1 of 2");
+  await shot("since-item", "Item comparison across two commits despite a more recent approval of this file");
+  await click('[data-history-commit="' + middle + '"]');
+  await contains("[data-history-body]", "First draft");
+  check("The intermediate decision is available separately", await revisions(), [clean.tip, middle, head]);
+  await click("[data-history-total]");
+  await contains("[data-history-body]", "Fleet summary");
+  await click("[data-history-next]");
+  await contains("[data-history-body]", "Fleet details");
+  await contains("[data-revisit-files]", "File 2 of 2");
+  check("Stepping to the second screen retains the same approval and head", await revisions(), [clean.tip, head, head]);
+  await shot("since-second", "The second affected screen, ready to return to the decision");
+  await click("[data-history-previous]");
+  await contains("[data-history-body]", "Fleet summary");
+  await click("[data-history-next]");
+  await wait("[data-history-decision]");
+  await click("[data-history-decision]");
+  await wait("[data-decision-check]");
+  await contains("[data-decision-check]", head.slice(0, 8));
+  await page.keyboard.press("Escape");
+  await find("[data-decision-check]").waitFor({ state: "hidden" });
+  const after = await ui.view(id);
+  check("Browsing and leaving the decision open changed no item, file or block approval",
+    after.items.find(i => i.id === group.id).approval.state === "stale" && isDeepStrictEqual(
+      after.files.map(f => f.coverage.selection), changed.files.map(f => f.coverage.selection)));
 }

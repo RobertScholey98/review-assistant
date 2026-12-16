@@ -42,6 +42,8 @@ export function VerdictBar({ review, noteHost, item, act, onPrevious, onNext, ch
   column: Pick<ComponentProps<"div">, "className" | "style">;
 }) {
   const approved = item.approval.state === "approved";
+  const revisit = review.privateRuntime && item.approval.state === "stale";
+  const approveLabel = revisit ? "Approve again" : "Approve item";
   const settled = review.review.settledAt !== null;
   const ApprovalHint = settled ? BlockedHint : Hint;
   const { notes, parked, ready, save } = useReading();
@@ -79,8 +81,8 @@ export function VerdictBar({ review, noteHost, item, act, onPrevious, onNext, ch
             </>}
           </div>
           <div className="ml-auto flex min-w-0 items-center gap-2" data-verdict-decisions>
-            <ApprovalHint side="top" label={settled ? "This review is settled. Bring it back to change your verdict." : approved ? "Reopen this item and keep the code decisions" : "Approve this item and stay here"} data-verdict-settled={settled || undefined}>
-              <Button variant="outline" aria-label={approved ? "Undo approval" : "Approve item"} aria-pressed={approved} disabled={settled} aria-busy={deciding || undefined}
+            <ApprovalHint side="top" label={settled ? "This review is settled. Bring it back to change your verdict." : approved ? "Reopen this item and keep the code decisions" : revisit ? "Review the current revision before approving" : "Approve this item and stay here"} data-verdict-settled={settled || undefined}>
+              <Button variant="outline" aria-label={approved ? "Undo approval" : approveLabel} data-approve-again={revisit || undefined} aria-pressed={approved} disabled={settled} aria-busy={deciding || undefined}
                 onKeyDown={event => { if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault(); }}
                 onClick={event => {
                   if (deciding || event.detail > 1) return;
@@ -88,7 +90,7 @@ export function VerdictBar({ review, noteHost, item, act, onPrevious, onNext, ch
                 }}
                 {...(approved ? { "data-approved": "" } : { "data-approve": "" })}>
                 <Check aria-hidden />
-                {approved ? "Approved" : "Approve item"}
+                {approved ? "Approved" : approveLabel}
               </Button>
             </ApprovalHint>
             <Hint label={nextHint} side="top" shortcut="J">

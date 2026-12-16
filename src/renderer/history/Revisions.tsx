@@ -1,12 +1,52 @@
-import { ArrowRight } from "lucide-react";
+import { ArrowLeft, ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Truncate } from "@/components/ui/truncate";
-import type { ChangeHistory, HistoryPoint } from "../../core/history/types";
+import type { ChangeHistory, HistoryPoint, ItemChanges } from "../../core/history/types";
 import { approval, fileChoices, revisions, short } from "./comparison";
 
 const summary = "cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-ring";
 const date = (point: HistoryPoint) => new Date(point.at).toLocaleString();
+
+/** Step across the affected files without changing any file or item decisions. */
+export function RevisitFiles({ scope, path, disabled, original, onChange, onReview }: {
+  scope: ItemChanges; path: string; disabled: boolean; original: boolean;
+  onChange: (path: string) => void; onReview?: () => void;
+}) {
+  const choices = scope.files.map(({ path, change }) => ({
+    value: path,
+    label: (change.from ? change.from + " → " : "") + change.path +
+      (change.binary ? " · binary" : change.status === "deleted" ? " · deleted" : " · +" + change.added + " −" + change.removed),
+  }));
+  const index = choices.findIndex(c => c.value === path);
+  const previous = choices[index - 1];
+  const next = choices[index + 1];
+  return <nav data-revisit-files aria-label="Files changed since item approval"
+    className="flex shrink-0 items-center gap-2 border-t border-border bg-app px-3 py-2 text-sm">
+    <span className="shrink-0 tabular-nums" role="status">File {index + 1} of {choices.length}</span>
+    <div className="min-w-0 flex-1">
+      {choices.length > 1 ? <Select value={path} items={choices} disabled={disabled} onValueChange={v => { if (v) onChange(v); }}>
+        <SelectTrigger aria-label="Changed file in this item" className="w-full min-w-0">
+          <SelectValue className="min-w-0 font-mono"><Truncate>{choices[index]?.label ?? path}</Truncate></SelectValue>
+        </SelectTrigger>
+        <SelectContent>{choices.map(c => <SelectItem key={c.value} value={c.value}>
+          <bdi className="font-mono whitespace-normal wrap-anywhere">{c.label}</bdi>
+        </SelectItem>)}</SelectContent>
+      </Select> : <span className="text-fg-muted">Item approved at <span className="font-mono">{short(scope.since)}</span></span>}
+    </div>
+    {previous && <Button variant="ghost" disabled={disabled} onClick={() => onChange(previous.value)} data-history-previous>
+      <ArrowLeft aria-hidden />Previous file
+    </Button>}
+    {!original && <Button variant="outline" disabled={disabled} onClick={() => onChange(path)} data-history-original>
+      Since item approval
+    </Button>}
+    {next ? <Button variant="outline" disabled={disabled} onClick={() => onChange(next.value)} data-history-next>
+      Next file <ArrowRight aria-hidden />
+    </Button> : original && onReview && <Button variant="outline" disabled={disabled} onClick={onReview} data-history-decision>
+      Review decision <ArrowRight aria-hidden />
+    </Button>}
+  </nav>;
+}
 
 export function ChangedFiles({ history, onChange, disabled }: {
   history: ChangeHistory; onChange: (file: string) => void; disabled: boolean;

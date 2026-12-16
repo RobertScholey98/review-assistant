@@ -1,5 +1,18 @@
 import type { ChainN, FileChange, FileDiff, ItemId } from "../types";
 
+/** Revisit the exact evidence in an item decision, independently of later file decisions. */
+export type ItemChanges = {
+  since: string;
+  head: string;
+  baseChanged: boolean;
+  /** The recorded path identifies the decision, even if Git now knows the file by another name. */
+  files: readonly { path: string; change: FileChange }[];
+  /** The item itself may have been rewritten to cover different files. */
+  introduced: readonly string[];
+  excluded: readonly string[];
+  unavailable?: true;
+};
+
 export type HistoryQuery = {
   path: string;
   /** Older checkpoint to compare from. Only a recorded decision or the comparison base is accepted. */
