@@ -233,19 +233,17 @@ try {
   await wait('[data-assignment-action="retry"]');
   await shot("04", "Recovered after restart with both unanswered requests linked to the existing commit");
   await click('[data-assignment-action="retry"]');
-  await until(() => bridge.sent.length === 1, "No recovery message delivered");
-  await tick();
-  const resume = bridge.sent[0];
-  check("Recovery instructs the same writer to reply only for both requests", resume.thread === first &&
-    resume.message.split("Already committed in " + firstSha + ". Make no change for it.").length === 3);
-  await reply(first, one, "Reports now run once a minute.");
-  await reply(first, duplicate, "The same interval covers this request too.");
-  bridge.finish(first);
+  await until(async () => (await assignments()).find(a => a.id === running.id).state === "done", "No reply was recovered");
   await tick();
   await record("After reply recovery");
   const done = (await assignments()).find(a => a.id === running.id);
-  check("One commit, two linked replies and no duplicate implementation", head() === firstSha && done.state === "done" &&
-    done.attempts.length === 2 && done.requests.every(r => r.outcome === "changed" && r.replySeq === 2), done.state);
+  check("Recovery sends no session anything", bridge.sent.length === 0 && bridge.started.length === 2 && done.attempts.length === 1,
+    [bridge.sent.length, bridge.started.length, done.attempts.length]);
+  check("One commit, two linked replies and no duplicate implementation", head() === firstSha &&
+    done.requests.every(r => r.outcome === "changed" && r.recovered && r.replySeq === 2), done.requests);
+  const answered = (await view()).itemChains.filter(c => [one, duplicate].includes(c.n));
+  check("Each recovered reply is labelled, names the commit and approves nothing", answered.length === 2 && answered.every(c => c.state === "waiting" &&
+    c.entries.at(-1).text.startsWith("Recovered by Review Assistant") && c.entries.at(-1).text.includes(firstSha)), answered);
   await assignment(blocked.id);
   await find("[data-conflict]").getByText("Keep " + keep + ".1", { exact: false }).click();
   await click("[data-resolve-conflict]");

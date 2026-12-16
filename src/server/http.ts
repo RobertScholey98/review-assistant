@@ -98,7 +98,7 @@ const coordinationAction = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("release_session"), operation: assignment, confirmedStopped: z.literal(true) }),
   z.strictObject({ kind: z.literal("check"), assignment }),
   z.strictObject({ kind: z.literal("cancel"), assignment }),
-  z.strictObject({ kind: z.enum(["retry", "restart"]), assignment, confirmedStopped: z.boolean().optional() }),
+  z.strictObject({ kind: z.enum(["retry", "restart"]), assignment, attempt: assignment.optional(), confirmedStopped: z.boolean().optional() }),
   z.strictObject({ kind: z.literal("account_for_edits"), hold: assignment, note: resolutionText }),
   z.strictObject({ kind: z.literal("acknowledge"), assignment, note: resolutionText }),
   z.strictObject({ kind: z.literal("resolve_conflict"), hold: assignment, resolution: z.discriminatedUnion("kind", [
