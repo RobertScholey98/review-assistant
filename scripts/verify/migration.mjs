@@ -10,7 +10,7 @@ import { isDeepStrictEqual } from "node:util";
 import { build } from "esbuild";
 import { chromium } from "playwright";
 import { reads, removeQuietly, root, tempDir, uiClient } from "../lib/harness.mjs";
-import { answer, author, purpose, revised, slug } from "./migration-fixture/author.mjs";
+import { answer, author, groupedAuthor, purpose, revised, slug } from "./migration-fixture/author.mjs";
 import { AZURE, BRANCH, FORM, GAP, GITHUB, LAYOUT, MISSED, OFFLINE, TEST, UNCERTAIN, dirty, prepare, providers } from "./migration-fixture/repo.mjs";
 
 const output = process.argv[2];
@@ -78,6 +78,7 @@ async function setup() {
   mkdirSync(bin);
   const git = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
   symlinkSync(git, join(bin, "git"));
+  symlinkSync(process.execPath, join(bin, "node"));
   // Neither the host tool runner nor Git gets the caller's CLI configuration, credentials or repos.
   for (const key of Object.keys(process.env)) delete process.env[key];
   Object.assign(process.env, {
@@ -112,14 +113,14 @@ async function open() {
   return uiClient({ origin, uiToken: server.uiToken });
 }
 
-async function inspect(action, url) {
+async function inspect(action, url, comparison = fixture) {
   const [response] = await Promise.all([
     page.waitForResponse((r) => r.url().endsWith("/v1/ui/plans") && r.request().postDataJSON().url === url),
     action(),
   ]);
   const plan = data(await response.json());
   await wait('[data-inspection="ready"]');
-  check("Preview uses the exact local base, merge base and tip", plan.base.sha === fixture.base && plan.mergeBase === fixture.base && plan.tip.sha === fixture.tip);
+  check("Preview uses the exact local base, merge base and tip", plan.base.sha === comparison.base && plan.mergeBase === comparison.base && plan.tip.sha === comparison.tip);
   return plan;
 }
 
@@ -311,6 +312,8 @@ try {
   await startPR("Azure DevOps", AZURE + "/pullrequest/34", 4);
   check("The original refs, staged, unstaged and untracked work survive", fixture.unchanged());
   check("Two local and two pull request writers started", bridge.started.length, 4);
+  await finishMigration();
+  check("The clean comparison never disturbed the other checkout", fixture.unchanged());
   check("Renderer errors and external requests", [report.rendererErrors, report.externalRequests], [0, 0]);
   report.status = "passed";
 } catch (error) {
@@ -534,4 +537,127 @@ async function pinned(file) {
   await wait('[data-guide-pin][aria-pressed=true]');
   await wait('[data-viewer-pin][aria-pressed=true]');
   await find(`[data-viewer-body][aria-label="${file}"] [data-full-file] [data-row]`).first().waitFor();
+}
+
+// Keep the original dirty migration, both PR fixtures, and their gap tests intact.
+// This comparison can run the actual Node test and finish without discarding edits.
+async function finishMigration() {
+  stage = "Plan the clean 304-file checkout for an end-to-end decision";
+  const clean = prepare(join(temp, "complete"), { clean: true });
+  const ui = uiClient({ origin: new URL(server.url).origin, uiToken: server.uiToken });
+  await find("[data-new-review]").first().click();
+  if (await find('[data-plan-source="local"]').getAttribute("aria-pressed") !== "true") await click('[data-plan-source="local"]');
+  const plan = await inspect(() => find("[data-repo-path]").fill(clean.repo), undefined, clean);
+  check("The second migration checkout is clean and its comparable set is unchanged", [plan.checkout.uncommitted.clean, plan.sameEdits[0].files.length], [true, 297]);
+  await find("[data-review-title-field]").fill("Fleet settings · Review by behaviour");
+  const [response] = await Promise.all([
+    page.waitForResponse(r => r.url().endsWith("/v1/ui/plans/create")),
+    click("[data-new-review-start]"),
+  ]);
+  const id = data(await response.json()).review;
+  await reads(async () => bridge.started.length, 5, "the independent migration writer");
+  const { message, cwd, thread } = bridge.started.at(-1);
+  check("The independent writer gets the clean checkout and a per-file evidence requirement",
+    cwd === clean.repo && message.includes("every file's own edit") && message.includes(clean.tip));
+  const { files, groups, order } = groupedAuthor(id, clean, plan, message);
+  const result = data(await server.service.commit(id, { thread, files, note: null }));
+  bridge.finish(thread);
+  await server.service.pollAsks();
+  await server.service.idle();
+  const ready = await ui.view(id);
+  check("Ten repeated behaviours keep 297 files and seven exceptions or shared decisions separate",
+    [groups.length, new Set(groups.flatMap(g => g.paths)).size, order.length, result.created.length, result.warnings.length], [10, 297, 17, 17, 0]);
+  check("Every file has exact evidence and no decisions yet", ready.files.length === 304 && ready.files.every(f =>
+    !f.coverage.unmapped && !f.coverage.gaps.length && f.coverage.matches?.length === 1 && !f.coverage.approved));
+  const comparisons = [OFFLINE, MISSED, UNCERTAIN, GAP];
+  check("Workshop, Reports, Telematics and billing each have an independent decision", comparisons.every(path =>
+    ready.files.find(file => file.path === path)?.items.join() === slug(path)));
+  await contains('[data-section="progress"]', "0 of 304 files approved");
+  await shot("grouped", "A clean 304-file migration, with a shared behaviour for the repeated edit in each chapter");
+  await click('[data-guide-start="' + order[0] + '"]');
+  const walked = [];
+  const times = [];
+  const confirmations = [];
+  for (const [index, key] of order.entries()) {
+    stage = "Review behaviour " + (index + 1) + " of " + order.length;
+    await wait('[data-item-page="' + key + '"] h1');
+    const group = groups.find(g => g.id === key);
+    if (group) {
+      await wait("[data-matching-examples]");
+      const count = group.paths.length;
+      await contains("[data-item-coverage]", (count * 2) + " changes across " + count + " files");
+      await click("[data-expand-evidence]");
+      await wait('[data-expand-evidence][aria-expanded="true"]');
+      const rendered = await find("[data-file-row]").evaluateAll(rows => rows.map(row => ({
+        path: row.dataset.file,
+        lines: Array.from(row.querySelectorAll("[data-excerpt]"), x => x.textContent),
+        file: row.querySelector("[data-diff-open]")?.dataset.diffOpen,
+      })));
+      const proves = row => {
+        const name = row.path.split("/").at(-1).split(".")[0];
+        return row.file === row.path && row.lines.length === 2 && row.lines.every(line => line.includes("formStore") && line.includes("useSettingsForm"))
+          && row.lines[1].includes(name);
+      };
+      assert.equal(rendered.length, count);
+      assert.ok(rendered.every(proves));
+      walked.push(...rendered.map(row => row.path));
+      if (group === groups[0]) {
+        await shot("matching", "All implementations can be inspected together. Each one links to its own source and contributes two verified changes.");
+        const last = group.paths.at(-1);
+        await click('[data-diff-open="' + last + '"]');
+        await contains("[data-full-file]", last.split("/").at(-1).split(".")[0]);
+        await shot("last-file", "The final implementation in the group opens at its actual path in the code pane");
+        await click("[data-viewer-close]");
+      }
+    }
+    const current = ready.items.find(row => row.id === key);
+    const next = order[index + 1];
+    await find("[data-page-scroll]").focus();
+    const started = performance.now();
+    await page.keyboard.press("a");
+    if (current.reviewCheck) {
+      await wait("[data-decision-check]");
+      confirmations.push(key);
+      await click("[data-confirm-approval]");
+    }
+    if (next) await wait('[data-item-page="' + next + '"] h1');
+    else await contains('[data-section="progress"]', "304 of 304 files approved");
+    times.push(Math.round(performance.now() - started));
+    if (group === groups[0]) {
+      const after = await ui.view(id);
+      check("One decision covers each file in the first matching set without deciding any exception",
+        after.files.filter(f => group.paths.includes(f.path)).every(f => f.coverage.approved && f.coverage.covered === 2)
+        && after.files.filter(f => comparisons.includes(f.path)).every(f => !f.coverage.approved));
+      await shot("approved-group", "The keyboard receipt identifies the credited changes while reading continues");
+    }
+  }
+  report.keyboardDecisionMs = times;
+  check("All 297 repeated implementations rendered both hunks and their own source targets",
+    walked.length === 297 && isDeepStrictEqual([...walked].sort(), [...plan.sameEdits[0].files].sort()));
+  check("The three unresolved questions required explicit confirmation", confirmations.sort(), [MISSED, UNCERTAIN, GAP].map(slug).sort());
+  const final = await ui.view(id);
+  check("All 17 behaviours and all 304 files have decisions on the tip", final.items.length === 17 && final.git.tipSha === clean.tip &&
+    final.items.every(i => i.approval.state === "approved") && final.files.every(f => f.coverage.approved));
+  stage = "Check the suite blocker and run the committed test before Finish";
+  await click("[data-verification]");
+  await click('[data-verify-tab="finish"]');
+  await wait('[data-blocker="tests_not_run"]');
+  await shot("last-check", "The only outstanding decision is running the required test on this checkout");
+  await click('[data-verify-tab="tests"]');
+  await click("[data-run-tests]");
+  await wait('[data-test-state="Passed"]');
+  const state = await ui.call("POST", "/v1/ui/reviews/" + id + "/verify", { kind: "check" });
+  const suite = state.verification.tests[0].run;
+  check("The required Node test passed at the exact migration tip", suite.revision.head === clean.tip && suite.outcome === "passed");
+  await shot("tested", "The real label test passed on the review commit");
+  await click('[data-verify-tab="finish"]');
+  await contains("[data-completion=ready] h3", "Ready to finish");
+  await wait("[data-finish-review]:enabled");
+  await wait("[data-pr-body]");
+  check("A local PR draft is available before Finish", !!(await find("[data-pr-body]").inputValue()).trim());
+  await shot("ready", "All behaviours, files and tests accounted for on the migration comparison");
+  await click("[data-finish-review]");
+  await contains("[data-completion=finished] h3", "Review finished locally");
+  check("Completing the review leaves the clean checkout intact and starts no extra writer", clean.unchanged() && bridge.started.length === 5);
+  await shot("finished", "Migration review complete locally, with no publication or push");
 }

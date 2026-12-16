@@ -36,22 +36,28 @@ function screen({ name, path }, tip) {
   ].join("\n");
 }
 
-export function prepare(temp) {
+export function prepare(temp, { clean = false } = {}) {
   const root = initRepo(join(temp, "fleet"));
   const repo = join(temp, "settings");
   for (const file of screens) write(root, file.path, screen(file, false));
   write(root, "src/legacy/formStore.ts", "export const formStore = (name: string) => ({ label: name });\n");
   write(root, LAYOUT, "export const ConfigLayout = (props: object) => props;\n");
   write(root, GAP, "export const taxRate = 0.2;\n");
+  if (clean) {
+    write(root, "package.json", JSON.stringify({ type: "module", scripts: { test: "node --test " + TEST } }) + "\n");
+  }
   const base = commit(root, "Keep each screen on the old store");
   git(root, "worktree", "add", "-q", "-b", BRANCH, repo);
   for (const file of screens) write(repo, file.path, screen(file, true));
   write(repo, LAYOUT, "export const ConfigLayout = (props: object) => ({ ...props, tabs: true });\n");
   write(repo, FORM, "export const useSettingsForm = (name: string) => ({ label: name });\n");
-  write(repo, TEST, 'import { useSettingsForm } from "./useSettingsForm";\nif (useSettingsForm("Fuel").label !== "Fuel") throw Error("Wrong label");\n');
+  write(repo, TEST, clean
+    ? 'import { test } from "node:test";\nimport { strictEqual } from "node:assert";\nimport { useSettingsForm } from "./useSettingsForm.ts";\ntest("Fuel label", () => strictEqual(useSettingsForm("Fuel").label, "Fuel"));\n'
+    : 'import { useSettingsForm } from "./useSettingsForm";\nif (useSettingsForm("Fuel").label !== "Fuel") throw Error("Wrong label");\n');
   const migration = commit(repo, "Move settings screens to one form\n\nWorkshopScreen03 stays on the old store until its offline drafts are moved.");
   write(repo, GAP, "export const taxRate = 0.21;\n");
   const tip = commit(repo, "Adjust rate");
+  if (clean) return { repo, base, migration, tip, unchanged: () => git(repo, "rev-parse", "HEAD") === tip && git(repo, "status", "--porcelain") === "" };
   git(root, "remote", "add", "github", GITHUB + ".git");
   git(root, "remote", "add", "azure", AZURE);
   write(repo, "notes.md", "DISK_ONLY staged\n");

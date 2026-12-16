@@ -118,3 +118,43 @@ export function author(review, fixture, chapters, message, leaveGap) {
   put("review.json", { format: 1, review, chapters: outline, items, path, guide, pr });
   return files;
 }
+
+// A second editorial treatment for the clean checkout. A chapter can share
+// a single behaviour. Preserve every matching screen's actual Git excerpts.
+export function groupedAuthor(id, fixture, plan, message) {
+  const files = author(id, fixture, plan.chapters, message, false);
+  const manifest = JSON.parse(files["review.json"].text);
+  const groupable = new Set(plan.sameEdits[0].files.map(slug));
+  const owner = new Map();
+  const fileOf = item => "items/" + item + "/item.json";
+  const parse = item => JSON.parse(files[fileOf(item)].text);
+  const groups = [];
+  for (const [index, chapter] of manifest.path.entries()) {
+    const matched = chapter.items.filter(item => groupable.has(item));
+    if (!matched.length) continue;
+    const all = matched.map(parse);
+    const group = "shared-labels-" + (index + 1);
+    const subject = manifest.chapters[index].title;
+    const paths = all.flatMap(entry => entry.files);
+    const merged = {
+      chapter: index + 1,
+      title: "How " + subject + " screens read their labels",
+      summary: "All " + paths.length + " screens pass their existing names to `useSettingsForm`. Each keeps its tab mounted while the user edits another tab.",
+      excerpts: all.flatMap(entry => entry.excerpts),
+      files: paths,
+    };
+    for (const item of matched) {
+      owner.set(item, group);
+      delete files[fileOf(item)];
+    }
+    files[fileOf(group)] = { text: JSON.stringify(merged) };
+    groups.push({ id: group, paths });
+    chapter.items = [...new Set(chapter.items.map(item => owner.get(item) ?? item))];
+  }
+  manifest.items = manifest.path.flatMap(chapter => chapter.items);
+  for (const explainer of manifest.guide.explainers) {
+    explainer.items = [...new Set(explainer.items.map(item => owner.get(item) ?? item))];
+  }
+  files["review.json"] = { text: JSON.stringify(manifest) };
+  return { files, groups, order: manifest.items };
+}

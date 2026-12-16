@@ -235,7 +235,7 @@ function particularLines(plan: Plan): string[] {
   const same = plan.sameEdits !== undefined;
   const left = plan.facts.some((fact) => fact.id.startsWith("left-behind"));
   return [
-    ...(same ? ["- Files that make the same edit can share one item in each chapter. Give it an excerpt of every file's own edit, since an edit counts as covered only where it is quoted. That goes over the limit of three excerpts, and the warning for it can stand on this item. Read each file around its edit all the same, because the same lines can mean something else there. A file that differs has an item of its own."] : []),
+    ...(same ? ["- Files that make the same edit can share one item in each chapter. Give it an excerpt of every file's own edit, since an edit counts as covered only where it is quoted. For a repeated edit, the three-excerpt limit applies per file. Read each file around its edit, because the same lines can mean something else there. A file that differs has an item of its own."] : []),
     ...(moved ? ["- Files that make the same move still differ. Compare each with the typical one, and lead its item with what is different: a default, a validation, an error path, a lifetime or a setting that didn't come across. Where nothing differs, say so in a sentence."] : []),
     ...(left ? ["- An unchanged file named above still uses something this change takes away. No diff shows it, so open it at the tip, and say what happens there in the item for the change that left it behind."] : []),
     ...(plan.shared.length > 0 ? ["- Cover every file that follows a shared pattern in its own right, with its own words wherever it differs. Explaining the pattern covers none of the files that use it."] : []),

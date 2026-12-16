@@ -274,10 +274,12 @@ describe("one item for files that make the same edit", () => {
         const view = data(await service.view(review as ReviewId));
         return { errors: warnings.filter((warning) => warning.severity === "error"), codes: [...new Set(warnings.map((warning) => warning.code))], open: view.files.filter((file) => file.coverage?.unmapped !== false || file.coverage.gaps.length > 0).map((file) => file.path) };
       };
-      expect(await commit(same.slice(1))).toMatchObject({ errors: [], open: [same[0]] });
+      const partial = await commit(same.slice(1));
+      expect(partial).toMatchObject({ errors: [], open: [same[0]] });
+      expect(partial.codes).toContain("over_limit");
       const whole = await commit(same);
       expect(whole).toMatchObject({ errors: [], open: [] });
-      expect(whole.codes.filter((code) => code !== "no_pr_description")).toEqual(["over_limit"]);
+      expect(whole.codes.filter((code) => code !== "no_pr_description")).toEqual([]);
     } finally {
       await server.close();
     }

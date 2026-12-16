@@ -1,4 +1,4 @@
-import type { Git } from "./git";
+import { exactBlobText, type Git } from "./git";
 import type { DecisionHistory, FileDecision, FileMark, ItemDecision, Recorded } from "./decisions/history";
 import { anchorKeys, changeFor, digest, fileIdentity, identityAt, mapChanges, metadataFor, relatedBlock, retainedBlocks, treeChange, verifiedBlocks, type ChangeMap, type Comparison } from "./decisions/ranges";
 import type { Approval, ChangeAnnotation, FileChange, FileCoverage, ItemContent, ItemId, ReviewId, WorkspaceMark } from "./types";
@@ -10,7 +10,9 @@ type Item = {
 type Selected = FileMark["value"];
 type FileProof = { file: FileChange; version: string; map: ChangeMap };
 type Previous = Recorded<FileDecision> | undefined;
-type Evidence = Pick<ChangeMap, "blocks"> & { total: number; gaps: number[]; unmapped: boolean };
+type Evidence = Pick<ChangeMap, "blocks"> & {
+  total: number; gaps: number[]; unmapped: boolean; matches: NonNullable<FileCoverage["matches"]>;
+};
 
 /** Bound both the number of entries and their estimated retained bytes. Evict cold results
  * first so repeated reads of one open file don't compete with a whole migration. */
@@ -117,6 +119,23 @@ export class Coverage {
 
   proof(repo: string, live: Comparison, file: FileChange): Promise<FileProof> {
     return this.#proof(repo, live, file);
+  }
+
+  /** The open item often quotes dozens of files already mapped for approval.
+   * Keep ambiguous and incomplete diffs on the ordinary Git reader. */
+  async citedSource(repo: string, live: Comparison, path: string, blob: string): Promise<string | null> {
+    const file = changeFor(live, path);
+    if (file && !file.binary && file.path === path && live.tipBlobs?.get(path) === blob) {
+      const map = this.#maps.get(digest([repo, fileIdentity(file, live), file.binary]));
+      if (map?.blocks.length) {
+        // mapChanges pads each side with LF for matching whole lines. The
+        // committed file may or may not include a newline after its last line.
+        const source = map.after.slice(1);
+        const text = exactBlobText(blob, source) ?? exactBlobText(blob, source.slice(0, -1));
+        if (text !== null) return text;
+      }
+    }
+    return this.#git.text(repo, blob);
   }
 
   async #proof(repo: string, live: Comparison, file: FileChange, full?: string): Promise<FileProof> {
@@ -275,6 +294,7 @@ export class Coverage {
         const approved = !changed && (selected === "all" || (total !== null && covered === total));
         result.set(file.path, {
           ...(metadata && { metadata }),
+          ...(summary && { matches: summary.matches }),
           approved, total, covered, gaps: summary?.gaps ?? [], changed, unmapped: summary?.unmapped ?? true,
           selection: approved ? "all" : selected,
           ...(prior && changed ? { previousTip: prior.comparison.tipSha, reviewedAt: prior.at } : {}),
@@ -285,7 +305,7 @@ export class Coverage {
         continue;
       }
       // The stored hash covers the whole published item, including files and excerpts.
-      const key = digest([repo, version, file.binary, evidence.map(item => item.row.hash)]);
+      const key = digest([repo, version, file.binary, evidence.map(item => [item.row.id, item.row.hash])]);
       const cached = this.#evidence.get(key);
       if (cached) {
         finish(cached);
@@ -294,10 +314,15 @@ export class Coverage {
       missing.push({ file, read: async (patch) => {
         try {
           const proof = await this.#proof(repo, live, file, patch);
-          const bound = new Set(evidence.flatMap(item => [...matched(proof, item).keys()]));
+          const matches = evidence.flatMap(item => {
+            const blocks = [...matched(proof, item).keys()].sort((a, b) => a - b);
+            return blocks.length ? [{ item: item.row.id, blocks }] : [];
+          });
+          const bound = new Set(matches.flatMap(match => match.blocks));
           const blocks = proof.map.blocks;
-          const summary = { blocks, total: countChanges(proof), unmapped: !bound.size, gaps: blocks.flatMap((_, i) => bound.has(i) ? [] : [i]) };
-          this.#evidence.set(key, summary, 512 + 400 * blocks.length);
+          const summary = { blocks, matches, total: countChanges(proof), unmapped: !bound.size, gaps: blocks.flatMap((_, i) => bound.has(i) ? [] : [i]) };
+          const size = matches.reduce((n, match) => n + 128 + 2 * match.item.length + 16 * match.blocks.length, 512 + 400 * blocks.length);
+          this.#evidence.set(key, summary, size);
           finish(summary);
         } catch {
           // An unavailable file cannot inherit an earlier affirmative decision.

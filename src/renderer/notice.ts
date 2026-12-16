@@ -35,6 +35,10 @@ export function approvalDetail(view: ReviewView, item: ItemId): string {
     count += coverage.covered;
     total += coverage.total;
   }
+  if (total && count === total) {
+    if (total === 1) return "The linked change is approved.";
+    return affected.length === 1 ? `All ${total} changes in the linked file approved.` : `${total} changes approved across ${affected.length} files.`;
+  }
   return `${count} of ${total} ${total === 1 ? "change" : "changes"} approved in ${affected.length === 1 ? "the linked file" : "the linked files"}.`;
 }
 

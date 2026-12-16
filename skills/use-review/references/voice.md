@@ -90,6 +90,6 @@ The voice rules above hold for the `topic`, the `answer`, the `detail` and each 
 
 `review dive` prints the same two warnings for a dive, with `over_limit` for a part past its limit in **A dive** above. A warning never blocks a landing either. Fix the file and run `review dive` again, which replaces the dive.
 
-When several files in one chapter make the same edit for the same reason, you may give them one item. Read each file in context. Quote every file's own edit, even if that produces an `over_limit` warning for the number of excerpts. Give any difference in behaviour or intent a separate item.
+When several files in one chapter make the same edit for the same reason, you may give them one item. Read each file in context. Quote every file's own edit. The three-excerpt limit applies per file when the before and after examples are identical or differ only by the name of each file. Give any difference in behaviour or intent a separate item.
 
 Keep that one warning when necessary. Fix the other warnings you caused and validate again before you commit. The checks can't see a passive sentence, a padded list or a vague claim. Catch those yourself.

@@ -1057,7 +1057,8 @@ export class Reviews {
       id: itemId,
       ...(content.whyCommit ? { reasonSource: await this.#git.reasonSource(project.repoPath, live.git, content.whyCommit) } : {}),
       ...(this.privateRuntime && live.git.kind === "ok" && live.tipBlobs ? {
-        locations: await locateEvidence(content, live.git.tipSha, live.tipBlobs, (blob) => this.#git.text(project.repoPath, blob)),
+        locations: await locateEvidence(content, live.git.tipSha, live.tipBlobs,
+          (blob, path) => this.#coverage.citedSource(project.repoPath, live, path, blob)),
       } : {}),
       decisionToken: listing.decisionToken,
       content,

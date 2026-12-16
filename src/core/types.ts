@@ -599,6 +599,8 @@ export type ChangeAnnotation = {
 
 /** Gaps are unmapped changes, independent of the user's own block and file decisions. */
 export type FileCoverage = {
+  /** The exact blocks each behaviour can credit. Different behaviours may share a block. */
+  readonly matches?: readonly { readonly item: ItemId; readonly blocks: readonly number[] }[];
   /** A separate decision for path and permission changes, made by approving the file. */
   readonly metadata?: readonly string[];
   readonly total: number | null;

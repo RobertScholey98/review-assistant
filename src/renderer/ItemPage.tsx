@@ -457,9 +457,9 @@ export function ItemPage({
                 <Prose text={c.summary} />
               </p>
               {summarySource === "commit" && <CommitReason item={item} />}
-              {review.privateRuntime && !hasWhy && !summarySource && (
+              {review.privateRuntime && page.why && !hasWhy && !summarySource && (
                 <p className="mt-1 text-xs text-fg-muted" data-no-dive data-no-why>
-                  {page.why ? "Source of the explanation unknown" : "No rationale supplied"}
+                  Source of the explanation unknown
                 </p>
               )}
               <SectionDives section="summary" />
@@ -544,6 +544,7 @@ export function ItemPage({
                   memory={memory}
                   item={item.id}
                   introductoryText={anchored("excerpts") ? [] : [c.title, c.summary]}
+                  decisionToken={item.decisionToken}
                   revision={<>
                     {review.privateRuntime && item.freshness === "unknown" && <span>Item revision unknown</span>}
                     <Revision review={review} />

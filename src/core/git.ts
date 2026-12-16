@@ -14,6 +14,17 @@ const CACHE_MAX = 96;
 /** The largest file a snippet is checked against. */
 const TEXT_MAX_BYTES = 1024 * 1024;
 
+/** Fast path for a citation when we have already loaded a full diff. Diff rows
+ * lose line endings, so verify the candidate against the Git object itself. */
+export function exactBlobText(blob: string, candidate: string): string | null {
+  if ((blob.length !== 40 && blob.length !== 64) || candidate.includes("\0")) return null;
+  const bytes = Buffer.byteLength(candidate);
+  if (bytes > TEXT_MAX_BYTES) return null;
+  const oid = createHash(blob.length === 64 ? "sha256" : "sha1")
+    .update("blob " + bytes + "\0").update(candidate).digest("hex");
+  return oid === blob ? candidate : null;
+}
+
 type Run = { readonly code: number | null; readonly stdout: string; readonly stderr: string };
 
 function run(cwd: string, args: readonly string[], maxBuffer = MAX_BUFFER): Promise<Run> {

@@ -26,7 +26,7 @@ export async function locateEvidence(
   content: Pick<ItemContent<StoredImage>, "files" | "excerpts" | "tests">,
   revision: string,
   blobs: ReadonlyMap<string, string>,
-  read: (blob: string) => Promise<string | null>,
+  read: (blob: string, path: string) => Promise<string | null>,
 ): Promise<Locations> {
   const named = new Set([...content.files, ...content.tests.map((t) => t.file), ...content.excerpts.map((x) => x.file)]);
   const available = Array.from(named).filter((path) => blobs.has(path));
@@ -41,7 +41,7 @@ export async function locateEvidence(
   // Only the open item's cited blobs, once each. Avoid unbounded fanout on a large generated item.
   const results = new Map<Excerpt, number>();
   for (const [path, examples] of quotes) {
-    const source = await read(blobs.get(path)!);
+    const source = await read(blobs.get(path)!, path);
     if (source === null) continue;
     for (const example of examples) {
       const match = linesOf(example.after!, source);

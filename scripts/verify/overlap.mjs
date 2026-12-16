@@ -148,6 +148,9 @@ try {
     await click("[data-chapter-label],[data-path-group-label]");
   await click('[data-item-row="stalled-jobs"]');
   await wait('[data-item-page="stalled-jobs"] h1');
+  await wait("[data-item-coverage]");
+  check("Before deciding, the reader sees exactly which part of the shared file this item covers",
+    (await page.locator("[data-item-coverage]").innerText()).trim(), "This item covers 1 of 2 changes.");
   await page.locator("[data-page-scroll]").focus();
   await page.keyboard.press("a");
   await wait('[data-item-page="attempt-window"] h1');

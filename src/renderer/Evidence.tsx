@@ -2,13 +2,14 @@ import { ArrowUpRight, ChevronRight, Code2, Footprints, ImageIcon, ImageOff } fr
 import { useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
-import type { Excerpt, ReviewView, Shot, Steps, StoredImage, TestRef } from "../core/types";
+import type { Excerpt, ItemId, ReviewView, Shot, Steps, StoredImage, TestRef } from "../core/types";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import { SectionDives } from "./Dives";
 import { Absent, BlobImage, Lines, PageSection, PathText, Prose } from "./page";
 import { CodeSample, UnifiedSample } from "./document/CodeSample";
 import { citationLine, excerptRows } from "./document/excerpt";
+import { coveragePreview, type CoveragePreview } from "./document/coverage";
 import { LONG_LIST, References } from "./document/References";
 import { folder } from "./document/referenceIndex";
 import { strings } from "./navigation/state";
@@ -172,10 +173,11 @@ function StepsList({ steps }: { steps: Steps }) {
  * One of the item's files: its path, its line counts, what shows it and Full diff on one line, its note under them, and
  * the excerpts and tests that show it when the row is open. A row that nothing shows has nothing to open.
  */
-function FileLine({ row, compact, gitLine, open, onOpen, viewing, onDiff, links }: { links?: Sources; row: FileRow; compact: boolean; gitLine: boolean; open: boolean; onOpen: (open: boolean) => void; viewing: boolean; onDiff: (path: string, from: HTMLElement) => void }) {
+function FileLine({ row, compact, gitLine, open, onOpen, viewing, onDiff, links, preview }: { links?: Sources; row: FileRow; compact: boolean; gitLine: boolean; open: boolean; onOpen: (open: boolean) => void; viewing: boolean; onDiff: (path: string, from: HTMLElement) => void; preview?: CoveragePreview | null }) {
   const opens = row.excerpts.length + row.tests.length > 0;
   const examples = useMemo(() => open ? row.excerpts.map(excerptRows) : [], [open, row.excerpts]);
   const single = compact ? row.excerpts[0] : undefined;
+  const mapped = preview?.rows.get(row.path);
   const available = links?.available.includes(row.path);
   const body = useId();
   return (
@@ -201,7 +203,11 @@ function FileLine({ row, compact, gitLine, open, onOpen, viewing, onDiff, links 
         )}
         <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1" data-file-aside>
           {row.change !== null ? <Lines change={row.change} /> : available ? <span className="text-xs text-fg-muted">Unchanged</span> : row.listed && gitLine && <span className="shrink-0 text-xs text-fg-muted">No longer changed</span>}
-          {row.shownBy && !open && <span className="text-xs text-fg-muted">{row.shownBy}</span>}
+          {mapped && (mapped.approved || mapped.gap || mapped.matched !== mapped.total) ? (
+            <span data-file-links={row.path} data-no-dive className={cn("text-xs", mapped.approved ? "text-success" : mapped.gap ? "text-warning" : "text-fg-muted")}>
+              {mapped.approved ? "File approved" : mapped.total === null ? "Check separately" : mapped.matched + " of " + mapped.total + " linked here"}
+            </span>
+          ) : row.shownBy && !open && <span className="text-xs text-fg-muted">{row.shownBy}</span>}
           {single && open && <LineLink excerpt={single} rows={examples[0]!} links={links} />}
           {(row.change !== null || available) && (
             <Button size="xs" aria-pressed={viewing} aria-label={`Full file for ${row.path}`} onClick={(e) => {
@@ -251,6 +257,7 @@ export function Evidence({
   item,
   memory,
   introductoryText,
+  decisionToken,
   revision,
   evidence: e,
   links,
@@ -261,9 +268,10 @@ export function Evidence({
 }: {
   api: Api;
   review: ReviewView;
-  item: string;
+  item: ItemId;
   memory?: ReviewMemory;
   introductoryText: readonly string[];
+  decisionToken?: string;
   revision: ReactNode;
   evidence: EvidenceView;
   links?: Sources;
@@ -275,6 +283,13 @@ export function Evidence({
 }) {
   const { base, tip } = review.review;
   const list = useRef<HTMLUListElement>(null);
+  const preview = useMemo(() => {
+    if (!review.privateRuntime || !decisionToken) return null;
+    const current = review.items.find(i => i.id === item);
+    if (current?.decisionToken !== decisionToken || current.freshness !== "current") return null;
+    return coveragePreview(item, review.files, e.files);
+  }, [review, item, decisionToken, e.files]);
+  const expandable = e.files.filter(row => row.excerpts.length || row.tests.length);
   const field = "evidence:" + item;
   const jumpField = "fileIndex:" + item;
   const [finding, setFinding] = useState(() => memory?.fields[jumpField] === true);
@@ -287,12 +302,16 @@ export function Evidence({
     }
     return new Set(e.open === null ? [] : [e.open]);
   });
+  const allShown = expandable.every(row => open.has(row.path));
+  const remember = (next: Set<string>) => {
+    setOpen(next);
+    memory?.patch({ [field]: [...next] });
+  };
   const expand = (path: string, value: boolean) => {
     const next = new Set(open);
     if (value) next.add(path);
     else next.delete(path);
-    setOpen(next);
-    memory?.patch({ [field]: [...next] });
+    remember(next);
   };
   const settled = review.review.settledAt !== null;
   const pair = (shot: Shot<StoredImage>, index: number) => <ShotPair key={index} api={api} shot={shot} index={index} viewing={shotViewing(index)} onOpen={onShot} base={base} tip={tip} />;
@@ -333,12 +352,22 @@ export function Evidence({
           {review.git.kind !== "ok" && (
             <p className="text-sm text-fg-muted">{settled ? "Restore this review to compare files." : "Git is unavailable. File comparisons and line counts are missing."}</p>
           )}
-          {e.files.length >= LONG_LIST && <div data-no-dive className="grid min-w-0 gap-2">
-            <button type="button" className="justify-self-start rounded-sm text-sm font-medium text-accent outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+          {preview && <p data-no-dive data-item-coverage className="text-sm leading-relaxed text-fg-muted">
+            {preview.pattern && <span className="text-fg" data-matching-examples>{preview.pattern} </span>}
+            {preview.description}
+          </p>}
+          {(e.files.length >= LONG_LIST || (review.privateRuntime && expandable.length > 2)) && <div data-no-dive className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
+            {review.privateRuntime && expandable.length > 2 && <button type="button" className="rounded-sm text-sm font-medium text-accent outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+              data-expand-evidence aria-expanded={allShown} onClick={() => remember(new Set(allShown ? [] : expandable.map(row => row.path)))}>
+              {allShown ? "Collapse all examples" : "Expand all examples"}
+            </button>}
+            {e.files.length >= LONG_LIST && <button type="button" className="rounded-sm text-sm font-medium text-accent outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
               aria-expanded={finding} onClick={() => { setFinding(!finding); memory?.patch({ [jumpField]: !finding }); }}>
               {finding ? "Close file search" : "Jump to a file"}
-            </button>
-            {finding && <References target="jump-file" name="Search evidence files" memory={memory} scope={"jump:" + item}
+            </button>}
+          </div>}
+          {e.files.length >= LONG_LIST && finding && <div data-no-dive>
+            <References target="jump-file" name="Search evidence files" memory={memory} scope={"jump:" + item}
               rows={e.files.map((row, i) => ({
                 id: row.path, label: row.path, group: folder(row.path), search: row.note ?? undefined,
                 open: () => {
@@ -348,7 +377,7 @@ export function Evidence({
                   el.focus({ preventScroll: true });
                   el.scrollIntoView({ block: "start" });
                 },
-              }))} />}
+              }))} />
           </div>}
           <ul ref={list} className="grid min-w-0">
             {e.files.map((row) => (
@@ -356,6 +385,7 @@ export function Evidence({
                 key={row.path}
                 row={row}
                 links={links}
+                preview={preview}
                 compact={row.excerpts.length === 1 && (!row.excerpts[0]!.caption || introductoryText.includes(row.excerpts[0]!.caption))}
                 gitLine={review.git.kind === "ok"}
                 open={open.has(row.path)}
