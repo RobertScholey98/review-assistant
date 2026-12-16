@@ -67,7 +67,7 @@ async function shot(name, label) {
         .and(find(":not([data-item-written], [data-comparison-revision] *)")).filter({ visible: true }),
     ],
   });
-  report.files.push({ file, label, ...page.viewportSize() });
+  report.files.push({ file, label, ...page.viewportSize(), theme: "light", reduced: true });
   save();
 }
 

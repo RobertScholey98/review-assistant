@@ -59,7 +59,7 @@ async function shot(name, label) {
   });
   const file = "learning-" + name + ".png";
   await page.screenshot({ path: join(output, file), animations: "disabled", mask: [page.getByText(sensitive)] });
-  files.push({ file, label, ...page.viewportSize() });
+  files.push({ file, label, ...page.viewportSize(), theme: "light", reduced: true });
 }
 
 async function openItem() {

@@ -26,6 +26,8 @@
     "verify:2": "node scripts/verify/2-window.mjs",
     "verify:migration": "node scripts/verify/migration.mjs",
     "verify:learning": "node scripts/verify/learning.mjs",
+    "verify:orchestration": "node scripts/verify/orchestration.mjs",
+    "verify:providers": "esbuild scripts/verify/provider-control.ts --platform=node --bundle --format=esm --outfile=dist/verify-provider.mjs && node dist/verify-provider.mjs",
     "verify:verification": "node scripts/verify/verification.mjs",
     "verify:inspection": "node scripts/verify/inspection.mjs",
     "verify:workspace": "node scripts/verify/workspace.mjs",
