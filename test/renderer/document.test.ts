@@ -5,7 +5,7 @@ import { fileReferences, folder, itemReferences, readSearch, searchReferences } 
 
 describe("document evidence", () => {
   it("only labels an explicitly attributed explanation", () => {
-    const sources = ["commit", "reviewer", "handoff", "inference", "unknown"];
+    const sources = ["commit", "reviewer", "handoff", "pull-request", "linked-work", "inference", "unknown"];
     expect(sources.map(source => rationale(source).source)).toEqual(sources);
     expect(new Set(sources.map(source => rationale(source).label)).size).toBe(sources.length);
     for (const source of [undefined, "The commit says", "ruling", { author: "Reviewer" }]) {

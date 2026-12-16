@@ -629,6 +629,7 @@ async function rounds(text, diff, promoted) {
   check("No provider changed the checkout", review.checkout(), [review.tip, ""]);
   await page.keyboard.press("Escape");
   await hidden("[data-rounds-popup]");
+  await find("[data-parked-reminder]").getByText("Change in progress · " + change, { exact: false }).waitFor();
   await click("[data-reminder-open]");
   const contextBox = find("[data-reminder-context]");
   await contextBox.getByText(change, { exact: true }).waitFor();

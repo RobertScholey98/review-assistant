@@ -155,7 +155,7 @@ const itemShape = z
     partly: z.boolean().default(false),
     summary: text,
     why: optionalText,
-    whySource: z.enum(["commit", "reviewer", "handoff", "inference", "unknown"]).optional(),
+    whySource: z.enum(["commit", "reviewer", "handoff", "pull-request", "linked-work", "inference", "unknown"]).optional(),
     history: optionalText,
     quotes: z.array(quote).default([]),
     notRuled: lines,
@@ -666,7 +666,7 @@ a specific trade-off worth reviewing. Either can stand alone. A chapter can have
   "partly": true,                  // with "ruled": only part of the item was ruled on
   "summary": "What it does now and what it did before, in plain words.",
   "why": "The purpose, constraint or recorded decision. Label any inference.",
-  "whySource": "inference",        // optional with why. One of commit, reviewer, handoff, inference or unknown
+  "whySource": "inference",        // optional with why. One of commit, reviewer, handoff, pull-request, linked-work, inference or unknown
   "history": null,               // how it got here, when the change alone doesn't say
   "quotes": [                      // answer null: recorded as their decision, without their words
     { "question": "Should Back restore the scroll position or only the page number?", "answer": "The position. I lose my place every time.", "date": "2026-03-02", "source": "docs/decisions.md" }

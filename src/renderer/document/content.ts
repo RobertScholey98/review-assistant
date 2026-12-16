@@ -4,6 +4,8 @@ export function rationale(source: unknown) {
     case "commit": return { source, label: "From the commit" };
     case "reviewer": return { source, label: "From the reviewer" };
     case "handoff": return { source, label: "From the handoff" };
+    case "pull-request": return { source, label: "From the pull request" };
+    case "linked-work": return { source, label: "From linked work" };
     case "inference": return { source, label: "Writer’s inference" };
     case "unknown": return { source, label: "Reason unknown" };
     default: return { source: undefined, label: "Why" };

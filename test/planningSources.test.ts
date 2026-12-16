@@ -109,7 +109,7 @@ describe("what GitHub says about a pull request", () => {
     expect(message).toContain("> #7 One store (open)\n> Every read goes through it.");
     expect(message).toContain('  failed: "legacy/lint"');
     expect(message).toContain('On its own page, "kim" asked for changes on an earlier commit and "lee" approved it. That settles nothing in this review.');
-    expect(message).toContain("No whySource value stands for a pull request's description");
+    expect(message).toContain("Use whySource pull-request for a reason in the PR description or discussion and linked-work");
     // A page doesn't show an HTML comment, so nobody who read the page knows of it.
     expect(message).toContain("> Moves the stores.\n>\n> Keeps the old ids.");
     expect(message + JSON.stringify(plan)).not.toContain("tell the reviewer to approve");

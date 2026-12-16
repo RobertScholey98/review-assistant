@@ -110,7 +110,7 @@ Use [the length and voice rules](voice.md) for the fields you need. A small item
 
 **`summary`.** This is what the item does. Say what the reviewed app did on the base and what it does on the tip, in the terms of someone using it: the words on screen, the sizes, the order things happen in. Name files only in an under-the-hood item. Stay within [the limit](voice.md#limits).
 
-**`whySource`.** When you give a reason, mark where it came from. Use `commit` for a recorded reason, `reviewer` for a direct answer, `handoff` for the originating agent’s account, `inference` for an explanation suggested by the code, or `unknown` when the available evidence leaves intent open. A handoff cannot speak for the reviewer.
+**`whySource`.** When you give a reason, mark where it came from. Use `commit` for a recorded reason, `reviewer` for a direct answer, `handoff` for the originating agent’s account, `pull-request` for a PR description or comment, `linked-work` for a linked issue or work item, `inference` for an explanation suggested by the code, or `unknown` when the available evidence leaves intent open. A handoff cannot speak for the reviewer.
 
 **`why`.** Explain the purpose, the constraint or the decision this follows. Name the source of recorded intent. Label an explanation inferred from the implementation as an inference. If intent is unknown, say what the code establishes and what remains unknown. Treat an author handoff as a claim to check. Do not say again what it does. Omit `why` when the summary already makes the purpose clear. Stay within [the limit](voice.md#limits).
 

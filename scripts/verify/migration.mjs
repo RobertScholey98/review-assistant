@@ -173,10 +173,22 @@ async function previewPR(provider, url, state, checks) {
   await page.getByText("PR checks and linked work", { exact: true }).click();
   await contains("[data-plan-preview] details[open]", checks);
   await contains("[data-plan-preview] details[open]", "Linked work ·");
+  await contains("[data-pr-verdicts]", provider === "GitHub" ? "earlier revision" : "revision unknown");
+  await find("[data-pr-verdicts]").scrollIntoViewIfNeeded();
   check(provider + " preview shows the synthetic state, linked work and check availability",
     { state: plan.source.state, linkedWork: plan.source.linkedWork.length, checks: plan.source.checks?.length ?? null },
     { state, linkedWork: 1, checks: provider === "GitHub" ? 1 : null });
   await shot(provider === "GitHub" ? "github" : "azure", "Synthetic " + provider + " preview with local revisions");
+  await click("[data-plan-claims] summary");
+  await contains("[data-plan-claims]", "PR author");
+  await contains("[data-claim-location]", OFFLINE + "#2");
+  await contains("[data-plan-claims]", "Allow offline edits.");
+  const claim = plan.claims.find(c => c.at?.path === OFFLINE);
+  check(provider + " keeps precise context for comments and earlier reviews", {
+    author: claim?.byAuthor, thread: claim?.thread, line: claim?.at?.line, current: plan.source.verdicts?.[0].current,
+  }, { author: true, thread: "open", line: 2, current: provider === "GitHub" ? false : null });
+  await find("[data-claim-location]").scrollIntoViewIfNeeded();
+  await shot(provider === "GitHub" ? "github-context" : "azure-context", provider + " · source, status and original line of the author's explanation");
 }
 
 async function planDialog(skip) {

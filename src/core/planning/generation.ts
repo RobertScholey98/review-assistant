@@ -209,7 +209,7 @@ function particularLines(plan: Plan): string[] {
     ...(languages.length > 1 ? [`- The change is in ${listed(languages, 8)}. Where one side calls, stores or names what the other defines, such as an endpoint, a message or a column, put both sides in one item and check that they agree.`] : []),
     ...(generated ? ["- One item can hold every generated file. Say what they are generated from and whether they match it."] : []),
     ...(plan.claims.some((claim) => claim.from === "conversation") ? ["- Where a comment explains or settles a choice, check it against the tip, then name who said it in the item's why. Put an open thread in an item's `open` only if the code at the tip still leaves it open."] : []),
-    ...(plan.source.kind === "pull-request" && plan.claims.some((claim) => claim.from !== "commit") ? ["- No whySource value stands for a pull request's description, comment or linked work. When only those give a reason, leave whySource out and name the source in the why."] : []),
+    ...(plan.source.kind === "pull-request" && plan.claims.some((claim) => claim.from !== "commit") ? ["- Use whySource pull-request for a reason in the PR description or discussion and linked-work for a reason in a linked issue or work item. Identify the speaker or issue in why. Keep any inference separate."] : []),
   ];
 }
 
@@ -266,7 +266,7 @@ export function generationMessage(plan: Plan, choice: PlanChoice): string {
     "- Cover every changed file and every separate behaviour in it. A file that follows a shared pattern still needs its own excerpt, and its own words wherever it differs. Explaining the pattern covers none of the files that use it.",
     "- Quote both sides of a change as the merge base and the tip have them, so the app can match each excerpt to its lines.",
     "- Say whose words give a reason. Call a reason you worked out from the code an inference, and say so when the code fits more than one. Where nothing explains a change, write that plainly and ask.",
-    "- If an item has a why, set whySource to commit, reviewer, handoff, inference or unknown as supported by the evidence. Use reviewer only for an actual answer. Link overview cautions to the relevant item IDs in guide.attentionItems.",
+    "- If an item has a why, mark its source with whySource. Use commit, reviewer, handoff, pull-request, linked-work, inference or unknown as supported by the evidence. Use reviewer only for an actual answer. Link overview cautions to the relevant item IDs in guide.attentionItems.",
     "- Say a test ran only if you ran it on this tip or a check above did. Add a cost, a benefit or a concern only when the code shows one. A chapter with none is a good result.",
     "- Change no code. Finish when `review context` lists no uncovered file.",
   ].join("\n");
