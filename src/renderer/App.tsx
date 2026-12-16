@@ -107,6 +107,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   // A failure stays until the user closes it or the next call they make succeeds; a success says what it did and goes, and so
   // does any notice that says how long it shows.
   const clearNotice = useCallback(() => setNotice(null), []);
+  const clearReceipt = useCallback((id: ReviewId) => setNotice(n => n?.review === id ? null : n), []);
   const showNotice = useCallback((next: Notice) => setNotice(next), []);
   useEffect(() => {
     const ms = rawNotice?.ms ?? (rawNotice?.tone === "success" ? 5000 : null);
@@ -403,7 +404,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
           },
         };
   const toast = (standing.length > 0 || notice !== null) && (
-    <ToastStack>
+    <ToastStack workspaceOnly={!!notice?.review && !standing.length}>
       {standing.map((n) => {
         const copy = privateMode ? privateNotice(n) : n;
         return <Toast key={n.title} heading={copy.title} message={copy.detail} tone={copy.tone} onClose={() => setStanding((all) => all.filter((at) => at !== n))} />;
@@ -467,6 +468,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
               prefs={prefs}
               showNotice={showNotice}
               clearNotice={clearNotice}
+              clearReceipt={clearReceipt}
               toast={toast}
             />
           )}

@@ -68,19 +68,22 @@ function Toast({
  * dialog owns focus, so its notices must be inside that dialog's layout too.
  * Bound the stack for long failures and recovered drafts without cutting off text.
  */
-function ToastStack({ children }: { children: ReactNode }) {
+function ToastStack({ children, workspaceOnly }: { children: ReactNode; workspaceOnly?: boolean }) {
   const [host, setHost] = useState<Element | null>(null)
   useLayoutEffect(() => {
     const place = () => {
       const dialogs = document.querySelectorAll('[data-slot="dialog-content"]')
-      setHost(dialogs[dialogs.length - 1] ?? document.querySelector("[data-notice-region]"))
+      // A shortcut to undo the last reading action belongs beside the item,
+      // even when a modal opens before the shortcut expires.
+      const dialog = workspaceOnly ? null : dialogs[dialogs.length - 1]
+      setHost(dialog ?? document.querySelector("[data-notice-region]"))
     }
     place()
     // Base UI mounts the dialog portals as direct children of the document body.
     const observer = new MutationObserver(place)
     observer.observe(document.body, { childList: true })
     return () => observer.disconnect()
-  }, [])
+  }, [workspaceOnly])
   if (!host) return null
   return createPortal(
     <div data-slot="toast-stack" role="region" aria-label="Review notices" tabIndex={0} className="grid max-h-[18svh] min-w-0 shrink-0 overflow-y-auto focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">

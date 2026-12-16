@@ -37,6 +37,7 @@ type Action = VerificationAction | { kind: "finish"; token: string } | { kind: "
 type VerifyProps = {
   review: ReviewView; api: Api; initial: RunTab; route?: string; onClose: () => void;
   onVisit: (blocker: Blocker) => void; onRefresh: () => void;
+  onFinished?: (id: ReviewView["review"]["id"]) => void;
 };
 
 export function Verify(props: VerifyProps) {
@@ -44,7 +45,7 @@ export function Verify(props: VerifyProps) {
 }
 
 /** A passive refresh cannot mask a command result. Multiple updates only queue one fresh read. */
-function ReviewChecks({ review, api, initial, route, onClose, onVisit, onRefresh }: VerifyProps) {
+function ReviewChecks({ review, api, initial, route, onClose, onVisit, onRefresh, onFinished }: VerifyProps) {
   const id = review.review.id;
   const [tab, setTab] = useState(initial);
   const [plan, select] = useState<string>();
@@ -73,6 +74,7 @@ function ReviewChecks({ review, api, initial, route, onClose, onVisit, onRefresh
         return;
       }
       setState(r.data);
+      if (r.data.completedAt) onFinished?.(id);
       if (action) { setError(""); onRefresh(); }
     } catch {
       if (serial.current !== turn) return;
@@ -89,7 +91,7 @@ function ReviewChecks({ review, api, initial, route, onClose, onVisit, onRefresh
         }
       }
     }
-  }, [api, id, onRefresh]);
+  }, [api, id, onRefresh, onFinished]);
 
   useEffect(() => {
     void load();

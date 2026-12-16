@@ -130,6 +130,7 @@ export function ReviewWorkspace({
   prefs: defaults,
   showNotice,
   clearNotice,
+  clearReceipt,
   toast,
 }: {
   api: Api;
@@ -158,6 +159,7 @@ export function ReviewWorkspace({
   prefs: UiPrefs;
   showNotice: (notice: Notice) => void;
   clearNotice: () => void;
+  clearReceipt: (id: ReviewId) => void;
   toast: ReactNode;
 }) {
   const [view, setView] = useState<ReviewView | null>(null);
@@ -865,7 +867,7 @@ export function ReviewWorkspace({
       {writerSettings && view?.agentSetup && <WriterSettings key={reviewId} api={api} view={view} setup={view.agentSetup}
         close={() => setWriterSettings(false)} refresh={refreshView} />}
       {view && verifying && <Verify api={api} review={view} initial={verifying} route={shown?.content.route}
-        onClose={() => setVerifying(null)} onRefresh={refreshView} onVisit={(b) => {
+        onClose={() => setVerifying(null)} onRefresh={refreshView} onFinished={clearReceipt} onVisit={(b) => {
           if (b.chain && view.itemChains.find(c => c.n === b.chain)?.gone) onPage({ kind: "comments", filter: "all", at: b.chain });
           else if (b.chain) openChain(b.item ?? null, b.chain);
           else if (b.target?.kind === "agent") setWriterSettings(true);

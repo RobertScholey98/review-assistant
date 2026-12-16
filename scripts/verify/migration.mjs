@@ -642,6 +642,7 @@ async function finishMigration() {
   await click("[data-verification]");
   await click('[data-verify-tab="finish"]');
   await wait('[data-blocker="tests_not_run"]');
+  check("The previous approval action stays out of Finish", await find("[data-verify] [data-toast-action]").count(), 0);
   await shot("last-check", "The only outstanding decision is running the required test on this checkout");
   await click('[data-verify-tab="tests"]');
   await click("[data-run-tests]");
@@ -658,6 +659,12 @@ async function finishMigration() {
   await shot("ready", "All behaviours, files and tests accounted for on the migration comparison");
   await click("[data-finish-review]");
   await contains("[data-completion=finished] h3", "Review finished locally");
+  const last = final.items.find(i => i.id === order.at(-1));
+  assert.ok(last?.decisionToken);
+  await assert.rejects(ui.act(id, { kind: "unapprove", item: last.id, expected: last.decisionToken, restore: true }),
+    /invalid_action: The quick undo is no longer available/);
+  check("Finish expires the prior shortcut, including in a second window",
+    !await find("[data-toast-action]").count() && (await ui.call("POST", "/v1/ui/reviews/" + id + "/verify", { kind: "check" })).completedAt !== null);
   check("Completing the review leaves the clean checkout intact and starts no extra writer", clean.unchanged() && bridge.started.length === 5);
   await shot("finished", "Migration review complete locally, with no publication or push");
 }

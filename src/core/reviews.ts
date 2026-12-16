@@ -1384,6 +1384,9 @@ export class Reviews {
         return fail("invalid_action", state.readiness.blockers[0]?.message ?? "The review changed. Check the latest results before finishing.");
       const completedAt = state.completedAt ?? this.#at();
       this.#store.setLocal(id, "settings", "completed", { token, at: completedAt });
+      // Finishing records a new decision, even when the reviewer gets here
+      // before the last approval's shortcut has disappeared in another window.
+      this.#recentApprovals.delete(id);
       this.#changed(id);
       return ok({ ...state, completedAt });
     });
