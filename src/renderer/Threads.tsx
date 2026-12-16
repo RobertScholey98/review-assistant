@@ -27,7 +27,7 @@ function Holds({ thread: t, tip }: { thread: ThreadView; tip: string }) {
   if (t.phase.kind === "starting") {
     return (
       <span className="text-fg-muted">
-        is starting in T3
+        {t.hasActivity === undefined ? "is starting in T3" : "is starting"}
         <Spinner aria-hidden className="ml-1.5 inline size-3.5 align-text-bottom" />
       </span>
     );

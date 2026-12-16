@@ -1,6 +1,5 @@
-import { ScanSearch } from "lucide-react";
+const owl = new URL("../../assets/owl.png", import.meta.url).href;
 
-/** The brand mark: a lens over lines, in the accent. */
 export function Mark({ size }: { size: 16 | 20 }) {
-  return <ScanSearch size={size} className="text-accent" aria-hidden data-mark />;
+  return <img src={owl} width={size} height={size} className="shrink-0" alt="" draggable={false} data-mark />;
 }

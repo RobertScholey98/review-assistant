@@ -51,7 +51,7 @@ export function AppSidebar({
       <SidebarHeader className="-mt-2 h-12 flex-row items-center gap-2 px-1 py-0" data-drag-region data-window-start>
         <SidebarTrigger />
         <Mark size={20} />
-        <span className="truncate text-sm font-semibold">Review Assistant</span>
+        <Truncate className="text-sm font-semibold">Review Assistant</Truncate>
       </SidebarHeader>
       {children}
       <SidebarFoot {...update} />

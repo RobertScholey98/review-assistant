@@ -61,7 +61,7 @@ const USAGE = `usage:
   review import   <guide.html> --project <path> [--base <ref>] [--tip <ref>] [--title <t>] [--verdicts <file.json>] [--allow-missing-images]
 Every command takes --json. --thread defaults to $T3CODE_THREAD_ID; --out and --from default to .review/<review>;
 --project defaults to this folder. review dive's --from names one file and has no default.
-review handoff starts a new T3 thread to write the review, whatever thread runs it. --context-file - reads stdin.`;
+review handoff starts an independent writer for the review. --context-file - reads stdin.`;
 
 type Output = { readonly result: Result<unknown>; readonly lines: readonly string[]; readonly exit?: number };
 
@@ -434,7 +434,7 @@ const COMMANDS: Record<string, Command> = {
       return {
         result,
         lines: result.ok
-          ? [result.data.review, `handed off "${title.trim()}": ${tip} against ${base}`, "A new T3 thread is starting to write it. The user follows it in Review Assistant, and this thread has nothing more to do."]
+          ? [result.data.review, `handed off "${title.trim()}": ${tip} against ${base}`, "An independent writer is starting. Follow its progress in Review Assistant."]
           : [],
       };
     },

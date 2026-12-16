@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { parseThreadId } from "../src/core/types";
 import { createPrivateRuntime } from "../src/core/bridge/private";
 import { checkReviewHome, dbFile, readApi, reviewHome } from "../src/server/appData";
 import { startServer } from "../src/server/index";
@@ -87,6 +88,10 @@ describe("private runtime", () => {
     const path = repo.worktree("side");
     const server = await startServer({ home, bridge: runtime.bridge, trackerMs: 0 });
     try {
+      const external = await server.service.newReview({
+        path, title: "Wrong writer", base: "main", tip: "side", thread: parseThreadId("01234567-abcd-4321-a321-001122334455"),
+      });
+      expect(external).toMatchObject({ ok: false, error: { code: "invalid_action" } });
       const created = await server.service.createReview({ path, title: "Linked", base: "main", tip: "side", instructions: "" });
       expect(created.ok).toBe(true);
       await server.service.idle();

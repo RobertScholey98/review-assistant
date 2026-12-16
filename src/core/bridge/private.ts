@@ -70,6 +70,7 @@ export function createPrivateRuntime(options: Options) {
   const dir = join(home, "runtime");
   const state = join(dir, "userdata", "server-runtime.json");
   const entry = options.entry ?? fileURLToPath(new URL("runtime/dist/bin.mjs", packageRoot()));
+  const cli = fileURLToPath(new URL("bin/review.mjs", packageRoot()));
   const skill = fileURLToPath(new URL("skills/use-review/SKILL.md", packageRoot()));
   const node = process.execPath;
   if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = "1";
@@ -150,7 +151,8 @@ export function createPrivateRuntime(options: Options) {
         const effort = provider === "codex" ? "reasoningEffort=high" : "effort=high";
         args = ["start", "--provider", provider, "--model", model, "--option", effort, ...args.slice(1)];
         await register(cwd);
-        message += "\nSet REVIEW_RUNTIME=private on every review command. Read the bundled use-review instructions at " + JSON.stringify(skill) + " before starting.";
+        message += `\nRead the bundled use-review instructions at ${JSON.stringify(skill)} before starting.`;
+        message += `\nUse REVIEW_RUNTIME=private and node ${JSON.stringify(cli)} for every review command, even if another version is on PATH.`;
       }
       return await command(["thread", ...args], message, timeoutMs, cwd);
     } catch (e) {

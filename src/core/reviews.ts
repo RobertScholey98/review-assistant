@@ -634,7 +634,7 @@ export class Reviews {
     return threads.map(({ row, work, phase }) => ({
       n: row.n,
       scope: scopeOf(row),
-      ...(this.#bridge.activity && row.threadId ? { hasActivity: true } : {}),
+      ...(this.#bridge.activity ? { hasActivity: row.threadId !== null } : {}),
       thread: row.threadId,
       title: row.title,
       link: row.link,
@@ -912,6 +912,9 @@ export class Reviews {
 
   /** `review new`: an empty review, with the calling thread recorded as the one writing it. */
   async newReview(input: { title: string; base: string; tip: string; thread: ThreadId | null; path: string }): Promise<Result<NewReviewResult>> {
+    if (this.privateRuntime && input.thread !== null) {
+      return fail("invalid_action", "Use review handoff to start an independent writer. External thread ids cannot be attached to private reviews.");
+    }
     const prepared = await this.#prepare(input, true);
     if (!prepared.ok) return prepared;
     const review: ReviewSummary = { id: newReviewId(), projectId: prepared.data.project.id, title: prepared.data.title, base: input.base, tip: input.tip, createdAt: this.#at(), settledAt: null };
