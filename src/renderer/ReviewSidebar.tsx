@@ -1,4 +1,4 @@
-import { Bookmark, Eye, StickyNote, ChevronLeft, ChevronRight, LayoutDashboard, MessagesSquare, RefreshCw } from "lucide-react";
+import { Bookmark, Eye, StickyNote, Folders, ChevronRight, LayoutDashboard, MessagesSquare, RefreshCw } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { cn } from "cn";
 import { arrowFocus } from "./arrowFocus";
@@ -75,10 +75,10 @@ function InOrderSwitch({ path, inOrder, onInOrder }: { path: ReviewView["path"];
 }
 
 /**
- * Sync, above Overview: how many items are behind the code and changed files have no item, and one press that sends
+ * Sync, next to the list navigation: how many items are behind the code and changed files have no item, and one press that sends
  * the author a sync. It reads Syncing and is off while a sync is being sent or worked on, and is off while no checkout
  * has the tip out, and its hint says what the count is made of and what a press does, or why it is off. The window
- * starts no thread for it. A row that goes while it holds the focus hands it to Overview below.
+ * starts no thread for it. A row that goes while it holds the focus hands it to Overview.
  */
 function SyncRow({ review, onSync }: { review: ReviewView; onSync: () => Promise<boolean> }) {
   const why = useId();
@@ -164,7 +164,7 @@ function CommentsRow({ review, active, onComments }: { review: ReviewView; activ
     </SidebarMenuButton>
   );
   return (
-    <SidebarGroup className="py-1" data-comments-group>
+    <SidebarGroup className="bottom-0 z-sticky shrink-0 bg-app py-1" data-comments-group>
       <SidebarMenu>
         <SidebarMenuItem>
           {waiting > 0 ? (
@@ -274,7 +274,9 @@ export function ReviewPanel({
       const bounds = panel.getBoundingClientRect();
       const item = row.getBoundingClientRect();
       // Leave a neighbour visible after a long jump, without moving the list on every step.
-      if (item.top < bounds.top + (panel.querySelector("[data-current-group]")?.clientHeight ?? 0) || item.bottom > bounds.bottom) row.scrollIntoView({ block: "center" });
+      const top = bounds.top + (panel.querySelector("[data-current-group]")?.clientHeight ?? 0);
+      const bottom = bounds.bottom - (panel.querySelector("[data-comments-group]")?.clientHeight ?? 0);
+      if (item.top < top || item.bottom > bottom) panel.scrollTop += (item.top + item.bottom - top - bottom) / 2;
     });
     return () => cancelAnimationFrame(frame);
   }, [current, currentGroup, tab, open]);
@@ -284,14 +286,15 @@ export function ReviewPanel({
       <div className="grid shrink-0 gap-2 px-2 pb-2" data-review-panel-head>
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton tone="quiet" onClick={onHome} data-back>
-              <ChevronLeft aria-hidden />
-              <span>All reviews</span>
-            </SidebarMenuButton>
+            <Hint label="Browse all reviews in the sidebar" side="right">
+              <SidebarMenuButton tone="quiet" onClick={onHome} aria-label="All reviews" data-back>
+                <Folders aria-hidden />
+              </SidebarMenuButton>
+            </Hint>
           </SidebarMenuItem>
           {review !== null && <SyncRow review={review} onSync={onSync} />}
           <SidebarMenuItem>
-            <SidebarMenuButton isActive={overview} onClick={onOverview} data-overview>
+            <SidebarMenuButton isActive={overview} aria-current={overview ? "page" : undefined} onClick={onOverview} data-overview>
               <LayoutDashboard aria-hidden />
               <span>Overview</span>
             </SidebarMenuButton>
@@ -324,7 +327,7 @@ export function ReviewPanel({
         )}
       </div>
       <SidebarContent
-        className="animate-in pb-8 duration-200 fade-in-0 slide-in-from-right-3"
+        className="animate-in duration-200 fade-in-0 slide-in-from-right-3"
         data-sidebar-panel="review"
         onKeyDown={(e) => arrowFocus(e, "[data-item-row], [data-tree-file], [data-tree-dir], [data-chapter-label], [data-path-group-label], [data-comments-entry]")}
       >
@@ -412,7 +415,7 @@ export function ReviewPanel({
                                 size="tall"
                                 isActive={item.id === current}
                                 aria-current={item.id === current ? "true" : undefined}
-                                className="w-full scroll-mt-16 scroll-mb-1"
+                                className="w-full"
                                 onClick={() => onItem(item.id)}
                                 data-item-row={item.id}
                                 data-status={item.status}
@@ -444,9 +447,9 @@ export function ReviewPanel({
       </SidebarContent>
       {review && progress.total > 0 && (
         <div className="grid shrink-0 gap-1.5 px-4 py-2 text-xs tabular-nums" data-guide-progress>
-          <div className="flex flex-wrap items-center justify-between gap-x-2">
-            <span>{progress.position ? `Item ${progress.position} of ${progress.total}` : `${progress.total} ${progress.total === 1 ? "item" : "items"}`}</span>
-            <span className="font-medium">{review.tally.approved} approved</span>
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+            <span className="font-medium">{progress.position ? `Item ${progress.position} of ${progress.total}` : `${progress.total} ${progress.total === 1 ? "item" : "items"}`}</span>
+            {ready && <span className="text-fg-muted">{progress.seen} seen</span>}
           </div>
           <div ref={marks} className={progress.columns ? "guide-grid" : "flex h-3 items-center"} aria-hidden
             style={progress.columns ? { gridTemplateColumns: `repeat(${progress.columns}, minmax(0, 1fr))` } : undefined}>
@@ -454,7 +457,10 @@ export function ReviewPanel({
               <span key={item.id} className="guide-step" data-current={item.id === current} data-progress-state={parked.has(item.id) ? "held" : item.approval.state === "approved" ? "done" : read.has(item.id) ? "read" : "todo"} />
             ))}
           </div>
-          {ready && <span className="text-fg-muted">{progress.seen} seen · {progress.parked} parked</span>}
+          <div className="flex flex-wrap justify-between gap-x-2 text-fg-muted">
+            <span>{review.tally.approved} approved</span>
+            {ready && progress.parked > 0 && <span className="text-warning">{progress.parked} parked</span>}
+          </div>
         </div>
       )}
     </>

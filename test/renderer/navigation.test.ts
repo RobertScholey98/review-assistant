@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { NO_PREFS } from "../../src/core/prefs";
-import type { ItemId, ItemView, ReviewView } from "../../src/core/types";
+import type { ChapterN, ItemId, ItemView, ReviewView, ThreadN } from "../../src/core/types";
 import { catchUp, groupedFacts, statusFacts, AWAY_MS } from "../../src/renderer/navigation/notifications";
 import { overview, previous, readGuide, readRoute, reconcile, reviewPrefs, visit } from "../../src/renderer/navigation/state";
 import { availableTabs, readTabs } from "../../src/renderer/viewerTabs";
@@ -93,5 +93,83 @@ describe("global notifications", () => {
     expect(statusFacts(withReply)[0]?.target).toEqual({ page, chain: 7 });
     expect(statusFacts({ ...withReply, items: [] })[0]?.target.page).toEqual({ kind: "comments", filter: "waiting", at: 7 });
     expect(statusFacts({ ...withReply, review: { ...withReply.review, settledAt: "today" } })).toEqual([]);
+  });
+});
+
+describe("restoring an incomplete review", () => {
+  const start = visit(readRoute({ page, tabs: { active: 0, open: [diff] } }), { kind: "item", item: second }, false, 295);
+  const empty = { ...review, items: [], chapters: [], tally: { total: 0 } } as unknown as ReviewView;
+
+  it("preserves the page, code and history while published lists are incomplete", () => {
+    const partial = { ...empty, items: review.items.slice(0, 1), tally: { ...empty.tally, total: 2 } };
+    expect(reconcile(start, partial)).toBe(start);
+    expect(reconcile(start, { ...empty, chapters: [{ ready: true, n: 1 as ChapterN, title: "First", files: 0, blurb: "" }] })).toBe(start);
+    expect(reconcile(start, review)).toBe(start);
+    expect(previous(reconcile(start, review))).toMatchObject({ page, restored: { top: 295 }, tabs: start.tabs });
+  });
+
+  it("distinguishes an active writer from an old thread left open after generation", () => {
+    const generating: ReviewView = { ...empty, threads: [{
+      n: 1 as ThreadN, thread: null, title: "Write review", link: null, mode: "tip", branch: null, settles: false, work: null,
+      scope: { kind: "review", purpose: "generate" }, phase: { kind: "started" },
+    }] };
+    expect(reconcile(start, generating)).toBe(start);
+    const writer = { key: "1", title: "Writer", role: "writer", status: "running", pending: 0, at: "now" } as const;
+    expect(reconcile(start, { ...generating, sessions: [writer] })).toBe(start);
+    expect(reconcile(start, { ...generating, sessions: [{ ...writer, status: "completed" }] }))
+      .toEqual({ page: overview, tabs: start.tabs, back: [] });
+    expect(reconcile(start, empty).page).toEqual(overview);
+  });
+});
+
+describe("notification destinations", () => {
+  const clarify = { ...update, kind: "question", chain: 3, title: "Clarify the scope", detail: "Include existing trips?" };
+  const chain = {
+    n: 3, state: "waiting", anchor: { kind: "item", item: first },
+    entries: [{ seq: 2, at: "today" }], ask: { clarification: { question: 1, reply: 2 } },
+  };
+  const view = { ...review, privateRuntime: true, itemChains: [chain], attention: [clarify] } as unknown as ReviewView;
+
+  it("routes a clarification to the conversation's live anchor and never notifies twice", () => {
+    const rows = statusFacts(view);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ kind: "question", title: clarify.title, target: { page, chain: 3 } });
+    expect(groupedFacts(rows, [rows[0]!.key])).toEqual([]);
+    expect(statusFacts({ ...view, attention: [] })[0]).toMatchObject({ kind: "question", target: { page, chain: 3 } });
+    expect(statusFacts({ ...view, items: [] })[0]?.target).toEqual({ page: { kind: "comments", filter: "waiting", at: 3 } });
+    const whole = { ...view, chains: [{ ...chain, anchor: { kind: "review" } }], itemChains: [] } as unknown as ReviewView;
+    expect(statusFacts(whole)[0]?.target).toEqual({ page: overview, chain: 3 });
+  });
+
+  it("groups related fixes without discarding the item or merging different work destinations", () => {
+    expect(groupedFacts(facts, [])[0]?.target).toEqual({ page: { kind: "item", item: second } });
+    const targets = [{ kind: "agent" }, { kind: "session", key: "session-3" }, { kind: "release", operation: 9 }] as const;
+    const attention = targets.map((target, index) => ({ ...update, id: String(index), kind: "request" as const, target }));
+    const rows = statusFacts({ ...review, attention });
+    const [group] = groupedFacts([...rows, ...rows], []);
+    expect(group?.keys).toHaveLength(3);
+    expect(group?.choices?.map(row => row.target.work)).toEqual(targets);
+    expect(groupedFacts(rows, group?.keys.slice(1))[0]?.target).toEqual({ page: overview, work: targets[0] });
+    expect(groupedFacts(rows, group?.keys)).toEqual([]);
+  });
+
+  it("uses the actual file path for unmapped changes and prefers an affected item when available", () => {
+    const file = { ...update, kind: "changed", id: "file/a.ts/version", detail: "a.ts", item: undefined } as const;
+    const [unmapped, mapped, unknown] = statusFacts({
+      ...review, attention: [file, { ...file, item: second }, { ...file, detail: "absent.ts" }],
+    });
+    expect(unmapped?.target).toEqual({ page: overview, file: "a.ts" });
+    expect(mapped?.target).toEqual({ page: { kind: "item", item: second } });
+    expect(unknown?.target).toEqual({ page: overview, status: true });
+  });
+
+  it("keeps blocking questions first and directs failed tests separately from a stopped application", () => {
+    const updates = ["test/a", "service/3"].map(id => ({ ...update, kind: "test" as const, id }));
+    const task = { ...update, kind: "assignment", target: { kind: "assignment", id: 14 } } as const;
+    const rows = statusFacts({ ...view, attention: [...updates, task, ...view.attention!] });
+    const groups = groupedFacts(rows, []);
+    expect(groups.map(group => group.kind)).toEqual(["question", "assignment", "test"]);
+    expect(groups[1]?.target).toEqual({ page: overview, work: task.target });
+    expect(groups[2]?.choices?.map(row => row.target.verify)).toEqual(["tests", "application"]);
   });
 });

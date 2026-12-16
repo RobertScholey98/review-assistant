@@ -56,6 +56,17 @@ export function previous(at: Route): Route {
 }
 
 export function reconcile(at: Route, review: ReviewView): Route {
+  // A partial list is not evidence of removal. Replacing a restored page here
+  // also overwrites the saved address and loses the user's Back stack.
+  if (review.tally?.total > review.items.length) return at;
+  if (!review.items.length && !review.review.settledAt) {
+    const writers = review.sessions?.filter(s => s.role === "writer");
+    const generating = writers?.length
+      ? writers.some(s => s.pending || ["starting", "preparing", "running", "blocked"].includes(s.status))
+      : review.threads.some(t => t.scope.kind === "review" && t.scope.purpose === "generate" &&
+          (t.phase.kind === "starting" || t.phase.kind === "started"));
+    if (generating || review.chapters?.some(chapter => chapter.ready)) return at;
+  }
   const ids = new Set(review.items.map((i) => i.id));
   const valid = (p: Page) => p.kind !== "item" || ids.has(p.item);
   const back = at.back.filter((s) => valid(s.page));
