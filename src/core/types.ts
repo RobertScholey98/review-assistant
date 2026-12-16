@@ -1158,6 +1158,8 @@ export type ReviewListing = ReviewSummary & {
 };
 
 export type ReviewView = {
+  /** Returned to the window that approved and advanced. Never restored into a different workspace. */
+  readonly justApproved?: { readonly item: ItemId; readonly expected: string };
   readonly guide?: import("./planning/types").ReviewGuide;
   readonly privateRuntime?: boolean;
   readonly sessions?: readonly ReviewSession[];
@@ -1259,8 +1261,8 @@ export type ItemView = {
 // ---- what the user does ----
 
 export type UserAction =
-  | { readonly kind: "approve"; readonly item: ItemId; readonly expected?: string; readonly confirmed?: string }
-  | { readonly kind: "unapprove"; readonly item: ItemId; readonly expected?: string }
+  | { readonly kind: "approve"; readonly item: ItemId; readonly expected?: string; readonly confirmed?: string; readonly advance?: true }
+  | { readonly kind: "unapprove"; readonly item: ItemId; readonly expected?: string; readonly restore?: true }
   /** Tries a start that failed again, with the same message. */
   | { readonly kind: "retry_start"; readonly thread: ThreadN }
   | { readonly kind: "close_thread"; readonly thread: ThreadN }

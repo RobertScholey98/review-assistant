@@ -7475,6 +7475,37 @@ describe("private learning and completion through the window", () => {
     return { id, ctx: isolated, respond, url, seen, about };
   }
 
+  it("can reverse an approval shortcut once, including its automatic question resolution", async () => {
+    const { id, ctx, respond, url, about, seen } = await privateExample();
+    await good(ui(ctx, "POST", url + "/conversation", { about, seen, text: "What does b contain?", access: "read-only" }));
+    await respond("The constant b is now 20.");
+    const before = await itemView(ctx, id, about.item);
+    const approval = { kind: "approve", item: before.id, expected: before.decisionToken, advance: true } as const;
+    const approved = await act(ctx, id, approval);
+    expect(approved.itemChains[0]?.state).toBe("approved");
+    expect(approved.justApproved?.item).toBe(before.id);
+    expect((await view(ctx, id)).justApproved).toBeUndefined();
+    const reverse = { kind: "unapprove", ...approved.justApproved!, restore: true } as const;
+    const restored = await act(ctx, id, reverse);
+    expect(restored.items.find(i => i.id === before.id)?.approval.state).toBe("none");
+    expect(restored.itemChains[0]?.state).toBe(before.chains[0]?.state);
+    expect((await refused(ctx, id, reverse)).code).toBe("invalid_action");
+    expect((await itemView(ctx, id, about.item)).chains[0]?.entries).toEqual(before.chains[0]?.entries);
+  });
+
+  it("won't reverse the approval after a new message in the conversation it settled", async () => {
+    const { id, ctx, respond, url, about, seen } = await privateExample();
+    const { chain } = await good(ui<{ chain: ChainN }>(ctx, "POST", url + "/conversation", { about, seen, text: "What is b?", access: "read-only" }));
+    await respond("20");
+    const before = await itemView(ctx, id, about.item);
+    const approved = await act(ctx, id, { kind: "approve", item: before.id, expected: before.decisionToken, advance: true });
+    await good(ui(ctx, "POST", url + "/conversation", { chain, text: "And the other exports?", access: "read-only" }));
+    expect((await refused(ctx, id, { kind: "unapprove", ...approved.justApproved, restore: true })).code).toBe("invalid_action");
+    const result = await itemView(ctx, id, about.item);
+    expect(result.approval.state).toBe("approved");
+    expect(result.chains[0]?.entries.at(-1)?.text).toBe("And the other exports?");
+  });
+
   it("keeps a clarification open across approval, finish and restart until explicitly dismissed", async () => {
     const { id, ctx, respond, url, about, seen } = await privateExample();
     const { chain } = await good(ui<import("../src/core/learning/conversation").Said>(ctx, "POST", url + "/conversation", {

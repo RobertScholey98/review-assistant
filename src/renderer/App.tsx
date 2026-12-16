@@ -116,6 +116,9 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   }, [rawNotice]);
 
   const reviewId = nav.kind === "review" ? nav.id : null;
+  useEffect(() => {
+    setNotice(current => current?.review && current.review !== reviewId ? null : current);
+  }, [reviewId]);
   const current = useRef<ReviewId | null>(null);
   current.current = reviewId;
   const loaded = useRef(false);
@@ -386,7 +389,8 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   );
   // A notice's action is taken once, and the notice goes with it.
   const privateMode = about?.privateRuntime ?? reviews?.some((r) => r.activity !== undefined);
-  const notice = rawNotice && privateMode ? privateNotice(rawNotice) : rawNotice;
+  const localNotice = rawNotice?.review && rawNotice.review !== reviewId ? null : rawNotice;
+  const notice = localNotice && privateMode ? privateNotice(localNotice) : localNotice;
   const action = notice?.action;
   const noticeAction =
     action === undefined

@@ -28,7 +28,7 @@ import { useFilePositions, usePassages } from "./navigation/positions";
 import { reconcile, reviewPrefs, visit, type Route } from "./navigation/state";
 import type { ReviewMemory } from "./navigation/storage";
 import { useCatchUp, type Notifications } from "./navigation/useNotifications";
-import { failedTitle, type Notice } from "./notice";
+import { approvalDetail, failedTitle, type Notice } from "./notice";
 import { WriterSettings } from "./planning/WriterSettings";
 import { Overview } from "./Overview";
 import { ReadingContext, useReviewReading } from "./readingState";
@@ -316,6 +316,10 @@ export function ReviewWorkspace({
       const result = await api.act(reviewId, request);
       if (!mounted.current) return result.ok ? result.data : null;
       if (!result.ok) {
+        if (result.error.code === "invalid_action" && (request.kind === "approve" || request.kind === "unapprove")) {
+          setViewTurn(n => n + 1);
+          setItemTurn(n => n + 1);
+        }
         showNotice({ title: failedTitle(action), detail: result.error.message });
         return null;
       }
@@ -444,12 +448,25 @@ export function ReviewWorkspace({
     if (shown === null || approving.current) return;
     const turn = pageTurn.current;
     approving.current = true;
-    const after = shown.approval.state === "approved" ? view : await send({ kind: "approve", item: shown.id });
+    const already = shown.approval.state === "approved";
+    const after = already ? view : await send({ kind: "approve", item: shown.id, ...(view?.privateRuntime && { advance: true }) });
     approving.current = false;
-    if (after === null || turn !== pageTurn.current || displayed.current?.id !== shown.id) return;
+    if (!mounted.current || after === null || turn !== pageTurn.current || displayed.current?.id !== shown.id) return;
+    const receipt = after.justApproved;
+    if (!already && receipt && receipt.item === shown.id) {
+      const undo = async () => {
+        if (!mounted.current) return;
+        const restored = await send({ kind: "unapprove", ...receipt, restore: true });
+        if (mounted.current && restored) onPage({ kind: "item", item: receipt.item });
+      };
+      showNotice({
+        review: reviewId, title: "Approved · " + plainProse(shown.content.title), tone: "success",
+        detail: approvalDetail(after, receipt.item), ms: 8000, action: { label: "Undo", run: () => void undo() },
+      });
+    }
     const next = nextUnreviewed(walkOrder(after.items, after.path, prefs.inOrder), shown.id);
     onPage(next === null ? { kind: "overview" } : { kind: "item", item: next.id });
-  }, [shown, view, send, onPage, prefs.inOrder]);
+  }, [shown, view, send, onPage, prefs.inOrder, showNotice, reviewId]);
   const setInOrder = useCallback((inOrder: boolean) => savePrefs({ inOrder }), [savePrefs]);
   const setFold = useCallback((fold: FoldId, open: boolean) => savePrefs({ folds: FOLD_SECTIONS.filter((id) => (id === fold ? open : prefs.folds.includes(id))) }), [savePrefs, prefs.folds]);
 
@@ -828,7 +845,10 @@ export function ReviewWorkspace({
               onDiffPrefs={(diff) => savePrefs({ diff })}
               onItem={go}
               onChain={(item, n) => { if (maximised) maximise(false); openChain(item, n); }}
-              onApproveItem={(item, expected) => act({ kind: "approve", item, expected })}
+              onApproveItem={async (item, expected) => {
+                // send shows a specific error on refusal. Cancelling the question dialog is a normal exit.
+                await send({ kind: "approve", item, expected });
+              }}
               onConflict={() => { refreshView(); refreshItem(); }}
               onSaved={() => { setViewTurn((v) => v + 1); setItemTurn((i) => i + 1); }}
             />

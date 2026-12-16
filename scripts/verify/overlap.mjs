@@ -147,6 +147,20 @@ try {
   if (!(await page.locator('[data-item-row="stalled-jobs"]').isVisible()))
     await click("[data-chapter-label],[data-path-group-label]");
   await click('[data-item-row="stalled-jobs"]');
+  await wait('[data-item-page="stalled-jobs"] h1');
+  await page.locator("[data-page-scroll]").focus();
+  await page.keyboard.press("a");
+  await wait('[data-item-page="attempt-window"] h1');
+  await wait("[data-toast-action]");
+  check("The keyboard approval names the affected coverage and offers undo",
+    [await approvals(), (await coverage(target)).selection, (await page.locator("[data-toast-action]").innerText()),
+      await page.getByText("1 of 2 changes approved in the linked file.", { exact: true }).isVisible()],
+    [["approved", "none"], [0], "Undo", true]);
+  await shot("keyboard", "After advancing, Undo identifies the previous item and the single credited change");
+  await click("[data-toast-action]");
+  await wait('[data-item-page="stalled-jobs"] h1');
+  check("Undo returns to the item and withdraws only its new coverage",
+    [await approvals(), (await coverage(target)).selection], [["none", "none"], []]);
   await click("[data-guide-pin]");
   await click("[data-diff-open]");
   await wait('[data-approve-block="1"]');
@@ -234,11 +248,38 @@ try {
   await wait("[data-decision-check]");
   check("The open question is shown before approval", (await page.locator("[data-decision-check]").innerText()).includes("Should notifications"), true);
   await shot("question", "Approval from a shared change still brings the writer’s question to the reviewer");
+  await page.keyboard.press("Escape");
+  await page.locator("[data-decision-check]").waitFor({ state: "hidden" });
+  check("Deferring a writer question leaves the file and item alone without a save error",
+    [await approvals(), (await coverage(target)).selection, await page.getByText(/save that decision/i).count()],
+    [["none", "none"], [], 0]);
+  await click('[data-approve-item="attempt-window"]');
   await click("[data-confirm-approval]");
   await eventually(async () => (await approvals())[1] === "approved");
   await wait('[data-approve-block="0"][aria-pressed=true]');
   check("Approval through the annotation leaves its neighbour open", await approvals(), ["none", "approved"]);
   check("Only the shared block is covered", (await coverage(target)).selection, [0]);
+  const oneClick = async () => {
+    const first = (await view()).items[0];
+    const result = await client.act(id, { kind: "approve", item: first.id, expected: first.decisionToken, advance: true });
+    assert.equal(result.justApproved?.item, first.id);
+    return { kind: "unapprove", ...result.justApproved, restore: true };
+  };
+  await client.act(id, await oneClick());
+  check("Undo keeps coverage credited to the neighbouring item",
+    [await approvals(), (await coverage(target)).selection], [["none", "approved"], [0]]);
+  const delayed = await oneClick();
+  await wait(button(1, false));
+  await click(button(1, false));
+  await wait(button(1, true));
+  await assert.rejects(() => client.act(id, delayed), /invalid_action/);
+  check("Quick undo will not overwrite a later decision on the file",
+    [await approvals(), (await coverage(target)).approved], [["approved", "approved"], true]);
+  const both = await view();
+  await client.act(id, { kind: "unapprove", item: both.items[0].id, expected: both.items[0].decisionToken });
+  await click(button(1, true));
+  await wait(button(1, false));
+  await eventually(async () => (await coverage(target)).covered === 1);
   await expand();
   await shot("second", "The second behaviour was approved at the shared change. The first remains open.");
   await click('[data-approve-item="stalled-jobs"]');

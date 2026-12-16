@@ -252,8 +252,11 @@ export function Viewer({
   const carry = previous && previous !== "plain" && !positions.current.has(positionKey)
     ? positions.current.get(JSON.stringify([...comparison, previous]))?.[1]
     : undefined;
-  // A rewrite or behaviour approval can change verified annotations without moving Git.
-  const evidence = threadN === null ? review.items.map((i) => [i.id, i.updatedAt, i.approval.state]) : null;
+  // A reopened item looks unapproved again but carries a new decision token.
+  // Don't reuse the original annotation, or reload the file for unrelated approvals.
+  const subjects = file && new Set(file.items);
+  const evidence = threadN === null ? review.items.filter(i => !subjects || subjects.has(i.id))
+    .map(i => [i.id, i.decisionToken, i.updatedAt, i.approval.state]) : null;
   const key = path === null ? null : JSON.stringify([...comparison, full, attempt, evidence]);
   const result = (key === null ? undefined : kept.current.get(key)) ?? (loaded !== null && loaded.key === key ? loaded.result : null);
   useLayoutEffect(() => {

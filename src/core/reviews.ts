@@ -18,6 +18,7 @@ import type { LearnAction, LearnN, LearnStart, LearnView, PrivateSessions, Words
 import { Chains } from "./chains";
 import { locateEvidence } from "./evidence";
 import { Coverage, decisionToken } from "./coverage";
+import { beforeApproval, type ApprovalUndo } from "./decisions/undo";
 import { inspectHistory, reverseChange } from "./history/inspection";
 import { scanImpacts } from "./history/impacts";
 import type { ChangeHistory, HistoryQuery } from "./history/types";
@@ -292,6 +293,7 @@ export class Reviews {
   readonly #starting = new Set<string>();
   /** The last of the user's actions, or a delete, still running or waiting on each review, which the next one waits for. A `check` is never among them. */
   readonly #acting = new Map<ReviewId, Promise<unknown>>();
+  readonly #recentApprovals = new Map<ReviewId, ApprovalUndo>();
   /** The folder T3 last took a start from, by project, so the next start goes there first. */
   readonly #t3Folders = new Map<ProjectId, string>();
   /** The news of a settle still to send to the threads it closed and to its Ask threads, which bring back cancels. */
@@ -2017,15 +2019,20 @@ export class Reviews {
    * runs at once and waits in no queue, and a slow git never keeps a write waiting behind it.
    */
   async act(id: ReviewId, action: UserAction): Promise<Result<ReviewView>> {
-    const run = async (): Promise<Result<null>> => {
+    const run = async () => {
       const found = this.#found(id);
       return found === null ? this.#missing(id) : this.#act(found.review, found.project, action);
     };
     const done = await (action.kind === "check" ? run() : this.#inTurn(id, run));
-    return done.ok ? this.view(id) : done;
+    if (!done.ok) return done;
+    const view = await this.view(id);
+    if (!view.ok || !done.data) return view;
+    const { item, expected } = done.data;
+    return view.data.items.some(i => i.id === item && i.decisionToken === expected && i.approval.state === "approved")
+      ? ok({ ...view.data, justApproved: { item, expected } }) : view;
   }
 
-  async #act(review: ReviewSummary, project: ProjectRow, action: UserAction): Promise<Result<null>> {
+  async #act(review: ReviewSummary, project: ProjectRow, action: UserAction): Promise<Result<null | ApprovalUndo>> {
     const id = review.id;
     const threadRow = (n: ThreadN): ThreadRow | null => this.#store.thread(id, n);
     const noThread = (n: ThreadN) => fail("not_found", `review ${id} has no thread ${n}`);
@@ -2076,6 +2083,8 @@ export class Reviews {
           }
         }
         const at = this.#at();
+        const restore = action.advance && this.privateRuntime
+          ? beforeApproval(this.#store, id, comparison, evidence.decision, evidence.files, questions, at) : null;
         this.#store.transaction(() => {
           this.#store.setVerdict(id, action.item, rev, at);
           this.#store.decisions.record(id, comparison, at, { ...evidence.decision, ...(action.confirmed && { confirmed: action.confirmed }) });
@@ -2086,8 +2095,11 @@ export class Reviews {
             if (t.item === action.item && t.state !== "closed") this.#store.updateThread(id, t.n, { state: "closed", closedAt: at });
           }
         });
+        const undo = restore?.(decisionToken(live, row, this.#store.decisions.sequence(id, "item", row.id))!) ?? null;
+        for (const [reviewId, previous] of this.#recentApprovals) if (previous.expires < Date.now()) this.#recentApprovals.delete(reviewId);
+        if (undo) this.#recentApprovals.set(id, undo);
         this.#changed(id);
-        return ok(null);
+        return ok(undo);
       }
       case "unapprove": {
         if (this.privateRuntime || action.expected !== undefined) {
@@ -2099,7 +2111,15 @@ export class Reviews {
             return fail("invalid_action", "This decision or the code has changed. Check the current item before reopening it.");
           }
         }
-        const previous = this.#store.decisions.latest(id, "item").get(action.item);
+        if (action.restore) {
+          const undo = this.#recentApprovals.get(id);
+          if (!undo || undo.item !== action.item || undo.expected !== action.expected || !this.#store.transaction(() => undo.restore(this.#at())))
+            return fail("invalid_action", "The quick undo is no longer available. Open the item to check the latest decisions. Nothing was changed.");
+          this.#recentApprovals.delete(id);
+          this.#changed(id);
+          return ok(null);
+        }
+        const previous = this.#store.decisions.item(id, action.item);
         this.#store.transaction(() => {
           this.#store.clearVerdict(id, action.item);
           if (previous) this.#store.decisions.record(id, previous.comparison, this.#at(), {
@@ -2323,6 +2343,7 @@ export class Reviews {
       const unused = this.#store.transaction(() => {
         const mine = named(this.#store.revisionContents(id));
         this.#store.deleteReview(id);
+        this.#recentApprovals.delete(id);
         const kept = named(this.#store.revisionContents(null));
         const gone = [...mine].filter((hash) => !kept.has(hash));
         for (const hash of gone) this.#store.deleteBlob(hash);

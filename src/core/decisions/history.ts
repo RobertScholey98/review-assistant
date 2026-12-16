@@ -73,6 +73,12 @@ export class DecisionHistory {
     return row && JSON.parse(String(row.record_json));
   }
 
+  item(id: ReviewId, item: ItemId): Recorded<ItemDecision> | undefined {
+    const row = this.#db.prepare(`SELECT record_json FROM review_decision
+      WHERE review_id = ? AND scope = 'item' AND subject = ? ORDER BY seq DESC LIMIT 1`).get(id, item);
+    return row && JSON.parse(String(row.record_json));
+  }
+
   /** The row order also disambiguates a revoke followed by another approval of identical code. */
   sequence(id: ReviewId, kind: "item" | "file", subject: string): number {
     const row = this.#db.prepare("SELECT MAX(seq) AS seq FROM review_decision WHERE review_id = ? AND scope = ? AND subject = ?")
