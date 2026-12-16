@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs } from "@/components/ui/tabs";
+import { Truncate } from "@/components/ui/truncate";
 import { Hint } from "@/components/ui/tooltip";
 import type { ReviewView } from "../../core/types";
 import type { Blocker, Completion, VerificationAction } from "../../core/verification/types";
@@ -24,9 +25,9 @@ export function VerifyTrigger({ review, onOpen }: { review: ReviewView; onOpen: 
   ]);
   return (
     <Hint label={hint} side="left">
-      <Button variant="ghost" onClick={() => onOpen(tab)} aria-label="Run and verify" aria-description={hint} data-verification>
+      <Button variant="ghost" onClick={() => onOpen(tab)} aria-label="Run and verify" aria-description={hint} aria-haspopup="dialog" data-verification>
         {running || review.service?.state.kind === "starting" ? <Spinner /> : warning ? <CircleAlert aria-hidden className="text-warning" /> : <ListChecks aria-hidden />}
-        <span className="hidden xl:inline">{label}</span>
+        {label}
       </Button>
     </Hint>
   );
@@ -111,7 +112,8 @@ function ReviewChecks({ review, api, initial, route, onClose, onVisit, onRefresh
   }, [load, state]);
   const data = state?.verification;
   const issue = data?.checkout.reason;
-  const changed = !!state?.head && (review.git.kind !== "ok" || review.git.tipSha !== state.head);
+  const changed = !!state?.head && (review.git.kind !== "ok" || review.git.tipSha !== state.head ||
+    (data && data.target.head !== state.head));
   useEffect(() => {
     if (changed) onRefresh();
   }, [changed, onRefresh]);
@@ -122,29 +124,32 @@ function ReviewChecks({ review, api, initial, route, onClose, onVisit, onRefresh
   };
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent size="form" data-verify data-no-dive>
+      <DialogContent size="page" className="max-w-sheet" data-verify data-no-dive>
         <DialogHeader heading="Run and verify">
           <Hint side="bottom" label="Check the latest revision">
             <Button aria-label="Refresh checks" size="icon" variant="ghost" disabled={busy} data-refresh-checks
               onClick={() => { setError(""); if (changed) onRefresh(); void load(); }}>{checking ? <Spinner /> : <RefreshCw aria-hidden />}</Button>
           </Hint>
         </DialogHeader>
-        <DialogDescription className="flex shrink-0 flex-wrap items-center gap-2 px-4 pt-3 text-xs text-fg-muted">
-          <span className="font-medium text-fg wrap-anywhere">{review.project.name}</span>
-          <span className="font-mono wrap-anywhere">{review.review.tip}</span>
-          {state?.head && <span className="font-mono">{state.head.slice(0, 8)}</span>}
+        <DialogDescription className="flex shrink-0 items-center gap-2 px-4 pt-3 text-xs text-fg-muted">
+          <Truncate className="font-medium text-fg">{review.project.name}</Truncate>
+          <span aria-hidden>·</span>
+          <Truncate className="font-mono">{review.review.tip}</Truncate>
+          {state?.head && !changed && <Hint label={state.head} side="bottom">
+            <span tabIndex={0} className="shrink-0 font-mono focus-visible:outline-2 focus-visible:outline-ring" aria-label={"Reviewed commit " + state.head}>@ {state.head.slice(0, 8)}</span>
+          </Hint>}
         </DialogDescription>
         <div className="flex h-10 shrink-0 items-center border-b border-border px-3">
           <Tabs<RunTab> value={tab} onValueChange={(next) => {
             select(undefined);
             setTab(next);
-            if (next === "finish") void load();
+            void load();
           }} itemData="verify-tab" aria-label="Run and verify"
             tabs={[{ value: "application", label: "Application" }, { value: "tests", label: "Tests" }, { value: "finish", label: "Finish" }]} />
         </div>
-        <DialogBody key={tab} data-verify-page={tab} className="min-w-0 gap-3">
+        <DialogBody key={tab} data-verify-page={tab} className="min-w-0 content-start gap-3 wrap-anywhere">
           {error && <p role="alert" className="text-danger wrap-anywhere">{error}</p>}
-          {changed && <p role="status" className="text-warning">The comparison changed. Refresh checks to verify the current revision.</p>}
+          {changed && <p role="status" className="text-warning">The comparison changed. Use Refresh checks to load the new revision.</p>}
           {!state ? (!error && <p className="flex items-center gap-2 text-fg-muted"><Spinner />Checking this revision…</p>) :
             changed ? null :
             tab === "finish" ? <Finish api={api} review={id} state={state} visit={inspect} busy={checking}
@@ -152,12 +157,12 @@ function ReviewChecks({ review, api, initial, route, onClose, onVisit, onRefresh
               suggest={() => state.token && void load({ kind: "suggest", token: state.token })}
               finish={() => state.token && void load({ kind: "finish", token: state.token })} /> :
             !data ? <p className="text-fg-muted" data-test-state={tab === "tests" ? "Unknown" : undefined}>
-              {tab === "tests" && "Test status unknown. "}Check out the reviewed branch locally to run commands on it.
+              {tab === "tests" && "Test status unknown. "}Check out {review.review.tip} locally, then use Refresh checks.
             </p> : (
               <>
                 {issue && <p role="alert" className="text-warning wrap-anywhere">{issue}</p>}
                 {data.checkout.kind === "ok" && !!data.checkout.revision.uncommitted && (
-                  <p className="text-warning">Local edits will be included. A clean run is required to finish this review.</p>
+                  <p className="text-warning">Commands include local edits. Run tests from a clean checkout to finish.</p>
                 )}
                 {tab === "tests" ? <TestCommands initial={plan} blockers={state.readiness.blockers} data={data} execute={execute} busy={busy} />
                   : <ServiceCommands data={data} route={route} execute={execute} busy={busy} />}
