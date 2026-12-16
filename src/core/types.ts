@@ -243,6 +243,7 @@ export type AddedSection =
 
 /** Everything an item says. `I` is how its images are named: file names in a working copy, stored blobs in the window. */
 export type ItemContent<I> = {
+  readonly route?: string;
   readonly chapter: ChapterN;
   readonly title: string;
   /** True when a user of the reviewed app would see the change; false for what is under the hood. */
@@ -388,6 +389,7 @@ export type PrStanding = "ok" | "missing" | "warned";
 
 /** A working copy's `review.json`. */
 export type ReviewManifest = {
+  readonly guide?: import("./planning/types").ReviewGuide;
   readonly format: 1;
   readonly review: ReviewId;
   readonly title: string;
@@ -420,7 +422,9 @@ export type SendResult =
   | { readonly kind: "gone"; readonly error: string }
   | { readonly kind: "failed"; readonly error: string };
 
+export type AgentChoice = { provider: "codex" | "claudeAgent"; model: string; effort: "low" | "medium" | "high"; access?: "read-only" | "ask" | "write" };
 export type StartInput = {
+  readonly agent?: AgentChoice;
   /** A folder inside the T3 project. The CLI runs there and names the project as `.`, so no path reaches a command line. */
   readonly cwd: string;
   readonly title: string;
@@ -910,7 +914,7 @@ export type ListedChain = Pick<ChainView, "n" | "anchor" | "state" | "entries"> 
 export type ChangedFor = { readonly chain: ChainN; readonly item: { readonly id: ItemId; readonly title: string } | null };
 
 /** The user's first words in a new chain, and what the chain is about. */
-export type ChainFrom = { readonly about: ChainAnchor; readonly text: string };
+export type ChainFrom = { readonly about: ChainAnchor; readonly text: string; readonly seen?: { tip: string; base: string | null } };
 
 // ---- rounds ----
 
@@ -1057,6 +1061,10 @@ export type ReviewListing = ReviewSummary & {
 };
 
 export type ReviewView = {
+  readonly guide?: import("./planning/types").ReviewGuide;
+  readonly impacts?: readonly import("./history/types").Impact[];
+  readonly ownership?: "mine" | "peer";
+  readonly agent?: AgentChoice;
   readonly coordination?: import("./coordination/types").CoordinationView;
   readonly attention?: readonly {
     id: string; title: string; detail: string; item?: ItemId; at: string;
@@ -1184,6 +1192,15 @@ export type UserAction =
   | { readonly kind: "send_tighten" };
 
 /** The New review dialog: a review the app creates empty and hands to a new T3 thread to write. */
+export type PlannedReview = {
+  input: import("./planning/types").PlanInput;
+  token: string;
+  choice: import("./planning/types").PlanChoice;
+  title: string;
+  ownership: "mine" | "peer";
+  agent?: AgentChoice;
+};
+
 export type NewReviewInput = {
   /** A folder inside the repo, which must be a T3 project. */
   readonly path: string;

@@ -31,6 +31,11 @@ export type Api = {
   reviews(): Promise<Result<ReviewListing[]>>;
   /** Makes an empty review and starts the T3 thread that writes it. */
   activity(id: ReviewId, thread: ThreadN): Promise<Result<SessionActivity>>;
+  inspectPlan(input: import("../core/planning/types").PlanInput): Promise<Result<import("../core/planning/types").Plan>>;
+  createPlan(input: import("../core/types").PlannedReview): Promise<Result<{ readonly review: ReviewId }>>;
+  history(id: ReviewId, query: import("../core/history/types").HistoryQuery): Promise<Result<import("../core/history/types").ChangeHistory>>;
+  revert(id: ReviewId, input: { path: string; commit: string; token: string }): Promise<Result<{ sha: string }>>;
+  reassess(id: ReviewId, token: string, reopen: readonly ItemId[]): Promise<Result<null>>;
   newReview(input: NewReviewInput): Promise<Result<{ readonly review: ReviewId }>>;
   view(id: ReviewId): Promise<Result<ReviewView>>;
   item(id: ReviewId, item: ItemId): Promise<Result<ItemView>>;
@@ -154,6 +159,11 @@ export function createApi(token: string): Api {
   return {
     reviews: () => call("GET", "/v1/ui/reviews"),
     activity: (id, thread) => call("GET", `/v1/ui/reviews/${id}/threads/${thread}/activity`),
+    inspectPlan: (input) => call("POST", "/v1/ui/plans", input),
+    createPlan: (input) => call("POST", "/v1/ui/plans/create", input),
+    history: (id, query) => call("POST", `/v1/ui/reviews/${id}/history`, query),
+    revert: (id, input) => call("POST", `/v1/ui/reviews/${id}/history/revert`, input),
+    reassess: (id, token, reopen) => call("POST", `/v1/ui/reviews/${id}/impacts`, { token, reopen }),
     newReview: (input) => call("POST", "/v1/ui/reviews", input),
     view: (id) => call("GET", `/v1/ui/reviews/${id}`),
     item: (id, item) => call("GET", `/v1/ui/reviews/${id}/items/${item}`),
