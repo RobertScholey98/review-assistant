@@ -2,6 +2,7 @@ import { ArrowRight, Bookmark, StickyNote } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { ItemListing } from "../../core/types";
 import { plainProse } from "../../core/voice";
+import { reminderStatus } from "../Reminder";
 import { useReading } from "../readingState";
 import { ImpactButton } from "../history/Impacts";
 import { Effects, FileHistory, type Progress } from "./Changes";
@@ -66,7 +67,7 @@ export function ReviewWork({ progress: p }: { progress: Progress }) {
 }
 
 export function ReadingList({ progress: p, items }: { progress: Progress; items: readonly ItemListing[] }) {
-  const { read, parked, notes } = useReading();
+  const { read, parked, reminders, notes } = useReading();
   const remaining = items.filter((i) => i.approval.state !== "approved");
   const flagged = items.filter((i) => parked.has(i.id) || notes.has(i.id) || i.approval.state === "stale");
   return <>
@@ -80,6 +81,9 @@ export function ReadingList({ progress: p, items }: { progress: Progress; items:
             {i.approval.state === "stale" && <span className="text-warning">Changed since approval</span>}
           </span>
           {plainProse(i.title)}
+          {reminders.has(i.id) && <span className="block font-normal whitespace-pre-wrap text-fg-muted" data-status-reminder>
+            {reminderStatus(reminders.get(i.id)!, p.review)}{reminders.get(i.id)!.text && " · " + reminders.get(i.id)!.text}
+          </span>}
           {notes.has(i.id) && <span className="block font-normal whitespace-pre-wrap text-fg-muted">{notes.get(i.id)}</span>}
         </span>
         <ArrowRight aria-hidden />

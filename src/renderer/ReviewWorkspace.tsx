@@ -670,6 +670,11 @@ export function ReviewWorkspace({
           act={act}
           onPrevious={before === undefined ? null : () => go(before.id)}
           key={shown.id}
+          onConversation={(n) => {
+            const chain = view.itemChains.find((c) => c.n === n);
+            if (chain?.gone) onPage({ kind: "comments", filter: "all", at: n });
+            else openChain(chain && chain.anchor.kind !== "review" ? chain.anchor.item : null, n);
+          }}
           onNext={advance}
           checkpoint={boundary}
           nextTitle={after === undefined ? null : plainProse(after.title)}

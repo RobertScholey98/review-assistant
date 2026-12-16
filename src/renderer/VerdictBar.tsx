@@ -6,8 +6,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { BlockedHint, Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import { cn } from "cn";
-import type { ItemView, ReviewView } from "../core/types";
+import type { ChainN, ItemView, ReviewView } from "../core/types";
 import { plainProse } from "../core/voice";
+import { ReminderBar } from "./Reminder";
 import { useReading } from "./readingState";
 import type { Act } from "./Threads";
 
@@ -19,7 +20,7 @@ function Action({ label, shortcut, onClick, pressed, children }: { label: string
   );
 }
 
-export function VerdictBar({ review, item, act, onPrevious, onNext, checkpoint, nextTitle, onComment, onLearn, column }: {
+export function VerdictBar({ review, item, act, onPrevious, onNext, checkpoint, nextTitle, onComment, onLearn, onConversation, column }: {
   review: ReviewView;
   item: ItemView;
   act: Act;
@@ -29,6 +30,7 @@ export function VerdictBar({ review, item, act, onPrevious, onNext, checkpoint, 
   nextTitle: string | null;
   onComment: () => void;
   onLearn: () => void;
+  onConversation?: (chain: ChainN) => void;
   column: Pick<ComponentProps<"div">, "className" | "style">;
 }) {
   const approved = item.approval.state === "approved";
@@ -41,6 +43,9 @@ export function VerdictBar({ review, item, act, onPrevious, onNext, checkpoint, 
   const note = notes.get(item.id);
   return (
     <div className="@container shrink-0 border-t border-border bg-card px-3 py-3" data-verdict-bar>
+      {held && <div className={cn("mx-auto max-w-sheet min-w-0", column.className)} style={column.style}>
+        <ReminderBar item={item} review={review} onConversation={onConversation} />
+      </div>}
       <div className={cn("mx-auto flex max-w-sheet min-w-0 flex-wrap items-center gap-1", column.className)} style={column.style}>
         <Button variant="ghost" size="icon-xs" aria-label="Previous item" disabled={!onPrevious} onClick={onPrevious ?? undefined} data-previous>
           <ArrowLeft aria-hidden />

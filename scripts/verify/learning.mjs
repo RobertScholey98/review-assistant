@@ -18,6 +18,7 @@ for (const key of Object.keys(process.env)) if (key.startsWith("GIT_")) delete p
 process.env.GIT_CONFIG_GLOBAL = join(temp, "gitconfig");
 process.env.GIT_CONFIG_NOSYSTEM = "1";
 
+const reminder = "Check with the fleet owner before signing off.";
 const note = "Remember to ask the dispatch team about rural routes.";
 const suggested = "How does the upper bound work?";
 const free = "What happens at exactly five minutes?";
@@ -88,7 +89,7 @@ async function delivery(purpose, required, answer) {
   const has = (value) => run.message.includes(value);
   const observed = {
     purpose, access: run.agent?.access, worktreeRequested: run.worktree !== null,
-    requiredTextPresent: required.every(has), containsPrivateNote: has("rural routes"),
+    requiredTextPresent: required.every(has), containsPrivateNote: has("rural routes") || has(reminder),
     containsLearnMaterial: privateLearning.some(has), simulatedAnswer: !writer,
   };
   observations.push(observed);
@@ -115,6 +116,14 @@ async function noteAndPark() {
   at("Park the item and save a private note from selected text");
   await click('[data-verdict-bar] [aria-label="Park for later"]');
   await wait('[data-verdict-bar] [aria-label="Unpark"][aria-pressed=true]');
+  await click("[data-reminder-open]");
+  await click("[data-reminder-reason]");
+  await click('[data-reason="ask"]');
+  await find("[data-reminder-form] textarea").fill(reminder);
+  await shot("reminder", "Optional context for a parked question before contacting someone");
+  await click("[data-reminder-save]");
+  await hidden("[data-reminder-form]");
+  await find("[data-parked-reminder]").getByText(reminder, { exact: false }).waitFor();
   await selectInSummary(page, selection);
   await click("[data-pill-note]");
   await find("[data-private-note] textarea").fill(note);
@@ -188,6 +197,7 @@ async function learn() {
   const parked = find("[data-review-status] button").filter({ hasText: note });
   await parked.waitFor();
   check("Review status keeps the item parked with its personal note", await parked.getByText(/Parked\s*Private note/).isVisible(), true);
+  check("A private question stays attached after reopening the review", await parked.locator("[data-status-reminder]").innerText(), "Ask someone · " + reminder);
   await shot("parked", "The parked item, selected passage and saved reminder after reload");
   await parked.click();
   await hidden("[data-review-status]");
@@ -399,7 +409,7 @@ async function rounds(text, diff, promoted) {
     agentView.rounds?.chains.map((chain) => [chain.n, chain.entries.map((e) => e.text)]),
     [[diff.n, [diff.question, diff.answer, change]]]);
   check("The writer cannot read later requests or unrelated private content",
-    [later, note, ...privateLearning, text.question, text.answer, promoted].some((s) => context.includes(s)), false);
+    [later, note, reminder, ...privateLearning, text.question, text.answer, promoted].some((s) => context.includes(s)), false);
   await dismissNotice();
   await click("[data-rounds-menu]");
   await wait('[data-underway-round="1"]');

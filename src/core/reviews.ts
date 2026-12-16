@@ -1337,6 +1337,9 @@ export class Reviews {
       if (!found) return this.#missing(id);
       if (mark.kind !== "file") {
         if (this.#store.item(id, mark.item) === null) return fail("not_found", "This item is no longer in the review.");
+        if (mark.kind === "park" && mark.reminder?.chain !== undefined && !this.#store.chain(id, mark.reminder.chain)) {
+          return fail("not_found", "Choose a conversation from this review.");
+        }
         this.#store.mark(id, mark);
         if (mark.kind === "park") this.#emit({ kind: "review", review: id });
         return ok(mark);

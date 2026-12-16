@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import type { ItemId, ReviewId, ReviewView, WorkspaceMark } from "../core/types";
+import type { ItemId, Reminder, ReviewId, ReviewView, WorkspaceMark } from "../core/types";
 import type { Api } from "./api";
 import type { Notice } from "./notice";
 
@@ -8,6 +8,7 @@ type Reading = {
   ready: boolean;
   read: Set<ItemId>;
   parked: Set<ItemId>;
+  reminders: Map<ItemId, Reminder>;
   notes: Map<ItemId, string>;
   decisions: Map<string, FileMark>;
   save: (mark: WorkspaceMark) => Promise<boolean>;
@@ -70,11 +71,14 @@ export function useReviewReading(api: Api, id: ReviewId, item: ItemId | undefine
   }, [api, id, notify]);
   const ready = marks !== null;
   const reading = useMemo(() => {
-    const result: Reading = { ready, read: new Set(), parked: new Set(), notes: new Map(), decisions: new Map(), save };
+    const result: Reading = { ready, read: new Set(), parked: new Set(), reminders: new Map(), notes: new Map(), decisions: new Map(), save };
     for (const mark of marks?.values() ?? []) {
       if (mark.kind === "file") result.decisions.set(mark.path, mark);
       else if (mark.kind === "note") { if (mark.value) result.notes.set(mark.item, mark.value); }
-      else if (mark.value) (mark.kind === "park" ? result.parked : result.read).add(mark.item);
+      else if (mark.value && mark.kind === "park") {
+        result.parked.add(mark.item);
+        if (mark.reminder) result.reminders.set(mark.item, mark.reminder);
+      } else if (mark.value) result.read.add(mark.item);
     }
     return result;
   }, [ready, marks, save]);

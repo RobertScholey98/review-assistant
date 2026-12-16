@@ -961,6 +961,15 @@ describe("a review whose words need tightening", () => {
     await good(ui(ctx, "POST", url, note));
     expect((await bad(agent(ctx, "GET", url))).status).toBe(401);
     expect(JSON.stringify(await view(ctx, id))).not.toContain(note.value);
+    const park = { kind: "park", item: note.item, value: true, reminder: { reason: "ask", text: "Check a customer report before approving" } };
+    await good(ui(ctx, "POST", url, park));
+    expect(await good(ui(ctx, "GET", url))).toEqual(expect.arrayContaining([park]));
+    expect(JSON.stringify(await view(ctx, id))).not.toContain(park.reminder.text);
+    await bad(agent(ctx, "POST", url, park));
+    await bad(ui(ctx, "POST", url, { ...park, reminder: { ...park.reminder, text: "a".repeat(2001) } }));
+    await bad(ui(ctx, "POST", url, { ...park, reminder: { ...park.reminder, chain: 12 } }));
+    await bad(ui(ctx, "POST", url, { ...park, reminder: { ...park.reminder, reason: "feedback", chain: 12 } }));
+    await good(ui(ctx, "POST", url, { kind: "park", item: note.item, value: false }));
     expect((await bad(ui(ctx, "POST", url, { ...note, item: "absent" }))).status).toBe(404);
     const read = () => good(ui<FileDiff>(ctx, "GET", `/v1/ui/reviews/${id}/diff?path=src%2Fapp.ts&context=file`));
     const before = await read();

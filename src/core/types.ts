@@ -538,9 +538,17 @@ export type EditorFiles = {
   readonly files: readonly string[];
 };
 
+/** Only the reviewer's private workspace can read a reminder. Linking a message never posts to it. */
+export type Reminder = {
+  readonly reason: "ask" | "waiting" | "later" | "feedback";
+  readonly text: string;
+  readonly chain?: ChainN;
+};
+
 /** Personal reading state, available only through the window's API. */
 export type WorkspaceMark =
-  | { kind: "read" | "park"; item: ItemId; value: boolean }
+  | { kind: "read"; item: ItemId; value: boolean }
+  | { kind: "park"; item: ItemId; value: boolean; reminder?: Reminder }
   | { kind: "note"; item: ItemId; value: string }
   | { kind: "file"; path: string; fingerprint: string; value: "all" | number[] };
 

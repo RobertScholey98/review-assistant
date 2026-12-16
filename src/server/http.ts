@@ -79,15 +79,19 @@ const verificationRequest = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("stop_service"), run }),
   z.strictObject({ kind: z.literal("restart_service"), ...planRun, run }),
 ]);
+const chainN = zBranded(z.number(), parseChainN, "chain number");
+const reminder = z.strictObject({
+  reason: z.enum(["ask", "waiting", "later", "feedback"]), text: z.string().trim().max(2000), chain: chainN.optional(),
+}).refine((value) => value.chain === undefined || value.reason === "feedback", "Only feedback can reference a conversation.");
 const workspaceMark = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.enum(["read", "park"]), item: itemId, value: z.boolean() }),
+  z.strictObject({ kind: z.literal("read"), item: itemId, value: z.boolean() }),
+  z.strictObject({ kind: z.literal("park"), item: itemId, value: z.boolean(), reminder: reminder.optional() }),
   z.strictObject({ kind: z.literal("note"), item: itemId, value: z.string().max(16000) }),
   z.strictObject({ kind: z.literal("file"), path: z.string().min(1).max(4096), fingerprint: z.string().regex(/^[a-f0-9]{64}$/), value: z.union([z.literal("all"), z.array(z.number().int().nonnegative()).max(50000)]) }),
 ]);
 const blobHash = zBranded(z.string(), parseBlobHash, "image hash");
 const threadN = zBranded(z.number(), parseThreadN, "thread number");
 const diveN = zBranded(z.number(), parseDiveN, "dive number");
-const chainN = zBranded(z.number(), parseChainN, "chain number");
 const assignment = z.number().int().positive();
 const resolutionText = z.string().trim().min(1).max(8000);
 const coordinationAction = z.discriminatedUnion("kind", [
