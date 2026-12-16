@@ -47,6 +47,46 @@ function fixture() {
 }
 
 describe("evidence-backed coverage", () => {
+  it("reuses evidence across a large migration while decisions, documents and individual blobs change", async () => {
+    const { history } = fixture();
+    const files = Array.from({ length: 1204 }, (_, i) => ({ ...file, path: "src/screen-" + i + ".ts" }));
+    const items = files.map(({ path }) => ({
+      row: { id: path as ItemId, revision: 1, hash: path },
+      content: { title: path, summary: "", files: [path], excerpts: [{ file: path, before: "old", after: "new", caption: path }] },
+    }));
+    const git = { kind: "ok", baseSha: "from", mergeBase: "from", tipSha: "to" } as const;
+    const tipBlobs = new Map(files.map(f => [f.path, "b" + f.path]));
+    const live = { git, files, baseBlobs: new Map(files.map(f => [f.path, "a" + f.path])), tipBlobs };
+    const reads: string[] = [];
+    const reader = new Git();
+    reader.diffBatch = async () => new Map();
+    reader.diff = async (_root, _from, _to, path) => {
+      reads.push(path);
+      if (tipBlobs.get(path) === "unavailable") throw Error("read failed");
+      return "@@ -1 +1 @@\n-old\n+" + (tipBlobs.get(path) === "changed" ? "moved" : "new") + "\n";
+    };
+    const coverage = new Coverage(reader, history);
+    const readAll = () => coverage.files("demo", review, live, items, []);
+    const first = files[0]!;
+    expect([...(await readAll()).values()].every(f => f.total === 1 && !f.unmapped)).toBe(true);
+    expect(reads.splice(0)).toHaveLength(files.length);
+    expect((await readAll()).get(first.path)?.gaps).toEqual([]);
+    expect(reads).toHaveLength(0);
+    const proof = await coverage.proof("demo", live, first);
+    history.record(review, git, "now", coverage.manual(proof, "all")!);
+    items[0]!.row.hash = "different";
+    items[0]!.content.excerpts[0]!.after = "unrelated";
+    expect((await readAll()).get(first.path)).toMatchObject({ approved: true, unmapped: true, gaps: [0] });
+    tipBlobs.set(first.path, "changed");
+    expect((await readAll()).get(first.path)).toMatchObject({ approved: false, changed: true, covered: 0 });
+    const other = files[1]!.path;
+    tipBlobs.set(other, "unavailable");
+    expect((await readAll()).get(other)?.total).toBeNull();
+    expect((await readAll()).get(other)?.total).toBeNull();
+    expect(reads.filter(p => p === other)).toHaveLength(2);
+    expect(reads.every(p => p === other || p === first.path)).toBe(true);
+  });
+
   it("unions overlapping excerpts once, preserves a gap and keeps behaviour decisions independent of file undo", async () => {
     const { repo, history, coverage } = fixture();
     const live = await read(repo);

@@ -16,12 +16,12 @@ const TEXT_MAX_BYTES = 1024 * 1024;
 
 type Run = { readonly code: number | null; readonly stdout: string; readonly stderr: string };
 
-function run(cwd: string, args: readonly string[]): Promise<Run> {
+function run(cwd: string, args: readonly string[], maxBuffer = MAX_BUFFER): Promise<Run> {
   return new Promise((done) => {
     execFile(
       "git",
       ["-c", "core.quotepath=off", ...args],
-      { cwd, timeout: TIMEOUT_MS, maxBuffer: MAX_BUFFER, windowsHide: true, encoding: "utf8", env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" } },
+      { cwd, timeout: TIMEOUT_MS, maxBuffer, windowsHide: true, encoding: "utf8", env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" } },
       (error, stdout, stderr) => {
         if (error === null) return done({ code: 0, stdout, stderr });
         const code = typeof (error as { code?: unknown }).code === "number" ? ((error as { code: number }).code) : null;
@@ -261,6 +261,34 @@ export class Git {
       if (out.code !== 0) throw new Error(firstLine(out.stderr) || "git diff failed");
       return /^@@ /m.test(out.stdout) ? out.stdout : null;
     });
+  }
+
+  /** Prime a group of ordinary text comparisons. Fall back to the individual reader for
+   * quoted paths, renames, mode changes, large responses and anything Git can't confirm.
+   * A line of source always has a context/add/delete prefix, even if it looks like a header. */
+  async diffBatch(
+    repo: string, from: string, to: string, files: readonly FileChange[],
+    before: ReadonlyMap<string, string>, after: ReadonlyMap<string, string>,
+  ): Promise<Map<string, string>> {
+    const texts = new Map<string, string>();
+    const paths = files.filter(f => !f.from && !f.binary && f.oldMode === undefined && f.newMode === undefined
+      && !/[\x00-\x1f\x7f"\\]/.test(f.path)).map(f => f.path);
+    if (paths.length < 2) return texts;
+    const out = await run(repo, ["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv",
+      "--no-renames", "--full-index", "--src-prefix=a/", "--dst-prefix=b/", "--unified=" + MAX_BUFFER,
+      from, to, "--", ...paths], 8 * 1024 * 1024);
+    if (out.code !== 0) return texts;
+    const headers = new Map(paths.map(p => ["diff --git a/" + p + " b/" + p, p]));
+    const same = (raw: string, oid: string | undefined) => oid === undefined ? /^0+$/.test(raw) : raw === oid;
+    for (const patch of out.stdout.split(/(?<=\n)(?=diff --git )/)) {
+      const header = patch.slice(0, patch.indexOf("\n"));
+      const path = headers.get(header);
+      if (path === undefined) continue;
+      const index = /\nindex ([a-f0-9]+)\.\.([a-f0-9]+)(?: \d+)?\n/.exec(patch);
+      if (!index || !same(index[1]!, before.get(path)) || !same(index[2]!, after.get(path))) continue;
+      if (patch.includes("\n@@ ")) texts.set(path, patch);
+    }
+    return texts;
   }
 
   /** Inspect a committed file without materialising a binary, following a symlink or reading the checkout. */
