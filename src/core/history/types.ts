@@ -42,13 +42,19 @@ export type ChangeHistory = {
   files: readonly FileChange[];
   diff: FileDiff | null;
   /** Only a preview of a known, reversible commit can return a confirmation token. */
-  revert?: { reason: string } | { token: string };
+  revert?: { reason: string } | {
+    token: string;
+    /** Newest first. Commits made after the selected one, which the inverse keeps as they are. */
+    later?: readonly { sha: string; subject: string }[];
+  };
 };
 
 export type ConsumerGroup = {
   reason: string;
   files: readonly string[];
   items: readonly { id: ItemId; title: string }[];
+  /** The unchanged files that pass the import on, nearest the consumer first. Absent for a direct import. */
+  via?: readonly string[];
 };
 export type Impact = {
   /** Identity of the pair of file versions across unrelated commits. */
@@ -58,5 +64,14 @@ export type Impact = {
   since: string;
   current: string;
   groups: readonly ConsumerGroup[];
+  /** Set when the same import found this file at the approval and finds `path` now. */
+  previousPath?: string;
   incomplete?: boolean;
+  /** Why the scan is incomplete, ready to show. */
+  notes?: readonly string[];
+};
+export type ImpactScan = {
+  impacts: readonly Impact[];
+  /** Also says why nothing was found when part of the scan couldn't be done. Empty for a complete scan. */
+  notes: readonly string[];
 };
