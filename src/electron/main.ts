@@ -3,11 +3,12 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { solidColours } from "../core/design";
 import { packageRoot } from "../core/packageRoot";
 import { installSkill, SKILL_NAME } from "../core/skillInstall";
 import { OPENABLE, type Openable, type SkillHost } from "../core/about";
-import type { AppSettings } from "../core/prefs";
+import { DEFAULT_SETTINGS, type AppSettings } from "../core/prefs";
+import { windowColours } from "../renderer/appearance/reviewTheme";
+import { chosenTheme, nativeThemeSource, type AppearanceSettings } from "../renderer/appearance/themeChoice";
 import { reviewHome } from "../server/appData";
 import { startServer, type RunningServer } from "../server/index";
 import { createUpdater } from "./updater";
@@ -27,7 +28,9 @@ const HEADER_HEIGHT = 48;
 const OVERLAY_HEIGHT = HEADER_HEIGHT - 8;
 const MAC = process.platform === "darwin";
 const TRAFFIC_LIGHT_RADIUS = 7;
-const theme = () => solidColours(nativeTheme.shouldUseDarkColors ? "dark" : "light");
+/** The settings the window is drawn in, as the page has them, so the native frame takes the same colours. */
+let appearance: AppearanceSettings = DEFAULT_SETTINGS;
+const theme = () => windowColours(chosenTheme(appearance), nativeTheme.shouldUseDarkColors ? "dark" : "light");
 const overlay = () => ({ color: theme()["app"], symbolColor: theme()["fg"], height: OVERLAY_HEIGHT });
 const titleBar = (): Pick<BrowserWindowConstructorOptions, "titleBarStyle" | "titleBarOverlay" | "trafficLightPosition"> =>
   MAC
@@ -85,6 +88,12 @@ async function run(): Promise<void> {
   if (MAC) app.dock?.setIcon(icon);
   Menu.setApplicationMenu(null);
 
+  const paintFrame = () => {
+    if (window === null || window.isDestroyed()) return;
+    if (!MAC) window.setTitleBarOverlay(overlay());
+    window.setBackgroundColor(theme()["app"] ?? "#000000");
+  };
+
   let server: RunningServer;
   let settings: AppSettings | null = null;
   try {
@@ -96,10 +105,12 @@ async function run(): Promise<void> {
     };
     const updates = createUpdater();
     // The theme the user picks is the native one, so the page's prefers-color-scheme and the title bar overlay follow it,
-    // the same way they follow the OS.
+    // the same way they follow the OS. A palette can change with no change of native theme, so the frame is painted here too.
     const onSettings = (next: AppSettings) => {
       settings = next;
-      nativeTheme.themeSource = next.theme;
+      appearance = next;
+      nativeTheme.themeSource = nativeThemeSource(next);
+      paintFrame();
       updates.setAutoDownload(next.autoUpdate);
     };
     server = await startServer({ home, updates, pickFolder, skill: skill ?? undefined, onSettings });
@@ -137,11 +148,8 @@ async function run(): Promise<void> {
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   const shown = window;
-  // The page follows prefers-color-scheme, which is the same setting, so the overlay needs no word from the renderer.
-  nativeTheme.on("updated", () => {
-    if (!MAC) shown.setTitleBarOverlay(overlay());
-    shown.setBackgroundColor(theme()["app"] ?? "#000000");
-  });
+  // The page follows prefers-color-scheme, which is the same setting, so the frame needs no word from the renderer.
+  nativeTheme.on("updated", paintFrame);
   const contents = window.webContents;
 
   /**

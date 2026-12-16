@@ -102,27 +102,19 @@ export function onlyAppearance(theme: ThemeDefinition): ThemeAppearance | null {
   return getThemeColorsForAppearance(theme, other) === null ? theme.appearance : null;
 }
 
+/** Every solid token for one appearance, in a theme or in Review Assistant's own colours for null. */
+export function windowColours(theme: ThemeDefinition | null, appearance: ThemeAppearance): Readonly<Record<string, string>> {
+  const own = solidColours(appearance);
+  return theme === null ? own : { ...own, ...reviewThemeColours(getThemeColorsForAppearance(theme, appearance) ?? theme.colors) };
+}
+
 /** CSS that puts a theme over design.css, light and dark switching on the same media query. It holds only colours computed here. */
 export function reviewThemeCss(theme: ThemeDefinition): string {
   const only = onlyAppearance(theme);
   const block = (appearance: ThemeAppearance) => {
-    const tokens = { ...solidColours(appearance), ...reviewThemeColours(getThemeColorsForAppearance(theme, appearance) ?? theme.colors) };
-    const lines = Object.entries(tokens).map(([name, value]) => `  --${name}: ${value};`);
+    const lines = Object.entries(windowColours(theme, appearance)).map(([name, value]) => `  --${name}: ${value};`);
     return [":root {", ...lines, `  color-scheme: ${appearance};`, "}"].join("\n");
   };
   if (only !== null) return `${block(only)}\n`;
   return `${block("light")}\n@media (prefers-color-scheme: dark) {\n${block("dark")}\n}\n`;
-}
-
-let sheet: CSSStyleSheet | null = null;
-
-/** Paints the window in a theme, or in Review Assistant's own colours for null. Calling it again replaces the last one. */
-export function applyReviewTheme(theme: ThemeDefinition | null): void {
-  // An adopted sheet comes after every sheet in the document, so it wins over design.css at the same specificity.
-  if (sheet === null) {
-    if (theme === null) return;
-    sheet = new CSSStyleSheet();
-    document.adoptedStyleSheets.push(sheet);
-  }
-  sheet.replaceSync(theme === null ? "" : reviewThemeCss(theme));
 }

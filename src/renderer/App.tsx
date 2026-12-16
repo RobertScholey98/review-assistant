@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { Toast, ToastStack } from "@/components/ui/toast";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -7,6 +7,8 @@ import type { AppUpdateState } from "../core/appUpdate";
 import { applyPrefs, NO_PREFS, type UiPrefs, type UiPrefsPatch } from "../core/prefs";
 import type { Result, ReviewId, ReviewListing, ReviewSummary } from "../core/types";
 import type { Api } from "./api";
+import { applyReviewTheme } from "./appearance/applyReviewTheme";
+import { chosenTheme } from "./appearance/themeChoice";
 import { SETTLED_TITLE, takeCommentDrafts } from "./chainDrafts";
 import { ENDED_TITLE, takeDrafts } from "./diveDrafts";
 import { HomeOverview } from "./Home";
@@ -64,6 +66,9 @@ export function App({ api }: { api: Api }) {
     },
     [api],
   );
+  const theme = prefs === null ? null : chosenTheme(prefs.settings);
+  // Before the paint, so the window never shows one frame in the colours it is leaving.
+  useLayoutEffect(() => applyReviewTheme(theme), [theme]);
   return prefs === null ? null : <Window api={api} prefs={prefs} savePrefs={savePrefs} />;
 }
 

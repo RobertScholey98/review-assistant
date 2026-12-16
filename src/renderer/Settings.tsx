@@ -1,5 +1,5 @@
-import { ArrowUpRight, Bell, Bot, FolderOpen, Keyboard, Palette, RefreshCw, type LucideIcon } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { ArrowUpRight, Bell, Bot, FolderOpen, Keyboard, Palette, RefreshCw, RotateCcw, Upload, type LucideIcon } from "lucide-react";
+import { useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
@@ -9,7 +9,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { openFolderPath, type AppAbout, type Openable } from "../core/about";
 import type { AppUpdateState } from "../core/appUpdate";
-import type { AppSettings, NotifyChoice, UiPrefs, UiPrefsPatch } from "../core/prefs";
+import type { AppSettings, NotifyChoice, PaletteChoice, UiPrefs, UiPrefsPatch } from "../core/prefs";
+import { onlyAppearance, ThemeFileError } from "./appearance/reviewTheme";
+import { chosenTheme, paletteNames, readThemeFile } from "./appearance/themeChoice";
 import { useNow } from "./time";
 import { updateMove, updateStatus } from "./Update";
 
@@ -57,10 +59,42 @@ const path = (p: string) => (
   </p>
 );
 
-function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAbout | null, onSkill: () => void, skillNote: string | null, updates: Updates): readonly Page[] {
+/** Picks a theme file. The input is emptied each time, so the same file can be picked again once it is fixed. */
+function ImportTheme({ onFile }: { onFile: (file: File) => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  return (
+    <>
+      <input
+        ref={input}
+        type="file"
+        accept=".json,application/json"
+        hidden
+        aria-label="Theme file"
+        onChange={(e) => {
+          const file = e.currentTarget.files?.[0];
+          e.currentTarget.value = "";
+          if (file !== undefined) onFile(file);
+        }}
+        data-theme-file
+      />
+      <Button onClick={() => input.current?.click()} data-theme-import>
+        <Upload data-icon="inline-start" aria-hidden />
+        Import
+      </Button>
+    </>
+  );
+}
+
+/** The last theme import: why it failed, or null, and the two moves on it. */
+type Theming = { readonly failure: string | null; readonly onFile: (file: File) => void; readonly onReset: () => void };
+
+function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAbout | null, onSkill: () => void, skillNote: string | null, updates: Updates, theming: Theming): readonly Page[] {
   const s = prefs.settings;
   const setting = <K extends keyof AppSettings>(name: K, value: AppSettings[K]) => save({ settings: { [name]: value } });
   const move = updateMove(updates.state);
+  const theme = chosenTheme(s);
+  const only = theme === null ? null : onlyAppearance(theme);
+  const palettes = paletteNames(s.customTheme);
   return [
     {
       id: "general",
@@ -98,7 +132,7 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
         {
           id: "theme",
           title: "Theme",
-          description: "Light or dark for the whole app. System follows your OS.",
+          description: only === null ? "Light or dark for the whole app. System follows your OS." : `${theme?.label} is ${only} only, so the app stays ${only}. Your choice here holds again with other colours.`,
           control: (
             <Segmented
               aria-label="Theme"
@@ -112,6 +146,46 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
                 { value: "dark", label: "Dark" },
               ]}
             />
+          ),
+        },
+        {
+          id: "palette",
+          title: "Colours",
+          description: "The colours the app is drawn in.",
+          control: (
+            <Select value={theme === null ? "review" : s.palette} onValueChange={(v) => v !== null && setting("palette", v as PaletteChoice)} items={palettes}>
+              <SelectTrigger aria-label="Colours" data-setting-control="palette">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent align="end">
+                {Object.entries(palettes).map(([id, name]) => (
+                  <SelectItem key={id} value={id} data-palette={id}>
+                    {name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          ),
+        },
+        {
+          id: "themeImport",
+          title: "T3 Code theme file",
+          description: "Import a theme's JSON file. Only its colours are used, and it replaces the one you imported before.",
+          detail: theming.failure !== null && (
+            <p role="alert" className="pt-1 text-sm text-danger" data-theme-failure>
+              {theming.failure}
+            </p>
+          ),
+          control: (
+            <>
+              {(s.palette !== "review" || s.customTheme !== null) && (
+                <Button onClick={theming.onReset} data-theme-reset>
+                  <RotateCcw data-icon="inline-start" aria-hidden />
+                  Reset colours
+                </Button>
+              )}
+              <ImportTheme onFile={theming.onFile} />
+            </>
           ),
         },
         {
@@ -286,8 +360,24 @@ export function SettingsDialog({
 }) {
   const [pageId, setPageId] = useState<PageId>("general");
   const [skillNote, setSkillNote] = useState<string | null>(null);
+  const [themeFailure, setThemeFailure] = useState<string | null>(null);
+  const importTheme = async (file: File) => {
+    try {
+      const customTheme = await readThemeFile(file);
+      setThemeFailure(null);
+      save({ settings: { palette: "custom", customTheme } });
+    } catch (e) {
+      if (!(e instanceof ThemeFileError)) throw e;
+      setThemeFailure(e.message);
+    }
+  };
+  // Back to Review Assistant's own colours, without the imported theme. Light or dark stays as the user chose it.
+  const resetTheme = () => {
+    setThemeFailure(null);
+    save({ settings: { palette: "review", customTheme: null } });
+  };
   const now = useNow();
-  const all = pages(prefs, save, about, () => void onSkill().then((note) => note !== null && setSkillNote(note)), skillNote, { state: update, now, onCheck, onDownload, onInstall });
+  const all = pages(prefs, save, about, () => void onSkill().then((note) => note !== null && setSkillNote(note)), skillNote, { state: update, now, onCheck, onDownload, onInstall }, { failure: themeFailure, onFile: (file) => void importTheme(file), onReset: resetTheme });
   const page = all.find((p) => p.id === pageId) ?? all[0]!;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
