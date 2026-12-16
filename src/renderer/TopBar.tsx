@@ -1,4 +1,4 @@
-import { Activity, ArrowLeft, ArrowRight, ChevronRight, GitCompareArrows } from "lucide-react";
+import { Activity, ArrowLeft, ArrowRightToLine, ChevronRight, GitCompareArrows } from "lucide-react";
 import { useContext, useRef, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Count } from "@/components/ui/count";
@@ -8,6 +8,7 @@ import { Truncate } from "@/components/ui/truncate";
 import type { Tally } from "../core/types";
 import { GlobalActions, ReviewSwitcher, WindowControls } from "./navigation/Controls";
 import { plainLabel } from "./navigation/copy";
+import { backShortcut } from "./navigation/keys";
 import { Mark } from "./Mark";
 import { Meter, tallyText } from "./Meter";
 
@@ -88,9 +89,9 @@ export function ReviewBar({
           </Button>
         </BlockedHint>
       ) : (
-        <Hint label={backHint} shortcut="Alt+←" side="right">
-          <Button variant="ghost" size="icon-xs" aria-label="Back" aria-description={backHint} aria-keyshortcuts="Alt+ArrowLeft" onClick={onBack} data-page-back>
-            <ArrowLeft aria-hidden />
+        <Hint label={backHint} shortcut={backShortcut} side="right">
+          <Button variant="ghost" size={back ? "xs" : "icon-xs"} aria-label="Back" data-return={!!back || undefined} aria-description={backHint} aria-keyshortcuts="Alt+ArrowLeft" onClick={onBack} data-page-back>
+            <ArrowLeft aria-hidden />{back && <span>Back</span>}
           </Button>
         </Hint>
       )}
@@ -147,13 +148,13 @@ export function ReviewBar({
         {onNext === null ? (
           <BlockedHint label={NEXT_UNREVIEWED.none} side="left">
             <Button variant="ghost" size="icon-xs" disabled aria-label="Next unreviewed" data-next-unreviewed>
-              <ArrowRight aria-hidden />
+              <ArrowRightToLine aria-hidden />
             </Button>
           </BlockedHint>
         ) : (
           <Hint label={NEXT_UNREVIEWED.hint} shortcut="N" side="left">
-            <Button variant="ghost" size="icon-xs" onClick={onNext} aria-label="Next unreviewed" data-next-unreviewed>
-              <ArrowRight aria-hidden />
+            <Button variant="ghost" size="icon-xs" onClick={onNext} aria-keyshortcuts="N" aria-label="Next unreviewed" data-next-unreviewed>
+              <ArrowRightToLine aria-hidden />
             </Button>
           </Hint>
         )}

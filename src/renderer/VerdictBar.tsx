@@ -9,6 +9,7 @@ import type { ChainN, ItemView, ReviewView } from "../core/types";
 import { plainLabel } from "./navigation/copy";
 import { NoteDialog } from "./feedback/Promotion";
 import type { Context as NoteHost } from "./feedback/conversation";
+import { useBusy } from "./hooks";
 import { ReminderBar } from "./Reminder";
 import { useReading } from "./readingState";
 import type { Act } from "./Threads";
@@ -41,6 +42,7 @@ export function VerdictBar({ review, noteHost, item, act, onPrevious, onNext, ch
   const settled = review.review.settledAt !== null;
   const ApprovalHint = settled ? BlockedHint : Hint;
   const { notes, parked, save } = useReading();
+  const [deciding, decide] = useBusy();
   const [draft, setDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const held = parked.has(item.id);
@@ -74,17 +76,21 @@ export function VerdictBar({ review, noteHost, item, act, onPrevious, onNext, ch
           </div>
           <div className="ml-auto flex min-w-0 items-center gap-2" data-verdict-decisions>
             <ApprovalHint side="top" label={settled ? "This review is settled. Bring it back to change your verdict." : approved ? "Take back approval" : "Approve this item and stay here"} data-verdict-settled={settled || undefined}>
-              <Button variant="outline" aria-label={approved ? "Undo approval" : "Approve item"} aria-pressed={approved} disabled={settled}
-                onClick={() => void act({ kind: approved ? "unapprove" : "approve", item: item.id, expected: item.decisionToken })}
+              <Button variant="outline" aria-label={approved ? "Undo approval" : "Approve item"} aria-pressed={approved} disabled={settled} aria-busy={deciding || undefined}
+                onKeyDown={event => { if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault(); }}
+                onClick={event => {
+                  if (deciding || event.detail > 1) return;
+                  void decide(() => act({ kind: approved ? "unapprove" : "approve", item: item.id, expected: item.decisionToken }));
+                }}
                 {...(approved ? { "data-approved": "" } : { "data-approve": "" })}>
                 <Check aria-hidden />
                 {approved ? "Approved" : "Approve item"}
               </Button>
             </ApprovalHint>
             <Hint label={nextHint} side="top" shortcut="J">
-              <Button className="min-w-0 shrink" variant="accent" onClick={onNext} aria-keyshortcuts="J" data-next>
+              <Button className="min-w-0 shrink" variant="accent" onClick={onNext} aria-keyshortcuts="J" aria-description="Continue without approving" data-next>
                 <span className="line-clamp-2 min-w-0 wrap-anywhere" data-next-title>
-                  {checkpoint ? checkpointLabel : "Next"}{destination && " · " + destination}
+                  <span className="font-semibold">{checkpoint ? checkpointLabel : "Next"}</span>{destination && " · " + destination}
                 </span>
                 <ArrowRight aria-hidden />
               </Button>

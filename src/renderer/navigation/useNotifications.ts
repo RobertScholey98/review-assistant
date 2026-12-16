@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReviewId, ReviewListing, ReviewView } from "../../core/types";
 import type { Api } from "../api";
 import { catchUp, groupedFacts, statusFacts, type Fact, type Group } from "./notifications";
@@ -75,12 +75,12 @@ export function useNotifications(api: Api, store: NavigationStore, reviews: read
     memory.flush();
     setRows((old) => new Map(old));
   };
-  const inbox = (reviews ?? []).flatMap((review) => {
+  const inbox = useMemo(() => (reviews ?? []).flatMap((review) => {
     const row = rows.get(review.id);
     if (!row || review.settledAt !== null) return [];
     const groups = groupedFacts(row.facts, row.memory.fields.dismissed);
     return groups.length ? [{ review, groups }] : [];
-  });
+  }), [reviews, rows]);
   return { open, show, inbox, pending, failed, dismiss, changed, receive };
 }
 

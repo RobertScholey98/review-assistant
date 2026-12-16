@@ -4,14 +4,16 @@ import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { Popover, PopoverContent, PopoverHeader, PopoverTrigger } from "@/components/ui/popover";
 import { Hint } from "@/components/ui/tooltip";
+import { backShortcut, previousPaneShortcut, settingsShortcut, sidebarShortcut } from "./keys";
 
 // Order is independent of DOM nesting. The decision bar is inside the reading pane.
 const panes = [
-  ["[data-topbar]", "[data-review-title]", "[data-review-switcher]"],
+  ["[data-topbar]", "[data-page-back][data-return]", "[data-review-title]", "[data-review-switcher]"],
   ["[data-slot=toast-stack]", "[data-toast-action]", "[data-toast-close]"],
   [
     "[data-slot=sidebar][data-state=expanded]",
     "[data-item-row][aria-current]", "[data-comments-entry][aria-current]", "[data-review-row][data-active]",
+    "[data-tree-file][aria-pressed=true]", "[data-sidebar-tab=files][aria-pressed=true]",
     "[data-current-group] button", "[data-overview]", "[data-home-row]",
   ],
   ["[data-home]", "[data-card-open]", "[data-home-retry]", "[data-new-review]"],
@@ -26,7 +28,7 @@ function cyclePanes(reverse: boolean) {
     if (!pane?.getClientRects().length) return [];
     for (const target of targets) {
       const control = pane.querySelector<HTMLElement>(target);
-      if (control?.getClientRects().length) return [{ pane, control }];
+      if (control?.getClientRects().length && !control.closest("[inert], [hidden], :disabled")) return [{ pane, control }];
     }
     return [];
   });
@@ -36,23 +38,30 @@ function cyclePanes(reverse: boolean) {
   stops[next]?.control.focus();
 }
 
-const keys = [
+const windowKeys = [
   ["F6", "Move to the next pane"],
-  ["Shift+F6", "Move to the previous pane"],
-  ["Ctrl+B", "Toggle the sidebar"],
+  [previousPaneShortcut, "Move to the previous pane"],
+  [settingsShortcut, "Open Settings"],
+  [sidebarShortcut, "Toggle the sidebar"],
   ["↑ / ↓", "Move between sidebar rows"],
-  ["Alt+←", "Go back in the review or code"],
-  ["J / K", "Next or previous item"],
+] as const;
+
+const reviewKeys = [
+  ...windowKeys,
+  [backShortcut, "Go back in the review or code"],
+  ["J", "Next item or checkpoint"],
+  ["K", "Previous item"],
   ["N", "Next unreviewed item"],
   ["C", "Comment"],
   ["D", "Learn from selected text"],
   ["Q", "Jump to questions"],
-  ["A", "Approve and go to the next unreviewed item"],
+  ["A", "Approve from the document and go to the next unreviewed item"],
   ["[ / ]", "Previous or next file or screenshot"],
   ["Esc", "Restore or close the code panel"],
 ] as const;
 
-export function Shortcuts() {
+export function Shortcuts({ review }: { review: boolean }) {
+  const keys = review ? reviewKeys : windowKeys;
   const [open, setOpen] = useState(false);
   const help = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -79,11 +88,11 @@ export function Shortcuts() {
         </Button>} />
       </Hint>
       <PopoverContent size="md" align="end" data-shortcut-list>
-        <PopoverHeader heading="Keyboard shortcuts" description="Next leaves approval unchanged. Letter shortcuts pause while you type." />
+        <PopoverHeader heading="Keyboard shortcuts" description={review ? "Next leaves approval unchanged. Letter shortcuts pause while you type." : undefined} />
         <dl className="grid gap-2">
           {keys.map(([key, label]) => (
             <div key={key} className="flex items-baseline justify-between gap-4">
-              <dt>{label}</dt><dd><Kbd>{key}</Kbd></dd>
+              <dt>{label}</dt><dd className="shrink-0"><Kbd>{key}</Kbd></dd>
             </div>
           ))}
         </dl>

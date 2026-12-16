@@ -65,7 +65,7 @@ export function AppSidebar({
         <Mark size={20} />
         <span className="min-w-0 flex-1 whitespace-nowrap text-sm font-semibold" data-sidebar-title>
           <span>{guide ? "Review guide" : "Review Assistant"}</span>
-          <span>{guide ? "Guide" : "Reviews"}</span>
+          <span>{guide ? "Guide" : "Projects"}</span>
         </span>
         {guide && !isMobile && (
           <Hint label={guide.pinned ? "Unpin review guide" : "Keep the guide open while inspecting code"} side="right">
@@ -89,7 +89,9 @@ export function groupByProject(reviews: readonly ReviewListing[]): ProjectGroup[
   const groups = new Map<ProjectId, ReviewListing[]>();
   for (const r of reviews) {
     if (r.settledAt !== null) continue;
-    groups.set(r.projectId, [...(groups.get(r.projectId) ?? []), r]);
+    const group = groups.get(r.projectId);
+    if (group) group.push(r);
+    else groups.set(r.projectId, [r]);
   }
   const latest = (list: readonly ReviewListing[]) => list.reduce((at, r) => (r.activeAt > at ? r.activeAt : at), "");
   return [...groups.entries()]
@@ -221,14 +223,14 @@ function ReviewRow({ review: r, now, active, onOpen }: { review: ReviewListing; 
   const settled = r.settledAt !== null;
   return (
     <SidebarMenuItem>
-      <SidebarMenuButton isActive={active} tone={settled ? "quiet" : "default"} onClick={onOpen} data-review-row={r.id}>
-        <Truncate className="flex-1">{plainLabel(r.title)}</Truncate>
+      <SidebarMenuButton isActive={active} aria-current={active ? "page" : undefined} size="tall" tone={settled ? "quiet" : "default"} onClick={onOpen} data-review-row={r.id}>
+        <span className="line-clamp-2 min-w-0 flex-1 wrap-anywhere">{plainLabel(r.title)}</span>
         <span className="flex shrink-0 items-center gap-1.5 text-xs font-normal text-fg-muted tabular-nums">
           {!settled && r.threads.failed > 0 && (
             <>
               <StatusMark status="failed" />
               <span className="sr-only">
-                {r.threads.failed} thread{r.threads.failed === 1 ? "" : "s"} couldn't start
+                {r.threads.failed} {r.activity ? "session" : "thread"}{r.threads.failed === 1 ? "" : "s"} couldn't start
               </span>
             </>
           )}

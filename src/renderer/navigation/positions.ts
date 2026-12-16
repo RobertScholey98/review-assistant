@@ -58,7 +58,9 @@ export function usePassages(memory: ReviewMemory, scroller: RefObject<HTMLDivEle
     // keyboard users a place to continue without taking focus from a draft,
     // a sidebar row, a restored comment or an open inspection.
     if (!pane.hasAttribute("tabindex")) pane.tabIndex = -1;
-    if (was !== key && document.activeElement === document.body && !document.querySelector("[role=dialog]")) {
+    // Letter navigation can leave focus on the old row, now off screen.
+    const oldRow = document.activeElement?.matches("[data-item-row]:not([aria-current])");
+    if (was !== key && (document.activeElement === document.body || oldRow) && !document.querySelector("[role=dialog]")) {
       pane.focus({ preventScroll: true });
     }
     const back = restored && restored !== used.current ? restored.top : undefined;
