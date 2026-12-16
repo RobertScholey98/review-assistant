@@ -1,0 +1,92 @@
+// Everything under this Git root, including the linked checkout and both remotes, is synthetic.
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { commit, git, initRepo, write } from "../../lib/harness.mjs";
+
+export const FORM = "src/shared/form/useSettingsForm.ts";
+export const TEST = "src/shared/form/useSettingsForm.test.ts";
+export const LAYOUT = "src/shared/layout/ConfigLayout.tsx";
+export const GAP = "src/billing/taxRate.ts";
+export const MISSED = "src/screens/reports/ReportsScreen07.tsx";
+export const OFFLINE = "src/screens/workshop/WorkshopScreen03.tsx";
+export const UNCERTAIN = "src/screens/telematics/TelematicsScreen00.tsx";
+export const BRANCH = "migrate/settings";
+export const GITHUB = "https://github.com/synthetic/fleet";
+export const AZURE = "https://dev.azure.com/synthetic/Demo/_git/fleet";
+export const dirty = /untracked-draft|DISK_ONLY/;
+
+const areas = ["Assets", "Drivers", "Fuel", "Journeys", "Alerts", "Reports", "Telematics", "Users", "Vehicles", "Workshop"];
+const screens = areas.flatMap((area) => Array.from({ length: 30 }, (_, i) => {
+  const name = area + "Screen" + String(i).padStart(2, "0");
+  return { name, path: `src/screens/${area.toLowerCase()}/${name}.tsx` };
+}));
+
+function screen({ name, path }, tip) {
+  const hold = tip && (path === MISSED || path === OFFLINE);
+  const migrate = tip && !hold;
+  const hook = migrate ? "useSettingsForm" : "formStore";
+  return [
+    `import { ${hook} } from "../../${migrate ? "shared/form/useSettingsForm" : "legacy/formStore"}";`,
+    'import { ConfigLayout } from "../../shared/layout/ConfigLayout";',
+    "",
+    `export function ${name}() {`,
+    `  const fields = ${hook}("${name}");`,
+    `  return <ConfigLayout${tip && path === UNCERTAIN ? "" : " keepMounted"}>{fields.label${hold ? ".trim()" : ""}}</ConfigLayout>;`,
+    "}", "",
+  ].join("\n");
+}
+
+export function prepare(temp) {
+  const root = initRepo(join(temp, "fleet"));
+  const repo = join(temp, "settings");
+  for (const file of screens) write(root, file.path, screen(file, false));
+  write(root, "src/legacy/formStore.ts", "export const formStore = (name: string) => ({ label: name });\n");
+  write(root, LAYOUT, "export const ConfigLayout = (props: object) => props;\n");
+  write(root, GAP, "export const taxRate = 0.2;\n");
+  const base = commit(root, "Keep each screen on the old store");
+  git(root, "worktree", "add", "-q", "-b", BRANCH, repo);
+  for (const file of screens) write(repo, file.path, screen(file, true));
+  write(repo, LAYOUT, "export const ConfigLayout = (props: object) => ({ ...props, tabs: true });\n");
+  write(repo, FORM, "export const useSettingsForm = (name: string) => ({ label: name });\n");
+  write(repo, TEST, 'import { useSettingsForm } from "./useSettingsForm";\nif (useSettingsForm("Fuel").label !== "Fuel") throw Error("Wrong label");\n');
+  commit(repo, "Move settings screens to one form\n\nWorkshopScreen03 stays on the old store until its offline drafts are moved.");
+  write(repo, GAP, "export const taxRate = 0.21;\n");
+  const tip = commit(repo, "Adjust rate");
+  git(root, "remote", "add", "github", GITHUB + ".git");
+  git(root, "remote", "add", "azure", AZURE);
+  write(repo, "notes.md", "DISK_ONLY staged\n");
+  git(repo, "add", "notes.md");
+  write(repo, FORM, "DISK_ONLY unstaged\n");
+  write(repo, "untracked-draft", "DISK_ONLY untracked\n");
+  const snapshot = () => [
+    git(repo, "for-each-ref"), git(repo, "status", "--porcelain"), git(repo, "diff"), git(repo, "diff", "--cached"),
+    readFileSync(join(repo, "untracked-draft"), "utf8"),
+  ].join("\n");
+  const initial = snapshot();
+  return { repo, base, tip, unchanged: () => snapshot() === initial };
+}
+
+// The actual host tool runner resolves these executables on its isolated PATH.
+// Accept only a read of this fixture. No shell command uses the arguments as code.
+export function providers(bin, { base, tip }) {
+  const mock = (name, args, response) => {
+    writeFileSync(join(bin, name), `#!/bin/sh
+case "$*" in
+  ${args}) printf '%s\\n' '${JSON.stringify(response)}' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
+  };
+  mock("gh", `"pr view ${GITHUB}/pull/12 --json "*`, {
+    number: 12, url: GITHUB + "/pull/12", title: "Synthetic GitHub migration", body: "Move settings to one form.",
+    state: "OPEN", baseRefName: "main", baseRefOid: base, headRefName: BRANCH, headRefOid: tip, isCrossRepository: false,
+    statusCheckRollup: [{ name: "Synthetic unit check", status: "COMPLETED", conclusion: "SUCCESS" }],
+    closingIssuesReferences: [{ number: 7, title: "Settings forms" }], comments: [], reviews: [],
+  });
+  mock("az", '"repos pr show --id 34 --organization https://dev.azure.com/synthetic --detect false --output json"', {
+    pullRequestId: 34, title: "Synthetic Azure migration", description: "Move settings to one form.", status: "active", isDraft: true,
+    sourceRefName: "refs/heads/" + BRANCH, targetRefName: "refs/heads/main",
+    lastMergeSourceCommit: { commitId: tip }, lastMergeTargetCommit: { commitId: base },
+    repository: { name: "fleet", project: { name: "Demo" } }, workItemRefs: [{ id: "88" }],
+  });
+}
