@@ -382,10 +382,18 @@ async function questions(provider: Provider) {
   assert.ok(!approve.ok && approve.error.code === "invalid_action");
   const empty = await runtime.bridge.control(thread, { action: "answer", request: request.id, answers: {} });
   assert.ok(!empty.ok && empty.error.code === "usage", JSON.stringify(empty));
+  // Codex asks and ends its turn, so the question outlives its run. Claude's run waits for the answer.
+  if (provider === "codex") await ended(thread, run);
+  const waiting = await runtime.bridge.status(thread);
+  assert.ok(waiting.kind === "ok" && waiting.status.pending === 1, JSON.stringify(waiting));
   assert.ok((await runtime.bridge.control(thread, { action: "answer", request: request.id, answers: { [question.id]: "Blue" } })).ok);
-  assert.equal((await ended(thread, run)).run.status, "completed");
+  const after = await runtime.bridge.status(thread);
+  assert.ok(after.kind === "ok" && after.status.latestRunId, JSON.stringify(after));
+  // The app reads the session right after it answers, to learn which run has the work now.
+  assert.equal(after.status.latestRunId !== run, provider === "codex", JSON.stringify(after));
+  assert.equal((await ended(thread, after.status.latestRunId)).run.status, "completed");
   assert.match(requests.at(-1)!.body, /Blue/);
-  passed("a question reaches the person and the answer reaches the agent");
+  passed(`a question reaches the person and the answer reaches the agent, in ${provider === "codex" ? "a run named at once" : "the run that asked"}`);
 }
 
 async function interrupts(provider: Provider) {
@@ -426,6 +434,31 @@ async function restarts(provider: Provider, reading: ThreadId) {
   assert.match(sentBody, /the answer is 42/, "the resumed session lost its history");
   assert.doesNotMatch(requests.slice(before).flatMap((r) => r.tools).join(" "), /delegate|canary|spawn_agent|exec_command|t3-code/);
   passed("after a restart an old approval is refused, and a session resumes by id with its history, still read-only");
+}
+
+/** The runtime itself carries on with a run that a restart cut short, so the app follows that and sends nothing again. */
+async function carriesOn(provider: Provider) {
+  const { thread, run } = await start(agent(provider, "read-only"), "MOCK hang");
+  await until(thread, "the run to start", (s) => s.activeRun === run);
+  while (hung.size === 0) await sleep(100);
+  const before = requests.length;
+  await runtime.close();
+  const closed = await runtime.bridge.answer(thread, run);
+  assert.ok(!closed.ok && closed.error.code === "unavailable", JSON.stringify(closed));
+  runtime = createPrivateRuntime(options);
+  assert.deepEqual(await runtime.bridge.answer(thread, run), { ok: true, data: null }, "the work reads as over while another run has it");
+  const { runs, activeRun, agent: kept } = await until(thread, "the run that carries on", (s) => s.activeRun !== null && s.activeRun !== run);
+  assert.deepEqual(runs.map((r) => r.id === run ? r.status : r.id), [activeRun, "cancelled"]);
+  assert.equal(kept.access, "read-only");
+  while (hung.size === 0) await sleep(100);
+  await onlyChosen(provider, before, 1, "a run carried on after a restart");
+  const late = await runtime.bridge.control(thread, { action: "interrupt", run });
+  assert.ok(!late.ok && late.error.code === "invalid_action", JSON.stringify(late));
+  assert.ok((await runtime.bridge.control(thread, { action: "interrupt", run: activeRun! })).ok);
+  await ended(thread, activeRun!);
+  const said = await runtime.bridge.answer(thread, run);
+  assert.ok(said.ok && said.data?.kind === "failed" && !said.data.mayResume, JSON.stringify(said));
+  passed("a run cut short by a restart is carried on once, at one model call, and its answer waits for that");
 }
 
 async function models(provider: Provider) {
@@ -495,6 +528,7 @@ try {
     await approvals(provider);
     await questions(provider);
     await restarts(provider, reading);
+    await carriesOn(provider);
     await writes(provider);
     const strays = [...new Set(requests.slice(first).map((r) => r.model))].filter((name) => name !== MODEL[provider]);
     assert.deepEqual(strays, [], "an app session reached another model");
