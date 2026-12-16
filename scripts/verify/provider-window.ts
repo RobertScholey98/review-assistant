@@ -113,6 +113,47 @@ async function run(provider: Provider) {
     const { service } = server;
     const origin = new URL(server.url).origin;
     const ui = uiClient({ ...server, origin });
+    browser = await chromium.launch({ env });
+    const window = await browser.newPage({ viewport, reducedMotion: "reduce", colorScheme: "light" });
+    page = window;
+    window.setDefaultTimeout(12_000);
+    window.on("pageerror", e => errors.push(clean(e.message)));
+    const controls: Request[] = [];
+    window.on("request", request => {
+      if (request.method() === "POST" && request.url().endsWith("/control")) controls.push(request);
+    });
+    await window.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    await window.goto(server.url);
+    const find = (selector: string) => window.locator(selector);
+
+    step = "Choose a writer without starting a model turn";
+    await find("[data-new-review]").first().click();
+    const modelRequest = (method: string) => window.waitForResponse(
+      response => response.url().endsWith("/v1/ui/models") && response.request().method() === method,
+      { timeout: 30_000 },
+    );
+    const [saved] = await Promise.all([modelRequest("GET"), find("[data-plan-writer]").click()]);
+    verify("Reading saved choices leaves the private runtime closed", {
+      status: saved.status(), runtime: existsSync(join(home, "runtime", "userdata", "server-runtime.json")), turns: requests.length,
+    }, { status: 200, runtime: false, turns: 0 });
+    await find('[data-plan-provider="' + provider + '"]').click();
+    await find('[data-plan-effort="low"]').click();
+    await find("[data-plan-model]").fill(agent.model + "x");
+    const [catalog] = await Promise.all([modelRequest("POST"), find("[data-check-models]").click()]);
+    await find("[data-model-list]").waitFor();
+    await find("[data-model-status]").filter({ hasText: "Did you mean " + agent.model + "?" }).waitFor();
+    verify("Checking installed models preserves the typo and offers the intended ID without a turn", {
+      status: catalog.status(), typed: await find("[data-plan-model]").inputValue(), turns: requests.length,
+    }, { status: 200, typed: agent.model + "x", turns: 0 });
+    await shot(window, label.toLowerCase() + "-suggestion", label + " · an unlisted ID remains editable");
+    await find("[data-model-list]").selectOption(agent.model);
+    verify("Choosing the offered ID updates the writer field", await find("[data-plan-model]").inputValue(), agent.model);
+    await shot(window, label.toLowerCase() + "-choice", label + " · confirmed writer and effort without starting a turn");
+    await window.keyboard.press("Escape");
+    await find("[data-plan-model]").waitFor({ state: "hidden" });
+    await window.keyboard.press("Escape");
+    await find("[data-repo-path]").waitFor({ state: "hidden" });
+    step = "Start the offline review";
     const input = { path: repo, base: "main", tip: "feature" };
     const plan = await ui.call("POST", "/v1/ui/plans", input);
     const { review } = await ui.call("POST", "/v1/ui/plans/create", {
@@ -145,18 +186,7 @@ async function run(provider: Provider) {
     const run = first.activeRun;
     if (!run) throw Error("No active run for the command");
     await service.pollAsks();
-    browser = await chromium.launch({ env });
-    const window = await browser.newPage({ viewport, reducedMotion: "reduce", colorScheme: "light" });
-    page = window;
-    window.setDefaultTimeout(12_000);
-    window.on("pageerror", e => errors.push(clean(e.message)));
-    const controls: Request[] = [];
-    window.on("request", request => {
-      if (request.method() === "POST" && request.url().endsWith("/control")) controls.push(request);
-    });
-    await window.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
     await window.goto(server.url);
-    const find = (selector: string) => window.locator(selector);
     await find(`[data-review-card="${review}"] [data-card-open]`).click();
     await find("[data-status-open]").click();
     await find('[data-progress-tab="activity"]').click();

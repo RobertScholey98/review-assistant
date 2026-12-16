@@ -799,7 +799,7 @@ export function ReviewWorkspace({
               verify={view && <VerifyTrigger review={view} onOpen={setVerifying} />}
               onBack={onBack}
               onNext={goNext}
-              rounds={view === null ? null : <RoundsControls review={view} act={act} onChain={openChain} api={api} onRefresh={refreshView} />}
+              rounds={view === null ? null : <RoundsControls review={view} act={act} onChain={openChain} onActivity={(target) => setStatus(target ?? "activity")} api={api} onRefresh={refreshView} />}
             />
           </TopBar>
         }
