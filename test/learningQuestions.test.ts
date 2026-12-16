@@ -587,6 +587,40 @@ describe("a private question", () => {
       expect(r.bridge.started).toHaveLength(0);
     });
 
+    it("rechecks a citation interrupted by shutdown without restarting the session or duplicating the reply", async () => {
+      const r = await rig();
+      await start(r, "Why?");
+      let opening: Promise<Rig> | undefined;
+      r.cache.citations = async () => {
+        opening = r.reopened();
+        return [];
+      };
+      r.provider.say(r.provider.session().thread, "See src/app.ts:2.");
+      await r.asks.poll();
+      expect(opening).toBeDefined();
+      const again = await opening!;
+      await again.polls(2);
+      expect(r.logs).toEqual([]);
+      expect(log(again)).toEqual(["ask: Why?", "reply: See src/app.ts:2."]);
+      expect(ask(again)?.sources?.[2]?.citations).toEqual([
+        { file: "src/app.ts", from: 2, to: 2, code: "export const b = 20;" },
+      ]);
+      expect(again.bridge.started).toHaveLength(1);
+      expect(again.bridge.sent).toHaveLength(0);
+    });
+
+    it("keeps the answer as plain text if Git becomes unavailable during citation validation", async () => {
+      const r = await rig();
+      await start(r, "Why?");
+      r.cache.citations = async () => { throw new Error("missing repository"); };
+      r.provider.say(r.provider.session().thread, "See src/app.ts:2.");
+      await r.polls(2);
+      expect(log(r)).toEqual(["ask: Why?", "reply: See src/app.ts:2."]);
+      expect(ask(r)?.status.kind).toBe("answered");
+      expect(ask(r)?.sources?.[2]?.citations).toBeUndefined();
+      expect(r.bridge.started).toHaveLength(1);
+    });
+
     it("keeps the follow-up unsent if the app closes while locating its commits", async () => {
       const r = await rig();
       await start(r, "Why?");

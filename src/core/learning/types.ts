@@ -63,8 +63,16 @@ export type Source = {
   readonly earlier: readonly { readonly commit: string; readonly known: boolean; readonly folder: string | null }[];
 };
 
+/** An address found in a reply and the actual lines at that revision. This verifies the address only. */
+export type AnswerCitation = { readonly file: string; readonly from: number; readonly to: number; readonly code: string };
+
 /** The commits a session was given, kept with what it answered, however far the code moves after. */
-export type Delivered = { readonly tip: string; readonly base: string; readonly partial: boolean };
+export type Delivered = {
+  readonly tip: string;
+  readonly base: string;
+  readonly partial: boolean;
+  readonly citations?: readonly AnswerCitation[];
+};
 
 /** How a run that ended did: its last assistant message, or why there is none. */
 export type FinalAnswer = { readonly kind: "text"; readonly text: string } | { readonly kind: "failed"; readonly error: string };
@@ -85,6 +93,7 @@ export type PrivateSessions = {
    * session is ever started in a checkout instead.
    */
   readonly source?: (request: SourceRequest) => Promise<Result<Source>>;
+  readonly citations?: (review: ReviewId, source: Delivered, answer: string) => Promise<readonly AnswerCitation[]>;
 };
 
 /** A reply that asks the reviewer to decide, and waits for them. `question` is the Ask it came from and `reply` its own seq. */

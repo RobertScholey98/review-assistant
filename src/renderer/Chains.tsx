@@ -66,7 +66,7 @@ import { FromDiff, inView, LineIcon, NO_WORDS, OpenInT3, paint, placeUnder, Sect
 import { quoteLine, type PhaseLine } from "./divePage";
 import { questionAnchor } from "./needsPage";
 import { useSay } from "./hooks";
-import { Markdown } from "./Markdown";
+import { AnswerMarkdown } from "./feedback/AnswerReferences";
 import { failedTitle, NEWS_MS, type Notice } from "./notice";
 import { PageSection, Section } from "./page";
 import { plainHeading } from "./sections";
@@ -802,7 +802,8 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
           {quote}
           {entry.kind === "reply" ? (
             <div className="min-w-0" data-chain-text>
-              <Markdown source={privateMode ? replyText(entry.text) : entry.text} className="text-base/relaxed" />
+              <AnswerMarkdown source={privateMode ? replyText(entry.text) : entry.text}
+                read={entry.by.kind === "ask" ? chain.ask?.sources?.[entry.seq] : undefined} git={chains?.host.review.git} className="text-base/relaxed" />
             </div>
           ) : (
             <p className="whitespace-pre-line wrap-anywhere" data-chain-text>

@@ -123,3 +123,22 @@ export function named(words: readonly string[], paths: Iterable<string>): Set<st
   for (const ends of loose.values()) if (ends.length <= 5) for (const path of ends) found.add(path);
   return found;
 }
+
+/** Only explicit, repository-relative locations. Never resolve a suffix, remote URL or fuzzy filename. */
+export function answerLocations(text: string) {
+  const addresses: { file: string; from: number; to: number }[] = [];
+  const seen = new Set<string>();
+  const location = /(?:^|[\s(`"'\[])(?:\.\/)?([\p{L}\p{M}\p{N}@_+.$/-]{1,400})(?::|#L)([1-9]\d{0,6})(?:-L?([1-9]\d{0,6}))?(?=$|[\s,;!?`"'\])]|[.:](?!\d))/gu;
+  for (const match of text.matchAll(location)) {
+    const file = match[1]!;
+    const from = Number(match[2]);
+    const to = Number(match[3] ?? match[2]);
+    const key = file + ":" + from + "-" + to;
+    if (seen.has(key) || to < from || to - from >= 8) continue;
+    if (!/[./]/.test(file) || !safeName(file) || secretName(file) || actsOnReader(file)) continue;
+    seen.add(key);
+    addresses.push({ file, from, to });
+    if (addresses.length === 8) break;
+  }
+  return addresses;
+}

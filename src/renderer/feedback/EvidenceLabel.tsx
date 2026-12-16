@@ -1,3 +1,4 @@
+import { AnswerReferences } from "./AnswerReferences";
 import type { Delivered, Origin } from "../../core/learning/types";
 import type { ChainEntry, ChainView, ListedChain, ReviewView } from "../../core/types";
 import type { Api } from "../api";
@@ -28,6 +29,7 @@ export function ReplyEvidence({ review, chain, entry, api, refresh }: {
       <span data-reply-impact>{chain.ask?.clarification?.reply === entry.seq ? "Read-only · No change requested" : "No code changes"}</span>
       {source ? <AnswerSource source={source} git={review.git} /> :
         <span>Answer revision unavailable</span>}
+      {source?.citations?.length ? <AnswerReferences source={source} git={review.git} /> : null}
     </div>;
   }
   const requests = replyRequests(review, chain.n, entry);

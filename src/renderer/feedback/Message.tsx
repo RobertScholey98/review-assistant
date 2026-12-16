@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { ChainView, ListedChain, ReviewView } from "../../core/types";
 import type { Api } from "../api";
-import { Markdown } from "../Markdown";
+import { AnswerMarkdown } from "./AnswerReferences";
 import { OriginLabel, ReplyEvidence } from "./EvidenceLabel";
 import { replyTargets } from "./evidence";
 import { clarificationPair, entryLabel, outcome, privateProblem, replyText } from "./conversation";
@@ -67,7 +67,8 @@ export function Message({ review, chain, api, refresh }: { review: ReviewView; c
                 e.currentTarget.closest("ol")?.querySelector<HTMLElement>(`[data-message-entry="${q.seq}"]`)?.focus();
               }}><span className="line-clamp-2 wrap-anywhere">↳ {q.text}{"basis" in q && q.basis && " · " + q.basis.head.slice(0, 8)}</span></Button>
             ))}
-            {entry.kind === "reply" ? <Markdown source={replyText(entry.text)} /> : <p className="whitespace-pre-wrap wrap-anywhere">{entry.text}</p>}
+            {entry.kind === "reply" ? <AnswerMarkdown source={replyText(entry.text)} git={review.git}
+              read={entry.by.kind === "ask" ? (details ?? chain).ask?.sources?.[entry.seq] : undefined} /> : <p className="whitespace-pre-wrap wrap-anywhere">{entry.text}</p>}
             {(details || gone || error || !api || (entry.kind === "reply" && entry.by.kind === "author")) &&
               <ReplyEvidence review={review} chain={details ?? chain} entry={entry} api={api} refresh={refresh} />}
             {peer && entry.kind !== "reply" && entry !== latest && <FeedbackButton review={review} about={anchor} tip={origin?.tip} text={entry.text} />}

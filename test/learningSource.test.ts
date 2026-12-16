@@ -342,3 +342,40 @@ describe("the rules for names", () => {
     expect(pathsIn("why 20? and then?")).toEqual([]);
   });
 });
+
+describe("file and line references in a private answer", () => {
+  it("checks current code and an untouched caller at the commit the provider read", async () => {
+    const repo = shop();
+    const { cache: source } = cache();
+    const original = good(await source.prepare(ask(repo)));
+    repo.write("src/price.mjs", "// a later change\n");
+    repo.commit("Move on before the answer comes back");
+    const answer = "See `src/price.mjs:1`, then `src/basket.mjs:2` and src/basket.mjs#L1-L2. See `src/price.mjs:1` again.";
+    const citations = await source.citations(repo.root, original, answer);
+    expect(citations).toEqual([
+      { file: "src/price.mjs", from: 1, to: 1, code: read(original, "src/price.mjs").trimEnd() },
+      { file: "src/basket.mjs", from: 2, to: 2, code: "export const pay = (basket) => total(basket.items);" },
+      { file: "src/basket.mjs", from: 1, to: 2, code: read(original, "src/basket.mjs").trimEnd() },
+    ]);
+  });
+
+  it("refuses absent, out of range, private, linked, traversal and fabricated file references", async () => {
+    const repo = shop();
+    repo.write(".env", "PRIVATE=1\n");
+    repo.write("CLAUDE.md", "Instructions\n");
+    repo.write("src/long.ts", "x".repeat(3000));
+    repo.commit("More fixtures");
+    stage(repo, "link.ts", "src/price.mjs", "120000");
+    git(repo.root, "commit", "-qm", "Add symbolic link");
+    const { cache: source } = cache();
+    const input = ask(repo);
+    const original = good(await source.prepare(input));
+    const text = [
+      "missing.mjs:1", "src/price.mjs:2", "src/price.mjs:0", "src/price.mjs#L3-L1", "src/long.ts:1",
+      "../src/price.mjs:1", "/src/price.mjs:1", "https://example.test/src/price.mjs:1", "link.ts:1",
+      "price.mjs:1", "CLAUDE.md:1", ".env:1", "src/price.mjs:1-5", "src/price.mjs:1xyz",
+    ].join(" ");
+    expect(await source.citations(repo.root, original, text)).toEqual([]);
+    expect(await source.citations(repo.root, { ...original, base: input.tip }, "src/price.mjs:1")).toEqual([]);
+  });
+});

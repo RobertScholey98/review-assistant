@@ -220,7 +220,8 @@ async function noteAndPark() {
   await noDelivery("Saving notes and parking start no session");
 }
 
-async function answerEvidence(label, scope, source, latest = review.tip) {
+const cited = [{ file, from: 1, to: 1, code }];
+async function answerEvidence(label, scope, source, latest = review.tip, citations) {
   const evidence = scope.locator("[data-answer-on]");
   await evidence.waitFor();
   const text = await evidence.innerText();
@@ -228,7 +229,7 @@ async function answerEvidence(label, scope, source, latest = review.tip) {
     source, await evidence.getAttribute("data-answer-on"), text.includes("Answered on " + review.tip.slice(0, 8)),
     text.includes("Base " + review.base.slice(0, 8)), await evidence.locator("[data-answer-partial]").count(),
     text.includes(latest === review.tip ? "Latest revision" : "Earlier revision · Latest " + latest.slice(0, 8)),
-  ], [{ tip: review.tip, base: review.base, partial: false }, review.tip, true, true, 0, true]);
+  ], [{ tip: review.tip, base: review.base, partial: false, ...(citations && { citations }) }, review.tip, true, true, 0, true]);
 }
 
 async function startExplanation(text, answer) {
@@ -560,7 +561,7 @@ async function citedQuestion(diff) {
   at(label + " from an exact selection");
   const quote = diff ? code : selection;
   const question = diff ? "Does this include exactly 300 seconds?" : "How much shorter is the longest interval?";
-  const answer = diff ? "Yes. The check on line 4 accepts 300 seconds." : "The maximum drops from fifteen minutes to five, a reduction of ten minutes.";
+  const answer = diff ? "Yes. The check on line 4 accepts 300 seconds. See `src/polling.ts:1`." : "The maximum drops from fifteen minutes to five, a reduction of ten minutes.";
   if (diff) await selectCode();
   else await selectInSummary(page, quote);
   await click("[data-pill-comment]");
@@ -593,17 +594,31 @@ async function citedQuestion(diff) {
   const marker = find(`[data-chain-marker="${n}"]`);
   await inline.or(marker).first().waitFor();
   if (!await inline.isVisible()) await marker.click();
-  await inline.getByText(answer, { exact: true }).waitFor();
-  check(label + " inline conversation", await inline.locator("[data-chain-text]").allInnerTexts(), [question, answer]);
+  const rendered = answer.replaceAll("`", "");
+  await inline.getByText(rendered, { exact: true }).waitFor();
+  check(label + " inline conversation", await inline.locator("[data-chain-text]").allInnerTexts(), [question, rendered]);
+  check(label + " stores the complete original reply", entries[1].text, answer);
   check(label + " inline origin and question link", [
     await inline.locator("[data-chain-quote]").innerText(), await inline.locator("[data-origin]").getAttribute("data-origin"),
     await inline.locator("[data-answer-to]").getAttribute("data-answer-to"),
   ], [quote, review.tip, String(entries[0].seq)]);
-  await answerEvidence(label + " inline", inline, chain.ask.sources[entries[1].seq]);
+  await answerEvidence(label + " inline", inline, chain.ask.sources[entries[1].seq], review.tip, diff ? cited : undefined);
   await dismissNotice();
   await inline.evaluate((el) => el.scrollIntoView({ block: "center" }));
   await shot(diff ? "code-answer" : "text-answer", label + " with the private answer at its source");
   if (diff) {
+    await inline.locator('[data-answer-link="src/polling.ts:1"]').click();
+    await wait('[data-viewer-body][aria-label="src/polling.ts"] [data-new="1"][aria-current="location"]');
+    check("The verified citation opens exactly the code the answer referred to",
+      await find('[data-viewer-body] [data-new="1"][aria-current="location"][data-diff-line]').textContent(), code);
+    const citedLine = inline.locator('[data-answer-link="src/polling.ts:1"]');
+    await citedLine.waitFor();
+    check("The answer remains in view after its margin collapses to open the source", await citedLine.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.left + 3, r.top + 4));
+    }), true);
+    await shot("answer-source", "Reading the checked line beside the original question and its answer");
+    await click("[data-viewer-close]");
     const follow = await comment(card(n), change, "change", {
       screenshot: ["change", "An explicit edit follows the answer in the same conversation"],
     });
@@ -630,9 +645,12 @@ async function messages(text, diff) {
       await message.locator("[data-message-outcome]").innerText(), await message.locator("[data-answer-to]").getAttribute("data-answer-to"),
     ], [quote, review.tip, outcome, String(first)]);
     const chain = await details(n);
-    await answerEvidence("Messages for “" + quote + "”", message, chain.ask.sources[chain.entries[1].seq]);
+    await answerEvidence("Messages for “" + quote + "”", message, chain.ask.sources[chain.entries[1].seq], review.tip,
+      n === diff.n ? cited : undefined);
+    if (n === diff.n) check("The same checked citation is available in Messages",
+      await message.locator('[data-answer-link="src/polling.ts:1"]').isVisible(), true);
     check("Messages matches the inline transcript for “" + quote + "”", await message.locator("[data-message-entry] p").allInnerTexts(),
-      n === diff.n ? [question, answer, change] : [question, answer]);
+      n === diff.n ? [question, answer.replaceAll("`", ""), change] : [question, answer]);
   }
   await dismissNotice();
   await find(row(diff.n)).evaluate(el => el.scrollIntoView({ block: "end" }));
@@ -1000,7 +1018,16 @@ async function inspectFix({ writer, pinned }) {
   const inline = find(card(n));
   const changed = inline.locator(`[data-chain-seq="${n}-${reply.seq}"] [data-changed-in="${sha}"]`);
   await changed.waitFor();
-  await answerEvidence("Earlier private answer after the fix", inline, chain.ask.sources[chain.entries[1].seq], sha);
+  await answerEvidence("Earlier private answer after the fix", inline, chain.ask.sources[chain.entries[1].seq], sha, cited);
+  const refs = inline.locator("[data-answer-references]");
+  await refs.locator("summary").click();
+  check("An earlier answer keeps the original code and offers no stale line jump", [
+    await refs.locator("[data-answer-excerpt]").innerText(), await inline.locator("[data-answer-link]").count(),
+    await refs.locator("[data-answer-file]").innerText(), (await refs.innerText()).includes(review.tip.slice(0, 8)),
+  ], [code, 0, "Open current file", true]);
+  await refs.evaluate(el => el.scrollIntoView({ block: "center" }));
+  await shot("answer-earlier", "Original cited lines preserved at their revision after the branch moves");
+  await refs.locator("summary").click();
   const author = inline.locator(`[data-chain-seq="${n}-${reply.seq}"]`);
   const follow = chain.entries.find(e => e.kind === "request" && e.round === null);
   check("Each reply reports its own impact and targets only the question or sent request", [

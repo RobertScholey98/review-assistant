@@ -387,21 +387,30 @@ export class Questions {
     const answer = await answerOf(this.#host.private, thread, reading, id);
     if (answer === null || this.#host.closed()) return;
     const run = reading?.kind === "ok" ? reading.status.latestRunId : null;
+    const { text, answered } = closing(answer.kind === "failed" ? "" : answer.text);
+    const body = text.length > REPLY_MAX ? text.slice(0, REPLY_MAX) + CUT : text;
+    const sent = this.#asked(id, n);
+    const cite = this.#host.private.citations;
+    const citations = body && sent.reads && cite ? await cite(id, sent.reads, body).catch(() => []) : [];
+    if (this.#host.closed()) return;
     const wrote = this.#store.transaction((): boolean => {
       const review = this.#store.review(id);
       const row = this.#store.chain(id, n);
       const asks = row === null || threadOf(row) !== thread ? [] : this.#inFlight(row);
       const last = asks.at(-1);
       if (review === null || review.settledAt !== null || last === undefined) return false;
-      const { text, answered } = closing(answer.kind === "failed" ? "" : answer.text);
+      const asked = this.#asked(id, n);
+      if (asked.lastRun !== sent.lastRun || asked.answered !== sent.answered) return false;
       if (answer.kind === "failed" || text === "") {
         this.#save(id, n, { problem: answer.kind === "failed" ? answer.error : NO_ANSWER, lastRun: run });
         return true;
       }
-      this.#store.insertChainEntry(id, n, { kind: "reply", text: text.length > REPLY_MAX ? text.slice(0, REPLY_MAX) + CUT : text, by: { kind: "ask" } }, this.#host.now().toISOString());
+      this.#store.insertChainEntry(id, n, { kind: "reply", text: body, by: { kind: "ask" } }, this.#host.now().toISOString());
       const reply = this.#store.chain(id, n)?.facts.entries.at(-1)?.seq ?? 0;
-      const asked = this.#asked(id, n);
-      const read = asked.reads === null ? {} : { [reply]: { tip: asked.reads.tip, base: asked.reads.base, partial: asked.reads.partial } };
+      const read = asked.reads === null ? {} : { [reply]: {
+        tip: asked.reads.tip, base: asked.reads.base, partial: asked.reads.partial,
+        ...(citations.length && { citations }),
+      } };
       // A session can call its work done and leave the change it was asked for undecided, so the user's words come first.
       const change = asks.findLast((ask) => asked.clarify.includes(ask.seq) && asksForChange(ask.text));
       const undecided = change !== undefined && !asks.some((ask) => ask.seq > change.seq && forbidsChange(ask.text));

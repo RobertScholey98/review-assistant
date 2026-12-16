@@ -24,7 +24,7 @@ import { watchComposer } from "./navigation/drafts";
 import { CatchUp } from "./navigation/Controls";
 import type { Target } from "./navigation/notifications";
 import type { Target as ActivityTarget } from "./progress/model";
-import { useFilePositions, usePassages } from "./navigation/positions";
+import { useAnswerPosition, useFilePositions, usePassages } from "./navigation/positions";
 import { reconcile, reviewPrefs, visit, type Route } from "./navigation/state";
 import type { ReviewMemory } from "./navigation/storage";
 import { useCatchUp, type Notifications } from "./navigation/useNotifications";
@@ -370,6 +370,7 @@ export function ReviewWorkspace({
 
   // Wait for the actual content, not the loading skeleton, before restoring either pane.
   usePassages(memory, scroller, page, shown?.revision.n ?? 0, !!viewer, !!view && (!itemId || !!shown), route.restored);
+  const keepAnswer = useAnswerPosition(scroller, !!viewer, chainAsked !== null);
   const openPassage = useNotePassage(scroller, itemId, shown?.id, showNotice);
 
   // An item rewritten while the user is on it says so, since its words change under them without a click.
@@ -802,7 +803,14 @@ export function ReviewWorkspace({
         go(about.item);
         if (about.kind === "diff") citeSource(about.diff.file, about.diff.lines?.side === "after" ? about.diff.lines.from : undefined, origin.tip ?? undefined, about.item);
       },
-      onFile: (path, line, revision) => citeSource(path, line, revision, itemId),
+      onFile: (path, line, revision, from) => {
+        if (from) {
+          const margin = keepAnswer(from);
+          const chain = margin && shown?.chains.find(c => String(c.n) === margin);
+          if (chain) openChain(itemId, chain.n);
+        }
+        citeSource(path, line, revision, itemId, from ? "Messages" : "Learn");
+      },
     }}>
     <ReadingContext.Provider value={reading}>
       {sidebar(panel)}

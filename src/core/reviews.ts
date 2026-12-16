@@ -400,6 +400,10 @@ export class Reviews {
       send: (id, thread, message) => this.#sessions.send(id, thread, message),
       stop: (id, thread) => this.#sessions.stop(id, thread),
       source: (request) => this.#source.prepare(request),
+      citations: async (id, source, answer) => {
+        const found = this.#found(id);
+        return found ? this.#source.citations(found.project.repoPath, source, answer) : [];
+      },
     };
     const privateHost = {
       ...sessions,
