@@ -13,7 +13,7 @@
 import { SETTLED_REFUSAL, WORDS_MAX, type TipReading } from "../dives";
 import { fingerprint, type Git } from "../git";
 import { CLOSED_BEFORE_START, Lanes, unfinished } from "../lanes";
-import { roundAtRest } from "../machines";
+import { QUIET_POLLS, roundAtRest } from "../machines";
 import type { ProjectRow, Store } from "../store";
 import {
   DIVE_QUOTE_MAX,
@@ -563,7 +563,11 @@ export class Learn {
     const at = commit === undefined
       ? this.#atTip(project, await this.#host.tip(found.review, project))
       : await this.#host.git.blobs(project.repoPath, commit).then((blobs) => this.#codeAt(project, commit, blobs), () => null);
-    if (at === null) return this.#fail(job, NOT_CHECKED);
+    if (at === null) {
+      // Git may be busy for a moment. The answer is paid for, so it is read again at the next polls before it is given up.
+      const reading = this.#watch.reading(this.#watched(job).key);
+      return reading?.kind === "ok" && reading.idlePolls < QUIET_POLLS ? undefined : this.#fail(job, NOT_CHECKED);
+    }
 
     const revising = base !== null && question.kind === "ask";
     const parsed = revising ? readEdits(output) : readWritten(output);

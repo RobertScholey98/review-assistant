@@ -16,7 +16,9 @@ const LOOK = `${TELL}|analy[sz]e|answer|check|confirm|consider|explore|investiga
 const LEAD = String.raw`(?:(?:ok|okay|yes|yep|sure|great|thanks|right|then|now|so|and|also|please|just|first|next|finally|instead)[,\s]+)*(?:(?:i want|i need|i'd like|i would like) you to )?(?:please )?(?:just )?`;
 const lead = new RegExp(`^${LEAD}`);
 
-const REQUEST = new RegExp(`^(?:${CHANGE})\\s+\\S`);
+/** `Set` and `switch` ask for a change only with the value to change to, unlike `Switch to the other topic`. */
+const SET_TO = /^(?:set\s+(?!(?:up|out|off|aside)\b)\S.*?\s+(?:back )?to|switch\s+(?!to\b)\S.*?\s+to)\s+\S/;
+const REQUEST = new RegExp(`^(?:${CHANGE})\\s+\\S|${SET_TO.source}`);
 /** Idioms that start with a verb of change and ask for none. */
 const IDIOM = /^(?:make (?:sense|sure)|move on|update me|correct me|handle with|drop me|use your)\b/;
 const LOOKING = new RegExp(`^(?:${LOOK})\\b`);
@@ -26,10 +28,14 @@ const TELLING = new RegExp(`^(?:${TELL})\\b`);
 const GO_AHEAD = /^(?:go ahead(?: (?:and|then) (?:do|make|apply|change) (?:it|that|this|so))?|(?:do|apply) (?:it|that|this|so)|make (?:it|that|this|the) change)\b/;
 /** `Go ahead and …` says nothing itself. The words after it do. */
 const GO_AHEAD_AND = /^go ahead(?:,? (?:and|then)|,)(?: then| please)? (?=\S)/;
+/** Picks a change an earlier reply offered, as in `Do the first one you mentioned`. */
+const PICK = /^(?:do|apply|make|take) (?:the |your )?(?:same|first|second|third|last|latter|former|other|both|option \w+|(?:change|fix|rename|removal)(?= (?:that )?you ))(?: (?:one|option|change|suggestion|fix|of (?:them|those)))?(?: (?:that )?you (?:just )?(?:mentioned|suggested|described|proposed|listed|offered))?(?=$|[,.!\s])/;
 /** What may follow a go-ahead and leave it one. */
 const GO_AHEAD_REST = /^(?:[,\s]*(?:please|then|now|thanks|thank you|too|as well|here|everywhere|with (?:it|that|this|the (?:change|rename|fix|removal|first|second|third|last)(?: (?:one|option))?|option \w+)|for (?:the|this|that|both|all|every)\b.*|in (?:the|this|that|both|all|every)\b.*))*[.!]*$/;
 
 const ASKED_NICELY = new RegExp(`\\b(?:can|could|would|will) (?:you|we) (?:please |just |also )?(?:${CHANGE})\\b`);
+/** What softens a request, as in `Can you rename this?` and `Maybe remove it`, and leaves what is asked for. */
+const NICELY = /^(?:(?:and|but|so|ok|okay|also|please|maybe|perhaps|possibly|probably|i think|i guess)[,\s]+)*(?:(?:can|could|would|will|should) (?:you|we) |(?:we|you) (?:should|could|might) |let's )?(?:(?:please|just|also|maybe|probably) )*/;
 const QUESTION = /^(?:(?:and|but|so|ok|okay|hm+)[,\s]+)?(?:why|what|how|when|where|who|whose|which|is|are|am|was|were|does|did|can|could|should|would|will|has|have|had|isn't|aren't|doesn't|didn't|won't|shouldn't|do (?:we|you|i|they|these|those|the))\b/;
 
 const EDIT = "chang|edit|touch|modif|writ|fix|commit|alter|updat|delet|remov|renam|refactor|appl|implement";
@@ -51,19 +57,22 @@ const NO_CHANGE = new RegExp(
   "m",
 );
 
-const HEDGED = /\b(?:maybe|perhaps|possibly|probably|might|not sure|unsure|not certain|i wonder|wondering|consider|thinking (?:about|of)|i think|i guess|i suppose|either|tempted|in theory|hypothetically|suppose|imagine|pretend|let's say|would be (?:nice|better|good)|could be)\b/;
+const HEDGED = /\b(?:maybe|perhaps|possibly|probably|might|not sure|unsure|not certain|i wonder|wondering|consider|thinking (?:about|of)|i think|i guess|i suppose|either|tempted|in theory|hypothetically|suppose|imagine|pretend|let's say|(?:for (?:example|instance)|e\.g\.?|say)(?=[.!]*$)|would be (?:nice|better|good)|could be)\b/;
+/** Somebody whose say a change may wait for. `If the user confirms` is a condition the code meets, so users are none. */
+const PERSON = "(?:owners?|leads?|managers?|designers?|architects?|maintainers?|reviewers?|authors?|stakeholders?|colleagues?|legal|security|design|product|team|teams)";
 /** A condition on the request itself, not one the code should meet, as in `Add a warning if the list is empty`. */
-const GATED =
-  /\b(?:if|unless|until|till|once|when|whenever|after|before|assuming|provided|as long as|in case)\s+(?:that )?(?:we|you|i|it|this|that|they|he|she|everyone|someone|anyone|nobody|possible|needed|necessary|required|appropriate|approved|agreed|safe|ok|okay|so|not|the (?:team|author|reviewers?|tests?|build|ci|others?)|[\w']+ (?:agrees?|approves?|confirms?|says?|decides?|signs? off))\b/;
+const GATED = new RegExp(
+  String.raw`\b(?:if|unless|until|till|once|when|whenever|after|before|assuming|provided|as (?:long|soon) as|in case)\s+(?:that )?(?:we|you|i|it|this|that|they|he|she|everyone|someone|anyone|nobody|possible|needed|necessary|required|appropriate|approved|agreed|safe|ok|okay|so|not|the (?:team|author|reviewers?|tests?|build|ci|others?)|[\w']+ (?:agrees?|approves?|confirms?|says?|decides?|signs? off)|(?:(?:the|our|your|my|a|an)\s+)?(?:[\w-]+ ){0,2}${PERSON} (?:(?:is|are) (?:happy|fine|ok|okay)|agrees?|approves?|confirms?|says?|decides?|wants?|likes?|prefers?|signs? off))\b|\bsubject to\b|\bpending (?:[\w']+ ){0,2}?(?:approval|sign-?off|confirmation|agreement)\b|\bdepending on (?:what|whether|how)\b`,
+);
 /** With these verbs any condition is on the request, since what they do has none of its own. */
 const GATED_VERB = /^(?:delete|drop|inline|merge|move|remove|rename|reorder|restore|revert|undo|swap|split)\b.*\b(?:if|unless|until|once|assuming|provided|as long as|in case|depending)\b/;
 const DEFERRED = /\b(?:not (?:yet|now)|hold (?:off|on)|don't (?:start|begin|do (?:it|that|this|so|anything))|do not (?:start|begin|do (?:it|that|this|so|anything))|eventually|some ?day|at some point|later(?: on)?[.!]*$|let's (?:discuss|talk|agree|decide|think)|wait (?:for|until|till|before))\b|^(?:wait|later)\b/;
 
 /** What a reply is made of, when a message asks for one with a verb of change. */
 const ANSWER = "list|table|summary|overview|diagram|sketch|comparison|timeline|analogy|explanation|walkthrough|outline|example|case|argument|note|breakdown|picture|story|metaphor|estimate|guess|recommendation|suggestion|plan|proposal|shortlist|checklist|inventory";
-const MAKES_ANSWER = new RegExp(String.raw`^(?:add|create|make|use|introduce|extract|convert|update|change)\b(?: (?:me|us))?(?: (?:it|that|this|them|your answer))?(?: (?:in)?to)? (?:(?:a|an|the|some|your|another|one|me|any|more|few|small|short|quick|simple|simpler|rough|little|brief|full|complete|concrete|existing|real|worked|tiny|basic|numbered|bulleted|markdown|step-by-step|two|three|pros and cons)\s+)*(?:${ANSWER})s?\b(?=$|[.,;:!]|\s+(?:of|for|comparing|showing|explaining|describing|listing|that|which|with|from|to|and|about|between|on|so|here|please|instead)\b)`);
+const MAKES_ANSWER = new RegExp(String.raw`^(?:add|create|make|use|introduce|extract|convert|update|change)\b(?: (?:me|us))?(?: (?:it|that|this|them|your answer))?(?: (?:in)?to)? (?:(?:a|an|the|some|your|another|one|me|any|more|few|small|short|quick|simple|simpler|rough|little|brief|full|complete|concrete|existing|real|worked|tiny|basic|numbered|bulleted|markdown|step-by-step|two|three|pros and cons)\s+)*(?:${ANSWER})s?\b(?=$|[.,;:!]|\s+(?:of|for|comparing|showing|explaining|describing|listing|that|which|with|from|to|and|about|between|on|so|here|please|instead|i|we|covering|only)\b)`);
 /** A change to the explanation itself, or to how it is told. */
-const OF_ANSWER = /\b(?:explanation|your (?:answer|reply|response|wording|reasoning|point|summary)|the (?:answer|reply)|analog(?:y|ies)|jargon|plain(?:er)? (?:language|english|words|terms)|simpler (?:language|words|terms)|simple (?:language|words|terms)|layman\S*|in (?:one|a|two|a few) (?:sentences?|lines?|words?)|key points|pros and cons|trade-?offs?|my (?:understanding|confusion|question|mental model)|for me|to me|more (?:detail|context)|easier to (?:understand|follow))\b/;
+const OF_ANSWER = /\b(?:explanation|your (?:(?:previous|last|earlier|first|second|own) )?(?:answer|reply|response|wording|reasoning|point|summary|examples?|diagram|list|outline|sketch|analysis|comparison|suggestions?)|the (?:answer|reply)|analog(?:y|ies)|jargon|plain(?:er)? (?:language|english|words|terms)|simpler (?:language|words|terms)|simple (?:language|words|terms)|layman\S*|in (?:one|a|two|a few) (?:sentences?|lines?|words?)|key points|pros and cons|trade-?offs?|(?:use|in) (?:(?:plain|simple) )?(?:english|german|french|spanish|dutch|italian|portuguese)(?=$|[.,;!]| (?:please|instead|only|here))|my (?:understanding|confusion|question|mental model)|for me|to me|more (?:detail|context)|easier to (?:understand|follow))\b/;
 /** The purpose is to be told something, whatever the verb says. */
 const TO_TELL = new RegExp(`\\b(?<!\\b(?:easier|simpler|harder|quicker) )(?:to|and|then|that|which|so (?:that )?(?:i|we) can|so (?:that )?(?:i|we)) (?:help (?:me )?)?(?:(?:better|also|then|just|briefly|clearly|quickly) )?(?:${TELL}|answer|demonstrate|justify|understand|see|learn|teach|convince)\\b`);
 const WOULD = /\b(?:what|which|who|whatever|everything that|anything that|things that)\b[^.]*\b(?:would|could|might)\b|\bwould (?:break|happen|change|fail|look like)\b/;
@@ -71,9 +80,23 @@ const WOULD = /\b(?:what|which|who|whatever|everything that|anything that|things
 const WRITTEN = /\b(?:comments?|docs?|documentation|read ?me|doc ?strings?|js ?docs?|changelog|release notes|messages?|captions?|tooltips?|labels?|headings?|sections?|paragraphs?|guides?|pages?|screens?|components?|dialogs?|log(?:s|ging)?|tests?|files?|folder|module|class|function|api|\S+\.(?:md|txt|tsx?|jsx?|py|go|rs|html|css))\b/;
 const USE = /^use\b/;
 /** `Add a table to the settings page` says where it goes, so it is no part of a reply. */
-const ADDED_TO = new RegExp(`^add\\b.*\\bto (?:(?:the|our|its|this|that|a|an|each|every) )?(?:\\S+ )?${WRITTEN.source}`);
+const ADDED_TO = new RegExp(`^add\\b.*\\bto (?:(?:the|our|its|this|that|a|an|each|every) )?(?:\\S+ )?(?:${WRITTEN.source}|\\b(?:sidebar|header|footer|toolbar|menu|nav(?:bar)?|panel|forms?|modal|view|settings)\\b)`);
 /** Verbs that can be all about a reply. After any other, `and tell me …` is a second thing asked. */
 const FOR_REPLY = /^(?:use|make|create|apply|add)\b/;
+
+/** An account of the change itself, once it is made, which leaves a request one: `Fix the form and explain what changed`. */
+const REPORT = /(?:^|,? (?:and|then|and then) )(?:please )?(?:then )?(?:explain|describe|list|summari[sz]e|outline|show me|tell me)(?: to me)? (?:what (?:has |was |you(?:'ve| have)? )?(?:changed|did|done)|(?:the|your) changes(?: you (?:made|make))?)(?: and why)?[.!]*$/;
+/** Work that is about the explanation, or sets the code beside it, whatever the verb says. */
+const THINKING = /^(?:apply|use|extend) (?:(?:the|that|this|your) )?(?:(?:same )?(?:reasoning|critique|scrutiny|line of thought)|same (?:analysis|argument|question))\b|^use\b.*\bas (?:(?:an?|the|your) )?(?:examples?|illustration|evidence|context|background|reference)\b|\b(?:rather than|instead of) (?:making (?:any |code )?(?:changes|edits)|(?:chang|edit|modify|touch)ing (?:the |any )?(?:code|anything|files?))[.!]*$/;
+/** An example made more telling. Only nouns the code under review seldom names, since `Make the list sortable` is a change. */
+const BETTER_EXAMPLE = /^make (?:the|your|that|this) (?:examples?|explanation|argument|analogy|comparison|answer|reply|diagram|sketch) (?:(?:more|less|much|a bit|a little) )*(?:clear|concrete|specific|detailed|realistic|relevant|general|visual|short|simple|long|brief|shorter|longer|simpler|clearer|briefer)\b/;
+/** Things made up for the reader. Where the words after them name a place in the code, they are for the code. */
+const MADE_UP = /^(?:add|create|make|use|give me)\b(?: me| us)? (?:(?:an?|the|some|one|two|three|another)\s+)?(?:[\w-]+ ){0,2}?(?:(?:sample|toy|worked|hypothetical|made-up|dummy) [\w-]+|diagram|flow ?chart|call graph|walkthrough|pseudo-?code|repro(?:duction)?|demo|thought experiment|(?:test|migration|rollout|release|refactoring|implementation) plan)(?=$|[.,;:!]|\s+(?:of|for|that|which|with|from|to|in|and|about|showing|comparing|so|i|we|here|please|instead)\b)/;
+
+const madeUp = (words: string): boolean => {
+  const made = MADE_UP.exec(words);
+  return made !== null && !WRITTEN.test(words.slice(made[0].length));
+};
 
 /** The user's own words: quoted lines, fenced blocks and inline code are somebody else's, or the code's. */
 export const ownWords = (text: string): string =>
@@ -99,8 +122,12 @@ type Sentence =
   | "other";
 
 function sentenceOf(words: string): Sentence {
-  if (words.endsWith("?") || QUESTION.test(words)) return "question";
-  const bare = words.replace(lead, "");
+  if (words.endsWith("?")) return "question";
+  const bare = words.replace(lead, "").replace(REPORT, "");
+  if (bare === "") return "look";
+  const pick = PICK.exec(bare);
+  if (pick !== null && GO_AHEAD_REST.test(bare.slice(pick[0].length))) return "go-ahead";
+  if (QUESTION.test(words)) return "question";
   const ahead = GO_AHEAD_AND.exec(bare);
   if (ahead !== null && !GO_AHEAD.exec(bare)?.[0].includes(" and ") && !GO_AHEAD.exec(bare)?.[0].includes(" then ")) {
     const rest = sentenceOf(bare.slice(ahead[0].length));
@@ -116,10 +143,31 @@ function sentenceOf(words: string): Sentence {
   if (LOOKING.test(bare)) return "look";
   if (IDIOM.test(bare) || !REQUEST.test(bare)) return "other";
   const written = !USE.test(bare) && WRITTEN.test(bare);
+  if (THINKING.test(bare) || BETTER_EXAMPLE.test(bare) || madeUp(bare)) return TO_TELL.test(bare) ? "tell" : "unsure";
   if (TO_TELL.test(bare) && !written) return FOR_REPLY.test(bare) ? "tell" : "unsure";
   if (MAKES_ANSWER.test(bare) && !ADDED_TO.test(bare)) return WOULD.test(bare) ? "tell" : "unsure";
   if (WOULD.test(bare)) return "unsure";
   return OF_ANSWER.test(bare) && !written ? "unsure" : "change";
+}
+
+const sentencesOf = (own: string): string[] => own.split(/(?<=[.!?])\s+|\n+/).map((sentence) => sentence.replace(/^[-*•\d.)\s]+/, "").trim()).filter((sentence) => sentence !== "");
+
+/** Whether the user's words rule a change out, whatever else they say. */
+export const forbidsChange = (text: string): boolean => NO_CHANGE.test(ownWords(text));
+
+/**
+ * Whether the words ask for a change to the code, however unsure or however much else they ask. A reply to them leaves
+ * something to decide, even one that answers every question in them.
+ */
+export function asksForChange(text: string): boolean {
+  if (forbidsChange(text)) return false;
+  return sentencesOf(ownWords(text)).some((sentence) => {
+    const asked = sentence.replace(NICELY, "").replace(/\?$/, "");
+    const kind = sentenceOf(asked);
+    if (kind === "change") return !sentence.endsWith("?") || asked.length < sentence.length - 1;
+    const bare = asked.replace(lead, "");
+    return kind === "go-ahead" || (kind === "unsure" && REQUEST.test(bare) && !FOR_REPLY.test(bare) && !OF_ANSWER.test(bare) && !WOULD.test(bare));
+  });
 }
 
 /** Where a message goes. `followsReply` says the conversation already has an answer, which "do that" can point at. */
@@ -129,7 +177,7 @@ export function routeWords(text: string, access: Access, followsReply = false): 
   const own = ownWords(text);
   if (own === "") return { kind: "clarify", why: "The message only quotes other text." };
   if (NO_CHANGE.test(own)) return { kind: "investigate", why: "The message says to change nothing." };
-  const sentences = own.split(/(?<=[.!?])\s+|\n+/).map((sentence) => sentence.replace(/^[-*•\d.)\s]+/, "").trim()).filter((sentence) => sentence !== "");
+  const sentences = sentencesOf(own);
   const kinds = sentences.map(sentenceOf);
   const has = (...wanted: readonly Sentence[]): boolean => kinds.some((kind) => wanted.includes(kind));
   if (has("change") || (has("go-ahead") && followsReply)) {
