@@ -82,13 +82,7 @@ const verificationRequest = z.discriminatedUnion("kind", [
 const chainN = zBranded(z.number(), parseChainN, "chain number");
 const reminder = z.strictObject({
   reason: z.enum(["ask", "waiting", "later", "feedback"]), text: z.string().trim().max(2000), chain: chainN.optional(),
-}).refine((value) => value.chain === undefined || value.reason === "feedback", "Only feedback can reference a conversation.");
-const workspaceMark = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("read"), item: itemId, value: z.boolean() }),
-  z.strictObject({ kind: z.literal("park"), item: itemId, value: z.boolean(), reminder: reminder.optional() }),
-  z.strictObject({ kind: z.literal("note"), item: itemId, value: z.string().max(16000) }),
-  z.strictObject({ kind: z.literal("file"), path: z.string().min(1).max(4096), fingerprint: z.string().regex(/^[a-f0-9]{64}$/), value: z.union([z.literal("all"), z.array(z.number().int().nonnegative()).max(50000)]) }),
-]);
+}).refine((value) => value.chain === undefined || value.reason === "feedback" || value.reason === "waiting", "Only feedback or a wait can reference a conversation.");
 const blobHash = zBranded(z.string(), parseBlobHash, "image hash");
 const threadN = zBranded(z.number(), parseThreadN, "thread number");
 const diveN = zBranded(z.number(), parseDiveN, "dive number");
@@ -169,6 +163,18 @@ const chainAnchor: z.ZodType<ChainAnchor> = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("review") }),
 ]);
 const seen = z.strictObject({ tip: historyRevision, base: historyRevision.nullable() }).optional();
+const workspaceMark = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("read"), item: itemId, value: z.boolean() }),
+  z.strictObject({ kind: z.literal("park"), item: itemId, value: z.boolean(), reminder: reminder.optional() }),
+  z.strictObject({
+    kind: z.literal("note"), item: itemId, value: z.string().max(16000), previous: z.string().max(16000).optional(),
+    notes: z.array(z.strictObject({
+      about: z.discriminatedUnion("kind", [inSection, inDiff, z.strictObject({ kind: z.literal("item"), item: itemId })]),
+      text: z.string().min(1).max(16000), seen,
+    })).max(250).optional(),
+  }),
+  z.strictObject({ kind: z.literal("file"), path: z.string().min(1).max(4096), fingerprint: z.string().regex(/^[a-f0-9]{64}$/), value: z.union([z.literal("all"), z.array(z.number().int().nonnegative()).max(50000)]) }),
+]);
 const chainFrom: z.ZodType<ChainFrom> = z.strictObject({ about: chainAnchor, text: z.string(), seen });
 const words = { text: z.string(), access: z.enum(["auto", "read-only", "change"]) };
 const conversation = z.union([

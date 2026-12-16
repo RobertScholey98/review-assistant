@@ -556,11 +556,18 @@ export type Reminder = {
   readonly chain?: ChainN;
 };
 
+/** Keep the source of each private note separate from the words offered for sharing. */
+export type PrivateNote = {
+  readonly about: ItemAnchor;
+  readonly text: string;
+  readonly seen?: { tip: string; base: string | null };
+};
+
 /** Personal reading state, available only through the window's API. */
 export type WorkspaceMark =
   | { kind: "read"; item: ItemId; value: boolean }
   | { kind: "park"; item: ItemId; value: boolean; reminder?: Reminder }
-  | { kind: "note"; item: ItemId; value: string }
+  | { kind: "note"; item: ItemId; value: string; notes?: readonly PrivateNote[]; previous?: string }
   | { kind: "file"; path: string; fingerprint: string; value: "all" | number[] };
 
 export type ChangeAnnotation = {

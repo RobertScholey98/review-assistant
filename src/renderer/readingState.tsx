@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import type { ItemId, Reminder, ReviewId, ReviewView, WorkspaceMark } from "../core/types";
+import type { ItemId, PrivateNote, Reminder, ReviewId, ReviewView, WorkspaceMark } from "../core/types";
 import type { Api } from "./api";
 import type { Notice } from "./notice";
 
@@ -10,6 +10,7 @@ type Reading = {
   parked: Set<ItemId>;
   reminders: Map<ItemId, Reminder>;
   notes: Map<ItemId, string>;
+  noteSources: Map<ItemId, readonly PrivateNote[]>;
   decisions: Map<string, FileMark>;
   save: (mark: WorkspaceMark) => Promise<boolean>;
 };
@@ -54,7 +55,9 @@ export function useReviewReading(api: Api, id: ReviewId, item: ItemId | undefine
     });
   }, [view, marks === null]);
   const save = useCallback((mark: WorkspaceMark) => {
-    const request = writes.current.then(() => api.mark(id, mark));
+    const request = writes.current.then(() => api.mark(id, mark)).catch(() => ({
+      ok: false as const, error: { message: "Couldn’t confirm the save. Keep your draft and try again." },
+    }));
     writes.current = request.then(() => {});
     return request.then((r) => {
       if (!r.ok) {
@@ -62,7 +65,7 @@ export function useReviewReading(api: Api, id: ReviewId, item: ItemId | undefine
         return false;
       }
       setMarks((old) => {
-        const next = new Map(old).set(markKey(mark), mark);
+        const next = new Map(old).set(markKey(mark), r.data);
         if (mark.kind === "file" && !mark.value.length) next.delete(markKey(mark));
         return next;
       });
@@ -71,10 +74,13 @@ export function useReviewReading(api: Api, id: ReviewId, item: ItemId | undefine
   }, [api, id, notify]);
   const ready = marks !== null;
   const reading = useMemo(() => {
-    const result: Reading = { ready, read: new Set(), parked: new Set(), reminders: new Map(), notes: new Map(), decisions: new Map(), save };
+    const result: Reading = { ready, read: new Set(), parked: new Set(), reminders: new Map(), notes: new Map(), noteSources: new Map(), decisions: new Map(), save };
     for (const mark of marks?.values() ?? []) {
       if (mark.kind === "file") result.decisions.set(mark.path, mark);
-      else if (mark.kind === "note") { if (mark.value) result.notes.set(mark.item, mark.value); }
+      else if (mark.kind === "note") {
+        if (mark.value) result.notes.set(mark.item, mark.value);
+        if (mark.notes) result.noteSources.set(mark.item, mark.notes);
+      }
       else if (mark.value && mark.kind === "park") {
         result.parked.add(mark.item);
         if (mark.reminder) result.reminders.set(mark.item, mark.reminder);

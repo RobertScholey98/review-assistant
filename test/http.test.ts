@@ -953,6 +953,31 @@ describe("a review whose words need tightening", () => {
     expect((await view(ctx, id)).needsTightening).toBe(1);
   });
 
+  it("preserves each note’s exact origin, refuses cross-item or stale edits and never stores previous drafts", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const url = `/v1/ui/reviews/${id}/workspace`;
+    const current = await view(ctx, id);
+    if (current.git.kind !== "ok") throw new Error("Expected git evidence");
+    const seen = { tip: current.git.tipSha, base: current.git.baseSha };
+    const item = "app-constants";
+    const diff = { file: "src/app.ts", lines: { side: "after", from: 1, to: 2 } };
+    const about = { kind: "diff", item, diff, quote: "quoted range" };
+    const notes = [{ about, seen, text: "Check the threshold" }, { about: { kind: "item", item }, seen, text: "Ask first" }];
+    const saved = { kind: "note", item, notes, value: "Check the threshold\\nAsk first" };
+    await good(ui(ctx, "POST", url, { ...saved, previous: "" }));
+    expect(await good(ui(ctx, "GET", url))).toContainEqual(saved);
+    expect(JSON.stringify(await view(ctx, id))).not.toContain(notes[0]!.text);
+    const edit = { kind: "note", item, notes: [], value: "" };
+    await bad(ui(ctx, "POST", url, { ...edit, previous: "a different window" }));
+    await bad(ui(ctx, "POST", url, { ...saved, notes: [{ about: { ...about, item: "other" }, text: "Wrong item" }] }));
+    await bad(ui(ctx, "POST", url, { ...saved, notes: [{ about, seen: { tip: "HEAD", base: null }, text: "Invalid revision" }] }));
+    await bad(ui(ctx, "POST", url, { ...saved, notes: [{ about: { ...about, diff: { ...diff, lines: { side: "after", from: 2, to: 1 } } }, text: "Reversed" }] }));
+    expect(await good(ui(ctx, "GET", url))).toContainEqual(saved);
+    await good(ui(ctx, "POST", url, { ...edit, previous: saved.value }));
+    expect(await good(ui(ctx, "GET", url))).not.toContainEqual(saved);
+  });
+
   it("keeps reading marks private, refuses stale file decisions and preserves unrelated approvals", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);

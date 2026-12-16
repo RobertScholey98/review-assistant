@@ -7,6 +7,8 @@ import { BlockedHint, Hint } from "@/components/ui/tooltip";
 import { cn } from "cn";
 import type { ChainN, ItemView, ReviewView } from "../core/types";
 import { plainLabel } from "./navigation/copy";
+import { NoteDialog } from "./feedback/Promotion";
+import type { Context as NoteHost } from "./feedback/conversation";
 import { ReminderBar } from "./Reminder";
 import { useReading } from "./readingState";
 import type { Act } from "./Threads";
@@ -21,8 +23,9 @@ function Action({ label, text, shortcut, onClick, pressed, children }: { label: 
   );
 }
 
-export function VerdictBar({ review, item, act, onPrevious, onNext, checkpoint, nextTitle, onComment, onLearn, onConversation, column }: {
+export function VerdictBar({ review, noteHost, item, act, onPrevious, onNext, checkpoint, nextTitle, onComment, onLearn, onConversation, column }: {
   review: ReviewView;
+  noteHost: NoteHost;
   item: ItemView;
   act: Act;
   onPrevious: (() => void) | null;
@@ -89,7 +92,8 @@ export function VerdictBar({ review, item, act, onPrevious, onNext, checkpoint, 
           </div>
         </div>
       </div>
-      <Dialog open={draft !== null} onOpenChange={(open) => { if (!open) setDraft(null); }}>
+      {review.privateRuntime ? (draft !== null && <NoteDialog about={{ kind: "item", item: item.id }} host={noteHost} close={() => setDraft(null)} />)
+        : <Dialog open={draft !== null} onOpenChange={(open) => { if (!open) setDraft(null); }}>
         <DialogContent size="form">
           <DialogHeader heading="Private note" />
           <DialogBody>
@@ -106,7 +110,7 @@ export function VerdictBar({ review, item, act, onPrevious, onNext, checkpoint, 
             }}>{note && !draft?.trim() ? "Remove note" : "Save note"}</Button>
           </DialogFooter>
         </DialogContent>
-      </Dialog>
+      </Dialog>}
     </div>
   );
 }

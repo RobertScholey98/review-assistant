@@ -694,6 +694,7 @@ export function ReviewWorkspace({
           true,
         )}
         <VerdictBar
+          noteHost={{ review: view, api, tell, refresh: refreshItem, showNotice }}
           review={view}
           item={shown}
           act={act}

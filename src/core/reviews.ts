@@ -1462,6 +1462,20 @@ export class Reviews {
         if (mark.kind === "park" && mark.reminder?.chain !== undefined && !this.#store.chain(id, mark.reminder.chain)) {
           return fail("not_found", "Choose a conversation from this review.");
         }
+        if (mark.kind === "note") {
+          const { previous, ...saved } = mark;
+          if (saved.notes && (Boolean(saved.value) !== !!saved.notes.length ||
+            saved.notes.some(n => n.about.item !== mark.item || !n.text.trim() ||
+              (n.about.kind === "diff" && n.about.diff.lines && n.about.diff.lines.from > n.about.diff.lines.to)) ||
+            JSON.stringify(saved.notes).length > 160000)) return fail("invalid_action", "Check each note and its source before saving.");
+          return this.#store.transaction(() => {
+            const current = this.#store.workspace(id).find(m => m.kind === "note" && m.item === mark.item);
+            if (previous !== undefined && (current?.value ?? "") !== previous)
+              return fail("invalid_action", "Your notes changed in another window. Keep your draft and reopen the review before saving.");
+            this.#store.mark(id, saved);
+            return ok(saved);
+          });
+        }
         this.#store.mark(id, mark);
         if (mark.kind === "park") this.#emit({ kind: "review", review: id });
         return ok(mark);
