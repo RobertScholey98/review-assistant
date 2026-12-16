@@ -1,0 +1,215 @@
+/** Two independent private reviews. Only the provider and the elapsed time away are simulated. */
+import { join } from "node:path";
+import { chromium } from "playwright";
+import { commit, git, initRepo, removeQuietly, tempDir, write } from "../lib/harness.mjs";
+import { diagnostics, privateFixture } from "../lib/privateFixture.mjs";
+
+const temp = tempDir("resume-reviews-");
+const answers = new Map();
+let app = await privateFixture(join(temp, "home"), bridge => {
+  const start = bridge.start.bind(bridge);
+  bridge.start = async input => {
+    const result = await start(input);
+    if (result.thread) result.run = bridge.statuses.get(result.thread).status.latestRunId;
+    return result;
+  };
+  bridge.answer = async (thread, run) => ({ ok: true, data: answers.get(run) ?? null });
+});
+const browser = await chromium.launch();
+const page = await browser.newPage({ colorScheme: "dark", reducedMotion: "reduce", viewport: { width: 1440, height: 920 } });
+page.setDefaultTimeout(9000);
+const { find, check, click, wait, shot, report, errors } = diagnostics(page, process.argv[2], "restore");
+const make = async (team, seconds) => {
+  const repo = initRepo(join(temp, team));
+  const line = n => "export const delay = " + n + ";";
+  const file = "delay.ts";
+  const filler = Array.from({ length: 105 }, (_, n) => "export const fleet" + n + " = " + (n * 3) + ";").join("\n");
+  const set = n => {
+    write(repo, file, line(n) + "\n" + filler + "\n");
+    write(repo, "service.ts", "export const timeout = " + n * 2 + ";\n");
+  };
+  set(60);
+  commit(repo, "Initial schedule");
+  git(repo, "checkout", "-qb", "feature");
+  set(seconds);
+  commit(repo, "Revise timing for " + team);
+  const target = await app.create(repo, team + " vehicle schedule");
+  const caption = "Send reports every " + seconds + " seconds.";
+  const explanation = "The service uses the same clock as the vehicle. ";
+  await app.publish(target, [{ n: 1, title: team + " settings", blurb: "Reporting settings." }], {
+    timing: { chapter: 1, title: team + " reporting interval", summary: caption,
+      files: [file, "service.ts"], excerpts: [{ file, before: line(60), after: line(seconds), caption },
+        { file: "service.ts", before: "export const timeout = 120;", after: "export const timeout = " + seconds * 2 + ";", caption: "Use two periods for the timeout." }],
+      why: "The service can tolerate one missed report before requesting an update." },
+  }, { guide: { purpose: "Improve route estimates.", explainers: [{ id: "reports", title: "How late reports are detected",
+    summary: explanation, body: Array.from({ length: 22 }, (_, i) => "Reading " + (i + 1) + ". " + explanation + "It waits two reporting periods before marking the data stale.").join("\n\n"),
+    items: ["timing"], files: [file] }] } });
+  return target.id;
+};
+const reading = "[data-page-scroll]";
+const panel = "[data-viewer-body]";
+const draft = "[data-comments-new] textarea";
+const notifications = "[data-notification-list]";
+const go = async id => {
+  await click("[data-review-switcher]");
+  const choice = find('[data-switch-review="' + id + '"]');
+  const title = (await choice.innerText()).split("\n")[0];
+  await choice.click();
+  await page.locator("[data-review-title]").getByText(title, { exact: true }).waitFor();
+};
+const visit = async id => click('[data-review-card="' + id + '"] [data-card-open]');
+const start = async name => {
+  await wait("[data-chapter-label]");
+  if (await find("[data-chapter-label]").getAttribute("aria-expanded") === "false") await click("[data-chapter-label]");
+  await click('[data-item-row="timing"]');
+  await find("[data-item-page] h1").getByText(name + " reporting interval").waitFor();
+};
+const settle = () => page.evaluate(async () => {
+  await document.fonts.ready;
+  await Promise.all(document.getAnimations().filter(a => a.effect?.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => {})));
+  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+});
+const esc = () => page.keyboard.press("Escape");
+const input = "Ask the team about late reports before committing this.";
+const secondDraft = "Should we use a shorter window for this fleet?";
+const question = async (review, text) => {
+  const response = await app.ui.call("POST", "/v1/ui/reviews/" + review + "/conversation", {
+    about: { kind: "item", item: "timing" }, text, access: "read-only",
+  });
+  await app.server.service.idle();
+  const thread = app.bridge.started.at(-1).thread;
+  const run = app.bridge.statuses.get(thread).status.activeRunId;
+  return { chain: response.chain, thread, run };
+};
+const answer = async (q, text) => {
+  answers.set(q.run, { kind: "text", text });
+  app.bridge.finish(q.thread);
+  for (let i = 0; i < 3; i++) {
+    await app.server.service.pollAsks();
+    await app.server.service.idle();
+  }
+};
+const nav = (id, patch) => app.ui.call(patch ? "POST" : "GET", "/v1/ui/reviews/" + id + "/navigation", patch);
+const top = s => find(s).evaluate(el => el.scrollTop);
+const scroll = async (s, position) => {
+  await find(s).evaluate((el, y) => { el.scrollTop = y; }, position);
+  await settle();
+  return top(s);
+};
+let letter;
+const expectWorkspace = async (label) => {
+  await wait('[data-item-page="timing"] [data-item-summary]');
+  await wait("[data-viewer-tabs]");
+  await wait("[data-full-file] [data-row]");
+  await wait(draft);
+  await settle();
+  const at = { text: await find(draft).inputValue(), code: await top(panel), prose: await top(reading),
+    tabs: await page.locator("[data-viewer-tab]").count(), pinned: await find("[data-viewer-pin]").getAttribute("aria-pressed") };
+  check(label + " · the two tabs, pin and draft belong to this review", at.tabs === 2 && at.text === input && at.pinned === "true", at);
+  check(label + " · code and prose scroll positions restored", Math.abs(at.prose - letter.prose) < 6 && Math.abs(at.code - letter.code) < 6, { expected: letter, actual: at });
+};
+try {
+  const north = await make("Northern", 20);
+  const south = await make("Southern", 40);
+  await page.goto(app.server.url);
+  await visit(north);
+  await start("Northern");
+  await find(draft).fill(input);
+  await click("[data-open-diffs]");
+  await wait("[data-viewer-tabs]");
+  await wait("[data-full-file] [data-row]");
+  await click("[data-viewer-pin]");
+  await settle();
+  letter = { prose: await scroll(reading, 178), code: await scroll(panel, 842) };
+  check("The fixture has distinct non-zero scroll positions", letter.code > 500 && letter.prose > 40, letter);
+  await shot("01", "Two files and an independently scrolled item before changing reviews");
+  await go(south);
+  await start("Southern");
+  check("An identically named item in another review is independent", !await find(draft).inputValue() && !await find("[data-viewer]").count());
+  await find(draft).fill(secondDraft);
+  await go(north);
+  await expectWorkspace("After a direct switch");
+  await shot("02", "The pinned file, two tabs and item restored by the switcher");
+  await click("[data-explainer-open]");
+  const details = "[data-explainer-scroll]";
+  await wait(details);
+  const before = await scroll(details, 280);
+  check("Shared explanation has its own reading position", before > 100, before);
+  await page.goto("about:blank");
+  await app.server.service.idle();
+  const saved = await nav(north);
+  check("The persisted workspace includes the open explanation", saved.explainer?.id === "reports", saved.explainer);
+  app = await app.restart();
+  await page.goto(app.server.url);
+  await visit(north);
+  await wait(details);
+  await settle();
+  const after = await top(details);
+  check("After service restart the open explanation restores its own position", Math.abs(before - after) < 6, { before, after });
+  await shot("03", "The shared explainer is open at the same paragraph after a restart");
+  await esc();
+  await find(details).waitFor({ state: "hidden" });
+  await expectWorkspace("After service restart");
+  await go(south);
+  await wait(draft);
+  check("The second draft survived restart separately", await find(draft).inputValue() === secondDraft);
+  const first = await question(north, "How often is the vehicle polled?");
+  const next = await question(north, "How long does the service wait?");
+  await answer(first, "Every 20 seconds.");
+  await answer(next, "The service waits for 40 seconds.");
+  const facts = async () => (await app.ui.view(north)).itemChains.filter(c => c.state === "waiting");
+  check("Two separate replies await review", (await facts()).length === 2, [first.chain, next.chain]);
+  await click("[data-notifications]");
+  const group = notifications + ' [data-notification="reply"]';
+  await find(group).getByText("2 replies waiting").waitFor();
+  check("Two replies appear as one notification in the other review", await page.locator(group).count() === 1);
+  await shot("04", "Two replies from Northern grouped while the Southern draft is open");
+  await click(group + " [data-notification-open]");
+  await wait('[data-comment-row="' + first.chain + '"]');
+  await wait('[data-comment-row="' + next.chain + '"]');
+  await shot("05", "Following the group opens the two waiting conversations");
+  await click("[data-page-back]");
+  await wait(draft);
+  check("Back after a notification detour restores the second draft", await find(draft).inputValue() === secondDraft);
+  await click("[data-notifications]");
+  await click(group + " [data-notification-dismiss]");
+  await find(group).waitFor({ state: "hidden" });
+  check("Dismissing the group leaves both conversations unresolved", (await facts()).length === 2);
+  await esc();
+  await page.goto("about:blank");
+  const active = await nav(north);
+  // Simulate a long absence by ageing only the last visit. Both questions and the later reply are real service events.
+  await nav(north, { visit: { at: Date.now() - 19 * 60_000, keys: active.visit?.keys ?? [] }, _writtenAt: Date.now() + 10 });
+  const last = await question(north, "Could an upload be missed?");
+  await answer(last, "After one missed upload the next interval is still within the timeout.");
+  app = await app.restart();
+  await page.goto(app.server.url);
+  await visit(north);
+  await wait("[data-catch-up]");
+  const caught = await find("[data-catch-up]").innerText();
+  check("Catch-up shows only the new event since a simulated nineteen-minute absence", caught.includes("Reply waiting") &&
+    !caught.includes("3 replies") && (await facts()).length === 3, caught);
+  await shot("06", "While you were away filters dismissed replies and offers the new one");
+  await esc();
+  await click("[data-status-open]");
+  await wait("[data-review-status]");
+  await shot("07", "Status still accounts for every unresolved conversation");
+  const waiting = await page.locator("[data-status-chain]").count();
+  check("Status keeps all three waiting conversations", waiting === 3, waiting);
+  await click('[data-progress-tab="activity"]');
+  await wait("[data-activity-session]");
+  check("Activity lists the writer and the three individual question sessions",
+    await page.locator("[data-activity-session]").count() === 4 && (await app.ui.view(north)).sessions.filter(s => s.role === "question").length === 3);
+  await shot("08", "Activity after three completed questions");
+  check("No renderer exceptions", !errors.length, errors);
+  report({ simulatedElapsedMinutes: 19 });
+} catch (error) {
+  await shot("failure", "Observed failure").catch(() => {});
+  report({ failure: error.message });
+  console.error(error);
+  process.exitCode = 1;
+} finally {
+  await browser.close();
+  await app.server.close();
+  removeQuietly(temp);
+}

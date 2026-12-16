@@ -162,8 +162,17 @@ export function ReviewWorkspace({
   const [itemError, setItemError] = useState<string | null>(null);
   const { page } = route;
   const itemId = page.kind === "item" ? page.item : null;
-  const known = view?.items.some((row) => row.id === itemId) === true;
-  const shown = known && item?.id === itemId ? item : null;
+  const listing = view?.items.find(row => row.id === itemId);
+  const known = !!listing;
+  const shown = useMemo(() => {
+    if (!listing || item?.id !== listing.id) return null;
+    // While the detailed read catches up, revoke a stale badge immediately. Keep the old
+    // token with the words actually displayed. Only an item read can give them a new one.
+    if (item.decisionToken !== listing.decisionToken && listing.approval.state === "stale" && item.approval.state === "approved") {
+      return { ...item, approval: listing.approval, freshness: listing.freshness, status: listing.status };
+    }
+    return item;
+  }, [item, listing]);
   const tabs = useMemo(() => view ? availableTabs(route.tabs, view, shown) : route.tabs, [route.tabs, view, shown]);
   const catchUp = useCatchUp(memory, view, !!jump, receive);
   const [prefs, setPrefs] = useState(() => reviewPrefs(memory.fields, defaults));
@@ -239,7 +248,8 @@ export function ReviewWorkspace({
     };
   }, [api, reviewId, revision, attempt, viewTurn, showNotice, accept]);
 
-  // The item on the page, read again with the review, and after each of the user's actions.
+  // A focus check can consume a changed Git result before the server's watcher broadcasts
+  // a revision. The open item must also observe the comparison and decision in that response.
   useEffect(() => {
     setItemError(null);
     if (itemId === null || !known) {
@@ -257,7 +267,7 @@ export function ReviewWorkspace({
     return () => {
       live = false;
     };
-  }, [api, reviewId, itemId, revision, itemTurn, known]);
+  }, [api, reviewId, itemId, revision, itemTurn, known, listing?.decisionToken, listing?.status, listing?.freshness, listing?.approval.state]);
 
   const displayed = useRef<ItemView | null>(null);
   useLayoutEffect(() => {

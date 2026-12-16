@@ -163,6 +163,16 @@ async function planDialog(skip) {
   check("The first chapter groups shared files and their test", plan.chapters[0].files.join() === [TEST, FORM, LAYOUT].join());
   if (skip) {
     await shot("comparison", "Linked worktree, branch comparison and excluded dirty work");
+    await click("[data-plan-writer]");
+    await wait("[data-plan-model]");
+    check("Planning, source provider and model choices in creation", await find("[data-plan-edit]").isEnabled()
+      && await find('[data-plan-source="pr"]').isVisible() && await find("[data-plan-model]").inputValue() === "scripted-writer"
+      && await find('[data-plan-effort="low"]').getAttribute("aria-pressed") === "true"
+      && await find('[data-plan-provider="codex"]').getAttribute("aria-pressed") === "true"
+      && await find('[data-plan-provider="claudeAgent"]').isEnabled());
+    await shot("model", "Both providers, model, effort and access in the private planning dialog");
+    await page.keyboard.press("Escape");
+    await find("[data-plan-model]").waitFor({ state: "hidden" });
     stage = "Change the comparison through the branch picker";
     await click("[data-base]");
     await page.getByRole("option", { name: BRANCH, exact: true }).click();

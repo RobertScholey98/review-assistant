@@ -135,7 +135,7 @@ function Hint({
 }) {
   const row = useContext(HintAnchor)
   return (
-    <Tooltip disabled={disabled}>
+    <Tooltip disabled={disabled} disableHoverablePopup={row !== null}>
       <TooltipTrigger render={children} />
       <TooltipContent side={side} align={align} anchor={row?.anchor} sideOffset={row === null ? undefined : rowOffset(row)} covers={row?.text}>
         {name !== undefined && (

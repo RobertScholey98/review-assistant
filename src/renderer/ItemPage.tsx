@@ -19,6 +19,7 @@ import { Evidence } from "./Evidence";
 import type { Notice } from "./notice";
 import type { ReviewMemory } from "./navigation/storage";
 import { Explainers, Revision } from "./planning/Guide";
+import { HistoryButton } from "./history/History";
 import "./planning/evidence.css";
 import { AddedSections, Diagram, History, Ruling } from "./AddedSections";
 import { NeedsYou, type NeedsHandle } from "./NeedsYou";
@@ -92,7 +93,7 @@ function rulingTags(content: ItemContent<StoredImage>): { readonly label: string
         ]
       : [{ label: "You ruled on this", tone: "success" }];
   }
-  return content.ruling === "attributed" ? [{ label: "Attributed to you, no quote", tone: "warning" }] : [{ label: "Not ruled", tone: "info" }];
+  return content.ruling === "attributed" ? [{ label: "Attributed to you without a quote", tone: "warning" }] : [];
 }
 
 /**
@@ -330,6 +331,7 @@ export function ItemPage({
   });
   const open = item.threads.filter((t) => isOpen(t.phase.kind));
   const closed = item.threads.filter((t) => !isOpen(t.phase.kind));
+  const tags = rulingTags(c);
   const changes = new Map(item.files.map((f) => [f.path, f.change]));
   const behind = item.freshness === "behind";
   const stale = item.approval.state === "stale";
@@ -351,7 +353,9 @@ export function ItemPage({
     const both = shot !== undefined && shot.before !== null && shot.after !== null;
     onViewer({ kind: "shot", item: item.id, index, side: both && viewer?.kind === "shot" ? viewer.side : side });
   };
-  const written = item.revision.thread === null ? `Written ${ago(item.revision.at, now)}` : `Rewritten by thread ${item.revision.thread}, ${ago(item.revision.at, now)}`;
+  const written = item.revision.thread === null || review.privateRuntime
+    ? `${item.history.length ? "Updated" : "Written"} ${ago(item.revision.at, now)}`
+    : `Rewritten by thread ${item.revision.thread}, ${ago(item.revision.at, now)}`;
   const earlier = item.history.length === 0 ? null : `${item.history.length} earlier version${item.history.length === 1 ? "" : "s"}`;
   const chains = useRef<ChainHandle>(null);
 
@@ -416,7 +420,7 @@ export function ItemPage({
             {(stale || behind) && (
               <Callout
                 tone="warning"
-                heading={stale ? "Changed since you approved" : "These words are behind the code"}
+                heading={stale ? "Changed since your approval" : "The code has changed"}
                 data-banner={stale ? "stale" : "behind"}
                 actions={
                   <>
@@ -426,17 +430,16 @@ export function ItemPage({
                         onViewer({ kind: "diff", path: leadFile, thread: null, item: item.id });
                       }} data-live-file={leadFile}>Open current file</Button>
                     )}
-                    {stale && (
-                      <Button variant="ghost" onClick={() => void act({ kind: "approve", item: item.id })} data-approve-again>
-                        Approve as it is now
-                      </Button>
-                    )}
+                    {stale && leadFile && <HistoryButton label="Changes since approval" path={leadFile} api={api}
+                      review={review.review.id} onSaved={refresh} />}
+                    {stale && <Button variant="ghost" size="xs" onClick={() => void act({ kind: "approve", item: item.id })} data-approve-again>
+                      Approve again
+                    </Button>}
                   </>
                 }
               >
                 <p className="wrap-anywhere" data-banner={stale && behind ? "behind" : undefined}>
-                  {behind ? "The summary and saved evidence describe an earlier revision. " : "Your previous approval no longer covers this change. "}
-                  {stale && leadFile && "Use Changes since approval in the file viewer to compare."}
+                  {behind ? "This summary and its examples describe an earlier revision." : "Review the updated code before approving it again."}
                 </p>
               </Callout>
             )}
@@ -483,12 +486,7 @@ export function ItemPage({
               <div className="grid min-w-0 gap-2" data-earlier-revision={behind || undefined}>
                 <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-fg-muted" data-no-dive>
                   <Revision review={review} />
-                  {(behind || stale) && (c.excerpts.length > 0 || c.shots.length > 0 || c.tests.length > 0 || c.steps) && (
-                    <span className="font-medium text-warning" data-old-evidence>
-                      {behind ? "Saved evidence from an earlier revision" : "Check saved evidence against the current file"}
-                    </span>
-                  )}
-                  {c.tests.length > 0 && <span>Listed tests have no run results here.</span>}
+                  {c.tests.length > 0 && <span>See Run for test results.</span>}
                 </div>
                 <Evidence
                   api={api}
@@ -525,14 +523,13 @@ export function ItemPage({
                 </div>
               )}
               <div className={cn("grid min-w-0 gap-2", page.onFile.length > 0 && "border-t border-border pt-3")}>
-                <div className="flex flex-wrap gap-1.5" data-item-tags>
-                  {rulingTags(c).map((t) => (
+                {tags.length > 0 && <div className="flex flex-wrap gap-1.5" data-item-tags>
+                  {tags.map((t) => (
                     <Tag key={t.label} tone={t.tone}>
                       {t.label}
                     </Tag>
                   ))}
-                  <Tag>{c.visible ? "Users see this" : "Under the hood"}</Tag>
-                </div>
+                </div>}
                 <p className="text-xs text-fg-muted" data-item-written>
                   {written}
                   {item.revision.note !== null && item.revision.thread !== null ? ` · ${plainProse(item.revision.note)}` : ""}
