@@ -7296,3 +7296,126 @@ describe("history and dependency decisions", () => {
     expect((await view(ctx, id)).impacts).toBeUndefined();
   });
 });
+
+describe("private learning and completion through the window", () => {
+  async function privateExample() {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const answers = new Map<ThreadId, string>();
+    Object.assign(ctx.bridge, {
+      registersCheckout: true,
+      final: async (thread: ThreadId) => answers.has(thread) ? { kind: "text", text: answers.get(thread)! } : null,
+    });
+    const isolated = await restarted(ctx);
+    const respond = async (text: string) => {
+      const bridge = isolated.bridge;
+      await isolated.server.service.idle();
+      const session = bridge.started.at(-1)!;
+      expect(session).toMatchObject({ agent: { access: "read-only" }, worktree: null });
+      expect(session.message).not.toContain("my private reminder");
+      answers.set(session.thread, text);
+      bridge.finish(session.thread);
+      for (let n = 0; n < QUIET_POLLS + 1; ++n) {
+        await isolated.server.service.pollAsks();
+        await isolated.server.service.idle();
+      }
+    };
+    const url = "/v1/ui/reviews/" + id;
+    await good(ui(isolated, "POST", url + "/workspace", { kind: "note", item: "app-constants", value: "my private reminder" }));
+    const about = { kind: "diff", item: "app-constants", diff: { file: "src/app.ts", lines: { side: "after", from: 2, to: 2 } }, quote: "export const b = 20;" };
+    const seen = { tip: ctx.repo.sha("feature"), base: ctx.repo.sha("main") };
+    return { id, ctx: isolated, respond, url, seen, about };
+  }
+
+  it("associates a private read-only answer and later pending request with the same exact selection", async () => {
+    const { id, ctx, respond, url, about, seen } = await privateExample();
+    const boundary = url + "/conversation";
+    const call = (words: object) => good(ui<import("../src/core/learning/conversation").Said>(ctx, "POST", boundary, words));
+    const from = { about, seen, text: "Change b to 42. What are the effects?", access: "auto" };
+    await bad(agent(ctx, "POST", boundary, from));
+    const conversation = await call(from);
+    expect(conversation.route.kind).toBe("clarify");
+    await respond("Does b need to be 42 or are you checking the effect?");
+    const chain = conversation.chain;
+    const question = await call({ chain, text: "Change the value to 90.", access: "read-only" });
+    expect(question.route.kind).toBe("investigate");
+    await respond("That would change the exported constant. Nothing has been edited.");
+    const change = await call({ chain, text: "Please change b to 42.", access: "auto" });
+    expect(change.route.kind).toBe("change");
+    expect(ctx.repo.sha("feature")).toBe(seen.tip);
+    const item = await itemView(ctx, id, about.item);
+    expect(item.chains).toHaveLength(1);
+    const first = item.chains[0]!;
+    expect(first.entries.map((e) => e.kind)).toEqual(["ask", "reply", "ask", "reply", "request"]);
+    expect(first.origin).toMatchObject({ ...seen, exact: true, excerpt: about.quote });
+    expect(first.ask?.answers).toBeDefined();
+    expect((await view(ctx, id)).itemChains[0]?.origin).toEqual(first.origin);
+    expect(first.state).toBe("open");
+  });
+
+  it("keeps the explainer, suggestions and cited revision through undo and a restart, outside agent context", async () => {
+    const { id, ctx, respond, url, about, seen } = await privateExample();
+    const endpoint = url + "/learn";
+    await bad(agent(ctx, "POST", endpoint, { about }));
+    const { learn } = await good(ui<{ learn: number }>(ctx, "POST", endpoint, { about, seen }));
+    const call = (action?: object) => good(ui<import("../src/core/learning/types").LearnView>(ctx, action ? "POST" : "GET", endpoint + "/" + learn, action));
+    await respond(JSON.stringify({ questions: ["What is a constant?", "Where does b come from?"] }));
+    expect((await call()).suggestions.kind).toBe("ready");
+    await call({ kind: "ask", text: "" });
+    await respond(JSON.stringify({ title: "An exported constant", passages: [{ text: "The binding cannot be reassigned." }] }));
+    const first = (await call()).current!;
+    expect(first.document.passages[0]?.text).toContain("binding");
+    const passage = first.document.passages[0]!.id;
+    await call({ kind: "ask", text: "How does this apply here?", quotes: [{ passage, quote: "binding", comment: "Clarify this name." }] });
+    await respond(JSON.stringify({ edits: [{ op: "replace", passage, with: { text: "The binding b cannot be reassigned after initialisation." } }] }));
+    const second = (await call()).current!;
+    expect(second.n).toBeGreaterThan(first.n);
+    expect(second.replaced).toEqual([passage]);
+    await call({ kind: "undo" });
+    const after = await restarted(ctx);
+    const restored = (await view(after, id)).learning?.[0];
+    expect(restored?.revisions).toHaveLength(2);
+    expect(restored?.current).toEqual(first);
+    await bad(agent(after, "GET", endpoint));
+    expect(JSON.stringify(await contextOf(after, id, after.bridge.started[0]!.thread))).not.toMatch(/binding|Clarify this name|my private reminder/);
+  });
+
+  it("keeps archive and completion separate, blocks every missing decision and expires a receipt after a commit", async () => {
+    const ctx = await setup();
+    ctx.repo.write("package.json", JSON.stringify({ private: true, scripts: { test: "node check.cjs" } }));
+    ctx.repo.write("check.cjs", "require('assert').ok(require('fs').existsSync('src/app.ts'));\n");
+    ctx.repo.commit("Add a real test command");
+    const id = await seeded(ctx);
+    const root = "/v1/ui/reviews/" + id;
+    const verify = (action: object = { kind: "check" }) => good(ui<import("../src/core/verification/types").Completion>(ctx, "POST", root + "/verify", action));
+    const finish = (token: string) => ui<import("../src/core/verification/types").Completion>(ctx, "POST", root + "/finish", { token });
+    const first = await verify();
+    expect(first.readiness.blockers.map((b) => b.code)).toEqual(expect.arrayContaining(["item_unapproved", "file_unapproved", "tests_not_run"]));
+    await bad(finish("a".repeat(64)));
+    await bad(agent(ctx, "POST", root + "/verify", { kind: "check" }));
+    const plan = first.verification!.plans.find((p) => p.purpose === "test")!;
+    await bad(ui(ctx, "POST", root + "/verify", { kind: "run_tests", plan: plan.id, token: "wrong" }));
+    await verify({ kind: "run_tests", plan: plan.id, token: plan.token });
+    await vi.waitFor(async () => expect((await verify()).verification?.tests[0]?.run?.outcome).toBe("passed"), { timeout: 10000 });
+    const state = await view(ctx, id);
+    const mark = (request: object) => good(ui(ctx, "POST", root + "/workspace", request));
+    await mark({ kind: "note", item: "app-constants", value: "my private reminder" });
+    for (const item of state.items) await act(ctx, id, { kind: "approve", item: item.id, expected: item.decisionToken });
+    for (const file of state.files) await mark({ kind: "file", path: file.path, fingerprint: file.fingerprint, value: "all" });
+    await mark({ kind: "park", item: "app-constants", value: true });
+    expect((await verify()).readiness.blockers.map((b) => b.code)).toEqual(["item_parked"]);
+    await mark({ kind: "park", item: "app-constants", value: false });
+    const clean = await verify();
+    expect(clean.readiness.ready).toBe(true);
+    expect(clean.draft?.body).toContain("Verified");
+    expect(clean.draft?.body).not.toContain("my private reminder");
+    const done = await good(finish(clean.token!));
+    expect(done.completedAt).toBeTruthy();
+    expect((await verify()).completedAt).toBe(done.completedAt);
+    ctx.repo.write("docs/more.md", "More to read");
+    ctx.repo.commit("New work after completion");
+    await bad(finish(clean.token!));
+    expect(await verify()).toMatchObject({ completedAt: null, token: null, draft: null, readiness: { ready: false } });
+    expect((await view(ctx, id)).review.settledAt).toBeNull();
+  }, 30000);
+});
