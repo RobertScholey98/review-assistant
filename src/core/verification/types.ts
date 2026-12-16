@@ -88,12 +88,27 @@ export type TestRun = {
 
 export type StaleReason = "commit" | "branch" | "checkout" | "files" | "command" | "changed_during_run" | "unreadable";
 
-/** Where one test command stands. A run on the code as it is now is preferred over a later one on other code. */
+/** A failure that no pass on a whole commit has answered since. */
+export type UnresolvedFailure = {
+  readonly run: string;
+  readonly outcome: "failed" | "timed_out";
+  readonly detail: string | null;
+  /** The commit it ran on. */
+  readonly head: string;
+  readonly finishedAt: string | null;
+};
+
+/** Where one test command stands. An active run comes first, then one on the code as it is now, then the latest. */
 export type TestStanding = {
   readonly plan: string;
-  /** False for a command the project no longer offers, whose results are history. */
+  /** False for a command the project no longer offers. */
   readonly offered: boolean;
+  /** It must pass on the commit the review shows. True exactly when `requiredBy` isn't null. */
   readonly required: boolean;
+  /** `project` is the primary command, which can't be deselected. `reviewer` is one the user chose for this review. */
+  readonly requiredBy: "project" | "reviewer" | null;
+  /** Stays when a later run was stopped or passed only with uncommitted files, and whether or not the command is required. */
+  readonly failure: UnresolvedFailure | null;
   readonly run: TestRun | null;
   /** Why `run` says nothing about the code as it is now. Empty when it does. */
   readonly stale: readonly StaleReason[];
@@ -118,6 +133,49 @@ export type ServiceState =
   | { readonly kind: "stopped"; readonly at: string }
   | { readonly kind: "failed"; readonly at: string; readonly reason: string; readonly exitCode: number | null };
 
+/** What one GET of a page answered. Only `working` says that the page is there. */
+export type RouteOutcome =
+  | "working"
+  /** The app answered with another address, such as its sign-in page. It was not followed. */
+  | "redirected"
+  | "not_found"
+  /** Any other answer from 400 to 499. */
+  | "rejected"
+  | "error"
+  /** The app's own processes didn't answer. */
+  | "unreachable";
+
+export type RouteCheck = {
+  /** The page from the app's address on, with its parameters filled in. */
+  readonly path: string;
+  readonly url: string;
+  readonly outcome: RouteOutcome;
+  readonly status: number | null;
+  /** The answer in one sentence. */
+  readonly detail: string;
+  readonly checkedAt: string;
+  /** Why the app may have run other code than the review shows when it answered. */
+  readonly stale: readonly StaleReason[];
+};
+
+export type ServiceFailure = {
+  readonly run: string;
+  readonly at: string;
+  readonly reason: string;
+  readonly cause: string | null;
+  /** The commit it ran on. */
+  readonly head: string;
+};
+
+/** Something the user can act on. `fix` is the action that may settle it, or null when only the project's code can. */
+export type ServiceProblem = {
+  readonly code: "failed" | "outdated" | "route" | "exposed";
+  readonly message: string;
+  readonly fix: "start" | "restart" | "check_route" | null;
+  /** The page a `route` problem is about. */
+  readonly path?: string;
+};
+
 export type ServiceView = {
   readonly run: string;
   readonly plan: string;
@@ -127,6 +185,14 @@ export type ServiceView = {
   readonly startedAt: string;
   /** Why the app may be running other code than the review shows. */
   readonly stale: readonly StaleReason[];
+  /** The first error in the output of an app that failed, which `log` may have dropped since. */
+  readonly cause: string | null;
+  /** The first failure of the runs before this one. It stays through restarts until one is ready. */
+  readonly earlierFailure: ServiceFailure | null;
+  /** The latest answer of each page asked for, newest first. Starting asks for the first. Empty unless the app is ready. */
+  readonly checks: readonly RouteCheck[];
+  /** The most pressing first. Empty when nothing is known to be wrong. */
+  readonly problems: readonly ServiceProblem[];
   readonly log: string;
 };
 
@@ -146,9 +212,13 @@ export type VerificationView = {
 export type VerificationAction =
   | { readonly kind: "run_tests"; readonly plan: string; readonly token: string }
   | { readonly kind: "stop_tests"; readonly run: string }
+  /** Runs nothing. Saved with the review. Deselecting a command never clears a result that blocks. */
+  | { readonly kind: "require_tests"; readonly plan: string; readonly required: boolean }
   | { readonly kind: "start_service"; readonly plan: string; readonly token: string }
   | { readonly kind: "stop_service"; readonly run: string }
-  | { readonly kind: "restart_service"; readonly run: string; readonly plan: string; readonly token: string };
+  | { readonly kind: "restart_service"; readonly run: string; readonly plan: string; readonly token: string }
+  /** Asks the running app for one page with a GET. */
+  | { readonly kind: "check_route"; readonly run: string; readonly route: string; readonly params?: Readonly<Record<string, string>> };
 
 // ---- readiness ----
 

@@ -20,6 +20,10 @@ const PATTERNS: readonly (readonly [RegExp, string])[] = [
   [/\b(?:gh[pousr]_\w{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|npm_\w{30,}|sk-[\w-]{16,}|xox[abeprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|AIza[\w-]{30,}|eyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]+)/g, HIDDEN],
 ];
 
+/** How a failing program usually names what went wrong, such as `TypeError: …`, `error: …` or `sh: vite: command not found`. */
+const ERROR_LINE = /(?:^|[\s(])[\w.$]*(?:error|exception)(?:\s?\[[\w-]+\])?:|^\W*error\b|\b(?:panic|fatal):|\bcannot find (?:module|package)\b|\bcommand not found\b|: not found$/i;
+const MAX_CAUSE = 300;
+
 /** Values worth hiding wherever they turn up: the app's own secrets, and those in the project's `.env` files. */
 export function secretsOf(env: NodeJS.ProcessEnv, folder: string): string[] {
   const values = new Set<string>();
@@ -52,10 +56,24 @@ export class Log {
   readonly #lines: string[] = [];
   #chars = 0;
   #dropped = false;
+  /** The first line that names an error, and the first on stderr for a program that names none. */
+  #error: string | null = null;
+  #complaint: string | null = null;
 
   constructor(secrets: readonly string[], onLine: (line: string) => void = () => {}) {
     this.#secrets = secrets;
     this.#onLine = onLine;
+  }
+
+  /** What first went wrong, kept for when the line itself has been dropped. */
+  get cause(): string | null {
+    return this.#error ?? this.#complaint;
+  }
+
+  /** Forgets the cause so far, once the program has shown that it works in spite of it. */
+  forgetCause(): void {
+    this.#error = null;
+    this.#complaint = null;
   }
 
   write(stream: "out" | "err", chunk: Buffer): void {
@@ -64,13 +82,13 @@ export class Log {
     parts.forEach((part, i) => {
       if (from.text.length + part.length > MAX_RAW_LINE) from.overflowed = true;
       from.text = (from.text + part).slice(0, MAX_RAW_LINE);
-      if (i < parts.length - 1) this.#finish(from);
+      if (i < parts.length - 1) this.#finish(stream);
     });
   }
 
   /** Takes in a last line that had no newline. */
   end(): void {
-    for (const stream of Object.values(this.#streams)) if (stream.text !== "") this.#finish(stream);
+    for (const stream of ["out", "err"] as const) if (this.#streams[stream].text !== "") this.#finish(stream);
   }
 
   /** A line of the app's own. */
@@ -83,7 +101,8 @@ export class Log {
     return all.length <= maxChars ? all : `… earlier output dropped\n${all.slice(all.length - maxChars).replace(/^[^\n]*\n/, "")}`;
   }
 
-  #finish(from: Pending): void {
+  #finish(stream: "out" | "err"): void {
+    const from = this.#streams[stream];
     const raw = from.text;
     const cut = from.overflowed;
     from.text = "";
@@ -101,6 +120,9 @@ export class Log {
     line = line.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f‪-‮⁦-⁩]/g, "");
     for (const secret of this.#secrets) line = line.replaceAll(secret, HIDDEN);
     for (const [pattern, to] of PATTERNS) line = line.replace(pattern, to);
+    const said = line.trim().slice(0, MAX_CAUSE);
+    if (ERROR_LINE.test(said)) this.#error ??= said;
+    else if (stream === "err" && said !== "" && !/warn|deprecat/i.test(said)) this.#complaint ??= said;
     this.#keep(cut || line.length > MAX_LINE ? `${line.slice(0, MAX_LINE)}…` : line);
   }
 

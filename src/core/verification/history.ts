@@ -1,9 +1,9 @@
-/** SQL only: every test run and the revision it was on. */
+/** SQL only: every test run and the revision it was on, and which commands the user requires. */
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import type { ReviewId } from "../types";
 import type { PlanStep, Revision, TestOutcome, TestRun } from "./types";
 
-/** How many runs of a review are kept. */
+/** How many runs of a review are kept, beside the latest of each command and outcome. Pruning must not clear a failure. */
 const KEEP = 100;
 
 export const VERIFICATION_SCHEMA = `
@@ -29,11 +29,21 @@ export const VERIFICATION_SCHEMA = `
     CHECK((outcome = 'running') = (finished_at IS NULL))
   );
   CREATE INDEX IF NOT EXISTS verification_run_by_review ON verification_run(review_id, seq DESC);
+  CREATE TABLE IF NOT EXISTS verification_choice (
+    review_id TEXT NOT NULL REFERENCES review(id) ON DELETE CASCADE,
+    plan TEXT NOT NULL,
+    required INTEGER NOT NULL CHECK(required IN (0, 1)),
+    set_aside TEXT,
+    PRIMARY KEY(review_id, plan)
+  );
 `;
 
 /** `command` is the digest of what ran, to tell a result of an earlier version of the script. Its log is read on its own. */
 export type StoredRun = Omit<TestRun, "log"> & { readonly command: string };
 export type Finish = { readonly outcome: TestOutcome; readonly exitCode: number | null; readonly detail: string | null; readonly changedDuringRun: boolean; readonly log: string };
+
+/** `setAside` is the failed run the user let go of, once the project had dropped its command. */
+export type Choice = { readonly required: boolean; readonly setAside: string | null };
 
 const read = (row: Record<string, SQLOutputValue>): StoredRun => ({
   id: String(row.id),
@@ -70,8 +80,9 @@ export class RunHistory {
       )
       .run(id, review, plan, command, JSON.stringify(steps), on.folder, on.branch, on.head, on.inputs, on.uncommitted, new Date().toISOString());
     this.#db
-      .prepare("DELETE FROM verification_run WHERE review_id = ? AND outcome <> 'running' AND seq NOT IN (SELECT seq FROM verification_run WHERE review_id = ? ORDER BY seq DESC LIMIT ?)")
-      .run(review, review, KEEP);
+      .prepare(`DELETE FROM verification_run WHERE review_id = ? AND outcome <> 'running' AND seq NOT IN (SELECT seq FROM verification_run WHERE review_id = ? ORDER BY seq DESC LIMIT ?)
+                AND seq NOT IN (SELECT max(seq) FROM verification_run WHERE review_id = ? GROUP BY plan, outcome)`)
+      .run(review, review, KEEP, review);
   }
 
   /** A run writes its own row, once. A late end can't touch a newer run, or a result already written. */
@@ -79,6 +90,17 @@ export class RunHistory {
     this.#db
       .prepare("UPDATE verification_run SET outcome = ?, exit_code = ?, detail = ?, changed_during_run = ?, log = ?, finished_at = ? WHERE id = ? AND outcome = 'running'")
       .run(end.outcome, end.exitCode, end.detail, end.changedDuringRun ? 1 : 0, end.log, new Date().toISOString(), id);
+  }
+
+  choices(review: ReviewId): ReadonlyMap<string, Choice> {
+    const rows = this.#db.prepare("SELECT plan, required, set_aside FROM verification_choice WHERE review_id = ? ORDER BY plan").all(review);
+    return new Map(rows.map((row) => [String(row.plan), { required: row.required === 1, setAside: row.set_aside === null ? null : String(row.set_aside) }]));
+  }
+
+  choose(review: ReviewId, plan: string, { required, setAside }: Choice): void {
+    this.#db
+      .prepare("INSERT INTO verification_choice(review_id, plan, required, set_aside) VALUES (?, ?, ?, ?) ON CONFLICT(review_id, plan) DO UPDATE SET required = excluded.required, set_aside = excluded.set_aside")
+      .run(review, plan, required ? 1 : 0, setAside);
   }
 
   log(id: string): string {
