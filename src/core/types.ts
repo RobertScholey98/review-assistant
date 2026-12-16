@@ -414,11 +414,11 @@ export type WireFiles = Readonly<Record<string, WireFile>>;
 
 // ---- T3, through the bridge ----
 
-export type StartResult = { readonly kind: "started"; readonly thread: ThreadId } | { readonly kind: "failed"; readonly error: string };
+export type StartResult = { readonly kind: "started"; readonly thread: ThreadId; readonly run?: string } | { readonly kind: "failed"; readonly error: string };
 
 /** `gone` is a thread T3 no longer has, with T3's own words for it. */
 export type SendResult =
-  | { readonly kind: "sent" }
+  | { readonly kind: "sent"; readonly run?: string }
   | { readonly kind: "gone"; readonly error: string }
   | { readonly kind: "failed"; readonly error: string };
 
@@ -465,7 +465,23 @@ export type StatusResult = { readonly kind: "ok"; readonly status: ThreadStatus 
  * thread or the review's author for its status. `src/core/bridge/t3.ts` implements it over the `t3` CLI.
  */
 /** Bounded, read-only snapshot of a private session. The renderer never receives server credentials. */
+export type ReviewSession = {
+  /** Opaque handle, scoped to this review. */
+  key: string;
+  title: string;
+  role: "writer" | "fix" | "question" | "learn" | "suggest" | "summary" | "other";
+  thread?: ThreadN;
+  chain?: ChainN;
+  learn?: number;
+  status: string;
+  pending: number;
+  at: string;
+  agent?: AgentChoice;
+  error?: string;
+};
+
 export type SessionActivity = {
+  readonly session?: import("./bridge/session").SessionState;
   readonly thread: { status: string; model: string; providerInstanceId: string; pendingRequestCount: number };
   readonly messages: readonly { role: "user" | "assistant" | "system"; text: string }[];
   readonly error: string | null;
@@ -474,6 +490,8 @@ export type SessionActivity = {
 export interface AgentBridge {
   /** The last assistant response for precisely the idle run read from this thread. */
   final?: import("./learning/types").PrivateSessions["final"];
+  answer?(thread: ThreadId, run: string): Promise<Result<import("./bridge/session").RunAnswer | null>>;
+  control?(thread: ThreadId, input: import("./bridge/session").SessionControl): Promise<Result<import("./bridge/session").ControlAck>>;
   activity?(thread: ThreadId): Promise<Result<SessionActivity>>;
   /** The private service registers the exact checkout. External T3 needs an existing project folder. */
   readonly registersCheckout?: boolean;
@@ -1071,6 +1089,7 @@ export type ReviewListing = ReviewSummary & {
 export type ReviewView = {
   readonly guide?: import("./planning/types").ReviewGuide;
   readonly privateRuntime?: boolean;
+  readonly sessions?: readonly ReviewSession[];
   readonly learning?: readonly import("./learning/types").LearnView[];
   readonly impacts?: readonly import("./history/types").Impact[];
   /** Available once a command has run. Use the on-demand completion endpoint for fresh plans and logs. */

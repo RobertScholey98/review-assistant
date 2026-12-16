@@ -31,6 +31,9 @@ import type {
 export type Api = {
   reviews(): Promise<Result<ReviewListing[]>>;
   /** Makes an empty review and starts the T3 thread that writes it. */
+  session(id: ReviewId, key: string): Promise<Result<SessionActivity>>;
+  control(id: ReviewId, key: string | ThreadN, action: import("../core/bridge/session").SessionControl): Promise<Result<import("../core/bridge/session").ControlAck>>;
+  journal(id: ReviewId): Promise<Result<{ effects: import("../core/coordination/types").FileEffect[]; events: import("../core/coordination/types").JournalEntry[] }>>;
   activity(id: ReviewId, thread: ThreadN): Promise<Result<SessionActivity>>;
   converse(id: ReviewId, input: Words & (ChainFrom | { chain: ChainN })): Promise<Result<{ chain: ChainN; route: Route }>>;
   openLearn(id: ReviewId, input: LearnStart): Promise<Result<{ learn: LearnN }>>;
@@ -166,6 +169,9 @@ export function createApi(token: string): Api {
 
   return {
     reviews: () => call("GET", "/v1/ui/reviews"),
+    session: (id, key) => call("GET", `/v1/ui/reviews/${id}/session/${key}`),
+    control: (id, key, action) => call("POST", `/v1/ui/reviews/${id}/session/${key}/control`, action),
+    journal: (id) => call("GET", `/v1/ui/reviews/${id}/journal`),
     activity: (id, thread) => call("GET", `/v1/ui/reviews/${id}/threads/${thread}/activity`),
     converse: (id, input) => call("POST", `/v1/ui/reviews/${id}/conversation`, input),
     openLearn: (id, input) => call("POST", `/v1/ui/reviews/${id}/learn`, input),
