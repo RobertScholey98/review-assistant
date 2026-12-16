@@ -2,18 +2,36 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, describe, expect, it, onTestFinished } from "vitest";
-import { CheckoutBusyError, Coordinator, type AssignmentView, type AssignmentAction } from "../src/core/coordination";
+import { CheckoutBusyError, Coordinator, RECOVERED, type AssignmentView, type AssignmentAction, type Recovery } from "../src/core/coordination";
 import { Git } from "../src/core/git";
 import { formatRoundMessage } from "../src/core/machines";
 import { Reviews } from "../src/core/reviews";
 import { Rounds } from "../src/core/rounds";
 import { Store, type ProjectRow } from "../src/core/store";
-import { NOT_WRITTEN, type ChainAnchor, type ChainN, type ItemContent, type ItemId, type ProjectId, type ReviewId, type ReviewSummary, type RoundN, type StartInput, type StoredImage, type ThreadId } from "../src/core/types";
+import { NOT_WRITTEN, ok, type AgentBridge, type ChainAnchor, type ChainEntry, type ChainN, type ItemContent, type ItemId, type ProjectId, type ReviewId, type ReviewSummary, type RoundN, type SendResult, type StartInput, type StartResult, type StoredImage, type ThreadId, type ThreadStatus } from "../src/core/types";
 import { FakeBridge } from "./fakeBridge";
 import { disposeTemps, git, makeRepo, tempDir, until, type TestRepo } from "./helpers";
 
 class PrivateBridge extends FakeBridge {
   readonly registersCheckout = true;
+  /** Whether a start and a send name the run they made, as the private runtime does. */
+  namesRuns = false;
+  latest(thread: ThreadId): string {
+    const read = this.statuses.get(thread);
+    return (read?.kind === "ok" ? read.status.latestRunId : null) ?? "";
+  }
+  set(thread: ThreadId, change: Partial<ThreadStatus>): void {
+    const read = this.statuses.get(thread);
+    if (read?.kind === "ok") this.statuses.set(thread, { kind: "ok", status: { ...read.status, ...change } });
+  }
+  override async start(input: StartInput): Promise<StartResult> {
+    const done = await super.start(input);
+    return done.kind === "started" && this.namesRuns ? { ...done, run: this.latest(done.thread) } : done;
+  }
+  override async send(thread: ThreadId, message: string): Promise<SendResult> {
+    const done = await super.send(thread, message);
+    return done.kind === "sent" && this.namesRuns ? { ...done, run: this.latest(thread) } : done;
+  }
 }
 
 const FILES = { a: ["src/a.ts"], b: ["src/b.ts"], c: ["src/c.ts"] } as const;
@@ -119,6 +137,12 @@ class App {
 
   assignments(review: ReviewId): readonly AssignmentView[] {
     return this.rounds.coordination(review)?.assignments ?? [];
+  }
+  recovery(review: ReviewId, assignment = 1): Recovery | undefined {
+    return this.rounds.coordination(review)?.recovery?.[assignment];
+  }
+  entries(review: ReviewId, chain: ChainN): readonly ChainEntry[] {
+    return this.store.chain(review, chain)?.facts.entries ?? [];
   }
   states(review: ReviewId): string[] {
     return this.assignments(review).map((a) => a.state);
@@ -343,6 +367,43 @@ describe("duplicates, conflicts and late requests", () => {
     expect(app.outcomes(r)).toEqual({ "1#1": "changed", "1#2": "unchanged" });
   });
 
+  it("is settled while another writer has the checkout, and only queues what was chosen", async () => {
+    const app = new App();
+    const r = app.review("r1");
+    const [low, high, other] = [app.ask(r, item("a"), "Change offset to -5"), app.ask(r, item("a"), "Change offset to 5"), app.ask(r, item("b"), "Log the value")];
+    await app.send(r);
+    const held = app.assignments(r).find((a) => a.state === "held")!;
+    expect(held.hold?.detail.requests).toMatchObject([{ chain: high, text: "Change offset to 5", assignment: held.id }, { chain: low, text: "Change offset to -5", assignment: held.id }]);
+    const working = app.writer();
+    expect(await app.coordinate(r, { kind: "resolve_conflict", hold: held.hold!.id, resolution: { kind: "keep", request: { review: r, chain: low, seq: 1 } } })).toBe("ok");
+    await app.poll();
+    expect(app.assignments(r).find((a) => a.id === held.id)).toMatchObject({ state: "queued", hold: null });
+    expect([app.bridge.started.length, app.bridge.sent.length, app.book.leases().length]).toEqual([1, 0, 1]);
+    app.reply(r, other, "Not changed.");
+    app.bridge.finish(working);
+    await app.poll();
+    expect(app.bridge.started).toHaveLength(2);
+    expect(app.bridge.started[1]?.message).toContain("> Change offset to -5");
+    expect(app.bridge.started[1]?.message).not.toContain("> Change offset to 5\n");
+  });
+
+  it("between two reviews drops the side the user passed over, wherever it waits", async () => {
+    const app = new App();
+    const [r, q] = [app.review("r1"), app.review("r2")];
+    app.ask(r, item("b"), "Log the value");
+    await app.send(r);
+    const theirs = app.ask(r, item("a"), "Change offset to 5");
+    await app.send(r);
+    const mine = app.ask(q, item("a"), "Change offset to -5");
+    await app.send(q);
+    expect([app.states(r), app.states(q)]).toEqual([["working", "queued"], ["held"]]);
+    const { hold } = app.assignments(q)[0]!;
+    expect(hold?.detail.requests).toMatchObject([{ review: q, chain: mine }, { review: r, chain: theirs, text: "Change offset to 5" }]);
+    expect(await app.coordinate(q, { kind: "resolve_conflict", hold: hold!.id, resolution: { kind: "keep", request: { review: q, chain: mine, seq: 1 } } })).toBe("ok");
+    expect([app.states(r), app.states(q)]).toEqual([["working", "done"], ["queued"]]);
+    expect(app.outcomes(r)[`${theirs}#1`]).toBe("superseded");
+  });
+
   it("holds a late request that contradicts what a writer is doing", async () => {
     const app = new App();
     const r = app.review("r1");
@@ -383,8 +444,45 @@ describe("two reviews in one checkout", () => {
   });
 });
 
+describe("many comments", () => {
+  it("in one review, beside another review in the same checkout, are each done once by one writer at a time", async () => {
+    const app = new App();
+    app.bridge.namesRuns = true;
+    const [r, q] = [app.review("r1"), app.review("r2")];
+    const names = ["a", "b", "c"] as const;
+    const wanted = new Map<string, string>();
+    for (let i = 1; i <= 12; i += 1) {
+      const name = names[i % 3]!;
+      wanted.set(`r1/${app.ask(r, item(name), `Cover case${"x".repeat(i)}`)}`, FILES[name][0]);
+    }
+    for (const name of ["a", "b"] as const) wanted.set(`r2/${app.ask(q, item(name), "Log the value")}`, FILES[name][0]);
+    await Promise.all([app.send(r), app.send(q)]);
+    const seen: string[] = [];
+    for (let turn = 0; turn < 12; turn += 1) {
+      const busy = [r, q].flatMap((id) => app.assignments(id)).filter((a) => a.state === "working");
+      expect(app.book.leases().length).toBe(busy.length);
+      if (busy.length === 0) break;
+      expect(busy).toHaveLength(1);
+      const [a] = busy;
+      const { threadId } = a!.attempts.at(-1)!;
+      for (const request of a!.requests) {
+        const key = `${a!.review}/${request.chain}`;
+        seen.push(key);
+        app.commit(a!.review, [request.chain], wanted.get(key)!, `${key}\n`);
+        app.reply(a!.review, request.chain, "I've done it.", threadId!);
+      }
+      app.bridge.finish(threadId!);
+      await app.poll(1);
+    }
+    expect(seen.sort()).toEqual([...wanted.keys()].sort());
+    expect([...app.states(r), ...app.states(q)].every((state) => state === "done")).toBe(true);
+    expect(log(app)).toHaveLength(wanted.size + 1);
+    expect([app.round(r), app.round(q), app.book.leases()]).toEqual(["answered", "answered", []]);
+  });
+});
+
 describe("a crash", () => {
-  it("after the commit and before the reply asks for the reply alone, and writes nothing twice", async () => {
+  it("after the commit and before the reply writes that reply itself, and sends a writer only what is left", async () => {
     let app = new App();
     const r = app.review("r1");
     const [one, two] = [app.ask(r, item("a"), "Rename the constant"), app.ask(r, item("a"), "Explain the number")];
@@ -397,22 +495,35 @@ describe("a crash", () => {
     app.bridge.finish(writer, true);
     await app.poll();
     expect(app.assignments(r)[0]).toMatchObject({ state: "attention", problem: `No commit or reply for chain ${two}. Committed with no reply for chain ${one}.` });
+    expect(app.recovery(r)).toEqual({ writer: "stopped", attempt: 1, replies: [{ review: r, chain: one, seq: 1 }], work: [{ review: r, chain: two, seq: 1 }], retry: "reply_and_send" });
     expect(app.round(r)).toBe("failed");
     expect(app.bridge.sent).toEqual([]);
 
     good(await app.rounds.act(app.summary(r), app.project, { kind: "retry_round", round: 1 as RoundN }));
     await app.idle();
+    const recovered = app.entries(r, one).at(-1)!;
+    expect(recovered).toMatchObject({ kind: "reply", seq: 2, by: { kind: "author", thread: 1 } });
+    expect(recovered.text.startsWith(`${RECOVERED}.`)).toBe(true);
+    for (const fact of [sha, "Change src/a.ts", "`src/a.ts` (modified)", `Review-Comment: r1/${one}`, "hasn't checked"]) expect(recovered.text).toContain(fact);
+    expect(app.store.chain(r, one)?.facts.approvedAt).toBeNull();
+    expect(app.assignments(r)[0]?.requests).toMatchObject([{ chain: one, outcome: "changed", recovered: true, replySeq: 2, commits: [sha] }, { chain: two, outcome: null, recovered: false, replySeq: null }]);
+
+    expect(app.bridge.started).toHaveLength(1);
+    expect(app.bridge.sent).toHaveLength(1);
     const message = app.bridge.sent[0]!.message;
-    expect(message).toContain(`Already committed in ${sha}. Make no change for it.`);
     expect(message).toContain("Assignment 1, attempt 2.");
-    app.reply(r, one, "I've renamed it.", writer);
+    expect(message).toContain(`Work on chain ${two} alone.`);
+    expect(message).not.toContain(`Trailer: Review-Comment: r1/${one}`);
+    // What the first attempt did is still told, as work to keep.
+    expect(message).toContain(`- ${sha.slice(0, 12)} by thread 1 of review r1`);
+    expect(message).toContain("Made for chain 1: Rename the constant");
     app.reply(r, two, "Not changed. It is plain.", writer);
     app.bridge.finish(writer);
     await app.poll();
     expect(app.states(r)).toEqual(["done"]);
     expect(app.outcomes(r)).toEqual({ "1#1": "changed", "2#1": "unchanged" });
     expect(log(app)).toEqual(["Change src/a.ts", "feature work"]);
-    expect(app.store.chain(r, one)?.facts.entries.map((e) => e.kind)).toEqual(["request", "reply"]);
+    expect(app.entries(r, one).map((e) => e.kind)).toEqual(["request", "reply"]);
   });
 
   it("while a run ends shows its end once the app is back", async () => {
@@ -454,9 +565,12 @@ describe("a crash", () => {
     expect(app.states(r)).toEqual(["unknown"]);
     expect(app.bridge.started).toHaveLength(before);
     expect(await app.coordinate(r, { kind: "retry", assignment: 1, confirmedStopped: true })).toBe("ok");
-    expect(app.states(r)).toEqual(["working"]);
-    expect(app.bridge.started.at(-1)?.message).toContain(`Already committed in ${sha}`);
-    expect(app.states(q)).toEqual(["queued"]);
+    expect(app.states(r)).toEqual(["done"]);
+    expect(app.entries(r, one).at(-1)).toMatchObject({ kind: "reply", by: { kind: "author" }, text: expect.stringContaining(sha) });
+    // The freed checkout goes to the review that waited, and nothing is sent for the commit that was there.
+    expect(app.states(q)).toEqual(["working"]);
+    expect(app.bridge.started).toHaveLength(before + 1);
+    expect(app.bridge.started.at(-1)?.message).toContain("review r2");
   });
 
   it("before anything was sent queues the assignment again", async () => {
@@ -544,6 +658,331 @@ describe("a send T3 gives no clear answer for", () => {
     app.book.uncertain(1, "Lost sight of it.");
     expect(await app.coordinate(r, { kind: "retry", assignment: 1, confirmedStopped: true })).toContain("still at work");
     expect(app.states(r)).toEqual(["working"]);
+  });
+});
+
+describe("a checkout whose writer isn't known to have stopped", () => {
+  /** A writer that did all it was asked and then vanished, with another review waiting behind it. */
+  async function vanished(): Promise<{ app: App; r: ReviewId; q: ReviewId; one: ChainN; two: ChainN; writer: ThreadId }> {
+    const app = new App();
+    const [r, q] = [app.review("r1"), app.review("r2")];
+    const [one, two] = [app.ask(r, item("a"), "Rename the constant"), app.ask(r, item("a"), "Explain the number")];
+    app.ask(q, item("b"), "Log the value");
+    await app.send(r);
+    await app.send(q);
+    const writer = app.writer();
+    app.commit(r, [one], "src/a.ts", "export const renamed = 2;\n");
+    app.reply(r, one, "I've renamed it.");
+    app.reply(r, two, "Not changed. It is plain.");
+    app.bridge.gone(writer);
+    await app.poll(3);
+    return { app, r, q, one, two, writer };
+  }
+
+  it("stays taken after clean commits and replies, across restarts and late replies, until the user says so", async () => {
+    const lost = await vanished();
+    const { r, q, two, writer } = lost;
+    let { app } = lost;
+    const held = (): void => {
+      expect([app.states(r), app.states(q)]).toEqual([["unknown"], ["queued"]]);
+      expect(app.book.leases()).toMatchObject([{ holder: { kind: "assignment", id: 1 }, state: "unknown" }]);
+      expect(app.bridge.started).toHaveLength(1);
+    };
+    held();
+    expect(app.outcomes(r)).toEqual({ "1#1": "changed", "2#1": "unchanged" });
+    expect(app.assignments(r)[0]?.problem).toContain("doesn't show that the writer stopped");
+    expect(app.round(r)).toBe("unsent");
+    expect(app.recovery(r)).toMatchObject({ writer: "unconfirmed", attempt: 1, replies: [], work: [], retry: "confirm_first" });
+
+    app = app.restart();
+    await app.poll(45);
+    held();
+    app.reply(r, two, "Not changed. I looked again.", writer);
+    await app.idle();
+    await app.poll();
+    held();
+    expect(await app.coordinate(r, { kind: "check", assignment: 1 })).toBe("ok");
+    expect(await app.coordinate(r, { kind: "retry", assignment: 1 })).toContain("confirm it stopped");
+    expect(await app.coordinate(r, { kind: "restart", assignment: 1 })).toContain("confirm it stopped");
+    expect(await app.coordinate(r, { kind: "cancel", assignment: 1 })).toContain("may have one");
+    expect(await app.coordinate(r, { kind: "acknowledge", assignment: 1, note: "Fine" })).toContain("writer stopped");
+    held();
+
+    expect(await app.coordinate(r, { kind: "retry", assignment: 1, confirmedStopped: true, attempt: 1 })).toBe("ok");
+    expect([app.states(r), app.states(q)]).toEqual([["done"], ["working"]]);
+    expect(app.assignments(r)[0]?.attempts).toMatchObject([{ n: 1, result: "confirmed stopped" }]);
+    expect(app.bridge.sent).toEqual([]);
+  });
+
+  it("goes on when the lost session comes back, and is freed by the end of its run", async () => {
+    const { app, r, q, writer } = await vanished();
+    const run = "run:back";
+    app.bridge.statuses.set(writer, { kind: "ok", status: { status: "running", activeRunId: run, latestRunId: run, pending: 0, link: null, worktreePath: null } });
+    await app.poll(1);
+    expect(app.states(r)).toEqual(["working"]);
+    expect(await app.coordinate(r, { kind: "retry", assignment: 1, confirmedStopped: true })).toContain("still at work");
+    app.bridge.set(writer, { status: "completed", activeRunId: null });
+    await app.poll();
+    expect([app.states(r), app.states(q)]).toEqual([["done"], ["working"]]);
+  });
+
+  it("is kept through a T3 that stops answering, which the user hears of and can settle", async () => {
+    const app = new App();
+    const r = app.review("r1");
+    const one = app.ask(r, item("a"), "Rename the constant");
+    await app.send(r);
+    const reading = app.bridge.statuses.get(app.writer())!;
+    app.reply(r, one, "Not changed.");
+    app.bridge.unreachable(app.writer());
+    await app.poll(5);
+    expect(app.states(r)).toEqual(["working"]);
+    await app.poll(5);
+    expect(app.assignments(r)[0]).toMatchObject({ state: "unknown", problem: expect.stringContaining("T3 doesn't answer") });
+    expect(app.book.leases()).toHaveLength(1);
+    app.bridge.statuses.set(app.writer(), reading);
+    await app.poll(1);
+    expect(app.states(r)).toEqual(["working"]);
+    app.bridge.unreachable(app.writer());
+    await app.poll(10);
+    expect(await app.coordinate(r, { kind: "retry", assignment: 1, confirmedStopped: true })).toBe("ok");
+    expect([app.states(r), app.book.leases()]).toEqual([["done"], []]);
+  });
+
+  it.each([
+    ["waits on the user", { pending: 1, status: "completed", activeRunId: null }],
+    ["works in the background", { background: 1, status: "completed", activeRunId: null }],
+    ["has a word the app doesn't know", { status: "compacting", activeRunId: null }],
+  ] as const)("isn't freed, even on the user's word, while the session %s", async (_, change) => {
+    const app = new App();
+    const r = app.review("r1");
+    const one = app.ask(r, item("a"), "Rename the constant");
+    await app.send(r);
+    app.reply(r, one, "Not changed.");
+    app.bridge.set(app.writer(), change);
+    await app.poll(25);
+    expect(app.states(r)).toEqual(["working"]);
+    app.book.uncertain(1, "Lost sight of it.");
+    expect(await app.coordinate(r, { kind: "retry", assignment: 1, confirmedStopped: true })).toContain("at work");
+    expect(app.book.leases()).toHaveLength(1);
+  });
+
+  it("takes a word that it stopped for the attempt the user saw and no later one", async () => {
+    const app = new App();
+    const r = app.review("r1");
+    app.ask(r, item("a"), "Rename the constant");
+    await app.send(r);
+    app.bridge.finish(app.writer());
+    await app.poll();
+    expect(await app.coordinate(r, { kind: "restart", assignment: 1 })).toBe("ok");
+    app.bridge.gone(app.writer());
+    await app.poll();
+    expect(await app.coordinate(r, { kind: "retry", assignment: 1, confirmedStopped: true, attempt: 1 })).toContain("sent again since you looked");
+    expect(app.states(r)).toEqual(["unknown"]);
+    expect(app.bridge.started).toHaveLength(2);
+  });
+});
+
+describe("the end of a writer's run", () => {
+  it("shows at the first reading when T3 named the run, and the next writer starts", async () => {
+    const app = new App();
+    app.bridge.namesRuns = true;
+    const r = app.review("r1");
+    const [one] = [app.ask(r, item("a"), "Rename the constant"), app.ask(r, item("b"), "Log the value")];
+    await app.send(r);
+    expect(app.assignments(r)[0]?.attempts[0]?.run).toBe(app.bridge.latest(app.writer()));
+    app.reply(r, one, "Not changed.");
+    app.bridge.finish(app.writer());
+    await app.poll(1);
+    expect(app.states(r)).toEqual(["done", "working"]);
+  });
+
+  it.each([true, false])("isn't that of an earlier run the session was still on (run named: %s)", async (named) => {
+    let app = new App();
+    app.bridge.namesRuns = named;
+    const r = app.review("r1");
+    const one = app.ask(r, item("a"), "Rename the constant");
+    await app.send(r);
+    const writer = app.writer();
+    app.reply(r, one, "Not changed.");
+    app.bridge.finish(writer);
+    await app.poll();
+    const earlier = app.bridge.latest(writer);
+    app.again(r, one, "Look again");
+    app.bridge.sendStartsRun = named;
+    await app.send(r);
+    expect(app.states(r)).toEqual(["done", "working"]);
+    app.reply(r, one, "Not changed. I looked.", writer);
+    // T3 shows the run before this message at work, and then over. The message's own run has not shown.
+    app.bridge.set(writer, { status: "running", activeRunId: earlier, latestRunId: earlier });
+    await app.poll();
+    app = app.restart();
+    app.bridge.set(writer, { status: "completed", activeRunId: null, latestRunId: earlier });
+    await app.poll(12);
+    expect(app.states(r)).toEqual(["done", "unknown"]);
+    expect(app.book.leases()).toHaveLength(1);
+    const own = "run:own";
+    app.bridge.set(writer, { status: "running", activeRunId: own, latestRunId: own });
+    await app.poll(1);
+    expect(app.states(r)).toEqual(["done", "working"]);
+  });
+
+  it("is T3's word on that very run where T3 gives one", async () => {
+    const app = new App();
+    app.bridge.namesRuns = true;
+    const said: string[] = [];
+    let answer: Awaited<ReturnType<NonNullable<AgentBridge["answer"]>>> = ok(null);
+    (app.bridge as AgentBridge).answer = async (_, run) => {
+      said.push(run);
+      return answer;
+    };
+    const r = app.review("r1");
+    const one = app.ask(r, item("a"), "Rename the constant");
+    await app.send(r);
+    app.reply(r, one, "Not changed.");
+    app.bridge.finish(app.writer());
+    await app.poll(9);
+    expect(app.states(r)).toEqual(["working"]);
+    await app.poll(1);
+    expect(app.assignments(r)[0]).toMatchObject({ state: "unknown", problem: expect.stringContaining("doesn't show that this assignment's run ended") });
+    expect(new Set(said)).toEqual(new Set([app.bridge.latest(app.writer())]));
+    answer = ok({ kind: "text", text: "Done" });
+    await app.poll(1);
+    expect([app.states(r), app.book.leases()]).toEqual([["done"], []]);
+  });
+
+  it("of one review is read while another's session is slow to answer", async () => {
+    const app = new App();
+    app.bridge.namesRuns = true;
+    const r = app.review("r1");
+    const one = app.ask(r, item("a"), "Rename the constant");
+    await app.send(r);
+    app.bridge.statusHangs = true;
+    const slow = app.rounds.poll();
+    await until(() => app.bridge.held === 1, "the slow reading");
+    await app.rounds.poll();
+    expect(app.bridge.held).toBe(1);
+    app.bridge.statusHangs = false;
+    app.bridge.release();
+    await slow;
+    app.reply(r, one, "Not changed.");
+    app.bridge.finish(app.writer());
+    await app.poll(1);
+    expect(app.states(r)).toEqual(["done"]);
+  });
+});
+
+describe("a commit with no reply", () => {
+  /** One chain committed and not replied to, and its writer's run over. */
+  async function unreplied(more?: (app: App, r: ReviewId) => void): Promise<{ app: App; r: ReviewId; one: ChainN; sha: string }> {
+    const app = new App();
+    const r = app.review("r1");
+    const one = app.ask(r, item("a"), "Rename the constant");
+    more?.(app, r);
+    await app.send(r);
+    const sha = app.commit(r, [one], "src/a.ts", "export const renamed = 2;\n");
+    return { app, r, one, sha };
+  }
+  const end = async (app: App): Promise<void> => {
+    app.bridge.finish(app.writer());
+    await app.poll();
+  };
+
+  it.each(["retry", "restart"] as const)("gets one from the app on %s, with no session, once and for good", async (kind) => {
+    const made = await unreplied();
+    const { r, one, sha } = made;
+    let { app } = made;
+    await end(app);
+    expect(app.recovery(r)).toMatchObject({ writer: "stopped", work: [], replies: [{ chain: one }], retry: "reply" });
+    expect(app.entries(r, one)).toHaveLength(1);
+    expect(await app.coordinate(r, { kind, assignment: 1 })).toBe("ok");
+    expect(await app.coordinate(r, { kind, assignment: 1 })).toBe("ok");
+    app = app.restart();
+    expect(await app.coordinate(r, { kind, assignment: 1 })).toBe("ok");
+    expect(app.states(r)).toEqual(["done"]);
+    expect([app.bridge.started.length, app.bridge.sent.length, app.assignments(r)[0]?.attempts.length]).toEqual([1, 0, 1]);
+    expect(app.entries(r, one).map((e) => e.kind)).toEqual(["request", "reply"]);
+    expect(app.assignments(r)[0]?.requests).toMatchObject([{ outcome: "changed", recovered: true, commits: [sha] }]);
+    expect(app.book.journal({ assignment: 1 }).filter((e) => e.kind === "reply_recovered").map((e) => e.detail)).toEqual([{ chain: one, seq: 2, commits: [sha] }]);
+    expect(app.store.chain(r, one)?.facts.approvedAt).toBeNull();
+    expect(app.round(r)).toBe("answered");
+    expect(app.repo.sha("feature")).toBe(sha);
+    expect(() => app.reply(r, one, "I've renamed it.")).toThrow();
+  });
+
+  it("gets none while its writer may be running, or once the writer's own reply is in", async () => {
+    const { app, r, one } = await unreplied();
+    app.bridge.gone(app.writer());
+    await app.poll();
+    expect(await app.coordinate(r, { kind: "retry", assignment: 1 })).toContain("confirm it stopped");
+    expect(app.entries(r, one)).toHaveLength(1);
+    app.reply(r, one, "I've renamed it.");
+    await app.idle();
+    expect(await app.coordinate(r, { kind: "retry", assignment: 1, confirmedStopped: true })).toBe("ok");
+    expect(app.entries(r, one).map((e) => (e.kind === "reply" ? e.text : e.kind))).toEqual(["request", "I've renamed it."]);
+    expect(app.assignments(r)[0]?.requests).toMatchObject([{ outcome: "changed", recovered: false }]);
+  });
+
+  it("gets it while another review's writer has the checkout, and the rest of its group waits its turn", async () => {
+    const { app, r, one } = await unreplied((a, r) => void a.ask(r, item("a"), "Explain the number"));
+    const q = app.review("r2");
+    app.ask(q, item("b"), "Log the value");
+    await app.send(q);
+    await end(app);
+    const other = app.writer();
+    expect([app.states(r), app.states(q)]).toEqual([["attention"], ["working"]]);
+    app.repo.write("src/b.ts", "half done by the other writer\n");
+    expect(await app.coordinate(r, { kind: "retry", assignment: 1 })).toBe("ok");
+    expect(app.entries(r, one).at(-1)?.text).toContain(RECOVERED);
+    expect([app.states(r), app.states(q), app.outcomes(r)]).toEqual([["queued"], ["working"], { "1#1": "changed", "2#1": null }]);
+    expect([app.bridge.started.length, app.bridge.sent.length]).toEqual([2, 0]);
+    app.repo.commit(`Log it\n\nReview-Comment: r2/1`);
+    app.reply(q, 1 as ChainN, "I've logged it.", other);
+    app.bridge.finish(other);
+    await app.poll();
+    expect([app.states(r), app.states(q)]).toEqual([["working"], ["done"]]);
+    expect(app.bridge.sent.at(-1)?.message).toContain("Work on chain 2 alone.");
+  });
+
+  it("is written again when the commit has left the branch", async () => {
+    const { app, r, one } = await unreplied();
+    await end(app);
+    git(app.repo.root, "reset", "-q", "--hard", "HEAD~1");
+    expect(await app.coordinate(r, { kind: "retry", assignment: 1 })).toBe("ok");
+    expect(app.states(r)).toEqual(["working"]);
+    expect(app.entries(r, one)).toHaveLength(1);
+    expect(app.bridge.sent[0]?.message).toContain(`Trailer: Review-Comment: r1/${one}`);
+  });
+
+  it("gets it though files were left uncommitted, which stay the user's to settle", async () => {
+    const { app, r, one } = await unreplied();
+    app.repo.write("src/c.ts", "left behind\n");
+    await end(app);
+    expect(await app.coordinate(r, { kind: "retry", assignment: 1 })).toBe("ok");
+    expect(app.entries(r, one).at(-1)?.text).toContain(RECOVERED);
+    expect(app.assignments(r)[0]).toMatchObject({ state: "attention", problem: "Left uncommitted: src/c.ts." });
+    expect(app.recovery(r)?.retry).toBe("none");
+    expect(await app.coordinate(r, { kind: "retry", assignment: 1 })).toContain("No request is left to send");
+    expect(app.bridge.sent).toEqual([]);
+    // The user's own edits since are not taken for what the writer left.
+    app.repo.write("src/c.ts", "mine now\n");
+    expect(await app.coordinate(r, { kind: "check", assignment: 1 })).toBe("ok");
+    expect(app.states(r)).toEqual(["done"]);
+  });
+
+  it("keeps its commit on record when the rest is cancelled, or the writer was refused a permission", async () => {
+    const { app, r, sha } = await unreplied((a, r) => void a.ask(r, item("a"), "Explain the number"));
+    app.bridge.request(app.writer(), 1);
+    await app.poll(3);
+    expect(app.rounds.coordination(r)?.writers[1]).toBe("blocked");
+    expect(app.recovery(r)).toMatchObject({ writer: "active", retry: "none" });
+    // The user says no, and the writer stops with the second request not done.
+    app.bridge.request(app.writer(), 0);
+    await end(app);
+    expect(app.assignments(r)[0]).toMatchObject({ state: "attention", problem: expect.stringContaining("No commit or reply for chain 2.") });
+    expect(app.book.leases()).toEqual([]);
+    expect(await app.coordinate(r, { kind: "cancel", assignment: 1 })).toBe("ok");
+    expect(app.assignments(r)[0]?.requests[0]).toMatchObject({ commits: [sha] });
+    expect(app.bridge.sent).toEqual([]);
   });
 });
 

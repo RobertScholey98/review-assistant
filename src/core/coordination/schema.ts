@@ -4,7 +4,7 @@
  */
 import type { DatabaseSync } from "node:sqlite";
 
-const MIGRATIONS: readonly string[] = [
+const MIGRATIONS: readonly (string | ((db: DatabaseSync) => void))[] = [
   `
   CREATE TABLE coordination_operation(
     id INTEGER PRIMARY KEY AUTOINCREMENT, checkout TEXT NOT NULL, reason TEXT NOT NULL, token TEXT NOT NULL UNIQUE, pid INTEGER NOT NULL,
@@ -56,7 +56,16 @@ const MIGRATIONS: readonly string[] = [
   ALTER TABLE coordination_operation ADD COLUMN run_id TEXT;
   ALTER TABLE coordination_operation ADD COLUMN known_run TEXT;
   `,
+  // The run T3 named for an attempt, and the replies the app wrote from a commit.
+  (db) => {
+    addColumn(db, "coordination_attempt", "run_id", "TEXT");
+    addColumn(db, "coordination_request", "recovered", "INTEGER NOT NULL DEFAULT 0");
+  },
 ];
+
+function addColumn(db: DatabaseSync, table: string, column: string, type: string): void {
+  if (db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name = ?").get(table, column) === undefined) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+}
 
 export function createTables(db: DatabaseSync): void {
   db.exec("CREATE TABLE IF NOT EXISTS coordination_version(only_row INTEGER PRIMARY KEY CHECK(only_row = 1), version INTEGER NOT NULL)");
@@ -65,7 +74,9 @@ export function createTables(db: DatabaseSync): void {
   for (let v = at; v < MIGRATIONS.length; v += 1) {
     db.exec("BEGIN IMMEDIATE");
     try {
-      db.exec(MIGRATIONS[v] ?? "");
+      const step = MIGRATIONS[v] ?? "";
+      if (typeof step === "string") db.exec(step);
+      else step(db);
       db.prepare("INSERT INTO coordination_version VALUES (1, ?) ON CONFLICT DO UPDATE SET version = excluded.version").run(v + 1);
       db.exec("COMMIT");
     } catch (e) {

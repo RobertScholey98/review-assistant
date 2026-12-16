@@ -22,11 +22,9 @@ function requestLines(request: CoordinatedRequest, changed: ReadonlySet<string>)
   const { chain, duplicateOf: first, files, basis } = request;
   const moved = (files ?? []).filter((file) => changed.has(file));
   const left =
-    request.outcome === "committed"
-      ? `Already committed in ${request.commits.join(", ")}. Make no change for it. Read the commit and reply with what it did, and say so if part of the request is missing.`
-      : request.outcome === "unverified"
-        ? "An earlier reply says this changed the code, and no commit on the branch names the chain. Look for the change first. Commit it with the trailer, or reply that nothing changed."
-        : null;
+    request.outcome === "unverified"
+      ? "An earlier reply says this changed the code, and no commit on the branch names the chain. Look for the change first. Commit it with the trailer, or reply that nothing changed."
+      : null;
   return [
     "",
     `Chain ${chain}, entry ${request.seq}, ${aboutOf(request)}:`,
