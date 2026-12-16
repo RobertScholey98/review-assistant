@@ -22,6 +22,7 @@ import { ChainStateIcon } from "./status";
 import type { Notice } from "./notice";
 import { Prose, Section } from "./page";
 import { NEXT_UNREVIEWED } from "./TopBar";
+import { ActivityButton } from "./SessionActivity";
 import { ClosedThreads, ThreadLine, type Act, type OpenBranchDiff } from "./Threads";
 import type { ViewerState } from "./Viewer";
 
@@ -242,6 +243,7 @@ export function Overview({
       <ThreadLine
         key={th.n}
         thread={th}
+        activity={th.hasActivity && <ActivityButton key={th.thread} api={api} review={review.review.id} thread={th} />}
         tip={tip}
         act={act}
         onDiff={openBranch}

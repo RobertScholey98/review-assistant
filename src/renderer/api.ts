@@ -18,6 +18,7 @@ import type {
   ReviewView,
   UserAction,
   ThreadN,
+  SessionActivity,
   UnaskedThread,
 } from "../core/types";
 
@@ -28,6 +29,7 @@ import type {
 export type Api = {
   reviews(): Promise<Result<ReviewListing[]>>;
   /** Makes an empty review and starts the T3 thread that writes it. */
+  activity(id: ReviewId, thread: ThreadN): Promise<Result<SessionActivity>>;
   newReview(input: NewReviewInput): Promise<Result<{ readonly review: ReviewId }>>;
   view(id: ReviewId): Promise<Result<ReviewView>>;
   item(id: ReviewId, item: ItemId): Promise<Result<ItemView>>;
@@ -142,6 +144,7 @@ export function createApi(token: string): Api {
 
   return {
     reviews: () => call("GET", "/v1/ui/reviews"),
+    activity: (id, thread) => call("GET", `/v1/ui/reviews/${id}/threads/${thread}/activity`),
     newReview: (input) => call("POST", "/v1/ui/reviews", input),
     view: (id) => call("GET", `/v1/ui/reviews/${id}`),
     item: (id, item) => call("GET", `/v1/ui/reviews/${id}/items/${item}`),

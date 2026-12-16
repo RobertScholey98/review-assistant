@@ -42,7 +42,7 @@ function BranchSelect({ label, value, onChange, branches, disabled, data }: { la
  * The New review dialog: a repository, the two branches, a title, and what to attend to. Starting makes an empty review
  * and the T3 thread that writes it, and opens the review so the user watches it fill in.
  */
-export function NewReviewDialog({ api, open, onOpenChange, onStarted }: { api: Api; open: boolean; onOpenChange: (open: boolean) => void; onStarted: (review: ReviewId) => void }) {
+export function NewReviewDialog({ api, open, onOpenChange, onStarted, privateRuntime }: { api: Api; privateRuntime: boolean; open: boolean; onOpenChange: (open: boolean) => void; onStarted: (review: ReviewId) => void }) {
   const [path, setPath] = useState("");
   const [repo, setRepo] = useState<Repo>({ kind: "none" });
   const [base, setBase] = useState("");
@@ -121,9 +121,9 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted }: { api: A
               ) : repo.kind === "failed" ? (
                 <span className="text-danger">{repo.message}</span>
               ) : info !== null ? (
-                `${info.name} · ${info.branches.length} branch${info.branches.length === 1 ? "" : "es"} · it must be a project in T3 Code`
+                `${info.name} · ${info.branches.length} branch${info.branches.length === 1 ? "" : "es"}${privateRuntime ? "" : " · it must be a project in T3 Code"}`
               ) : (
-                "The folder must be a git repository that is a project in T3 Code."
+                privateRuntime ? "Choose a Git repository or linked worktree." : "The folder must be a git repository that is a project in T3 Code."
               )}
             </span>
           </label>
@@ -158,7 +158,7 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted }: { api: A
           )}
         </div>
         <div className="flex shrink-0 items-center gap-4 border-t border-fg/10 px-4 py-3">
-          <span className="min-w-0 text-xs text-fg-muted">Starts a T3 thread in the repository that writes the review. You watch it fill in.</span>
+          <span className="min-w-0 text-xs text-fg-muted">{privateRuntime ? "An independent writer reviews committed changes. Uncommitted edits are excluded." : "Starts a T3 thread in the repository that writes the review. You watch it fill in."}</span>
           <span className="ml-auto flex shrink-0 items-center gap-1.5">
             <Button variant="ghost" onClick={() => onOpenChange(false)}>
               Cancel

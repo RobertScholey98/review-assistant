@@ -3,8 +3,16 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { z } from "zod";
+import { fail, ok, parseThreadId, type Result, type SessionActivity, type ThreadId } from "../types";
 import { packageRoot } from "../packageRoot";
 import { createThreadBridge, type Run } from "./t3";
+
+const activityShape = z.object({
+  thread: z.object({ status: z.string(), model: z.string(), providerInstanceId: z.string(), pendingRequestCount: z.number().int().nonnegative() }),
+  messages: z.array(z.object({ role: z.enum(["user", "assistant", "system"]), text: z.string() })).max(20),
+  error: z.string().nullable().default(null),
+});
 
 type Options = {
   home: string;
@@ -16,7 +24,7 @@ type Options = {
 function environment(source: NodeJS.ProcessEnv, home: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(source)) {
-    if (!/^(T3CODE_|OTEL_|REVIEW_T3_|VITE_DEV_SERVER_URL$|NODE_OPTIONS$|ELECTRON_RUN_AS_NODE$|CLAUDECODE$|CODEX_THREAD_ID$)/i.test(key)) env[key] = value;
+    if (!/^(T3CODE_|OTEL_|REVIEW_T3_|VITE_DEV_SERVER_URL$|NODE_OPTIONS$|ELECTRON_RUN_AS_NODE$|REVIEW_PARENT_IPC$|CLAUDECODE$|CODEX_THREAD_ID$)/i.test(key)) env[key] = value;
   }
   return {
     ...env,
@@ -63,7 +71,8 @@ export function createPrivateRuntime(options: Options) {
   const state = join(dir, "userdata", "server-runtime.json");
   const entry = options.entry ?? fileURLToPath(new URL("runtime/dist/bin.mjs", packageRoot()));
   const skill = fileURLToPath(new URL("skills/use-review/SKILL.md", packageRoot()));
-  const node = process.versions.electron ? "node" : process.execPath;
+  const node = process.execPath;
+  if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = "1";
   const shutdown = new AbortController();
   let active: ChildProcess | undefined;
   let starting: Promise<void> | undefined;
@@ -73,11 +82,11 @@ export function createPrivateRuntime(options: Options) {
     if (!existsSync(entry)) throw new Error("Private runtime missing. Run pnpm --dir runtime install and pnpm --dir runtime build.");
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const child = spawn(node, [entry, "serve", "--host", "127.0.0.1", "--base-dir", dir], {
-      env, cwd: dir, windowsHide: true, stdio: ["ignore", "ignore", "pipe"],
+      env: { ...env, REVIEW_PARENT_IPC: "1" }, cwd: dir, windowsHide: true, stdio: ["ignore", "ignore", "pipe", "ipc"],
     });
     active = child;
     let failure = "";
-    child.stderr.setEncoding("utf8").on("data", (text: string) => { failure = (failure + text).slice(-1200); });
+    child.stderr?.setEncoding("utf8").on("data", (text: string) => { failure = (failure + text).slice(-1200); });
     child.on("error", (error) => { failure = error.message; });
     child.once("close", () => { if (active === child) active = undefined; });
     const deadline = Date.now() + (options.startupMs ?? 30_000);
@@ -120,6 +129,18 @@ export function createPrivateRuntime(options: Options) {
     }
   }
 
+  async function activity(thread: ThreadId): Promise<Result<SessionActivity>> {
+    if (!parseThreadId(thread)) return fail("usage", "Invalid thread id.");
+    try {
+      const result = await command(["thread", "show", thread, "--json", "--messages", "20"], "", 15_000, dir);
+      if (result.code !== 0) return fail("unavailable", result.stderr || "Unable to read session activity.");
+      const parsed = activityShape.safeParse(JSON.parse(result.stdout));
+      return parsed.success ? ok(parsed.data) : fail("unavailable", "The private runtime returned an unfamiliar session record.");
+    } catch (error) {
+      return fail("unavailable", errorText(error));
+    }
+  }
+
   const bridge = createThreadBridge(async (args, message, timeoutMs, cwd = dir) => {
     try {
       if (args[0] === "start") {
@@ -138,7 +159,7 @@ export function createPrivateRuntime(options: Options) {
   }, { links: false, statusTimeoutMs: 15_000, timeoutMs: 30_000 });
 
   return {
-    bridge: { ...bridge, registersCheckout: true }, ready, register,
+    bridge: { ...bridge, activity, registersCheckout: true }, ready, register,
     close() {
       shutdown.abort();
       return closing ??= active ? stop(active) : Promise.resolve();

@@ -77,6 +77,7 @@ export function ThreadLine({
   onDiff,
   viewing,
   lead,
+  activity,
   titled = true,
   settled = false,
 }: {
@@ -87,6 +88,7 @@ export function ThreadLine({
   /** The path of this thread's branch the viewer shows, if any. */
   viewing: string | null;
   lead?: ReactNode;
+  activity?: ReactNode;
   /** False where `lead` is the thread's title already, so the line starts at what the thread holds. */
   titled?: boolean;
   /** True on a settled review, where no thread retries, closes or reopens. */
@@ -102,6 +104,7 @@ export function ThreadLine({
           <Holds thread={t} tip={tip} />
         </p>
         <span className="flex shrink-0 items-center gap-1">
+          {activity}
           {t.link !== null && (
             <Button variant="ghost" size="xs" nativeButton={false} render={<a href={t.link} target="_blank" rel="noreferrer" />} aria-label={`Open in T3, thread "${t.title}"`} data-open-thread>
               <ExternalLink aria-hidden />
@@ -115,7 +118,7 @@ export function ThreadLine({
             </Button>
           )}
           {!settled && isOpen(t.phase.kind) && (
-            <Hint label="Closes it here. The thread in T3 and its branch are left as they are." side="top" align="end">
+            <Hint label={t.hasActivity ? "Closes it here. The session keeps running." : "Closes it here. The thread in T3 and its branch are left as they are."} side="top" align="end">
               <Button variant="ghost" size="xs" onClick={() => void act({ kind: "close_thread", thread: t.n })} aria-label={`Close thread "${t.title}"`} data-thread-close>
                 <X aria-hidden />
                 Close

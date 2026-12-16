@@ -177,8 +177,8 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   };
 
   useEffect(() => {
-    if (settingsOpen && about === null) void api.about().then((r) => r.ok && setAbout(r.data));
-  }, [api, settingsOpen, about]);
+    if ((settingsOpen || newOpen) && about === null) void api.about().then((r) => r.ok && setAbout(r.data));
+  }, [api, settingsOpen, newOpen, about]);
   // Ctrl+, opens Settings, as it does in T3 Code and most desktop apps.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -329,6 +329,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
         <SettleDialog api={api} review={settling} onClose={() => setSettling(null)} onSettled={settled} />
         <DeleteDialog api={api} review={deleting} onClose={() => setDeleting(null)} onDeleted={deleted} />
         <NewReviewDialog
+          privateRuntime={about?.privateRuntime === true}
           api={api}
           open={newOpen}
           onOpenChange={setNewOpen}

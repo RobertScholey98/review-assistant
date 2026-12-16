@@ -101,6 +101,7 @@ import {
   type ThreadPhase,
   type ThreadScope,
   type ThreadView,
+  type SessionActivity,
   type TightenWork,
   type Shown,
   type ShownThread,
@@ -633,6 +634,7 @@ export class Reviews {
     return threads.map(({ row, work, phase }) => ({
       n: row.n,
       scope: scopeOf(row),
+      ...(this.#bridge.activity && row.threadId ? { hasActivity: true } : {}),
       thread: row.threadId,
       title: row.title,
       link: row.link,
@@ -645,6 +647,19 @@ export class Reviews {
   }
 
   // ---- what the window reads ----
+
+  get privateRuntime(): boolean {
+    return this.#bridge.registersCheckout === true;
+  }
+
+  async activity(id: ReviewId, n: ThreadN): Promise<Result<SessionActivity>> {
+    // Look up the id on this review. A request cannot supply an arbitrary provider session.
+    const row = this.#store.thread(id, n);
+    if (!row?.threadId) return fail("not_found", "This review has no running or recorded session for that thread.");
+    if (!this.#bridge.activity) return fail("unavailable", "This session belongs to the external T3 app.");
+    return this.#bridge.activity(row.threadId);
+  }
+
 
   async list(): Promise<Result<ReviewListing[]>> {
     const listings: ReviewListing[] = [];

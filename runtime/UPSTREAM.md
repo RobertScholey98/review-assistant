@@ -17,6 +17,7 @@ Every source file reachable from `apps/server/src/bin.ts` and `claude-history-wo
 | --- | --- |
 | `apps/server/src/provider/builtInDrivers.ts` | Registers Codex and Claude only |
 | `apps/server/src/provider/ProviderOrchestrationAdapterInfrastructure.ts` | Drops the Cursor SDK layers |
+| `apps/server/src/cli/server.ts` | Stop when the private Review Assistant parent IPC channel closes |
 | `apps/server/src/binMain.ts` | Drops the Cursor SDK worker command |
 | `apps/server/src/telemetry/AnalyticsService.ts` | Telemetry is off unless `T3CODE_TELEMETRY_ENABLED=true`; upstream defaults to on |
 | `packages/provider-cursor/src/server/credentialStore.ts` | Declares the one type it took from `@cursor/sdk` |

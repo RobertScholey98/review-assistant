@@ -54,12 +54,22 @@ const runServerCommand = Effect.fnUntraced(function* (
         "Project paths cannot end in whitespace. Rename the folder or start T3 Code from another directory.",
     });
   }
+  // Review Assistant owns the IPC pipe. A crash closes it on Windows as well as Unix.
+  const privateLaunch = (yield* HostProcess.Environment).REVIEW_PARENT_IPC === "1";
+  const ownerStopped = privateLaunch
+    ? Effect.callback<void>((resume) => {
+        const stop = () => resume(Effect.void);
+        if (!process.connected) return stop();
+        process.once("disconnect", stop);
+        return Effect.sync(() => { process.off("disconnect", stop); });
+      })
+    : awaitServiceLauncherStop();
   const run = Effect.raceFirst(
     DatabaseMaintenance.withReclaimOnExit(
       config,
       runServer.pipe(Effect.provideService(ServerConfig.ServerConfig, config)),
     ),
-    awaitServiceLauncherStop().pipe(Effect.andThen(Effect.interrupt)),
+    ownerStopped.pipe(Effect.andThen(Effect.interrupt)),
   );
   if (config.mode !== "desktop" || config.desktopBootstrapToken === undefined) return yield* run;
   return yield* stopOnLauncherLoss(run).pipe(

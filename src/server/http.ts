@@ -407,6 +407,15 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       },
     },
     { method: "GET", path: /^\/v1\/ui\/reviews\/([^/]+)$/, auth: "ui", handle: withReview((id) => service.view(id)) },
+    {
+      method: "GET",
+      path: /^\/v1\/ui\/reviews\/([^/]+)\/threads\/([0-9]+)\/activity$/,
+      auth: "ui",
+      handle: withReview(async (id, { params }) => {
+        const thread = parseThreadN(Number(params[1]));
+        return thread === null ? usage("Invalid thread number.") : service.activity(id, thread);
+      }),
+    },
     { method: "DELETE", path: /^\/v1\/ui\/reviews\/([^/]+)$/, auth: "ui", handle: withReview((id) => service.deleteReview(id)) },
     {
       method: "GET",
@@ -526,6 +535,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       handle: async () => {
         const skill = options.skill ?? null;
         const about: AppAbout = {
+          ...(service.privateRuntime ? { privateRuntime: true } : {}),
           version: options.version,
           platform: process.platform,
           home: options.home,

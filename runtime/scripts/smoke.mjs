@@ -13,7 +13,8 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 
-const turns = process.argv.includes("--turns");
+const review = process.argv.includes("--review");
+const turns = review || process.argv.includes("--turns");
 const bin = path.resolve(import.meta.dirname, "../dist/bin.mjs");
 const exec = process.env.RUNTIME_EXEC || process.execPath;
 const root = mkdtempSync(path.join(tmpdir(), "ra-runtime-smoke-"));
@@ -121,58 +122,63 @@ try {
     );
   }
 
-  const port = await freePort();
-  const started = performance.now();
-  server = spawn(exec, [bin, "serve", "--host", "127.0.0.1", "--port", String(port)], { env, cwd: repo });
-  for (const stream of [server.stdout, server.stderr]) stream.on("data", (chunk) => (log += chunk));
-  while (!existsSync(runtimeState)) {
-    assert.equal(server.exitCode, null, "server exited during startup");
-    assert.ok(performance.now() - started < 60_000, "server did not become ready");
-    await sleep(100);
-  }
-  const state = JSON.parse(readFileSync(runtimeState, "utf8"));
-  assert.equal(state.pid, server.pid);
-  const environment = await (await fetch(`${state.origin}/.well-known/t3/environment`)).json();
-  assert.equal(environment.orchestrationProtocolVersion, 2);
-  console.log(`ready on ${state.origin} in ${Math.round(performance.now() - started)} ms`);
-
-  assert.match(await cli("status"), /Service\s+not installed/);
-  assert.match(await cli("project", "add", repo), /Added project/);
-  assert.deepEqual(JSON.parse(await cli("thread", "list", "--json")), []);
-  console.log("status, project add and thread list work");
-
-  const loaded = execFileSync(
-    exec,
-    [
-      "-e",
-      `const load = require("node:module").createRequire(${JSON.stringify(bin)});
-       for (const name of ["koffi", "ffi-rs", "@ff-labs/fff-node", "playwright-core"]) load(name);
-       const pty = load("node-pty").spawn("/bin/sh", ["-c", "echo pty-ok"], {});
-       pty.onData((data) => process.stdout.write(data));
-       pty.onExit(() => process.exit());`,
-    ],
-    { env, encoding: "utf8", timeout: 30_000 },
-  );
-  assert.match(loaded, /pty-ok/);
-  console.log("native modules load and a terminal runs");
-
-  if (turns) {
-    for (const [provider, model] of [["codex", "gpt-5.5"], ["claudeAgent", "claude-sonnet-5-5"]]) {
-      const before = requests.length;
-      const output = await cli("thread", "start", repo, "Say hello", "--provider", provider, "--model", model, "--wait", "--json");
-      assert.match(output, new RegExp(REPLY), output);
-      const sent = requests.slice(before).map((entry) => entry.body).join("\n");
-      assert.match(sent, /delegate_task/, `${provider} was not offered the delegation tools`);
-      console.log(`${provider} turn completed with delegation tools attached`);
+  if (review) {
+    const { verifyHandoff } = await import("../../scripts/verify/handoff.mjs");
+    await verifyHandoff({ env, repo, home, requests, reply: REPLY });
+  } else {
+    const port = await freePort();
+    const started = performance.now();
+    server = spawn(exec, [bin, "serve", "--host", "127.0.0.1", "--port", String(port)], { env, cwd: repo });
+    for (const stream of [server.stdout, server.stderr]) stream.on("data", (chunk) => (log += chunk));
+    while (!existsSync(runtimeState)) {
+      assert.equal(server.exitCode, null, "server exited during startup");
+      assert.ok(performance.now() - started < 60_000, "server did not become ready");
+      await sleep(100);
     }
-  }
+    const state = JSON.parse(readFileSync(runtimeState, "utf8"));
+    assert.equal(state.pid, server.pid);
+    const environment = await (await fetch(`${state.origin}/.well-known/t3/environment`)).json();
+    assert.equal(environment.orchestrationProtocolVersion, 2);
+    console.log(`ready on ${state.origin} in ${Math.round(performance.now() - started)} ms`);
 
-  const exited = new Promise((resolve) => server.once("exit", (code, signal) => resolve({ code, signal })));
-  server.kill("SIGTERM");
-  const exit = await Promise.race([exited, sleep(15_000).then(() => null)]);
-  assert.ok(exit, "server did not stop within 15 s");
-  assert.ok(!existsSync(runtimeState), "server left server-runtime.json behind");
-  console.log(`stopped cleanly (${JSON.stringify(exit)})`);
+    assert.match(await cli("status"), /Service\s+not installed/);
+    assert.match(await cli("project", "add", repo), /Added project/);
+    assert.deepEqual(JSON.parse(await cli("thread", "list", "--json")), []);
+    console.log("status, project add and thread list work");
+
+    const loaded = execFileSync(
+      exec,
+      [
+        "-e",
+        `const load = require("node:module").createRequire(${JSON.stringify(bin)});
+         for (const name of ["koffi", "ffi-rs", "@ff-labs/fff-node", "playwright-core"]) load(name);
+         const pty = load("node-pty").spawn("/bin/sh", ["-c", "echo pty-ok"], {});
+         pty.onData((data) => process.stdout.write(data));
+         pty.onExit(() => process.exit());`,
+      ],
+      { env, encoding: "utf8", timeout: 30_000 },
+    );
+    assert.match(loaded, /pty-ok/);
+    console.log("native modules load and a terminal runs");
+
+    if (turns) {
+      for (const [provider, model] of [["codex", "gpt-5.5"], ["claudeAgent", "claude-sonnet-5-5"]]) {
+        const before = requests.length;
+        const output = await cli("thread", "start", repo, "Say hello", "--provider", provider, "--model", model, "--wait", "--json");
+        assert.match(output, new RegExp(REPLY), output);
+        const sent = requests.slice(before).map((entry) => entry.body).join("\n");
+        assert.match(sent, /delegate_task/, `${provider} was not offered the delegation tools`);
+        console.log(`${provider} turn completed with delegation tools attached`);
+      }
+    }
+
+    const exited = new Promise((resolve) => server.once("exit", (code, signal) => resolve({ code, signal })));
+    server.kill("SIGTERM");
+    const exit = await Promise.race([exited, sleep(15_000).then(() => null)]);
+    assert.ok(exit, "server did not stop within 15 s");
+    assert.ok(!existsSync(runtimeState), "server left server-runtime.json behind");
+    console.log(`stopped cleanly (${JSON.stringify(exit)})`);
+  }
 } catch (error) {
   console.error(error.stdout ?? "", error.stderr ?? "");
   console.error(log.slice(-6000));

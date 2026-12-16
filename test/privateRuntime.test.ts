@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { createPrivateRuntime } from "../src/core/bridge/private";
-import { checkReviewHome, dbFile, reviewHome } from "../src/server/appData";
+import { checkReviewHome, dbFile, readApi, reviewHome } from "../src/server/appData";
 import { startServer } from "../src/server/index";
 import { disposeTemps, git, makeReviewedRepo, tempDir, until } from "./helpers";
 
@@ -31,7 +31,7 @@ function fixture(overrides: NodeJS.ProcessEnv = {}, startupMs = 5000) {
     } else if (args[1] === "start") {
       console.log(JSON.stringify({threadId:"12222222-1111-4444-8888-000000000000"}));
     } else if (args[1] === "show") {
-      console.log(JSON.stringify({thread:{link:"http://127.0.0.1:1234/thread", status:"idle", activeRunId:null, latestRunId:"one"}}));
+      console.log(JSON.stringify({thread:{link:"http://127.0.0.1:1234/thread", status:"idle", activeRunId:null, latestRunId:"one", pendingRequestCount:0, providerInstanceId:"claudeAgent", model:"example"}, messages:[{role:"assistant",text:"done",metadata:"private"}]}));
     }
   `);
   const runtime = createPrivateRuntime({ home, entry, startupMs, env: {
@@ -94,6 +94,16 @@ describe("private runtime", () => {
       expect(call?.cwd).toBe(path);
       expect(call?.args).not.toContain("--worktree");
       expect(call?.args).toContain("effort=high");
+      if (!created.ok) throw new Error("Missing review");
+      const fetchActivity = (n: number, token = server.uiToken) => fetch(
+        `http://127.0.0.1:${server.port}/v1/ui/reviews/${created.data.review}/threads/${n}/activity`,
+        { headers: { authorization: `Bearer ${token}` } },
+      );
+      expect((await fetchActivity(1, readApi(home)!.agentToken)).status).toBe(401);
+      expect((await fetchActivity(2)).status).toBe(404);
+      const activity = await (await fetchActivity(1)).json() as { data: { messages: unknown[]; thread: object } };
+      expect(activity.data.messages).toEqual([{ role: "assistant", text: "done" }]);
+      expect(activity.data.thread).not.toHaveProperty("link");
     } finally {
       await server.close();
     }

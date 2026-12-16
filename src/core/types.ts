@@ -461,7 +461,15 @@ export type StatusResult = { readonly kind: "ok"; readonly status: ThreadStatus 
  * The only way the app talks to T3: it starts a thread, asks where its page is, sends it a message, and asks a dive's
  * thread or the review's author for its status. `src/core/bridge/t3.ts` implements it over the `t3` CLI.
  */
+/** Bounded, read-only snapshot of a private session. The renderer never receives server credentials. */
+export type SessionActivity = {
+  readonly thread: { status: string; model: string; providerInstanceId: string; pendingRequestCount: number };
+  readonly messages: readonly { role: "user" | "assistant" | "system"; text: string }[];
+  readonly error: string | null;
+};
+
 export interface AgentBridge {
+  activity?(thread: ThreadId): Promise<Result<SessionActivity>>;
   /** The private service registers the exact checkout. External T3 needs an existing project folder. */
   readonly registersCheckout?: boolean;
   start(input: StartInput): Promise<StartResult>;
@@ -580,6 +588,7 @@ export type BranchWork = {
 };
 
 export type ThreadView = {
+  readonly hasActivity?: boolean;
   readonly n: ThreadN;
   readonly scope: ThreadScope;
   /** Null until T3 answers the start. */
