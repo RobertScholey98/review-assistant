@@ -4,6 +4,7 @@
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync } from "node:fs";
 import path from "node:path";
+import { devNull } from "node:os";
 
 const root = path.resolve(import.meta.dirname, "..");
 if (!process.argv[2]) throw new Error("Pass the directory to stage into.");
@@ -16,8 +17,9 @@ for (const name of ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "pa
   cpSync(path.join(root, name), path.join(target, name), { recursive: true });
 }
 // pnpm rejects some valid npm user configs, and every package here is public.
-execFileSync("pnpm", ["install", "--prod", "--no-frozen-lockfile", "--config.node-linker=hoisted", "--config.allow-unused-patches=true"], {
+execFileSync("pnpm", ["install", "--prod", "--offline", "--no-frozen-lockfile", "--config.node-linker=hoisted", "--config.allow-unused-patches=true"], {
   cwd: target,
-  env: { ...process.env, NPM_CONFIG_USERCONFIG: "/dev/null" },
+  shell: process.platform === "win32",
+  env: { ...process.env, NPM_CONFIG_USERCONFIG: devNull },
   stdio: "inherit",
 });

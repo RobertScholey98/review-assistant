@@ -6,6 +6,37 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { root, startHeadless, uiClient } from "../lib/harness.mjs";
 
+async function verifyDesktop({ childEnv, work, requests, reply, provider }) {
+  const { _electron: electron } = await import("playwright");
+  const contents = join(root, "release/preview", "mac-" + process.arch, "Review Assistant.app/Contents");
+  const { ELECTRON_RUN_AS_NODE, REVIEW_RUNTIME, ...env } = childEnv;
+  const app = await electron.launch({ executablePath: join(contents, "MacOS/Review Assistant"), env, timeout: 30_000 });
+  try {
+    const page = await app.firstWindow();
+    await page.locator("[data-window-start]").first().waitFor();
+    const mark = page.locator("[data-mark]").first();
+    await mark.evaluate((image) => image.decode());
+    const output = execFileSync(process.execPath, [
+      join(contents, "Resources/app/bin/review.mjs"), "handoff", "--base", "main", "--tip", "feature",
+      "--title", "Check independent review", "--json",
+    ], { cwd: work, env, encoding: "utf8", timeout: 20_000 });
+    const id = JSON.parse(output).data.review;
+    await page.locator(`[data-review-card="${id}"] [data-card-open]`).click({ timeout: 15_000 });
+    await page.getByRole("button", { name: /Activity for/ }).click({ timeout: 45_000 });
+    const dialog = page.locator("[data-session-activity]");
+    for (let i = 0; i < 12 && !(await dialog.innerText()).includes(reply); i++) {
+      await sleep(500);
+      await dialog.getByText("Refresh", { exact: true }).click({ timeout: 15_000 });
+    }
+    const text = await dialog.innerText();
+    assert(text.includes(reply) && text.includes(provider));
+    assert(requests.some((request) => request.body.includes(id)));
+    console.log(provider, "verified packaged writer and reply in Activity");
+  } finally {
+    await app.close();
+  }
+}
+
 export async function verifyHandoff({ env, repo, home, requests, reply }) {
   const git = (...args) => execFileSync("git", args, { cwd: repo, env, encoding: "utf8" });
   git("config", "user.name", "Fixture");
@@ -24,6 +55,10 @@ export async function verifyHandoff({ env, repo, home, requests, reply }) {
       ...env, REVIEW_HOME: reviewHome, REVIEW_RUNTIME: "private", REVIEW_PROVIDER: provider,
       T3CODE_THREAD_ID: "a1111111-1111-4444-8888-000000000000",
     };
+    if (process.argv.includes("--desktop")) {
+      await verifyDesktop({ childEnv, work, requests, reply, provider });
+      continue;
+    }
     const server = await startHeadless(childEnv);
     const command = (...args) => execFileSync(process.execPath, [join(root, "bin/review.mjs"), ...args], {
       cwd: work, env: childEnv, encoding: "utf8", timeout: 20_000,

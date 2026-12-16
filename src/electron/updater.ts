@@ -23,7 +23,7 @@ export function createUpdater(): AppUpdates {
     packaged: app.isPackaged,
     platform: process.platform,
     isolatedHome: Boolean(process.env.REVIEW_HOME) && testFeed === null,
-    disabledByEnv: Boolean(process.env.REVIEW_DISABLE_AUTO_UPDATE),
+    disabledByEnv: process.env.REVIEW_RUNTIME === "private" || Boolean(process.env.REVIEW_DISABLE_AUTO_UPDATE),
     hasFeed: testFeed !== null || (app.isPackaged && existsSync(join(process.resourcesPath, "app-update.yml"))),
   });
   let state: AppUpdateState = reason === null ? { kind: "idle", checkedAt: null } : { kind: "off", reason };

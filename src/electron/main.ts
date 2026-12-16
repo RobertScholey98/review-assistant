@@ -13,6 +13,7 @@ import { reviewHome } from "../server/appData";
 import { startServer, type RunningServer } from "../server/index";
 import { createUpdater } from "./updater";
 
+if (app.isPackaged && existsSync(new URL("runtime/preview", packageRoot()))) process.env.REVIEW_RUNTIME = "private";
 const home = reviewHome();
 const icon = fileURLToPath(new URL("assets/owl.png", packageRoot()));
 // Electron's profile defaults to %APPDATA%\<name>, which is REVIEW_HOME's default too. Keeping it under home also

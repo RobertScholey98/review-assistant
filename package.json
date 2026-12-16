@@ -19,11 +19,13 @@
     "design:tokens": "node scripts/design/tokens.mjs",
     "install-skill": "node scripts/install-skill.mjs",
     "seed": "node scripts/seed-demo.mjs",
+    "verify:package:mac": "node runtime/scripts/smoke.mjs --review --desktop",
     "verify:handoff": "node runtime/scripts/smoke.mjs --review",
     "verify:private": "esbuild scripts/verify/private-runtime.ts --platform=node --bundle --format=esm --outfile=dist/verify-private.mjs && node dist/verify-private.mjs",
     "verify:1": "node scripts/verify/1-cli.mjs",
     "verify:2": "node scripts/verify/2-window.mjs",
     "verify:reading": "node scripts/verify/reading.mjs",
+    "package:private": "node runtime/build.mjs && node scripts/build.mjs && node scripts/package-private.mjs",
     "dist": "node scripts/build.mjs && electron-builder"
   },
   "dependencies": {
