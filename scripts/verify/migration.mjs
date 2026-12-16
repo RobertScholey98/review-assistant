@@ -1,0 +1,390 @@
+// After npm run build: node scripts/verify/migration.mjs [output-directory]
+// Uses Playwright Chromium, Git and POSIX sh for the two offline provider executables.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
+import { build } from "esbuild";
+import { chromium } from "playwright";
+import { reads, removeQuietly, root, tempDir, uiClient } from "../lib/harness.mjs";
+import { answer, author, purpose, revised, slug } from "./migration-fixture/author.mjs";
+import { AZURE, BRANCH, FORM, GAP, GITHUB, LAYOUT, MISSED, OFFLINE, TEST, UNCERTAIN, dirty, prepare, providers } from "./migration-fixture/repo.mjs";
+
+const output = process.argv[2];
+if (output) mkdirSync(output, { recursive: true });
+const temp = tempDir("review-migration-");
+const home = join(temp, "review");
+const report = {
+  generation: "Scripted generation via an in-process private AgentBridge and the real review commit service. No live model.",
+  providers: "Synthetic provider data from temporary gh and az executables. No live accounts or remote requests.",
+  status: "running", checks: [], files: [], rendererErrors: 0, externalRequests: 0,
+};
+let stage = "Start the isolated fixture";
+let browser, page, server, bridge, fixture, startServer;
+const save = () => {
+  if (output) writeFileSync(join(output, "migration.json"), JSON.stringify(report, null, 2) + "\n");
+};
+function check(name, observed, expected = true) {
+  // Only record explicit counts, labels and booleans. Never dump requests, tokens, paths or error stacks.
+  const passed = isDeepStrictEqual(observed, expected);
+  report.checks.push({ name, observed, expected, passed });
+  if (!passed) {
+    stage = name;
+    assert.fail(name);
+  }
+  console.log("OK", name);
+}
+function data(result) {
+  if (!result.ok) {
+    report.serviceError = result.error.code;
+    report.issues = result.error.issues?.slice(0, 3).map(({ code, pointer }) => ({ code, pointer }));
+    throw Error(result.error.code);
+  }
+  return result.data;
+}
+
+const find = (selector) => page.locator(selector);
+const click = (selector) => find(selector).click();
+const wait = (selector) => find(selector).waitFor();
+const contains = (selector, text) => find(selector).filter({ hasText: text }).waitFor();
+async function shot(name, label) {
+  if (!output) return;
+  const file = "migration-" + name + ".png";
+  await page.mouse.move(0, 0);
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  });
+  await page.screenshot({
+    path: join(output, file), animations: "disabled", maskColor: "#CBD2DA",
+    // Redact in place on the reading surface so a mask behind a modal cannot obscure its contents.
+    style: "[data-item-written] { visibility: hidden !important } [data-comparison-revision] .font-mono { color: transparent !important; background: #CBD2DA !important }",
+    mask: [
+      find("[data-repo-path], [data-plan-url], [data-checkout] > p.font-mono"),
+      page.getByText(/\b[0-9a-f]{8,}\b|\br_[a-z0-9]+\b|\b[\w-]{32,}\b|\/Users\/|\/private\/|\/var\/folders\/|\/tmp\/|\/home\/|https?:\/\/|#\d+|Linked work · \d+|thread \d+/i)
+        .and(find(":not([data-item-written], [data-comparison-revision] *)")).filter({ visible: true }),
+    ],
+  });
+  report.files.push({ file, label, ...page.viewportSize() });
+  save();
+}
+
+async function setup() {
+  stage = "Check for the built renderer (run npm run build first)";
+  assert.ok(existsSync(join(root, "dist/renderer/index.html")), "Run npm run build first");
+  stage = "Bundle the server and synthetic bridge";
+  // Bundle the server's library entry so we can supply a bridge without spawning any runtime.
+  const outfile = join(temp, "server.mjs");
+  await build({
+    stdin: { contents: 'export { startServer } from "./src/server/index"; export { FakeBridge } from "./test/fakeBridge";', resolveDir: root },
+    bundle: true, platform: "node", format: "esm", outfile,
+    define: { "import.meta.url": JSON.stringify(import.meta.url) },
+  });
+  const bin = join(temp, "bin");
+  mkdirSync(bin);
+  const git = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  symlinkSync(git, join(bin, "git"));
+  // Neither the host tool runner nor Git gets the caller's CLI configuration, credentials or repos.
+  for (const key of Object.keys(process.env)) delete process.env[key];
+  Object.assign(process.env, {
+    HOME: temp, PATH: bin, TMPDIR: temp, LANG: "en_US.UTF-8", REVIEW_HOME: home, REVIEW_RUNTIME: "private",
+    GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "file",
+  });
+  stage = "Create a temporary Git repository, linked checkout and synthetic providers";
+  fixture = prepare(temp);
+  providers(bin, fixture);
+  const lib = await import(pathToFileURL(outfile).href);
+  startServer = lib.startServer;
+  bridge = new lib.FakeBridge();
+  bridge.registersCheckout = true;
+  bridge.linkAnswers = false;
+  bridge.defaultAgent = () => ({ provider: "codex", model: "scripted-writer", effort: "low" });
+  stage = "Launch Playwright Chromium";
+  browser = await chromium.launch();
+}
+
+async function open() {
+  server = await startServer({ home, bridge, trackerMs: 0, log: () => {} });
+  page = await browser.newPage({ viewport: { width: 1540, height: 960 }, colorScheme: "light", reducedMotion: "reduce" });
+  page.setDefaultTimeout(20_000);
+  page.on("pageerror", () => { report.rendererErrors++; });
+  const origin = new URL(server.url).origin;
+  await page.route("**/*", (route) => {
+    if (new URL(route.request().url()).origin === origin) return route.continue();
+    report.externalRequests++;
+    return route.abort();
+  });
+  await page.goto(server.url);
+  return uiClient({ origin, uiToken: server.uiToken });
+}
+
+async function inspect(action, url) {
+  const [response] = await Promise.all([
+    page.waitForResponse((r) => r.url().endsWith("/v1/ui/plans") && r.request().postDataJSON().url === url),
+    action(),
+  ]);
+  const plan = data(await response.json());
+  await wait('[data-inspection="ready"]');
+  check("Preview uses the exact local base, merge base and tip", plan.base.sha === fixture.base && plan.mergeBase === fixture.base && plan.tip.sha === fixture.tip);
+  return plan;
+}
+
+async function previewPR(provider, url, state, checks) {
+  stage = "Preview synthetic " + provider + " data";
+  const plan = await inspect(() => find("[data-plan-url]").fill(url), url);
+  await contains("[data-plan-pr]", provider);
+  await contains("[data-plan-pr]", state);
+  await page.getByText("PR checks and linked work", { exact: true }).click();
+  await contains("[data-plan-preview] details[open]", checks);
+  await contains("[data-plan-preview] details[open]", "Linked work ·");
+  check(provider + " preview shows the synthetic state, linked work and check availability",
+    { state: plan.source.state, linkedWork: plan.source.linkedWork.length, checks: plan.source.checks?.length ?? null },
+    { state, linkedWork: 1, checks: provider === "GitHub" ? 1 : null });
+  await shot(provider === "GitHub" ? "github" : "azure", "Synthetic " + provider + " preview with local revisions");
+}
+
+async function planDialog(skip) {
+  stage = "Inspect the linked worktree in the private New review dialog";
+  await find("[data-new-review]").first().click();
+  const plan = await inspect(() => find("[data-repo-path]").fill(fixture.repo));
+  check("The selected linked checkout holds the migration branch", plan.project.path === fixture.repo && plan.project.root !== fixture.repo
+    && plan.tipCheckout.path === fixture.repo && plan.checkout.holdsTip && await find("[data-tip]").innerText() === BRANCH && await find("[data-base]").innerText() === "main");
+  await contains("[data-checkout]", "Selected worktree");
+  await contains("[data-plan-excluded]", "1 staged · 1 unstaged · 1 untracked");
+  await contains("[data-plan-excluded]", FORM);
+  const work = plan.checkout.uncommitted;
+  check("The preview counts excluded staged, unstaged and untracked files", [work.staged, work.unstaged, work.untracked], [1, 1, 1]);
+  check("The preview flags the shared file without disclosing disk-only content or untracked names",
+    isDeepStrictEqual(work.overlapping, [FORM]) && !dirty.test(JSON.stringify(plan)));
+  check("All 304 changed files appear in the preview", await find("[data-plan-files] li").count(), 304);
+  check("The shared form has 298 callers", plan.shared.find((s) => s.path === FORM)?.consumers.length, 298);
+  check("The first chapter groups shared files and their test", plan.chapters[0].files.join() === [TEST, FORM, LAYOUT].join());
+  if (skip) {
+    await shot("comparison", "Linked worktree, branch comparison and excluded dirty work");
+    stage = "Change the comparison through the branch picker";
+    await click("[data-base]");
+    await page.getByRole("option", { name: BRANCH, exact: true }).click();
+    await contains("[data-new-review-dialog]", "Choose two different revisions");
+    check("An invalid branch pair clears the preview and disables Start",
+      !await find("[data-plan-preview]").count() && await find("[data-new-review-start]").isDisabled());
+    await click("[data-base]");
+    await inspect(() => page.getByRole("option", { name: "main", exact: true }).click());
+    await click('[data-plan-source="pr"]');
+    await previewPR("GitHub", GITHUB + "/pull/12", "open", "Synthetic unit check · passed");
+    await previewPR("Azure DevOps", AZURE + "/pullrequest/34", "draft", "Checks unavailable");
+    await inspect(() => click('[data-plan-source="local"]'));
+    check("Previews alone start no writer", bridge.started.length, 0);
+  }
+  stage = "Edit the optional chapter outline";
+  await find("[data-review-title-field]").fill(skip ? "Fleet settings without a plan" : "Fleet settings · scripted migration");
+  await click("[data-plan-edit]");
+  await contains("[data-plan-question]", MISSED);
+  check("The planner asks about Reports and leaves the explained Workshop deviation alone",
+    plan.questions.some((q) => q.paths.includes(MISSED)) && !plan.questions.some((q) => q.paths.includes(OFFLINE)));
+  await find("[data-plan-answer]").fill(skip ? "Discard this draft" : answer);
+  await page.getByLabel("Chapter 1 title").fill(skip ? "Discard this draft" : revised);
+  if (!skip) {
+    await shot("plan", "Revised chapter title and an answer about the missed screen");
+    await click("[data-plan-next]");
+    await contains("[data-plan-question]", GAP);
+    await click("[data-plan-next]");
+    await find("[data-plan-question]").waitFor({ state: "hidden" });
+  }
+  return plan;
+}
+
+async function generate(skip) {
+  const plan = await planDialog(skip);
+  const mode = skip ? "skip" : "revise";
+  stage = "Start a writer from the " + mode + " choice";
+  const [response] = await Promise.all([
+    page.waitForResponse((r) => r.url().endsWith("/v1/ui/plans/create")),
+    click(skip ? "[data-plan-skip]" : "[data-new-review-start]"),
+  ]);
+  const id = data(await response.json()).review;
+  const { choice } = response.request().postDataJSON();
+  check("Dialog submits the " + mode + " choice", choice.kind === mode);
+  stage = "Wait for one private writer to receive the plan";
+  await reads(async () => bridge.started.length, skip ? 1 : 2, stage);
+  const { message, cwd, thread, agent } = bridge.started.at(-1);
+  check("The writer receives the linked checkout and both committed revisions", cwd === fixture.repo && agent.model === "scripted-writer"
+    && message.includes(fixture.base) && message.includes(fixture.tip) && message.includes("uncommitted work") && !dirty.test(message));
+  if (skip) check("Skip discards draft answers and titles", message.includes("skipped planning") && !message.includes("Discard this draft"));
+  else check("Revision delivers the new title and answer while leaving billing open", message.includes("1. " + revised) && message.includes("Answer: " + answer)
+    && message.slice(message.indexOf("Left open by the evidence"), message.indexOf("Other people's words")).includes(GAP));
+  stage = "Commit scripted evidence for the " + mode + " review";
+  const files = author(id, fixture, skip ? plan.chapters : choice.chapters, message, !skip);
+  const result = data(await server.service.commit(id, { thread, files, note: null }));
+  bridge.finish(thread);
+  check("Scripted " + mode + " generation commits one item per included file", result.created.length, skip ? 304 : 303);
+  check("The service accepts the evidence without validation warnings", result.warnings.length, 0);
+  const context = data(await server.service.context(id, { thread, item: null }));
+  check(skip ? "The skipped plan still covers every file" : "The revised fixture deliberately leaves only billing uncovered",
+    isDeepStrictEqual(context.uncovered, skip ? [] : [GAP]));
+  stage = "Wait for the committed guide in the renderer";
+  await contains("[data-guide-purpose]", purpose);
+  return id;
+}
+
+try {
+  save();
+  await setup();
+  const ui = await open();
+  await generate(true);
+  await click("[data-back]");
+  const id = await generate(false);
+  await readReview(ui, id);
+  check("The original refs, staged, unstaged and untracked work survive", fixture.unchanged());
+  check("Only two scripted writers started", bridge.started.length, 2);
+  check("Renderer errors and external requests", [report.rendererErrors, report.externalRequests], [0, 0]);
+  report.status = "passed";
+} catch (error) {
+  report.status = "failed";
+  // Retain the failing test location and UI hook without echoing a Playwright URL or a service payload.
+  const location = error.stack?.match(/(?:migration|author|repo)\.mjs:\d+:\d+/)?.[0];
+  const hook = error.message?.match(/\bdata-[a-z-]+\b/)?.[0];
+  report.failure = { stage, kind: error.name, location, hook };
+  console.error("Migration failed", report.failure);
+  if (report.serviceError) console.error(report.serviceError, report.issues ?? []);
+  if (report.checks.at(-1)?.passed === false) console.error(report.checks.at(-1));
+  process.exitCode = 1;
+  if (page && !page.isClosed()) await shot("failure", stage).catch(() => {});
+} finally {
+  save();
+  await browser?.close();
+  await server?.close();
+  removeQuietly(temp);
+}
+
+async function readReview(ui, id) {
+  stage = "Match scripted evidence to the live Git comparison";
+  const review = await ui.view(id);
+  check("All authored items refer to the current revisions", review.items.filter((item) => item.freshness === "current").length, 303);
+  check("The service maps each edit in 303 files and leaves only billing unmapped", review.files.length === 304
+    && review.files.every((f) => f.path === GAP ? f.coverage?.unmapped && !f.items.length : f.items.length === 1 && f.coverage?.unmapped === false && !f.coverage.gaps.length));
+  await contains('[data-chapter-card="1"]', revised);
+  await contains('[data-section="progress"]', "0 of 303 approved");
+  await shot("overview", "Scripted guide, shared context and the revised chapter order");
+
+  stage = "Find the unmapped change in the evidence gaps filter";
+  await click("[data-show-uncovered]");
+  await click(`[data-tree-file="${GAP}"]`);
+  await contains("[data-file-items]", "No item covers this file");
+  await contains("[data-full-file]", "No linked item");
+  check("The evidence gaps filter isolates the tax change", await find("[data-tree-file]").count(), 1);
+  await shot("gap", "The evidence filter and code viewer show the uncovered billing change");
+  await click("[data-viewer-close]");
+  await click('[data-sidebar-tab="items"]');
+
+  stage = "Read the shared chapter and make independent decisions";
+  await click(`[data-guide-start="${slug(TEST)}"]`);
+  await item(TEST);
+  await wait('[data-current=true][data-progress-state=read]');
+  check("Opening an item leaves it unapproved", (await ui.view(id)).tally.approved, 0);
+  await click("[data-approve]");
+  await wait("[data-approved]");
+  await click("[data-next]");
+  await item(FORM);
+  await wait('[data-current=true][data-progress-state=read]');
+  await click("[data-next]");
+  await item(LAYOUT);
+  await click('[aria-label="Park for later"]');
+  await wait('[data-current=true][data-progress-state=held]');
+  check("The guide distinguishes approval, reading and parking", await find("[data-progress-state]").evaluateAll((steps) =>
+    steps.slice(0, 3).map((step) => step.dataset.progressState)), ["done", "read", "held"]);
+  stage = "Open a checkpoint at the chapter boundary";
+  await click("[data-next]");
+  await contains("[data-review-status]", "Reading checkpoint");
+  await contains("[data-review-status]", "1 of 3 approved · 0 unread · 1 parked");
+  check("Checkpoint shows one approval, zero unread and one parked before Alerts",
+    (await find("[data-review-status]").innerText()).includes("Alerts"));
+  await shot("checkpoint", "One approved, one read and one parked before the Alerts chapter");
+  await page.getByRole("button", { name: "Begin chapter" }).click();
+  const first = "src/screens/alerts/AlertsScreen00.tsx";
+  const second = "src/screens/alerts/AlertsScreen01.tsx";
+  await item(first);
+
+  stage = "Open shared context from a simple screen and follow its source reference";
+  await click("[data-guide-pin]");
+  await click('[data-explainer-open="shared-form"]');
+  await contains("[data-explainer-dialog]", "298 screens");
+  check("The explainer links every other caller and neither exception", await find("[data-explainer-item]").count() === 297
+    && !await find(`[data-explainer-item="${slug(MISSED)}"],[data-explainer-item="${slug(OFFLINE)}"]`).count());
+  await shot("shared-context", "Shared explanation with the source file and related screens");
+  await click(`[data-explainer-file="${FORM}"]`);
+  await contains(`[data-viewer-body][aria-label="${FORM}"] [data-full-file]`, "export const useSettingsForm");
+  await wait('[data-sidebar-state="expanded"]');
+  check("The guide stays open on committed source without the dirty replacement", await find('[data-guide-pin][aria-pressed=true]').isVisible()
+    && !dirty.test(await find("[data-full-file]").innerText()));
+  await shot("shared-source", "Shared form source at the reviewed revision beside the pinned chapter guide");
+  await click("[data-viewer-close]");
+
+  stage = "Inspect why the offline exception differs from the uncertain change";
+  for (const file of [OFFLINE, UNCERTAIN]) {
+    const entry = review.items.find((i) => i.id === slug(file));
+    await click(`[data-chapter-label="${entry.chapter}"]`);
+    await click(`[data-item-row="${entry.id}"]`);
+    await item(file);
+    await contains("[data-item-why]", file === OFFLINE ? "migration commit" : "I infer");
+    if (file === UNCERTAIN) await contains("[data-question]", "Should tracking keep unsaved edits");
+    const { content } = await ui.item(id, entry.id);
+    check(file === OFFLINE ? "Workshop records the stated reason" : "Telematics leaves intent open", content.open.length, file === OFFLINE ? 0 : 1);
+    await shot(file === OFFLINE ? "intentional" : "uncertain", file === OFFLINE ? "Commit attribution for the offline deviation" : "Uncertain tab behaviour with an open question");
+  }
+  stage = "Return through two item jumps with Back";
+  await click("[data-page-back]");
+  await item(OFFLINE);
+  await click("[data-page-back]");
+  await item(first);
+
+  stage = "Follow the item’s file reference and pin it across navigation";
+  await click(`[data-diff-open="${first}"]`);
+  await find('[data-full-file] [data-row="add"]').first().waitFor();
+  const source = await find("[data-full-file]").innerText();
+  check("The screen reference opens both sides and both annotated edits", source.includes("formStore") && source.includes("useSettingsForm")
+    && await find("[data-block-purpose]").count() === 2);
+  await click("[data-viewer-pin]");
+  await click("[data-next]");
+  await item(second);
+  await pinned(first);
+  check("Next keeps the first screen pinned beside the second", await find('[data-item-row][aria-current=true]').getAttribute("data-item-row") === slug(second));
+  await wait('[data-current=true][data-progress-state=read]');
+  await shot("pinned-file", "The first screen stays pinned while reading a second implementation");
+
+  stage = "Flush navigation, then restart the server and renderer on the same SQLite home";
+  await reads(async () => {
+    const saved = await ui.call("GET", `/v1/ui/reviews/${id}/navigation`);
+    return saved.page?.item === slug(second) && saved.tabs?.open[0]?.pinned && saved.guide?.pinned;
+  }, true, stage);
+  await page.close();
+  await server.close();
+  const restored = await open();
+  await click(`[data-review-card="${id}"] [data-card-open]`);
+  await item(second);
+  await pinned(first);
+  await wait('[data-progress-state=held]');
+  const marks = await restored.call("GET", `/v1/ui/reviews/${id}/workspace`);
+  const marked = (kind, file) => marks.some((mark) => mark.kind === kind && mark.value && mark.item === slug(file));
+  const after = await restored.view(id);
+  check("Reopening restores both pins, the active chapter and separate reading decisions",
+    marked("read", FORM) && marked("park", LAYOUT) && !marked("park", FORM) && after.tally.approved === 1
+    && after.items.find((item) => item.id === slug(TEST)).approval.state === "approved");
+  await shot("restored", "Restored chapter, pinned source and decisions after reopening SQLite");
+  stage = "Use restored Back history";
+  await click("[data-page-back]");
+  await item(first);
+  await pinned(first);
+  check("Restored Back history returns to the first caller with its source", await find('[data-current=true][data-progress-state=read]').isVisible());
+}
+
+async function item(file) {
+  await wait(`[data-item-page="${slug(file)}"] h1`);
+  await wait(`[data-item-row="${slug(file)}"][aria-current=true]`);
+}
+async function pinned(file) {
+  await wait('[data-guide-pin][aria-pressed=true]');
+  await wait('[data-viewer-pin][aria-pressed=true]');
+  await find(`[data-viewer-body][aria-label="${file}"] [data-full-file] [data-row]`).first().waitFor();
+}
