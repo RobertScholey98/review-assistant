@@ -334,6 +334,20 @@ try {
   check("The dependent edit prevents a destructive revert", reason.trim() && !await page.locator("[data-history-revert]").count() &&
     head() === nextSha && git(repo, "rev-list", "--count", initial + "..HEAD") === "2" && git(repo, "status", "--porcelain") === "", reason);
   await shot("08", "The original fix cannot safely be reversed over the later edit");
+  const startsBeforeFollowUp = bridge.started.length;
+  const sentBeforeFollowUp = bridge.sent.length;
+  await click("[data-history-subsequent] > summary");
+  const later = await find("[data-history-subsequent]").innerText();
+  check("History identifies the later request's edit on this exact file",
+    later.includes("Tighten report timing") && await find("[data-history-overlap]").getAttribute("data-history-overlap") === file, later);
+  await click('[data-history-follow-up="' + one + '"]');
+  const conversation = '[data-chain-card="' + one + '"]';
+  await wait(conversation);
+  const threadText = await find(conversation).innerText();
+  check("A follow-up on a blocked revert opens the original request without sending work",
+    threadText.includes("Report every 60 seconds") && !await page.locator("[data-history]").count() &&
+      bridge.started.length === startsBeforeFollowUp && bridge.sent.length === sentBeforeFollowUp && head() === nextSha, threadText);
+  await shot("08b", "Further changes can be discussed at the original request without a new assignment");
   // A reply and a clean tree are insufficient proof of a stopped writer. Keep another
   // review of the same checkout queued until this precise attempt is accounted for.
   await page.goto("about:blank");

@@ -628,6 +628,10 @@ async function clarificationApproval() {
     await clarification.locator("[data-answer-to]").getAttribute("data-answer-to"), await status.locator("[data-chain-approve]").count(),
   ], ["answered", { question: 1, reply: 2 }, [1], [mixed, question], [], "Needs your reply", "Read-only · No change requested", "1", 0]);
   await answerEvidence("Clarification", clarification, chain.ask.sources[2]);
+  check("The reply heading distinguishes a complete answer from a pending clarification", [
+    await find(`[data-chain-seq="${normal}-2"] [data-chain-head] span`).first().innerText(),
+    await clarification.locator("[data-chain-head] span").first().innerText(),
+  ], ["Read-only answer", "Clarification"]);
   await clarification.evaluate(el => el.scrollIntoView({ block: "center" }));
   await focusedShot("decision", "Only the unanswered decision offers Reply and Dismiss", clarification, reply, status.locator("[data-clarification-dismiss]"));
 

@@ -104,12 +104,14 @@ try {
   await wait('[data-item-page="polling"] h1');
   await click("[data-diff-open]");
   await wait("[data-approve-file][aria-pressed=true]");
+  const subject = n => "Limit the tracking interval to " + n + " seconds";
   const stage = async (n) => {
     await click("[data-edit-source]");
     const input = find("[data-working-copy] textarea");
     await input.fill(body(n));
     await click("[data-preview-source]");
     await wait("[data-source-preview]");
+    await find("[data-commit-subject]").fill(subject(n));
   };
   const save = async () => {
     const pending = page.waitForResponse((r) => r.url().endsWith("/source/commit"));
@@ -124,6 +126,7 @@ try {
   const saved = await save();
   assert.ok(saved.ok, JSON.stringify(saved));
   const first = saved.data.sha;
+  check("The reviewer's subject identifies the local commit", git(repo, "log", "-1", "--format=%s"), subject(240));
   check("First edit commits just the displayed file", [head(), read(), git(repo, "diff", "--cached", "--name-only")], [first, body(240), "local.txt"]);
   git(repo, "restore", "--staged", "local.txt");
   rmSync(join(repo, "local.txt"));
@@ -151,7 +154,14 @@ try {
   await click("[data-changes-since]");
   await wait("[data-history-body]");
   const total = await history();
+  const visibleRevisions = async () => Promise.all(["mode", "from", "to", "head"].map(
+    attr => find("[data-history-" + attr + "]").getAttribute("data-history-" + attr)
+  ));
   check("Cumulative comparison starts at the approval", [total.from, total.to], [original, second]);
+  check("The cumulative view names the displayed revisions", await visibleRevisions(), ["total", original, second, second]);
+  check("Distinct subjects identify each fix in the history", await Promise.all([first, second].map(
+    async (sha, i) => (await find('[data-history-commit="' + sha + '"]').innerText()).includes(subject(i === 0 ? 240 : 180))
+  )), [true, true]);
   check("Historical view has no approval controls", await page.locator("[data-history] [data-approve-block], [data-history] [data-approve-file]").count(), 0);
   await shot("04", "Whole change since approval after two local edits");
   const choose = async (sha) => {
@@ -162,14 +172,22 @@ try {
   await choose(first);
   const one = await history({ commit: first });
   check("Earlier fix compared independently", [one.from, one.to], [original, first]);
+  check("The historical comparison retains the current head separately", await visibleRevisions(), ["commit", original, first, second]);
   await shot("05", "Inspect one of the two fixes in isolation");
   await click("[data-history-preview]");
   await wait("[data-revert-reason]");
   check("A later edit blocks a dependent revert", [head(), await page.locator("[data-history-revert]").count()], [second, 0]);
+  await click("[data-history-subsequent] > summary");
+  check("The blocked preview names the later subject and overlapping path", [
+    await find("[data-history-mode]").getAttribute("data-history-mode"),
+    (await find("[data-history-subsequent]").innerText()).includes(subject(180)),
+    await find("[data-history-overlap]").getAttribute("data-history-overlap"),
+  ], ["blocked", true, path]);
   await shot("06", "Reverting the first edit would also discard later work");
   await choose(second);
   await click("[data-history-preview]");
   await wait("[data-history-revert]");
+  check("The applicable inverse is labelled as a preview", await find("[data-history-mode]").getAttribute("data-history-mode"), "preview");
   await shot("07", "Exact inverse of the newest change before local confirmation");
   await click("[data-history-revert]");
   await find("[data-history]").waitFor({ state: "hidden" });

@@ -231,7 +231,18 @@ try {
   await wait("[data-activity-session]");
   check("Activity lists the writer and the three individual question sessions",
     await page.locator("[data-activity-session]").count() === 4 && (await app.ui.view(north)).sessions.filter(s => s.role === "question").length === 3);
-  await shot("08", "Activity after three completed questions");
+  await esc();
+  await click("[data-activity-open]");
+  await wait("[data-activity-session]");
+  const completed = (await app.ui.view(north)).sessions.find(s => s.role === "question" && s.last?.state === "finished");
+  check("A completed question retains its last confirmed result after restart", !!completed, completed?.last);
+  await click('[data-activity-session="' + completed.key + '"]');
+  await wait("[data-session-unavailable]");
+  await wait('[data-session-last="finished"]');
+  const savedResult = await find('[data-session-last="finished"]').innerText();
+  check("Direct Activity distinguishes a recorded result from live control",
+    savedResult.includes("Last confirmed") && !await page.locator("[data-session-interrupt], [data-session-request]").count(), savedResult);
+  await shot("08", "A completed question remains visible when the bridge has no live Activity");
   await esc();
   await page.keyboard.press("Control+,");
   await wait("[data-settings]");
