@@ -1166,7 +1166,7 @@ export type ReviewView = {
   readonly agentSetup?: AgentSetup;
   readonly coordination?: import("./coordination/types").CoordinationView;
   readonly attention?: readonly {
-    id: string; title: string; detail: string; item?: ItemId; at: string;
+    id: string; title: string; detail: string; item?: ItemId; chain?: ChainN; at: string;
     target?: import("./verification/types").WorkTarget;
     kind: "request" | "fix" | "question" | "test" | "changed" | "assignment";
   }[];

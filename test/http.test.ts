@@ -7407,6 +7407,58 @@ describe("private learning and completion through the window", () => {
     return { id, ctx: isolated, respond, url, seen, about };
   }
 
+  it("keeps a clarification open across approval, finish and restart until explicitly dismissed", async () => {
+    const { id, ctx, respond, url, about, seen } = await privateExample();
+    const { chain } = await good(ui<import("../src/core/learning/conversation").Said>(ctx, "POST", url + "/conversation", {
+      about, seen, text: "Change b to 42. What are the effects?", access: "auto",
+    }));
+    await respond("Do you want to change the export?\n[needs decision]");
+    const check = async (active: Ctx) => {
+      const item = await itemView(active, id, about.item);
+      const approval = { kind: "approve", item: item.id, expected: item.decisionToken } as const;
+      expect(item.chains[0]?.ask?.clarification).toEqual({ question: 1, reply: 2 });
+      expect((await refused(active, id, approval)).message).toMatch(/clarification/);
+      expect((await view(active, id)).attention).toContainEqual(expect.objectContaining({ kind: "question", chain, item: about.item }));
+      const result = await good(ui<import("../src/core/verification/types").Completion>(active, "POST", url + "/verify", { kind: "check" }));
+      const issues = result.readiness.blockers.filter(b => b.chain === chain || /clarification/i.test(b.message));
+      expect(issues).toEqual([expect.objectContaining({ chain, item: about.item, message: expect.stringMatching(/clarification/i) })]);
+      return approval;
+    };
+    await check(ctx);
+    const fresh = await restarted(ctx);
+    const approval = await check(fresh);
+    await act(fresh, id, { kind: "approve_chain", chain });
+    const approved = await act(fresh, id, approval);
+    expect(approved.itemChains[0]?.state).toBe("approved");
+    expect(approved.items.find(i => i.id === about.item)?.approval.state).toBe("approved");
+    expect((approved.attention ?? []).some(a => a.kind === "question")).toBe(false);
+  });
+
+  it("only an ordinary answered question can be resolved by approving its item", async () => {
+    const { id, ctx, respond, url, about, seen } = await privateExample();
+    await good(ui(ctx, "POST", url + "/conversation", { about, seen, text: "What is b?", access: "read-only" }));
+    const item = await itemView(ctx, id, about.item);
+    const approval = { kind: "approve", item: item.id, expected: item.decisionToken } as const;
+    expect((await refused(ctx, id, approval)).message).toMatch(/waiting for an answer/);
+    await respond("The constant b is now 20.");
+    const approved = await act(ctx, id, approval);
+    expect(approved.itemChains[0]?.state).toBe("approved");
+  });
+
+  it("does not treat the last reply as an answer to a question queued during that run", async () => {
+    const { id, ctx, respond, url, about, seen } = await privateExample();
+    const { chain } = await good(ui<import("../src/core/learning/conversation").Said>(ctx, "POST", url + "/conversation", {
+      about, seen, text: "What is b?", access: "read-only",
+    }));
+    await ctx.server.service.idle();
+    await good(ui(ctx, "POST", url + "/conversation", { chain, text: "What else uses it?", access: "read-only" }));
+    await respond("The constant b is now 20.");
+    const item = await itemView(ctx, id, about.item);
+    expect(item.chains[0]?.entries.map(e => e.kind)).toEqual(["ask", "ask", "reply"]);
+    expect((await refused(ctx, id, { kind: "approve", item: item.id, expected: item.decisionToken })).message).toMatch(/waiting for an answer/);
+    expect((await view(ctx, id)).itemChains[0]?.state).not.toBe("approved");
+  });
+
   it("associates a private read-only answer and later pending request with the same exact selection", async () => {
     const { id, ctx, respond, url, about, seen } = await privateExample();
     const boundary = url + "/conversation";

@@ -2,10 +2,27 @@ import { FileCode2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader } from "@/components/ui/dialog";
-import type { ItemCheck, ItemId, ReviewView } from "../core/types";
+import type { ChainN, ItemCheck, ItemId, ReviewView } from "../core/types";
 import { plainProse } from "../core/voice";
 
-type Pending = { id: ItemId; title: string; check: ItemCheck };
+type Pending = { id: ItemId; title: string; check?: ItemCheck };
+
+/** Mirror the server's distinction between a delivered answer and a decision the user still owes. */
+function blockers(view: ReviewView | null, id: ItemId) {
+  if (!view?.privateRuntime) return [];
+  return view.itemChains.flatMap(({ n, ask, entries, anchor, state, gone }) => {
+    if (gone || state === "approved" || anchor.kind === "review" || anchor.item !== id) return [];
+    const clarify = ask?.clarification;
+    const request = entries.findLast(e => e.kind === "request");
+    const question = entries.findLast(e => e.kind === "ask");
+    const reply = entries.at(-1);
+    const reason = clarify ? "Needs your reply" : request ? "Unresolved change request" :
+      question && (ask?.status.kind !== "answered" || reply?.kind !== "reply" || reply.by.kind !== "ask") ? "Awaiting an answer" : null;
+    if (!reason) return [];
+    const text = (clarify ? entries.find(e => e.seq === clarify.reply) : request ?? question)?.text ?? "";
+    return [{ n, reason, text: plainProse(text).slice(0, 240) }];
+  });
+}
 
 /** The item footer, shortcut and source annotations all ask about the same, exact comparison. */
 export function useDecisionCheck(view: ReviewView | null) {
@@ -19,22 +36,44 @@ export function useDecisionCheck(view: ReviewView | null) {
   useEffect(() => () => { resolve.current?.(null); resolve.current = null; }, []);
   const checkItem = useCallback(async (id: ItemId) => {
     const item = view?.items.find((i) => i.id === id);
-    if (!item?.reviewCheck) return undefined;
+    if (!item || (!item.reviewCheck && !blockers(view, id).length)) return undefined;
     if (resolve.current) return null;
     setPending({ id, title: item.title, check: item.reviewCheck });
     return new Promise<string | null>((done) => { resolve.current = done; });
   }, [view]);
   const present = pending && view?.items.find((item) => item.id === pending.id);
-  return { pending, answer, checkItem, current: !!pending && present?.reviewCheck?.token === pending.check.token };
+  return { pending, answer, checkItem, blocked: pending ? blockers(view, pending.id) : [],
+    current: !!pending?.check && present?.reviewCheck?.token === pending.check.token };
 }
 
 type Props = ReturnType<typeof useDecisionCheck> & {
   inspect: (item: ItemId, path?: string) => void;
+  conversation: (item: ItemId, chain: ChainN) => void;
 };
 
-export function DecisionCheck({ pending, current, answer, inspect }: Props) {
+export function DecisionCheck({ pending, current, answer, inspect, blocked, conversation }: Props) {
   if (!pending) return null;
   const { id, check } = pending;
+  if (blocked.length || !check) return (
+    <Dialog open onOpenChange={open => { if (!open) answer(null); }}>
+      <DialogContent size="confirm" data-approval-blocked>
+        <DialogHeader heading={blocked.length ? "Before you approve" : "Feedback updated"} />
+        <DialogBody>
+          <DialogDescription>
+            {blocked.length ? "Review the outstanding feedback on this item first." : "Check the item again before approving."}
+          </DialogDescription>
+          {blocked.map(b => <Button key={b.n} variant="outline" size="choice" data-review-feedback={b.n}
+            onClick={() => { answer(null); conversation(id, b.n); }}>
+            <span className="grid min-w-0 flex-1 gap-1 text-left">
+              <span>{b.reason}</span>
+              <span className="line-clamp-3 font-normal whitespace-normal text-fg-muted wrap-anywhere">{b.text}</span>
+            </span>
+          </Button>)}
+        </DialogBody>
+        <DialogFooter><Button variant="outline" onClick={() => answer(null)}>Close</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
   const { outdated, changed, files, questions, tip } = check;
   const open = (path?: string) => {
     answer(null);

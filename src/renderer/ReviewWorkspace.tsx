@@ -793,12 +793,13 @@ export function ReviewWorkspace({
               onItem={go}
               onChain={(item, n) => { if (maximised) maximise(false); openChain(item, n); }}
               onApproveItem={(item, expected) => act({ kind: "approve", item, expected })}
+              onConflict={() => { refreshView(); refreshItem(); }}
               onSaved={() => { setViewTurn((v) => v + 1); setItemTurn((i) => i + 1); }}
             />
           )}
         </div>
       </SidebarInset>
-      <DecisionCheck {...decision} inspect={(item, path) => {
+      <DecisionCheck {...decision} conversation={(item, n) => { if (maximised) maximise(false); openChain(item, n); }} inspect={(item, path) => {
         if (item !== itemId) go(item);
         if (path) {
           const file = view?.files.find((f) => f.path === path || f.from === path);
@@ -809,7 +810,8 @@ export function ReviewWorkspace({
         close={() => setWriterSettings(false)} refresh={refreshView} />}
       {view && verifying && <Verify api={api} review={view} initial={verifying} route={shown?.content.route}
         onClose={() => setVerifying(null)} onRefresh={refreshView} onVisit={(b) => {
-          if (b.chain) openChain(b.item ?? null, b.chain);
+          if (b.chain && view.itemChains.find(c => c.n === b.chain)?.gone) onPage({ kind: "comments", filter: "all", at: b.chain });
+          else if (b.chain) openChain(b.item ?? null, b.chain);
           else if (b.target?.kind === "agent") setWriterSettings(true);
           else if (b.target) setStatus(b.target);
           else if (b.code === "thread_open" || b.code === "work_open" || b.code === "round_open") {

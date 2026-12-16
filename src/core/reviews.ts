@@ -863,6 +863,20 @@ export class Reviews {
     const { impacts, notes: impactNotes } = await scanImpacts(this.#store, this.#git, project.repoPath, id, live, listings);
     const coordination = this.#rounds.coordination(id);
     const attention: Array<NonNullable<ReviewView["attention"]>[number]> = [];
+    if (this.privateRuntime) for (const chain of chains) {
+      if (!chain.facts.entries.some(e => e.kind === "ask")) continue;
+      const clarification = this.#asks.clarification(chain);
+      if (!clarification) continue;
+      const reply = chain.facts.entries.find(e => e.seq === clarification.reply);
+      const text = reply?.text.trim().replace(/\s+/g, " ") ?? "";
+      attention.push({
+        id: "clarify/" + chain.n + "/" + clarification.reply, kind: "question", chain: chain.n,
+        title: "A clarification needs your reply",
+        detail: text.length > 180 ? text.slice(0, 179) + "…" : text,
+        ...(chain.anchor.kind !== "review" && !chain.goneAt ? { item: chain.anchor.item } : {}),
+        at: reply?.at ?? chain.createdAt,
+      });
+    }
     const sessions = this.privateRuntime ? this.#sessions.list(id) : [];
     const setup = this.privateRuntime && !review.settledAt
       ? agentSetup(this.#store, id, live.git, agent.ok ? agent.data : null, sessions, coordination) : undefined;
@@ -1996,11 +2010,15 @@ export class Reviews {
           if (chain.anchor.kind === "review" || chain.anchor.item !== row.id || chain.goneAt || chain.facts.approvedAt) continue;
           const entries = chain.facts.entries;
           const reply = entries.at(-1);
+          if (this.#asks.clarification(chain))
+            return fail("invalid_action", "Reply to the clarification on this item or resolve it before approving.");
           if (entries.some((entry) => entry.kind === "request"))
             return fail("invalid_action", "Resolve the change request on this item before approving it.");
-          if (reply?.kind === "reply" && reply.by.kind === "ask") questions.push(chain.n);
-          else if (entries.some((entry) => entry.kind === "ask"))
-            return fail("invalid_action", "A question on this item is still waiting for an answer.");
+          if (entries.some((entry) => entry.kind === "ask")) {
+            if (this.#asks.status(review, chain)?.kind !== "answered" || reply?.kind !== "reply" || reply.by.kind !== "ask")
+              return fail("invalid_action", "A question on this item is still waiting for an answer.");
+            questions.push(chain.n);
+          }
         }
         const at = this.#at();
         this.#store.transaction(() => {
