@@ -19,7 +19,7 @@ export function resolveT3Cli(env: NodeJS.ProcessEnv = process.env, platform: Nod
   return env.REVIEW_T3_CLI || env.T3CODE_CLI_PATH || fallback;
 }
 
-type Run = { code: number | null; stdout: string; stderr: string; timedOut: boolean };
+export type Run = { code: number | null; stdout: string; stderr: string; timedOut: boolean };
 
 /**
  * Runs `t3 thread <args>`. On Windows that goes through cmd.exe, which a .cmd needs, with every argument quoted; each
@@ -120,11 +120,25 @@ const describeFailure = (run: Run, timeoutMs: number): string =>
 
 export function createT3Bridge(options: { cli?: string; timeoutMs?: number; startTimeoutMs?: number; statusTimeoutMs?: number } = {}): AgentBridge {
   const cli = options.cli ?? resolveT3Cli();
+  const invalid = WINDOWS && /["%\r\n]/.test(cli);
+  return createThreadBridge((...args) => runThread(cli, ...args), {
+    ...options,
+    unavailable: invalid ? `the t3 CLI path ${JSON.stringify(cli)} contains characters cmd.exe would misread` : undefined,
+  });
+}
+
+export type ThreadRunner = (args: readonly string[], stdin: string, timeoutMs: number, cwd?: string) => Promise<Run>;
+
+/** The same thread protocol is available in the private server, where external links have no destination. */
+export function createThreadBridge(
+  invoke: ThreadRunner,
+  options: { unavailable?: string; links?: boolean; timeoutMs?: number; startTimeoutMs?: number; statusTimeoutMs?: number } = {},
+): AgentBridge {
   const timeoutMs = options.timeoutMs ?? TIMEOUT_MS;
   const startTimeoutMs = options.startTimeoutMs ?? START_TIMEOUT_MS;
   const statusTimeoutMs = options.statusTimeoutMs ?? STATUS_TIMEOUT_MS;
-  const usable = !WINDOWS || !/["%\r\n]/.test(cli);
-  const unusable = `the t3 CLI path ${JSON.stringify(cli)} contains characters cmd.exe would misread`;
+  const unusable = options.unavailable ?? "";
+  const usable = !unusable;
 
   return {
     async start({ cwd, title, message, worktree }): Promise<StartResult> {
@@ -143,7 +157,7 @@ export function createT3Bridge(options: { cli?: string; timeoutMs?: number; star
         "-",
       ];
       const limit = worktree === null ? timeoutMs : startTimeoutMs;
-      const run = await runThread(cli, args, message, limit, cwd);
+      const run = await invoke(args, message, limit, cwd);
       if (run.code !== 0 || run.timedOut) return { kind: "failed", error: describeFailure(run, limit) };
       const parsed = parseJson(run.stdout, startShape, "start");
       return parsed.ok ? { kind: "started", thread: parsed.value.threadId } : { kind: "failed", error: parsed.error };
@@ -155,12 +169,12 @@ export function createT3Bridge(options: { cli?: string; timeoutMs?: number; star
      */
     async show(thread): Promise<Shown | null> {
       if (!usable || parseThreadId(thread) === null) return null;
-      const run = await runThread(cli, ["show", thread, "--json", "--messages", "1"], "", timeoutMs);
+      const run = await invoke(["show", thread, "--json", "--messages", "1"], "", timeoutMs);
       if (run.code !== 0 || run.timedOut) return null;
       const parsed = parseJson(run.stdout, showShape, "show");
       if (!parsed.ok) return null;
       const { link, worktreePath } = parsed.value.thread;
-      return { link: WEB_LINK.test(link) ? link : null, worktreePath };
+      return { link: options.links !== false && WEB_LINK.test(link) ? link : null, worktreePath };
     },
 
     /**
@@ -170,7 +184,7 @@ export function createT3Bridge(options: { cli?: string; timeoutMs?: number; star
     async send(thread, message): Promise<SendResult> {
       if (!usable) return { kind: "failed", error: unusable };
       if (parseThreadId(thread) === null) return { kind: "failed", error: `"${thread}" is not a T3 thread id` };
-      const run = await runThread(cli, ["send", thread, "-"], message, timeoutMs);
+      const run = await invoke(["send", thread, "-"], message, timeoutMs);
       if (run.code === 0 && !run.timedOut) return { kind: "sent" };
       const error = describeFailure(run, timeoutMs);
       return !run.timedOut && (run.stderr + run.stdout).includes(sendGone(thread)) ? { kind: "gone", error } : { kind: "failed", error };
@@ -183,7 +197,7 @@ export function createT3Bridge(options: { cli?: string; timeoutMs?: number; star
     async status(thread): Promise<StatusResult> {
       if (!usable) return { kind: "unreachable", error: unusable };
       if (parseThreadId(thread) === null) return { kind: "unreachable", error: `"${thread}" is not a T3 thread id` };
-      const run = await runThread(cli, ["show", thread, "--json", "--messages", "1"], "", statusTimeoutMs);
+      const run = await invoke(["show", thread, "--json", "--messages", "1"], "", statusTimeoutMs);
       if (run.code !== 0 || run.timedOut) {
         return !run.timedOut && THREAD_GONE.test(run.stderr + run.stdout) ? { kind: "gone" } : { kind: "unreachable", error: describeFailure(run, statusTimeoutMs) };
       }
@@ -192,7 +206,7 @@ export function createT3Bridge(options: { cli?: string; timeoutMs?: number; star
       const { status, activeRunId, latestRunId, pendingRequestCount, link, worktreePath } = parsed.value.thread;
       return {
         kind: "ok",
-        status: { status, activeRunId, latestRunId, pending: pendingRequestCount, link: link !== undefined && WEB_LINK.test(link) ? link : null, worktreePath },
+        status: { status, activeRunId, latestRunId, pending: pendingRequestCount, link: link !== undefined && options.links !== false && WEB_LINK.test(link) ? link : null, worktreePath },
       };
     },
   };

@@ -462,6 +462,8 @@ export type StatusResult = { readonly kind: "ok"; readonly status: ThreadStatus 
  * thread or the review's author for its status. `src/core/bridge/t3.ts` implements it over the `t3` CLI.
  */
 export interface AgentBridge {
+  /** The private service registers the exact checkout. External T3 needs an existing project folder. */
+  readonly registersCheckout?: boolean;
   start(input: StartInput): Promise<StartResult>;
   /** Where the thread is: its page in T3 and its worktree. Null when T3 doesn't say. */
   show(thread: ThreadId): Promise<Shown | null>;

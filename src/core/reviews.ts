@@ -941,7 +941,7 @@ export class Reviews {
     const live = await this.#liveOf(review, project, true);
     // Writing a review changes no code, so it runs in the project folder when that already has the tip out, where the
     // app's dependencies are installed for screenshots; otherwise it gets a worktree of the tip.
-    const mode: ThreadMode = live.tipCheckout !== null && samePath(live.tipCheckout, project.repoPath) ? "tip" : "worktree";
+    const mode: ThreadMode = live.tipCheckout !== null && (this.#bridge.registersCheckout || samePath(live.tipCheckout, project.repoPath)) ? "tip" : "worktree";
     const started = this.#startWriter(review, live, input.instructions, mode);
     if (!started.ok) return started;
     this.#changed(review.id);
@@ -1025,7 +1025,16 @@ export class Reviews {
       message: formatThreadMessage({ review: id, thread: n, scope: scopeOf(row), message: row.message ?? "", cli: this.#cli, home: this.#agentHome }),
       worktree: row.mode === "worktree" && row.branch !== null ? { base: review.tip, branch: row.branch } : null,
     };
-    const result = await this.#startFromFolders(project, await this.#startFolders(review, project), input);
+    let result: StartResult;
+    if (this.#bridge.registersCheckout) {
+      // A linked checkout can have its dependencies and dev server ready. Re-check the branch at dispatch.
+      const cwd = row.mode === "tip" ? await this.#git.checkoutOf(project.repoPath, review.tip) : project.repoPath;
+      result = cwd === null
+        ? { kind: "failed", error: "The review branch is no longer checked out. Restore its checkout and retry." }
+        : await this.#bridge.start({ ...input, cwd });
+    } else {
+      result = await this.#startFromFolders(project, await this.#startFolders(review, project), input);
+    }
     if (this.#closed) return;
     // The user may have closed it while T3 was answering; a closed thread stays closed, and keeps what T3 said.
     const closed = (): boolean => this.#store.thread(id, n)?.state === "closed";

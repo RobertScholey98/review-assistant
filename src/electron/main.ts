@@ -39,7 +39,7 @@ const titleBar = (): Pick<BrowserWindowConstructorOptions, "titleBarStyle" | "ti
  * REVIEW_HOME marks a test or otherwise isolated app, which leaves the user's skills alone.
  */
 const claudeDir = join(homedir(), ".claude");
-const skill: SkillHost | null = !process.env.REVIEW_HOME
+const skill: SkillHost | null = !process.env.REVIEW_HOME && process.env.REVIEW_RUNTIME !== "private"
   ? {
       target: join(claudeDir, "skills", SKILL_NAME),
       backups: join(claudeDir, "skill-backups"),
