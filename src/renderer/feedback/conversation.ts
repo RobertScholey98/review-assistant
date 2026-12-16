@@ -90,7 +90,7 @@ async function submit(host: Context, target: ChainAnchor | ChainN, text: string,
     return { chain };
   };
   if (route.kind === "clarify") return report("Clarifying your comment", "No changes requested. Reply here to confirm what should change.");
-  if (route.kind === "investigate") return report("Investigating privately", "Read-only. The answer will appear in this conversation.");
+  if (route.kind === "investigate") return report("Checking the code", "Read-only. The answer will appear in this conversation.");
   if (access === "read-only") return report("Unexpected change request", "Check the pending review. No round was sent from here.", true);
   if (!intent.now) return report("Added to pending review", "Use Send changes when you're ready.");
   // Once converse succeeded, never invite a second submission even if delivery fails.
@@ -100,6 +100,6 @@ async function submit(host: Context, target: ChainAnchor | ChainN, text: string,
   if (fresh.data.review.id !== id || !onlyRequest(fresh.data, chain, text)) return report("Check pending requests", "The batch changed. No round was sent from here.", true);
   const entry = [...fresh.data.chains, ...fresh.data.itemChains].find(c => c.n === chain)?.entries.find(e => e.kind === "request" && e.round === null);
   if (!entry) return report("Check pending requests", "This request has already been handled.", true);
-  const error = await host.tell({ kind: "send_round", only: { chain, seq: entry.seq } });
+  const error = await host.tell({ kind: "send_round", ...(fresh.data.batchToken && { batchToken: fresh.data.batchToken }), only: { chain, seq: entry.seq } });
   return error === null ? report("Change submitted", "Follow the request in Messages.") : report("Request saved, couldn't confirm delivery", error, true);
 }

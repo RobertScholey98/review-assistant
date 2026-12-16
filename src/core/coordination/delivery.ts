@@ -4,6 +4,7 @@
  * an app that closes at any point finds out on its return what it knows and what it doesn't. Nothing is sent twice
  * without the user's Retry.
  */
+import { digest } from "../decisions/ranges";
 import type { TipReading } from "../dives";
 import { authorRun, noTipCheckout, runState, threadTitle } from "../machines";
 import type { ChainRow, ProjectRow, Store } from "../store";
@@ -30,6 +31,13 @@ import { branchHead, checkoutOf, commitsBetween, headWhen, readCheckout, version
 import type { Coordinator, Ending } from "./coordinator";
 import { writerPrompt } from "./prompt";
 import { accountedFor, type Assignment, type CoordinationAction, type CoordinationView, type WriterReading, type Intervening, type PlannedRequest, type RequestBasis, type Versions } from "./types";
+
+/** A Send button applies only to the exact changes and checkout that were displayed. */
+export function pendingToken(id: ReviewId, tip: TipReading, chains: readonly ChainRow[]): string {
+  const pending = chains.flatMap(c => c.facts.entries.flatMap(e =>
+    e.kind === "request" && e.round === null ? [[c.n, e.seq, e.text]] : []));
+  return digest([id, tip.git, tip.tipCheckout, pending]);
+}
 
 export type DeliveryHost = {
   readonly managed?: import("../bridge/registry").ReviewSessions;
@@ -122,7 +130,7 @@ export class Delivery {
   }
 
   /** Takes a round's requests into the queue. `take` writes the round, or names one whose requests were never queued. */
-  async enrol(review: ReviewSummary, project: ProjectRow, from: RoundN | null, take: () => RoundN, only?: { chain: ChainN; seq: number }): Promise<Result<null>> {
+  async enrol(review: ReviewSummary, project: ProjectRow, from: RoundN | null, take: () => RoundN, only?: { chain: ChainN; seq: number }, batchToken?: string): Promise<Result<null>> {
     const { id } = review;
     const tip = await this.#host.tip(review, project);
     if (tip.git.kind !== "ok") return fail("git_unavailable", tip.git.reason);
@@ -146,6 +154,7 @@ export class Delivery {
     }
     if (this.#host.closed()) return fail("unavailable", "Review Assistant is closing.");
     const accepted = this.#store.transaction(() => {
+      if (batchToken && batchToken !== pendingToken(id, tip, this.#store.reviewChains(id))) return false;
       // Git reads above can yield to another window. Compare the actual request identities where
       // we assign the round, including any extra request subsequently made on the same chain.
       if (only) {

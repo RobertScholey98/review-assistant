@@ -12,7 +12,7 @@ type Attention = {
   kind: "request" | "fix" | "question" | "test" | "changed" | "assignment";
 };
 type Kind = Attention["kind"] | "reply" | "failure";
-export type Target = { page: Page; chain?: ChainN; status?: boolean };
+export type Target = { page: Page; chain?: ChainN; status?: boolean; learn?: import("../../core/learning/types").LearnN };
 export type Fact = { key: string; kind: Kind; title: string; detail: string; target: Target };
 export type Group = { kind: Kind; title: string; detail: string; keys: string[]; target: Target };
 

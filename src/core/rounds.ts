@@ -318,7 +318,12 @@ export class Rounds {
           about: anchor,
           itemTitle: item?.title ?? null,
           sectionHeading: anchorHeading(anchor, item),
-          entries: assigned.length > 0 ? facts.entries.filter((entry) => entry.kind === "reply" || entry.seq <= last) : facts.entries,
+          // The explicit change carries its preceding conversation. Leave private imported notes,
+          // later unsent messages and answers to subsequent questions out of the assignment.
+          entries: assigned.length > 0
+            ? facts.entries.filter(entry => entry.kind !== "comment" && (entry.seq <= last ||
+                (entry.kind === "reply" && entry.by.kind === "author" && entry.by.thread === thread)))
+            : facts.entries,
           reply: assigned.length > 0 ? "owed" : chainReply(facts, owing),
           trailer: commentTrailer(review.id, n),
         })),
@@ -372,7 +377,7 @@ export class Rounds {
     const id = review.id;
     if (action.kind === "send_round" && this.#store.openRequests(id) === 0) return fail("invalid_action", EMPTY);
     if (action.kind === "send_round" && this.#host.bridge.registersCheckout === true) {
-      return this.#delivery === null ? fail("unavailable", NO_COORDINATOR) : this.#delivery.enrol(review, project, null, () => this.#store.takeOpenRound(id, this.#at()), action.only);
+      return this.#delivery === null ? fail("unavailable", NO_COORDINATOR) : this.#delivery.enrol(review, project, null, () => this.#store.takeOpenRound(id, this.#at()), action.only, action.batchToken);
     }
     if (action.kind === "retry_round" && this.#delivery?.planned(id, action.round)) return this.#delivery.retryRound(review, project, action.round);
     if (action.kind === "retry_round") {

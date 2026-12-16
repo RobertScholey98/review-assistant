@@ -31,9 +31,10 @@ export function CommentActions({ review, access, select, text, followsReply, sen
   const disabled = sending || !text.trim();
   const hint = peer ? "Private investigation only. You can preview feedback before copying it."
     : access === "read-only" ? "Read-only. No changes will be requested."
-    : change ? pending ? "Other requests are pending. Send the batch from Send changes." : "Send now starts work on this request. Pending requests wait for Send changes."
+    : change && followsReply ? "Sending shares this conversation with the agent making the fix." + (pending ? " Send changes includes the whole pending batch." : "")
+    : change ? pending ? "Other requests are pending. Send the batch from Send changes." : "Send now starts work. Add to pending waits for the next batch."
     : !text.trim() ? "Questions stay read-only. Unclear requests get a clarification."
-    : route.kind === "clarify" ? "I’ll ask for clarification first. No changes will be made." : "Private answer · No code changes";
+    : route.kind === "clarify" ? "I’ll ask for clarification first. No changes will be made." : "Read-only answer · No code changes";
   return (
     <div className="grid min-w-0 gap-2" data-private-comment={peer ? "read-only" : access} data-route={route.kind}>
       <div className="flex min-w-0 flex-wrap items-center gap-2">

@@ -26,9 +26,9 @@ type Target = LearnN | LearnStart | "library";
 type Tools = { review: ReviewView; item?: ItemId; open: (target: Target) => void };
 export const LearnContext = createContext<Tools | null>(null);
 
-export function useLearning(props: Props) {
+export function useLearning(props: Props, initial?: LearnN, dismiss?: () => void) {
   const { review, item, api, refresh } = props;
-  const [active, setActive] = useState<{ target: Target; serial: number; start?: ReturnType<Api["openLearn"]> }>();
+  const [active, setActive] = useState<{ target: Target; serial: number; start?: ReturnType<Api["openLearn"]> } | undefined>(initial ? { target: initial, serial: 0 } : undefined);
   const serial = useRef(0);
   const open = (target: Target) => {
     const start = typeof target === "object" ? api.openLearn(review.review.id, target) : undefined;
@@ -36,7 +36,7 @@ export function useLearning(props: Props) {
     setActive({ target, serial: ++serial.current, start });
   };
   const tools = review.privateRuntime || review.ownership === "peer" ? { review, item, open } : null;
-  const close = () => setActive(undefined);
+  const close = () => { setActive(undefined); dismiss?.(); };
   const dialog = tools && active && (
     <Dialog open onOpenChange={(next) => { if (!next) close(); }}>
       <DialogContent size="page" className="max-h-full min-h-thumb w-sheet min-w-popover-lg max-w-full resize"
@@ -57,6 +57,11 @@ export function useLearning(props: Props) {
 export function Learning({ children, ...props }: Props & { children: ReactNode }) {
   const { tools, dialog } = useLearning(props);
   return <LearnContext.Provider value={tools}>{children}{dialog}</LearnContext.Provider>;
+}
+
+/** Resume a document from Activity even when its original page is not mounted. */
+export function ResumeLearning({ n, dismiss, ...props }: Props & { n: LearnN; dismiss(): void }) {
+  return useLearning(props, n, dismiss).dialog;
 }
 
 export function LibraryButton() {

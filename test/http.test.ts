@@ -7551,8 +7551,12 @@ describe("private planning, session ownership and review guides", () => {
     const id = await seeded(ctx);
     const say = (text: string, target: object) => good(ui<{ chain: ChainN }>(ctx, "POST", "/v1/ui/reviews/" + id + "/conversation", { text, access: "change", ...target }));
     const { chain } = await say("Please add a limit.", { about: { kind: "item", item: "app-constants" } });
-    const seq = (await view(ctx, id)).itemChains[0]!.entries[0]!.seq;
+    const before = await view(ctx, id);
+    const seq = before.itemChains[0]!.entries[0]!.seq;
+    expect(before.batchToken).toMatch(/^[0-9a-f]{64}$/);
     await say("Also change the default.", { chain });
+    const batch = await refused(ctx, id, { kind: "send_round", batchToken: before.batchToken });
+    expect(batch.message).toContain("pending requests changed");
     const failed = await refused(ctx, id, { kind: "send_round", only: { chain, seq } });
     expect(failed.message).toContain("pending requests changed");
     expect((await view(ctx, id)).itemChains[0]?.entries.filter(entry => entry.kind === "request" && entry.round === null)).toHaveLength(2);

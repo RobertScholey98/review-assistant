@@ -18,6 +18,7 @@ import { Coverage, decisionToken } from "./coverage";
 import { inspectHistory, reverseChange } from "./history/inspection";
 import { possibleImpacts } from "./history/impacts";
 import type { ChangeHistory, HistoryQuery } from "./history/types";
+import { pendingToken } from "./coordination/delivery";
 import type { CoordinationAction } from "./coordination/types";
 import { commitSource, openSource, type Source } from "./decisions/editor";
 import { digest, fileIdentity } from "./decisions/ranges";
@@ -852,7 +853,7 @@ export class Reviews {
       review,
       project: { id: project.id, name: project.name, repoPath: project.repoPath },
       ...(this.privateRuntime ? {
-        privateRuntime: true, sessions, ...(agent.ok ? { agent: agent.data } : {}), learning: this.#learn.list(review, live),
+        privateRuntime: true, sessions, batchToken: pendingToken(id, live, chains), ...(agent.ok ? { agent: agent.data } : {}), learning: this.#learn.list(review, live),
       } : {}),
       ownership: this.#store.local<"mine" | "peer">(id, "settings", "ownership") ?? "mine",
       ...(runState?.service ? { service: runState.service } : {}),

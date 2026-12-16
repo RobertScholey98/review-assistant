@@ -1,5 +1,5 @@
 import { CloudOff, FileX } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type SetStateAction } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type SetStateAction } from "react";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { ScrollPane } from "@/components/ui/scroll-pane";
@@ -37,6 +37,8 @@ import type { Act } from "./Threads";
 import { useNow } from "./time";
 import { ReviewBar, TopBar } from "./TopBar";
 import { RouteLink } from "./verification/RouteLink";
+import { ResumeLearning } from "./learning/Learning";
+import { WindowControls } from "./navigation/Controls";
 import { LearnIntegration } from "./learning/integration";
 import { Verify, VerifyTrigger, type RunTab } from "./verification/Verify";
 import type { TreeFilter } from "./tree";
@@ -348,6 +350,8 @@ export function ReviewWorkspace({
   const items = useMemo(() => (view === null ? [] : walkOrder(view.items, view.path, prefs.inOrder)), [view, prefs.inOrder]);
   const [verifying, setVerifying] = useState<RunTab | null>(null);
   const [status, setStatus] = useState<"review" | "checkpoint" | null>(null);
+  const [learn, setLearn] = useState<Target["learn"]>();
+  const windowControls = useContext(WindowControls);
   const groups = useMemo(() => view ? contentsGroups(view, prefs.inOrder).filter((g) => g.items.length > 0) : [], [view, prefs.inOrder]);
   const atGroup = groups.findIndex((group) => group.items.some((i) => i.id === itemId));
   const current = groups[atGroup];
@@ -381,6 +385,7 @@ export function ReviewWorkspace({
     if (!view || !jump || jump === handled.current) return;
     handled.current = jump;
     if (jump.status) setStatus("review");
+    if (jump.learn) setLearn(jump.learn);
     if (jump.chain && [...view.chains, ...view.itemChains].some((chain) => chain.n === jump.chain)) {
       setChainAsked({ item: itemId, n: jump.chain });
     }
@@ -678,10 +683,12 @@ export function ReviewWorkspace({
     );
   }
 
-  const pageTitle = page.kind === "comments" ? "Comments" : (shown?.content.title ?? (itemId !== null ? (items[position]?.title ?? null) : null));
+  const pageTitle = page.kind === "comments" ? (view?.privateRuntime ? "Messages" : "Comments") : (shown?.content.title ?? (itemId !== null ? (items[position]?.title ?? null) : null));
   return (
     <LearnIntegration.Provider value={{
       memory,
+      related: windowControls?.reviews?.filter(r => r.id !== reviewId).map(({ id, title }) => ({ id, title })),
+      onRelated: (id, learn) => windowControls?.onReview(id, { page: { kind: "overview" }, learn }),
       onSource: ({ about }) => {
         if (about.kind === "review") return onPage({ kind: "overview" });
         go(about.item);
@@ -706,7 +713,7 @@ export function ReviewWorkspace({
               verify={view && <VerifyTrigger review={view} onOpen={setVerifying} />}
               onBack={onBack}
               onNext={goNext}
-              rounds={view === null ? null : <RoundsControls review={view} act={act} onChain={openChain} />}
+              rounds={view === null ? null : <RoundsControls review={view} act={act} onChain={openChain} api={api} onRefresh={refreshView} />}
             />
           </TopBar>
         }
@@ -747,7 +754,13 @@ export function ReviewWorkspace({
           else setStatus("review");
         }} />}
       {view && <CatchUp groups={catchUp.groups} title={view.review.title} onClose={catchUp.close} onDismiss={catchUp.remove} />}
+      {!!learn && view && <ResumeLearning key={learn} n={learn} api={api} review={view} refresh={refreshView} onItem={go} dismiss={() => setLearn(undefined)} />}
       {status && view && <ReviewStatus
+        api={api}
+        onRefresh={refreshView}
+        onChain={openChain}
+        onLearn={setLearn}
+        onVerify={setVerifying}
         review={view}
         checkpoint={status === "checkpoint" ? current ?? null : null}
         next={groups[atGroup + 1] ?? null}
@@ -761,7 +774,7 @@ export function ReviewWorkspace({
           }), true);
         }}
         onOverview={() => onPage({ kind: "overview" })}
-        onComments={(filter) => onPage({ kind: "comments", filter })}
+        onComments={(filter, at) => onPage({ kind: "comments", filter, at })}
       />}
     </ReadingContext.Provider>
     </LearnIntegration.Provider>

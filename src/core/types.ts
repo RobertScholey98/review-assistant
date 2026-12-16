@@ -1092,6 +1092,8 @@ export type ReviewView = {
   readonly guide?: import("./planning/types").ReviewGuide;
   readonly privateRuntime?: boolean;
   readonly sessions?: readonly ReviewSession[];
+  /** Snapshot of the pending requests and comparison the reviewer can send. */
+  readonly batchToken?: string;
   readonly learning?: readonly import("./learning/types").LearnView[];
   readonly impacts?: readonly import("./history/types").Impact[];
   /** Available once a command has run. Use the on-demand completion endpoint for fresh plans and logs. */
@@ -1218,7 +1220,7 @@ export type UserAction =
    */
   | { readonly kind: "discuss_chain"; readonly chain: ChainN; readonly text: string }
   /** Sends the open round to the review's author as one message, or starts an author with it. */
-  | { readonly kind: "send_round"; readonly only?: { readonly chain: ChainN; readonly seq: number } }
+  | { readonly kind: "send_round"; readonly batchToken?: string; readonly only?: { readonly chain: ChainN; readonly seq: number } }
   /** Sends a round of any kind that is unsent, stopped, failed or lost again. */
   | { readonly kind: "retry_round"; readonly round: RoundN }
   /** Sends the author a sync round: bring each item behind the code up to date, and cover each changed file no item lists. */

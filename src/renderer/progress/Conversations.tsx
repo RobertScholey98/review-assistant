@@ -27,7 +27,7 @@ export function Pending({ progress: p, compact }: { progress: Progress; compact:
         setError(blocked);
         return false;
       }
-      const r = await api.act(review.review.id, { kind: "send_round" });
+      const r = await api.act(review.review.id, { kind: "send_round", batchToken: review.batchToken });
       if (!r.ok) { setError(r.error.message); return false; }
       setNotice("Requests submitted. You can follow them in Activity.");
       return true;

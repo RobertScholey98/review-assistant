@@ -105,7 +105,7 @@ export function RoundsControls({ review, act, onChain, api, onRefresh }: { revie
           return false;
         }
       }
-      const accepted = await act({ kind: "send_round" });
+      const accepted = await act({ kind: "send_round", batchToken: review.batchToken });
       if (accepted) say("Your requests were sent to the author.");
       return accepted;
     });
@@ -135,7 +135,7 @@ export function RoundsControls({ review, act, onChain, api, onRefresh }: { revie
           {problem && <p role="alert" className="text-warning">{problem}</p>}
           {requests === 0 && underway.length === 0 && (
             <p className="text-xs text-fg-muted" data-rounds-empty>
-              Nothing is requested yet. Select words on an item, press Comment, and confirm with Request change. Each request waits here until you send it.
+              {review.privateRuntime ? "Choose Comment on an item, describe the change and select Add to pending. You can send related requests together." : "Nothing is requested yet. Select words on an item, press Comment, and confirm with Request change. Each request waits here until you send it."}
             </p>
           )}
           {roundGroups(rounds.open).map((group) => (
@@ -204,7 +204,7 @@ export function RoundsControls({ review, act, onChain, api, onRefresh }: { revie
           {label}
         </Button>
       ) : (
-        <BlockedHint label={blocked} side="left" data-send-blocked>
+        <BlockedHint label={blocked} side="bottom" data-send-blocked>
           <Button variant="accent" disabled data-send-changes>
             {label}
           </Button>

@@ -434,6 +434,7 @@ describe("a database from v0.1", () => {
       "thread",
       "ui_pref",
       "verdict",
+      "verification_run",
     ]);
     expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'thread' AND sql IS NOT NULL").all()).toEqual([{ name: "thread_by_t3" }]);
     // A link that wasn't the address of a web page is no link at all, not an empty one.

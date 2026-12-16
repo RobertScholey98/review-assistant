@@ -149,7 +149,7 @@ function CommentsRow({ review, active, onComments }: { review: ReviewView; activ
   const button = (
     <SidebarMenuButton isActive={active} aria-current={active ? "page" : undefined} onClick={onComments} data-comments-entry>
       <MessagesSquare aria-hidden />
-      <span>Comments</span>
+      <span>{review.privateRuntime ? "Messages" : "Comments"}</span>
       {waiting > 0 && (
         <>
           <span aria-hidden className="ml-auto">

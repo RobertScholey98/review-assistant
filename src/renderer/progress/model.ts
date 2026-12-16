@@ -43,6 +43,9 @@ export function writeBlocked(review: ReviewView, own?: number) {
 }
 
 export function batchBlocked(review: ReviewView) {
+  if (review.privateRuntime && !review.review.settledAt && !review.rounds.open.length) {
+    return review.ownership === "peer" ? "Feedback stays in this review. Copy it from Messages when ready." : "No pending changes. Choose Add to pending in a comment to start a batch.";
+  }
   return sendBlocked({ settled: review.review.settledAt !== null, requests: review.rounds.open.length, tip: review.review.tip, tipCheckout: review.tipCheckout })
     ?? writeBlocked(review);
 }

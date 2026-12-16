@@ -203,7 +203,7 @@ const ACTIONS: { readonly [K in UserAction["kind"]]: z.ZodType<Extract<UserActio
   request_chain: z.strictObject({ kind: z.literal("request_chain"), chain: chainN, text: z.string() }),
   approve_chain: z.strictObject({ kind: z.literal("approve_chain"), chain: chainN }),
   withdraw_chain: z.strictObject({ kind: z.literal("withdraw_chain"), chain: chainN }),
-  send_round: z.strictObject({ kind: z.literal("send_round"), only: z.strictObject({ chain: chainN, seq: z.number().int().positive() }).optional() }),
+  send_round: z.strictObject({ kind: z.literal("send_round"), batchToken: z.string().regex(/^[0-9a-f]{64}$/).optional(), only: z.strictObject({ chain: chainN, seq: z.number().int().positive() }).optional() }),
   retry_round: z.strictObject({ kind: z.literal("retry_round"), round: roundN }),
   send_sync: z.strictObject({ kind: z.literal("send_sync") }),
   send_tighten: z.strictObject({ kind: z.literal("send_tighten") }),
