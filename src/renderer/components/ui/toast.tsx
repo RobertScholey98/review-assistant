@@ -1,31 +1,19 @@
-import type { ReactNode } from "react"
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react"
+import { createPortal } from "react-dom"
 import { AlertTriangle, CircleAlert, CircleCheck, Info, X, type LucideIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
-import { overlaySurface } from "@/components/ui/overlay"
 
 type Tone = "danger" | "success" | "info" | "warning"
 
-/** Each tone's glyph, its ink, and its edge at 40%, as a strip of that tone has it. */
-const TONE: Record<Tone, { readonly icon: LucideIcon; readonly ink: string; readonly edge: string }> = {
-  danger: { icon: CircleAlert, ink: "text-danger", edge: "ring-danger/40" },
-  success: { icon: CircleCheck, ink: "text-success", edge: "ring-success/40" },
-  info: { icon: Info, ink: "text-info", edge: "ring-info/40" },
-  warning: { icon: AlertTriangle, ink: "text-warning", edge: "ring-warning/40" },
+const TONE: Record<Tone, { readonly icon: LucideIcon; readonly ink: string }> = {
+  danger: { icon: CircleAlert, ink: "text-danger" },
+  success: { icon: CircleCheck, ink: "text-success" },
+  info: { icon: Info, ink: "text-info" },
+  warning: { icon: AlertTriangle, ink: "text-warning" },
 }
 
-/**
- * A failure notice on the shared overlay surface: a title naming what the user tried, then why it failed, in the danger
- * Callout's recipe (a danger title over a 12 px fg reason), so one failure reads one way across the window. It sits in a
- * ToastStack. Its edge takes the danger tone at 40%, as a
- * danger strip's does, so it reads as a failure over a dark frame and not by its icon alone. It stays
- * until the user closes it or the next call they make succeeds, so a notice that came while they looked elsewhere is still there.
- * The success tone, for a step whose result shows nowhere else such as a manual sync, swaps the danger hue for success.
- * The info tone is for news that is neither: something changed while the user looked elsewhere. The warning tone is for
- * news that puts something at risk. An `action` is the one way on from the notice, such as Undo, and sits before the close
- * button.
- */
 function Toast({
   heading,
   message,
@@ -39,17 +27,27 @@ function Toast({
   tone?: Tone
   action?: { readonly label: string; readonly run: () => void }
 }) {
-  const { icon: Icon, ink, edge } = TONE[tone]
+  const { icon: Icon, ink } = TONE[tone]
+  const row = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    // An outstanding worktree warning can fill the stack. Reveal the newest
+    // message without moving either document or stealing keyboard focus.
+    const element = row.current
+    const stack = element?.parentElement
+    if (!element || !stack || stack.contains(document.activeElement)) return
+    stack.scrollTop += element.getBoundingClientRect().top - stack.getBoundingClientRect().top
+  }, [heading, message])
   return (
     <div
+      ref={row}
       role={tone === "danger" ? "alert" : "status"}
       data-slot="toast"
       data-open=""
       data-tone={tone}
-      className={cn(overlaySurface(), "flex max-w-sm items-start gap-2 py-2 pr-1 pl-3 text-sm [&_button]:pointer-events-auto", edge)}
+      className="flex min-w-0 items-start gap-2 border-b border-border bg-card py-1.5 pr-2 pl-4 text-sm"
     >
-      <Icon aria-hidden className={cn("mt-0.5 size-4 shrink-0", ink)} />
-      <div className="grid min-w-0 flex-1 gap-0.5 py-0.5">
+      <Icon aria-hidden className={cn("mt-1 size-4 shrink-0", ink)} />
+      <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 py-0.5 wrap-anywhere">
         <p className={cn("font-medium", ink)} data-toast-title>{heading}</p>
         <p className="text-xs/relaxed whitespace-pre-line text-fg">{message}</p>
       </div>
@@ -66,13 +64,29 @@ function Toast({
 }
 
 /**
- * Keep the bottom-right send controls reachable. Only the toast's buttons capture pointer events.
+ * Reserve space under the title bar, even when code fills the workspace. An open
+ * dialog owns focus, so its notices must be inside that dialog's layout too.
+ * Bound the stack for long failures and recovered drafts without cutting off text.
  */
 function ToastStack({ children }: { children: ReactNode }) {
-  return (
-    <div data-slot="toast-stack" className="pointer-events-none absolute bottom-4 left-4 z-toast grid max-w-full justify-items-start gap-2">
+  const [host, setHost] = useState<Element | null>(null)
+  useLayoutEffect(() => {
+    const place = () => {
+      const dialogs = document.querySelectorAll('[data-slot="dialog-content"]')
+      setHost(dialogs[dialogs.length - 1] ?? document.querySelector("[data-notice-region]"))
+    }
+    place()
+    // Base UI mounts the dialog portals as direct children of the document body.
+    const observer = new MutationObserver(place)
+    observer.observe(document.body, { childList: true })
+    return () => observer.disconnect()
+  }, [])
+  if (!host) return null
+  return createPortal(
+    <div data-slot="toast-stack" role="region" aria-label="Review notices" tabIndex={0} className="grid max-h-[18svh] min-w-0 shrink-0 overflow-y-auto focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
       {children}
-    </div>
+    </div>,
+    host
   )
 }
 

@@ -21,7 +21,8 @@ import { BlockedHint, Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import { followedPath, STATUS_LABEL } from "../core/machines";
 import type { ItemId, ItemListing, ItemStatus, ReviewView } from "../core/types";
-import { plainProse } from "../core/voice";
+import { plainLabel } from "./navigation/copy";
+import { guideProgress } from "./navigation/progress";
 import { syncRow } from "./chainPage";
 import { waitingCount, waitingItems, waitingWords } from "./commentsPage";
 import { contentsGroups, type ContentsGroup } from "./contents";
@@ -235,9 +236,11 @@ export function ReviewPanel({
   /** Sends the author a sync. True when the server took it. */
   onSync: () => Promise<boolean>;
 }) {
-  const { parked, read, notes } = useReading();
+  const { parked, read, notes, ready } = useReading();
   const uncovered = useMemo(() => (review?.files ?? []).filter(fileHasGaps).length, [review]);
   const groups = useMemo(() => (review === null ? [] : contentsGroups(review, inOrder)), [review, inOrder]);
+  const order = useMemo(() => groups.flatMap(group => group.items), [groups]);
+  const progress = guideProgress(order, read, parked, current);
   const followed = followedPath(review?.path ?? null, inOrder) !== null;
   const currentGroup = current === null ? null : (groups.find((group) => group.items.some((i) => i.id === current))?.key ?? null);
   const replies = useMemo(() => (review === null ? new Set<ItemId>() : waitingItems(review)), [review]);
@@ -256,10 +259,18 @@ export function ReviewPanel({
   }, [review, currentGroup, current, open, groups, memory]);
   // The row of the item on the page stays in sight as J, K and Next unreviewed move it.
   useEffect(() => {
-    if (current === null || tab !== "items") return;
-    const frame = requestAnimationFrame(() => document.querySelector(`[data-sidebar-panel="review"] [data-item-row="${current}"]`)?.scrollIntoView({ block: "nearest" }));
+    if (current === null || tab !== "items" || !currentGroup || open !== currentGroup) return;
+    const frame = requestAnimationFrame(() => {
+      const panel = document.querySelector('[data-sidebar-panel="review"]');
+      const row = panel?.querySelector(`[data-item-row="${current}"]`);
+      if (!panel || !row) return;
+      const bounds = panel.getBoundingClientRect();
+      const item = row.getBoundingClientRect();
+      // Leave a neighbour visible after a long jump, without moving the list on every step.
+      if (item.top < bounds.top + (panel.querySelector("[data-current-group]")?.clientHeight ?? 0) || item.bottom > bounds.bottom) row.scrollIntoView({ block: "center" });
+    });
     return () => cancelAnimationFrame(frame);
-  }, [current, tab, open]);
+  }, [current, currentGroup, tab, open]);
 
   return (
     <>
@@ -350,7 +361,7 @@ export function ReviewPanel({
                       <SidebarMenuItem key={group.key} {...hook(group)} data-ready="false">
                         <SidebarMenuButton tone="quiet" aria-disabled>
                           <span className="w-4 shrink-0 text-right tabular-nums">{group.n}</span>
-                          <Truncate>{plainProse(group.title)}</Truncate>
+                          <Truncate>{plainLabel(group.title)}</Truncate>
                           <Count className="ml-auto text-xs">to come</Count>
                         </SidebarMenuButton>
                       </SidebarMenuItem>
@@ -364,12 +375,12 @@ export function ReviewPanel({
                   return (
                     <Collapsible key={group.key} open={expanded} onOpenChange={(next) => setOpen(next ? group.key : null)} render={<SidebarMenuItem {...hook(group)} />}>
                       {/* The open group's row stays at the top while its items scroll under it, so the group the user is in is always named. */}
-                      <div className={cn(expanded && "sticky top-0 z-sticky bg-app")} {...hook(group, "-head")}>
+                      <div data-current-group={currentGroup === group.key || undefined} className={cn(expanded && "sticky top-0 z-sticky bg-app")} {...hook(group, "-head")}>
                         <SidebarMenuButton render={<CollapsibleTrigger />} {...hook(group, "-label")}>
-                          <span className="w-4 shrink-0 text-right text-fg-muted tabular-nums">{group.n}</span>
-                          <Truncate className="font-medium" data-group-title>
-                            {plainProse(group.title)}
-                          </Truncate>
+                          <span className="min-w-4 shrink-0 text-right text-xs text-fg-muted tabular-nums">{group.n}</span>
+                          <span className="line-clamp-2 min-w-0 font-medium wrap-anywhere" data-group-title>
+                            {plainLabel(group.title)}
+                          </span>
                           <span className="ml-auto flex shrink-0 items-center gap-1.5">
                             {threads !== null && (
                               <>
@@ -380,6 +391,7 @@ export function ReviewPanel({
                             {diving !== null && <DiveMark mark={diving} />}
                             {replied && <ReplyMark />}
                             <Count className={cn("text-xs", approved === all.length && "text-success")}>{`${approved}/${all.length}`}</Count>
+                            <span className="sr-only">approved</span>
                           </span>
                           <ChevronRight aria-hidden className="text-fg-muted transition-transform group-data-[panel-open]/menu-button:rotate-90" />
                         </SidebarMenuButton>
@@ -393,16 +405,18 @@ export function ReviewPanel({
                                 size="tall"
                                 isActive={item.id === current}
                                 aria-current={item.id === current ? "true" : undefined}
-                                className="w-full scroll-mt-10 scroll-mb-1"
+                                className="w-full scroll-mt-16 scroll-mb-1"
                                 onClick={() => onItem(item.id)}
                                 data-item-row={item.id}
                                 data-status={item.status}
                               >
                                 <span className="mt-0.5 grid size-4 shrink-0 place-items-center">
-                                  {parked.has(item.id) ? <Bookmark aria-label="Parked" className="size-3.5 text-warning" /> :
-                                    item.status === "none" && read.has(item.id) ? <Eye aria-label="Read" className="size-3.5 text-fg-muted" /> : <StatusMark status={item.status} />}
+                                  {item.status === "none" && read.has(item.id)
+                                    ? <Eye aria-label="Seen" className="size-3.5 text-fg-muted" />
+                                    : <StatusMark status={item.status} />}
                                 </span>
-                                <span className="line-clamp-2 min-w-0 flex-1 text-pretty">{plainProse(item.title)}</span>
+                                <span data-item-row-title className="line-clamp-2 min-w-0 flex-1 text-pretty wrap-anywhere">{plainLabel(item.title)}</span>
+                                {parked.has(item.id) && <Bookmark aria-label="Parked" className="mt-0.5 size-3.5 shrink-0 text-warning" />}
                                 {notes.has(item.id) && <StickyNote aria-label="Private note" className="size-3.5 shrink-0 text-fg-muted" />}
                                 {item.dive !== null && <DiveMark mark={item.dive} className="mt-0.5" />}
                                 {replies.has(item.id) && <ReplyMark className="mt-0.5" />}
@@ -421,19 +435,19 @@ export function ReviewPanel({
           </>
         )}
       </SidebarContent>
-      {review && review.items.length > 0 && (
-        <div className="grid shrink-0 gap-2 px-4 py-3 text-xs" data-guide-progress>
-          <span className="flex justify-between">Approved <strong className="tabular-nums">{review.tally.approved} / {review.items.length}</strong></span>
-          <div className={review.items.length <= 44 ? "flex h-3 items-center" : "guide-grid"}
-            style={review.items.length <= 44 ? undefined : {
-              gridTemplateColumns: "repeat(" + Math.ceil(review.items.length / Math.min(6, Math.ceil(review.items.length / 56))) + ", minmax(0, 1fr))",
-            }}
-            aria-hidden>
-            {groups.flatMap((g) => g.items).map((item) => (
+      {review && progress.total > 0 && (
+        <div className="grid shrink-0 gap-1.5 px-4 py-2 text-xs tabular-nums" data-guide-progress>
+          <div className="flex flex-wrap items-center justify-between gap-x-2">
+            <span>{progress.position ? `Item ${progress.position} of ${progress.total}` : `${progress.total} items`}</span>
+            <span className="font-medium">{review.tally.approved} approved</span>
+          </div>
+          <div className={progress.columns ? "guide-grid" : "flex h-3 items-center"} aria-hidden
+            style={progress.columns ? { gridTemplateColumns: `repeat(${progress.columns}, minmax(0, 1fr))` } : undefined}>
+            {order.map(item => (
               <span key={item.id} className="guide-step" data-current={item.id === current} data-progress-state={parked.has(item.id) ? "held" : item.approval.state === "approved" ? "done" : read.has(item.id) ? "read" : "todo"} />
             ))}
           </div>
-          <span className="text-fg-muted">{review.items.filter((i) => read.has(i.id) || i.approval.state === "approved").length} read · {parked.size} parked</span>
+          {ready && <span className="text-fg-muted">{progress.seen} seen · {progress.parked} parked</span>}
         </div>
       )}
     </>

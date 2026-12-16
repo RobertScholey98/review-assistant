@@ -1,5 +1,5 @@
 import type { ChainN, ItemId, ReviewView } from "../../core/types";
-import { plainProse } from "../../core/voice";
+import { plainLabel, privateLabel } from "./copy";
 import type { Page } from "../ReviewWorkspace";
 import { overview, record, strings } from "./state";
 
@@ -25,11 +25,12 @@ const labels: Record<Kind, string> = {
 export function statusFacts(review: ReviewView & { attention?: readonly Attention[] }): Fact[] {
   if (review.review.settledAt !== null) return [];
   const facts: Fact[] = [];
+  const label = review.privateRuntime ? privateLabel : plainLabel;
   const items = new Map(review.items.map((item) => [item.id, item]));
   const destination = (id?: ItemId): Target => id && items.has(id)
     ? { page: { kind: "item", item: id } } : { page: overview, status: true };
   for (const event of review.attention ?? []) {
-    facts.push({ key: JSON.stringify([event.kind, event.id, event.at]), kind: event.kind, title: event.title, detail: event.detail, target: destination(event.item) });
+    facts.push({ key: JSON.stringify([event.kind, event.id, event.at]), kind: event.kind, title: label(event.title), detail: label(event.detail), target: destination(event.item) });
   }
   for (const chain of [...review.chains, ...review.itemChains]) {
     if (chain.state !== "waiting") continue;
@@ -41,12 +42,13 @@ export function statusFacts(review: ReviewView & { attention?: readonly Attentio
       : { page: { kind: "comments", filter: "waiting", at: chain.n } };
     facts.push({
       key: JSON.stringify(["reply", chain.n, latest?.seq, latest?.at]), kind: "reply", title: "Reply waiting",
-      detail: item ? plainProse(item.title) : id ? "Comment on a removed item" : "Review discussion", target,
+      detail: item ? label(item.title) : id ? "Comment on a removed item" : "Review discussion", target,
     });
   }
   for (const item of review.items) {
+    if (item.approval.state !== "stale" && !item.dive) continue;
     const target = destination(item.id);
-    const detail = plainProse(item.title);
+    const detail = label(item.title);
     if (item.approval.state === "stale" && !review.attention?.some((e) => e.kind === "changed" && e.item === item.id)) {
       facts.push({ key: JSON.stringify(["stale", item.id, item.updatedAt, item.approval.at]), kind: "changed", title: "Changed since approval", detail, target });
     }
@@ -56,8 +58,10 @@ export function statusFacts(review: ReviewView & { attention?: readonly Attentio
     }
   }
   for (const thread of review.threads) {
-    if (thread.phase.kind === "start_failed") facts.push({
-      key: "failed:" + thread.n, kind: "failure", title: "A thread couldn’t start", detail: thread.title,
+    if (thread.phase.kind !== "start_failed") continue;
+    const item = thread.scope.kind === "item" && items.get(thread.scope.item);
+    facts.push({
+      key: "failed:" + thread.n, kind: "failure", title: review.privateRuntime ? "A session couldn’t start" : "A thread couldn’t start", detail: label(review.privateRuntime && item ? item.title : thread.title),
       target: thread.scope.kind === "item" ? destination(thread.scope.item) : { page: overview },
     });
   }
