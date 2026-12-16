@@ -10,10 +10,13 @@ import type { ReviewId, ReviewListing } from "../../core/types";
 import { arrowFocus } from "../arrowFocus";
 import type { Group, Target } from "./notifications";
 import type { Notifications } from "./useNotifications";
+import { plainLabel, privateLabel } from "./copy";
+import { Shortcuts } from "./Shortcuts";
 import "./titlebar.css";
 
 type Controls = {
   current: ReviewId | null;
+  backLabel?: string;
   reviews: readonly ReviewListing[] | null;
   onHome: () => void;
   onSettings: () => void;
@@ -59,10 +62,10 @@ export function ReviewSwitcher() {
               onClick={() => visit(() => onReview(review.id))}
               className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring">
               <span className="grid min-w-0 flex-1 gap-0.5">
-                <Truncate className="font-medium">{review.title}</Truncate>
+                <Truncate className="font-medium">{plainLabel(review.title)}</Truncate>
                 <Truncate className="text-xs text-fg-muted">{review.projectName + " · " + review.tip}</Truncate>
               </span>
-              {review.settledAt !== null && <span className="text-xs text-fg-muted">Settled</span>}
+              {review.settledAt !== null && <span className="text-xs text-fg-muted">{review.activity ? "Archived" : "Settled"}</span>}
               {review.id === current && <Check aria-hidden className="size-4 text-accent" />}
             </button>
           ))}
@@ -75,6 +78,14 @@ export function ReviewSwitcher() {
       </PopoverContent>
     </Popover>
   );
+}
+
+/** Dismissing a row removes the focused button. Stay within the same list or dialog. */
+function nextUpdate(button: HTMLElement) {
+  const layer = button.closest<HTMLElement>("[data-notification-list], [data-catch-up]");
+  const rows = Array.from(layer?.querySelectorAll<HTMLElement>("[data-notification-open]") ?? []);
+  const index = rows.findIndex(row => row.closest("li")?.contains(button));
+  return rows[index + 1] ?? rows[index - 1] ?? layer;
 }
 
 function Updates({ groups, onVisit, onDismiss }: { groups: Group[]; onVisit: (target: Target) => void; onDismiss: (group: Group) => void }) {
@@ -91,7 +102,11 @@ function Updates({ groups, onVisit, onDismiss }: { groups: Group[]; onVisit: (ta
             <ArrowRight aria-hidden className="size-3.5 shrink-0 text-fg-muted" />
           </button>
           <Hint label="Dismiss notification" side="left">
-            <Button variant="ghost" size="icon-xs" className="mt-1.5" aria-label={`Dismiss ${group.title}`} onClick={() => onDismiss(group)} data-notification-dismiss>
+            <Button variant="ghost" size="icon-xs" className="mt-1.5" aria-label={`Dismiss ${group.title}`} onClick={(event) => {
+              const next = nextUpdate(event.currentTarget);
+              onDismiss(group);
+              next?.focus();
+            }} data-notification-dismiss>
               <X aria-hidden />
             </Button>
           </Hint>
@@ -113,16 +128,17 @@ export function GlobalActions() {
       </Hint>}
       <Popover open={news.open} onOpenChange={news.show}>
         <Hint label="Notifications" side="left">
-          <PopoverTrigger render={<Button variant="ghost" size="icon-xs" aria-label={count ? `Notifications, ${count} updates` : "Notifications"} data-notifications>
+          <PopoverTrigger render={<Button variant="ghost" size="icon-xs" aria-label={count ? `Notifications, ${count} ${count === 1 ? "update" : "updates"}` : "Notifications"} data-notifications>
             <Bell aria-hidden />
             {count > 0 && <span aria-hidden className="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-accent" />}
           </Button>} />
         </Hint>
-        <PopoverContent size="md" align="end" data-notification-list>
-          <PopoverHeader heading="Notifications" description="Dismissing an update leaves the work open." />
+        <PopoverContent size="md" align="end" data-notification-list
+          onKeyDown={(event) => arrowFocus(event, "[data-notification-open]")}>
+          <PopoverHeader heading="Notifications" description="Use Alt+← to return. Dismissing an update leaves the work open." />
           {news.inbox.map(({ review, groups }) => (
             <section key={review.id} className="grid min-w-0 gap-1 border-t border-border pt-3" data-notification-review={review.id}>
-              <h3 className="min-w-0 px-2 text-xs font-semibold text-fg-muted"><Truncate>{review.projectName + " · " + review.title}</Truncate></h3>
+              <h3 className="min-w-0 px-2 text-xs font-semibold text-fg-muted"><Truncate>{review.projectName + " · " + (review.activity ? privateLabel(review.title) : plainLabel(review.title))}</Truncate></h3>
               <Updates groups={groups} onVisit={(target) => { news.show(false); onReview(review.id, target); }} onDismiss={(group) => news.dismiss(review.id, group)} />
             </section>
           ))}
@@ -130,6 +146,7 @@ export function GlobalActions() {
           {(news.pending || !count && !news.failed) && <p role="status" className="p-2 text-fg-muted">{news.pending ? "Checking reviews…" : "You’re all caught up."}</p>}
         </PopoverContent>
       </Popover>
+      <Shortcuts />
       <Hint label="Settings" side="left">
         <Button variant="ghost" size="icon-xs" aria-label="Open settings" onClick={onSettings} data-title-settings><Settings aria-hidden /></Button>
       </Hint>
@@ -141,12 +158,13 @@ export function CatchUp({ groups, title, onClose, onDismiss }: { groups: Group[]
   const controls = useContext(WindowControls);
   if (!controls?.current || !groups.length) return null;
   const { current, onReview, news } = controls;
+  const label = controls.reviews?.find(review => review.id === current)?.activity ? privateLabel : plainLabel;
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent size="confirm" data-catch-up>
         <DialogHeader heading="While you were away" />
         <DialogBody>
-          <DialogDescription className="text-fg-muted wrap-anywhere">{title}</DialogDescription>
+          <DialogDescription className="text-fg-muted wrap-anywhere">{label(title)}</DialogDescription>
           <Updates groups={groups} onVisit={(target) => { onClose(); onReview(current, target); }}
             onDismiss={(group) => { news.dismiss(current, group); onDismiss(group); }} />
         </DialogBody>

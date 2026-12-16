@@ -3,7 +3,7 @@ import { ArrowRight, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { Tabs } from "@/components/ui/tabs";
-import { plainProse } from "../../core/voice";
+import { progressLabel } from "./labels";
 import { Prose } from "../page";
 import { useReading } from "../readingState";
 import { useJournal, type Progress } from "./Changes";
@@ -14,9 +14,9 @@ import { Activity } from "./Activity";
 import type { StatusProps, Tab } from "../ReviewStatus";
 
 export default function ReviewProgress({ review, checkpoint, next, onClose, onItem, onFile, onComments, onOverview,
-  api, initialTab, onRefresh, onVerify, onChain, onLearn }: StatusProps) {
+  api, initialTab, initialTarget, onRefresh, onVerify, onChain, onLearn, onChangeAgent }: StatusProps) {
   const [tab, setTab] = useState<Tab>(initialTab ?? "status");
-  const [target, setTarget] = useState<Target>();
+  const [target, setTarget] = useState<Target | undefined>(initialTarget);
   const [turn, reload] = useState(0);
   const { parked, read, ready, decisions } = useReading();
   const compact = !!checkpoint && tab === "status";
@@ -32,6 +32,7 @@ export default function ReviewProgress({ review, checkpoint, next, onClose, onIt
     refresh: () => { reload((n) => n + 1); onRefresh?.(); },
     learn: onLearn && ((n) => visit(() => onLearn(n))),
     overview: () => visit(onOverview),
+    changeAgent: onChangeAgent && (() => visit(onChangeAgent)),
     item: (id) => visit(() => onItem(id)),
     file: (path) => visit(() => onFile(path)),
     chain: (n) => visit(() => {
@@ -46,22 +47,22 @@ export default function ReviewProgress({ review, checkpoint, next, onClose, onIt
   const tests = review.tests?.filter((t) => t.offered) ?? [];
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent size={compact ? "form" : "page"} data-review-status data-status-tab={tab} data-no-dive>
-        <DialogHeader heading={compact ? "Reading checkpoint" : tab === "activity" ? "Review activity" : "Review status"}>
+      <DialogContent className="@container" size={compact ? "form" : "page"} data-review-status data-status-tab={tab} data-no-dive>
+        <DialogHeader heading={<span className={api ? "@max-md:sr-only" : undefined}>{compact ? "Reading checkpoint" : tab === "activity" ? "Review activity" : "Review status"}</span>}>
           {api && <Tabs value={tab} onValueChange={setTab} itemData="progress-tab" aria-label="Review progress"
             tabs={[{ value: "status", label: "Status" }, { value: "activity", label: "Activity" }]} />}
           {api && <Button size="icon" variant="ghost" aria-label="Refresh review" onClick={p.refresh}><RefreshCw aria-hidden /></Button>}
         </DialogHeader>
         {tab === "activity" ? <>
-          <DialogDescription className="sr-only">Sessions, assignments and changes for {plainProse(review.review.title)}</DialogDescription>
+          <DialogDescription className="sr-only">Sessions, requests and changes for {progressLabel(review, review.review.title)}</DialogDescription>
           <Activity progress={p} selected={target} turn={turn} />
         </> : <DialogBody className="min-w-0 flex-1 content-start">
           <div className="mx-auto grid w-full max-w-sheet min-w-0 gap-4 wrap-anywhere">
             <div className="grid min-w-0 gap-1">
-              <h2 className="text-lg font-semibold">{plainProse(checkpoint?.title ?? review.review.title)}</h2>
+              <h2 className="text-lg font-semibold">{progressLabel(review, checkpoint?.title ?? review.review.title)}</h2>
               <DialogDescription className="text-fg-muted tabular-nums">
-                {approved} of {items.length} approved
-                {ready && <> · {items.filter((i) => !read.has(i.id)).length} unread · {items.filter((i) => parked.has(i.id)).length} parked</>}
+                {items.length ? approved + " of " + items.length + " approved" : "No review items yet"}
+                {ready && !!items.length && <> · {items.filter((i) => !read.has(i.id)).length} unread · {items.filter((i) => parked.has(i.id)).length} parked</>}
                 {!compact && review.git.kind === "ok" && <> · {review.files.filter((f) => fileApproved(f, decisions.get(f.path))).length} of {review.files.length} files approved</>}
               </DialogDescription>
             </div>
@@ -69,7 +70,7 @@ export default function ReviewProgress({ review, checkpoint, next, onClose, onIt
             <Pending progress={p} compact={compact} />
             {compact && next && <section className="grid gap-2 border-t border-border pt-4">
               <p className="text-xs font-medium text-accent">Up next · {next.items.length} {next.items.length === 1 ? "item" : "items"}</p>
-              <h2 className="text-lg font-semibold">{plainProse(next.title)}</h2>
+              <h2 className="text-lg font-semibold">{progressLabel(review, next.title)}</h2>
               {chapter?.blurb && <p className="text-base/relaxed"><Prose text={chapter.blurb} /></p>}
             </section>}
             <Conversations progress={p} compact={compact} comments={(filter) => visit(() => onComments(filter))} />
@@ -94,11 +95,13 @@ export default function ReviewProgress({ review, checkpoint, next, onClose, onIt
           </div>
         </DialogBody>}
         <DialogFooter>
-          <Button variant="ghost" onClick={onClose}>Resume reading</Button>
-          {checkpoint && first
-            ? <Button variant="accent" onClick={() => p.item(first.id)}>{chapter ? "Begin chapter" : "Continue"} <ArrowRight aria-hidden /></Button>
-            : <Button variant="outline" onClick={() => visit(onOverview)}>Overview</Button>}
-          {!checkpoint && verify && <Button onClick={() => verify("finish")}>Check readiness</Button>}
+          <div className="flex min-w-0 flex-wrap justify-end gap-1.5">
+            <span className={verify && !checkpoint ? "@max-sm:hidden" : undefined}><Button variant="ghost" onClick={onClose}>Resume reading</Button></span>
+            {checkpoint && first
+              ? <Button variant="accent" onClick={() => p.item(first.id)}>{chapter ? "Begin chapter" : "Continue"} <ArrowRight aria-hidden /></Button>
+              : <Button variant="outline" onClick={() => visit(onOverview)}>Overview</Button>}
+            {!checkpoint && verify && <Button onClick={() => verify("finish")}>Check readiness</Button>}
+          </div>
         </DialogFooter>
       </DialogContent>
     </Dialog>

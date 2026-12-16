@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { symlinkSync, unlinkSync, readFileSync } from "node:fs";
+import { chmodSync, symlinkSync, unlinkSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, onTestFinished } from "vitest";
 import { Coverage, decisionToken } from "../src/core/coverage";
@@ -104,6 +104,45 @@ describe("evidence-backed coverage", () => {
     repo.commit("repeat the same tip on another base");
     git(repo.root, "branch", "-f", "feature", "rewritten");
     expect(await check()).toMatchObject({ approved: false, changed: true, covered: 0 });
+  });
+
+  it("retains inspected text but requires a file decision for a new executable bit", async () => {
+    const { repo, history, coverage } = fixture();
+    const before = await read(repo);
+    const entry = item("one", ...[0, 1, 2, 3, 4].map((i) => pair(i)));
+    const result = await coverage.approve(repo.root, review, before, entry);
+    expect(result.files[0]!.value).toBe("all");
+    history.record(review, before.git, "before", result.files[0]!);
+    git(repo.root, "config", "core.filemode", "true");
+    chmodSync(join(repo.root, path), 0o755);
+    repo.commit("publish as executable");
+    const next = await read(repo);
+    expect(next.files[0]).toMatchObject({ oldMode: "100644", newMode: "100755" });
+    const current = async () => (await coverage.files(repo.root, review, next, [entry], [])).get(path)!;
+    expect(await current()).toMatchObject({ covered: 5, total: 6, selection: [0, 1, 2, 3, 4], approved: false, changed: true });
+    expect((await current()).metadata?.join(" ")).toContain("Executable");
+    expect(await coverage.stillApproved(repo.root, next, entry, result.decision, true)).toBe(false);
+    const renewed = await coverage.approve(repo.root, review, next, entry);
+    expect(renewed.files[0]!.value).toEqual([0, 1, 2, 3, 4]);
+    history.record(review, next.git, "text", renewed.files[0]!);
+    expect((await current()).approved).toBe(false);
+    const proof = await coverage.proof(repo.root, next, next.files[0]!);
+    history.record(review, next.git, "file", coverage.manual(proof, "all")!);
+    expect(await current()).toMatchObject({ covered: 6, total: 6, approved: true });
+    expect((await coverage.approve(repo.root, review, next, entry)).files[0]!.value).toBe("all");
+  });
+
+  it("links prior explanations at a unique old range without transferring an approval", async () => {
+    const { repo, coverage, text } = fixture();
+    repo.write(path, text.replace("changed 2", "replaced after the review"));
+    repo.commit("replace one range");
+    const current = await read(repo);
+    const entry = item("one", pair(2));
+    const proof = await coverage.proof(repo.root, current, current.files[0]!);
+    expect(coverage.annotations(proof, current, [entry], new Map())).toMatchObject([
+      { item: entry.row.id, block: 2, historical: true, partial: true },
+    ]);
+    expect((await coverage.approve(repo.root, review, current, entry)).files).toEqual([]);
   });
 
   it("requires every changed line on both sides and unambiguous whole-line quotes", () => {

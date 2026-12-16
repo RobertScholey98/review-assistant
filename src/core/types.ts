@@ -255,6 +255,8 @@ export type ItemContent<I> = {
   readonly summary: string;
   /** Why it is done this way and not another. Null on an item written before items had one. */
   readonly why: string | null;
+  /** Origin of the reason given in why. Do not infer this from a routing flag or ruling. */
+  readonly whySource?: "commit" | "reviewer" | "handoff" | "pull-request" | "linked-work" | "inference" | "unknown";
   /** How the item got to where it is, when that isn't obvious from the change. */
   readonly history: string | null;
   readonly quotes: readonly Quote[];
@@ -422,6 +424,10 @@ export type SendResult =
   | { readonly kind: "gone"; readonly error: string }
   | { readonly kind: "failed"; readonly error: string };
 
+/** A choice applies to newly started sessions. Retry only the reviewed generation attempt. */
+export type AgentChange = { token: string; agent: AgentChoice; retry: boolean };
+export type AgentSetup = { token: string; blocked?: string; retry?: { thread: ThreadN; reason: string; blocked?: string } };
+
 export type AgentChoice = { provider: "codex" | "claudeAgent"; model: string; effort: "low" | "medium" | "high"; access?: "read-only" | "ask" | "write" };
 export type StartInput = {
   readonly source?: Pick<ReviewSession, "role" | "chain" | "learn">;
@@ -513,6 +519,9 @@ export interface AgentBridge {
 export type FileStatus = "added" | "modified" | "deleted" | "renamed";
 
 export type FileChange = {
+  /** Explicit for non-regular files and permission changes. Omitted on ordinary 100644 edits. */
+  readonly oldMode?: string | null;
+  readonly newMode?: string | null;
   readonly path: string;
   /** Lines added and removed; both 0 for a binary file. */
   readonly added: number;
@@ -545,16 +554,26 @@ export type Reminder = {
   readonly reason: "ask" | "waiting" | "later" | "feedback";
   readonly text: string;
   readonly chain?: ChainN;
+  readonly seq?: number;
+};
+
+/** Keep the source of each private note separate from the words offered for sharing. */
+export type PrivateNote = {
+  readonly about: ItemAnchor;
+  readonly text: string;
+  readonly seen?: { tip: string; base: string | null };
 };
 
 /** Personal reading state, available only through the window's API. */
 export type WorkspaceMark =
   | { kind: "read"; item: ItemId; value: boolean }
   | { kind: "park"; item: ItemId; value: boolean; reminder?: Reminder }
-  | { kind: "note"; item: ItemId; value: string }
+  | { kind: "note"; item: ItemId; value: string; notes?: readonly PrivateNote[]; previous?: string }
   | { kind: "file"; path: string; fingerprint: string; value: "all" | number[] };
 
 export type ChangeAnnotation = {
+  /** A prior explanation matched the original side but the replacement has changed. */
+  readonly historical?: boolean;
   /** A verifiable location that does not account for every line of the change. */
   readonly partial?: boolean;
   readonly block: number;
@@ -568,6 +587,8 @@ export type ChangeAnnotation = {
 
 /** Gaps are unmapped changes, independent of the user's own block and file decisions. */
 export type FileCoverage = {
+  /** A separate decision for path and permission changes, made by approving the file. */
+  readonly metadata?: readonly string[];
   readonly total: number | null;
   readonly covered: number;
   readonly approved: boolean;
@@ -580,6 +601,7 @@ export type FileCoverage = {
   readonly selection: "all" | readonly number[];
 };
 export type FileDiff = {
+  readonly metadata?: readonly string[];
   /** An unchanged source from this revision. There is no approval or editing authority. */
   readonly plain?: { text: string; revision: string };
   readonly annotations?: readonly ChangeAnnotation[];
@@ -933,6 +955,7 @@ export type ChainView = {
     readonly link: string | null;
     readonly problem?: string;
     readonly answers?: Readonly<Record<string, readonly number[]>>;
+    readonly sources?: Readonly<Record<string, import("./learning/types").Delivered>>;
   } | null;
   readonly origin?: import("./learning/types").Origin;
   /** The chain's disposable thread, which Discuss in T3 started for the user to talk the chain through. */
@@ -944,6 +967,8 @@ export type ChainView = {
 
 /** A chain as the Comments page lists it, which may be about an item the review no longer has. */
 export type ListedChain = Pick<ChainView, "n" | "anchor" | "state" | "entries" | "origin"> & {
+  /** Match private answers to their original questions even outside the item. */
+  readonly ask?: ChainView["ask"];
   /** True once the chain's item was removed from the review. Such a chain shows on no item's page. */
   readonly gone: boolean;
   /** The heading of the section the user selected words in, as the item is now. Null for any chain not on a selection in an item's words. */
@@ -1025,8 +1050,19 @@ export type ItemChainStand = { readonly item: ItemId; readonly gone: boolean; re
 
 export type ItemStatus = "failed" | "thread" | "stale" | "approved" | "behind" | "commented" | "none";
 
+export type ItemCheck = {
+  readonly token: string;
+  readonly tip: string;
+  readonly questions: readonly string[];
+  readonly outdated: boolean;
+  readonly changed: boolean;
+  readonly files: readonly string[];
+};
+
 export type ItemListing = {
   readonly decisionToken?: string;
+  /** Accepting a changed implementation or open design choice needs a separate, revision-bound decision. */
+  readonly reviewCheck?: ItemCheck;
   readonly id: ItemId;
   readonly chapter: ChapterN;
   readonly title: string;
@@ -1110,15 +1146,18 @@ export type ReviewView = {
   readonly batchToken?: string;
   readonly learning?: readonly import("./learning/types").LearnView[];
   readonly impacts?: readonly import("./history/types").Impact[];
+  readonly impactNotes?: readonly string[];
   /** Available once a command has run. Use the on-demand completion endpoint for fresh plans and logs. */
   readonly service?: import("./verification/types").ServiceView;
   readonly tests?: readonly import("./verification/types").TestStanding[];
   readonly completedAt?: string;
   readonly ownership?: "mine" | "peer";
   readonly agent?: AgentChoice;
+  readonly agentSetup?: AgentSetup;
   readonly coordination?: import("./coordination/types").CoordinationView;
   readonly attention?: readonly {
     id: string; title: string; detail: string; item?: ItemId; at: string;
+    target?: import("./verification/types").WorkTarget;
     kind: "request" | "fix" | "question" | "test" | "changed" | "assignment";
   }[];
   readonly review: ReviewSummary;
@@ -1199,7 +1238,7 @@ export type ItemView = {
 // ---- what the user does ----
 
 export type UserAction =
-  | { readonly kind: "approve"; readonly item: ItemId; readonly expected?: string }
+  | { readonly kind: "approve"; readonly item: ItemId; readonly expected?: string; readonly confirmed?: string }
   | { readonly kind: "unapprove"; readonly item: ItemId; readonly expected?: string }
   /** Tries a start that failed again, with the same message. */
   | { readonly kind: "retry_start"; readonly thread: ThreadN }

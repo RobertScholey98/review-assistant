@@ -173,6 +173,7 @@ export class Rounds {
             opening: (review, round, chains) => formatRoundMessage({ review, round, cli: host.cli, home: host.agentHome, kind: "changes", chains }),
             started: (review, round, title, thread) => this.#writerStarted(review, round, title, thread),
             reached: (review, round, thread) => this.#handTo(review, round, thread),
+            recovered: (review, chain, thread, text) => this.#recovered(review, chain, thread, text),
           });
   }
 
@@ -454,6 +455,15 @@ export class Rounds {
     this.#store.setAuthor(id, thread);
     this.#store.resendRound(id, n);
     this.#store.markRoundSent(id, n, thread, this.#at());
+  }
+
+  /**
+   * Stores a reply the app made from a commit. It counts as the author's, since it answers a request, and its words say
+   * where it came from. With no session known to have written the commit it takes the author's number, or 0 for none.
+   */
+  #recovered(id: ReviewId, n: ChainN, thread: ThreadN | null, text: string): number {
+    this.#store.insertChainEntry(id, n, { kind: "reply", text, by: { kind: "author", thread: thread ?? this.#store.author(id) ?? (0 as ThreadN) } }, this.#at());
+    return this.#store.chain(id, n)?.facts.entries.at(-1)?.seq ?? 0;
   }
 
   #writerStarted(id: ReviewId, n: RoundN, title: string, thread: ThreadId): ThreadN | null {

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { Verification, type TestStanding, type VerificationAction, type VerificationOptions, type VerificationTarget, type VerificationView } from "../src/core/verification";
+import { readiness, Verification, type ReadinessFacts, type TestStanding, type VerificationAction, type VerificationOptions, type VerificationTarget, type VerificationView } from "../src/core/verification";
 import type { ReviewId } from "../src/core/types";
 import { disposeTemps, git, makeRepo, tempDir, until, type TestRepo } from "./helpers";
 
@@ -86,6 +86,14 @@ async function testsOver(v: Verification, plan = "test", on = target()): Promise
 async function runTests(v: Verification, plan = "test", on = target()): Promise<TestStanding> {
   await accepted(v, await consent(v, "run_tests", plan, on), on);
   return testsOver(v, plan, on);
+}
+async function choose(v: Verification, plan: string, required = true, on = target()): Promise<TestStanding> {
+  return standing(await accepted(v, { kind: "require_tests", plan, required }, on), plan);
+}
+/** What verification alone says against finishing. */
+async function against(v: Verification, on = target()): Promise<string[]> {
+  const review = { git: { kind: "ok", baseSha: "", mergeBase: "", tipSha: on.head }, items: [], files: [{ path: "a", coverage: { approved: true } }], threads: [], rounds: { open: [], underway: [] }, chains: [], itemChains: [], sync: { round: null }, tighten: null };
+  return readiness({ review: review as unknown as ReadinessFacts["review"], marks: [], verification: await v.view(on) }).blockers.map((b) => `${b.code} ${b.plan ?? ""}`.trim());
 }
 async function serviceIn(v: Verification, kind: string, on = target()): Promise<NonNullable<VerificationView["service"]>> {
   await until(async () => {
@@ -383,6 +391,153 @@ describe("tests", () => {
   });
 });
 
+describe("the suites a review requires", () => {
+  /** Passes or fails by a file outside the repo, so one commit can do both. */
+  const UNIT = `node -e "process.exit(require('fs').existsSync(process.env.TMPDIR + '/broken') ? 1 : 0)"`;
+  const scripts = { test: "node --test", "test:unit": UNIT, "test:slow": `node -e "setTimeout(() => {}, 60000)"` };
+  const broken = (is: boolean): void => (is ? writeFileSync(sign("broken"), "") : rmSync(sign("broken"), { force: true }));
+  beforeEach(() => {
+    manifest(scripts);
+    repo.commit("suites");
+  });
+
+  it("keeps the choice over a restart of the app, for that review alone, and holds each suite to the exact commit", async () => {
+    const path = sign("data.sqlite");
+    db = database(path);
+    const first = service();
+    expect((await first.view(target())).tests.map((t) => [t.plan, t.requiredBy])).toEqual([["test", "project"], ["test:unit", null], ["test:slow", null]]);
+    expect(await choose(first, "test:unit")).toMatchObject({ required: true, requiredBy: "reviewer", run: null });
+    expect(await against(first)).toEqual(["tests_not_run test", "tests_not_run test:unit"]);
+    await runTests(first);
+    expect(await against(first)).toEqual(["tests_not_run test:unit"]);
+    await runTests(first, "test:unit");
+    expect(await against(first)).toEqual([]);
+    await first.close();
+    db.close();
+
+    db = database(path);
+    const second = service();
+    expect(standing(await second.view(target()), "test:unit")).toMatchObject({ requiredBy: "reviewer", stale: [] });
+    expect(standing(await second.view(target({ id: OTHER })), "test:unit").requiredBy).toBeNull();
+    repo.write("later.txt", "later\n");
+    repo.commit("later");
+    expect(await against(second)).toEqual(["tests_stale test", "tests_stale test:unit"]);
+    await runTests(second);
+    expect(await against(second)).toEqual(["tests_stale test:unit"]);
+    await choose(second, "test:unit", false);
+    expect(await against(second)).toEqual([]);
+    db.prepare("DELETE FROM review WHERE id = ?").run(ID);
+    expect(db.prepare("SELECT count(*) AS n FROM verification_choice").get()?.n).toBe(0);
+  });
+
+  it("runs nothing by being chosen, and refuses what it can't hold a review to", async () => {
+    const v = service();
+    await choose(v, "test:slow");
+    expect(standing(await v.view(target()), "test:slow").run).toBeNull();
+    expect(await refusal(v, { kind: "require_tests", plan: "deploy", required: true })).toMatch(/no "deploy" script/);
+    expect(await refusal(v, { kind: "require_tests", plan: "deploy", required: false })).toMatch(/knows no "deploy"/);
+    expect(await refusal(v, { kind: "require_tests", plan: "test", required: false })).toMatch(/always requires it/);
+    expect(standing(await v.view(target())).requiredBy).toBe("project");
+  });
+
+  it("isn't finished while any suite runs, or once one was stopped, timed out, interrupted or ran nothing", async () => {
+    manifest({ ...scripts, "test:none": `node -e "console.log('# tests 0')"` });
+    repo.commit("more");
+    const v = service({ testMs: 4000 });
+    await runTests(v);
+    expect(await against(v)).toEqual([]);
+
+    const started = await accepted(v, await consent(v, "run_tests", "test:slow"));
+    expect(await against(v)).toEqual(["tests_running test:slow"]);
+    await accepted(v, { kind: "stop_tests", run: standing(started, "test:slow").run!.id });
+    expect(standing(await v.view(target()), "test:slow").run).toMatchObject({ outcome: "stopped", detail: '"test:slow" was stopped before it finished.' });
+    expect(await against(v)).toEqual(["tests_failed test:slow"]);
+    expect((await runTests(v, "test:slow")).run?.outcome).toBe("timed_out");
+    expect(await against(v)).toEqual(["tests_failed test:slow"]);
+    expect((await runTests(v, "test:none")).run?.outcome).toBe("empty");
+    expect(await against(v)).toEqual(["tests_failed test:slow", "tests_failed test:none"]);
+    db.exec("UPDATE verification_run SET outcome = 'running', finished_at = NULL WHERE plan = 'test:none'");
+    expect(standing(await service().view(target()), "test:none").run?.outcome).toBe("interrupted");
+    expect(await against(v)).toEqual(["tests_failed test:slow", "tests_failed test:none"]);
+  });
+
+  it("never clears a failure by deselecting it, stopping its rerun, moving on, or passing with local edits", async () => {
+    const v = service();
+    await runTests(v);
+    await choose(v, "test:unit");
+    broken(true);
+    const failed = (await runTests(v, "test:unit")).run!;
+    expect(await choose(v, "test:unit", false)).toMatchObject({ required: false, failure: { run: failed.id, outcome: "failed", head: repo.sha("main") } });
+    expect(await against(v)).toEqual(["tests_failed test:unit"]);
+
+    repo.write("later.txt", "later\n");
+    repo.commit("later");
+    await runTests(v);
+    expect(await against(v)).toEqual(["tests_failed test:unit"]);
+
+    broken(false);
+    repo.write("local.txt", "not committed\n");
+    expect(await runTests(v, "test:unit")).toMatchObject({ run: { outcome: "passed" }, stale: [], failure: { run: failed.id } });
+    rmSync(join(repo.root, "local.txt"));
+    expect(await against(v)).toEqual(["tests_failed test:unit"]);
+
+    expect((await runTests(v, "test:unit")).failure).toBeNull();
+    expect(await against(v)).toEqual([]);
+  });
+
+  it("asks about a required or failing suite the project dropped, and lets go of that one failure only when told to", async () => {
+    const v = service();
+    broken(true);
+    await runTests(v, "test:unit");
+    await choose(v, "test:slow");
+    // With the failing command gone, the passing one becomes the project's main command.
+    manifest({ "test:other": "node --test" });
+    repo.commit("drops the red ones");
+    await runTests(v, "test:other");
+    expect(await against(v)).toEqual(["tests_missing test:slow", "tests_missing test:unit"]);
+    await choose(v, "test:slow", false);
+    await choose(v, "test:unit", false);
+    expect(await against(v)).toEqual([]);
+
+    // Back again, it is a command like any other, and its failure still stands.
+    manifest({ test: "node --test", "test:unit": UNIT });
+    repo.commit("restores them");
+    await runTests(v);
+    expect(await against(v)).toEqual(["tests_failed test:unit"]);
+  });
+
+  it("shows a failure that changed the checkout over an older pass, and an active run over both", async () => {
+    manifest({ test: "node --test", "test:unit": `node -e "const fs = require('fs'); if (fs.existsSync(process.env.TMPDIR + '/broken')) { fs.writeFileSync('made.txt', ''); process.exit(1) }"` });
+    repo.commit("writes when it fails");
+    const v = service();
+    await runTests(v);
+    await runTests(v, "test:unit");
+    expect(await against(v)).toEqual([]);
+    broken(true);
+    await runTests(v, "test:unit");
+    rmSync(join(repo.root, "made.txt"));
+    expect(standing(await v.view(target()), "test:unit")).toMatchObject({ run: { outcome: "failed" }, stale: ["changed_during_run"] });
+    expect(await against(v)).toEqual(["tests_failed test:unit"]);
+
+    const slow = service();
+    await choose(slow, "test:unit");
+    db.exec(`UPDATE verification_run SET outcome = 'running', finished_at = NULL, head = 'another' WHERE seq = 1`);
+    expect(await against(slow)).toEqual(["tests_running test", "tests_stale test:unit"]);
+  });
+
+  it("keeps a failure however many runs come after it", async () => {
+    const v = service();
+    broken(true);
+    const { run } = await runTests(v, "test:unit");
+    const copy = db.prepare(`INSERT INTO verification_run(id, review_id, plan, command, steps_json, folder, branch, head, inputs, uncommitted, outcome, started_at, finished_at)
+      SELECT ?, review_id, 'test', command, steps_json, folder, branch, head, inputs, uncommitted, 'passed', started_at, finished_at FROM verification_run WHERE id = ?`);
+    for (let i = 0; i < 150; i += 1) copy.run(`copy ${i}`, run!.id);
+    await runTests(v);
+    expect(db.prepare("SELECT count(*) AS n FROM verification_run").get()?.n).toBeLessThan(110);
+    expect(await against(v)).toEqual(["tests_failed test:unit"]);
+  });
+});
+
 describe("the application", () => {
   it("starts on a port of its own, is ready once it answers, opens its routes, and stops", async () => {
     const v = service();
@@ -490,6 +645,150 @@ describe("the application", () => {
     if (state.kind !== "ready") throw new Error();
     expect(state).toMatchObject({ exposure: "network", printed: `${state.origin}/app` });
     expect(await (await fetch(state.origin)).text()).toBe("own");
+  });
+});
+
+describe("the application's health", () => {
+  const ready = async (v: Verification) => {
+    const found = await serviceIn(v, "ready");
+    if (found.state.kind !== "ready") throw new Error();
+    return { ...found, state: found.state };
+  };
+  const start = async (v: Verification, code?: string): Promise<void> => {
+    if (code !== undefined) {
+      repo.write("server.mjs", code);
+      repo.commit("another server");
+    }
+    await accepted(v, await consent(v, "start_service", "dev"));
+  };
+  const ANSWERS = `import { createServer } from "node:http";
+createServer((q, r) => {
+  const status = { "/broken": 500, "/away": 302, "/private": 403 }[q.url.split("?")[0]] ?? (q.url.startsWith("/vehicles/7") ? 200 : 404);
+  if (status === 302) r.setHeader("location", "https://elsewhere.example/a?token=1");
+  if (status === 500) console.error("TypeError: no such vehicle");
+  r.statusCode = status; r.end();
+}).listen(process.env.PORT, "127.0.0.1");`;
+
+  it("tells a working page from one that is missing, refused, broken or elsewhere, and from one of older code", async () => {
+    const v = service();
+    await start(v, ANSWERS);
+    const { run, state, checks, problems } = await ready(v);
+    expect(checks).toMatchObject([{ path: "/", outcome: "not_found", status: 404 }]);
+    expect(problems).toMatchObject([{ code: "route", path: "/", fix: "check_route", message: expect.stringContaining("no page here") }]);
+
+    const ask = async (route: string, params?: Record<string, string>) => (await accepted(v, { kind: "check_route", run, route, ...(params ? { params } : {}) })).service!;
+    expect((await ask("/vehicles/:id?tab=1", { id: "7" })).checks[0]).toMatchObject({ path: "/vehicles/7?tab=1", url: `${state.origin}/vehicles/7?tab=1`, outcome: "working", stale: [] });
+    expect((await ask("/private")).checks[0]?.outcome).toBe("rejected");
+    expect((await ask("/away")).checks[0]).toMatchObject({ outcome: "redirected", detail: "It redirects to elsewhere.example, outside the application." });
+    const broken = await ask("/broken");
+    expect(broken).toMatchObject({ checks: [{ outcome: "error", status: 500 }, {}, {}, {}, {}], cause: "TypeError: no such vehicle" });
+    expect(broken.problems.map((p) => p.path)).toEqual(["/broken", "/private", "/"]);
+    expect((await ask("/broken")).checks).toHaveLength(5);
+
+    repo.write("later.txt", "later\n");
+    const older = await ask("/vehicles/7");
+    expect(older).toMatchObject({ stale: ["files"], checks: [{ outcome: "working", stale: ["files"] }, {}, {}, {}, {}, {}], problems: [{ code: "outdated", fix: "restart" }, {}, {}, {}] });
+
+    const refuse = (route: string, over: object = {}) => refusal(v, { kind: "check_route", run, route, ...over });
+    expect(await refuse("//elsewhere.example/a")).toMatch(/starts with one slash/);
+    expect(await refuse("https://elsewhere.example/a")).toMatch(/starts with one slash/);
+    expect(await refuse("/vehicles/:id")).toMatch(/needs a value for id/);
+    expect(await refuse("/", { run: "another" })).toMatch(/isn't running/);
+    const stopped = await accepted(v, { kind: "stop_service", run });
+    expect(stopped.service).toMatchObject({ checks: [], problems: [] });
+    expect(await refuse("/")).toMatch(/isn't running/);
+  });
+
+  it("goes by the page the application prints, also when it prints it late", async () => {
+    const v = service();
+    await start(v, SERVER.replace("() => console.log(", "() => setTimeout(console.log, 600, "));
+    await ready(v);
+    await until(async () => (await v.view(target())).service?.checks[0]?.path === ROUTE, "the printed page");
+    expect((await v.view(target())).service).toMatchObject({ checks: [{ outcome: "working" }], problems: [] });
+  });
+
+  it("keeps the first cause through later output and failed restarts, until the application works", async () => {
+    const v = service({ startupMs: 1500, graceMs: 300 });
+    await start(v, `console.error("Error: no database"); for (let i = 0; i < 2000; i++) console.error("Error: retry " + i); process.exit(4);`);
+    const first = await serviceIn(v, "failed");
+    expect(first.log).not.toContain("no database");
+    expect(first).toMatchObject({ cause: "Error: no database", earlierFailure: null, problems: [{ code: "failed", fix: "start", message: '"dev" exited with code 4. First error: Error: no database' }] });
+    const cause = { run: first.run, reason: '"dev" exited with code 4.', cause: "Error: no database", head: repo.sha("main") };
+
+    await start(v, `console.error("Error: port in use"); process.exit(5);`);
+    const second = await serviceIn(v, "failed");
+    expect(second).toMatchObject({ cause: "Error: port in use", earlierFailure: cause });
+
+    repo.write("server.mjs", SERVER);
+    repo.commit("works");
+    const token = (await v.view(target())).plans.find((p) => p.id === "dev")!.token!;
+    const restarted = await accepted(v, { kind: "restart_service", run: second.run, plan: "dev", token });
+    if (restarted.service?.state.kind === "starting") expect(restarted.service.earlierFailure).toMatchObject(cause);
+    expect(await ready(v)).toMatchObject({ earlierFailure: null, cause: null });
+  });
+
+  it.runIf(posix)("says what it first saw when an application gets worse while it starts", async () => {
+    const v = service({ startupMs: 2500, graceMs: 300 });
+    await start(v, `import { createServer } from "node:http"; const s = createServer((q, r) => { r.statusCode = 503; r.end(); }).listen(process.env.PORT, "127.0.0.1"); setTimeout(() => { s.close(); s.closeAllConnections(); }, 1200); setInterval(() => {}, 1000);`);
+    const { state } = await serviceIn(v, "failed");
+    expect(state).toMatchObject({ reason: expect.stringMatching(/At first: .*HTTP 503.* At last: Nothing it started listens/) });
+  });
+
+  it.runIf(posix)("notices when its server is gone though what started it lives, opens nothing on that port, and finds it again", async () => {
+    const v = service({ watchMs: 100 });
+    // As a watcher does: the server ends, and its parent starts it again once a file says so.
+    await start(v, `import { spawn } from "node:child_process"; import { existsSync } from "node:fs";
+const serve = 'require("node:http").createServer((q, r) => r.end("own")).listen(process.env.PORT, "127.0.0.1"); setInterval(() => { if (require("node:fs").existsSync(process.env.TMPDIR + "/crash")) { console.error("Error: crashed"); process.exit(1); } }, 50)';
+const run = () => spawn(process.execPath, ["-e", serve], { stdio: "inherit" }).on("exit", () => { const t = setInterval(() => { if (!existsSync(process.env.TMPDIR + "/crash")) { clearInterval(t); run(); } }, 50); });
+run();`);
+    const { run, state } = await ready(v);
+    writeFileSync(sign("crash"), "");
+    const gone = await serviceIn(v, "starting");
+    expect(gone).toMatchObject({ run, checks: [], cause: "Error: crashed", problems: [{ code: "failed", fix: "restart", message: expect.stringContaining(`stopped listening on port ${state.port}`) }] });
+
+    const stranger = createServer((_, res) => res.end("stranger"));
+    servers.push(stranger);
+    await new Promise<void>((done) => stranger.listen(state.port, "127.0.0.1", done));
+    await new Promise((done) => setTimeout(done, 600));
+    expect((await v.view(target())).service?.state.kind).toBe("starting");
+    expect(await refusal(v, { kind: "check_route", run, route: "/" })).toMatch(/isn't running/);
+    stranger.closeAllConnections();
+    await new Promise((done) => stranger.close(done));
+
+    rmSync(sign("crash"));
+    expect(await ready(v)).toMatchObject({ run, cause: null, problems: [], checks: [{ outcome: "working" }] });
+  });
+
+  it("gives the application nothing of the app's own environment but the names it shows, also after a restart", async () => {
+    const own = { NODE_OPTIONS: "--no-warnings", NPM_TOKEN: "npm-token-value", REVIEW_RUNTIME: "private", T3_URL: "http://127.0.0.1:1", PORT: "1", ELECTRON_RUN_AS_NODE: "1", GIT_DIR: "/nowhere" };
+    const v = service({ env: own });
+    const code = `import { writeFileSync } from "node:fs"; writeFileSync(process.env.TMPDIR + "/env.json", JSON.stringify(process.env));\n${SERVER.replace("import { writeFileSync } from \"node:fs\";", "")}`;
+    await start(v, code);
+    const first = await ready(v);
+    const plan = (await v.view(target())).plans.find((p) => p.id === "dev")!;
+    // The shell and the system add these by themselves.
+    const added = ["npm_lifecycle_event", "PWD", "OLDPWD", "SHLVL", "_", "__CF_USER_TEXT_ENCODING"];
+    const given = (): Record<string, string> => JSON.parse(readFileSync(sign("env.json"), "utf8"));
+    const isolated = (port: number): void => {
+      const env = given();
+      expect(Object.keys(env).filter((name) => !plan.inherits.includes(name) && !(name in plan.sets) && !added.includes(name))).toEqual([]);
+      expect(env.PORT).toBe(String(port));
+    };
+    isolated(first.state.port);
+    await accepted(v, { kind: "restart_service", run: first.run, plan: "dev", token: plan.token! });
+    const second = await ready(v);
+    expect(second.run).not.toBe(first.run);
+    isolated(second.state.port);
+  });
+
+  it("starts nothing when the code changes while a restart stops the old one", async () => {
+    const v = service({ graceMs: 1500 });
+    const slowToStop = `process.on("SIGTERM", () => { writeFileSync("changed.txt", ""); setTimeout(() => process.exit(), 200); });\n`;
+    await start(v, `${SERVER}${slowToStop}`);
+    const { run } = await ready(v);
+    const token = (await v.view(target())).plans.find((p) => p.id === "dev")!.token!;
+    expect(await refusal(v, { kind: "restart_service", run, plan: "dev", token })).toMatch(/changed since it was shown/);
+    expect((await v.view(target())).service).toMatchObject({ run, state: { kind: "stopped" } });
   });
 });
 

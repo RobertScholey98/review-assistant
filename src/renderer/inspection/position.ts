@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import { useLayoutEffect, type RefObject } from "react";
 
 export type Positions = RefObject<Map<string, [number, number]>>;
 
@@ -27,4 +27,27 @@ export function visibleLine(body: HTMLElement | null) {
   for (const row of body.querySelectorAll<HTMLElement>("[data-new]")) {
     if (row.getBoundingClientRect().bottom >= top) return Number(row.dataset.new);
   }
+}
+
+/** Container units can include the scrollbar track. Keep the sticky strip and markers
+ * inside the actual scrollport, and reserve the measured strip height for Tab focus. */
+export function useInspectionViewport(root: RefObject<HTMLElement | null>) {
+  useLayoutEffect(() => {
+    const view = root.current;
+    const body = view?.closest<HTMLElement>("[data-viewer-body]");
+    const controls = view?.querySelector<HTMLElement>("[data-inspection-controls]");
+    if (!view || !body || !controls) return;
+    const measure = () => {
+      view.style.setProperty("--inspection-width", body.clientWidth + "px");
+      body.style.scrollPaddingTop = controls.offsetHeight + 6 + "px";
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(body);
+    observer.observe(controls);
+    measure();
+    return () => {
+      observer.disconnect();
+      body.style.removeProperty("scroll-padding-top");
+    };
+  }, [root]);
 }

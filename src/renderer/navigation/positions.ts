@@ -54,6 +54,13 @@ export function usePassages(memory: ReviewMemory, scroller: RefObject<HTMLDivEle
     if (!ready || !pane) return;
     const was = previous.current;
     previous.current = key;
+    // The Home card and Next button unmount during navigation. Give their
+    // keyboard users a place to continue without taking focus from a draft,
+    // a sidebar row, a restored comment or an open inspection.
+    if (!pane.hasAttribute("tabindex")) pane.tabIndex = -1;
+    if (was !== key && document.activeElement === document.body && !document.querySelector("[role=dialog]")) {
+      pane.focus({ preventScroll: true });
+    }
     const back = restored && restored !== used.current ? restored.top : undefined;
     used.current = restored;
     const saved = places.get(location);

@@ -235,8 +235,11 @@ export function readActivity(shown: z.infer<typeof shownShape>): ControllableAct
   };
 }
 
-/** How a run came out: the agent's last message alone, or why there is none. */
-export type RunAnswer = { readonly kind: "text"; readonly text: string } | { readonly kind: "failed"; readonly error: string };
+/**
+ * How a run came out: the agent's last message alone, or why there is none. With `mayResume` the runtime may still start
+ * the work again by itself, so the failure doesn't say that the session is over.
+ */
+export type RunAnswer = { readonly kind: "text"; readonly text: string } | { readonly kind: "failed"; readonly error: string; readonly mayResume?: true };
 
 const UNANSWERED: Record<string, string> = {
   failed: "The agent failed before it answered.",
@@ -245,17 +248,30 @@ const UNANSWERED: Record<string, string> = {
   rolled_back: "This question was undone.",
 };
 
+/**
+ * The run that has the work of `run` now. A restart cancels the run at work, and the runtime then starts another that
+ * carries on from it. Only the app sends to its sessions, and it asks about the last run it was given, so a run after a
+ * cancelled one is that other. `runs` are newest first. Undefined when `run` isn't among them.
+ */
+export function carriedOn(runs: readonly SessionRun[], run: string): SessionRun | undefined {
+  let at = runs.findIndex(({ id }) => id === run);
+  while (at > 0 && runs[at]?.status === "cancelled") at -= 1;
+  return runs[at];
+}
+
 /** The answer of one run, or null while it is still under way. A run among the newest ten is found. */
 export function readAnswer({ error, session }: ControllableActivity, run: string): Result<RunAnswer | null> {
-  const found = session?.runs.find(({ id }) => id === run);
+  const found = session && carriedOn(session.runs, run);
   if (session === undefined || found === undefined) return fail("not_found", "This session has no such recent run.");
+  const latest = session.runs[0]?.id === found.id;
   if (found.status === "completed") {
-    return ok(found.answer?.trim() ? { kind: "text", text: found.answer } : { kind: "failed", error: "The agent finished without an answer." });
+    if (found.answer?.trim()) return ok({ kind: "text", text: found.answer });
+    return ok({ kind: "failed", error: latest ? "The agent finished without an answer." : "The agent finished, but its answer is no longer among the session's recent messages." });
   }
   const unanswered = UNANSWERED[found.status];
   if (unanswered === undefined) return ok(null);
-  // The runtime's error is the latest run's.
-  return ok({ kind: "failed", error: (session.runs[0]?.id === run ? error : null) ?? unanswered });
+  // The runtime's error is the latest run's. It tries a run that failed to carry on again, up to minutes later.
+  return ok({ kind: "failed", error: (latest ? error : null) ?? unanswered, ...(found.id !== run && found.status === "failed" ? { mayResume: true } : {}) });
 }
 
 const controlShape = z.union([

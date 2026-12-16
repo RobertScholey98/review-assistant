@@ -67,6 +67,7 @@ export function HistoryDialog({ api, review, path, commit, onClose, onSaved, onC
   const selected = result?.commits.find((c) => c.sha === result.selected);
   const preview = result?.reverse;
   const proposed = result?.revert;
+  const preserved = proposed && "later" in proposed ? proposed.later : undefined;
   const reason = proposed && "reason" in proposed ? proposed.reason : null;
   const diff = result?.diff;
   const key = JSON.stringify([path, result?.from, result?.to, diff?.path, layout]);
@@ -152,12 +153,21 @@ export function HistoryDialog({ api, review, path, commit, onClose, onSaved, onC
                   )}
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 font-mono text-xs text-fg-muted">
-                      {short(result.from)} <ArrowRight className="size-3" aria-label="compared to" /> {short(result.to)}
+                      {preview && selected && !reason
+                        ? <>Undo {short(selected.sha)} on {short(result.head)}</>
+                        : <>{short(result.from)} <ArrowRight className="size-3" aria-label="compared to" /> {short(result.to)}</>}
                     </span>
                     <Segmented value={layout} aria-label="History layout" fit="content" options={[
                       { value: "file", label: "Full file" }, { value: "unified", label: "Diff" }, { value: "split", label: "Side by side" },
                     ]} onValueChange={setLayout} />
                   </div>
+                  {preview && !!preserved?.length && <details className="max-h-thumb overflow-y-auto text-xs" data-revert-keeps>
+                    <summary className="cursor-pointer font-medium">Keeps {preserved.length} later {preserved.length === 1 ? "commit" : "commits"}</summary>
+                    <ul className="mt-1 grid gap-1">
+                      {preserved.map(c => <li key={c.sha} className="wrap-anywhere"><span className="mr-1 font-mono text-fg-muted">{short(c.sha)}</span>{c.subject}</li>)}
+                    </ul>
+                    <p className="mt-1 text-fg-muted">The files and their imports are separate. Check for behaviour they might still share.</p>
+                  </details>}
                   {reason && <p className="text-xs text-fg-muted" role="status" data-revert-reason>{reason}</p>}
                 </div>
                 {diff ? (

@@ -1,11 +1,28 @@
-import type { Excerpt, FileDiff, ChangeAnnotation, WorkspaceMark } from "../../core/types";
+import type { Excerpt, FileChange, FileCoverage, FileDiff, ChangeAnnotation, WorkspaceMark } from "../../core/types";
 import { blockCaptions, changeBlocks, DIFF_CAP, diffRows } from "../diff";
 
 export type Layout = "file" | "unified" | "split";
-export type Annotation = ChangeAnnotation;
+export type Annotation = ChangeAnnotation & { readonly historical?: boolean };
 export type InspectionDiff = FileDiff & {
+  readonly metadata?: readonly string[];
   readonly plain?: { readonly text: string; readonly revision: string };
 };
+
+/** Thread and historical diffs can carry only the file change, without review coverage. */
+export function metadataFor(
+  change?: (FileChange & { oldMode?: string | null; newMode?: string | null }) | null,
+  coverage?: FileCoverage & { metadata?: readonly string[] },
+): readonly string[] {
+  if (coverage?.metadata) return coverage.metadata;
+  const labels = [];
+  if (change?.from) labels.push(`Renamed from ${change.from}`);
+  if (change && change.oldMode !== change.newMode) {
+    if (change.oldMode && change.newMode) labels.push(`Mode ${change.oldMode} → ${change.newMode}`);
+    else if (change.newMode) labels.push(`Added mode ${change.newMode}`);
+    else if (change.oldMode) labels.push(`Removed mode ${change.oldMode}`);
+  }
+  return labels;
+}
 
 type FileMark = Extract<WorkspaceMark, { kind: "file" }>;
 
@@ -26,24 +43,25 @@ export function purposes({ rows, blocks }: ReturnType<typeof comparison>, annota
     list.push(annotation);
     links.set(block, list);
   }
+  for (const list of links.values()) list.sort((a, b) => Number(!!a.historical) - Number(!!b.historical));
   // A server-supplied empty list is authoritative, including when an old excerpt still matches.
   const legacy = annotations === undefined ? blockCaptions(rows, blocks, excerpts) : new Map<number, string[]>();
   return blocks.map(({ start }, i) => ({ links: links.get(i) ?? [], captions: legacy.get(start) ?? [] }));
 }
 
-export function coverage(count: number, fingerprint: string | undefined, prior?: FileMark, changed = false) {
+export function coverage(count: number, fingerprint: string | undefined, prior?: FileMark, changed = false, metadata = false) {
   const stale = !!prior && prior.fingerprint !== fingerprint;
   const value = stale ? undefined : prior?.value;
   const marked = new Set(value === "all" ? [] : value);
   const checked = (i: number) => value === "all" || marked.has(i);
   const indices = Array.from({ length: count }, (_, i) => i);
   const approved = indices.filter(checked).length;
-  const all = value === "all" || (!changed && count > 0 && approved === count);
+  const all = value === "all" || (!metadata && !changed && count > 0 && approved === count);
 
   function toggle(block?: number): FileMark["value"] {
     if (block === undefined) return all ? [] : "all";
     const next = indices.filter((i) => i === block ? !checked(i) : checked(i));
-    return next.length === count ? "all" : next;
+    return !metadata && next.length === count ? "all" : next;
   }
   return { stale, approved, checked, all, toggle };
 }

@@ -3,21 +3,25 @@ import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DIFF_CAP } from "../diff";
+import { sourceLine } from "../SourceTokens";
 import type { InspectionDiff } from "./model";
-import { reveal, savePosition, type Positions } from "./position";
+import { reveal, savePosition, useInspectionViewport, type Positions } from "./position";
 import { findLine, sourceLines } from "./source";
+import { tokenize } from "./syntax";
 
 type Destination = { line: number; match?: { column: number; query: string }; top?: number; left?: number };
 
 /** The read-only tip. Search and jump operate on source line numbers, never diff rows. */
-export const PlainSource = memo(function PlainSource({ text, plain, focusLine, positions, positionKey, wrap }: Pick<InspectionDiff, "text" | "plain"> & {
+export const PlainSource = memo(function PlainSource({ path, text, plain, focusLine, positions, positionKey, wrap }: Pick<InspectionDiff, "path" | "text" | "plain"> & {
   focusLine?: number;
   positions: Positions;
   positionKey: string;
   wrap: boolean;
 }) {
   const lines = useMemo(() => sourceLines({ text, plain }), [text, plain]);
+  const tokens = useMemo(() => tokenize(path, lines), [path, lines]);
   const root = useRef<HTMLDivElement>(null);
+  useInspectionViewport(root);
   const search = useRef<HTMLInputElement>(null);
   const jump = useRef<HTMLInputElement>(null);
   const [message, setMessage] = useState("");
@@ -31,8 +35,8 @@ export const PlainSource = memo(function PlainSource({ text, plain, focusLine, p
   const find = (by: -1 | 1) => {
     const query = search.current?.value;
     if (!query) return search.current?.focus();
-    const from = target.match?.query === query ? target.line : target.line - by;
-    const match = findLine(lines, query, from, by);
+    const previous = target.match?.query === query ? target.match.column : undefined;
+    const match = findLine(lines, query, previous === undefined ? target.line - by : target.line, by, previous);
     setMessage(match ? "" : "No matches");
     if (match) setTarget({ line: match.line, match: { column: match.column, query } });
   };
@@ -58,6 +62,7 @@ export const PlainSource = memo(function PlainSource({ text, plain, focusLine, p
     body.addEventListener("scroll", remember);
     const keys = (event: KeyboardEvent) => {
       if (event.isComposing || event.altKey || event.defaultPrevented) return;
+      if (event.target instanceof Element && event.target.closest("[role=dialog],[data-dive-chat],[data-chain-box]")) return;
       if (event.key === "Escape" && (event.target === search.current || event.target === jump.current)) {
         event.preventDefault();
         setMessage("");
@@ -83,20 +88,25 @@ export const PlainSource = memo(function PlainSource({ text, plain, focusLine, p
   return (
     <div ref={root} data-full-file data-plain-source data-inspection="plain" className={wrap ? undefined : "w-max min-w-full"}>
       <div className="sticky top-0 left-0 z-sticky flex flex-wrap items-center gap-1 border-b border-border bg-card px-2 py-1.5 text-xs text-fg-muted" data-inspection-controls data-no-dive>
-        <div className="flex min-w-0 flex-1 basis-menu items-center">
-          <Input ref={search} aria-label="Find in source" placeholder="Find in source" aria-keyshortcuts="Control+f Meta+f" spellCheck={false}
+        <div className="flex min-w-0 flex-1 basis-picker items-center gap-1">
+          <Input ref={search} data-source-action="find" aria-label="Find in source" placeholder="Find in source" aria-keyshortcuts="Control+f Meta+f" spellCheck={false}
+            onChange={() => {
+              setMessage("");
+              const body = root.current?.closest("[data-viewer-body]");
+              if (target.match) setTarget({ line: target.line, top: body?.scrollTop, left: body?.scrollLeft });
+            }}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) find(e.shiftKey ? -1 : 1); }} />
           <Button size="icon-xs" variant="ghost" aria-label="Previous match" onClick={() => find(-1)}><ChevronUp aria-hidden /></Button>
           <Button size="icon-xs" variant="ghost" aria-label="Next match" onClick={() => find(1)}><ChevronDown aria-hidden /></Button>
         </div>
-        <div className="flex items-center">
-          <Input ref={jump} disabled={!lines.length} className="w-16" aria-label="Go to line" placeholder="Line" inputMode="numeric" aria-keyshortcuts="Control+g Meta+g"
+        <div className="flex items-center gap-1">
+          <Input ref={jump} data-source-action="jump" disabled={!lines.length} className="w-16" aria-label="Go to line" placeholder="Line" inputMode="numeric" aria-keyshortcuts="Control+g Meta+g"
             onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) go(Number(e.currentTarget.value)); }} />
           <Button size="icon-xs" variant="ghost" aria-label="Jump to line" disabled={!lines.length} onClick={() => go(Number(jump.current?.value))}><ArrowRight aria-hidden /></Button>
         </div>
-        <span role="status" className="tabular-nums">{message || (lines.length ? `Line ${target.line} of ${lines.length}` : "Empty file")}</span>
+        <span role="status" className="px-1 tabular-nums">{message || (lines.length ? `Line ${target.line} of ${lines.length}` : "Empty file")}</span>
         {lines.length > DIFF_CAP && (
-          <div className="flex basis-full items-center gap-1">
+          <div className="flex basis-full flex-wrap items-center gap-1">
             <Button size="xs" variant="ghost" disabled={!start} onClick={() => go(start - DIFF_CAP + 1)}>Previous</Button>
             <span>Lines {start + 1}–{end}</span>
             <Button size="xs" variant="ghost" disabled={end === lines.length} onClick={() => go(end + 1)}>Next</Button>
@@ -111,11 +121,9 @@ export const PlainSource = memo(function PlainSource({ text, plain, focusLine, p
             <div key={line} className="flex" data-source-line={line} aria-current={target.line === line ? "location" : undefined}>
               <span aria-hidden className="sticky left-0 min-w-12 shrink-0 bg-card px-2 text-right tabular-nums text-fg-muted select-none">{line}</span>
               <span className={wrap ? "min-w-0 flex-1 pr-4 whitespace-pre-wrap wrap-anywhere" : "pr-4 whitespace-pre"} data-new={line}>
-                {match ? <>
-                  {content.slice(0, match.column)}
-                  <mark data-tint className="bg-selected text-fg">{content.slice(match.column, match.column + match.query.length)}</mark>
-                  {content.slice(match.column + match.query.length)}
-                </> : content || " "}
+                {sourceLine(content, tokens?.[line - 1], match ? {
+                  start: match.column, end: match.column + match.query.length, className: "bg-selected text-fg",
+                } : undefined)}
               </span>
             </div>
           );

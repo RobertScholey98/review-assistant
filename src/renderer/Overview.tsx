@@ -15,6 +15,9 @@ import { noPrDescription, tightenOffer } from "./chainPage";
 import { ReviewComments } from "./Chains";
 import { stateCounts, type ChainFilter } from "./commentsPage";
 import { EditReview } from "./EditReview";
+import { ReviewIndex } from "./document/References";
+import { fileHasGaps } from "./tree";
+import { privateLabel } from "./navigation/copy";
 import { Markdown } from "./Markdown";
 import { useBusy, useSay } from "./hooks";
 import { Meter, tallyCounts } from "./Meter";
@@ -190,11 +193,13 @@ export function Overview({
   onSettle,
   onDelete,
   onActivity,
+  onChangeAgent,
   onFinish,
   memory,
   chatControls,
 }: {
   onActivity?: () => void;
+  onChangeAgent?: () => void;
   onFinish?: () => void;
   memory?: ReviewMemory;
   chatControls?: ReactNode;
@@ -233,6 +238,16 @@ export function Overview({
   const writer = review.sessions?.find((session) => session.role === "writer");
   const writing = writer && ["starting", "running", "preparing"].includes(writer.status);
   const fileCount = review.files.filter((f) => f.coverage?.approved).length;
+  const gaps = review.files.filter(fileHasGaps);
+  const recovery = review.agentSetup?.retry;
+  const failedStarts = review.threads.filter(th => th.phase.kind === "start_failed" && th.n !== recovery?.thread);
+  const failedWriter = failedStarts.some(th => th.scope.kind === "review" && th.scope.purpose === "generate");
+  const changeAgent = review.privateRuntime && !settled && onChangeAgent &&
+    <Button variant={recovery ? "accent" : "outline"} onClick={onChangeAgent} data-change-agent>
+      {recovery ? "Review settings and retry" : "Change provider or model"}
+    </Button>;
+  const writerError = !!writer?.error || ["failed", "error", "interrupted", "cancelled", "unreachable", "unknown"].includes(writer?.status ?? "");
+  const emptyResult = !review.items.length && !!writer && !writing && !writer.pending;
   const unread = (id: ItemId) => !reading?.ready || !reading.read.has(id);
   const path = review.path?.groups.find((group) => group.items.some(unread));
   const first = path?.items.find(unread);
@@ -278,13 +293,16 @@ export function Overview({
         act={act}
         onDiff={openBranch}
         viewing={viewer?.kind === "diff" && viewer.thread === th.n ? viewer.path : null}
-        titled={scope.kind === "review"}
+        titled={!review.privateRuntime && scope.kind === "review"}
         settled={settled}
         lead={
           scope.kind === "review" ? (
-            <p className="text-sm font-medium" data-thread-purpose={scope.purpose}>
-              {PURPOSE[scope.purpose]}
-            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-sm font-medium" data-thread-purpose={scope.purpose}>
+                {review.privateRuntime && scope.purpose === "generate" ? "Review writer" : PURPOSE[scope.purpose]}
+              </p>
+              {scope.purpose === "generate" && th.phase.kind === "start_failed" && changeAgent}
+            </div>
           ) : (
             <button
               type="button"
@@ -301,7 +319,7 @@ export function Overview({
   };
 
   return (
-    <div className="grid min-w-0 gap-4" data-overview>
+    <div className="grid min-w-0 gap-5" data-overview data-guided={guided || undefined}>
       <header className="flex min-w-0 items-start gap-4">
         <div className="min-w-0 flex-1">
           <PageHeader
@@ -365,11 +383,20 @@ export function Overview({
           data-banner="git"
         >
           <p className="wrap-anywhere">{review.git.reason}</p>
-          <p>Approvals and the items' words are kept. Line counts, diffs and the file map come back once git answers.</p>
+          <p>Your approvals and the review are saved. Reconnect to Git to see the changed files and compare revisions.</p>
         </Callout>
       )}
 
-      <GuideIntro review={review} />
+      {review.privateRuntime && failedStarts.length > 0 && (
+        <ul className="grid min-w-0">{failedStarts.map(line)}</ul>
+      )}
+      {review.privateRuntime && !settled && !recovery && !failedWriter && writerError && (
+        <Callout tone="warning" heading={writer?.status === "unreachable" ? "Lost contact with the writer" : "Review generation needs attention"}
+          actions={changeAgent} data-writer-error>
+          {writer?.error && <p className="wrap-anywhere">{privateLabel(writer.error)}</p>}
+        </Callout>
+      )}
+      <GuideIntro review={review} onItem={onItem} memory={memory} />
       <Explainers key={review.review.id} review={review} memory={memory} onItem={onItem}
         onFile={(path) => onViewer(sourceLink(path, null))} />
       {chatControls}
@@ -381,39 +408,50 @@ export function Overview({
               <FileSearch aria-hidden />
             </EmptyMedia>
             <EmptyTitle>{!review.privateRuntime ? "This review has no items yet" : settled ? "No items to show" :
-              writer?.pending ? "The writer needs your input" : writer?.status === "unreachable" ? "Waiting to reconnect" :
+              recovery ? (recovery.blocked ? "The comparison changed" : "The writer couldn’t finish") :
+              writer?.pending ? "The writer needs your input" : writer?.status === "unreachable" ? "Check the writer in Activity" :
               writing || !writer && writerStarted ? "Writing the review…" : "The writer hasn’t published any items"}</EmptyTitle>
             {settled ? (
               <EmptyDescription>{review.privateRuntime ? "Restore the review to continue." : "It was settled before an agent wrote any. Bring it back to have an agent write them."}</EmptyDescription>
             ) : (
               <EmptyDescription>
-                {review.privateRuntime ? writer?.pending ? "Review the question or permission request in Activity." :
-                  writer && !writing ? writer.error || "Inspect the writer’s last response in Activity." :
+                {recovery ? <span className="wrap-anywhere">{privateLabel(recovery.blocked ?? review.agentSetup?.blocked ?? recovery.reason)}</span> :
+                  review.privateRuntime ? writer?.pending ? "Review the question or permission request in Activity." :
+                  failedWriter ? "Check the error above, then retry." :
+                  emptyResult ? "Inspect the writer’s last response in Activity." :
                   "Chapters appear here as the writer publishes them. You can leave and come back." :
                   review.agent ? <>Chapters and items appear as the writer finishes them. You can leave and come back.</> :
                   <>Start a writer from New review or run <Code>/use-review</Code> in T3 on {review.project.name}.</>}
               </EmptyDescription>
             )}
           </EmptyHeader>
-          {review.privateRuntime && onActivity && !settled && <Button variant="outline" onClick={onActivity} data-writer-activity>
+          {recovery && !recovery.blocked && !review.agentSetup?.blocked && changeAgent}
+          {review.privateRuntime && onActivity && !settled && (!recovery || !!writer || !!review.agentSetup?.blocked) && <Button variant="outline" onClick={onActivity} data-writer-activity>
             <Activity aria-hidden />Open activity
           </Button>}
+          {emptyResult && !recovery && !failedWriter && !writerError && changeAgent}
         </Empty>
       ) : (
         <section className={guided ? "grid min-w-0 gap-3 border-t border-border pt-4" : "grid min-w-0 gap-4 rounded-lg bg-card p-4 shadow-xs ring-1 ring-border"} data-section="progress">
           {guided ? (
             <>
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-fg-muted tabular-nums">
-                {reading?.ready && <span>{read} of {t.total} read</span>}
+                {reading?.ready && <span>{read} of {t.total} seen</span>}
                 <span>{t.approved} of {t.total} approved</span>
                 {t.stale > 0 && <span className="text-warning">{t.stale} changed since approval</span>}
-                {!!review.files.length && <span>{fileCount} of {review.files.length} files approved</span>}
+                {!!review.files.length && review.files.every(f => f.coverage) && <span>{fileCount} of {review.files.length} {review.files.length === 1 ? "file" : "files"} approved</span>}
+                {gaps.length > 0 && <button type="button" onClick={onUncovered} data-show-uncovered data-banner="uncovered"
+                  className="rounded-sm font-medium text-warning outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+                  {gaps.length} {gaps.length === 1 ? "file" : "files"} with evidence gaps
+                </button>}
                 {review.privateRuntime && onActivity && <Button size="xs" variant="ghost" onClick={onActivity} data-writer-activity>
                   <Activity aria-hidden />{writer?.pending ? "Writer needs input" : writing ? "Writing…" : "Activity"}
                 </Button>}
               </div>
               {(review.chains.length > 0 || review.itemChains.length > 0) && <CommentCounts review={review} onComments={onComments} />}
-              {first && path && titles.has(first) && (
+              <ReviewIndex key={review.review.id} review={review} memory={memory} onItem={onItem}
+                onFile={path => onViewer(sourceLink(path, null))} />
+              {!settled && first && path && titles.has(first) && (
                 <div className="grid min-w-0 gap-1 wrap-anywhere">
                   <h2 className="text-base font-semibold">{read ? "Next in the reading order" : "Suggested starting point"}</h2>
                   <p className="max-w-sheet text-base/relaxed"><Prose text={path.why} /></p>
@@ -462,23 +500,22 @@ export function Overview({
             {review.chapters.map((c) => {
               const items = review.items.filter((i) => i.chapter === c.n);
               const ct = tallyOf(items);
-              const first = items.find(unreviewed) ?? items[0];
+              const first = (guided && reading?.ready ? items.find(i => unread(i.id)) : undefined) ?? items.find(unreviewed) ?? items[0];
               const body = (
                 <>
-                  <span className="text-xs text-fg-muted">
-                    Chapter {c.n}
-                    {c.ready ? "" : " · to come"}
+                  <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                    <span className="text-xs text-fg-muted tabular-nums">Chapter {c.n}{c.ready ? "" : " · to come"}</span>
+                    <span className="text-base font-semibold">{plainProse(c.title)}</span>
                   </span>
-                  <span className="text-base font-semibold">{plainProse(c.title)}</span>
                   <span className="text-sm text-fg-muted">
                     <Prose text={c.blurb} />
                   </span>
                   {c.ready && (
-                    <span className="mt-auto grid gap-1.5 pt-2">
+                    <span className="mt-auto grid gap-1.5">
                       {!guided && <Meter tally={ct} />}
                       <span className="text-xs text-fg-muted tabular-nums" data-chapter-count>
-                        {guided && reading?.ready && `${items.filter((entry) => reading.read.has(entry.id)).length} of ${items.length} read · `}
-                        {tallyCounts(ct, "changed").join(" · ")}
+                        {guided && reading?.ready && `${items.filter((entry) => reading.read.has(entry.id)).length} of ${items.length} seen · `}
+                        {review.privateRuntime ? `${ct.approved} of ${ct.total} approved${ct.stale ? " · " + ct.stale + " changed since approval" : ""}` : tallyCounts(ct, "changed").join(" · ")}
                         {/* The count comes from the diff, so a review git wasn't read for, a settled one included, has none to give. */}
                         {review.git.kind === "ok" ? ` · ${c.files} file${c.files === 1 ? "" : "s"}` : ""}
                       </span>
@@ -508,7 +545,6 @@ export function Overview({
         </section>
       )}
 
-      {review.privateRuntime && open.filter((thread) => thread.phase.kind === "start_failed").map(line)}
       {!review.privateRuntime && (open.length > 0 || past.length > 0) && (
         <Section
           heading={writerStarted ? "A thread was started to write this review" : "Threads"}
@@ -521,7 +557,7 @@ export function Overview({
         </Section>
       )}
 
-      {uncovered.length > 0 && review.items.length > 0 && (
+      {!guided && uncovered.length > 0 && review.items.length > 0 && (
         <Callout
           tone="warning"
           heading={`${uncovered.length} changed file${uncovered.length === 1 ? " isn't" : "s aren't"} covered by any item`}
@@ -544,7 +580,10 @@ export function Overview({
           <Button variant="outline" disabled={tightening || !!writing} onClick={sendTighten} data-send-tighten>Refine with the writer</Button>
         </details>
       )}
-      {tighten !== null && (!review.privateRuntime || !tighten.button) && (
+      {review.privateRuntime && tighten && !tighten.button && <p className="text-sm text-fg-muted" data-banner="tighten">
+        The writer is refining the review. Your decisions stay in place.
+      </p>}
+      {tighten !== null && !review.privateRuntime && (
         <div ref={tightenBanner} tabIndex={-1} className="rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring" data-banner="tighten" data-tighten={tighten.button ? "offered" : "working"}>
           <Callout
             tone="info"

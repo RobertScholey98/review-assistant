@@ -86,13 +86,22 @@ function Preview({ plan }: { plan: Plan }) {
           </div>
         </details>
         {pr && (
-          <details>
+          <details data-plan-checks>
             <summary className={disclosure}>PR checks and linked work</summary>
             <div className="grid gap-1 py-2">
               <p>Reported at <span className="font-mono">{tip.sha.slice(0, 8)}</span></p>
               {pr.checks === null ? "Checks unavailable" : pr.checks.length === 0 ? "No checks reported" : pr.checks.map((c, i) => <p key={i}>{c.name} · {c.state}</p>)}
               {pr.linkedWork.map((w) => <p key={w.id}>Linked work · {w.id}{w.title && ` · ${w.title}`}</p>)}
               <p>{pr.conversations === null ? "Conversations unavailable" : `Conversations · ${pr.conversations}`}</p>
+              {!!pr.verdicts?.length && (
+                <div className="mt-2 grid gap-1 text-xs text-fg-muted" data-pr-verdicts>
+                  <p className="font-medium text-fg">Reviews on the pull request</p>
+                  {pr.verdicts.map((v, i) => (
+                    <p key={i}>{v.who} · {v.verdict.replaceAll("-", " ")} · {v.current === null ? "revision unknown" :
+                      v.current ? "this revision" : "earlier revision"}</p>
+                  ))}
+                </div>
+              )}
             </div>
           </details>
         )}
@@ -101,7 +110,14 @@ function Preview({ plan }: { plan: Plan }) {
             <summary className={disclosure}>{pr ? "PR and commit claims" : "Commit claims"} · unverified</summary>
             {plan.claims.map((claim, i) => (
               <blockquote className="grid gap-1 py-2" key={i}>
-                <p className="text-xs font-medium text-fg-muted">{claim.from.replace("-", " ")}{claim.who && ` · ${claim.who}`}{claim.truncated && " · excerpt"}</p>
+                <p className="text-xs font-medium text-fg-muted">
+                  {claim.from.replace("-", " ")}{claim.who && ` · ${claim.who}`}{claim.byAuthor && " · PR author"}
+                  {claim.thread && " · " + (claim.thread === "wont-fix" ? "won’t fix" : claim.thread.replace("-", " "))}
+                  {claim.truncated && " · excerpt"}
+                </p>
+                {claim.at && <p className="text-xs text-fg-muted" data-claim-location>
+                  <span className="font-mono">{claim.at.path}{claim.at.line != null && "#" + claim.at.line}</span> · at time of comment
+                </p>}
                 <p className="whitespace-pre-wrap">{claim.text}</p>
               </blockquote>
             ))}

@@ -1,4 +1,5 @@
 /** Real app routes with a local stand-in for the provider. No installed runtime, account or network needed. */
+import { capturePrivate } from "./privateCapture.mjs";
 import { build } from "esbuild";
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { resolve, join } from "node:path";
@@ -70,12 +71,12 @@ export function diagnostics(page, folder, name) {
       await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
     });
     const file = name + "-" + n + ".png";
-    await page.screenshot({ path: join(folder, file), animations: "disabled" });
+    const masked = await capturePrivate(page, { path: join(folder, file) });
     const prefs = await page.evaluate(() => ({
       theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light",
       reduced: matchMedia("(prefers-reduced-motion: reduce)").matches,
     }));
-    files.push({ file, label, ...page.viewportSize(), ...prefs });
+    files.push({ file, masked, label, ...page.viewportSize(), ...prefs });
   };
   const check = (label, condition, observed) => {
     checks.push({ label, passed: !!condition, observed });

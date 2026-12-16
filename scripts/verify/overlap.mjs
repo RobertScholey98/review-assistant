@@ -1,0 +1,282 @@
+// A05. A local Git repository in an isolated private profile. Only the built browser and review CLI exercise decisions and storage.
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { mkdirSync, writeFileSync, chmodSync } from "node:fs";
+import { chromium } from "playwright";
+import {
+  runEnv,
+  git,
+  write,
+  readJson,
+  initRepo,
+  commit,
+  tempDir,
+  removeQuietly,
+  startHeadless,
+  uiClient,
+  cliJson,
+} from "../lib/harness.mjs";
+import { initFakeT3 } from "../../test/fake-t3/control.mjs";
+import { capturePrivate } from "../lib/privateCapture.mjs";
+const out = process.argv[2];
+if (out) mkdirSync(out, { recursive: true });
+const tmp = tempDir("review-overlap-");
+const home = join(tmp, "home"),
+  state = join(tmp, "t3-fake.json");
+mkdirSync(home);
+initFakeT3(state);
+const env = runEnv(home, state, { REVIEW_RUNTIME: "private", REVIEW_MODEL: "gpt-6.1-terra", REVIEW_EFFORT: "low" });
+const checks = [],
+  files = [],
+  errors = [];
+function check(name, observed, expected) {
+  const result = { name, observed, expected, passed: false };
+  checks.push(result);
+  assert.deepEqual(observed, expected, name);
+  result.passed = true;
+  console.log("OK", name);
+}
+let app, browser, page;
+const wait = (s) => page.locator(s).first().waitFor({ state: "visible" });
+const click = (s) => page.locator(s).first().click();
+const idle = () =>
+  page.evaluate(async () => {
+    await document.fonts.ready;
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  });
+async function shot(suffix, label) {
+  if (!out) return;
+  await idle();
+  const file = "overlap-" + suffix + ".png";
+  const viewport = page.viewportSize();
+  const masked = await capturePrivate(page, { path: join(out, file) });
+  files.push({ file, masked, label, ...viewport, viewport, theme: "light", reduced: true });
+}
+async function eventually(fn) {
+  const until = Date.now() + 7_000;
+  while (Date.now() < until) {
+    if (await fn()) return;
+    await new Promise((resolve) => setTimeout(resolve, 65));
+  }
+  throw Error("The decision didn't propagate.");
+}
+try {
+  const repo = initRepo(join(tmp, "dispatch"));
+  const target = "queue.ts";
+  const retry = (n) => "export const delaySeconds = " + n + ";";
+  const contents = (n, b) =>
+    [
+      retry(n),
+      "",
+      "export function nextAttempt(now: number) {",
+      "  return now + delaySeconds * 1000;",
+      "}",
+      "",
+      "export const maxAttempts = " + b + ";",
+      "",
+    ].join("\n");
+  write(repo, target, contents(60, 2));
+  write(repo, "obsolete.ts", "export const legacy = true;\n");
+  write(repo, "old.md", "How to restart a queued job\n");
+  write(repo, "check.sh", "echo previous\n");
+  git(repo, "config", "core.filemode", "true");
+  commit(repo, "Initial queue settings");
+  git(repo, "switch", "-qc", "retry-delay");
+  git(repo, "mv", "old.md", "queue.md");
+  git(repo, "rm", "-q", "obsolete.ts");
+  write(repo, target, contents(15, 3));
+  write(repo, "worker.ts", "export { nextAttempt } from './queue';\n");
+  write(repo, "icon.bin", Buffer.from([0, 1, 22, 255, 0, 3]));
+  write(repo, "check.sh", "echo today\n");
+  commit(repo, "Retry stalled jobs sooner");
+  app = await startHeadless(env);
+  const client = uiClient(app);
+  const call = (...args) => {
+    const { result } = cliJson(env, args, { cwd: repo });
+    if (!result.ok) throw Error(result.error.message);
+    return result.data;
+  };
+  const id = call("new", "--project", repo, "--title", "Queue retries", "--base", "main", "--tip", "retry-delay").review.id;
+  const copy = join(tmp, "copy");
+  call("pull", id, "--out", copy);
+  const meta = readJson(join(copy, "review.json"));
+  const one = { chapter: 1, visible: true, ruling: "not-ruled", partly: false, files: [target] };
+  const excerpt = { file: target, before: retry(60), after: retry(15) };
+  const items = {
+    "stalled-jobs": {
+      ...one,
+      title: "Retry a stalled job after 15 seconds",
+      summary: "The worker waits 15 seconds between attempts, down from one minute.",
+      excerpts: [{ ...excerpt, caption: "Resume a stalled job sooner." }],
+    },
+    "attempt-window": {
+      ...one,
+      title: "Shorten the gap between notifications",
+      open: ["Should notifications use the same delay as the worker?"],
+      summary:
+        "The next-attempt timestamp uses the same delay. A notification that shows this time will now offer an earlier retry.",
+      excerpts: [{ ...excerpt, caption: "Show the earlier retry time." }],
+    },
+  };
+  write(
+    copy,
+    "review.json",
+    JSON.stringify({
+      ...meta,
+      items: Object.keys(items),
+      chapters: [{ n: 1, title: "Retry timing", blurb: "One setting controls two decisions." }],
+    }),
+  );
+  for (const [slug, item] of Object.entries(items)) write(copy, "items/" + slug + "/item.json", JSON.stringify(item));
+  call("commit", id, "--from", copy, "--note", "Describe the shared queue delay");
+  const view = async () => await client.view(id);
+  const approvals = async () => (await view()).items.map((item) => item.approval.state);
+  const file = async (name) => (await view()).files.find((f) => f.path === name);
+  const coverage = async (name) => (await file(name)).coverage;
+  browser = await chromium.launch();
+  page = await browser.newPage({ viewport: { width: 1440, height: 920 }, reducedMotion: "reduce", colorScheme: "light" });
+  page.setDefaultTimeout(7_000);
+  page.on("pageerror", (e) => errors.push(e.name));
+  const open = async () => {
+    await page.goto(app.url);
+    await click('[data-review-card="' + id + '"] [data-card-open]');
+    await wait("[data-review-panel-head]");
+  };
+  await open();
+  await wait("[data-chapter-label],[data-path-group-label]");
+  if (!(await page.locator('[data-item-row="stalled-jobs"]').isVisible()))
+    await click("[data-chapter-label],[data-path-group-label]");
+  await click('[data-item-row="stalled-jobs"]');
+  await click("[data-guide-pin]");
+  await click("[data-diff-open]");
+  await wait('[data-approve-block="1"]');
+  const expand = async () => {
+    if (!(await page.locator('[data-block-item="attempt-window"]').isVisible()))
+      await click('[data-block="0"] button[aria-expanded=false]');
+    await wait('[data-block-item="attempt-window"]');
+  };
+  await expand();
+  check(
+    "Both items explain one edited block",
+    await page
+      .locator('[data-block="0"] [data-block-item]')
+      .evaluateAll((els) => els.map((e) => e.dataset.blockItem).sort()),
+    ["attempt-window", "stalled-jobs"],
+  );
+  await shot("first", "Two behaviours share one change, with the other block still unexplained");
+  const openQuestion = (await view()).items[1];
+  check("A question cannot be silently approved", !!openQuestion.reviewCheck?.questions.length, true);
+  await assert.rejects(() => client.act(id, { kind: "approve", item: openQuestion.id, expected: openQuestion.decisionToken }), /invalid_action/);
+  await click('[data-approve-item="attempt-window"]');
+  await wait("[data-decision-check]");
+  check("The open question is shown before approval", (await page.locator("[data-decision-check]").innerText()).includes("Should notifications"), true);
+  await shot("question", "Approval from a shared change still brings the writer’s question to the reviewer");
+  await click("[data-confirm-approval]");
+  await eventually(async () => (await approvals())[1] === "approved");
+  await wait('[data-approve-block="0"][aria-pressed=true]');
+  check("Approval through the annotation leaves its neighbour open", await approvals(), ["none", "approved"]);
+  check("Only the shared block is covered", (await coverage(target)).selection, [0]);
+  await expand();
+  await shot("second", "The second behaviour was approved at the shared change. The first remains open.");
+  await click('[data-approve-item="stalled-jobs"]');
+  await eventually(async () => (await approvals())[0] === "approved");
+  const covered = await coverage(target);
+  check(
+    "Overlapping ranges count once and leave the uncovered edit open",
+    [covered.approved, covered.covered, covered.total, covered.gaps],
+    [false, 1, 2, [1]],
+  );
+  await expand();
+  await shot("both", "Both items approved with one uncovered change");
+  await click("[data-sidebar-tab=files]");
+  for (const [name, kind, binary] of [
+    ["worker.ts", "added", false],
+    ["obsolete.ts", "deleted", false],
+    ["queue.md", "renamed", false],
+    ["icon.bin", "added", true],
+    ["check.sh", "modified", false],
+  ]) {
+    const key = binary ? "binary" : kind;
+    const before = await file(name);
+    check(
+      name + " is represented in the comparison",
+      [before.status, before.binary, before.coverage.approved],
+      [kind, binary, false],
+    );
+    await click('[data-tree-file="' + name + '"]');
+    await wait('[data-viewer-body][aria-label="' + name + '"]');
+    await wait("[data-approve-file][aria-pressed=false]");
+    await idle();
+    const summary = await page.locator("[data-viewer-body]").innerText();
+    check(name + " has inspectable code or a reason", summary.trim().length > 0, true);
+    await shot(key, "An explicit file decision is available for " + name + " (" + key + ")");
+    await click("[data-approve-file]");
+    await wait("[data-approve-file][aria-pressed=true]");
+    await eventually(async () => (await coverage(name)).approved);
+    check(name + " can be approved independently", await approvals(), ["approved", "approved"]);
+  }
+  write(repo, target, contents(10, 3));
+  chmodSync(join(repo, "check.sh"), 0o755);
+  commit(repo, "Move the delay and mark the check as executable");
+  await page.goto("about:blank");
+  await page.goto(app.url);
+  await wait("[data-review-card],[data-review-panel-head]");
+  if (await page.locator("[data-review-card]").count()) await click('[data-review-card="' + id + '"] [data-card-open]');
+  await wait("[data-review-panel-head]");
+  await eventually(async () => String(await approvals()) === "stale,stale");
+  check("A direct edit invalidates both overlapping behaviours", await approvals(), ["stale", "stale"]);
+  check("The unrelated file decision survives", (await coverage("worker.ts")).approved, true);
+  const mode = await coverage("check.sh");
+  check("A mode change reopens the file even when the blob is identical", [mode.approved, mode.changed], [false, true]);
+  await wait('[data-sidebar-tab="files"]');
+  if (!(await page.locator('[data-tree-file="check.sh"]').isVisible())) await click("[data-sidebar-tab=files]");
+  if (!(await page.locator('[data-viewer-body][aria-label="check.sh"]').isVisible()))
+    await click('[data-tree-file="check.sh"]');
+  await wait("[data-approve-file][aria-pressed=false]");
+  await shot("mode", "Executable bit changed. The file needs another decision.");
+  await click('[data-tree-file="queue.ts"]');
+  await wait('[data-viewer-body][aria-label="queue.ts"]');
+  await wait('[data-approve-block="0"][aria-pressed=false]');
+  const stale = (await view()).items[0];
+  const old = await client.call("GET", "/v1/ui/reviews/" + id + "/diff?path=queue.ts&context=file");
+  check("Previous links survive but cannot carry a decision", old.annotations.filter((a) => a.historical && !a.approved).length, 2);
+  await assert.rejects(() => client.act(id, { kind: "approve", item: stale.id, expected: stale.decisionToken }), /invalid_action/);
+  await click("[data-approve-again]");
+  await wait("[data-decision-check]");
+  await shot("changed", "The previous explanation needs a check against the exact new revision");
+  await click('[data-check-file="queue.ts"]');
+  check("Inspecting current code is not approval", await approvals(), ["stale", "stale"]);
+  await click("[data-approve-again]");
+  await click("[data-confirm-approval]");
+  await eventually(async () => (await approvals())[0] === "approved");
+  check("A fresh decision reopens no other behaviour and credits no obsolete excerpt", [await approvals(), (await coverage(target)).covered], [["approved", "stale"], 0]);
+  check("No renderer exceptions", errors, []);
+} catch (e) {
+  const message = String(e.message)
+    .replaceAll(tmp, "<fixture>")
+    .replace(/#ui=\S+/g, "[redacted]")
+    .slice(0, 660);
+  errors.push(message);
+  console.error(message);
+  process.exitCode = 1;
+  if (page) await shot("interrupted", "Last visible state when the exercise stopped").catch(() => {});
+} finally {
+  if (out)
+    writeFileSync(
+      join(out, "overlap.json"),
+      JSON.stringify(
+        {
+          checks,
+          files,
+          errors,
+          passed: errors.length === 0 && checks.length > 0 && checks.every((x) => x.passed),
+          fixture: "Real Git and decision service. Two items cite the same line. Private profile. No model use.",
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+  await browser?.close();
+  await app?.stop();
+  removeQuietly(tmp);
+}

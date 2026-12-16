@@ -3,6 +3,7 @@ import type { DiveN, ItemId, Result, ReviewId } from "../../src/core/types";
 import type { Api } from "../../src/renderer/api";
 import { commentDraftsOf } from "../../src/renderer/chainDrafts";
 import { draftsOf, setOpenDiveDraft } from "../../src/renderer/diveDrafts";
+import { draftsOf as sourceDrafts } from "../../src/renderer/inspection/draft";
 import { resumeDrafts } from "../../src/renderer/navigation/drafts";
 import { navigationStore, ReviewMemory, type Fields } from "../../src/renderer/navigation/storage";
 
@@ -138,4 +139,24 @@ describe("private draft recovery", () => {
     expect(draftsOf(other).size).toBe(0);
     next.close();
   });
+});
+
+it("restores unsent edits privately by path and never revives discarded or invalid drafts", () => {
+  const one = { original: "original", value: "replacement", revision: "a".repeat(64), fingerprint: "b".repeat(64), ending: "\r\n" };
+  const two = { ...one, fingerprint: "c".repeat(64), ending: "\n", value: "" };
+  const initial = new ReviewMemory({}, id, {}, vi.fn());
+  resumeDrafts(initial);
+  sourceDrafts(id).set("a.ts", one);
+  sourceDrafts(id).set("b.ts", two);
+  const written = structuredClone(initial.fields);
+  initial.close();
+  expect(sourceDrafts(id).size).toBe(0);
+  const memory = new ReviewMemory({}, id, { ...written, "sourceDraft/junk": ["other", one] }, vi.fn());
+  resumeDrafts(memory);
+  expect([...sourceDrafts(id)]).toEqual([["a.ts", one], ["b.ts", two]]);
+  expect(sourceDrafts(other).size).toBe(0);
+  sourceDrafts(id).delete("a.ts");
+  expect(memory.fields["sourceDraft/" + one.fingerprint]).toBeNull();
+  expect(memory.fields["sourceDraft/" + two.fingerprint]).toEqual(["b.ts", two]);
+  memory.close();
 });

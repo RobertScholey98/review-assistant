@@ -5,7 +5,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { LearnIntegration } from "../learning/integration";
 import { routeWords } from "../../core/learning/intent";
 import type { Access } from "../../core/learning/types";
-import type { ReviewView } from "../../core/types";
+import type { ChainView, ReviewView } from "../../core/types";
 import type { CommentIntent } from "./conversation";
 
 const choices = [
@@ -14,40 +14,43 @@ const choices = [
   { value: "change", label: "Change", hint: "Treat this comment as an explicit request to edit code" },
 ] as const;
 
-export function CommentActions({ review, access, select, text, followsReply, sending, send, id }: {
+export function CommentActions({ review, access, select, text, conversation, sending, send, id }: {
   review: ReviewView;
   access: Access;
   select: (value: Access) => void;
   text: string;
-  followsReply: boolean;
+  conversation?: Pick<ChainView, "entries">;
   sending: boolean;
   send: (intent: CommentIntent) => void;
   id: string;
 }) {
   const peer = review.ownership === "peer";
+  const followsReply = conversation?.entries.some((e) => e.kind === "reply");
   const route = routeWords(text, peer ? "read-only" : access, followsReply);
   const change = route.kind === "change";
   const pending = review.rounds.open.length > 0;
   const disabled = sending || !text.trim();
   const hint = peer ? "Private investigation only. You can preview feedback before copying it."
     : access === "read-only" ? "Read-only. No changes will be requested."
-    : change && followsReply ? "Sending shares this conversation with the agent making the fix." + (pending ? " Send changes includes the whole pending batch." : "")
-    : change ? pending ? "Other requests are pending. Send the batch from Send changes." : "Send now starts work. Add to pending waits for the next batch."
+    : change ? (conversation
+      ? "The agent making the fix will see this request, its source and all earlier messages here, including private answers. Notes and Learn stay private."
+      : pending ? "Add this change to the pending requests." : "Send now starts work. Add to pending saves the request for later.") +
+      (pending ? " Use Send changes to send all pending requests." : "")
     : !text.trim() ? "Questions stay read-only. Unclear requests get a clarification."
-    : route.kind === "clarify" ? "I’ll ask for clarification first. No changes will be made." : "Read-only answer · No code changes";
+    : route.kind === "clarify" ? "The assistant will ask what you mean before any change is requested." : "Read-only answer · No code changes";
   return (
     <div className="grid min-w-0 gap-2" data-private-comment={peer ? "read-only" : access} data-route={route.kind}>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         {peer ? <span className="flex items-center gap-1.5 text-xs text-fg-muted"><LockKeyhole className="size-3.5" />Read-only</span> :
-          <Segmented<Access> aria-label="Comment access" itemData="comment-access" fit="content" options={choices} value={access} onValueChange={select} />}
+          <div inert={sending} className="min-w-0 max-w-full"><Segmented<Access> fit="content" aria-label="Comment access" itemData="comment-access" options={choices} value={access} onValueChange={select} /></div>}
         <div className="ml-auto flex flex-wrap justify-end gap-1.5">
-          {change && <Button size="xs" disabled={disabled} onClick={() => send({ access, now: false })} data-add-pending>Add to pending</Button>}
-          <Button size="xs" variant="accent" disabled={disabled || (change && pending)} onClick={() => send({ access, now: change })} data-send-now>
+          {change && <Button size="xs" aria-describedby={id} aria-keyshortcuts="Control+Enter Meta+Enter" disabled={disabled} onClick={() => send({ access, now: false })} data-add-pending>Add to pending</Button>}
+          <Button size="xs" variant="accent" aria-describedby={id} aria-keyshortcuts={change ? undefined : "Control+Enter Meta+Enter"} disabled={disabled || (change && pending)} onClick={() => send({ access, now: change })} data-send-now>
             {sending ? "Sending…" : "Send now"}
           </Button>
         </div>
       </div>
-      <p id={id} className="text-xs text-fg-muted" data-comment-hint>{hint}</p>
+      <p id={id} role="status" className="text-xs text-fg-muted wrap-anywhere" data-comment-hint>{hint}</p>
     </div>
   );
 }

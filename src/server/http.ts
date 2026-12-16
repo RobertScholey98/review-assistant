@@ -73,6 +73,11 @@ const planRun = { plan: z.string().min(1).max(240), token: z.string().min(1).max
 const run = z.string().min(1).max(100);
 const verificationRequest = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("check") }),
+  z.strictObject({ kind: z.literal("require_tests"), plan: planRun.plan, required: z.boolean() }),
+  z.strictObject({
+    kind: z.literal("check_route"), run, route: z.string().min(1).max(4096),
+    params: z.record(z.string().regex(/^\w+$/).max(240), z.string().max(4096)).optional(),
+  }),
   z.strictObject({ kind: z.literal("run_tests"), ...planRun }),
   z.strictObject({ kind: z.literal("stop_tests"), run }),
   z.strictObject({ kind: z.literal("start_service"), ...planRun }),
@@ -82,13 +87,8 @@ const verificationRequest = z.discriminatedUnion("kind", [
 const chainN = zBranded(z.number(), parseChainN, "chain number");
 const reminder = z.strictObject({
   reason: z.enum(["ask", "waiting", "later", "feedback"]), text: z.string().trim().max(2000), chain: chainN.optional(),
-}).refine((value) => value.chain === undefined || value.reason === "feedback", "Only feedback can reference a conversation.");
-const workspaceMark = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("read"), item: itemId, value: z.boolean() }),
-  z.strictObject({ kind: z.literal("park"), item: itemId, value: z.boolean(), reminder: reminder.optional() }),
-  z.strictObject({ kind: z.literal("note"), item: itemId, value: z.string().max(16000) }),
-  z.strictObject({ kind: z.literal("file"), path: z.string().min(1).max(4096), fingerprint: z.string().regex(/^[a-f0-9]{64}$/), value: z.union([z.literal("all"), z.array(z.number().int().nonnegative()).max(50000)]) }),
-]);
+  seq: z.number().int().positive().optional(),
+}).refine(value => value.seq === undefined || value.chain !== undefined, "Select a conversation for this message.").refine((value) => value.chain === undefined || value.reason === "feedback" || value.reason === "waiting", "Only feedback or a wait can reference a conversation.");
 const blobHash = zBranded(z.string(), parseBlobHash, "image hash");
 const threadN = zBranded(z.number(), parseThreadN, "thread number");
 const diveN = zBranded(z.number(), parseDiveN, "dive number");
@@ -98,7 +98,7 @@ const coordinationAction = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("release_session"), operation: assignment, confirmedStopped: z.literal(true) }),
   z.strictObject({ kind: z.literal("check"), assignment }),
   z.strictObject({ kind: z.literal("cancel"), assignment }),
-  z.strictObject({ kind: z.enum(["retry", "restart"]), assignment, confirmedStopped: z.boolean().optional() }),
+  z.strictObject({ kind: z.enum(["retry", "restart"]), assignment, attempt: assignment.optional(), confirmedStopped: z.boolean().optional() }),
   z.strictObject({ kind: z.literal("account_for_edits"), hold: assignment, note: resolutionText }),
   z.strictObject({ kind: z.literal("acknowledge"), assignment, note: resolutionText }),
   z.strictObject({ kind: z.literal("resolve_conflict"), hold: assignment, resolution: z.discriminatedUnion("kind", [
@@ -169,6 +169,18 @@ const chainAnchor: z.ZodType<ChainAnchor> = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("review") }),
 ]);
 const seen = z.strictObject({ tip: historyRevision, base: historyRevision.nullable() }).optional();
+const workspaceMark = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("read"), item: itemId, value: z.boolean() }),
+  z.strictObject({ kind: z.literal("park"), item: itemId, value: z.boolean(), reminder: reminder.optional() }),
+  z.strictObject({
+    kind: z.literal("note"), item: itemId, value: z.string().max(16000), previous: z.string().max(16000).optional(),
+    notes: z.array(z.strictObject({
+      about: z.discriminatedUnion("kind", [inSection, inDiff, z.strictObject({ kind: z.literal("item"), item: itemId })]),
+      text: z.string().min(1).max(16000), seen,
+    })).max(250).optional(),
+  }),
+  z.strictObject({ kind: z.literal("file"), path: z.string().min(1).max(4096), fingerprint: z.string().regex(/^[a-f0-9]{64}$/), value: z.union([z.literal("all"), z.array(z.number().int().nonnegative()).max(50000)]) }),
+]);
 const chainFrom: z.ZodType<ChainFrom> = z.strictObject({ about: chainAnchor, text: z.string(), seen });
 const words = { text: z.string(), access: z.enum(["auto", "read-only", "change"]) };
 const conversation = z.union([
@@ -177,7 +189,7 @@ const conversation = z.union([
 ]);
 const learnStart = z.union([z.strictObject({ about: chainAnchor, seen }), z.strictObject({ dive: diveN })]);
 const learnAction: z.ZodType<import("../core/learning/types").LearnAction> = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("ask"), text: z.string(), quotes: z.array(z.strictObject({
+  z.strictObject({ kind: z.literal("ask"), text: z.string(), on: z.number().int().positive().optional(), quotes: z.array(z.strictObject({
     passage: z.custom<import("../core/learning/types").PassageId>((p) => typeof p === "string" && /^p\d+$/.test(p)), quote: z.string(), comment: z.string(),
   })).optional() }),
   z.strictObject({ kind: z.literal("rebuild") }),
@@ -191,7 +203,7 @@ const learnAction: z.ZodType<import("../core/learning/types").LearnAction> = z.d
 const clientKey = z.string().min(1).max(100);
 
 const ACTIONS: { readonly [K in UserAction["kind"]]: z.ZodType<Extract<UserAction, { kind: K }>> } = {
-  approve: z.strictObject({ kind: z.literal("approve"), item: itemId, expected: z.string().regex(/^[a-f0-9]{64}$/).optional() }),
+  approve: z.strictObject({ kind: z.literal("approve"), item: itemId, expected: z.string().regex(/^[a-f0-9]{64}$/).optional(), confirmed: z.string().regex(/^[a-f0-9]{64}$/).optional() }),
   unapprove: z.strictObject({ kind: z.literal("unapprove"), item: itemId, expected: z.string().regex(/^[a-f0-9]{64}$/).optional() }),
   retry_start: z.strictObject({ kind: z.literal("retry_start"), thread: threadN }),
   close_thread: z.strictObject({ kind: z.literal("close_thread"), thread: threadN }),
@@ -496,6 +508,13 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       },
     },
     { method: "GET", path: /^\/v1\/ui\/agent-defaults$/, auth: "ui", handle: async () => service.agentDefaults() },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/agent$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(z.strictObject({ token: sourceVersion, agent: agentOptionsShape, retry: z.boolean() }), body);
+        return parsed.ok ? service.changeAgent(id, parsed.data) : parsed;
+      }),
+    },
     {
       method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/verify$/, auth: "ui",
       handle: withReview(async (id, { body }) => {

@@ -1,13 +1,43 @@
 /**
- * One read-only run on the private provider: how it starts, when it is over, and what it said. Questions and Learn share
- * it. Every session here is started read-only with no worktree, so nothing it is told can make it write.
+ * One read-only run on the private provider: what it reads, how it starts, when it is over, and what it said. Questions
+ * and Learn share it. Every session here is started read-only with no worktree, in a copy of the committed files, so
+ * nothing it is told can make it write and nothing uncommitted can reach it.
  */
 import { QUIET_POLLS, runState } from "../machines";
 import type { ProjectRow } from "../store";
-import { reason, type ReviewSummary, type StartInput, type StartResult, type T3Reading, type ThreadId } from "../types";
-import type { FinalAnswer, PrivateRole, PrivateSessions, PrivateStart } from "./types";
+import { fail, reason, type ChainAnchor, type GitState, type ItemContent, type Result, type ReviewSummary, type StartInput, type StartResult, type T3Reading, type ThreadId } from "../types";
+import { pathsIn } from "./sourceRules";
+import type { Delivered, FinalAnswer, Origin, PrivateRole, PrivateSessions, PrivateStart, Source, SourceRequest } from "./types";
 
-type Starter = (review: ReviewSummary, project: ProjectRow, input: Omit<StartInput, "cwd">) => Promise<StartResult>;
+/** How a host starts a session. `cwd` is the host's to choose only where none is given, as a writer's is. */
+export type Starter = (review: ReviewSummary, project: ProjectRow, input: Omit<StartInput, "cwd"> & { readonly cwd?: string }) => Promise<StartResult>;
+
+const NO_SOURCE = "The app can't give a session the committed files, so nothing was asked. Restart Review Assistant and try again.";
+
+/** What a question is about, for the files it must be given. */
+export type Concern = {
+  readonly about: ChainAnchor;
+  readonly origin: Origin | null;
+  readonly item: ItemContent<unknown> | null;
+  /** Files known by their whole path, such as those a document cites. */
+  readonly files: readonly string[];
+  /** The words of the question and the conversation, which may name more. */
+  readonly words: readonly string[];
+  /** The commits earlier answers were given at, the newest first. */
+  readonly commits: readonly (string | null)[];
+};
+
+/** The committed files a session answers from. It fails with what to show the user, and then nothing may be started. */
+export async function sourceFor(sessions: PrivateSessions, project: ProjectRow, git: GitState, concern: Concern): Promise<Result<Source>> {
+  if (git.kind !== "ok") return fail("unavailable", git.reason);
+  if (sessions.source === undefined) return fail("unavailable", NO_SOURCE);
+  const { about, origin, item, files, words, commits } = concern;
+  const wanted = [...new Set([...(about.kind === "diff" ? [about.diff.file] : []), ...files, ...[...words, origin?.excerpt ?? ""].flatMap(pathsIn), ...(item?.files ?? [])])];
+  const earlier = [...new Set([origin?.tip ?? null, ...commits])].flatMap((commit) => (commit === null ? [] : [{ commit, paths: wanted }]));
+  const request: SourceRequest = { repo: project.repoPath, base: git.mergeBase, tip: git.tipSha, wanted, earlier };
+  return sessions.source(request).catch((e: unknown) => fail("unavailable", `The committed files couldn't be prepared: ${reason(e)}`));
+}
+export const deliveredOf = ({ tip, base, partial }: Source): Delivered => ({ tip, base, partial });
 
 export async function startReadOnly(
   sessions: PrivateSessions,
@@ -15,12 +45,13 @@ export async function startReadOnly(
   review: ReviewSummary,
   project: ProjectRow,
   role: PrivateRole,
+  source: Source,
   words: { readonly title: string; readonly message: string; readonly chain?: import("../types").ChainN; readonly learn?: number },
 ): Promise<StartResult> {
   const agent = sessions.agent(role, review.id);
   if (!agent.ok) return { kind: "failed", error: agent.error.message };
   const { title, message, ...origin } = words;
-  const input: PrivateStart = { title, message, source: { role, ...origin }, worktree: null, agent: { ...agent.data, access: "read-only" } };
+  const input: PrivateStart = { title, message, source: { role, ...origin }, cwd: source.cwd, worktree: null, agent: { ...agent.data, access: "read-only" } };
   return start(review, project, input).catch((e: unknown): StartResult => ({ kind: "failed", error: reason(e) }));
 }
 

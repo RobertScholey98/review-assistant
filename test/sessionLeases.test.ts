@@ -6,8 +6,9 @@ import { ReviewSessions } from "../src/core/bridge/registry";
 import { createTables } from "../src/core/coordination/schema";
 import { Reviews } from "../src/core/reviews";
 import { Store } from "../src/core/store";
-import { ok, type AgentChoice, type ProjectId, type Result, type ReviewId, type SendResult, type StartInput, type StartResult, type StatusResult, type ThreadId } from "../src/core/types";
-import type { RunAnswer } from "../src/core/bridge/session";
+import { fail, ok, type AgentChoice, type ProjectId, type Result, type ReviewId, type SendResult, type StartInput, type StartResult, type StatusResult, type ThreadId } from "../src/core/types";
+import type { RunAnswer, SessionControl } from "../src/core/bridge/session";
+import { QUIET_POLLS } from "../src/core/machines";
 import { FakeBridge } from "./fakeBridge";
 import { disposeTemps, git, makeRepo, tempDir, until, type TestRepo } from "./helpers";
 
@@ -42,7 +43,10 @@ class PrivateBridge extends FakeBridge {
     if (read?.kind === "ok" && read.status.activeRunId !== null) this.over.add(read.status.activeRunId);
     super.finish(thread, failed);
   }
+  /** What the runtime says of any run, in place of how it really came out. */
+  told: Result<RunAnswer | null> | null = null;
   async answer(_thread: ThreadId, run: string): Promise<Result<RunAnswer | null>> {
+    if (this.told !== null) return this.told;
     return ok(this.over.has(run) ? { kind: "text", text: "Done" } : null);
   }
 }
@@ -54,6 +58,7 @@ class App {
   readonly store: Store;
   readonly sessions: ReviewSessions;
   #closed = false;
+  agent: AgentChoice = ask;
 
   constructor(from?: App) {
     this.repo = from?.repo ?? makeRepo();
@@ -72,7 +77,7 @@ class App {
       this.store.insertReview({ id: R, projectId: project.id, title: "Review", base: "main", tip: "feature", createdAt: at, settledAt: null });
     }
     this.sessions = new ReviewSessions({
-      bridge: this.bridge, store: this.store, closed: () => this.#closed, changed: () => undefined, agent: () => ok(ask), at: () => new Date().toISOString(),
+      bridge: this.bridge, store: this.store, closed: () => this.#closed, changed: () => undefined, agent: () => ok(this.agent), at: () => new Date().toISOString(),
     });
     open.push(this);
   }
@@ -87,6 +92,8 @@ class App {
     if (done.kind !== "started") throw new Error(done.error);
     return done.thread;
   }
+  async poll(times: number) { for (let i = 0; i < times; i++) await this.sessions.poll(); }
+  row(thread: ThreadId) { return this.sessions.list(R).find((s) => s.key === this.sessions.key(R, thread))!; }
   send(thread: ThreadId) { return this.sessions.send(R, thread, "More"); }
   /** A fix queued for the same checkout, as a round's requests are. */
   queueFix() {
@@ -381,6 +388,182 @@ describe("a restart", () => {
   });
 });
 
+describe("a session that stopped without a result", () => {
+  const missing = fail("not_found", "This session has no such recent run.");
+  const release = (app: App) => app.sessions.release(app.lease!.holder.id);
+
+  it.each([
+    ["no longer knows the run", missing],
+    ["can't be asked", fail("unavailable", "Unable to read session activity.")],
+    ["says it is still under way", ok(null)],
+    ["may still carry it on", ok({ kind: "failed", error: "The agent failed before it answered.", mayResume: true } as const)],
+  ])("keeps its checkout and waits for the user when the runtime %s", async (_, told) => {
+    let app = new App();
+    const thread = await app.started();
+    app.bridge.finish(thread);
+    app.bridge.told = told;
+    await app.poll(QUIET_POLLS - 1);
+    expect([app.lease?.state, app.row(thread).status]).toEqual(["active", "running"]);
+    expect(await release(app)).toMatchObject({ ok: false, error: { code: "invalid_action" } });
+
+    await app.poll(1);
+    const stuck = () => {
+      expect(app.lease).toMatchObject({ state: "unknown", session: R });
+      expect(app.row(thread)).toMatchObject({ status: "unreachable", error: expect.stringContaining("release it in Status") });
+    };
+    stuck();
+    expect(failure(await app.start())).toContain("may still have a writer");
+    await app.poll(100);
+    app = app.restart();
+    await app.poll(QUIET_POLLS + 1);
+    stuck();
+
+    expect((await release(app)).ok).toBe(true);
+    expect(app.lease).toBeNull();
+    expect(app.row(thread)).toMatchObject({ status: "unknown" });
+    expect(app.row(thread).error).toBeUndefined();
+    expect((await app.start()).kind).toBe("started");
+  });
+
+  it("gives its checkout back by itself once its result is found", async () => {
+    const app = new App();
+    const thread = await app.started();
+    app.bridge.finish(thread);
+    app.bridge.told = missing;
+    await app.poll(QUIET_POLLS);
+    expect(app.lease?.state).toBe("unknown");
+    app.bridge.told = null;
+    await app.poll(2);
+    expect([app.lease, app.row(thread).status]).toEqual([null, "idle"]);
+  });
+
+  it("counts only readings in a row, and can't be released once it is at work again", async () => {
+    const app = new App();
+    const thread = await app.started();
+    const run = app.bridge.latest(thread)!;
+    app.bridge.finish(thread);
+    app.bridge.told = missing;
+    await app.poll(QUIET_POLLS - 1);
+    app.bridge.set(thread, { status: "running", activeRunId: run });
+    await app.poll(1);
+    app.bridge.set(thread, { status: "completed", activeRunId: null });
+    await app.poll(QUIET_POLLS - 1);
+    expect(app.lease?.state).toBe("active");
+    await app.poll(1);
+    const id = app.lease!.holder.id;
+    expect(app.lease?.state).toBe("unknown");
+    app.bridge.set(thread, { status: "running", activeRunId: "carried-on", latestRunId: "carried-on" });
+    expect(await app.sessions.release(id)).toMatchObject({ ok: false, error: { code: "invalid_action" } });
+    await app.poll(2);
+    expect([app.lease?.state, app.row(thread).status]).toEqual(["active", "running"]);
+  });
+
+  it("is told apart from a message that no run took", async () => {
+    const app = new App();
+    const thread = await app.started();
+    app.bridge.finish(thread);
+    await app.poll(1);
+    app.bridge.send = async () => ({ kind: "sent" });
+    expect((await app.send(thread)).kind).toBe("sent");
+    await app.poll(QUIET_POLLS);
+    expect(app.lease?.state).toBe("unknown");
+    expect(app.row(thread).error).toContain("took its last message");
+  });
+
+  it("holds nothing when it only reads, but says that its result is lost", async () => {
+    const app = new App();
+    const thread = await app.started("read-only");
+    app.bridge.finish(thread);
+    app.bridge.told = missing;
+    await app.poll(1);
+    expect(app.row(thread).status).toBe("idle");
+    expect(await app.sessions.result(R, thread)).toEqual({ kind: "failed", error: "The session stopped, and the runtime no longer has its answer. Ask again." });
+    expect(app.row(thread)).toMatchObject({ status: "unknown", error: expect.stringContaining("can't say how its last run ended") });
+    expect(app.lease).toBeNull();
+    app.bridge.told = null;
+    expect(await app.sessions.result(R, thread)).toEqual({ kind: "text", text: "Done" });
+    expect([app.row(thread).status, app.row(thread).error]).toEqual(["idle", undefined]);
+  });
+
+  it("isn't over while a restart may have handed its work to another run", async () => {
+    const app = new App();
+    const thread = await app.started("read-only");
+    app.bridge.set(thread, { status: "cancelled", activeRunId: null });
+    app.bridge.told = ok(null);
+    await app.poll(1);
+    expect(app.row(thread).status).toBe("running");
+    expect(await app.sessions.result(R, thread)).toBeNull();
+    app.bridge.told = ok({ kind: "failed", error: "The session ended before it answered." });
+    await app.poll(1);
+    expect(app.row(thread).status).toBe("cancelled");
+    app.bridge.told = missing;
+    expect((await app.send(thread)).kind).toBe("sent");
+    app.bridge.set(thread, { status: "failed", activeRunId: null });
+    await app.poll(QUIET_POLLS);
+    expect(app.row(thread)).toMatchObject({ status: "unknown", error: expect.stringContaining("can't say how") });
+  });
+});
+
+describe("controlling a session", () => {
+  it("follows the run that the answer to a question starts after the turn that asked has ended", async () => {
+    const app = new App();
+    const thread = await app.started();
+    const asked = app.bridge.latest(thread)!;
+    app.bridge.finish(thread);
+    app.bridge.set(thread, { pending: 1 });
+    await app.poll(QUIET_POLLS + 1);
+    expect([app.lease?.state, app.row(thread)]).toEqual(["active", expect.objectContaining({ status: "blocked", pending: 1 })]);
+    Object.assign(app.bridge, { control: async (_: ThreadId, input: SessionControl) => {
+      app.bridge.set(thread, { pending: 0, status: "running", activeRunId: "next", latestRunId: "next" });
+      return ok({ action: input.action, request: "q", status: "recorded" });
+    } });
+    const key = app.sessions.key(R, thread);
+    expect((await app.sessions.control(R, key, { action: "answer", request: "q", answers: { a: "Blue" } })).ok).toBe(true);
+    expect(app.bridge.over).toEqual(new Set([asked]));
+    // The first run's answer is known, and is not the end of the one at work.
+    app.bridge.set(thread, { status: "completed", activeRunId: null });
+    await app.poll(1);
+    expect(app.lease?.state).toBe("active");
+    app.bridge.over.add("next");
+    await app.poll(1);
+    expect([app.lease, app.row(thread).status]).toEqual([null, "idle"]);
+  });
+
+  it("stops the run that carried on after a restart", async () => {
+    const app = new App();
+    const thread = await app.started();
+    const run = app.bridge.latest(thread)!;
+    const stopped: SessionControl[] = [];
+    const entry = { reroutedTo: null, answer: null };
+    Object.assign(app.bridge, {
+      activity: async () => ok({ session: { runs: [{ id: "next", status: "running", ...entry }, { id: run, status: "cancelled", ...entry }] } }),
+      control: async (_: ThreadId, input: SessionControl) => { stopped.push(input); return ok({ action: "interrupt", run: "next", status: "stopped" }); },
+    });
+    await app.sessions.stop(R, thread);
+    expect(stopped).toEqual([{ action: "interrupt", run: "next" }]);
+  });
+});
+
+describe("a review whose agent changed", () => {
+  it.each([
+    ["provider", { provider: "claudeAgent" }], ["model", { model: "other" }], ["effort", { effort: "high" }], ["access", { access: "write" }],
+  ] as const)("sends nothing more to a session that may write with the old %s, and asks for a new one", async (_, change) => {
+    const app = new App();
+    const reader = await app.started("read-only");
+    const writer = await app.started();
+    app.bridge.finish(writer);
+    await app.poll(1);
+    app.agent = { ...ask, ...change };
+    expect(await app.send(writer)).toEqual({ kind: "gone", error: expect.stringContaining("changed since this session started") });
+    expect(await app.sessions.send(R, writer, "Fix it", { checkout: app.root })).toMatchObject({ kind: "gone" });
+    expect([app.bridge.sent, app.lease]).toEqual([[], null]);
+    expect((await app.send(reader)).kind).toBe("sent");
+    const { access: _access, ...unstated } = ask;
+    app.agent = unstated;
+    expect((await app.send(writer)).kind).toBe("sent");
+  });
+});
+
 describe("a session with no known checkout", () => {
   it("from an earlier version holds the tip's checkout while it works, and is sent nothing more", async () => {
     let app = new App();
@@ -465,6 +648,42 @@ describe("the whole service", () => {
       await service.idle();
       expect(bridge.started).toHaveLength(2);
       expect(good(await service.view(review)).coordination?.leases).toMatchObject([{ holder: { kind: "assignment" } }]);
+    } finally {
+      await service.close();
+    }
+  });
+
+  it("asks for attention when a writer's result is lost, and starts the next one once the user releases it", async () => {
+    const { repo } = new App();
+    const home = tempDir("review-receipt-service-");
+    const bridge = new PrivateBridge();
+    const service = Reviews.open({ dbPath: join(home, "reviews.db"), blobsDir: join(home, "images"), bridge, log: () => undefined });
+    const good = <T>(done: Result<T>): T => { if (!done.ok) throw new Error(JSON.stringify(done.error)); return done.data; };
+    try {
+      const { review } = good(await service.createReview({ path: repo.root, title: "Scratch", base: "main", tip: "feature", instructions: "" }));
+      await service.idle();
+      bridge.finish(bridge.started[0]!.thread);
+      bridge.told = fail("not_found", "This session has no such recent run.");
+      for (let i = 0; i < QUIET_POLLS; i++) await service.pollAsks();
+      const stuck = good(await service.view(review));
+      const held = stuck.coordination!.leases[0]!;
+      expect(held).toMatchObject({ session: review, state: "unknown" });
+      expect(stuck.attention).toContainEqual(expect.objectContaining({
+        id: "release/" + held.holder.id, title: "Check this session", detail: expect.stringContaining("release it in Status"),
+      }));
+      expect(stuck.attention?.filter(a => a.id.startsWith("session/"))).toEqual([]);
+      const action = { kind: "release_session", operation: held.holder.id, confirmedStopped: true } as const;
+      good(await service.coordinate(review, action));
+      const freed = good(await service.view(review));
+      expect([freed.coordination?.leases, (freed.attention ?? []).filter((a) => a.id.startsWith("session/"))]).toEqual([[], []]);
+      expect(await service.coordinate(review, action)).toMatchObject({ ok: false, error: { code: "not_found" } });
+      good(await service.startChain(review, { about: { kind: "review" }, text: "Rename the constant" }, "request"));
+      good(await service.act(review, { kind: "send_round" }));
+      await service.idle();
+      await service.pollRounds();
+      await service.idle();
+      expect(good(await service.view(review)).coordination?.leases).toMatchObject([{ holder: { kind: "assignment" } }]);
+      expect(bridge.started.length + bridge.sent.length).toBe(2);
     } finally {
       await service.close();
     }

@@ -1,0 +1,72 @@
+import { useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Callout } from "@/components/ui/callout";
+import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader } from "@/components/ui/dialog";
+import type { AgentSetup, ReviewView } from "../../core/types";
+import type { Api } from "../api";
+import { privateLabel } from "../navigation/copy";
+import { WriterFields } from "./WriterFields";
+import { writer } from "./choices";
+
+type Props = { api: Api; view: ReviewView; setup: AgentSetup; close: () => void; refresh: () => void };
+
+export function WriterSettings({ api, view, setup, close, refresh }: Props) {
+  const [opened] = useState(() => ({ token: setup.token, agent: view.agent }));
+  const [agent, choose] = useState(() => opened.agent ?? writer("codex"));
+  const [error, setError] = useState("");
+  const [working, setWorking] = useState(false);
+  const pending = useRef(false);
+  const ownership = view.ownership ?? "mine";
+  const access = ownership === "mine" && agent.access === "write" ? "write" : "ask";
+  const model = agent.model.trim();
+  const stale = setup.token !== opened.token;
+  const invalid = !/^[A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,99}$/.test(model);
+  const blocked = stale || !!setup.blocked || invalid;
+  const retry = setup.retry;
+  async function save(restart: boolean) {
+    if (pending.current || blocked || (restart && (!retry || retry.blocked))) return;
+    pending.current = true;
+    setError("");
+    setWorking(true);
+    try {
+      const result = await api.changeAgent(view.review.id, { token: opened.token, agent: { ...agent, access, model }, retry: restart });
+      if (result.ok) close();
+      else setError(result.error.message);
+    } catch {
+      setError("Couldn’t confirm the change. Check Activity before trying again.");
+    } finally {
+      pending.current = false;
+      setWorking(false);
+      refresh();
+    }
+  }
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open && !pending.current) close(); }}>
+      <DialogContent size="form" data-review-settings>
+        <DialogHeader heading={retry ? "Review writer" : "Provider for this review"} />
+        <DialogBody>
+          {retry && !stale && <Callout tone="warning" heading={retry.blocked ? "The writer can’t restart" : "No review items were published"}>
+            <span className="wrap-anywhere">{privateLabel(retry.blocked ?? retry.reason)}</span>
+          </Callout>}
+          <DialogDescription>
+            {retry && !retry.blocked ? "Restart with the original instructions and comparison. " : ""}
+            These settings apply to new sessions in this review. Previous sessions stay in Activity.
+          </DialogDescription>
+          <WriterFields scope="review" agent={agent} ownership={ownership} defaults={opened.agent}
+            choose={next => { setError(""); choose(next); }} />
+          {invalid && <p role="alert" className="text-sm text-danger">Enter a model name, such as {writer(agent.provider).model}.</p>}
+          {(stale || setup.blocked || error) && <Callout tone="danger" role="alert" heading="Check before saving">
+            {stale ? "The comparison or settings changed. Close this window and reopen the settings." : setup.blocked ?? privateLabel(error)}
+          </Callout>}
+        </DialogBody>
+        <DialogFooter>
+          <Button variant="ghost" disabled={working} onClick={close}>Cancel</Button>
+          <Button variant={retry && !retry.blocked ? "outline" : "accent"} disabled={blocked || working}
+            data-save-agent onClick={() => void save(false)}>{retry && !retry.blocked ? "Save only" : "Save"}</Button>
+          {retry && !retry.blocked && <Button variant="accent" disabled={blocked || working}
+            data-restart-writer onClick={() => void save(true)}>Save and restart writer</Button>}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

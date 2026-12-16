@@ -19,7 +19,7 @@ import { PlainSource } from "./inspection/PlainSource";
 import { visibleLine, type Positions } from "./inspection/position";
 import { usePresentation } from "./inspection/presentation";
 import { WorkingCopy, draftsOf } from "./inspection/WorkingCopy";
-import type { InspectionDiff, Layout } from "./inspection/model";
+import { metadataFor, type InspectionDiff, type Layout } from "./inspection/model";
 import type { PaneLimits } from "./hooks/use-pane-width";
 import { plainProse } from "../core/voice";
 import { BlobImage, Lines, Prose } from "./page";
@@ -191,7 +191,8 @@ export function Viewer({
   onDiffPrefs: (prefs: DiffPrefs) => void;
 }) {
   const [historical, setHistorical] = useState<string>();
-  const [editor, setEditor] = useState<{ path: string; line: number } | null>(null);
+  const [editor, setEditor] = useState<{ path: string; line: number; fingerprint: string } | null>(null);
+  const requestedInput = useRef<"find" | "jump" | null>(null);
   const pane = useRef<HTMLDivElement>(null);
   const strip = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -236,11 +237,19 @@ export function Viewer({
   useLayoutEffect(() => {
     setEditor(null);
     setCommitted(undefined);
+    requestedInput.current = null;
     if (path === null || !pane.current) return;
     if (!document.activeElement?.closest("textarea, input, [contenteditable=true], [role=dialog], [role=tab], [data-viewer-back], [data-viewer-forward]")) {
       pane.current.focus({ preventScroll: true });
     }
   }, [id, path, threadN, request, line]);
+  useLayoutEffect(() => {
+    // A compact diff must load full context before a find or line jump can take focus.
+    if (mode !== "plain" || !requestedInput.current || !result) return;
+    const input = pane.current?.querySelector<HTMLInputElement>(`[data-source-action="${requestedInput.current}"]`);
+    input?.focus({ preventScroll: true });
+    requestedInput.current = null;
+  }, [mode, result]);
   useEffect(() => {
     if (key === null || path === null || kept.current.has(key)) return;
     let live = true;
@@ -291,6 +300,7 @@ export function Viewer({
   let tools: ReactNode;
   let body: ReactNode;
   let fileNavigation: ReactNode;
+  let openPlain: (() => void) | undefined;
   if (state.kind === "shot") {
     const shots = item !== null && item.id === state.item ? item.content.shots : [];
     const shot = shots[state.index];
@@ -332,7 +342,7 @@ export function Viewer({
     const at = list.findIndex((f) => f.path === state.path);
     const change = list[at] ?? file ?? null;
     const diff = result?.ok ? result.diff : null;
-    const canRead = full && !!diff?.text && !change?.binary && change?.status !== "deleted";
+    const canRead = !!diff?.text && !change?.binary && change?.status !== "deleted";
     const plain = !!diff?.plain || (canRead && mode === "plain");
     const wrap = (
       <Tool label="Wrap lines" pressed={prefs.wrap} onClick={() => onDiffPrefs({ ...prefs, wrap: !prefs.wrap })} data-viewer-wrap>
@@ -340,21 +350,29 @@ export function Viewer({
       </Tool>
     );
     const togglePlain = () => {
-      choose(plain ? "file" : "plain", plain ? undefined : visibleLine(pane.current));
+      const back = previous && previous !== "plain" ? previous : "file";
+      choose(plain ? back : "plain", plain ? undefined : visibleLine(pane.current));
       pane.current?.focus({ preventScroll: true });
     };
+    const editable = state.thread === null && review.review.settledAt === null && review.ownership !== "peer";
+    const editing = editable && !focusLine && editor && (editor.path === state.path || editor.path === file?.path) ? editor : null;
+    const draft = draftsOf(id).has(diff?.path ?? state.path);
+    if (canRead && !plain && !editing) openPlain = togglePlain;
     const label = state.thread !== null ? `Thread ${state.thread} against ${review.review.tip}`
       : state.pinned ? "Pinned file" : at >= 0 ? `File ${at + 1} of ${list.length} in this item` : "Review file";
     eyebrow = (
       <span className="flex min-w-0 flex-wrap items-center gap-x-2">
         <span>{diff?.plain ? "Shared source · read only" : plain ? "Plain source" : label}</span>
+        {plain && state.thread === null && review.git.kind === "ok" && (
+          <span className="font-mono">Commit {(diff?.plain?.revision ?? review.git.tipSha).slice(0, 8)}</span>
+        )}
         {plain && !diff?.plain && (
           <Button size="xs" variant="ghost" data-viewer-plain onClick={togglePlain}>
             <ArrowLeft aria-hidden />Back to review
           </Button>
         )}
         {!plain && change !== null && <Lines change={change} />}
-        {committed && committed.path === state.path && state.thread === null && (
+        {committed && !editing && !draft && committed.path === state.path && state.thread === null && review.git.kind === "ok" && review.git.tipSha === committed.sha && (
           <span role="status" className="text-success">Committed locally · <span className="font-mono">{committed.sha.slice(0, 8)}</span></span>
         )}
       </span>
@@ -382,11 +400,7 @@ export function Viewer({
       </div>
     );
     const fingerprint = !plain && state.thread === null && review.review.settledAt === null ? diff?.fingerprint : undefined;
-    const draft = diff ? draftsOf(id).has(diff.path) : false;
-    const source = review.ownership !== "peer" && fingerprint && (draft || (diff?.text !== null && !change?.binary && change?.status !== "deleted"))
-      ? { api, fingerprint }
-      : null;
-    const editing = !focusLine && source && editor?.path === diff?.path && editor;
+    const canEdit = editable && (draft || canRead);
     tools = editing || plain || shared ? null : (
       <>
         <Segmented
@@ -415,7 +429,19 @@ export function Viewer({
       </>
     );
     body =
-      result === null ? (
+      editing ? (
+        <WorkingCopy
+          key={editing.path} id={id} path={editing.path} line={editing.line}
+          api={api} fingerprint={fingerprint ?? editing.fingerprint} wrap={prefs.wrap}
+          onClose={() => { setEditor(null); pane.current?.focus({ preventScroll: true }); }}
+          onSaved={(sha) => {
+            setCommitted({ path: state.path, sha });
+            setEditor((current) => current === editing ? null : current);
+            setAttempt((n) => n + 1);
+            onSaved?.();
+          }}
+        />
+      ) : result === null ? (
         <div className="grid gap-2 p-4" aria-busy data-diff-loading>
           {["w-2/3", "w-1/2", "w-3/4", "w-1/3", "w-2/3", "w-1/2"].map((w, i) => (
             <Skeleton key={i} className={cn("h-3.5", w)} />
@@ -436,34 +462,26 @@ export function Viewer({
         </Empty>
       ) : plain ? (
         <PlainSource
-          key={viewKey} text={result.diff.text} plain={result.diff.plain} wrap={prefs.wrap}
+          key={viewKey} path={result.diff.path} text={result.diff.text} plain={result.diff.plain} wrap={prefs.wrap}
           focusLine={focusLine ?? (!positions.current.has(positionKey) ? sourceLine : undefined)}
           positions={positions} positionKey={positionKey}
-        />
-      ) : editing && source ? (
-        <WorkingCopy
-          key={result.diff.path} id={id} path={result.diff.path} line={editing.line}
-          {...source} wrap={prefs.wrap}
-          onClose={() => { setEditor(null); pane.current?.focus({ preventScroll: true }); }}
-          onSaved={(sha) => {
-            setCommitted({ path: state.path, sha });
-            setEditor((current) => current === editing ? null : current);
-            setAttempt((n) => n + 1);
-            onSaved?.();
-          }}
         />
       ) : (
         // A selection belongs only to the recorded comparison, never the editable working copy.
         <div className="relative min-w-full" data-dive-surface data-dive-file={state.thread === null && item !== null && review.review.settledAt === null && result.diff.text !== null ? result.diff.path : undefined}>
           <FullFile
             key={viewKey} {...result.diff} fingerprint={fingerprint} focusBlock={result.diff.focusBlock ?? carry} focusLine={focusLine}
+            metadata={result.diff.metadata ?? metadataFor(change, file?.coverage)}
             retained={file?.fingerprint === fingerprint ? file?.coverage?.selection : undefined}
             changedSinceApproval={state.thread === null ? file?.coverage?.changed ?? result.diff.changedSinceApproval : false}
             layout={layout} reviewId={id} change={change} item={state.thread === null ? item : null}
             wrap={prefs.wrap} positions={positions} positionKey={positionKey}
             onItem={onItem} onApproveItem={onApproveItem}
             onCompare={state.thread === null ? () => setHistorical(result.diff.path) : undefined}
-            onEdit={source ? (line) => setEditor({ path: result.diff.path, line }) : undefined} draft={draft}
+            onEdit={canEdit && fingerprint ? (line) => {
+              setCommitted(undefined);
+              setEditor({ path: result.diff.path, line, fingerprint });
+            } : undefined} draft={draft}
           />
         </div>
       );
@@ -472,9 +490,18 @@ export function Viewer({
   return (
     <aside className={cn("relative flex min-h-0 min-w-0 shrink-0 flex-col border-border bg-card", stacked ? "flex-1 border-t" : "border-l")} style={{ width }} aria-label="Screenshot and diff panel" data-viewer={state.kind}
       onKeyDown={(event) => {
-        if (state.kind !== "diff" || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.defaultPrevented) return;
-        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        if (state.kind !== "diff" || event.defaultPrevented || event.shiftKey || event.nativeEvent.isComposing) return;
         if ((event.target as Element).closest("textarea,input,select,[contenteditable],[role=dialog],[data-dive-chat],[data-chain-box]")) return;
+        if (event.ctrlKey || event.metaKey) {
+          const key = event.key.toLowerCase();
+          if (!event.altKey && openPlain && (key === "f" || key === "g")) {
+            event.preventDefault();
+            requestedInput.current = key === "f" ? "find" : "jump";
+            openPlain();
+          }
+          return;
+        }
+        if (!event.altKey || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
         event.preventDefault();
         if (!event.repeat) onTabs(codeHistory(tabs, event.key === "ArrowLeft" ? -1 : 1));
       }}>

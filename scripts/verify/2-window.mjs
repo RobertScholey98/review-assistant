@@ -324,7 +324,8 @@ try {
   // The item's agent added three sections: a BeforeAfter, a Costs that names two of the three costs, and a Ruling. They
   // follow Needs you, and the costs the Costs leaves out stay in Also on file, in a row that is the section risk too.
   same(await sections(), ["summary", "why", "evidence", "shot", "shots", "steps", "files", "excerpts", "tests", "needs", "page:change", "risk", "ruling", "risk", "weigh", "threads"], "the item's sections, top to bottom");
-  same(await itemPage.locator("[data-section-heading]").allInnerTexts(), ["What it does", "Writer’s interpretation", "Evidence", "Needs you", "The dark theme", "What it costs", "What you ruled", "Further context", "Comments", "Threads"], "the item's blocks, top to bottom");
+  same(await itemPage.locator("[data-section-heading]").allInnerTexts(), ["What it does", "Why", "Evidence", "Needs you", "The dark theme", "What it costs", "What you ruled", "Further context", "Comments", "Threads"], "the item's blocks, top to bottom");
+  same(await itemPage.locator("section[data-why-source]").count(), 0, "legacy content with no source remains unattributed");
   if (!(await itemPage.locator("[data-item-summary]").innerText()).startsWith("On main the stylesheet had a variable per colour")) throw new Error(`the summary reads "${await itemPage.locator("[data-item-summary]").innerText()}"`);
   if (!(await itemPage.locator("[data-item-why]").innerText()).startsWith("The user ruled that the dark theme comes from the tokens")) throw new Error(`the why reads "${await itemPage.locator("[data-item-why]").innerText()}"`);
   await drawn('[data-item-page] [data-section="shot"] [data-shot="0"]', "the first screenshot pair");

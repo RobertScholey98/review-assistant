@@ -3,7 +3,7 @@ import type { ChainView, ItemId, ListedChain, ReviewView, WorkspaceMark } from "
 import type { Blocker, BlockerCode, OpenWork, Readiness, StaleReason, VerificationView } from "./types";
 
 export type ReadinessFacts = {
-  readonly review: Pick<ReviewView, "attention" | "git" | "items" | "files" | "threads" | "rounds" | "chains" | "itemChains" | "sync" | "tighten">;
+  readonly review: Pick<ReviewView, "attention" | "git" | "impacts" | "items" | "files" | "threads" | "rounds" | "chains" | "itemChains" | "sync" | "tighten">;
   readonly marks: readonly WorkspaceMark[];
   /** Null when the review has no checkout to verify in. */
   readonly verification: Pick<VerificationView, "target" | "checkout" | "planProblem" | "tests"> | null;
@@ -19,6 +19,7 @@ const STALE: Readonly<Record<StaleReason, string>> = {
   changed_during_run: "files that changed while they ran",
   unreadable: "a checkout that can't be read now",
 };
+export const staleWords = (stale: readonly StaleReason[]): string => stale.map((s) => STALE[s]).join(" and ");
 
 function decisions({ review, marks }: ReadinessFacts): Blocker[] {
   const blockers: Blocker[] = [];
@@ -31,9 +32,16 @@ function decisions({ review, marks }: ReadinessFacts): Blocker[] {
     if (mark.kind === "park") parked.set(mark.item, mark.value);
     if (mark.kind === "file" && mark.value === "all") whole.set(mark.path, mark.fingerprint);
   }
-  for (const { id, title, approval } of review.items) {
-    if (approval.state === "stale") blockers.push({ key: `item:${id}`, code: "item_changed", item: id, message: `"${title}" changed since it was approved.` });
-    if (approval.state === "none") blockers.push({ key: `item:${id}`, code: "item_unapproved", item: id, message: `"${title}" isn't approved.` });
+  for (const impact of review.impacts ?? []) {
+    blockers.push({ key: "impact:" + impact.key, code: "dependency_check", path: impact.path,
+      message: "Check how " + impact.path + " affects earlier approvals." });
+  }
+  for (const { id, title, approval, reviewCheck } of review.items) {
+    if (reviewCheck) {
+      const reason = reviewCheck.questions.length ? "has questions for you" : "needs you to check its latest code";
+      blockers.push({ key: "check:" + id, code: "item_check", item: id, message: "“" + title + "” " + reason + "." });
+    } else if (approval.state === "stale") blockers.push({ key: `item:${id}`, code: "item_changed", item: id, message: `"${title}" changed since it was approved.` });
+    else if (approval.state === "none") blockers.push({ key: `item:${id}`, code: "item_unapproved", item: id, message: `"${title}" isn't approved.` });
     if (parked.get(id) === true) blockers.push({ key: `park:${id}`, code: "item_parked", item: id, message: `"${title}" is parked.` });
   }
   for (const { path, fingerprint, coverage } of review.files) {
@@ -61,10 +69,17 @@ function conversation(chain: ChainView | ListedChain): Blocker[] {
 
 function openWork({ review, work = [] }: ReadinessFacts): Blocker[] {
   const round = (n: Blocker["round"], what: string, status: string): Blocker => ({ key: `round:${n}`, code: "round_open", round: n, message: `${what} ${n} isn't over: ${status}.` });
+  const covered = new Set(work.map(w => w.round).filter(n => n !== undefined));
+  const sameAction = (target: NonNullable<Blocker["target"]>) => work.some(({ target: t }) => {
+    if (!t || t.kind !== target.kind) return false;
+    if (t.kind === "session" && target.kind === "session") return t.key === target.key;
+    if (t.kind === "release" && target.kind === "release") return t.operation === target.operation;
+    return t.kind === "assignment" && target.kind === "assignment" && t.id === target.id;
+  });
   return [
     ...[...review.chains, ...review.itemChains].flatMap(conversation),
     // The open round needs no entry of its own: each of its requests is an open conversation above.
-    ...review.rounds.underway.map((r) => round(r.n, "Round", r.status.kind)),
+    ...review.rounds.underway.filter(r => !covered.has(r.n)).map((r) => round(r.n, "Round", r.status.kind)),
     ...(review.sync.round === null ? [] : [round(review.sync.round.n, "Sync round", review.sync.round.status.kind)]),
     ...(review.tighten === null ? [] : [round(review.tighten.n, "Tighten round", review.tighten.status.kind)]),
     ...review.threads.flatMap(({ n, title, phase, scope, work: branch }): Blocker[] => {
@@ -79,35 +94,48 @@ function openWork({ review, work = [] }: ReadinessFacts): Blocker[] {
       return why === null ? [] : [{ key: `thread:${n}`, code: "thread_open", thread: n, message: `Thread "${title}" ${why}.`, ...(scope.kind === "item" ? { item: scope.item } : {}) }];
     }),
     // Entries about changed code and tests restate what approvals and results say themselves.
-    ...(review.attention ?? []).filter((a) => a.kind !== "changed" && a.kind !== "test").map((a): Blocker => ({ key: `attention:${a.id}`, code: "attention", message: a.title, ...(a.item === undefined ? {} : { item: a.item }) })),
-    ...work.map((w): Blocker => ({ key: `work:${w.id}`, code: "work_open", message: w.title, ...(w.item === undefined ? {} : { item: w.item }) })),
+    ...(review.attention ?? []).filter((a) => a.kind !== "changed" && a.kind !== "test" && !(a.target && sameAction(a.target)))
+      .map((a): Blocker => ({ key: `attention:${a.id}`, code: "attention", message: a.title, item: a.item, target: a.target })),
+    ...work.map((w): Blocker => ({ key: `work:${w.id}`, code: "work_open", message: w.title, item: w.item, target: w.target })),
   ];
 }
 
+/**
+ * A required command must have passed on the very commit the review shows. Any other needn't run, but once it has, a
+ * run that is active, that didn't pass on this code, or whose failure nothing has answered since is a fact as well.
+ */
 function tests({ review, verification }: ReadinessFacts): Blocker[] {
   const one = (code: BlockerCode, message: string, plan?: string): Blocker => ({ key: plan === undefined ? "tests" : `tests:${plan}`, code, message, ...(plan === undefined ? {} : { plan }) });
   if (verification === null) return [one("tests_unavailable", "No checkout has the review's branch out, so its tests can't be checked.")];
-  const { checkout, target } = verification;
+  const { checkout, target, planProblem } = verification;
   if (checkout.kind === "unavailable") return [one("tests_unavailable", checkout.reason)];
-  const required = verification.tests.filter((t) => t.required);
-  if (required.length === 0) return [one("tests_missing", verification.planProblem ?? "The project offers no test command.")];
 
-  // An optional command needn't run, but a failure of it on this code is a fact like any other.
-  const failing = verification.tests.filter((t) => !t.required && t.offered && t.stale.length === 0 && t.run?.outcome === "failed");
-  return [...required, ...failing].flatMap(({ plan, run, stale }): Blocker[] => {
+  const missing = verification.tests.some((t) => t.required && t.offered) ? [] : [one("tests_missing", planProblem ?? "The project offers no test command.")];
+  return [...missing, ...verification.tests.flatMap(({ plan, offered, required, run, stale, failure }): Blocker[] => {
+    const elsewhere = run !== null && ([run.revision.head, target.head].some((head) => review.git.kind === "ok" && head !== review.git.tipSha) || checkout.reason !== null);
+    const moved = stale.length > 0 || elsewhere;
+    const unresolved = failure === null ? "" : `"${plan}" ${failure.outcome === "timed_out" ? "timed out" : "failed"} on ${failure.head.slice(0, 10)} and hasn't passed on a commit since.`;
+    if (run?.outcome === "running") return [one("tests_running", `"${plan}" is running.${moved ? " It started on other code, so this code needs a run of its own." : ""}`, plan)];
+    if (!offered) {
+      // With no usable manifest nothing is offered, which is said once above.
+      if (planProblem !== null || (!required && failure === null)) return [];
+      return [one("tests_missing", `${required ? `"${plan}" is required, but` : `${unresolved} Now`} the project no longer offers it. Restore the script, or say that it's no longer needed.`, plan)];
+    }
+    if (!required) {
+      if (run !== null && !moved && run.outcome !== "passed") return [one("tests_failed", run.detail ?? `"${plan}" didn't pass.`, plan)];
+      return failure === null ? [] : [one("tests_failed", `${unresolved} Run it again.`, plan)];
+    }
     if (run === null) return [one("tests_not_run", `"${plan}" hasn't run.`, plan)];
-    const elsewhere = [run.revision.head, target.head].some((head) => review.git.kind === "ok" && head !== review.git.tipSha) || checkout.reason !== null;
-    if (stale.length > 0 || elsewhere) return [one("tests_stale", `"${plan}" last ran on ${(stale.length > 0 ? stale : (["commit"] as const)).map((s) => STALE[s]).join(" and ")}.`, plan)];
-    if (run.outcome === "running") return [one("tests_running", `"${plan}" is running.`, plan)];
+    if (moved) return [one("tests_stale", `"${plan}" last ran on ${staleWords(stale.length > 0 ? stale : ["commit"])}.${failure === null ? "" : ` ${unresolved}`}`, plan)];
     if (run.outcome !== "passed") return [one("tests_failed", run.detail ?? `"${plan}" didn't pass.`, plan)];
     const { uncommitted } = run.revision;
     return uncommitted === 0 ? [] : [one("tests_uncommitted", `"${plan}" passed with ${uncommitted} uncommitted ${uncommitted === 1 ? "file" : "files"}, which the review doesn't show.`, plan)];
-  });
+  })];
 }
 
 /**
  * A review is ready when every current file and item is approved, nothing is parked, unresolved or underway, and the
- * tests passed on the commit it shows. Each fact that isn't so is a blocker of its own. Private notes and archiving
+ * required tests passed on the commit it shows. Each fact that isn't so is a blocker of its own. Private notes and archiving
  * play no part.
  */
 export function readiness(facts: ReadinessFacts): Readiness {

@@ -7,6 +7,8 @@ import { posix } from "node:path";
 import { z } from "zod";
 import { PLAN_INTRO, plainLines, quoteLines } from "../handoff";
 import { fail, ok, type Result } from "../types";
+import { CSHARP } from "./csharp";
+import { languagesOf, listed } from "./analysis";
 import type { ChosenChapter, Plan, PlanChoice, PlanClaim, PlanInput } from "./types";
 
 // ---- the HTTP bodies ----
@@ -67,7 +69,8 @@ export function checkChoice(plan: Plan, choice: PlanChoice): Result<PlanChoice> 
 // ---- the message ----
 
 /** The room each part of the message gets, in characters, so a change of any size leaves the writer its context for the code. */
-const ROOM = { files: 16_000, description: 4_000, commits: 2_500, others: 3_000 } as const;
+const ROOM = { files: 16_000, description: 4_000, commits: 4_000, work: 3_000, conversation: 7_000 } as const;
+const CHECKS_NAMED = 10;
 const ORDINARY_PATH = /^[\w./@()[\]+-]+$/;
 const shown = (path: string): string => (ORDINARY_PATH.test(path) ? path : JSON.stringify(path));
 
@@ -122,36 +125,70 @@ function fitting(lines: readonly string[], room: number, left: (n: number) => st
   return at < 0 ? [...lines] : [...lines.slice(0, at), left(lines.length - at)];
 }
 
+/** Shares `room` out so what needs little gets all it needs, and what is left goes to the rest in equal parts. */
+function shares(needs: readonly number[], room: number): number[] {
+  const given = needs.map(() => 0);
+  let left = room;
+  [...needs.keys()].sort((a, b) => needs[a]! - needs[b]!).forEach((at, done) => {
+    given[at] = Math.min(needs[at]!, Math.floor(left / (needs.length - done)));
+    left -= given[at]!;
+  });
+  return given;
+}
+
 function chapterLines(plan: Plan, chapters: readonly Placed[]): string[] {
   const changed = plan.files.map((f) => f.path);
-  let room: number = ROOM.files;
+  const entries = chapters.map((chapter) => fileSummary(chapter.files, changed).map((line) => `   - ${line}`));
+  const room = shares(entries.map((lines) => lines.reduce((n, line) => n + line.length + 1, 0)), ROOM.files);
   return chapters.flatMap((chapter, i) => {
-    const files = fitting(fileSummary(chapter.files, changed).map((line) => `   - ${line}`), room, (n) => `   - and ${plural(n, "more entry", "more entries")}, which \`git diff --name-only\` lists`);
-    room = Math.max(0, room - files.join("\n").length);
+    const lines = entries[i] ?? [];
+    const files = fitting(lines, room[i] ?? 0, (n) => `   - and ${plural(n, "more entry", "more entries")}${n === lines.length ? "" : ", in path order after these"}. \`git diff --name-only ${plan.mergeBase} ${plan.tip.sha}\` lists every changed file`);
     return [`${i + 1}. ${plainLines(chapter.title).join(" ")} (${plural(chapter.files.length, "file")})`, ...(chapter.note === null ? [] : plainLines(chapter.note).map((line) => `   The reviewer says: ${line}`)), ...files];
   });
 }
 
-/** Other people's words, each under who said them. The room is shared out so one long thread can't push the rest out. */
+/** Someone else's name for something, on one line and in quotes. */
+const quoted = (name: string): string => JSON.stringify(plainLines(name).join(" "));
+
+/** Other people's words, each under who said them. Each claim gets its share of the room, so one long thread can't push the rest out. */
 function claimLines(plan: Plan): string[] {
   const part = (claims: readonly PlanClaim[], room: number, head: (claim: PlanClaim) => string): string[] => {
-    const lines = claims.flatMap((claim) => [head(claim), ...quoteLines(claim.text), ...(claim.truncated ? ["> (cut short)"] : [])]);
-    return fitting(lines, room, (n) => `> (${plural(n, "more line")} left out)`);
+    const shareOf = shares(claims.map((claim) => claim.text.length), room);
+    return claims.flatMap((claim, i) => {
+      // A few words of each say more than most of one, so even a crowded room leaves every claim a line.
+      const max = Math.max(160, shareOf[i] ?? 0);
+      const cut = claim.text.length > max;
+      return [head(claim), ...quoteLines(cut ? claim.text.slice(0, max) : claim.text), ...(cut || claim.truncated ? [`> (cut short${claim.url === null ? "" : `, whole at ${claim.url}`})`] : [])];
+    });
   };
-  const who = (claim: PlanClaim): string => (claim.who === null ? "someone" : JSON.stringify(claim.who));
+  const who = (claim: PlanClaim): string => (claim.who === null ? "someone" : quoted(claim.who));
   const of = (from: PlanClaim["from"]): PlanClaim[] => plan.claims.filter((claim) => claim.from === from);
+  const stands = { open: "thread still open", outdated: "thread still open, on lines that changed since", resolved: "thread resolved", "wont-fix": "thread closed as won't fix", "by-design": "thread closed as by design" } as const;
+  const place = (claim: PlanClaim): string => (claim.at === undefined ? "" : ` on ${quoted(claim.at.path)}${claim.at.line === null ? "" : ` line ${claim.at.line}`}`);
   return [
     ...part(of("description"), ROOM.description, (claim) => `The pull request's description, by ${who(claim)}:`),
+    ...part(of("linked-work"), ROOM.work, () => "Linked work:"),
+    ...part(of("conversation"), ROOM.conversation, (claim) => `A comment by ${who(claim)}${claim.byAuthor === true ? ", the pull request's author," : ""}${place(claim)}${claim.thread === undefined ? "" : ` (${stands[claim.thread]})`}:`),
     ...part(of("commit"), ROOM.commits, (claim) => `A commit by ${who(claim)}:`),
-    ...part([...of("linked-work"), ...of("conversation")], ROOM.others, (claim) => (claim.from === "linked-work" ? "Linked work:" : `A comment by ${who(claim)}:`)),
   ];
 }
 
-function sourceLine(plan: Plan): string[] {
+function sourceLines(plan: Plan): string[] {
   const { source } = plan;
   if (source.kind === "local") return [];
-  const checks = source.checks === null ? "Its checks couldn't be read." : source.checks.length === 0 ? "It has no checks." : `Its checks at the tip: ${(["passed", "failed", "pending", "other"] as const).flatMap((state) => { const n = source.checks?.filter((c) => c.state === state).length ?? 0; return n === 0 ? [] : [`${n} ${state}`]; }).join(", ")}.`;
-  return [`Pull request: ${source.url} (${source.state}). ${checks}`];
+  const states = (["passed", "failed", "pending", "other"] as const).map((state) => ({ state, checks: source.checks?.filter((c) => c.state === state) ?? [] }));
+  const checks = source.checks === null ? "Its checks couldn't be read." : source.checks.length === 0 ? "It reports no checks." : `Its checks at the tip: ${states.flatMap(({ state, checks: { length } }) => (length === 0 ? [] : [`${length} ${state}`])).join(", ")}.`;
+  const named = states.flatMap(({ state, checks: some }) => (state === "other" || some.length === 0 ? [] : [`  ${state}: ${listed(some.map((c) => quoted(c.name)), CHECKS_NAMED)}`]));
+  const quotes = plan.claims.filter((claim) => claim.from === "conversation").length;
+  const comments = source.conversations === null ? ["Its conversations couldn't be read, so don't write that there were none."] : source.conversations > quotes ? [`It has ${plural(source.conversations, "comment")}, and ${quotes} are quoted below.`] : [];
+  const said = { approved: "approved it", "changes-requested": "asked for changes", "waiting-for-author": "is waiting for its author" } as const;
+  const verdicts = (source.verdicts ?? []).map((v) => `${quoted(v.who)} ${said[v.verdict]}${v.current === false ? " on an earlier commit" : ""}`);
+  return [
+    `Pull request: ${source.url} (${source.state}). ${checks}`,
+    ...named,
+    ...comments,
+    ...(verdicts.length === 0 ? [] : [`On its own page, ${listed(verdicts, 8)}. That settles nothing in this review.`]),
+  ];
 }
 
 /** How much to write, which follows the change's size and never the number of sections a template has. */
@@ -160,6 +197,20 @@ function scaleLine(plan: Plan): string {
   if (n <= 6) return "This is a small change. One chapter and one or two items can be the whole review. Leave out every field that would only repeat the summary.";
   if (n <= 60) return "Write and commit one chapter at a time.";
   return `${n} files is more than one read. Read the shared code and one typical file first, then work through one chapter at a time: read its diffs, write its items, commit, and move on. The review is usable from the first commit, so commit early.`;
+}
+
+/** What only some changes need said, each tied to what in the plan calls for it. */
+function particularLines(plan: Plan): string[] {
+  const languages = languagesOf(plan.files.map((f) => f.path));
+  const generated = plan.chapters.some((chapter) => chapter.key === "build:generated");
+  const moved = plan.facts.some((fact) => /^(?:left|package):/.test(fact.id));
+  return [
+    ...(moved ? ["- Files that make the same move still differ. Compare each with the typical one, and lead its item with what is different: a default, a validation, an error path, a lifetime or a setting that didn't come across. Where nothing differs, say so in a sentence."] : []),
+    ...(languages.length > 1 ? [`- The change is in ${listed(languages, 8)}. Where one side calls, stores or names what the other defines, such as an endpoint, a message or a column, put both sides in one item and check that they agree.`] : []),
+    ...(generated ? ["- One item can hold every generated file. Say what they are generated from and whether they match it."] : []),
+    ...(plan.claims.some((claim) => claim.from === "conversation") ? ["- Where a comment explains or settles a choice, check it against the tip, then name who said it in the item's why. Put an open thread in an item's `open` only if the code at the tip still leaves it open."] : []),
+    ...(plan.source.kind === "pull-request" && plan.claims.some((claim) => claim.from !== "commit") ? ["- Use whySource pull-request for a reason in the PR description or discussion and linked-work for a reason in a linked issue or work item. Identify the speaker or issue in why. Keep any inference separate."] : []),
+  ];
 }
 
 /**
@@ -181,14 +232,14 @@ export function generationMessage(plan: Plan, choice: PlanChoice): string {
   const open = answers.filter((a) => a.answer === "");
   const asked = plainLines(choice.instructions ?? "");
   const claims = claimLines(plan);
-  const shared = plan.shared.map((dep) => `- ${shown(dep.path)}: ${dep.state}, ${dep.state === "removed" ? "was imported" : "imported"} by ${plural(dep.consumers.length, "changed file")}`);
+  const shared = plan.shared.map((dep) => `- ${shown(dep.path)}: ${dep.state}, ${dep.state === "removed" ? "was " : ""}${CSHARP.test(dep.path) ? "used" : "imported"} by ${plural(dep.consumers.length, "changed file")}`);
   const facts = plan.facts.filter((fact) => !fact.id.startsWith("shared:")).map((fact) => `- ${fact.text}`);
 
   return [
     PLAN_INTRO,
     `Repository: ${JSON.stringify(plan.project.name)} at ${JSON.stringify(plan.project.path)}`,
     `Comparison: ${plan.base.ref} at ${plan.base.sha} to ${plan.tip.ref} at ${plan.tip.sha}, from their merge base ${plan.mergeBase}. ${plural(plan.files.length, "file")}, ${plural(plan.commits, "commit")}, +${plan.totals.added} -${plan.totals.removed}.`,
-    ...sourceLine(plan),
+    ...sourceLines(plan),
     ...((plan.tipCheckout ?? plan.checkout).uncommitted.clean ? [] : ["The checkout has uncommitted work that is not part of this review. Leave it alone, and read the tip's files with `git show` where the two differ."]),
 
     ...(asked.length === 0 ? [] : ["", "The reviewer asks, in their own words:", ...asked.map((line) => `  ${line}`)]),
@@ -211,9 +262,11 @@ export function generationMessage(plan: Plan, choice: PlanChoice): string {
     "How to write it:",
     "- Write the whole review yourself in this thread, and start no subagent, delegate or background agent for any part of it.",
     `- ${scaleLine(plan)}`,
+    ...particularLines(plan),
     "- Cover every changed file and every separate behaviour in it. A file that follows a shared pattern still needs its own excerpt, and its own words wherever it differs. Explaining the pattern covers none of the files that use it.",
     "- Quote both sides of a change as the merge base and the tip have them, so the app can match each excerpt to its lines.",
     "- Say whose words give a reason. Call a reason you worked out from the code an inference, and say so when the code fits more than one. Where nothing explains a change, write that plainly and ask.",
+    "- If an item has a why, mark its source with whySource. Use commit, reviewer, handoff, pull-request, linked-work, inference or unknown as supported by the evidence. Use reviewer only for an actual answer. Link overview cautions to the relevant item IDs in guide.attentionItems.",
     "- Say a test ran only if you ran it on this tip or a check above did. Add a cost, a benefit or a concern only when the code shows one. A chapter with none is a good result.",
     "- Change no code. Finish when `review context` lists no uncovered file.",
   ].join("\n");

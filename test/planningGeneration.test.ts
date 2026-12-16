@@ -247,6 +247,20 @@ describe("the guide and the route in a working copy", () => {
   };
   const review = { id: ID, projectId: "p_000000000000", title: "T", base: "main", tip: "x", createdAt: "", settledAt: null } as never;
 
+  it("round-trips the source of a reason and checks links from overview cautions", () => {
+    const guide = { purpose: "Keep drafts.", attention: "One screen differs.", attentionItems: ["a-item", "a-item"] };
+    const first = value({ guide }, { why: "A reviewer requested this.", whySource: "reviewer" });
+    expect(first.guide?.attentionItems).toEqual(["a-item"]);
+    expect(guideIssues(first.guide!, new Set(), new Set())).toMatchObject([{ pointer: "/guide/attentionItems/0", severity: "error" }]);
+    const pulled = emitWorkingCopy({ review, chapters: first.chapters, order: first.order, path: null, pr: null, guide: first.guide, items: first.items });
+    const result = parseWorkingCopy(pulled, ID);
+    if (!result.ok) throw new Error(JSON.stringify(result.issues));
+    expect(result.value.items[0]?.content.whySource).toBe("reviewer");
+    expect(result.value.items[0]?.hash).toBe(first.items[0]?.hash);
+    expect(parse({}, { whySource: "reviewer" }).ok).toBe(false);
+    expect(parse({}, { why: "Uncertain.", whySource: "guaranteed" }).ok).toBe(false);
+  });
+
   it("leaves an item with no route, and a review with no guide, exactly as they were", () => {
     const plain = value({});
     expect(plain.guide).toBeNull();

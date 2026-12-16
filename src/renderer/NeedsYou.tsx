@@ -267,13 +267,14 @@ export function NeedsYou({
 
   const status = STATUS[item.status];
   const chapter = review.chapters.find((ch) => ch.n === c.chapter);
+  const chapterName = chapter ? plainProse(chapter.title) : `Chapter ${c.chapter}`;
   const chip = needsChip(questions, dismissed);
   const itemBar = (
-    <div role="region" aria-label="This item" className="@container flex min-w-0 items-center gap-2 py-2" data-item-bar>
-      {/* The place line's parts sit in the bar's own row. The place and Back give way as the bar narrows, and the status tag
-          and Needs you always show whole. */}
+    <div role="region" aria-label="This item" className="@container flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 py-2" data-item-bar>
       <p className="contents" data-item-place>
-        <Truncate className="min-w-0 text-xs font-semibold text-accent">{chapter ? plainProse(chapter.title) : `Chapter ${c.chapter}`}</Truncate>
+        <Hint label={chapterName} side="bottom" align="start">
+          <Truncate className="text-xs font-semibold text-accent">{chapterName}</Truncate>
+        </Hint>
         <span className="shrink-0 text-xs text-fg-muted">{`·  Item ${position + 1} of ${review.items.length}`}</span>
         {item.status !== "none" && <Tag tone={status.tone} data-status={item.status}>
           {STATUS_LABEL[item.status]}

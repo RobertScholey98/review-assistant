@@ -55,8 +55,17 @@ export type PlanCheckout = {
 
 export type Provider = "github" | "azure-devops";
 
-export type LinkedWork = { readonly id: string; readonly title: string | null; readonly url: string | null };
+/** `kind` and `state` are the provider's own words for it, such as `Bug` and `Active`. */
+export type LinkedWork = { readonly id: string; readonly title: string | null; readonly url: string | null; readonly kind?: string | null; readonly state?: string | null };
 export type SourceCheck = { readonly name: string; readonly state: "passed" | "failed" | "pending" | "other"; readonly url: string | null };
+
+/** What someone decided about the pull request on its own page. It is never a verdict of this review. */
+export type SourceVerdict = {
+  readonly who: string;
+  readonly verdict: "approved" | "changes-requested" | "waiting-for-author";
+  /** Whether it was given on the tip being compared. Null when the provider doesn't say. */
+  readonly current: boolean | null;
+};
 
 export type PlanSource =
   | { readonly kind: "local" }
@@ -77,7 +86,9 @@ export type PlanSource =
       readonly linkedWork: readonly LinkedWork[];
       /** Null when the provider's tool doesn't give them, which is not the same as none. They ran on the PR's tip. */
       readonly checks: readonly SourceCheck[] | null;
+      /** Every comment the provider has. `claims` quotes the ones that fit. */
       readonly conversations: number | null;
+      readonly verdicts?: readonly SourceVerdict[];
     };
 
 /** Something git establishes about this comparison, with the commit and the files that show it. */
@@ -87,6 +98,11 @@ export type PlanFact = {
   readonly evidence: { readonly sha: string; readonly paths: readonly string[]; readonly total: number };
 };
 
+/** Where a comment was left. The line is of the file as it was then, so it can be off at the tip. */
+export type CommentPlace = { readonly path: string; readonly line: number | null };
+/** How a thread stands on its page. `outdated` is open, on lines that have changed since. */
+export type ThreadState = "open" | "outdated" | "resolved" | "wont-fix" | "by-design";
+
 /** Someone's words about the change, which nobody has checked against the code. */
 export type PlanClaim = {
   readonly from: "description" | "commit" | "linked-work" | "conversation";
@@ -94,9 +110,13 @@ export type PlanClaim = {
   readonly text: string;
   readonly url: string | null;
   readonly truncated: boolean;
+  readonly at?: CommentPlace;
+  readonly thread?: ThreadState;
+  /** The pull request's own author said it, which is where a decision about the change is usually explained. */
+  readonly byAuthor?: boolean;
 };
 
-/** Code several changed files import, which is worth explaining once. */
+/** Code several changed files import or, in C#, name a type of, which is worth explaining once. */
 export type SharedDependency = {
   readonly path: string;
   readonly state: "introduced" | "modified" | "existing" | "removed";
@@ -192,6 +212,19 @@ export type PlanChoice =
 /** A pull request as its URL names it. `repository` is compared with the local remotes before any tool is run. */
 export type PullRequestLocator = { readonly provider: Provider; readonly url: string; readonly repository: string; readonly number: number };
 
+export type SourceComment = {
+  readonly who: string | null;
+  readonly text: string;
+  readonly url: string | null;
+  /** When it was written, in ISO 8601 and UTC. */
+  readonly time?: string | null;
+  /** Comments with the same one answer each other, oldest first. A comment with none stands alone. */
+  readonly threadId?: string;
+  readonly at?: CommentPlace;
+  readonly state?: ThreadState;
+  readonly byAuthor?: boolean;
+};
+
 export type PullRequestDetails = {
   readonly repository: string;
   readonly number: number;
@@ -202,9 +235,16 @@ export type PullRequestDetails = {
   readonly base: { readonly branch: string; readonly sha: string };
   readonly tip: { readonly branch: string; readonly sha: string };
   readonly fork: boolean;
-  readonly linkedWork: readonly LinkedWork[];
+  readonly linkedWork: readonly (LinkedWork & { readonly description?: string | null })[];
   readonly checks: readonly SourceCheck[] | null;
-  readonly conversations: readonly { readonly who: string | null; readonly text: string; readonly url: string | null }[] | null;
+  readonly conversations: readonly SourceComment[] | null;
+  /** Comments the provider counted and didn't give. */
+  readonly moreComments?: number;
+  readonly verdicts?: readonly SourceVerdict[];
+  /** What couldn't be read besides a null field, as it would follow "The pull request's". */
+  readonly unread?: readonly string[];
+  /** The provider's own ids, for the adapter's `context` alone. */
+  readonly ids?: Readonly<Record<string, string>>;
 };
 
 export type HostTool = "gh" | "az";
@@ -221,6 +261,11 @@ export interface SourceAdapter {
   /** The repository a git remote names, in the same form as `PullRequestLocator.repository`, or null. */
   repositoryOf(remoteUrl: string): string | null;
   read(pr: PullRequestLocator, run: RunHostTool): Promise<Result<PullRequestDetails>>;
+  /**
+   * What takes further questions to learn. It is asked once the repository matches and both commits are here, so a
+   * refused comparison costs one question. It can't fail: what it doesn't learn stays null or goes in `unread`.
+   */
+  context?(pr: PullRequestLocator, details: PullRequestDetails, run: RunHostTool): Promise<PullRequestDetails>;
   /** A fetch the user can run for a tip this clone lacks, as the refspec's source. */
   tipRefspec(pr: PullRequestLocator, details: PullRequestDetails): string | null;
 }
@@ -248,6 +293,7 @@ export type ReviewGuide = {
   readonly purpose: string;
   readonly approach?: string;
   readonly attention?: string;
+  readonly attentionItems?: readonly ItemId[];
   readonly explainers?: readonly GuideExplainer[];
 };
 

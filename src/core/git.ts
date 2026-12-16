@@ -100,18 +100,24 @@ function parseNumstat(out: string): Map<string, { added: number; removed: number
   return stats;
 }
 
-/** `--name-status -z`: `M\0path\0`, or for a rename `R100\0old\0new\0`. */
-function parseNameStatus(out: string): Map<string, FileStatus> {
+/** --raw -z has a mode pair and a status, followed by one or two unescaped paths. */
+function parseRawStatus(out: string) {
   const parts = out.split("\0");
-  const statuses = new Map<string, FileStatus>();
+  const statuses = new Map<string, Pick<FileChange, "status" | "oldMode" | "newMode">>();
   for (let i = 0; i < parts.length; i += 1) {
     const code = parts[i] ?? "";
     if (code === "") continue;
-    const letter = code[0] ?? "M";
+    const [old, next, , , state] = code.slice(1).split(" ");
+    if (!code.startsWith(":") || !old || !next || !state) throw new Error("Git returned an incomplete file change.");
+    const letter = state[0]!;
     const renamed = letter === "R" || letter === "C";
     const path = parts[i + (renamed ? 2 : 1)] ?? "";
     i += renamed ? 2 : 1;
-    if (path !== "") statuses.set(path, STATUS[letter] ?? "modified");
+    const special = [old, next].some((mode) => mode !== "000000" && mode !== "100644");
+    if (path !== "") statuses.set(path, {
+      status: STATUS[letter] ?? "modified",
+      ...(special && { oldMode: old === "000000" ? null : old, newMode: next === "000000" ? null : next }),
+    });
   }
   return statuses;
 }
@@ -217,12 +223,16 @@ export class Git {
     return memo(this.#changes, key, async () => {
       const [numstat, nameStatus] = await Promise.all([
         run(repo, ["diff", "--numstat", "-z", "-M", from, to]),
-        run(repo, ["diff", "--name-status", "-z", "-M", from, to]),
+        run(repo, ["diff", "--raw", "-z", "-M", from, to, "--"]),
       ]);
       if (numstat.code !== 0 || nameStatus.code !== 0) throw new Error(firstLine(numstat.stderr || nameStatus.stderr) || "git diff failed");
-      const statuses = parseNameStatus(nameStatus.stdout);
+      const statuses = parseRawStatus(nameStatus.stdout);
       return [...parseNumstat(numstat.stdout)]
-        .map(([path, s]): FileChange => ({ path, added: s.added, removed: s.removed, status: statuses.get(path) ?? "modified", binary: s.binary, from: s.from }))
+        .map(([path, s]): FileChange => {
+          const details = statuses.get(path);
+          if (!details) throw new Error("Git omitted the file type for a change. Please refresh the comparison.");
+          return { path, added: s.added, removed: s.removed, ...details, binary: s.binary, from: s.from };
+        })
         .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
     });
   }

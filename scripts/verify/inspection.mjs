@@ -1,4 +1,5 @@
 /** Offline regression for the built editor, dependency decisions and history. Optional output folder for screenshots. */
+import { capturePrivate } from "../lib/privateCapture.mjs";
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -37,8 +38,8 @@ const shot = async (name, label) => {
     await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
   });
   const file = "inspect-" + name + ".png";
-  await page.screenshot({ path: join(output, file), animations: "disabled" });
-  files.push({ file, label, ...page.viewportSize(), theme: "light", reduced: true });
+  const masked = await capturePrivate(page, { path: join(output, file) });
+  files.push({ file, masked, label, ...page.viewportSize(), theme: "light", reduced: true });
 };
 
 function prepare() {
@@ -50,6 +51,8 @@ function prepare() {
     "  return value > 0 && value <= maximumInterval;", "}", "",
   ].join("\n");
   write(repo, path, body(900));
+  write(repo, "src/shared.ts", 'export { validateInterval } from "./validation";\n');
+  write(repo, "tsconfig.json", JSON.stringify({ compilerOptions: { paths: { "@fleet/*": ["./src/*"] } } }));
   write(repo, "package.json", JSON.stringify({ private: true, scripts: { test: "node verify.cjs" } }));
   write(repo, "verify.cjs", "require('assert').match(require('fs').readFileSync('src/validation.ts', 'utf8'), /maximumInterval = [0-9]+;/);\n");
   commit(repo, "Define the validation interval");
@@ -57,7 +60,7 @@ function prepare() {
   write(repo, path, body(300));
   const consumers = ["telematics", "diagnostics", "trips"];
   const fields = (slug) => "src/" + slug + ".ts";
-  const contents = (slug) => 'import { validateInterval } from "./validation";\nexport const save' + slug + ' = (n: number) => validateInterval(n);\n';
+  const contents = (slug) => 'import React from "react";\nimport { validateInterval } from "@fleet/shared";\nexport const save' + slug + ' = (n: number) => validateInterval(n);\n';
   for (const slug of consumers) write(repo, fields(slug), contents(slug));
   const original = commit(repo, "Validate intervals across vehicle forms");
   const cli = (...args) => {
@@ -130,6 +133,10 @@ try {
   await click("[data-impact]");
   await wait("[data-impact-decisions]");
   check("One group identifies three importers", (await ui.view(id)).impacts.map((i) => i.groups.map((g) => g.items.length)), [[3]]);
+  check("The impact follows the alias and re-export, with no unrelated React label",
+    [(await find("[data-impact-decisions]").innerText()).includes("validateInterval"),
+      (await find("[data-impact-decisions]").innerText()).includes("React"),
+      (await find("[data-impact-via]").innerText()).includes("src/shared.ts")], [true, false, true]);
   await find("[data-impact-decisions]").getByText("Check the trips interval", { exact: true }).click();
   await shot("03", "Reopen only Trips and retain the other approvals");
   await click("[data-impact-apply]");
@@ -176,13 +183,70 @@ try {
   await stage(120);
   const before = head();
   write(repo, path, body(360));
+  const requested = page.waitForRequest((r) => r.url().endsWith("/source/commit"));
   const refusal = await save();
+  const draft = (await requested).postDataJSON();
   check("Concurrent uncommitted work survives a refused editor save", [refusal.ok, head(), read()], [false, before, body(360)]);
   await wait("[data-working-copy] [role=alert]");
   await shot("08", "External edits are protected and my unsaved draft is retained");
   const competing = commit(repo, "A second writer raises the threshold to 360");
-  const refusedAgain = await save();
-  check("A newer commit cannot be overwritten", [refusedAgain.ok, head(), read()], [false, competing, body(360)]);
+  await click("[data-compare-source]");
+  await wait("[data-source-comparison]");
+  const comparison = await find("[data-source-comparison]").textContent();
+  check("A fresh comparison keeps both the current code and the draft", ["360", "120"].map((v) => comparison.includes(v)), [true, true]);
+  check("Saving is disabled until the conflict is resolved", await page.locator("[data-commit-source]:enabled").count(), 0);
+  await shot("09", "Compare the newer commit and the unsaved draft without overwriting either");
+  // Even replaying the exact old save outside the disabled control must fail.
+  await assert.rejects(() => ui.call("POST", base + "/source/commit", draft), /invalid_action/);
+  check("A newer commit cannot be overwritten", [head(), read()], [competing, body(360)]);
+  // A new desktop window gets a fresh UI bootstrap. Reloading the stripped URL has no credential.
+  await page.goto("about:blank");
+  await page.goto(server.url);
+  await click('[data-review-card="' + id + '"] [data-card-open]');
+  await wait("[data-edit-source]");
+  check("The restored source offers the correct draft", (await find("[data-edit-source]").innerText()).trim(), "Resume draft");
+  await click("[data-edit-source]");
+  await wait("[data-working-copy] [role=alert]");
+  check("The exact draft and current checkout survive reload", [await find("[data-working-copy] textarea").inputValue(), head(), read()], [body(120), competing, body(360)]);
+  await shot("10", "The unsaved code is restored after reloading and remains separate from the newer commit");
+  await click("[data-compare-source]");
+  await click("[data-start-recovery]");
+  await wait("[data-recover-draft]");
+  check("A real overlap starts with no winner", await find("[data-preview-recovery]").isDisabled(), true);
+  await click("[data-start-from-draft]");
+  await find("[data-recovery-text]").fill("export const maximumInterval = 180;\n");
+  await shot("11", "Both writers changed the same line. The reviewer chooses a third value.");
+  await click("[data-preview-recovery]");
+  await wait("[data-source-preview]");
+  check("Reconciliation previews against the latest source without writing", [head(), read()], [competing, body(360)]);
+  await click("[data-undo-recovery]");
+  await wait("[data-source-comparison]");
+  check("Undo restores the original draft", (await find("[data-source-comparison]").textContent()).includes("120"), true);
+  await click("[data-start-recovery]");
+  await click("[data-start-from-draft]");
+  await find("[data-recovery-text]").fill("export const maximumInterval = 180;\n");
+  await click("[data-preview-recovery]");
+  const merged = await save();
+  check("A fresh save preserves the competing commit and records the reviewer’s choice", [merged.ok, git(repo, "rev-parse", "HEAD^"), read()], [true, competing, body(180)]);
+  const known = head();
+  write(repo, "src/palette.ts", "export const blue = '#058';\n");
+  const later = commit(repo, "Add the Fleet palette");
+  await ui.act(id, { kind: "check" });
+  await click("[data-file-history]");
+  await wait("[data-history-body]");
+  await choose(known);
+  await click("[data-history-preview]");
+  await wait("[data-revert-keeps]");
+  await click("[data-revert-keeps] summary");
+  check("Independent later work is identified before a whole-fix revert", [
+    (await find("[data-revert-keeps]").innerText()).includes("Add the Fleet palette"), head(), read()], [true, later, body(180)]);
+  await shot("12", "The palette is independent of the editor fix. The preview keeps its later commit.");
+  await click("[data-history-revert]");
+  await find("[data-history]").waitFor({ state: "hidden" });
+  check("Reversing an earlier fix leaves the intervening commit and tree intact", [
+    git(repo, "rev-parse", "HEAD^"), read(), git(repo, "show", "HEAD:src/palette.ts"),
+    git(repo, "diff", "--name-only", later, "HEAD"), git(repo, "status", "--porcelain"),
+  ], [later, body(360), "export const blue = '#058';", path, ""]);
   check("Renderer exceptions", errors, []);
 } catch (error) {
   await shot("failure", "Inspection failure").catch(() => {});

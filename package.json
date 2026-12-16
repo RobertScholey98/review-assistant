@@ -24,11 +24,13 @@
     "verify:private": "esbuild scripts/verify/private-runtime.ts --platform=node --bundle --format=esm --outfile=dist/verify-private.mjs && node dist/verify-private.mjs",
     "verify:1": "node scripts/verify/1-cli.mjs",
     "verify:2": "node scripts/verify/2-window.mjs",
+    "verify:overlap": "node scripts/verify/overlap.mjs",
     "verify:migration": "node scripts/verify/migration.mjs",
     "verify:learning": "node scripts/verify/learning.mjs",
     "verify:restore": "node scripts/verify/restore.mjs",
     "verify:orchestration": "node scripts/verify/orchestration.mjs",
     "verify:provider-window": "esbuild scripts/verify/provider-window.ts --platform=node --packages=external --bundle --format=esm --outfile=dist/verify-provider-window.mjs && node dist/verify-provider-window.mjs",
+    "verify:writer-recovery": "node scripts/verify/writer-recovery.mjs",
     "verify:providers": "esbuild scripts/verify/provider-control.ts --platform=node --bundle --format=esm --outfile=dist/verify-provider.mjs && node dist/verify-provider.mjs",
     "verify:verification": "node scripts/verify/verification.mjs",
     "verify:inspection": "node scripts/verify/inspection.mjs",
@@ -38,6 +40,7 @@
     "dist": "node scripts/build.mjs && electron-builder"
   },
   "dependencies": {
+    "@babel/parser": "7.29.13",
     "electron-updater": "6.8.10",
     "zod": "4.6.7"
   },
@@ -53,6 +56,8 @@
     "electron": "44.10.2",
     "electron-builder": "26.18.1",
     "esbuild": "0.28.2",
+    "highlight.js": "11.13.0",
+    "lowlight": "3.3.0",
     "lucide-react": "0.564.0",
     "playwright": "1.64.1",
     "react": "19.3.1",

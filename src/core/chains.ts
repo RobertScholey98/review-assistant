@@ -142,11 +142,16 @@ export class Chains {
    * Every chain about an item as the Comments page lists it, by number, picked from `rows`, every chain of the review.
    * A chain whose item was removed is listed too, and says so. Each state is read as `views` reads it.
    */
-  listed(rows: readonly ChainRow[], rounds: ReadonlyMap<RoundN, RoundStatus>, ask: (chain: ChainRow) => AskStatus | null, items: ReadonlyMap<ItemId, ItemContent<unknown>>): ListedChain[] {
+  listed(rows: readonly ChainRow[], rounds: ReadonlyMap<RoundN, RoundStatus>, ask: (chain: ChainRow) => ChainView["ask"], items: ReadonlyMap<ItemId, ItemContent<unknown>>): ListedChain[] {
     return rows.flatMap((chain): ListedChain[] => {
       const { n, anchor, facts, goneAt } = chain;
       if (anchor.kind === "review") return [];
-      return [{ n, anchor, state: stateOf(facts, roundOf(chain, rounds)?.status ?? null, ask(chain)), entries: facts.entries, gone: goneAt !== null, sectionHeading: anchorHeading(anchor, chainItem(chain, items)) }];
+      const asked = ask(chain);
+      return [{
+        n, anchor, state: stateOf(facts, roundOf(chain, rounds)?.status ?? null, asked?.status ?? null),
+        entries: facts.entries, gone: goneAt !== null, sectionHeading: anchorHeading(anchor, chainItem(chain, items)),
+        ...(asked?.answers ? { ask: asked } : {}),
+      }];
     });
   }
 

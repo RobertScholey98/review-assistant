@@ -237,7 +237,7 @@ describe("inspecting a pull request", () => {
     expect(plan.source).toMatchObject({ kind: "pull-request", provider: "github", url: GITHUB_URL, repository: "acme/fleet", remote: "upstream", state: "open", author: "sam", conversations: 1, linkedWork: [{ id: "#7" }] });
     expect(plan.source.kind === "pull-request" && plan.source.checks?.map((c) => c.state)).toEqual(["passed", "pending", "failed"]);
     expect(plan.claims.map((c) => [c.from, c.who])).toEqual([["description", "sam"], ["linked-work", null], ["conversation", "kim"], ["commit", "Test"]]);
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(2);
     expect(calls[0]?.args.slice(0, 4)).toEqual(["pr", "view", GITHUB_URL, "--json"]);
     expect(JSON.stringify(plan)).not.toContain("sekret");
     expect(snapshot(repo.root)).toBe(before);
@@ -332,7 +332,7 @@ describe("inspecting a pull request", () => {
     const { statusCheckRollup: _checks, comments: _comments, reviews: _reviews, closingIssuesReferences: _issues, ...core } = githubAnswer(repo, { state: "MERGED" });
     const { run, calls } = answering("refused", core);
     const plan = data(await inspectPlan({ path: repo.root, url: GITHUB_URL }, { runTool: run }));
-    expect(calls).toHaveLength(2);
+    expect(calls.map((call) => call.args[0])).toEqual(["pr", "pr", "api"]);
     expect(plan.source).toMatchObject({ checks: null, conversations: null, state: "merged" });
     expect(plan.notes.map((n) => n.code)).toEqual(expect.arrayContaining(["source_incomplete", "pull_request_not_open"]));
     expect(generationMessage(plan, { kind: "skip" })).toContain("Its checks couldn't be read.");

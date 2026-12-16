@@ -31,7 +31,13 @@ export function resolveRoute(origin: string, route: string, params: Readonly<Rec
     const value = Object.hasOwn(params, name) ? (params[name] ?? "") : "";
     // An empty or dotted value would move the link to another route.
     if (value === "" || value === "." || value === "..") missing.push(name);
-    return encodeURIComponent(value);
+    try {
+      return encodeURIComponent(value);
+    } catch {
+      // Half of a surrogate pair has no address.
+      missing.push(name);
+      return segment;
+    }
   });
   if (missing.length > 0) return { kind: "needs", params: [...new Set(missing)] };
 

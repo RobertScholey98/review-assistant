@@ -69,10 +69,12 @@ export function prepare(temp) {
 // The actual host tool runner resolves these executables on its isolated PATH.
 // Accept only a read of this fixture. No shell command uses the arguments as code.
 export function providers(bin, { base, tip }) {
-  const mock = (name, args, response) => {
+  const mock = (name, args, response, more = []) => {
+    const cases = [[args, response], ...more].map(([test, value]) =>
+      test + ") printf '%s\\n' '" + JSON.stringify(value).replaceAll("'", "'\\''") + "' ;;").join("\n  ");
     writeFileSync(join(bin, name), `#!/bin/sh
 case "$*" in
-  ${args}) printf '%s\\n' '${JSON.stringify(response)}' ;;
+  ${cases}
   *) exit 1 ;;
 esac
 `, { mode: 0o755 });
@@ -81,12 +83,25 @@ esac
     number: 12, url: GITHUB + "/pull/12", title: "Synthetic GitHub migration", body: "Move settings to one form.",
     state: "OPEN", baseRefName: "main", baseRefOid: base, headRefName: BRANCH, headRefOid: tip, isCrossRepository: false,
     statusCheckRollup: [{ name: "Synthetic unit check", status: "COMPLETED", conclusion: "SUCCESS" }],
-    closingIssuesReferences: [{ number: 7, title: "Settings forms" }], comments: [], reviews: [],
-  });
+    author: { login: "sam" }, closingIssuesReferences: [{ number: 7, title: "Settings forms", url: GITHUB + "/issues/7" }], comments: [],
+    reviews: [{ author: { login: "kim" }, state: "CHANGES_REQUESTED", commit: { oid: base }, body: "Keep the previous offline mode." }],
+  }, [['"api graphql --hostname github.com "*', { data: { repository: { pullRequest: {
+    closingIssuesReferences: { nodes: [{ number: 7, title: "Settings forms", state: "OPEN", body: "Allow offline edits.", url: GITHUB + "/issues/7" }] },
+    reviewThreads: { totalCount: 1, nodes: [{ id: "offline", isResolved: false, path: OFFLINE, line: 2,
+      comments: { totalCount: 1, nodes: [{ author: { login: "sam" }, body: "Workshop keeps its local draft while offline." }] } }] },
+  } } } }]]);
   mock("az", '"repos pr show --id 34 --organization https://dev.azure.com/synthetic --detect false --output json"', {
     pullRequestId: 34, title: "Synthetic Azure migration", description: "Move settings to one form.", status: "active", isDraft: true,
     sourceRefName: "refs/heads/" + BRANCH, targetRefName: "refs/heads/main",
     lastMergeSourceCommit: { commitId: tip }, lastMergeTargetCommit: { commitId: base },
     repository: { name: "fleet", project: { name: "Demo" } }, workItemRefs: [{ id: "88" }],
-  });
+    createdBy: { id: "sam", displayName: "Sam" }, reviewers: [{ id: "kim", displayName: "Kim", vote: -5 }],
+  }, [
+    ['"devops invoke --area git --resource pullRequestThreads "*', { count: 1, value: [
+      { id: 901, status: "active", threadContext: { filePath: "/" + OFFLINE, rightFileStart: { line: 2, offset: 1 } },
+        comments: [{ id: 1, author: { id: "sam", displayName: "Sam" }, content: "Workshop keeps its local draft while offline.", commentType: "text" }] },
+    ] }],
+    ['"repos pr work-item list --id 34 "*', [{ id: 88, fields: { "System.Title": "Offline support", "System.Description": "<p>Allow offline edits.</p>" } }]],
+    // A restricted policies endpoint must not throw away accessible comments or linked work.
+  ]);
 }

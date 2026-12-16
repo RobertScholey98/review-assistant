@@ -15,6 +15,7 @@ import type { PageShift } from "./chainPage";
 import { commentOnWhole } from "./Chains";
 import { CommentsPage } from "./Comments";
 import type { ChainFilter } from "./commentsPage";
+import { DecisionCheck, useDecisionCheck } from "./DecisionCheck";
 import type { DiveHandle } from "./Dives";
 import { clampWidth, usePaneWidth, type PaneLimits } from "./hooks/use-pane-width";
 import { ItemPage } from "./ItemPage";
@@ -22,11 +23,13 @@ import type { NeedsHandle } from "./NeedsYou";
 import { watchComposer } from "./navigation/drafts";
 import { CatchUp } from "./navigation/Controls";
 import type { Target } from "./navigation/notifications";
+import type { Target as ActivityTarget } from "./progress/model";
 import { useFilePositions, usePassages } from "./navigation/positions";
 import { reconcile, reviewPrefs, visit, type Route } from "./navigation/state";
 import type { ReviewMemory } from "./navigation/storage";
 import { useCatchUp, type Notifications } from "./navigation/useNotifications";
 import { failedTitle, type Notice } from "./notice";
+import { WriterSettings } from "./planning/WriterSettings";
 import { Overview } from "./Overview";
 import { ReadingContext, useReviewReading } from "./readingState";
 import { contentsGroups } from "./contents";
@@ -285,6 +288,8 @@ export function ReviewWorkspace({
     displayed.current = shown;
     return () => { displayed.current = null; };
   }, [shown]);
+  const decision = useDecisionCheck(view);
+  const { checkItem } = decision;
   const send = useCallback(
     async (action: UserAction): Promise<ReviewView | null> => {
       let request = action;
@@ -296,6 +301,11 @@ export function ReviewWorkspace({
           const guarded = { ...action, expected };
           request = guarded;
         }
+      }
+      if (request.kind === "approve") {
+        const confirmed = await checkItem(request.item);
+        if (confirmed === null || !mounted.current) return null;
+        if (confirmed) request = { ...request, confirmed };
       }
       const number = ++issued.current;
       const result = await api.act(reviewId, request);
@@ -309,7 +319,7 @@ export function ReviewWorkspace({
       setItemTurn((n) => n + 1);
       return result.data;
     },
-    [api, reviewId, showNotice, clearNotice, shown, accept],
+    [api, reviewId, showNotice, clearNotice, shown, accept, checkItem],
   );
   const act: Act = useCallback(async (action) => (await send(action)) !== null, [send]);
   // Skip removed items in history and fall back to Overview if the current item disappeared.
@@ -369,8 +379,9 @@ export function ReviewWorkspace({
 
   // The items in the order the user walks them: the review's own, or its reading order with In order on.
   const items = useMemo(() => (view === null ? [] : walkOrder(view.items, view.path, prefs.inOrder)), [view, prefs.inOrder]);
+  const [writerSettings, setWriterSettings] = useState(false);
   const [verifying, setVerifying] = useState<RunTab | null>(null);
-  const [status, setStatus] = useState<"review" | "checkpoint" | "activity" | null>(null);
+  const [status, setStatus] = useState<"review" | "checkpoint" | "activity" | ActivityTarget | null>(null);
   const [learn, setLearn] = useState<Target["learn"]>();
   const windowControls = useContext(WindowControls);
   const groups = useMemo(() => view ? contentsGroups(view, prefs.inOrder).filter((g) => g.items.length > 0) : [], [view, prefs.inOrder]);
@@ -553,6 +564,7 @@ export function ReviewWorkspace({
 
   // An item's bar stands over the scroller, level with the page's column, so it never covers the page and the page
   // scrolls out of sight under it.
+  const pageTitle = page.kind === "comments" ? (view?.privateRuntime ? "Messages" : "Comments") : (shown?.content.title ?? (itemId !== null ? (items[position]?.title ?? null) : null));
   const scroll = (children: ReactNode, head?: boolean) => (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <ScrollPane
@@ -565,6 +577,8 @@ export function ReviewWorkspace({
             </div>
           ) : undefined
         }
+        tabIndex={-1}
+        aria-label={plainProse(pageTitle ?? view?.review.title ?? title)}
         data-page-scroll
       >
         <div className={cn("@container mx-auto w-full pb-8", head ? "max-w-sheet pt-3" : "max-w-page pt-6", moved.className)} style={moved.style}>
@@ -599,6 +613,7 @@ export function ReviewWorkspace({
   } else if (page.kind === "overview") {
     content = scroll(
       <Overview
+        onChangeAgent={view.agentSetup ? () => setWriterSettings(true) : undefined}
         onActivity={() => setStatus("activity")}
         onFinish={() => setVerifying("finish")}
         memory={memory}
@@ -680,6 +695,7 @@ export function ReviewWorkspace({
           true,
         )}
         <VerdictBar
+          noteHost={{ review: view, api, tell, refresh: refreshItem, showNotice }}
           review={view}
           item={shown}
           act={act}
@@ -713,7 +729,6 @@ export function ReviewWorkspace({
     );
   }
 
-  const pageTitle = page.kind === "comments" ? (view?.privateRuntime ? "Messages" : "Comments") : (shown?.content.title ?? (itemId !== null ? (items[position]?.title ?? null) : null));
   function citeSource(path: string, line?: number, revision?: string, origin?: ItemId | null) {
     const stale = revision && (view?.git.kind !== "ok" || view.git.tipSha !== revision);
     showView(sourceLink(path, view?.files.some((file) => file.path === path) ? origin ?? null : null, stale ? undefined : line));
@@ -783,9 +798,25 @@ export function ReviewWorkspace({
           )}
         </div>
       </SidebarInset>
+      <DecisionCheck {...decision} inspect={(item, path) => {
+        if (item !== itemId) go(item);
+        if (path) {
+          const file = view?.files.find((f) => f.path === path || f.from === path);
+          showView({ kind: "diff", path: file?.path ?? path, item, thread: null });
+        }
+      }} />
+      {writerSettings && view?.agentSetup && <WriterSettings key={reviewId} api={api} view={view} setup={view.agentSetup}
+        close={() => setWriterSettings(false)} refresh={refreshView} />}
       {view && verifying && <Verify api={api} review={view} initial={verifying} route={shown?.content.route}
         onClose={() => setVerifying(null)} onRefresh={refreshView} onVisit={(b) => {
           if (b.chain) openChain(b.item ?? null, b.chain);
+          else if (b.target?.kind === "agent") setWriterSettings(true);
+          else if (b.target) setStatus(b.target);
+          else if (b.code === "thread_open" || b.code === "work_open" || b.code === "round_open") {
+            const session = b.thread && view.sessions?.find(s => s.thread === b.thread);
+            setStatus(session ? { kind: "session", key: session.key } : "activity");
+          }
+          else if (b.code === "attention" || b.code === "dependency_check") setStatus("review");
           else if (b.item) go(b.item);
           else if (b.path) showView({ kind: "diff", path: b.path, item: null, thread: null });
           else setStatus("review");
@@ -794,7 +825,9 @@ export function ReviewWorkspace({
       {!!learn && view && <ResumeLearning key={learn} n={learn} api={api} review={view} refresh={refreshView} onItem={go} dismiss={() => setLearn(undefined)} />}
       {status && view && <ReviewStatus
         api={api}
-        initialTab={status === "activity" ? "activity" : "status"}
+        onChangeAgent={view.agentSetup ? () => setWriterSettings(true) : undefined}
+        initialTab={status === "activity" || typeof status === "object" ? "activity" : "status"}
+        initialTarget={typeof status === "object" ? status : undefined}
         onRefresh={refreshView}
         onChain={openChain}
         onLearn={setLearn}

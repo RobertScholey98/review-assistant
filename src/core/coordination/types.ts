@@ -56,12 +56,16 @@ export type CoordinatedRequest = PlannedRequest & {
   readonly claim: Claim | null;
   /** The commits that carry its chain's trailer, made since its assignment was first sent. */
   readonly commits: readonly string[];
+  /** Actual changed files in each of the linked commits, even when different from the proposed scope. */
+  readonly commitFiles?: Readonly<Record<string, readonly string[]>>;
+  /** The app wrote the reply from those commits, since its writer stopped without one. */
+  readonly recovered: boolean;
 };
 
 /**
  * `queued` waits for the checkout. `preparing` and `dispatching` hold it: nothing has left the app in the first, and T3
  * may have the message in the second. `working` holds it until the writer's run ends. `unknown` still holds it, since a
- * writer may be running. The rest hold nothing.
+ * writer may be running, whatever it replied or committed. The rest hold nothing.
  */
 export type AssignmentState = "queued" | "held" | "preparing" | "dispatching" | "working" | "unknown" | "unsent" | "attention" | "done" | "cancelled";
 
@@ -103,6 +107,8 @@ export type Attempt = {
   /** The thread's newest run before the send, undefined while unknown, and whether a newer one was seen. */
   readonly knownRun: string | null | undefined;
   readonly ran: boolean;
+  /** The run T3 said it made for this message. Null when it named none. */
+  readonly run: string | null;
   readonly result: string | null;
   /** The files it left uncommitted. */
   readonly leftovers: Versions;
@@ -120,7 +126,9 @@ export type HoldKind =
   /** The review was settled first. */
   | "settled";
 
-export type HoldDetail = { readonly requests?: readonly RequestRef[]; readonly files?: readonly DirtyFile[] };
+/** A request of a conflict, with its words and the assignment that has it, which may be another one or another review's. */
+export type HeldRequest = RequestRef & { readonly text?: string; readonly assignment?: number | null };
+export type HoldDetail = { readonly requests?: readonly HeldRequest[]; readonly files?: readonly DirtyFile[] };
 
 export type Hold = {
   readonly id: number;
@@ -139,7 +147,7 @@ export type Hold = {
 export type DirtyFile = { readonly path: string; readonly version: string | null; readonly reason: string | null; readonly touches: boolean };
 
 export type ConflictResolution =
-  /** One request goes ahead, and the others of the conflict are superseded. */
+  /** One request goes ahead, and the others of the conflict that no writer has are superseded, wherever they wait. */
   | { readonly kind: "keep"; readonly request: RequestRef }
   /** Both go ahead, with the user's words on how. */
   | { readonly kind: "both"; readonly guidance: string };
@@ -256,9 +264,11 @@ export type AssignmentAction =
   | { readonly kind: "check"; readonly assignment: number }
   /**
    * Checks again and sends what is still open, to the same session, or with `restart` to a new one. An assignment whose
-   * writer may be running needs `confirmedStopped`, and is refused even then while T3 shows it at work.
+   * writer may be running needs `confirmedStopped`, and is refused even then while T3 shows it at work. `attempt` is the
+   * one the user looked at, so that their word never covers a later one. A request that only misses its reply gets one
+   * from the app, and no writer is sent for it.
    */
-  | { readonly kind: "retry" | "restart"; readonly assignment: number; readonly confirmedStopped?: boolean }
+  | { readonly kind: "retry" | "restart"; readonly assignment: number; readonly confirmedStopped?: boolean; readonly attempt?: number }
   | { readonly kind: "resolve_conflict"; readonly hold: number; readonly resolution: ConflictResolution }
   | { readonly kind: "account_for_edits"; readonly hold: number; readonly note: string }
   | { readonly kind: "acknowledge"; readonly assignment: number; readonly note: string }
@@ -266,4 +276,25 @@ export type AssignmentAction =
 
 /** How the app last found a writer. `blocked` waits on the user for a permission. */
 export type WriterReading = "unread" | "working" | "blocked" | "idle" | "unreachable" | "gone";
-export type CoordinationView = ReviewCoordination & { readonly writers: Readonly<Record<number, WriterReading>> };
+
+/** Where an assignment stands and what Retry does with it, so that nobody has to work it out from the outcomes. */
+export type Recovery = {
+  /**
+   * `active` has the checkout and is at work. `unconfirmed` keeps it, since nothing shows that it stopped. `stopped` gave
+   * it back, and `none` never had a message.
+   */
+  readonly writer: "none" | "active" | "unconfirmed" | "stopped";
+  /** The attempt a word that the writer stopped is about. */
+  readonly attempt: number | null;
+  /** Committed with no reply. Retry writes these replies from the commits, and sends no writer. */
+  readonly replies: readonly RequestRef[];
+  /** What a writer still has to do. */
+  readonly work: readonly RequestRef[];
+  /** What Retry does now. `confirm_first` needs the user's word that the writer stopped, and then does the rest. */
+  readonly retry: "none" | "confirm_first" | "reply" | "send" | "reply_and_send";
+};
+export type CoordinationView = ReviewCoordination & {
+  readonly writers: Readonly<Record<number, WriterReading>>;
+  /** By assignment, for each one that is not over. */
+  readonly recovery?: Readonly<Record<number, Recovery>>;
+};

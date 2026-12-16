@@ -7,7 +7,7 @@ import { z } from "zod";
 import { fail, ok, parseThreadId, type AgentBridge, type Result, type SendResult, type StartInput, type StartResult, type ThreadId } from "../types";
 import { packageRoot } from "../packageRoot";
 import {
-  agentOptionsShape, controlMessage, readActivity, readAnswer, readControl, RUNTIME_MODE, safeText, sessionControlShape, shownShape,
+  agentOptionsShape, carriedOn, controlMessage, readActivity, readAnswer, readControl, RUNTIME_MODE, safeText, sessionControlShape, shownShape,
   type AgentOptions, type ControlAck, type ControllableActivity, type RunAnswer, type SessionControl,
 } from "./session";
 import { createThreadBridge, type Run } from "./t3";
@@ -18,11 +18,13 @@ export type PrivateBridge = Omit<AgentBridge, "activity" | "start" | "send"> & {
   send(thread: ThreadId, message: string): Promise<SendResult & { readonly run?: string }>;
   activity(thread: ThreadId): Promise<Result<ControllableActivity>>;
   control(thread: ThreadId, input: SessionControl): Promise<Result<ControlAck>>;
-  /** The final text of a run that `start` or `send` named, for the app to store. Null while the run is under way. */
+  /** The final text of a run that `start` or `send` named, or of the one that carried on from it after a restart. Null while it is under way. */
   answer(thread: ThreadId, run: string): Promise<Result<RunAnswer | null>>;
 };
 
 const DEFAULT_MODEL = { codex: "gpt-6.1-terra", claudeAgent: "claude-sonnet-5-5" };
+/** The runtime starts the run that carries on just after it opens, so a cancelled run is read again after this long. */
+const RESUME_MS = 1500;
 const EFFORT_OPTION = { codex: "reasoningEffort", claudeAgent: "effort" };
 
 const issues = (error: z.ZodError) => error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ");
@@ -165,7 +167,11 @@ export function createPrivateRuntime(options: Options) {
   }
 
   async function answer(thread: ThreadId, run: string): Promise<Result<RunAnswer | null>> {
-    const read = await activity(thread);
+    let read = await activity(thread);
+    if (read.ok && carriedOn(read.data.session?.runs ?? [], run)?.status === "cancelled") {
+      await delay(RESUME_MS, undefined, { signal: shutdown.signal }).catch(() => undefined);
+      read = await activity(thread);
+    }
     return read.ok ? readAnswer(read.data, run) : read;
   }
 

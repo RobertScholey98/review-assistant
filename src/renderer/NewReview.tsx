@@ -14,7 +14,8 @@ import { Segmented } from "@/components/ui/segmented";
 import { Textarea } from "@/components/ui/textarea";
 import type { PlannedReview, RepoInfo, ReviewId } from "../core/types";
 import type { Api } from "./api";
-import { comparison, launch, proposal, writer, type Draft } from "./planning/choices";
+import { comparison, launch, proposal, type Draft } from "./planning/choices";
+import { WriterFields } from "./planning/WriterFields";
 import { Comparison } from "./planning/Comparison";
 import { PlanEditor } from "./planning/PlanEditor";
 import { useInspection, useWriter } from "./planning/useInspection";
@@ -243,30 +244,7 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, privateRun
               } />
               <PopoverContent size="lg" side="top" align="start">
                 <PopoverHeader heading="Review writer" />
-                <div className="flex flex-wrap gap-3">
-                  <div className="grid flex-1 gap-1.5">
-                    <FieldLabel>Provider</FieldLabel>
-                    <Segmented aria-label="Provider" value={agent.provider} itemData="plan-provider" onValueChange={(provider) => choose(writer(provider, defaults))} options={[{ value: "codex", label: "Codex" }, { value: "claudeAgent", label: "Claude" }]} />
-                  </div>
-                  <div className="grid gap-1.5">
-                    <FieldLabel>Effort</FieldLabel>
-                    <Segmented aria-label="Effort" value={agent.effort} itemData="plan-effort" onValueChange={(effort) => choose({ ...agent, effort })} fit="content" options={[{ value: "low", label: "Low" }, { value: "medium", label: "Medium" }, { value: "high", label: "High" }]} />
-                  </div>
-                </div>
-                <label className="grid gap-1.5">
-                  <FieldLabel>Model</FieldLabel>
-                  <Input className="font-mono" spellCheck={false} value={agent.model} onChange={(e) => choose({ ...agent, model: e.target.value })} aria-invalid={!agent.model.trim()} data-plan-model />
-                </label>
-                <div className="grid gap-1.5">
-                  <FieldLabel>Writer and fixes</FieldLabel>
-                  {ownership === "mine" && <Segmented aria-label="Writer access" value={access} itemData="plan-access"
-                    onValueChange={(access) => choose({ ...agent, access })} fit="content"
-                    options={[{ value: "ask", label: "Ask first" }, { value: "write", label: "Full access" }]} />}
-                  <p className="text-xs text-fg-muted">
-                    {access === "ask" ? "Answer permission requests in Activity. Questions and Learn always run read-only."
-                      : "The writer and fix sessions can run commands and edit files without asking. Use only on trusted projects."}
-                  </p>
-                </div>
+                <WriterFields scope="plan" agent={agent} choose={choose} defaults={defaults} ownership={ownership} />
               </PopoverContent>
             </Popover>
           )}

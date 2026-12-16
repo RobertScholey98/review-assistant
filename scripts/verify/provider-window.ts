@@ -4,6 +4,7 @@
  *   esbuild scripts/verify/provider-window.ts --platform=node --packages=external --bundle --format=esm --outfile=dist/verify-provider-window.mjs
  *   node dist/verify-provider-window.mjs [output-directory]
  */
+import { capturePrivate } from "../lib/privateCapture.mjs";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -47,13 +48,9 @@ async function shot(page: Page, name: string, label: string) {
     x: Math.round(dialog.x), y: Math.round(dialog.y), width: Math.round(dialog.width),
     height: Math.round(Math.min(dialog.y + dialog.height, events.y)) - Math.round(dialog.y),
   } : undefined;
-  await page.screenshot({
-    clip,
-    path: join(output, file), animations: "disabled", maskColor: "#dadce0",
-    mask: [page.locator("[data-session-transcript] p"), page.getByText(sensitive)],
-  });
+  const masked = await capturePrivate(page, { clip, path: join(output, file) });
   files.push({
-    file, label: "Simulated model · " + label, theme: "light", reduced: true,
+    file, masked, label: "Simulated model · " + label, theme: "light", reduced: true,
     width: clip?.width ?? viewport.width, height: clip?.height ?? viewport.height,
   });
 }

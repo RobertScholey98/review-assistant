@@ -5,6 +5,7 @@ import type { Api } from "./api";
 import type { ChainFilter } from "./commentsPage";
 import type { ContentsGroup } from "./contents";
 import type { Verify } from "./progress/Status";
+import type { Target } from "./progress/model";
 
 const ReviewProgress = lazy(() => import("./progress/ReviewProgress"));
 
@@ -18,8 +19,10 @@ export type StatusProps = {
   onFile: (path: string) => void;
   onComments: (filter: ChainFilter, at?: ChainN) => void;
   onOverview: () => void;
+  onChangeAgent?: () => void;
   api?: Api;
   initialTab?: Tab;
+  initialTarget?: Target;
   onRefresh?: () => void;
   onVerify?: Verify;
   onLearn?: (n: LearnN) => void;

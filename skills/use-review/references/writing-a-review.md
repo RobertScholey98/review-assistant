@@ -77,6 +77,7 @@ The overview opens with the guide: `guide` in `review.json`. Only `purpose` is r
 
 - `purpose` says what the change sets out to do, in a sentence or two. Name the source of stated intent, and label an inference.
 - `approach` says how it goes about it, in the order that helps someone read the code. Leave it out for a change of one idea.
+- When an overview points to a specific decision, list the relevant item IDs in `attentionItems` so the reader can jump straight to them.
 - `attention` says where the user's judgement is needed: an ambiguity, an exception, a change nothing explains. Leave it out when there is nothing, and never fill it with a general risk.
 - An explainer covers one thing several items rest on: a shared component, a hook, a layout, a decision. Write one when it saves the same paragraph in two or more items, whether the change introduces the code, modifies it or only relies on it. Say which, and say what changed for the code that uses it.
 - Link by `items`. Each of those items shows the explainer, so the item says only what is particular to it.
@@ -108,6 +109,8 @@ The overview ends with a PR description the user copies into the pull request: a
 Use [the length and voice rules](voice.md) for the fields you need. A small item can be complete with its purpose, evidence and files. Leave out everything that does not change how someone would review it. They give the limits, the plain voice an item is written in, and the warnings `review validate` prints for a break. The user decides from the top of the item page, which shows the summary, the why, the evidence and the `open` questions.
 
 **`summary`.** This is what the item does. Say what the reviewed app did on the base and what it does on the tip, in the terms of someone using it: the words on screen, the sizes, the order things happen in. Name files only in an under-the-hood item. Stay within [the limit](voice.md#limits).
+
+**`whySource`.** When you give a reason, mark where it came from. Use `commit` for a recorded reason, `reviewer` for a direct answer, `handoff` for the originating agent’s account, `pull-request` for a PR description or comment, `linked-work` for a linked issue or work item, `inference` for an explanation suggested by the code, or `unknown` when the available evidence leaves intent open. A handoff cannot speak for the reviewer.
 
 **`why`.** Explain the purpose, the constraint or the decision this follows. Name the source of recorded intent. Label an explanation inferred from the implementation as an inference. If intent is unknown, say what the code establishes and what remains unknown. Treat an author handoff as a claim to check. Do not say again what it does. Omit `why` when the summary already makes the purpose clear. Stay within [the limit](voice.md#limits).
 

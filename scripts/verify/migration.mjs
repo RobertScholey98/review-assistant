@@ -1,5 +1,6 @@
 // After npm run build: node scripts/verify/migration.mjs [output-directory]
 // Uses Playwright Chromium, Git and POSIX sh for the two offline provider executables.
+import { capturePrivate } from "../lib/privateCapture.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
@@ -57,17 +58,8 @@ async function shot(name, label) {
     await document.fonts.ready;
     await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
   });
-  await page.screenshot({
-    path: join(output, file), animations: "disabled", maskColor: "#CBD2DA",
-    // Redact in place on the reading surface so a mask behind a modal cannot obscure its contents.
-    style: "[data-item-written] { visibility: hidden !important } [data-comparison-revision] .font-mono { color: transparent !important; background: #CBD2DA !important }",
-    mask: [
-      find("[data-repo-path], [data-plan-url], [data-checkout] > p.font-mono"),
-      page.getByText(/\b[0-9a-f]{8,}\b|\br_[a-z0-9]+\b|\b[\w-]{32,}\b|\/Users\/|\/private\/|\/var\/folders\/|\/tmp\/|\/home\/|https?:\/\/|#\d+|Linked work · \d+|thread \d+/i)
-        .and(find(":not([data-item-written], [data-comparison-revision] *)")).filter({ visible: true }),
-    ],
-  });
-  report.files.push({ file, label, ...page.viewportSize(), theme: "light", reduced: true });
+  const masked = await capturePrivate(page, { path: join(output, file) }, { extra: ["https?://[^\\s]+"] });
+  report.files.push({ file, masked, label, ...page.viewportSize(), theme: "light", reduced: true });
   save();
 }
 
@@ -131,6 +123,48 @@ async function inspect(action, url) {
   return plan;
 }
 
+// Begin from a fresh New review dialog. No platform tokens are used: the process
+// can run only Git and the synthetic gh/az fixtures created in setup().
+async function startPR(provider, url, sequence) {
+  stage = "Start " + provider + " from its comparison preview";
+  await find("[data-new-review]").first().click();
+  if((await find('[data-plan-source="pr"]').getAttribute("aria-pressed"))!=="true") await click('[data-plan-source="pr"]');
+  await find("[data-repo-path]").fill(fixture.repo);
+  const plan = await inspect(() => find("[data-plan-url]").fill(url), url);
+  await contains("[data-plan-pr]", provider);
+  await wait('[data-plan-ownership="peer"][aria-pressed=true]');
+  const title = provider + " linked checkout";
+  await find("[data-review-title-field]").fill(title);
+  const [response] = await Promise.all([
+    page.waitForResponse((r) => r.url().endsWith("/v1/ui/plans/create")),
+    click("[data-new-review-start]"),
+  ]);
+  const id = data(await response.json()).review;
+  const sent = response.request().postDataJSON();
+  check(provider + " starts its previewed comparison in peer mode",
+    sent.input.url === url && sent.token === plan.token && sent.ownership === "peer");
+  await reads(async () => bridge.started.length, sequence, stage);
+  const { message, cwd, agent, thread, worktree } = bridge.started.at(-1);
+  const review = data(await server.service.view(id));
+  check(provider + " created the correct review and comparison",
+    review.git.kind === "ok" && review.git.baseSha === fixture.base && review.git.tipSha === fixture.tip
+    && review.git.mergeBase === plan.mergeBase && review.review.title === title && review.ownership === "peer");
+  check(provider + " writer uses the selected checkout, approval mode and pull request", cwd === fixture.repo
+    && worktree === null && agent.model === "scripted-writer" && agent.access === "ask"
+    && message.includes(plan.source.url) && message.includes(fixture.base) && message.includes(fixture.tip)
+    && message.includes("uncommitted work") && !dirty.test(message));
+  check(provider + " writer is independent", new Set(bridge.started.map(s => s.thread)).size, sequence);
+  const files = author(id, fixture, plan.chapters, message, false);
+  const result = data(await server.service.commit(id, { thread, files, note: null }));
+  bridge.finish(thread);
+  await server.service.pollAsks();
+  await server.service.idle();
+  check(provider + " writer submitted the 304-file review", result.created.length, 304);
+  await contains("[data-guide-purpose]", purpose);
+  await shot(provider === "GitHub" ? "github-start" : "azure-start", "Synthetic " + provider + " pull request after its independent writer submitted the migration review");
+  await click("[data-back]");
+}
+
 async function previewPR(provider, url, state, checks) {
   stage = "Preview synthetic " + provider + " data";
   const plan = await inspect(() => find("[data-plan-url]").fill(url), url);
@@ -139,10 +173,22 @@ async function previewPR(provider, url, state, checks) {
   await page.getByText("PR checks and linked work", { exact: true }).click();
   await contains("[data-plan-preview] details[open]", checks);
   await contains("[data-plan-preview] details[open]", "Linked work ·");
+  await contains("[data-pr-verdicts]", provider === "GitHub" ? "earlier revision" : "revision unknown");
+  await find("[data-pr-verdicts]").scrollIntoViewIfNeeded();
   check(provider + " preview shows the synthetic state, linked work and check availability",
     { state: plan.source.state, linkedWork: plan.source.linkedWork.length, checks: plan.source.checks?.length ?? null },
     { state, linkedWork: 1, checks: provider === "GitHub" ? 1 : null });
   await shot(provider === "GitHub" ? "github" : "azure", "Synthetic " + provider + " preview with local revisions");
+  await click("[data-plan-claims] summary");
+  await contains("[data-plan-claims]", "PR author");
+  await contains("[data-claim-location]", OFFLINE + "#2");
+  await contains("[data-plan-claims]", "Allow offline edits.");
+  const claim = plan.claims.find(c => c.at?.path === OFFLINE);
+  check(provider + " keeps precise context for comments and earlier reviews", {
+    author: claim?.byAuthor, thread: claim?.thread, line: claim?.at?.line, current: plan.source.verdicts?.[0].current,
+  }, { author: true, thread: "open", line: 2, current: provider === "GitHub" ? false : null });
+  await find("[data-claim-location]").scrollIntoViewIfNeeded();
+  await shot(provider === "GitHub" ? "github-context" : "azure-context", provider + " · source, status and original line of the author's explanation");
 }
 
 async function planDialog(skip) {
@@ -249,8 +295,11 @@ try {
   await click("[data-back]");
   const id = await generate(false);
   await readReview(ui, id);
+  await click("[data-review-panel-head] [data-back]");
+  await startPR("GitHub", GITHUB + "/pull/12", 3);
+  await startPR("Azure DevOps", AZURE + "/pullrequest/34", 4);
   check("The original refs, staged, unstaged and untracked work survive", fixture.unchanged());
-  check("Only two scripted writers started", bridge.started.length, 2);
+  check("Two local and two pull request writers started", bridge.started.length, 4);
   check("Renderer errors and external requests", [report.rendererErrors, report.externalRequests], [0, 0]);
   report.status = "passed";
 } catch (error) {
@@ -280,6 +329,26 @@ async function readReview(ui, id) {
   await contains('[data-chapter-card="1"]', revised);
   await contains('[data-section="progress"]', "0 of 303 approved");
   await shot("overview", "Scripted guide, shared context and the revised chapter order");
+
+  stage = "Follow a specific caution and use the overview index at migration scale";
+  check("Each caution links to its own explanation", (await find("[data-attention-item]").evaluateAll(
+    buttons => buttons.map(b => b.dataset.attentionItem))).sort(), [OFFLINE, MISSED, UNCERTAIN].map(slug).sort());
+  await click('[data-attention-item="' + slug(MISSED) + '"]');
+  await item(MISSED);
+  await contains("[data-why-source=reviewer]", "reviewer says");
+  await shot("answer", "The missed screen cites the answer supplied during planning.");
+  await click("[data-page-back]");
+  await click("[data-review-index] > button");
+  await wait('[data-reference-search="index-item"]');
+  check("Every item is in the overview index", await find("[data-index-item]").count(), 303);
+  await find('[data-reference-search="index-item"]').fill("TelematicsScreen00");
+  check("Search by file narrows 303 items to the relevant screen", await find("[data-index-item]").count(), 1);
+  await find("[data-review-index]").getByText("Files", { exact: true }).click();
+  check("All 304 files are available, including the one without an item", await find("[data-index-file]").count(), 304);
+  await find('[data-reference-search="index-file"]').fill(GAP);
+  check("Overview file search can locate a coverage gap directly", await find("[data-index-file]").count(), 1);
+  await shot("find", "The billing file is searchable even without an item.");
+  await click("[data-review-index] > button");
 
   stage = "Find the unmapped change in the evidence gaps filter";
   await click("[data-show-uncovered]");
@@ -332,7 +401,18 @@ async function readReview(ui, id) {
   await contains("[data-explainer-dialog]", "298 screens");
   check("The explainer links every other caller and neither exception", await find("[data-explainer-item]").count() === 297
     && !await find(`[data-explainer-item="${slug(MISSED)}"],[data-explainer-item="${slug(OFFLINE)}"]`).count());
-  await shot("shared-context", "Shared explanation with the source file and related screens");
+  const sharedSearch = find('[data-reference-search="explainer-item"]');
+  await sharedSearch.fill("TelematicsScreen00");
+  check("Shared-context search shows the caller requested", await find("[data-explainer-item]").count(), 1);
+  await sharedSearch.press("ArrowDown");
+  check("The keyboard enters the filtered caller list", await find("[data-explainer-item]:focus").getAttribute("data-explainer-item"), slug(UNCERTAIN));
+  await shot("shared-context", "Shared explanation with keyboard focus on a specific caller.");
+  await sharedSearch.fill("");
+  await find('[data-reference-list=explainer-item] [data-reference-group]').selectOption({ index: 1 });
+  const groupSize = await find("[data-explainer-item]").count();
+  check("Filtering by chapter narrows the list", groupSize > 0 && groupSize < 297);
+  await find("[data-explainer-dialog] [data-reference-clear]").click();
+  check("Clearing filters restores all related screens", await find("[data-explainer-item]").count(), 297);
   await click(`[data-explainer-file="${FORM}"]`);
   await contains(`[data-viewer-body][aria-label="${FORM}"] [data-full-file]`, "export const useSettingsForm");
   await wait('[data-sidebar-state="expanded"]');
@@ -348,6 +428,8 @@ async function readReview(ui, id) {
     await click(`[data-item-row="${entry.id}"]`);
     await item(file);
     await contains("[data-item-why]", file === OFFLINE ? "migration commit" : "I infer");
+    check("Rationale source is explicit for " + (file === OFFLINE ? "Workshop" : "Telematics"),
+      await find('[data-section="why"]').getAttribute("data-why-source"), file === OFFLINE ? "commit" : "inference");
     if (file === UNCERTAIN) await contains("[data-question]", "Should tracking keep unsaved edits");
     const { content } = await ui.item(id, entry.id);
     check(file === OFFLINE ? "Workshop records the stated reason" : "Telematics leaves intent open", content.open.length, file === OFFLINE ? 0 : 1);

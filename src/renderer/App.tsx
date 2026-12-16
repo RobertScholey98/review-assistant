@@ -15,7 +15,7 @@ import { HomeOverview } from "./Home";
 import { useWiderThan } from "./hooks/use-mobile";
 import { clampWidth, usePaneWidth, type PaneLimits } from "./hooks/use-pane-width";
 import { NewReviewDialog } from "./NewReview";
-import { failedTitle, worktreeNotice, type Notice } from "./notice";
+import { failedTitle, privateNotice, worktreeNotice, type Notice } from "./notice";
 import { alertsBetween, raise } from "./notify";
 import { WindowControls } from "./navigation/Controls";
 import { resumeDrafts } from "./navigation/drafts";
@@ -91,7 +91,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   const [listError, setListError] = useState<string | null>(null);
   const [nav, setNav] = useState<Nav>({ kind: "home" });
   const [revision, setRevision] = useState(0);
-  const [notice, setNotice] = useState<Notice | null>(null);
+  const [rawNotice, setNotice] = useState<Notice | null>(null);
   /** The notices that stand until they are closed, apart from `notice`, so neither a success nor a later notice takes them. */
   const [standing, setStanding] = useState<readonly Notice[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -108,11 +108,11 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   const clearNotice = useCallback(() => setNotice(null), []);
   const showNotice = useCallback((next: Notice) => setNotice(next), []);
   useEffect(() => {
-    const ms = notice?.ms ?? (notice?.tone === "success" ? 5000 : null);
+    const ms = rawNotice?.ms ?? (rawNotice?.tone === "success" ? 5000 : null);
     if (ms === null) return;
-    const timer = setTimeout(() => setNotice((at) => (at === notice ? null : at)), ms);
+    const timer = setTimeout(() => setNotice((at) => (at === rawNotice ? null : at)), ms);
     return () => clearTimeout(timer);
-  }, [notice]);
+  }, [rawNotice]);
 
   const reviewId = nav.kind === "review" ? nav.id : null;
   const current = useRef<ReviewId | null>(null);
@@ -162,16 +162,19 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
       return { ...at, route, guide, ...(reveal && { panel: "review" as const, jump: undefined }) };
     });
   }, [reviewId]);
+  const returning = nav.kind === "review" && nav.from &&
+    (nav.route.back.at(-1) === nav.from.stop || !nav.route.back.includes(nav.from.stop)) ? nav.from : undefined;
+  const backLabel = returning ? reviews?.find((r) => r.id === returning.id)?.title ?? "Home" : undefined;
   const back = () => {
     if (nav.kind !== "review") return;
-    if (nav.from && (nav.route.back.at(-1) === nav.from.stop || !nav.route.back.includes(nav.from.stop))) {
+    if (returning) {
       // The target review should resume at its own place next time, too.
-      if (nav.route.back.at(-1) === nav.from.stop) {
+      if (nav.route.back.at(-1) === returning.stop) {
         const { page, tabs, back } = previous(nav.route);
         nav.memory.patch({ page, tabs, back });
       }
-      if (nav.from.id === null || !reviews?.some((r) => r.id === nav.from?.id)) home();
-      else openReview(nav.from.id);
+      if (returning.id === null || !reviews?.some((r) => r.id === returning.id)) home();
+      else openReview(returning.id);
     } else updateRoute(previous, true);
   };
 
@@ -379,6 +382,8 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
     </AppSidebar>
   );
   // A notice's action is taken once, and the notice goes with it.
+  const privateMode = about?.privateRuntime ?? reviews?.some((r) => r.activity !== undefined);
+  const notice = rawNotice && privateMode ? privateNotice(rawNotice) : rawNotice;
   const action = notice?.action;
   const noticeAction =
     action === undefined
@@ -392,9 +397,10 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
         };
   const toast = (standing.length > 0 || notice !== null) && (
     <ToastStack>
-      {standing.map((n) => (
-        <Toast key={n.title} heading={n.title} message={n.detail} tone={n.tone} onClose={() => setStanding((all) => all.filter((at) => at !== n))} />
-      ))}
+      {standing.map((n) => {
+        const copy = privateMode ? privateNotice(n) : n;
+        return <Toast key={n.title} heading={copy.title} message={copy.detail} tone={copy.tone} onClose={() => setStanding((all) => all.filter((at) => at !== n))} />;
+      })}
       {notice !== null && <Toast heading={notice.title} message={notice.detail} tone={notice.tone} action={noticeAction} onClose={clearNotice} />}
     </ToastStack>
   );
@@ -402,7 +408,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
 
   return (
     <TooltipProvider>
-      <WindowControls.Provider value={{ current: reviewId, reviews, onHome: home, onSettings: footUpdate.onSettings, onReview: openReview, news }}>
+      <WindowControls.Provider value={{ current: reviewId, backLabel, reviews, onHome: home, onSettings: footUpdate.onSettings, onReview: openReview, news }}>
         <SidebarProvider
           open={sidebarVisible}
           onOpenChange={(open) => {

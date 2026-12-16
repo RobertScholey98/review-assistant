@@ -56,15 +56,22 @@ export function chooseAddress(listeners: readonly Listener[] | null, given: numb
   return host === null ? null : { host, port, exposure: hosts.every(isLoopback) ? "loopback" : "network" };
 }
 
-/** The status of one GET, or null when nothing there speaks HTTP. A redirect is not followed. */
-export function probe(address: Address, path: string, signal: AbortSignal): Promise<number | null> {
+/** `status` is null when nothing there speaks HTTP, or not in time. */
+export type Answer = { readonly status: number | null; readonly location: string | null; readonly timedOut: boolean };
+
+/** One GET. A redirect is not followed, since it may lead to another site. */
+export function probe(address: Pick<Address, "host" | "port">, path: string, signal: AbortSignal, timeout = 3000): Promise<Answer> {
   return new Promise((done) => {
-    const req = request({ host: address.host.replace(/^\[|\]$/g, ""), port: address.port, path, method: "GET", agent: false, timeout: 3000, signal, headers: { accept: "text/html,*/*" } }, (res) => {
-      done(res.statusCode ?? null);
+    let timedOut = false;
+    const req = request({ host: address.host.replace(/^\[|\]$/g, ""), port: address.port, path, method: "GET", agent: false, timeout, signal, headers: { accept: "text/html,*/*" } }, (res) => {
+      done({ status: res.statusCode ?? null, location: res.headers.location ?? null, timedOut: false });
       res.destroy();
     });
-    req.on("timeout", () => req.destroy(new Error("timeout")));
-    req.on("error", () => done(null));
+    req.on("timeout", () => {
+      timedOut = true;
+      req.destroy(new Error("timeout"));
+    });
+    req.on("error", () => done({ status: null, location: null, timedOut }));
     req.end();
   });
 }

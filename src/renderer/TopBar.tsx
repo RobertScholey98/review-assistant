@@ -1,12 +1,13 @@
 import { Activity, ArrowLeft, ArrowRight, ChevronRight, GitCompareArrows } from "lucide-react";
-import { useRef, type ReactNode } from "react";
+import { useContext, useRef, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Count } from "@/components/ui/count";
 import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { BlockedHint, Hint, HintAnchor } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import type { Tally } from "../core/types";
-import { GlobalActions, ReviewSwitcher } from "./navigation/Controls";
+import { GlobalActions, ReviewSwitcher, WindowControls } from "./navigation/Controls";
+import { plainLabel } from "./navigation/copy";
 import { Mark } from "./Mark";
 import { Meter, tallyText } from "./Meter";
 
@@ -17,16 +18,19 @@ import { Meter, tallyText } from "./Meter";
 export function TopBar({ children }: { children?: ReactNode }) {
   const { state, isMobile } = useSidebar();
   return (
-    <header className="titlebar-inset flex h-12 shrink-0 items-center gap-1.5 pl-1" data-topbar data-drag-region data-sidebar-state={isMobile ? "collapsed" : state}>
-      {(state === "collapsed" || isMobile) && (
-        <div className="flex shrink-0 items-center gap-2" data-window-start>
-          <SidebarTrigger />
-          <Mark size={20} />
-        </div>
-      )}
-      {children ?? <ReviewSwitcher />}
-      <GlobalActions />
-    </header>
+    <>
+      <header className="titlebar-inset flex h-12 shrink-0 items-center gap-1.5 pl-1" data-topbar data-drag-region data-sidebar-state={isMobile ? "collapsed" : state}>
+        {(state === "collapsed" || isMobile) && (
+          <div className="flex shrink-0 items-center gap-2" data-window-start>
+            <SidebarTrigger />
+            <Mark size={20} />
+          </div>
+        )}
+        {children ?? <ReviewSwitcher />}
+        <GlobalActions />
+      </header>
+      <div className="shrink-0" data-notice-region />
+    </>
   );
 }
 
@@ -38,8 +42,7 @@ export const NEXT_UNREVIEWED = {
 
 /**
  * One open review's header: Back, where it is, its two branches, how far the review has got, the way to the next item,
- * and last the controls that send the user's requests. The breadcrumb gives way first when the window is narrow, and
- * the branches go under 1280 px.
+ * and the controls that send requests. At narrower widths the item gets its own line.
  */
 export function ReviewBar({
   project,
@@ -74,6 +77,8 @@ export function ReviewBar({
   rounds: ReactNode;
 }) {
   const actions = useRef<HTMLDivElement>(null);
+  const back = useContext(WindowControls)?.backLabel;
+  const backHint = back ? "Back to " + plainLabel(back) : "Back";
   return (
     <>
       {onBack === null ? (
@@ -83,16 +88,16 @@ export function ReviewBar({
           </Button>
         </BlockedHint>
       ) : (
-        <Hint label="Back" shortcut="Alt+←" side="right">
-          <Button variant="ghost" size="icon-xs" aria-label="Back" aria-keyshortcuts="Alt+ArrowLeft" onClick={onBack} data-page-back>
+        <Hint label={backHint} shortcut="Alt+←" side="right">
+          <Button variant="ghost" size="icon-xs" aria-label="Back" aria-description={backHint} aria-keyshortcuts="Alt+ArrowLeft" onClick={onBack} data-page-back>
             <ArrowLeft aria-hidden />
           </Button>
         </Hint>
       )}
-      <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center gap-1.5 text-sm" data-breadcrumb>
+      <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center gap-1.5 text-sm" data-breadcrumb data-has-page={page !== null || undefined}>
         {project !== null && page === null && (
           <>
-            <span className="max-w-menu min-w-0 shrink text-fg-muted">
+            <span data-project-name className="max-w-menu min-w-0 shrink text-fg-muted">
               <Truncate>{project}</Truncate>
             </span>
             <ChevronRight aria-hidden className="size-3.5 shrink-0 text-fg-muted" />
@@ -102,17 +107,17 @@ export function ReviewBar({
           type="button"
           onClick={onOverview}
           aria-current={page === null ? "page" : undefined}
-          className="flex min-w-0 shrink-0 rounded-sm font-semibold outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex min-w-0 rounded-sm font-semibold outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
           data-review-title
         >
-          <Truncate>{title}</Truncate>
+          <Truncate>{plainLabel(title)}</Truncate>
         </button>
         <ReviewSwitcher />
         {page !== null && (
           <>
             <ChevronRight aria-hidden className="size-3.5 shrink-0 text-fg-muted" />
-            <span className="flex min-w-0 shrink text-fg-muted" aria-current="page">
-              <Truncate>{page}</Truncate>
+            <span className="flex min-w-0 flex-1 font-medium" aria-current="page">
+              <Truncate>{plainLabel(page)}</Truncate>
             </span>
           </>
         )}
@@ -131,12 +136,14 @@ export function ReviewBar({
           <Hint label={tallyText(tally)} side="left">
             <span className="flex shrink-0 items-center gap-2 text-xs" tabIndex={0} data-progress>
               <Meter tally={tally} className="w-meter" />
-              <Count>{`${tally.approved}/${tally.total}`}</Count>
+              <Count>{`${tally.approved}/${tally.total} approved`}</Count>
             </span>
           </Hint>
         )}
         {verify}
-        <Button variant="ghost" onClick={onStatus} aria-label="Status" data-status-open><Activity aria-hidden /><span>Status</span></Button>
+        <Hint label="Review status and activity" side="left">
+          <Button variant="ghost" onClick={onStatus} aria-label="Status" data-status-open><Activity aria-hidden /><span>Status</span></Button>
+        </Hint>
         {onNext === null ? (
           <BlockedHint label={NEXT_UNREVIEWED.none} side="left">
             <Button variant="ghost" size="icon-xs" disabled aria-label="Next unreviewed" data-next-unreviewed>
