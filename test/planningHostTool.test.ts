@@ -1,17 +1,35 @@
 /**
- * Where the provider's tool is looked for. Every tool here is a script this file writes to a temp folder, under a name no
- * machine has, so a PATH of the system's own folders can't reach a `gh` or `az` that is really installed and signed in.
+ * Check host tool discovery against disposable scripts. The Finder path and the install folders are separate inputs.
  */
-import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
-import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, delimiter, join } from "node:path";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hostToolRunner, inspectPlan, type HostTool } from "../src/core/planning";
 import { installFolders } from "../src/core/planning/hostTool";
 import { disposeTemps, git, makeReviewedRepo, tempDir, type TestRepo } from "./helpers";
 
+// Exercise the real lookup and command line, but independently guard the last
+// call to Node. A regression in PATH or install discovery must never run a
+// developer's own signed-in client, including via a symlink.
+const standIns = vi.hoisted(() => new Set<string>());
+vi.mock("node:child_process", async importOriginal => {
+  const real = await importOriginal<typeof import("node:child_process")>();
+  return { ...real, execFile: new Proxy(real.execFile, {
+    apply(run, receiver, args) {
+      const executable = args[0];
+      if (typeof executable === "string" && /^(gh|az)(\.exe)?$/i.test(basename(executable))
+        && !standIns.has(realpathSync(executable))) {
+        throw new Error("The planning test selected a provider outside its disposable fixtures.");
+      }
+      return Reflect.apply(run, receiver, args);
+    },
+  }) };
+});
+
 afterAll(disposeTemps);
 const env = { ...process.env };
 afterEach(() => {
+  standIns.clear();
   process.env = { ...env };
 });
 
@@ -29,6 +47,7 @@ function tool(folder: string, says: string, name: string = TOOL): string {
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, name), `#!/bin/sh\necho ${says} >> "${ran}"\necho "${says}|$PATH"\n`);
   chmodSync(join(folder, name), 0o755);
+  standIns.add(realpathSync(join(folder, name)));
   return join(folder, name);
 }
 const answer = async (repositories: readonly string[], installs: readonly string[]) => {
@@ -37,6 +56,15 @@ const answer = async (repositories: readonly string[], installs: readonly string
 };
 
 describe.skipIf(process.platform === "win32")("an app opened from Finder", () => {
+  it("blocks even a reachable provider if the test did not register it", async () => {
+    const outside = tempDir("unregistered-client-");
+    const executable = tool(outside, "unexpected", "gh");
+    standIns.delete(realpathSync(executable));
+    process.env.PATH = [outside, "/usr/bin", "/bin"].join(delimiter);
+    await expect(hostToolRunner([], [])("gh", [])).rejects.toThrow("outside its disposable fixtures");
+    expect(existsSync(ran)).toBe(false);
+  });
+
   it("finds the tool in the first install folder that has it, and gives the tool that folder after the system's", async () => {
     const [empty, first, second] = [tempDir("review-host-"), tempDir("review-host-"), tempDir("review-host-")];
     tool(first, "first");
@@ -146,9 +174,8 @@ describe.skipIf(process.platform === "win32")("a tool the code under review coul
     expect(readFileSync(ran, "utf8")).not.toMatch(/repository|worktree|elsewhere/);
   });
 
-  // A `gh` in the system's own folders would be a real one, so this is left to machines without it. `installs` is always
-  // given, so no fault in the code can reach one installed elsewhere.
-  it.skipIf(["/usr/bin/gh", "/bin/gh"].some((path) => existsSync(path)))("runs nothing from any checkout when a pull request is inspected from the linked one", async () => {
+  // This case depends on gh being absent from the system path.
+  it.skipIf(FINDER.split(delimiter).some(folder => existsSync(join(folder, "gh"))))("runs nothing from any checkout when a pull request is inspected from the linked one", async () => {
     git(repo.root, "remote", "add", "origin", "https://github.com/acme/fleet.git");
     const good = tempDir("review-host-");
     for (const [folder, says] of [[join(repo.root, "bin"), "planted"], [join(side, "bin"), "planted"], [good, "good"]] as const) tool(folder, says, "gh");
