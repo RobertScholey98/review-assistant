@@ -1,5 +1,7 @@
 import type { Access, Seen } from "../../core/learning/types";
 import type { ChainAnchor, ChainEntry, ChainN, ChainView, ListedChain, ReviewId, ReviewView, UserAction } from "../../core/types";
+import { sectionHeading } from "../../core/types";
+import { privateLabel } from "../navigation/copy";
 import type { Api } from "../api";
 import type { Notice } from "../notice";
 
@@ -16,12 +18,30 @@ export function seenIn(review: ReviewView): Seen | undefined {
   return review.git.kind === "ok" ? { tip: review.git.tipSha, base: review.git.mergeBase } : undefined;
 }
 
-export function targetName(about: ChainAnchor) {
+export function targetName(about: ChainAnchor, review?: ReviewView) {
   if (about.kind === "review") return "Whole review";
-  if (about.kind === "item") return about.item;
-  if (about.kind === "section") return about.item + " · " + about.section;
+  const title = review?.items.find((i) => i.id === about.item)?.title;
+  const item = title ? privateLabel(title) : "Review item";
+  if (about.kind === "item") return item;
+  if (about.kind === "section") return item + " · " + sectionHeading(about.section, null);
   const { file, lines } = about.diff;
-  return file + (lines ? " · " + lines.side + " " + lines.from + "–" + lines.to : "");
+  if (!lines) return file;
+  const range = lines.from === lines.to ? "line " + lines.from : "lines " + lines.from + "–" + lines.to;
+  return file + " · " + range + (lines.side === "before" ? " before the change" : " after the change");
+}
+
+/** Clean service-generated diagnostics only. Preserve the reviewer's words and quoted code verbatim. */
+export function privateProblem(message: string) {
+  return privateLabel(message).replace(/\bCOMM\s*-\s*/gi, "")
+    .replace(/\bchain\s*#?\d+\b/gi, "this conversation")
+    .replace(/\b(?:T3 )?thread\b/gi, "session");
+}
+
+/** Recovery reports describe commits with internal review trailers. The patch links carry the evidence. */
+export function replyText(text: string) {
+  return text.startsWith("Recovered by Review Assistant.") && text.includes("Review-Comment:")
+    ? "Review Assistant found changes after work stopped without a reply. Check the patch before resolving this conversation."
+    : text;
 }
 
 export function exactQuestions(entry: ChainEntry, chain: Pick<ChainView, "entries"> & Partial<Pick<ChainView, "ask">>) {
@@ -37,8 +57,8 @@ export function outcome(chain: Summary) {
   if (chain.entries.some((e) => e.kind === "request" && e.round === null)) return "Pending review";
   if (last?.kind === "request") {
     const status = chain.round?.status.kind;
-    if (status && ["unsent", "stopped", "failed", "lost"].includes(status)) return "Round " + last.round + " · " + status;
-    return "Round " + last.round + (chain.state === "waiting" ? " · Reply ready" : " · Change requested");
+    if (status && ["unsent", "stopped", "failed", "lost"].includes(status)) return "Change needs attention";
+    return chain.entries.some((e) => e.seq > last.seq && e.kind === "reply" && e.by.kind === "author") ? "Review reply" : "Change requested";
   }
   if (last?.kind !== "ask") return "Comment";
   if (chain.ask?.problem || chain.state === "open") return "Question needs attention";
@@ -82,11 +102,11 @@ async function submit(host: Context, target: ChainAnchor | ChainN, text: string,
   const access = peer ? "read-only" : intent.access;
   const from = typeof target === "number" ? { chain: target } : { about: target, seen: intent.seen };
   const result = await api.converse(id, { ...from, access, text });
-  if (!result.ok) return { refused: { title: "Couldn't add your comment", why: result.error.message } } as const;
+  if (!result.ok) return { refused: { title: "Couldn't add your comment", why: privateProblem(result.error.message) } } as const;
   const { chain, route } = result.data;
   const report = (title: string, detail: string, warning = false) => {
     refresh();
-    showNotice({ title, detail, tone: warning ? "warning" : "info", ms: warning ? undefined : 5000 });
+    showNotice({ title, detail: privateProblem(detail), tone: warning ? "warning" : "info", ms: warning ? undefined : 5000 });
     return { chain };
   };
   if (route.kind === "clarify") return report("Clarifying your comment", "No changes requested. Reply here to confirm what should change.");

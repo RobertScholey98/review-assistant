@@ -1,0 +1,39 @@
+import type { Delivered, Origin } from "../../core/learning/types";
+import type { ChainEntry, ChainView, ListedChain, ReviewView } from "../../core/types";
+import type { Api } from "../api";
+import { HistoryButton } from "../history/History";
+import { comparisonLabel, replyPatches } from "./evidence";
+
+export function OriginLabel({ origin }: { origin?: Origin }) {
+  return origin?.tip && <span data-origin={origin.tip}>
+    {origin.exact ? "Started on" : "Recorded on"} <span className="font-mono">{origin.tip.slice(0, 8)}</span>
+  </span>;
+}
+
+export function AnswerSource({ source, git }: { source: Delivered; git: ReviewView["git"] }) {
+  return <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 text-xs text-fg-muted wrap-anywhere" data-answer-on={source.tip}>
+    <span>Answered on <span className="font-mono text-fg">{source.tip.slice(0, 8)}</span> · Base <span className="font-mono">{source.base.slice(0, 8)}</span></span>
+    <span>{comparisonLabel(source, git)}</span>
+    {source.partial && <span className="text-warning" data-answer-partial>Partial context · Some code was unavailable</span>}
+  </div>;
+}
+
+export function ReplyEvidence({ review, chain, entry, api, refresh }: {
+  review: ReviewView; chain: ListedChain | ChainView; entry: ChainEntry; api?: Api; refresh?: () => void;
+}) {
+  if (entry.kind !== "reply" || !(review.privateRuntime || review.ownership === "peer")) return null;
+  if (entry.by.kind === "ask") {
+    const source = "ask" in chain && chain.ask?.sources?.[entry.seq];
+    return source ? <AnswerSource source={source} git={review.git} /> :
+      <span className="text-xs text-fg-muted">Answer revision unavailable</span>;
+  }
+  return [...replyPatches(review, chain.n, entry)].map(([sha, paths]) => {
+    // History opens on a path in the comparison and offers every file of this commit.
+    const path = [...paths].find((p) => review.files.some((file) => file.path === p)) ?? [...paths][0];
+    return <div key={sha} data-changed-in={sha} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted">
+      <span>Changed in <span className="font-mono text-fg">{sha.slice(0, 8)}</span></span>
+      {path && api?.history ? <HistoryButton label={"View patch · " + paths.size + (paths.size === 1 ? " file" : " files")}
+        path={path} commit={sha} api={api} review={review.review.id} onSaved={refresh} /> : <span>Patch unavailable</span>}
+    </div>;
+  });
+}

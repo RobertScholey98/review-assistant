@@ -8,13 +8,11 @@ import { Textarea } from "@/components/ui/textarea";
 import type { ChainN, ItemView, Reminder, ReviewView } from "../core/types";
 import { plainProse } from "../core/voice";
 import { useReading } from "./readingState";
+import { replyText } from "./feedback/conversation";
+import { reasons, reminderLink, reminderOptions, reminderStatus, type LinkedReminder } from "./feedback/reminders";
+import { privateLabel } from "./navigation/copy";
 
-const reasons = {
-  later: "Come back to this",
-  ask: "Ask someone",
-  waiting: "Waiting for an answer",
-  feedback: "Waiting for a change",
-} as const;
+export { reminderStatus };
 const prompts = {
   later: "What would you like to check?",
   ask: "Who can help? What do you need to know before you can approve this?",
@@ -22,54 +20,45 @@ const prompts = {
   feedback: "What should you verify once the change lands?",
 } as const;
 
-export function reminderStatus(value: Reminder, review: ReviewView) {
-  const n = value.chain;
-  if (n === undefined) return reasons[value.reason];
-  const thread = [...review.chains, ...review.itemChains].find((c) => c.n === n);
-  if (!thread) return "Linked conversation unavailable";
-  const status = { approved: "Resolved", waiting: "Reply received", working: "In progress", open: "Open" };
-  return status[thread.state] + " · Message " + n;
-}
-
 export function ReminderBar({ review, item, onConversation }: {
   review: ReviewView; item: ItemView; onConversation?: (chain: ChainN) => void;
 }) {
   const { reminders, save } = useReading();
   const current = reminders.get(item.id);
-  const [draft, setDraft] = useState<Reminder | null>(null);
+  const [draft, setDraft] = useState<LinkedReminder | null>(null);
   const [saving, setSaving] = useState(false);
-  const threads = draft?.reason === "feedback"
-    ? [...review.chains, ...review.itemChains].filter((c) => c.entries.some((e) => e.kind === "request") || c.n === draft.chain)
-    : [];
-  const labels = new Map(threads.map((thread) => {
-    const entry = thread.entries.findLast((e) => e.kind === "request");
-    return [thread.n, "#" + thread.n + " · " + (entry ? plainProse(entry.text).slice(0, 100) : "Conversation")] as const;
-  }));
+  const [failed, setFailed] = useState(false);
+  const links = draft && (draft.reason === "feedback" || draft.reason === "waiting");
+  const options = links ? reminderOptions(draft.reason, review, item.id) : [];
+  const selected = draft && reminderLink(draft, review);
+  const key = selected ? selected.chain.n + "/" + selected.question.seq : draft?.chain ? "missing" : "none";
   const update = async (reminder?: Reminder) => {
+    setFailed(false);
     setSaving(true);
     try {
       if (await save({ kind: "park", item: item.id, value: true, ...(reminder && { reminder }) })) setDraft(null);
+      else setFailed(true);
     } finally { setSaving(false); }
   };
-  const linked = current?.chain;
+  const linked = current && reminderLink(current, review);
   return <>
-    <div className="mb-1 flex items-center gap-2 text-xs" data-parked-reminder>
+    <div className="mb-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs" data-parked-reminder>
       <span className="font-medium text-warning">Parked</span>
-      {current && <Truncate className="min-w-0 text-fg-muted">{reminderStatus(current, review) + (current.text && " · " + current.text)}</Truncate>}
-      {linked !== undefined && onConversation && <Button size="xs" variant="ghost" onClick={() => onConversation(linked)} data-reminder-link>
-        Open message <ArrowUpRight aria-hidden />
+      {current && <Truncate className="min-w-menu flex-1 text-fg-muted">{reminderStatus(current, review) + (current.text && " · " + current.text)}</Truncate>}
+      {linked && onConversation && <Button size="xs" variant="ghost" onClick={() => onConversation(linked.chain.n)} data-reminder-link>
+        {linked.reply ? "Open reply" : "Open message"} <ArrowUpRight aria-hidden />
       </Button>}
       <Button size="xs" variant="ghost" data-reminder-open
-        onClick={() => setDraft(current ?? { reason: "later", text: "" })}>
+        onClick={() => { setFailed(false); setDraft(current ?? { reason: "later", text: "" }); }}>
         {current ? <><Pencil aria-hidden />Edit reminder</> : "Add a reminder"}
       </Button>
     </div>
-    <Dialog open={draft !== null} onOpenChange={(open) => { if (!open) setDraft(null); }}>
+    <Dialog open={draft !== null} onOpenChange={(open) => { if (!open && !saving) setDraft(null); }}>
       <DialogContent size="form" data-reminder-form>
         <DialogHeader heading="Private reminder" />
         {draft && <DialogBody>
           <DialogDescription>{plainProse(item.content.title)}</DialogDescription>
-          <Select items={reasons} value={draft.reason} onValueChange={(reason) => {
+          <Select disabled={saving} items={reasons} value={draft.reason} onValueChange={(reason) => {
             if (reason !== null && reason !== draft.reason) setDraft({ reason, text: draft.text });
           }}>
             <SelectTrigger aria-label="Why this is parked" data-reminder-reason><SelectValue /></SelectTrigger>
@@ -78,24 +67,45 @@ export function ReminderBar({ review, item, onConversation }: {
                 <SelectItem value={r} key={r} data-reason={r}>{reasons[r]}</SelectItem>)}
             </SelectContent>
           </Select>
-          {threads.length > 0 && <Select value={draft.chain ?? 0} items={{ 0: "No linked message", ...Object.fromEntries(labels) }}
-            onValueChange={(n) => setDraft({ ...draft, chain: threads.find((t) => t.n === n)?.n })}>
-            <SelectTrigger className="max-w-full" data-reminder-thread aria-label="Link to a change request"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value={0}>No linked message</SelectItem>
-              {threads.map((t) => <SelectItem key={t.n} value={t.n} data-link-chain={t.n}>{labels.get(t.n)}</SelectItem>)}
-            </SelectContent>
-          </Select>}
+          {links && <div className="grid min-w-0 gap-1.5">
+            <span className="text-sm font-medium">{draft.reason === "feedback" ? "Link a change request" : "Link a question"} <span className="font-normal text-fg-muted">(optional)</span></span>
+            {options.length || draft.chain ? <Select disabled={saving} value={key}
+              items={{ none: "No linked message", missing: "Unavailable conversation", ...Object.fromEntries(options.map((o) => [o.key, o.label])) }}
+              onValueChange={(key) => {
+                const option = options.find((o) => o.key === key);
+                setDraft({ ...draft, chain: option?.chain, seq: option?.seq });
+              }}>
+              <SelectTrigger className="w-full min-w-0 max-w-full" data-reminder-thread aria-label={draft.reason === "feedback" ? "Link to a change request" : "Link to a question"}>
+                <SelectValue className="min-w-0" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="none">No linked message</SelectItem>
+                {options.map((option) => <SelectItem key={option.key} value={option.key} data-link-chain={option.chain} data-link-seq={option.seq}>
+                  <span className="wrap-anywhere">{option.label}</span>
+                </SelectItem>)}
+              </SelectContent>
+            </Select> : <p className="text-xs text-fg-muted">No matching messages yet. You can add a link later.</p>}
+            {selected && <div className="grid max-h-shot min-w-0 gap-1 overflow-auto border-l-2 border-border-strong pl-3 text-xs wrap-anywhere" data-reminder-context>
+              <span className="font-medium">{selected.status}</span>
+              <span>{selected.question.text}</span>
+              {selected.reply && <span className="text-fg-muted">{privateLabel(replyText(selected.reply.text))}</span>}
+            </div>}
+          </div>}
           <label className="grid gap-2 text-sm">{prompts[draft.reason]}
-            <Textarea value={draft.text} maxLength={2000} onChange={(e) => setDraft({ ...draft, text: e.target.value })} />
+            <Textarea readOnly={saving} value={draft.text} maxLength={2000} onChange={(e) => setDraft({ ...draft, text: e.target.value })} />
           </label>
+          {draft.reason === "ask" && !draft.text && <Button className="justify-self-start" size="xs" variant="ghost" onClick={() =>
+            setDraft({ ...draft, text: ("What should I check about “" + plainProse(item.content.title) + "” before approving?").slice(0, 2000) })}>Start with a question</Button>}
+          {failed && <p role="alert" className="text-danger">Couldn’t save. Your reminder is still here. Try again.</p>}
           <p className="text-xs text-fg-muted">Only you can see this. Saving a reminder won’t send a message.</p>
         </DialogBody>}
         <DialogFooter>
-          {current && <Button variant="ghost" className="mr-auto" disabled={saving} onClick={() => void update()}>Remove reminder</Button>}
-          <Button variant="ghost" onClick={() => setDraft(null)}>Cancel</Button>
-          <Button variant="accent" data-reminder-save disabled={saving || !draft}
-            onClick={() => draft && void update({ ...draft, text: draft.text.trim() })}>Save reminder</Button>
+          <div className="flex w-full min-w-0 flex-wrap justify-end gap-1.5">
+            {current && <Button variant="ghost" className="mr-auto" disabled={saving} onClick={() => void update()}>Remove reminder</Button>}
+            <Button variant="ghost" disabled={saving} onClick={() => setDraft(null)}>Cancel</Button>
+            <Button variant="accent" data-reminder-save disabled={saving || !draft}
+              onClick={() => draft && void update({ ...draft, text: draft.text.trim() })}>Save reminder</Button>
+          </div>
         </DialogFooter>
       </DialogContent>
     </Dialog>
