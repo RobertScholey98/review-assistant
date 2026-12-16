@@ -4,6 +4,7 @@ import { useRender } from "@base-ui/react/use-render"
 import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "cn"
 
+import { sidebarShortcut } from "@/navigation/keys"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -97,7 +98,8 @@ function SidebarProvider({
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (
-        event.key === SIDEBAR_KEYBOARD_SHORTCUT &&
+        event.key.toLowerCase() === SIDEBAR_KEYBOARD_SHORTCUT &&
+        !event.defaultPrevented && !event.isComposing && !event.repeat && !event.altKey && !event.shiftKey &&
         (event.metaKey || event.ctrlKey)
       ) {
         event.preventDefault()
@@ -259,7 +261,7 @@ function SidebarTrigger({
   const { toggleSidebar, state } = useSidebar()
 
   return (
-    <Hint label={state === "expanded" ? "Hide the sidebar" : "Show the sidebar"} shortcut="Ctrl+B" side="right">
+    <Hint label={state === "expanded" ? "Hide the sidebar" : "Show the sidebar"} shortcut={sidebarShortcut} side="right">
       <Button
         data-sidebar="trigger"
         data-slot="sidebar-trigger"

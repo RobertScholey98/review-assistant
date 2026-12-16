@@ -4,3 +4,5 @@ export const sidebarShortcut = mac ? "⌘B" : "Ctrl+B";
 export const settingsShortcut = mac ? "⌘," : "Ctrl+,";
 export const backShortcut = mac ? "⌥←" : "Alt+←";
 export const previousPaneShortcut = mac ? "⇧F6" : "Shift+F6";
+export const confirmShortcut = mac ? "⌘Enter" : "Ctrl+Enter";
+export const askShortcut = mac ? "⌥Enter" : "Alt+Enter";

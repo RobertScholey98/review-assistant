@@ -421,12 +421,22 @@ export function ReviewWorkspace({
   useEffect(() => {
     if (!view || !jump || jump === handled.current) return;
     handled.current = jump;
-    if (jump.status) setStatus("review");
-    if (jump.learn) setLearn(jump.learn);
-    if (jump.chain && [...view.chains, ...view.itemChains].some((chain) => chain.n === jump.chain)) {
-      setChainAsked({ item: itemId, n: jump.chain });
-    }
-  }, [view, jump, itemId]);
+    if (jump.chain) {
+      const chain = [...view.chains, ...view.itemChains].find(c => c.n === jump.chain);
+      if (!chain) setStatus("review");
+      else if ("gone" in chain && chain.gone) onPage({ kind: "comments", filter: "all", at: jump.chain }, true);
+      else openChain(chain.anchor.kind === "review" ? null : chain.anchor.item, chain.n);
+    } else if (jump.work?.kind === "agent") {
+      if (view.agentSetup) setWriterSettings(true);
+      else setStatus("activity");
+    } else if (jump.work) setStatus(jump.work);
+    else if (jump.verify) setVerifying(jump.verify);
+    else if (jump.file) {
+      if (view.files.some(file => file.path === jump.file)) showView({ kind: "diff", path: jump.file, item: null, thread: null });
+      else setStatus("review");
+    } else if (jump.learn) setLearn(jump.learn);
+    else if (jump.status) setStatus("review");
+  }, [view, jump, onPage, openChain, showView]);
   const approving = useRef(false);
   const pageTurn = useRef(0);
   useLayoutEffect(() => { pageTurn.current++; }, [page]);

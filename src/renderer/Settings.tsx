@@ -12,6 +12,7 @@ import type { AppUpdateState } from "../core/appUpdate";
 import type { AppSettings, NotifyChoice, PaletteChoice, UiPrefs, UiPrefsPatch } from "../core/prefs";
 import { onlyAppearance, ThemeFileError } from "./appearance/reviewTheme";
 import { chosenTheme, paletteNames, readThemeFile } from "./appearance/themeChoice";
+import { askShortcut, backShortcut, confirmShortcut, previousPaneShortcut, settingsShortcut, sidebarShortcut } from "./navigation/keys";
 import { useNow } from "./time";
 import { updateMove, updateStatus } from "./Update";
 
@@ -45,12 +46,18 @@ const SHORTCUTS: readonly { readonly keys: string; readonly title: string; reado
 ];
 
 const PRIVATE_SHORTCUTS: typeof SHORTCUTS = [
-  ...SHORTCUTS.slice(0, 5),
-  { keys: "Alt+←", title: "Back", description: "Return to your previous place in the review." },
+  { keys: "?", title: "Keyboard shortcuts", description: "Show the keys for the current workspace." },
+  { keys: settingsShortcut, title: "Settings", description: "Open these settings." },
+  { keys: sidebarShortcut, title: "Toggle the sidebar", description: "Hide or show the review guide." },
+  { keys: "F6  " + previousPaneShortcut, title: "Switch panes", description: "Move focus to the next or previous pane." },
+  { keys: "A", title: "Approve and next", description: "Approve from the document and move to the next unreviewed item." },
+  { keys: "J  K", title: "Next and previous", description: "Move through the review, stopping at chapter checkpoints." },
+  { keys: "N", title: "Next unreviewed", description: "Jump to the next item that still needs a decision." },
+  { keys: backShortcut, title: "Back", description: "Return to your previous place in the review." },
   { keys: "C", title: "Comment", description: "Start a conversation about the selection or the open item." },
   { keys: "D", title: "Learn", description: "Explain the selected passage." },
-  { keys: "Ctrl+Enter", title: "Send", description: "Submit a question or add a change to the pending batch." },
-  { keys: "Alt+Enter", title: "Ask read-only", description: "Send a question without granting access to edit files." },
+  { keys: confirmShortcut, title: "Send", description: "Submit a question or add a change to the pending batch." },
+  { keys: askShortcut, title: "Ask read-only", description: "Send a question without granting access to edit files." },
   ...SHORTCUTS.slice(9),
 ];
 
