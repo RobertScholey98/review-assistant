@@ -29,7 +29,7 @@ export class ReviewSessions {
 
   constructor(host: Host) {
     this.#host = host;
-    if (host.bridge.registersCheckout && host.bridge.activity) {
+    if (host.bridge.registersCheckout) {
       for (const review of host.store.reviews()) {
         for (const [key, row] of host.store.locals<Saved>(review.id, space)) {
           if (row.watching) this.#watching.set(key, review.id);
@@ -47,7 +47,7 @@ export class ReviewSessions {
     if (host.closed() || !host.store.review(id)) return;
     const key = saved.view.key;
     host.store.setLocal(id, space, key, saved);
-    if (saved.watching && host.bridge.activity) this.#watching.set(key, id);
+    if (saved.watching && host.bridge.registersCheckout) this.#watching.set(key, id);
     else this.#watching.delete(key);
     host.changed(id);
   }
@@ -129,8 +129,8 @@ export class ReviewSessions {
     if (row?.run && row.watching) await this.control(id, key, { action: "interrupt", run: row.run });
   }
 
-  // A bounded queue covers sessions without a thread row as well as writers. Back off on
-  // disconnect, and never let a late status from an old run overwrite a new send.
+  // A bounded queue covers sessions without a thread row as well as writers. A late
+  // status from an old run cannot overwrite a newer send.
   async poll() {
     if (this.#polling || this.#host.closed()) return;
     this.#polling = true;
