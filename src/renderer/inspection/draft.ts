@@ -1,5 +1,6 @@
 import type { Result, ReviewId } from "../../core/types";
 import type { Api } from "../api";
+import { filename } from "./identity";
 import { sourceBuffer } from "./preview";
 import { reviewDrafts } from "../diveDrafts";
 import type { ReviewMemory } from "../navigation/storage";
@@ -11,6 +12,7 @@ type Version = {
   ending: string;
   value: string;
   tip?: string;
+  subject?: string;
 };
 
 export type SourceDraft = Version & { prior?: Version };
@@ -36,6 +38,7 @@ function validVersion(input: unknown): input is SourceDraft {
     (value.ending === "\n" || value.ending === "\r\n") &&
     typeof value.value === "string" && typeof value.original === "string" &&
     value.value !== value.original &&
+    (value.subject === undefined || (typeof value.subject === "string" && value.subject.length <= SUBJECT_LIMIT && cleanSubject(value.subject) === value.subject)) &&
     (value.tip === undefined || (typeof value.tip === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value.tip)));
 }
 
@@ -64,7 +67,17 @@ export function resumeSourceDrafts(memory: ReviewMemory) {
   });
 }
 
-export type SourceApi = Pick<Api, "diff" | "saveSource"> & {
+export const SUBJECT_LIMIT = 72;
+export const cleanSubject = (value: string) => value.replace(/[\x00-\x1f\x7f\u2028\u2029]/g, " ");
+
+export function defaultSubject(path: string) {
+  const leaf = cleanSubject(filename(path)).trim() || "reviewed file";
+  const name = leaf.length > 65 ? leaf.slice(0, 48).replace(/[\uD800-\uDBFF]$/, "") + "…" + leaf.slice(-16).replace(/^[\uDC00-\uDFFF]/, "") : leaf;
+  return "Update " + name;
+}
+
+export type SourceApi = Pick<Api, "diff"> & {
+  saveSource(id: ReviewId, path: string, revision: string, text: string, subject?: string): ReturnType<Api["saveSource"]>;
   source(id: ReviewId, path: string, fingerprint: string): Promise<Result<{ text: string; revision: string; tip?: string }>>;
 };
 

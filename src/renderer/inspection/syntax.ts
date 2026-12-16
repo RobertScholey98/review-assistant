@@ -15,8 +15,8 @@ export type Token = { start: number; end: number; tone: string };
 
 // Bound parser work as well as the number of spans React will mount. Minified code and
 // generated files keep all their text and line numbers, even when colouring is skipped.
-const MAX_CHARS = 96 * 1024;
-const MAX_LINES = 2500;
+export const MAX_CHARS = 96 * 1024;
+export const MAX_LINES = 2500;
 const MAX_LINE = 2048;
 const MAX_TOKENS = 12000;
 

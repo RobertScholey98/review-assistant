@@ -3,7 +3,9 @@ import { blockCaptions, changeBlocks, DIFF_CAP, diffRows } from "../diff";
 
 export type Layout = "file" | "unified" | "split";
 export type Annotation = ChangeAnnotation & { readonly historical?: boolean };
+type GitObject = { readonly oid: string; readonly bytes: number | null; readonly mode: string };
 export type InspectionDiff = FileDiff & {
+  readonly objects?: { readonly before: GitObject | null; readonly after: GitObject | null };
   readonly metadata?: readonly string[];
   readonly plain?: { readonly text: string; readonly revision: string };
 };
@@ -63,7 +65,13 @@ export function coverage(count: number, fingerprint: string | undefined, prior?:
     const next = indices.filter((i) => i === block ? !checked(i) : checked(i));
     return !metadata && next.length === count ? "all" : next;
   }
-  return { stale, approved, checked, all, toggle };
+  // The service uses the original selection to merge concurrent decisions. An explicit
+  // file approval also covers metadata, so it must never be expanded to block indices.
+  const previous = prior?.fingerprint === fingerprint ? prior?.value ?? [] : [];
+  function decision(block?: number) {
+    return { value: toggle(block), previous, ...(block === undefined ? {} : { block }) };
+  }
+  return { stale, approved, checked, all, toggle, decision };
 }
 
 /** A citation can be in unchanged context, far from the nearest change marker. */
