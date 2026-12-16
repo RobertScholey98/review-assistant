@@ -46,14 +46,38 @@ export function replyText(text: string) {
 
 export function exactQuestions(entry: ChainEntry, chain: Pick<ChainView, "entries"> & Partial<Pick<ChainView, "ask">>) {
   if (entry.kind !== "reply" || entry.by.kind !== "ask") return [];
-  const seqs = chain.ask?.answers?.[entry.seq];
+  const pending = chain.ask?.clarification;
+  const seqs = chain.ask?.answers?.[entry.seq] ?? (pending?.reply === entry.seq ? [pending.question] : undefined);
   return seqs ? chain.entries.filter((e) => e.kind === "ask" && seqs.includes(e.seq)) : [];
 }
 
 type Summary = Pick<ListedChain, "entries" | "state"> & Partial<Pick<ChainView, "ask" | "round">>;
+/** An unrelated question can arrive while the assistant is preparing a clarification. */
+export function clarificationPair(chain: Summary) {
+  const pending = chain.ask?.clarification;
+  if (!pending || chain.state === "approved") return;
+  return {
+    question: chain.entries.find(e => e.seq === pending.question && e.kind === "ask"),
+    reply: chain.entries.find(e => e.seq === pending.reply && e.kind === "reply" && e.by.kind === "ask"),
+    seq: pending.reply,
+  };
+}
+
+export function entryLabel(entry: ChainEntry, chain: Summary) {
+  if (entry.kind === "request") return entry.round === null && chain.state !== "approved" ? "Change request · Pending" : "Change request";
+  if (entry.kind === "comment") return "Comment";
+  const ask = chain.ask;
+  if (entry.kind === "ask") return ask?.clarification?.question === entry.seq || ask?.clarifying?.includes(entry.seq)
+    ? "Your comment" : "Question";
+  if (entry.by.kind === "author") return "Writer’s reply";
+  if (ask?.clarification?.reply === entry.seq || ask?.answers?.[entry.seq]?.some(seq => ask.clarifying?.includes(seq))) return "Clarification";
+  return "Read-only answer";
+}
+
 export function outcome(chain: Summary) {
   const last = chain.entries.findLast((e) => e.kind !== "reply");
   if (chain.state === "approved") return "Resolved";
+  if (chain.ask?.clarification) return "Needs your reply";
   if (chain.entries.some((e) => e.kind === "request" && e.round === null)) return "Pending review";
   if (last?.kind === "request") {
     const status = chain.round?.status.kind;
@@ -65,7 +89,6 @@ export function outcome(chain: Summary) {
   if (chain.ask?.status.kind === "blocked") return "Waiting for you";
   if (chain.ask?.answers && Object.values(chain.ask.answers).some((seqs) => seqs.includes(last.seq))) return "Answered privately";
   if (!chain.ask?.answers && chain.entries.some((e) => e.kind === "reply" && e.by.kind === "ask" && e.seq > last.seq)) return "Answered privately";
-  // The stored Ask doesn't distinguish a forced read-only question from auto clarification.
   return "Investigating · Read-only";
 }
 

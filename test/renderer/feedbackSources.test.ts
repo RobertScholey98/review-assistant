@@ -1,8 +1,8 @@
 import { expect, it } from "vitest";
 import type { ChainEntry, ChainN, ItemId, ReviewView, ThreadN } from "../../src/core/types";
 import { outcome, privateProblem, replyText, targetName } from "../../src/renderer/feedback/conversation";
-import { comparisonLabel, replyPatches } from "../../src/renderer/feedback/evidence";
-import { noteMark, savedNotes, type Note } from "../../src/renderer/feedback/notes";
+import { comparisonLabel, replyImpact, replyPatches, replyRequests } from "../../src/renderer/feedback/evidence";
+import { noteAt, noteMark, savedNotes, type Note } from "../../src/renderer/feedback/notes";
 
 const item = "poll" as ItemId;
 const seen = { tip: "previous", base: "original" };
@@ -61,4 +61,29 @@ it("attaches every recorded commit and all its files to the matching reply alone
   expect([...replyPatches(review, chain, { ...reply, seq: 9 }).keys()]).toEqual(["later"]);
   expect(replyPatches(review, chain, { ...reply, by: { kind: "ask" } }).size).toBe(0);
   expect(outcome({ state: "waiting", entries: [{ kind: "request", seq: 5, text: "", round: null, at: "" }, reply] })).toBe("Pending review");
+});
+
+it("reopens only an exact note on the same comparison and selection", () => {
+  const notes = [first, second];
+  expect(noteAt(notes, second.about, second.seen)).toBe(1);
+  expect(noteAt(notes, first.about, { ...seen, base: "changed" })).toBe(notes.length);
+  expect(noteAt(notes, first.about, undefined)).toBe(notes.length);
+  if (second.about.kind !== "diff") throw Error("expected code note");
+  const before = { ...second.about, diff: { ...second.about.diff, lines: { side: "before" as const, from: 3, to: 3 } } };
+  expect(noteAt(notes, before, second.seen)).toBe(notes.length);
+});
+
+it("uses the original requests and recorded outcomes, never a later draft or an unrelated commit", () => {
+  const chain = 2 as ChainN;
+  const reply: ChainEntry = { kind: "reply", by: { kind: "author", thread: 2 as ThreadN }, seq: 6, text: "Updated", at: "" };
+  const original = { chain, seq: 2, text: "Change the bound", review: "mine", replySeq: 6, outcome: "unverified", commits: [] };
+  const review = { review: { id: "mine" }, coordination: { assignments: [{ requests: [
+    original, { ...original, seq: 3, outcome: "asked" },
+    { ...original, seq: 4, replySeq: null, commits: ["other"] }, { ...original, review: "other" },
+  ] }] } } as unknown as ReviewView;
+  const requests = replyRequests(review, chain, reply);
+  expect(requests.map(r => r.seq)).toEqual([2, 3]);
+  expect(replyImpact(requests)).toBe("Change unverified · Writer asked a question");
+  expect(replyImpact([{ ...requests[0]!, outcome: "unchanged" }])).toBe("No change reported");
+  expect(replyImpact([{ ...requests[0]!, outcome: "changed", commits: ["abc"] }])).toBe("Committed locally");
 });

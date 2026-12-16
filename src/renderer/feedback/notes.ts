@@ -19,3 +19,19 @@ export function noteMark(item: ItemId, previous: string, notes: readonly Note[],
   const value = next.map((n) => n.text).join("\n\n");
   return { kind: "note", item, value, notes: next, previous };
 }
+
+/** A selection can recur on other lines or after the comparison moves. Never adopt those notes. */
+export function noteAt(notes: readonly Note[], about: ItemAnchor, seen?: Seen) {
+  if (about.kind === "item") return 0;
+  if (!seen) return notes.length;
+  const index = notes.findIndex(note => {
+    const saved = note.about;
+    if (note.seen?.tip !== seen.tip || note.seen.base !== seen.base || saved.item !== about.item ||
+        saved.kind === "item" || saved.quote !== about.quote) return false;
+    if (about.kind === "section") return saved.kind === "section" && saved.section === about.section;
+    if (saved.kind !== "diff" || saved.diff.file !== about.diff.file) return false;
+    const a = saved.diff.lines, b = about.diff.lines;
+    return a?.side === b?.side && a?.from === b?.from && a?.to === b?.to;
+  });
+  return index < 0 ? notes.length : index;
+}

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { routeWords } from "../../src/core/learning/intent";
 import type { ChainEntry, ChainN, ItemId, ReviewView } from "../../src/core/types";
-import { converse, exactQuestions, onlyRequest, outcome, seenIn, type Context } from "../../src/renderer/feedback/conversation";
+import { clarificationPair, converse, entryLabel, exactQuestions, onlyRequest, outcome, seenIn, type Context } from "../../src/renderer/feedback/conversation";
 
 const n = 3 as ChainN;
 const text = "Fix the empty path";
@@ -90,5 +90,35 @@ describe("private comments", () => {
     expect(exactQuestions(answer, details).map((e) => e.seq)).toEqual([1, 3]);
     expect(outcome({ ...details, state: "waiting" })).toBe("Answered privately");
     expect(outcome({ ...details, state: "waiting", entries: [...entries, request] })).toBe("Pending review");
+  });
+});
+
+describe("clarifications", () => {
+  const other = { ...ask, seq: 2, text: "Which file?" };
+  const prompt = { ...answer, seq: 3, text: "Should I change it?" };
+  const running = {
+    state: "working" as const, entries: [ask, other, prompt],
+    ask: { status: { kind: "working" as const, since: "" }, link: null, clarifying: [1],
+      answers: { 3: [1] }, clarification: { question: 1, reply: 3 } },
+  };
+  it("keeps the decision anchored while the next ordinary question is pending and after its answer", () => {
+    const answered = { ...running, state: "waiting" as const, entries: [...running.entries, answer],
+      ask: { ...running.ask, status: { kind: "answered" as const }, answers: { 3: [1], 4: [2] } } };
+    for (const chain of [running, answered]) {
+      expect(outcome(chain)).toBe("Needs your reply");
+      expect(clarificationPair(chain)).toEqual({ question: ask, reply: prompt, seq: 3 });
+      expect(entryLabel(prompt, chain)).toBe("Clarification");
+      expect(entryLabel(answer, chain)).toBe("Read-only answer");
+    }
+    expect(exactQuestions(prompt, { ...running, ask: { ...running.ask, answers: undefined } })).toEqual([ask]);
+  });
+  it("uses historical routing only for labels after a reply or dismissal", () => {
+    const resolved = { ...running, state: "approved" as const, ask: { ...running.ask, clarification: undefined } };
+    expect(clarificationPair(resolved)).toBeUndefined();
+    expect(entryLabel(prompt, resolved)).toBe("Clarification");
+    expect(outcome(resolved)).toBe("Resolved");
+    const followUp = { ...resolved, state: "open" as const, entries: [...resolved.entries, request] };
+    expect(outcome(followUp)).toBe("Pending review");
+    expect(clarificationPair(followUp)).toBeUndefined();
   });
 });

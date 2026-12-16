@@ -2,7 +2,7 @@ import type { Delivered, Origin } from "../../core/learning/types";
 import type { ChainEntry, ChainView, ListedChain, ReviewView } from "../../core/types";
 import type { Api } from "../api";
 import { HistoryButton } from "../history/History";
-import { comparisonLabel, replyPatches } from "./evidence";
+import { comparisonLabel, replyImpact, replyPatches, replyRequests } from "./evidence";
 
 export function OriginLabel({ origin }: { origin?: Origin }) {
   return origin?.tip && <span data-origin={origin.tip}>
@@ -23,17 +23,24 @@ export function ReplyEvidence({ review, chain, entry, api, refresh }: {
 }) {
   if (entry.kind !== "reply" || !(review.privateRuntime || review.ownership === "peer")) return null;
   if (entry.by.kind === "ask") {
-    const source = "ask" in chain && chain.ask?.sources?.[entry.seq];
-    return source ? <AnswerSource source={source} git={review.git} /> :
-      <span className="text-xs text-fg-muted">Answer revision unavailable</span>;
-  }
-  return [...replyPatches(review, chain.n, entry)].map(([sha, paths]) => {
-    // History opens on a path in the comparison and offers every file of this commit.
-    const path = [...paths].find((p) => review.files.some((file) => file.path === p)) ?? [...paths][0];
-    return <div key={sha} data-changed-in={sha} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted">
-      <span>Changed in <span className="font-mono text-fg">{sha.slice(0, 8)}</span></span>
-      {path && api?.history ? <HistoryButton label={"View patch · " + paths.size + (paths.size === 1 ? " file" : " files")}
-        path={path} commit={sha} api={api} review={review.review.id} onSaved={refresh} /> : <span>Patch unavailable</span>}
+    const source = chain.ask?.sources?.[entry.seq];
+    return <div className="grid min-w-0 gap-0.5 text-xs text-fg-muted">
+      <span data-reply-impact>{chain.ask?.clarification?.reply === entry.seq ? "Read-only · No change requested" : "No code changes"}</span>
+      {source ? <AnswerSource source={source} git={review.git} /> :
+        <span>Answer revision unavailable</span>}
     </div>;
-  });
+  }
+  const requests = replyRequests(review, chain.n, entry);
+  return <div className="grid min-w-0 gap-1 text-xs text-fg-muted">
+    <span data-reply-impact>{replyImpact(requests)}</span>
+    {[...replyPatches(review, chain.n, entry)].map(([sha, paths]) => {
+      // History opens on a path in the comparison and offers every file of this commit.
+      const path = [...paths].find((p) => review.files.some((file) => file.path === p)) ?? [...paths][0];
+      return <div key={sha} data-changed-in={sha} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted">
+        <span>Changed in <span className="font-mono text-fg">{sha.slice(0, 8)}</span></span>
+        {path && api?.history ? <HistoryButton label={"View patch · " + paths.size + (paths.size === 1 ? " file" : " files")}
+          path={path} commit={sha} api={api} review={review.review.id} onSaved={refresh} /> : <span>Patch unavailable</span>}
+      </div>;
+    })}
+  </div>;
 }
