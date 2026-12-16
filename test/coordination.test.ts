@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, describe, expect, it, onTestFinished } from "vitest";
-import { CheckoutBusyError, Coordinator, RECOVERED, type AssignmentView, type AssignmentAction, type Recovery } from "../src/core/coordination";
+import { CheckoutBusyError, Coordinator, RECOVERED, type AssignmentView, type AssignmentAction, type Recovery, type ReplyOutcome } from "../src/core/coordination";
 import { Git } from "../src/core/git";
 import { formatRoundMessage } from "../src/core/machines";
 import { Reviews } from "../src/core/reviews";
@@ -415,6 +415,330 @@ describe("duplicates, conflicts and late requests", () => {
     expect(await app.coordinate(r, { kind: "cancel", assignment: 2 })).toBe("ok");
     expect(app.round(r, 2)).toBe("answered");
     expect(await app.coordinate(r, { kind: "cancel", assignment: 1 })).toContain("has a writer");
+  });
+});
+
+describe("two requests of one conversation that can't both be done", () => {
+  const keep = (hold: number, review: ReviewId, chain: ChainN, seq: number): AssignmentAction => ({ kind: "resolve_conflict", hold, resolution: { kind: "keep", request: { review, chain, seq } } });
+  const contextOf = (app: App, r: ReviewId): string => JSON.stringify(app.rounds.forAuthor(app.summary(r), app.store.author(r)!, new Map(), { sync: null as never, tighten: () => null as never }));
+
+  it("wait for the user, and the one passed over is neither sent, answered nor counted as done", async () => {
+    const app = new App();
+    const r = app.review("r1");
+    const one = app.ask(r, item("a"), "Set refresh to 90");
+    app.again(r, one, "Change refresh to 60");
+    app.again(r, one, "And log it");
+    const other = app.ask(r, item("b"), "Log the value");
+    await app.send(r);
+    const held = app.assignments(r).find((a) => a.state === "held")!;
+    expect(held.requests.map((q) => [q.chain, q.seq])).toEqual([[one, 1], [one, 2], [one, 3]]);
+    expect(held.hold).toMatchObject({ kind: "conflict", message: `Chain ${one}, entries 1 and 2: They ask for different values for refresh.`, detail: { requests: [{ seq: 1, text: "Set refresh to 90" }, { seq: 2, text: "Change refresh to 60" }] } });
+    expect(app.bridge.started).toHaveLength(1);
+    app.reply(r, other, "Not changed.");
+    app.bridge.finish(app.writer());
+    await app.poll();
+
+    expect(await app.coordinate(r, keep(held.hold!.id, r, one, 2))).toBe("ok");
+    expect(app.bridge.started).toHaveLength(2);
+    const { message } = app.bridge.started[1]!;
+    expect(message).toContain("> Change refresh to 60");
+    expect(message).toContain("> And log it");
+    expect(message).not.toContain("Set refresh to 90");
+    expect(message).toContain(`The user chose chain ${one}, entry 2 where these requests conflict.`);
+    expect(message).toContain(`It sets aside chain ${one}, entry 1.`);
+    expect(contextOf(app, r)).toContain("Change refresh to 60");
+    expect(contextOf(app, r)).not.toContain("Set refresh to 90");
+
+    // One commit and one reply name the whole chain, and still answer only what was sent.
+    const sha = app.commit(r, [one], "src/a.ts", "export const refresh = 60;\n");
+    app.reply(r, one, "I've set it to 60 and logged it.");
+    app.bridge.finish(app.writer());
+    await app.poll();
+    expect(app.assignments(r).find((a) => a.id === held.id)?.requests).toMatchObject([{ seq: 1, outcome: "superseded", replySeq: null, commits: [] }, { seq: 2, outcome: "changed", commits: [sha] }, { seq: 3, outcome: "changed", commits: [sha] }]);
+    expect(app.book.effects({ review: r })[0]?.requests.map((q) => q.seq)).toEqual([2, 3]);
+    expect(app.store.chain(r, one)?.facts.approvedAt).toBeNull();
+    expect(app.round(r)).toBe("answered");
+    expect(app.entries(r, one).map((e) => e.kind)).toEqual(["request", "request", "request", "reply"]);
+  });
+
+  it("are settled one pair at a time, and a choice on one says nothing of the other", async () => {
+    const app = new App();
+    const r = app.review("r1");
+    const one = app.ask(r, item("a"), "Set refresh to 90");
+    for (const text of ["Change refresh to 60", "Set the limit to 5", "Change the limit to 6"]) app.again(r, one, text);
+    await app.send(r);
+    const first = app.assignments(r)[0]!.hold!.id;
+    expect(await app.coordinate(r, keep(first, r, one, 1))).toBe("ok");
+    const [a] = app.assignments(r);
+    expect(a).toMatchObject({ state: "held", hold: { kind: "conflict", message: `Chain ${one}, entries 3 and 4: They ask for different values for limit.`, detail: { requests: [{ seq: 3 }, { seq: 4 }] } } });
+    expect(app.outcomes(r)).toEqual({ "1#1": null, "1#2": "superseded", "1#3": null, "1#4": null });
+    expect(app.bridge.started).toEqual([]);
+    expect(await app.coordinate(r, keep(first, r, one, 1))).toContain("settled already");
+    expect(await app.coordinate(r, keep(a!.hold!.id, r, one, 2))).toContain("isn't part of it");
+    expect(await app.coordinate(r, keep(a!.hold!.id, r, one, 4))).toBe("ok");
+    const { message } = app.bridge.started[0]!;
+    expect(message).toContain("> Set refresh to 90");
+    expect(message).toContain("> Change the limit to 6");
+    expect(message).not.toMatch(/> (Change refresh to 60|Set the limit to 5)/);
+    expect(message).toContain(`The user chose chain ${one}, entry 1`);
+    expect(message).toContain(`The user chose chain ${one}, entry 4`);
+  });
+
+  it("both go ahead with the user's words on how, and a correction needs none", async () => {
+    const app = new App();
+    const r = app.review("r1");
+    const one = app.ask(r, item("a"), "Set refresh to 90");
+    app.again(r, one, "Change refresh to 60");
+    await app.send(r);
+    expect(await app.coordinate(r, { kind: "resolve_conflict", hold: app.assignments(r)[0]!.hold!.id, resolution: { kind: "both", guidance: "90 on battery, 60 otherwise" } })).toBe("ok");
+    expect(app.bridge.started[0]?.message).toContain("> 90 on battery, 60 otherwise");
+    expect(app.bridge.started[0]?.message).toContain("> Set refresh to 90");
+    const q = app.review("r2");
+    const two = app.ask(q, item("b"), "Set refresh to 90");
+    app.again(q, two, "Actually, change refresh to 60");
+    await app.send(q);
+    expect(app.states(q)).toEqual(["queued"]);
+  });
+
+  /** The first of two is with a writer when the second is sent. */
+  async function late(): Promise<{ app: App; r: ReviewId; one: ChainN; writer: ThreadId }> {
+    const app = new App();
+    const r = app.review("r1");
+    const one = app.ask(r, item("a"), "Set refresh to 90");
+    await app.send(r);
+    app.again(r, one, "Change refresh to 60");
+    await app.send(r);
+    expect(app.states(r)).toEqual(["working", "held"]);
+    expect(await app.coordinate(r, keep(app.assignments(r)[1]!.hold!.id, r, one, 2))).toBe("ok");
+    // The work in hand goes on as it was.
+    expect([app.states(r), app.outcomes(r)]).toEqual([["working", "queued"], { "1#1": null, "1#2": null }]);
+    return { app, r, one, writer: app.writer() };
+  }
+
+  it("leave the one a writer has to that writer, whose work is reported as it was", async () => {
+    const { app, r, one, writer } = await late();
+    const sha = app.commit(r, [one], "src/a.ts", "export const refresh = 90;\n");
+    app.reply(r, one, "I've set it to 90.");
+    app.bridge.finish(writer);
+    await app.poll();
+    expect([app.states(r), app.outcomes(r)]).toEqual([["done", "working"], { "1#1": "changed", "1#2": null }]);
+    expect(app.bridge.sent[0]?.message).toContain(sha.slice(0, 12));
+    expect(app.bridge.sent[0]?.message).not.toContain("> Set refresh to 90");
+  });
+
+  it.each(["nothing", "a claim"])("drop the one a writer had once it stops with %s, and never send it again", async (left) => {
+    const { app, r, one, writer } = await late();
+    if (left === "a claim") app.reply(r, one, "I've set it to 90.");
+    app.bridge.finish(writer);
+    await app.poll();
+    expect([app.states(r), app.outcomes(r)]).toEqual([["done", "working"], { "1#1": "superseded", "1#2": null }]);
+    expect(await app.rounds.act(app.summary(r), app.project, { kind: "retry_round", round: 1 as RoundN })).toMatchObject({ ok: false });
+    expect(app.bridge.sent).toHaveLength(1);
+    expect(app.bridge.sent[0]?.message).not.toContain("> Set refresh to 90");
+  });
+
+  it("drop the one its writer already stopped on, though not a commit it made", async () => {
+    for (const committed of [false, true]) {
+      const app = new App();
+      const r = app.review("r1");
+      const one = app.ask(r, item("a"), "Set refresh to 90");
+      await app.send(r);
+      if (committed) app.commit(r, [one], "src/a.ts", "export const refresh = 90;\n");
+      app.bridge.finish(app.writer());
+      await app.poll();
+      app.again(r, one, "Change refresh to 60");
+      await app.send(r);
+      expect(app.states(r)).toEqual(["attention", "held"]);
+      expect(await app.coordinate(r, keep(app.assignments(r)[1]!.hold!.id, r, one, 2))).toBe("ok");
+      expect(app.states(r)).toEqual([committed ? "attention" : "done", "working"]);
+      expect(app.outcomes(r)).toEqual({ "1#1": committed ? "committed" : "superseded", "1#2": null });
+    }
+  });
+
+  it("free a hold elsewhere that was about the one passed over", async () => {
+    const app = new App();
+    const [r, q] = [app.review("r1"), app.review("r2")];
+    app.ask(r, item("c"), "Log the value");
+    await app.send(r);
+    const first = app.ask(r, item("a"), "Set refresh to 90");
+    await app.send(r);
+    const second = app.ask(r, item("a"), "Change refresh to 60");
+    app.ask(r, item("a"), "Explain the number");
+    await app.send(r);
+    const third = app.ask(q, item("a"), "Make refresh 30");
+    await app.send(q);
+    expect([app.states(r), app.states(q)]).toEqual([["working", "queued", "held", "queued"], ["held"]]);
+    expect(await app.coordinate(r, keep(app.assignments(r)[2]!.hold!.id, r, second, 1))).toBe("ok");
+    // The third still contradicts the one that was kept, and no longer the one that was not.
+    expect(app.outcomes(r)[`${first}#1`]).toBe("superseded");
+    expect(app.assignments(q)[0]?.hold?.detail.requests?.map((x) => [x.review, x.chain])).toEqual([[q, third], [r, second]]);
+    expect(await app.coordinate(q, keep(app.assignments(q)[0]!.hold!.id, r, second, 1))).toBe("ok");
+    expect([app.states(r), app.states(q)]).toEqual([["working", "done", "queued", "queued"], ["done"]]);
+  });
+});
+
+describe("what a writer says of its own work", () => {
+  type Said = { readonly text: string; readonly outcome?: ReplyOutcome; readonly commit?: boolean };
+  async function after({ text, outcome, commit }: Said): Promise<{ app: App; r: ReviewId; one: ChainN }> {
+    const app = new App();
+    const r = app.review("r1");
+    const one = app.ask(r, item("a"), "Rename the constant");
+    await app.send(r);
+    if (commit === true) app.commit(r, [one], "src/a.ts", "export const renamed = 2;\n");
+    good(app.rounds.reply(r, { thread: app.writer(), chain: one, text, outcome }));
+    app.bridge.finish(app.writer());
+    await app.poll();
+    expect(app.store.chain(r, one)?.facts.approvedAt).toBeNull();
+    return { app, r, one };
+  }
+
+  it.each([
+    ["a claim with code that has a question mark in it", { text: "I've fixed it with `a ? b : c`." }],
+    ["a claim that ends in a question", { text: "I've fixed it. Should I add a test?" }],
+    ["a change it declares", { text: "Should be right now?", outcome: "changed" }],
+  ] as const)("needs a commit behind %s", async (_, said) => {
+    const { app, r } = await after(said);
+    expect(app.assignments(r)[0]).toMatchObject({ state: "attention", problem: "The reply on chain 1 says it changed the code, and no commit names that chain.", requests: [{ outcome: "unverified", commits: [] }] });
+    expect(app.recovery(r)).toMatchObject({ retry: "send" });
+    expect(app.bridge.sent).toEqual([]);
+  });
+
+  it.each([
+    ["a question", "asked", { text: "Do you want `a ? b : c` or a lookup?" }],
+    ["a question it declares", "asked", { text: "Tell me which of the two you want.", outcome: "question" }],
+    ["no change it declares", "unchanged", { text: "It was fixed in an earlier commit.", outcome: "unchanged" }],
+    ["a commit, whatever it declares", "changed", { text: "Not changed.", outcome: "unchanged", commit: true }],
+  ] as const)("is accounted for by %s", async (_, outcome, said) => {
+    const { app, r } = await after(said);
+    expect([app.states(r), app.outcomes(r)]).toEqual([["done"], { "1#1": outcome }]);
+  });
+});
+
+describe("a follow-up in a conversation whose first request is not answered", () => {
+  /** The first request got nothing from its writer, and the follow-up went to the same session. */
+  async function followed(): Promise<{ app: App; r: ReviewId; one: ChainN; writer: ThreadId }> {
+    const app = new App();
+    const r = app.review("r1");
+    const one = app.ask(r, item("a"), "Rename the constant");
+    await app.send(r);
+    const writer = app.writer();
+    app.bridge.finish(writer);
+    await app.poll();
+    app.again(r, one, "And export it twice");
+    await app.send(r);
+    expect([app.states(r), app.bridge.sent.map((s) => s.thread)]).toEqual([["attention", "working"], [writer]]);
+    return { app, r, one, writer };
+  }
+
+  it("keeps its commit and its reply to itself, so the first still needs a writer", async () => {
+    const { app, r, one, writer } = await followed();
+    const sha = app.commit(r, [one], "src/a.ts", "export const twice = 2;\n");
+    // While the follow-up's writer is at work nobody has counted its commit, and the first doesn't take it either.
+    expect(await app.coordinate(r, { kind: "check", assignment: 1 })).toBe("ok");
+    expect(app.outcomes(r)).toEqual({ "1#1": "unanswered", "1#2": null });
+    app.reply(r, one, "I've exported it twice.", writer);
+    app.bridge.finish(writer);
+    await app.poll();
+    expect(await app.coordinate(r, { kind: "check", assignment: 1 })).toBe("ok");
+    expect(app.assignments(r).map((a) => [a.state, a.requests[0]?.outcome, a.requests[0]?.commits])).toEqual([["attention", "unanswered", []], ["done", "changed", [sha]]]);
+    expect(app.recovery(r)).toMatchObject({ replies: [], work: [{ seq: 1 }], retry: "send" });
+    // A late word from the session can be about either, so it answers neither.
+    expect(() => app.reply(r, one, "I've renamed it too.", writer)).toThrow("No round sent to this thread");
+    expect(app.entries(r, one).filter((e) => e.kind === "reply")).toHaveLength(1);
+
+    expect(await app.coordinate(r, { kind: "retry", assignment: 1 })).toBe("ok");
+    expect(app.bridge.sent.at(-1)?.message).toContain("> Rename the constant");
+    const own = app.commit(r, [one], "src/a.ts", "export const renamed = 2;\n");
+    app.reply(r, one, "I've renamed it.", writer);
+    app.bridge.finish(writer);
+    await app.poll();
+    expect(app.assignments(r).map((a) => a.requests[0]?.commits)).toEqual([[own], [sha]]);
+  });
+
+  it("doesn't take the reply of the first once that is the one being written", async () => {
+    const { app, r, one, writer } = await followed();
+    app.bridge.finish(writer);
+    await app.poll();
+    expect(app.states(r)).toEqual(["attention", "attention"]);
+    expect(await app.coordinate(r, { kind: "retry", assignment: 1 })).toBe("ok");
+    expect(app.states(r)).toEqual(["working", "attention"]);
+    app.reply(r, one, "Not changed. The name is right.", writer);
+    await app.idle();
+    expect(app.assignments(r).map((a) => a.requests[0]?.replySeq)).toEqual([3, null]);
+    app.bridge.finish(writer);
+    await app.poll();
+    expect(app.outcomes(r)).toEqual({ "1#1": "unchanged", "1#2": "unanswered" });
+  });
+
+  it("leaves a reply that names its assignment to that one, and refuses one nobody waits for", async () => {
+    const { app, r, one, writer } = await followed();
+    const say = (assignment: number) => app.rounds.reply(r, { thread: writer, chain: one, text: "Not changed. The name is right.", outcome: "unchanged", assignment });
+    good(say(1));
+    await app.idle();
+    expect(app.outcomes(r)).toEqual({ "1#1": "unchanged", "1#2": null });
+    expect(app.states(r)).toEqual(["done", "working"]);
+    for (const nobody of [1, 9]) expect(say(nobody)).toMatchObject({ ok: false, error: { code: "invalid_action", message: expect.stringContaining(`Assignment ${nobody} doesn't wait`) } });
+    expect(app.entries(r, one)).toHaveLength(3);
+    good(say(2));
+    app.bridge.finish(writer);
+    await app.poll();
+    expect(app.states(r)).toEqual(["done", "done"]);
+  });
+});
+
+describe("what changes while a message is on its way", () => {
+  it("is looked at once more, so an approved chain isn't sent", async () => {
+    const app = new App();
+    const r = app.review("r1");
+    const one = app.ask(r, item("a"), "Rename the constant");
+    await app.send(r);
+    app.reply(r, one, "Not changed.");
+    app.bridge.finish(app.writer());
+    await app.poll();
+    app.again(r, one, "Look again");
+    app.bridge.statusHangs = true;
+    good(await app.rounds.act(app.summary(r), app.project, { kind: "send_round" }));
+    await until(() => app.bridge.held === 1, "the reading before the send");
+    app.store.setChainApproved(r, one, new Date().toISOString());
+    app.bridge.statusHangs = false;
+    app.bridge.release();
+    await app.idle();
+    expect([app.states(r), app.outcomes(r)]).toEqual([["done", "done"], { "1#1": "unchanged", "1#3": "resolved" }]);
+    expect([app.bridge.sent, app.book.leases()]).toEqual([[], []]);
+  });
+
+  it("is sent to nobody when T3 takes nothing, and what the last attempt left stays its own to finish", async () => {
+    const app = new App();
+    const r = app.review("r1");
+    app.ask(r, item("a"), "Rename the constant");
+    await app.send(r);
+    app.repo.write("src/a.ts", "half done");
+    app.bridge.finish(app.writer());
+    await app.poll();
+    const { start } = app.bridge;
+    app.bridge.start = async () => ({ kind: "failed", error: "Private runtime is unavailable" });
+    expect(await app.coordinate(r, { kind: "restart", assignment: 1 })).toBe("ok");
+    expect(app.states(r)).toEqual(["unsent"]);
+    app.bridge.start = start;
+    expect(await app.coordinate(r, { kind: "retry", assignment: 1 })).toBe("ok");
+    expect(app.states(r)).toEqual(["working"]);
+    expect(app.bridge.started.at(-1)?.message).toContain("finish them or undo your own part:\n- src/a.ts");
+  });
+});
+
+describe("a journal from the version before", () => {
+  it("opens with its hold, which is settled between chains as it was", async () => {
+    let app = new App();
+    const r = app.review("r1");
+    const [low, high] = [app.ask(r, item("a"), "Change offset to -5"), app.ask(r, item("a"), "Change offset to 5")];
+    await app.send(r);
+    app.close();
+    const db = new DatabaseSync(app.dbPath);
+    db.exec("ALTER TABLE coordination_request DROP COLUMN passed_over; UPDATE coordination_version SET version = 3; UPDATE coordination_hold SET detail_json = json_remove(detail_json, '$.pairs')");
+    db.close();
+    app = app.restart();
+    expect(await app.coordinate(r, { kind: "resolve_conflict", hold: app.assignments(r)[0]!.hold!.id, resolution: { kind: "keep", request: { review: r, chain: high, seq: 1 } } })).toBe("ok");
+    expect([app.states(r), app.outcomes(r)]).toEqual([["working"], { [`${low}#1`]: "superseded", [`${high}#1`]: null }]);
   });
 });
 

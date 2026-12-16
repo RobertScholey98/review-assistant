@@ -12,7 +12,7 @@
  * With a private runtime a changes round takes another way: `coordination/` splits it into assignments, gives each
  * checkout one writer at a time across every review, and says how the round stands. Everything else here is the same.
  */
-import { accountedFor, Delivery, type CoordinatedRequest, type AssignmentAction, type CoordinationView, type Coordinator } from "./coordination";
+import { accountedFor, Delivery, requestKey, type CoordinatedRequest, type AssignmentAction, type CoordinationView, type Coordinator, type ReplyOutcome } from "./coordination";
 import { chainItem, WORDS_USAGE, wordsOf } from "./chains";
 import { outsideThread, type TipReading } from "./dives";
 import {
@@ -248,9 +248,9 @@ export class Rounds {
   }
 
   /** The requests a thread was assigned and no later ones, so that a chain's newer words wait for their own turn. */
-  #assignedTo(review: ReviewId, thread: ThreadN): readonly CoordinatedRequest[] {
+  #assignedTo(review: ReviewId, thread: ThreadN, assignment: number | null = null): readonly CoordinatedRequest[] {
     const approved = new Set(this.#store.reviewChains(review).flatMap((chain) => (chain.facts.approvedAt === null ? [] : [chain.n])));
-    return (this.#coordination?.requestsOf(review, thread) ?? []).filter((request) => !approved.has(request.chain));
+    return (this.#coordination?.requestsOf(review, thread, assignment) ?? []).filter((request) => !approved.has(request.chain));
   }
 
   /** Whether a round was ever sent to a thread. Its work is then on the tip, whatever mode it was started in. */
@@ -307,6 +307,8 @@ export class Rounds {
     const tighten = Rounds.#choresOwed(all, thread, "tighten");
     if (rounds.length === 0 && sync.length === 0 && tighten.length === 0) return null;
     const owing = new Set(rounds);
+    const [given] = assigned;
+    const withheld = new Set(given?.assignment == null ? [] : this.#coordination?.withheld(review.id, given.assignment).map(requestKey));
     return {
       rounds,
       sync: sync.length === 0 ? null : { rounds: sync, ...work.sync },
@@ -320,9 +322,10 @@ export class Rounds {
           itemTitle: item?.title ?? null,
           sectionHeading: anchorHeading(anchor, item),
           // The explicit change carries its preceding conversation. Leave private imported notes,
-          // later unsent messages and answers to subsequent questions out of the assignment.
+          // later unsent messages, answers to subsequent questions and the requests that are
+          // set aside or wait for another writer out of the assignment.
           entries: assigned.length > 0
-            ? facts.entries.filter(entry => entry.kind !== "comment" && (entry.seq <= last ||
+            ? facts.entries.filter(entry => entry.kind !== "comment" && !withheld.has(requestKey({ review: review.id, chain: n, seq: entry.seq })) && (entry.seq <= last ||
                 (entry.kind === "reply" && entry.by.kind === "author" && entry.by.thread === thread)))
             : facts.entries,
           reply: assigned.length > 0 ? "owed" : chainReply(facts, owing),
@@ -335,17 +338,25 @@ export class Rounds {
    * `review reply`: the author answers a chain a round sent it. It waits in no queue. The checks and the write happen with
    * nothing between them, so a settle can't come between. A `style` warning never stops a reply. It answers with the
    * chains the rounds sent to the author still owe a reply, by number.
+   *
+   * `outcome` is what the author says it did, and `assignment` the number in the message it answers. A coordinated writer
+   * can give both, and neither has to: without `outcome` the words are read for it with care, and without `assignment`
+   * the reply answers the thread's latest work on the chain.
    */
   reply(
     id: ReviewId,
-    input: { readonly thread: ThreadId | null; readonly chain: ChainN; readonly text: string },
+    input: { readonly thread: ThreadId | null; readonly chain: ChainN; readonly text: string; readonly outcome?: ReplyOutcome | null; readonly assignment?: number | null },
   ): Result<{ readonly review: ReviewSummary; readonly warnings: readonly Issue[]; readonly owed: readonly ChainN[] }> {
     if (input.thread === null) return fail("usage", outsideThread("review reply", "the review's author thread"));
     const review = this.#store.review(id);
     if (review === null) return fail("not_found", `there is no review ${id}`);
     if (review.settledAt !== null) return fail("invalid_action", SETTLED_TO_AUTHOR);
     const caller = this.#store.threadByT3(id, input.thread);
-    const assigned = caller === null ? [] : this.#assignedTo(id, caller.n);
+    const assignment = input.assignment ?? null;
+    const assigned = caller === null ? [] : this.#assignedTo(id, caller.n, assignment);
+    if (caller !== null && assignment !== null && !assigned.some((request) => request.chain === input.chain)) {
+      return fail("invalid_action", `Assignment ${assignment} doesn't wait for this thread's reply on chain ${input.chain}. Nothing was saved. Use the number in the message you are answering.`);
+    }
     if (caller === null || (caller.n !== this.#store.author(id) && assigned.length === 0)) return fail("not_found", `this thread is not the author of review ${id}`);
     const chains = this.#store.reviewChains(id);
     const chain = chains.find((c) => c.n === input.chain);
@@ -355,11 +366,11 @@ export class Rounds {
     if (!mine && !asksAbout(chain.facts, sent)) return fail("invalid_action", `No round sent to this thread asks about chain ${chain.n}, so it takes no reply from here.`);
     const text = wordsOf(input.text);
     if (text === null) return fail("usage", WORDS_USAGE);
-    this.#store.transaction(() => {
+    const took = this.#store.transaction(() => {
       this.#store.insertChainEntry(id, chain.n, { kind: "reply", text, by: { kind: "author", thread: caller.n } }, this.#at());
-      if (mine) this.#coordination?.reply(id, caller.n, chain.n, this.#store.chain(id, chain.n)?.facts.entries.at(-1)?.seq ?? 0, text);
+      return mine ? (this.#coordination?.reply(id, caller.n, chain.n, this.#store.chain(id, chain.n)?.facts.entries.at(-1)?.seq ?? 0, text, input.outcome ?? null, assignment) ?? null) : null;
     });
-    if (mine) this.#delivery?.replied(id, caller.n);
+    if (took !== null) this.#delivery?.replied(took);
     this.#host.changed(id);
     // The reply answers every request before it, so its own chain owes nothing now.
     const owed = chains.flatMap(({ n, facts }) => (n !== chain.n && (chainReply(facts, sent) === "owed" || assigned.some((request) => request.chain === n && owesReply(request))) ? [n] : []));

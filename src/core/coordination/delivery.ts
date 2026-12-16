@@ -32,7 +32,7 @@ import { branchHead, checkoutOf, commitsBetween, headWhen, readCheckout, version
 import type { Coordinator, Ending } from "./coordinator";
 import { writerPrompt } from "./prompt";
 import { recoveredReply, recoveryOf } from "./recovery";
-import { accountedFor, neverSent, type Assignment, type AssignmentAction, type CoordinationView, type WriterReading, type Intervening, type PlannedRequest, type RequestBasis, type Versions } from "./types";
+import { accountedFor, neverSent, requestKey, type Assignment, type AssignmentAction, type CoordinationView, type WriterReading, type Intervening, type PlannedRequest, type RequestBasis, type Versions } from "./types";
 
 /** A Send button applies only to the exact changes and checkout that were displayed. */
 export function pendingToken(id: ReviewId, tip: TipReading, chains: readonly ChainRow[]): string {
@@ -252,6 +252,9 @@ export class Delivery {
         if (tries + 1 < DISPATCH_TRIES) continue;
         return this.#book.hold(a.id, "checkout", `${a.checkout} kept changing while the request was being prepared. Retry once it is still.`);
       }
+      // The user may have settled a conflict, or approved a chain, while git and T3 answered. Only what is still to do is sent.
+      const due = this.#reconcile(a, done);
+      if (due.map(requestKey).join() !== requests.map(requestKey).join()) continue;
       const prompt = [
         this.#host.opening(a.review, a.round, new Set(requests.map((r) => r.chain)).size),
         "",
@@ -455,9 +458,8 @@ export class Delivery {
   }
 
   /** A reply that came after its assignment stopped or went unknown may be all it was missing. */
-  replied(review: ReviewId, thread: ThreadN): void {
-    const id = this.#book.requestsOf(review, thread)[0]?.assignment ?? null;
-    const a = id === null ? null : this.#book.assignment(id);
+  replied(id: number): void {
+    const a = this.#book.assignment(id);
     if (a === null || (a.state !== "attention" && a.state !== "unknown")) return;
     this.#host.track(this.#inLane(a.checkout, () => this.#check(a.id)).then(() => undefined, (e: unknown) => this.#host.log(`assignment ${a.id} wasn't checked after a reply: ${reason(e)}`)));
   }

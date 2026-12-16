@@ -3,12 +3,13 @@
  * it reads anchors, files and a few opposite words, and holds only what it can show the user a reason for. The writer is
  * told to look for the conflicts this misses.
  */
-import { requestKey, type PlannedRequest, type RequestRef } from "./types";
+import { addsUp, clash } from "./intent";
+import { requestKey, type Conflict, type PlannedRequest, type RequestRef } from "./types";
+import { alike, isPunctuation, isValue, meant, partsIn, tokensIn, wordsIn, type Token } from "./words";
 
 /** The most requests one writer is given, so that a file many items list doesn't pull a whole review into one context. */
 export const GROUP_MAX = 6;
 
-export type Conflict = { readonly a: RequestRef; readonly b: RequestRef; readonly why: string };
 export type Group<R> = { readonly requests: readonly R[]; readonly grouping: string; readonly conflicts: readonly Conflict[] };
 export type Plan<R> = { readonly groups: readonly Group<R>[]; readonly duplicates: ReadonlyMap<string, RequestRef> };
 
@@ -30,45 +31,6 @@ function sameTarget(a: PlannedRequest, b: PlannedRequest): boolean {
   if (x.kind === "section" && y.kind === "section") return x.item === y.item && x.section === y.section && (x.quote.includes(y.quote) || y.quote.includes(x.quote));
   if (x.kind === "item" && y.kind === "item") return x.item === y.item;
   return x.kind === "review" && y.kind === "review";
-}
-
-const wordsIn = (text: string): string[] => text.toLowerCase().replace(/[’']/g, "").match(/[\p{L}\p{N}_]+/gu) ?? [];
-
-/** Code and quoted text, which is read to the letter. An apostrophe inside a word opens nothing. */
-const LITERAL = /((`+)[\s\S]+?\2|"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’|(?<![\p{L}\p{N}])'[^'\n]+'(?![\p{L}\p{N}]))/gu;
-/** After one of these a sentence's first word is a name, as in "Foo should be exported", so its capital counts. */
-const AFTER_A_NAME: ReadonlySet<string> = new Set("is are was were has have had should must can could may might will would needs need does do".split(" "));
-
-type Token = { readonly text: string; readonly literal: boolean };
-
-/**
- * A request's words as written. Only the spacing, a sentence's full stop and the capital of its first word are dropped,
- * since every other sign, quote and capital may be the value the user asks for.
- */
-function tokensIn(text: string): Token[] {
-  const tokens: Token[] = [];
-  let starts = true;
-  let at = 0;
-  const prose = (part: string): void => {
-    const words = part.split(/\s+/).filter((word) => word !== "");
-    words.forEach((word, i) => {
-      // The full stop of a sentence that ends in a literal stands on its own.
-      if (word === "." && i === 0 && tokens.at(-1)?.literal === true && part.startsWith(".")) return void (starts = true);
-      const ends = /[^.]\.$/.test(word);
-      const bare = ends ? word.slice(0, -1) : word;
-      const folds = starts && /^\p{Lu}\p{Ll}*$/u.test(bare) && !AFTER_A_NAME.has(words[i + 1] ?? "");
-      tokens.push({ text: folds ? bare.toLowerCase() : bare, literal: false });
-      starts = ends;
-    });
-  };
-  for (const found of text.matchAll(LITERAL)) {
-    prose(text.slice(at, found.index));
-    tokens.push({ text: found[0], literal: true });
-    starts = false;
-    at = found.index + found[0].length;
-  }
-  prose(text.slice(at));
-  return tokens;
 }
 
 const sameWords = (a: string, b: string): boolean => JSON.stringify(tokensIn(a)) === JSON.stringify(tokensIn(b));
@@ -98,23 +60,9 @@ function sides(words: readonly string[]): Map<number, Set<0 | 1>> {
   return taken;
 }
 
-const ARTICLES: ReadonlySet<string> = new Set(["the", "a", "an", "please"]);
 /** Verbs that give one thing one value, which follows the first of `GIVES` after them. */
 const SETTERS: ReadonlySet<string> = new Set("change set rename switch convert turn make move update bump increase raise decrease reduce lower extend shorten replace".split(" "));
 const GIVES: ReadonlySet<string> = new Set(["to", "with", "=", "as", "into"]);
-
-/** The words cut where code would be, so that "x>=1" and "x >= 1" read alike. A sign stays with its number. */
-function partsIn(text: string): Token[] {
-  return tokensIn(text)
-    .flatMap((token) => (token.literal ? [token] : [...token.text.matchAll(/(?<![\p{L}\p{N}_)\]])[-+−]?\.?\d[\w.%]*|[\p{L}\p{N}_$]+(?:[.'’/-][\p{L}\p{N}_$]+)*|[^\p{L}\p{N}_$\s]+/gu)].map(([part]) => ({ text: part, literal: false }))))
-    .filter((part) => part.literal || !ARTICLES.has(part.text.toLowerCase()));
-}
-
-/** What a part stands for, without the quotes a literal is in. */
-const meant = (part: Token): string => (part.literal ? part.text.replace(/^(`+|["'“‘])([\s\S]*?)(`+|["'”’])$/, "$2") : part.text);
-const isValue = (part: Token): boolean => part.literal || /\d/.test(part.text) || /^[^\p{L}\p{N}]+$/u.test(part.text);
-const isPunctuation = (part: Token): boolean => !part.literal && /^[,;:.!?]+$/.test(part.text);
-const alike = (a: Token, b: Token): boolean => meant(a).toLowerCase() === meant(b).toLowerCase();
 
 /** Where the value starts in a request that gives one thing a value, as in "Change the offset to 5". Null in any other. */
 function valueAt(parts: readonly Token[]): number | null {
@@ -149,26 +97,43 @@ function differentValues(a: string, b: string): { readonly about: string[] } | n
 /** Whether both requests point at lines of code, and at different ones. */
 const apart = (a: PlannedRequest, b: PlannedRequest): boolean => a.anchor.kind === "diff" && b.anchor.kind === "diff" && a.anchor.diff.lines !== null && b.anchor.diff.lines !== null && !sameTarget(a, b);
 
+const over = (about: readonly string[]): string => [...new Set(about)].slice(0, 3).join(", ");
+const VALUES_HERE = "They ask for different values in the same place.";
+const OPPOSITE_HERE = "They ask for opposite changes to the same place.";
+const said = ({ why, about }: NonNullable<ReturnType<typeof clash>>): string =>
+  why === "value" ? (about.length === 0 ? VALUES_HERE : `They ask for different values for ${over(about)}.`) : about.length === 0 ? OPPOSITE_HERE : `They ask for opposite changes to ${over(about)}.`;
+
 /** Why two requests can't both be done as written, or null. */
 function conflictOf(a: PlannedRequest, b: PlannedRequest): string | null {
-  // The user's later words in a chain refine their earlier ones.
-  if (sameChain(a, b) || sameWords(a.text, b.text)) return null;
+  if (sameWords(a.text, b.text)) return null;
+  if (sameChain(a, b)) {
+    // Later words may add to earlier ones, narrow them or correct them. Two that can't both hold are the user's to settle.
+    const [earlier, later] = a.seq < b.seq ? [a.text, b.text] : [b.text, a.text];
+    const found = clash(earlier, later, true);
+    return found !== null ? said(found) : differentValues(earlier, later) !== null && !addsUp(earlier, later) ? VALUES_HERE : null;
+  }
   const target = sameTarget(a, b);
   if (!target && !sameItem(a, b) && sharedFiles(a, b).length === 0) return null;
   const values = differentValues(a.text, b.text);
-  if (values !== null && target) return "They ask for different values in the same place.";
+  if (values !== null && target) return VALUES_HERE;
   // Two items, or two reviews, can list one file. The same named thing in it can't have both values.
-  if (values !== null && values.about.length > 0 && !apart(a, b)) return `They ask for different values for ${[...new Set(values.about)].slice(0, 3).join(", ")}.`;
+  if (values !== null && values.about.length > 0 && !apart(a, b)) return `They ask for different values for ${over(values.about)}.`;
   const [x, y] = [wordsIn(a.text), wordsIn(b.text)];
   const [p, q] = [sides(x), sides(y)];
   const opposite = [...p].some(([row, mine]) => {
     const theirs = q.get(row);
     return mine.size === 1 && theirs?.size === 1 && !theirs.has([...mine][0]!);
   });
-  if (!opposite) return null;
-  const subject = x.filter((word) => word.length > 2 && !VERBS.has(word) && !NEGATIONS.has(word) && !FILLER.has(word) && y.includes(word));
-  if (subject.length > 0) return `They ask for opposite changes to ${[...new Set(subject)].slice(0, 3).join(", ")}.`;
-  return target && a.anchor.kind !== "review" && a.anchor.kind !== "item" ? "They ask for opposite changes to the same place." : null;
+  if (opposite) {
+    const subject = x.filter((word) => word.length > 2 && !VERBS.has(word) && !NEGATIONS.has(word) && !FILLER.has(word) && y.includes(word));
+    if (subject.length > 0) return `They ask for opposite changes to ${over(subject)}.`;
+    if (target && a.anchor.kind !== "review" && a.anchor.kind !== "item") return OPPOSITE_HERE;
+  }
+  // The same in other words, as "Set refresh to 90" and "Change refresh to 60" are. "This failure" is only one thing in one place.
+  if (apart(a, b)) return null;
+  const found = clash(a.text, b.text, false);
+  const placed = target && (found?.about.length !== 0 || (a.anchor.kind !== "review" && a.anchor.kind !== "item"));
+  return found !== null && (placed || (!target && !found.points)) ? said(found) : null;
 }
 
 /** Why two requests belong with one writer, or null when they are independent. */
@@ -205,9 +170,12 @@ export function plan<R extends PlannedRequest>(requests: readonly R[], open: rea
       return why === null ? [] : [{ a, b, why }];
     }));
 
+  /** A conversation can contradict itself before it is sent. */
+  const within = (chain: readonly R[]): Conflict[] => chain.flatMap((a, i) => conflictsOf([a], chain.slice(i + 1)));
+
   const groups: { chains: R[][]; reasons: Set<string>; conflicts: Conflict[] }[] = [];
   for (const chain of chains) {
-    const conflicts = conflictsOf(chain, open);
+    const conflicts = [...within(chain), ...conflictsOf(chain, open)];
     const against = groups.filter((group) => conflictsOf(chain, group.chains.flat()).length > 0);
     if (conflicts.length > 0 || against.length > 0) {
       // The chains that contradict each other wait together, and take none of their neighbours with them.

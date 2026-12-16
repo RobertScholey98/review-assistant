@@ -40,6 +40,17 @@ export type Outcome =
 
 export type Claim = "change" | "none" | "question";
 
+/**
+ * What a writer can say of its own reply: it changed the code, it changed nothing, or it needs the user's answer first.
+ * A reply that says nothing is read for it. None of these is proof, so "changed" still needs a commit, and none approves.
+ */
+export const REPLY_OUTCOMES = ["changed", "unchanged", "question"] as const;
+export type ReplyOutcome = (typeof REPLY_OUTCOMES)[number];
+
+/** The outcomes the user gave. No later reply or commit changes one, though it may name the same chain. */
+const USERS_OUTCOMES: ReadonlySet<Outcome> = new Set(["resolved", "superseded", "cancelled", "acknowledged"]);
+export const closedByUser = (outcome: Outcome | null): boolean => outcome !== null && USERS_OUTCOMES.has(outcome);
+
 const SETTLED_OUTCOMES: ReadonlySet<Outcome> = new Set(["changed", "unchanged", "asked", "resolved", "superseded", "cancelled", "acknowledged"]);
 export const accountedFor = (outcome: Outcome | null): boolean => outcome !== null && SETTLED_OUTCOMES.has(outcome);
 
@@ -128,7 +139,10 @@ export type HoldKind =
 
 /** A request of a conflict, with its words and the assignment that has it, which may be another one or another review's. */
 export type HeldRequest = RequestRef & { readonly text?: string; readonly assignment?: number | null };
-export type HoldDetail = { readonly requests?: readonly HeldRequest[]; readonly files?: readonly DirtyFile[] };
+/** Two requests that can't both be done, and why. */
+export type Conflict = { readonly a: RequestRef; readonly b: RequestRef; readonly why: string };
+/** \`pairs\` says which of a conflict's requests contradict each other. A hold from an earlier version has none. */
+export type HoldDetail = { readonly requests?: readonly HeldRequest[]; readonly pairs?: readonly Conflict[]; readonly files?: readonly DirtyFile[] };
 
 export type Hold = {
   readonly id: number;
@@ -147,7 +161,10 @@ export type Hold = {
 export type DirtyFile = { readonly path: string; readonly version: string | null; readonly reason: string | null; readonly touches: boolean };
 
 export type ConflictResolution =
-  /** One request goes ahead, and the others of the conflict that no writer has are superseded, wherever they wait. */
+  /**
+   * One request goes ahead, and those that contradict it are superseded, wherever they wait. One a writer has goes on,
+   * and is superseded if that writer stops without it. Requests of the conflict that contradict each other alone stay held.
+   */
   | { readonly kind: "keep"; readonly request: RequestRef }
   /** Both go ahead, with the user's words on how. */
   | { readonly kind: "both"; readonly guidance: string };

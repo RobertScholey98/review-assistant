@@ -61,6 +61,8 @@ const MIGRATIONS: readonly (string | ((db: DatabaseSync) => void))[] = [
     addColumn(db, "coordination_attempt", "run_id", "TEXT");
     addColumn(db, "coordination_request", "recovered", "INTEGER NOT NULL DEFAULT 0");
   },
+  // A request the user passed over while a writer had it, which nobody is to take up again once that writer stops.
+  (db) => addColumn(db, "coordination_request", "passed_over", "INTEGER NOT NULL DEFAULT 0"),
 ];
 
 function addColumn(db: DatabaseSync, table: string, column: string, type: string): void {
