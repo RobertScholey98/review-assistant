@@ -1,0 +1,76 @@
+import { join } from "node:path";
+import { afterAll, expect, it, vi } from "vitest";
+import { inspectPlan } from "../src/core/planning";
+import { Reviews } from "../src/core/reviews";
+import type { Result } from "../src/core/types";
+import type { VerificationAction } from "../src/core/verification";
+import { FakeBridge } from "./fakeBridge";
+import { disposeTemps, git, makeRepo, tempDir } from "./helpers";
+
+afterAll(disposeTemps);
+
+function read<T>(result: Result<T>): T {
+  if (!result.ok) throw new Error(JSON.stringify(result.error));
+  return result.data;
+}
+
+it("finishes a review only with the suites it requires now, and ties the receipt to their results", async () => {
+  const repo = makeRepo();
+  repo.write("package.json", JSON.stringify({ scripts: { test: "node -e 'process.exit(0)'", "test:unit": "node -e 'process.exit(0)'" } }));
+  repo.commit("initialise");
+  git(repo.root, "checkout", "-q", "-b", "feature");
+  repo.write("index.ts", "export const value = 12;\n");
+  const tip = repo.commit("feature");
+  const home = tempDir("verification-service-");
+  const bridge = Object.assign(new FakeBridge(), { registersCheckout: true });
+  const service = Reviews.open({ dbPath: join(home, "reviews.db"), blobsDir: join(home, "images"), bridge, log: () => undefined });
+  try {
+    const input = { path: repo.root, base: "main", tip };
+    const { review } = read(await service.createPlan({
+      title: "Two suites", input, token: read(await inspectPlan(input)).token, choice: { kind: "skip" }, ownership: "peer",
+      agent: { provider: "codex", model: "example", access: "ask", effort: "low" },
+    }));
+    await service.idle();
+    const { thread } = bridge.started[0]!;
+    const item = { title: "The value", chapter: 1, summary: "The value is 12.", files: ["index.ts"], noEvidence: "It is one constant." };
+    const wire = (value: object) => ({ text: JSON.stringify(value) });
+    read(await service.commit(review, {
+      thread, note: null,
+      files: { "review.json": wire({ format: 1, review, chapters: [{ n: 1, title: "Value", blurb: "What it is." }], items: ["value"] }), "items/value/item.json": wire(item) },
+    }));
+    // The writer holds the checkout until its session is over.
+    bridge.finish(thread);
+    await service.pollAsks();
+    await service.idle();
+    const verify = async (action?: VerificationAction) => read(await service.verify(review, action));
+    const tests = async () => (await verify()).readiness.blockers.filter((b) => b.code.startsWith("tests_")).map((b) => `${b.code} ${b.plan}`);
+    const run = async (plan: string): Promise<void> => {
+      const token = (await verify()).verification!.plans.find((p) => p.id === plan)!.token!;
+      await verify({ kind: "run_tests", plan, token });
+      await vi.waitFor(async () => expect((await verify()).verification!.tests.find((t) => t.plan === plan)?.run?.outcome).toBe("passed"), { timeout: 10_000 });
+    };
+
+    await run("test");
+    const view = read(await service.view(review));
+    for (const { id, decisionToken } of view.items) read(await service.act(review, { kind: "approve", item: id, expected: decisionToken }));
+    for (const file of view.files) read(await service.mark(review, { kind: "file", path: file.path, fingerprint: file.fingerprint!, value: "all" }));
+    expect((await verify()).readiness).toEqual({ ready: true, blockers: [] });
+
+    await verify({ kind: "require_tests", plan: "test:unit", required: true });
+    expect(await tests()).toEqual(["tests_not_run test:unit"]);
+    await run("test:unit");
+    expect(await tests()).toEqual([]);
+
+    const both = (await verify()).token!;
+    const one = (await verify({ kind: "require_tests", plan: "test:unit", required: false })).token!;
+    expect(one).not.toBe(both);
+    expect(await service.finish(review, both)).toMatchObject({ ok: false });
+    expect(read(await service.finish(review, one)).completedAt).toBeTruthy();
+    // Asking for more takes the receipt back until it is finished again.
+    expect(await verify({ kind: "require_tests", plan: "test:unit", required: true })).toMatchObject({ completedAt: null, token: both });
+    await run("test:unit");
+    expect((await verify()).token).not.toBe(both);
+  } finally {
+    await service.close();
+  }
+});
