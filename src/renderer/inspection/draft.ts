@@ -4,7 +4,7 @@ import { sourceBuffer } from "./preview";
 import { reviewDrafts } from "../diveDrafts";
 import type { ReviewMemory } from "../navigation/storage";
 
-export type SourceDraft = {
+type Version = {
   fingerprint: string;
   revision: string;
   original: string;
@@ -12,6 +12,8 @@ export type SourceDraft = {
   value: string;
   tip?: string;
 };
+
+export type SourceDraft = Version & { prior?: Version };
 
 export const draftsOf = reviewDrafts<string, SourceDraft>().of;
 
@@ -22,9 +24,14 @@ const key = (draft: SourceDraft) => prefix + draft.fingerprint;
 function savedDraft(field: string, saved: unknown): saved is [string, SourceDraft] {
   if (!Array.isArray(saved) || saved.length !== 2) return false;
   const [path, value] = saved;
-  return typeof path === "string" && !!path && !path.includes("\0") &&
-    value && typeof value === "object" &&
-    typeof value.fingerprint === "string" && digest.test(value.fingerprint) && field === key(value) &&
+  return typeof path === "string" && !!path && !path.includes("\0") && validVersion(value) && field === key(value) &&
+    (value.prior === undefined || (validVersion(value.prior) && value.prior.prior === undefined));
+}
+
+function validVersion(input: unknown): input is SourceDraft {
+  if (!input || typeof input !== "object") return false;
+  const value = input as Partial<SourceDraft>;
+  return typeof value.fingerprint === "string" && digest.test(value.fingerprint) &&
     typeof value.revision === "string" && digest.test(value.revision) &&
     (value.ending === "\n" || value.ending === "\r\n") &&
     typeof value.value === "string" && typeof value.original === "string" &&

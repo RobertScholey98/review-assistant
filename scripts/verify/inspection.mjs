@@ -193,6 +193,35 @@ try {
   // Even replaying the exact old save outside the disabled control must fail.
   await assert.rejects(() => ui.call("POST", base + "/source/commit", draft), /invalid_action/);
   check("A newer commit cannot be overwritten", [head(), read()], [competing, body(360)]);
+  // A new desktop window gets a fresh UI bootstrap. Reloading the stripped URL has no credential.
+  await page.goto("about:blank");
+  await page.goto(server.url);
+  await click('[data-review-card="' + id + '"] [data-card-open]');
+  await wait("[data-edit-source]");
+  check("The restored source offers the correct draft", (await find("[data-edit-source]").innerText()).trim(), "Resume draft");
+  await click("[data-edit-source]");
+  await wait("[data-working-copy] [role=alert]");
+  check("The exact draft and current checkout survive reload", [await find("[data-working-copy] textarea").inputValue(), head(), read()], [body(120), competing, body(360)]);
+  await shot("10", "The unsaved code is restored after reloading and remains separate from the newer commit");
+  await click("[data-compare-source]");
+  await click("[data-start-recovery]");
+  await wait("[data-recover-draft]");
+  check("A real overlap starts with no winner", await find("[data-preview-recovery]").isDisabled(), true);
+  await click("[data-start-from-draft]");
+  await find("[data-recovery-text]").fill("export const maximumInterval = 180;\n");
+  await shot("11", "Both writers changed the same line. The reviewer chooses a third value.");
+  await click("[data-preview-recovery]");
+  await wait("[data-source-preview]");
+  check("Reconciliation previews against the latest source without writing", [head(), read()], [competing, body(360)]);
+  await click("[data-undo-recovery]");
+  await wait("[data-source-comparison]");
+  check("Undo restores the original draft", (await find("[data-source-comparison]").textContent()).includes("120"), true);
+  await click("[data-start-recovery]");
+  await click("[data-start-from-draft]");
+  await find("[data-recovery-text]").fill("export const maximumInterval = 180;\n");
+  await click("[data-preview-recovery]");
+  const merged = await save();
+  check("A fresh save preserves the competing commit and records the reviewer’s choice", [merged.ok, git(repo, "rev-parse", "HEAD^"), read()], [true, competing, body(180)]);
   check("Renderer exceptions", errors, []);
 } catch (error) {
   await shot("failure", "Inspection failure").catch(() => {});

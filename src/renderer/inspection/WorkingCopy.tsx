@@ -6,13 +6,14 @@ import { DIFF_CAP } from "../diff";
 import { Unified } from "../DiffView";
 import { SourceTokens } from "../SourceTokens";
 import { draftsOf, readSource, sameBase, type SourceApi, type SourceDraft } from "./draft";
+import { RecoverDraft } from "./RecoverDraft";
 import { previewRows } from "./preview";
 import { useWriting, writeOnce } from "./writes";
 
 export type { SourceApi, SourceDraft } from "./draft";
 export { draftsOf };
 
-type Mode = "edit" | "preview" | "compare" | "committed";
+type Mode = "edit" | "preview" | "compare" | "committed" | "recover";
 const version = (tip?: string) => tip ? " · " + tip.slice(0, 8) : "";
 
 export function WorkingCopy({ id, path, api, fingerprint, line, wrap, onClose, onSaved }: {
@@ -37,7 +38,7 @@ export function WorkingCopy({ id, path, api, fingerprint, line, wrap, onClose, o
   const [loading, setLoading] = useState(true);
   const busy = useWriting(id);
   const changed = buffer && buffer.value !== buffer.original;
-  const current = buffer && latest && sameBase(buffer, latest) && buffer.fingerprint === fingerprint;
+  const current = buffer && latest && sameBase(buffer, latest) && (buffer.fingerprint === fingerprint || !!buffer.prior);
   const blocked = !current || !!error || loading;
   const input = useRef<HTMLTextAreaElement>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -55,7 +56,7 @@ export function WorkingCopy({ id, path, api, fingerprint, line, wrap, onClose, o
       const draft = drafts.get(path);
       setLatest(source);
       setBuffer(draft ?? source);
-      if (request.compare && draft) {
+      if (request.compare && draft && !sameBase(draft, source)) {
         setMode("compare");
         setShowAll(false);
       }
@@ -106,6 +107,14 @@ export function WorkingCopy({ id, path, api, fingerprint, line, wrap, onClose, o
     });
   };
 
+  const newDraft = (next: SourceDraft, display: Mode) => {
+    drafts.set(path, next);
+    setBuffer(next);
+    setCopyStatus("");
+    setShowAll(false);
+    setMode(display);
+  };
+
   const copy = async () => {
     if (!buffer) return;
     try {
@@ -118,6 +127,7 @@ export function WorkingCopy({ id, path, api, fingerprint, line, wrap, onClose, o
   };
   const back = () => {
     if (confirmDiscard) setConfirmDiscard(false);
+    else if (mode === "recover") setMode("compare");
     else if (mode !== "edit") setMode("edit");
     else onClose();
   };
@@ -135,7 +145,7 @@ export function WorkingCopy({ id, path, api, fingerprint, line, wrap, onClose, o
     >
       <div className="flex flex-wrap items-center gap-1 border-b border-border px-2 py-1.5">
         <Button size="xs" variant="ghost" disabled={busy} onClick={back}>
-          <ArrowLeft aria-hidden />{confirmDiscard ? "Keep draft" : mode === "edit" ? "Back to review" : "Back to edit"}
+          <ArrowLeft aria-hidden />{confirmDiscard ? "Keep draft" : mode === "edit" ? "Back to review" : mode === "recover" ? "Back to comparison" : "Back to edit"}
         </Button>
         <div className="ml-auto flex flex-wrap gap-1">
           {confirmDiscard ? (
@@ -144,6 +154,9 @@ export function WorkingCopy({ id, path, api, fingerprint, line, wrap, onClose, o
             <>
               {changed && <Button size="xs" variant="ghost" onClick={() => void copy()} data-copy-draft><Copy aria-hidden />Copy draft</Button>}
               {changed && mode === "edit" && <Button size="xs" variant="ghost" disabled={busy} onClick={() => setConfirmDiscard(true)}>Discard…</Button>}
+              {buffer?.prior && mode !== "recover" && <Button size="xs" variant="ghost" disabled={busy || loading}
+                onClick={() => buffer.prior && newDraft(buffer.prior, "compare")} data-undo-recovery>Restore original draft</Button>}
+              {latest && mode === "compare" && !current && !loading && !error && <Button size="xs" onClick={() => setMode("recover")} data-start-recovery>Resolve edits</Button>}
               {latest && mode === "compare" && <Button size="xs" onClick={() => setMode("committed")}>Show committed file</Button>}
               {buffer && mode === "edit" && <Button size="xs" disabled={!changed || busy} onClick={() => { setShowAll(false); setMode("preview"); }} data-preview-source>Preview changes</Button>}
             </>
@@ -153,7 +166,8 @@ export function WorkingCopy({ id, path, api, fingerprint, line, wrap, onClose, o
       <div className="grid gap-1 border-b border-border bg-muted px-3 py-2 text-xs text-fg-muted">
         {confirmDiscard ? <p>Discard all unsaved edits to this file?</p> : buffer && (
           <p role="status">
-            {mode === "compare" ? <>Latest commit{version(latest?.tip)} → Your draft</>
+            {mode === "recover" ? <>Resolve edits against {latest?.tip?.slice(0, 8) ?? "the current commit"}</>
+              : mode === "compare" ? <>Latest commit{version(latest?.tip)} → Your draft</>
               : mode === "committed" ? <>Committed source{version(latest?.tip)} · Read only</>
               : mode === "preview" ? <>Original commit{version(buffer.tip)} → Your draft</>
               : changed ? <>Unsaved draft · Based on committed source{version(buffer.tip)}</>
@@ -163,11 +177,11 @@ export function WorkingCopy({ id, path, api, fingerprint, line, wrap, onClose, o
         )}
         {loading ? <p role="status">Checking the working copy…</p> : error ? (
           <p role="alert" className="wrap-anywhere text-danger">{error}{changed && " Your draft is still here."}</p>
-        ) : buffer && !current && (
-          <p role="alert" className="text-warning">The checkout changed. Your draft is safe. Copy the edits you want to keep before discarding the draft and reopening the file.</p>
+        ) : buffer && !current && mode !== "recover" && (
+          <p role="alert" className="text-warning">The checkout changed. Your draft is safe. {mode === "compare" ? "Resolve the edits to prepare a new draft." : "Compare the two versions before saving."}</p>
         )}
         {!buffer && error && <Button className="justify-self-start" size="xs" onClick={() => setRequest({ compare: false })}>Try again</Button>}
-        {changed && !confirmDiscard && mode !== "compare" && (blocked || mode === "committed") && (
+        {changed && !confirmDiscard && mode !== "compare" && mode !== "recover" && (blocked || mode === "committed") && (
           <Button className="justify-self-start" size="xs" disabled={loading || busy} onClick={() => setRequest({ compare: true })} data-compare-source>
             Compare with latest commit
           </Button>
@@ -177,6 +191,12 @@ export function WorkingCopy({ id, path, api, fingerprint, line, wrap, onClose, o
         )}
         {capped && <Button className="justify-self-start" size="xs" onClick={() => setShowAll(true)}>Show all {rows.length} preview lines</Button>}
       </div>
+      {mode === "recover" && latest && buffer && !loading && (
+        <RecoverDraft key={latest.revision} path={path} draft={buffer} latest={latest} onPreview={(value) => {
+          const { prior, ...original } = buffer;
+          newDraft({ ...latest, value, prior: original }, "preview");
+        }} />
+      )}
       {preview && (
         <div key={mode} data-source-preview data-source-comparison={mode === "compare" ? "" : undefined}
           className="tab-2 min-h-shot flex-1 overflow-auto font-mono text-xs/relaxed outline-none focus-visible:inset-ring-2 focus-visible:inset-ring-ring"
