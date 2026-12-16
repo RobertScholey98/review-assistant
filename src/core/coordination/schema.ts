@@ -48,6 +48,14 @@ const MIGRATIONS: readonly string[] = [
     operation_id INTEGER, detail_json TEXT NOT NULL);
   CREATE INDEX coordination_event_by_review ON coordination_event(review_id);
   `,
+  // An operation with a session state is a private session's, which goes on writing after the app closes.
+  `
+  ALTER TABLE coordination_operation ADD COLUMN session_state TEXT CHECK(session_state IN ('preparing','sending','working','unknown'));
+  ALTER TABLE coordination_operation ADD COLUMN review_id TEXT;
+  ALTER TABLE coordination_operation ADD COLUMN thread_id TEXT;
+  ALTER TABLE coordination_operation ADD COLUMN run_id TEXT;
+  ALTER TABLE coordination_operation ADD COLUMN known_run TEXT;
+  `,
 ];
 
 export function createTables(db: DatabaseSync): void {

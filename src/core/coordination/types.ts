@@ -151,6 +151,26 @@ export type Lease = {
   readonly reason: string;
   readonly since: string;
   readonly state: "active" | "unknown" | "interrupted";
+  /** The review whose private session holds it, outside any assignment. `ReviewSessions.release` gives back one that reads unknown. */
+  readonly session?: ReviewId;
+};
+
+/**
+ * A private session that may write in a checkout, kept as an operation that outlives the app. Nothing has left the app
+ * while it is `preparing`. T3 may have the message while it is `sending`. `working` and `unknown` are as an assignment's.
+ */
+export type SessionLease = {
+  /** The operation's id, which `Lease.holder` names. */
+  readonly id: number;
+  readonly review: ReviewId;
+  readonly checkout: string;
+  readonly state: "preparing" | "sending" | "working" | "unknown";
+  /** Null until T3 gives it. */
+  readonly thread: ThreadId | null;
+  /** The run whose end gives the checkout back. Null until T3 names it or a reading shows it. */
+  readonly run: string | null;
+  /** The thread's newest run before the send, which a later one is told from. */
+  readonly known: string | null;
 };
 
 export type Operation = {
@@ -202,12 +222,20 @@ export type AssignmentView = Assignment & { readonly requests: readonly Coordina
 /** Everything a review's Status needs: its work, and who holds each checkout it is queued for. */
 export type ReviewCoordination = { readonly assignments: readonly AssignmentView[]; readonly leases: readonly Lease[] };
 
+/**
+ * The failures that say no session was started and no message taken. Any other one, a timeout above all, may hide a
+ * writer at work, so its checkout stays taken.
+ */
+const NEVER_SENT =
+  /^(Private runtime (missing|failed to start|is unavailable)|Private server identity changed|Review Assistant is closing|Choose codex or claudeAgent|Check REVIEW_MODEL|This agent cannot be started|Unable to register this checkout|No running T3 Code server uses|The server refused the arguments: |Model \S+ (is not advertised by|needs) provider |Provider instance \S+ is not registered)|No T3 Code project matches|is not a T3 thread id|is not a ref name/i;
+export const neverSent = (error: string): boolean => NEVER_SENT.test(error);
+
 /** The checkout has a writer, or may have one. Nothing was run. */
 export class CheckoutBusyError extends Error {
   override readonly name = "CheckoutBusyError";
   readonly lease: Lease;
   constructor(lease: Lease) {
-    const by = lease.holder.kind === "assignment" ? `assignment ${lease.holder.id}` : "another write in the app";
+    const by = lease.holder.kind === "assignment" ? `assignment ${lease.holder.id}` : lease.session !== undefined ? `a session of review ${lease.session}` : "another write in the app";
     super(
       lease.state === "active"
         ? `${lease.checkout} is being written by ${by} (${lease.reason}). Wait for it to finish.`

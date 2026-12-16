@@ -35,6 +35,12 @@ export async function checkoutOf(folder: string): Promise<string> {
   return realpathSync.native((await must(folder, ["rev-parse", "--path-format=absolute", "--show-toplevel"])).replace(/\r?\n$/, ""));
 }
 
+/** The checkout that has a branch out, or null when none does. */
+export async function checkoutWith(repo: string, branch: string): Promise<string | null> {
+  const tree = (await must(repo, ["worktree", "list", "--porcelain"])).split(/\r?\n\r?\n/).find((entry) => entry.split(/\r?\n/).includes(`branch refs/heads/${branch}`));
+  return tree === undefined ? null : checkoutOf(tree.split(/\r?\n/)[0]!.slice("worktree ".length));
+}
+
 /** A version of what is on disk now: a hash of the content, or null when the file is gone. */
 function versionOnDisk(root: string, path: string): string | null {
   const file = join(root, path);
