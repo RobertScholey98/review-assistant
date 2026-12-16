@@ -282,7 +282,7 @@ try {
   await click("[data-open-journal]");
   await wait("[data-file-effect]");
   const journal = await find("[data-journal]").innerText();
-  const references = await find("[data-journal] [data-request-ref]").evaluateAll(nodes => nodes.map(node => node.dataset.requestRef));
+  const references = await page.locator("[data-journal] [data-request-ref]").evaluateAll(nodes => nodes.map(node => node.dataset.requestRef));
   check("Journal has both commits and references to the corresponding requests", journal.includes(firstSha.slice(0, 8)) &&
     journal.includes(nextSha.slice(0, 8)) && [one, duplicate, follow].every(n => references.includes(n + ".1")), { journal: journal.slice(0, 500), references });
   await shot("05", "File effects link both changes to their assignments and each originating conversation");
