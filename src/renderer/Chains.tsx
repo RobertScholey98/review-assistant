@@ -12,7 +12,9 @@ import { CHAIN_STATE_LABEL } from "../core/machines";
 import { type AddedSection, type ChainAnchor, type ChainEntry, type ChainN, type ChainView, type DisposableThread, type ItemId, type ItemView, type ReviewId, type ReviewView, type RoundN, type SectionId, type UserAction } from "../core/types";
 import { plainProse } from "../core/voice";
 import { CommentActions, useAccess } from "./feedback/Composer";
-import { converse, exactQuestions, outcome, privateProblem, replyText, seenIn, type CommentIntent } from "./feedback/conversation";
+import { DismissClarification } from "./feedback/Clarification";
+import { replyTargets } from "./feedback/evidence";
+import { clarificationPair, converse, entryLabel, outcome, privateProblem, replyText, seenIn, type CommentIntent } from "./feedback/conversation";
 import { FeedbackButton, ItemNote } from "./feedback/Promotion";
 import { OriginLabel, ReplyEvidence } from "./feedback/EvidenceLabel";
 import { Learning, LearnTools } from "./learning/Learning";
@@ -337,6 +339,7 @@ function WordsBox({
   const existing = draft.kind === "chain"
     ? review.chains.find((c) => c.n === draft.n) ?? review.itemChains.find((c) => c.n === draft.n)
     : undefined;
+  const pending = privateMode && existing ? clarificationPair(existing) : undefined;
   const said = !sending && text.trim() !== "";
   const can: Record<Press, boolean> = { ask: said, request: said, discuss: !sending && discussOn(text, thread) };
   const write = (next: string) => {
@@ -411,7 +414,7 @@ function WordsBox({
   );
   const hintLine = hint ?? (conversation ? BOX_HINT : null);
   const shown = !reveal || inside || text !== "" || sent !== undefined;
-  const described = [describedBy, privateMode ? (shown ? line : undefined) : hintLine === null ? undefined : line].filter((id) => id !== undefined).join(" ") || undefined;
+  const described = [describedBy, pending?.reply ? line + "-clarification" : undefined, privateMode ? (shown ? line : undefined) : hintLine === null ? undefined : line].filter((id) => id !== undefined).join(" ") || undefined;
   const body = (
     <>
       <div className="grid min-w-0 gap-1.5">
@@ -420,6 +423,10 @@ function WordsBox({
             {refused}
           </p>
         )}
+        {pending?.reply && <blockquote id={line + "-clarification"} className={cn("max-h-shot overflow-auto border-l-2 border-warning pl-2 text-xs wrap-anywhere",
+          !conversation && existing?.entries.at(-1)?.seq === pending.seq && "sr-only")} data-replying-to={pending.seq}>
+          Reply to clarification · {pending.reply.text}
+        </blockquote>}
         <Textarea
           ref={hold}
           value={text}
@@ -431,13 +438,13 @@ function WordsBox({
             if (privateMode) void send({ access: as === "ask" ? "read-only" : access, now: false });
             else void send(as);
           }}
-          placeholder={placeholder}
-          aria-label={label}
-          rows={grows ? 1 : 2}
+          placeholder={pending ? "What should happen?" : placeholder}
+          aria-label={pending ? "Reply to clarification" : label}
+          rows={grows || privateMode ? 1 : 2}
           readOnly={sending}
           aria-busy={sending || undefined}
           aria-describedby={described}
-          className={cn("max-h-shot resize-none overflow-y-auto", sending && "text-fg-muted", grows && "min-h-0 not-placeholder-shown:min-h-16 focus:min-h-16", conversation && "min-h-12 border-0 bg-transparent px-1 py-1 md:text-base")}
+          className={cn("max-h-shot resize-none overflow-y-auto", sending && "text-fg-muted", grows && !privateMode && "min-h-0 not-placeholder-shown:min-h-16 focus:min-h-16", conversation && "border-0 bg-transparent px-1 py-1 md:text-base", privateMode ? "min-h-8 py-1" : conversation && "min-h-12")}
           data-chain-words
         />
       </div>
@@ -543,17 +550,40 @@ function focusChainBox(from: Element | null) {
   (card?.querySelector<HTMLElement>("[data-chain-words], [data-chain-reply]") ?? card)?.focus({ preventScroll: true });
 }
 
+/** A route opens the same reply composer as the inline button. Wait for workspace
+ * scroll restoration before bringing the caret into view. This never submits. */
+function focusClarification(card: HTMLElement) {
+  const reply = card.querySelector<HTMLButtonElement>("[data-clarification-reply]");
+  if (!reply) return false;
+  requestAnimationFrame(() => { if (reply.isConnected) reply.click(); });
+  return true;
+}
+
 /** A chain's state, its heading and Approve, which resolves it. A settled review offers no Approve. */
-function ChainHead({ chain, heading, children }: { chain: ChainView; heading: ReactNode; children?: ReactNode }) {
+function ChainHead({ chain, heading, children, onReply }: { chain: ChainView; heading: ReactNode; children?: ReactNode; onReply?: () => void }) {
   const chains = useContext(ChainContext);
   const [approving, setApproving] = useState(false);
   if (chains === null) return null;
   const privateMode = chains.host.review.privateRuntime || chains.host.review.ownership === "peer";
+  const pending = privateMode && clarificationPair(chain);
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-2">
+    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
       {privateMode ? <PrivateStatus chain={chain} /> : <ChainStateTag state={chain.state} />}
       {heading}
-      {!chains.settled && chain.state !== "approved" && (
+      {!chains.settled && pending && <>
+        <Button size="xs" variant="accent" data-chain-reply data-clarification-reply={pending.seq}
+          onClick={(e) => {
+            if (onReply) return onReply();
+            const card = e.currentTarget.closest("[data-chain-card]");
+            const box = card?.querySelector<HTMLElement>("[data-chain-words]");
+            box?.focus({ preventScroll: true });
+            requestAnimationFrame(() => {
+              if (box === document.activeElement) card?.scrollIntoView({ block: "end" });
+            });
+          }}>Reply</Button>
+        <DismissClarification key={pending.seq} chain={chain} resolve={() => chains.approve(chain.n)} />
+      </>}
+      {!chains.settled && !pending && chain.state !== "approved" && (
         <Button
           size="xs"
           disabled={approving}
@@ -724,25 +754,26 @@ function Face({ by, flush = false }: { by: "author" | "ask"; flush?: boolean }) 
  */
 function Entry({ chain, entry, note = null, answers = null, quote = null, round = null }: { chain: ChainView; entry: ChainEntry; note?: string | null; answers?: ChainEntry | null; quote?: ReactNode; round?: RoundN | null }) {
   const chains = useContext(ChainContext);
-  const questions = exactQuestions(entry, chain);
+  const questions = chains ? replyTargets(chains.host.review, chain, entry) : [];
   const peer = chains?.host.review.ownership === "peer";
   const privateMode = peer || chains?.host.review.privateRuntime;
   const mine = entry.kind !== "reply";
-  const tag = entryTag(entry);
+  const name = privateMode ? entryLabel(entry, chain) : entryName(entry);
+  const tag = privateMode ? null : entryTag(entry);
   const clock = clockOf(entry.at);
   return (
     <div className={cn("flex min-w-0 items-start gap-3", mine && "flex-row-reverse")} data-chain-entry={entry.kind} tabIndex={-1} data-chain-seq={chain.n + "-" + entry.seq}>
-      {entry.kind === "reply" && <Face by={entry.by.kind} />}
-      <div className={cn("grid max-w-bubble min-w-0 gap-1", mine ? "justify-items-end" : "justify-items-start")}>
+      {entry.kind === "reply" && (!privateMode || aboutWhole(chain.anchor)) && <Face by={entry.by.kind} />}
+      <div className={cn("grid min-w-0 gap-1", privateMode && !aboutWhole(chain.anchor) ? "max-w-full" : "max-w-bubble", mine ? "justify-items-end" : "justify-items-start")}>
         <p className="sr-only">
           <span data-chain-who>
-            {entryWho(entry)}
+            {privateMode ? name : entryWho(entry)}
             {note !== null && <span data-chain-ask-note={note}> · {note}</span>}
           </span>
           , {clock}
         </p>
         <div aria-hidden className={cn("flex min-h-5 min-w-0 flex-wrap items-center gap-x-2 text-xs text-fg-muted", mine && "flex-row-reverse")} data-chain-head>
-          <span className="font-semibold text-fg">{entryName(entry)}</span>
+          <span className="font-semibold text-fg">{name}</span>
           {tag !== null && <Tag>{tag}</Tag>}
           {!privateMode && round !== null && <span>round {round}</span>}
           <time dateTime={entry.at} className="tabular-nums">
@@ -759,9 +790,10 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
                 target?.scrollIntoView({ block: "center" });
               }}>
               <Reply aria-hidden className="size-3 shrink-0" /><Truncate>{question.text}</Truncate>
+              {"basis" in question && question.basis && <span className="font-mono">{question.basis.head.slice(0, 8)}</span>}
             </button>
           ))}
-          {answers !== null && !(entry.kind === "reply" && entry.by.kind === "ask" && chain.ask?.answers) && (
+          {answers !== null && !(entry.kind === "reply" && privateMode) && (
             <p className="flex min-w-0 items-center gap-1.5 text-xs text-fg-muted" data-chain-answers>
               <Reply aria-hidden className="size-3 shrink-0" />
               <Truncate>{`${answers.kind === "reply" ? entryName(answers) : "Your comment"}: ${quoteLine(answers.text)}`}</Truncate>
@@ -821,7 +853,7 @@ function ChainWords({ chain }: { chain: ChainView }) {
 function PrivateStatus({ chain }: { chain: ChainView }) {
   return (
     <div className="mr-auto grid min-w-0 gap-0.5 text-xs text-fg-muted">
-      <span className="font-medium text-fg" data-message-outcome>{outcome(chain)}</span>
+      <span className={chain.ask?.clarification ? "font-semibold text-warning" : "font-medium text-fg"} data-message-outcome>{outcome(chain)}</span>
       <OriginLabel origin={chain.origin} />
     </div>
   );
@@ -852,7 +884,7 @@ function AlsoChanged({ chain }: { chain: ChainView }) {
 function NextWords({ chain, footer, chips, boxRef }: { chain: ChainView; footer?: boolean; chips?: boolean; boxRef?: Ref<HTMLTextAreaElement> }) {
   const chains = useContext(ChainContext);
   if (chains === null || chains.settled) return null;
-  return <WordsBox draft={{ kind: "chain", n: chain.n }} confirm={(text, as) => chains.add(chain.n, text, as)} label={`Your next words on the ${chainName(chain)}`} placeholder="Say more, or answer the reply" footer={footer} chips={chips} boxRef={boxRef} thread={chain.discuss.kind} grows />;
+  return <WordsBox draft={{ kind: "chain", n: chain.n }} confirm={(text, as) => chains.add(chain.n, text, as)} label={`Your next words on the ${chainName(chain)}`} placeholder="Say more, or answer the reply" footer={footer} chips={chips} boxRef={boxRef} thread={chain.discuss.kind} grows reveal={chains.host.review.privateRuntime || chains.host.review.ownership === "peer"} />;
 }
 
 function CloseButton({ onClose }: { onClose: () => void }) {
@@ -885,6 +917,7 @@ function ChainCard({ chain, at, gone, caret, paints, onClose }: { chain: ChainVi
   useLayoutEffect(() => {
     const card = panel.current;
     if (!placed || card === null || (caret && box.current !== null)) return;
+    if (focusClarification(card)) return;
     card.focus({ preventScroll: true });
     // The workspace puts a page it changes to at its top after this, so the card comes into view a frame later.
     requestAnimationFrame(() => card.scrollIntoView({ block: "nearest" }));
@@ -992,14 +1025,18 @@ const WHOLE = {
  * each with its Retry or Open in T3, and the other items its changes touched. An Ask being answered says so on the
  * left, where its answer lands. A settled review offers no Reply.
  */
-function ChainFoot({ chain, mine, onReply }: { chain: ChainView; mine: boolean; onReply: (() => void) | null }) {
+function ChainFoot({ chain, mine, replying, onReply }: { chain: ChainView; mine: boolean; replying: boolean; onReply: (() => void) | null }) {
   const chains = useContext(ChainContext);
   const answering = chain.ask?.status.kind === "working";
+  const pending = clarificationPair(chain);
   return (
     <>
       <div className={cn("grid min-w-0 gap-1.5", mine ? "justify-items-end" : "justify-items-start pl-10")}>
-        <ChainHead chain={chain} heading={<h3 className="sr-only">{chainName(chain)}</h3>}>
-          {onReply !== null && (
+        {!replying && pending?.reply && chain.entries.at(-1)?.seq !== pending.seq && (
+          <blockquote className="line-clamp-3 border-l-2 border-warning pl-2 text-sm wrap-anywhere">Clarification · {pending.reply.text}</blockquote>
+        )}
+        <ChainHead chain={chain} heading={<h3 className="sr-only">{chainName(chain)}</h3>} onReply={onReply ?? undefined}>
+          {onReply !== null && !chain.ask?.clarification && (
             <Button variant="ghost" size="xs" aria-label={`Reply to the ${chainName(chain)}`} onClick={onReply} data-chain-reply>
               <Reply aria-hidden />
               Reply
@@ -1068,6 +1105,7 @@ function WholeComments({ about, chains: all, shown, goneDives = [] }: { about: E
   // object, so a press that points the box where it points already still moves the focus.
   useLayoutEffect(() => {
     if (pointed.focus !== null) box.current?.focus({ preventScroll: pointed.focus === "keep" });
+    if (pointed.focus === "show" && pointed.to !== null) box.current?.closest("[data-comments-new]")?.scrollIntoView({ block: "center" });
   }, [pointed]);
   // An entry that lands can move or redraw what sits under its chain's last entry, and the element there that held the
   // focus goes with it. The focus goes on to the chain's Reply, or to the chain on a settled review, which has none.
@@ -1094,6 +1132,7 @@ function WholeComments({ about, chains: all, shown, goneDives = [] }: { about: E
   const now = Date.now();
   const days = said.map((one) => dayOf(one.entry.at, now));
   const replying = (pointed.to === null ? undefined : byN.get(pointed.to)) ?? null;
+  const original = replying && (clarificationPair(replying)?.question ?? replying.entries[0]);
   const point = (to: ChainN | null, focus: Pointed["focus"]) => setPointed({ to, focus });
   /**
    * Sends the box's words to what it points at, `to`. A refusal that lands once the box points elsewhere is said at once
@@ -1128,7 +1167,7 @@ function WholeComments({ about, chains: all, shown, goneDives = [] }: { about: E
         ? [
             // Keyed by its chain, so an entry that lands at the end leaves it, and the focus in it, where they are.
             <li key={`foot ${chain.n}`} {...QUIET} tabIndex={-1} className="-mt-2 grid min-w-0 gap-2 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring" data-chain-card={chain.n}>
-              <ChainFoot chain={chain} mine={one.mine} onReply={chains.settled ? null : () => point(chain.n, "show")} />
+              <ChainFoot chain={chain} mine={one.mine} replying={replying === chain} onReply={chains.settled ? null : () => point(chain.n, "show")} />
             </li>,
           ]
         : []),
@@ -1178,7 +1217,7 @@ function WholeComments({ about, chains: all, shown, goneDives = [] }: { about: E
       {!chains.settled && (
         <div
           ref={onC}
-          className="grid min-w-0 gap-2 rounded-lg bg-card px-3 pt-2 pb-3 ring-1 ring-border-strong focus-within:ring-2 focus-within:ring-ring"
+          className="grid min-w-0 gap-1.5 rounded-lg bg-card px-3 py-2 ring-1 ring-border-strong focus-within:ring-2 focus-within:ring-ring"
           onKeyDown={replying === null ? undefined : onEscape(() => point(null, "keep"))}
           data-comments-new
           data-comments-to={replying?.n}
@@ -1186,7 +1225,7 @@ function WholeComments({ about, chains: all, shown, goneDives = [] }: { about: E
           {replying !== null && (
             <div className="flex min-w-0 items-center gap-1.5 text-xs text-fg-muted" data-comments-replying={replying.n}>
               <Reply aria-hidden className="size-3 shrink-0" />
-              <Truncate className="flex-1">{`Replying to your comment: ${quoteLine(replying.entries[0]?.text ?? "")}`}</Truncate>
+              <Truncate className="flex-1">{`Replying to your comment: ${quoteLine(original?.text ?? "")}`}</Truncate>
               <Hint label="Stop replying" shortcut="Esc" side="top" align="end">
                 <Button variant="ghost" size="icon-xs" aria-label="Stop replying" onClick={() => point(null, "keep")}>
                   <X aria-hidden />
@@ -1243,6 +1282,15 @@ function useReplyNews(chains: readonly ChainView[], shown: (chain: ChainView) =>
     read.current = chains;
     const news = replyNews(before, chains, layout(), new Set(chains.filter(shown).map((chain) => chain.n)));
     if (news === null) return;
+    const pending = chains.find(chain => chain.ask?.clarification &&
+      before.find(old => old.n === chain.n)?.ask?.clarification?.reply !== chain.ask.clarification.reply);
+    if (pending) {
+      const title = "A clarification needs your reply";
+      say(title + ".");
+      if (!shown(pending)) showNotice({ title, detail: quoteLine(clarificationPair(pending)?.reply?.text ?? ""), tone: "warning", ms: NEWS_MS,
+        action: { label: "Reply", run: () => onShow(pending.n) } });
+      return;
+    }
     say(news.line);
     const { notice } = news;
     if (notice !== null) showNotice({ title: notice.title, detail: notice.detail, tone: "info", ms: NEWS_MS, action: { label: "Show", run: () => onShow(notice.chain) } });
@@ -1290,6 +1338,7 @@ export function ReviewComments({
     onAsked();
     const card = frame.current?.querySelector<HTMLElement>(commentsCardOf(asked));
     if (card == null) return;
+    if (focusClarification(card)) return;
     card.focus({ preventScroll: true });
     // The workspace puts a page it changes to at its top after this, so the card comes into view a frame later.
     requestAnimationFrame(() => card.scrollIntoView({ block: "center" }));
@@ -1755,7 +1804,7 @@ export function ChainLayer({
     target.focus({ preventScroll: true });
     // A card is drawn out of sight until it is placed, and takes no focus until then.
     if (!target.contains(document.activeElement)) return;
-    target.scrollIntoView({ block: "center" });
+    if (!focusClarification(target)) target.scrollIntoView({ block: "center" });
     setShowing(null);
   });
   /** Each chain in the margin is watched while it is drawn. */

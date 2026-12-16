@@ -55,3 +55,12 @@ it("shows the sent request's state when a different request is still pending", (
   expect(reminderStatus(fix, active)).toBe("Change in progress · Check the bounds");
   expect(reminderStatus({ ...fix, seq: 7 }, active)).toBe("Send the pending request · Add a test");
 });
+
+it("asks for input only on a reminder linked to the unresolved clarification", () => {
+  const review = view();
+  const chains = review.chains.map(chain => ({ ...chain, ask: { ...chain.ask!, clarification: { question: 1, reply: 5 } } }));
+  const updated = { ...review, chains };
+  expect(reminderStatus(waiting, updated)).toBe("Reply to the clarification · Five minutes");
+  expect(reminderStatus({ ...waiting, seq: 3 }, updated)).toBe("Read the answer · Intervening answer");
+  expect(reminderStatus(fix, updated)).toBe("Check the fix · Implemented");
+});

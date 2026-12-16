@@ -45,6 +45,7 @@ export function useLearning(props: Props, initial?: LearnN, dismiss?: () => void
         initialFocus={() => document.querySelector<HTMLElement>("[data-learn-dialog] [data-learn-words], [data-learn-dialog] [data-learn-search]") ?? true}
         data-learn-dialog data-no-dive>
         <DialogHeader heading={active.target === "library" ? "Learning library" : "Learn"}>
+          {active.target !== "library" && <span className="text-xs text-fg-muted">Private · Read-only</span>}
           {active.target !== "library" && <Button size="xs" variant="ghost" onClick={() => open("library")} data-learn-library><Library />Library</Button>}
         </DialogHeader>
         <DialogDescription className="sr-only">Private explanations for this review. You can close this window while an answer is being written.</DialogDescription>

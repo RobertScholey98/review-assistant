@@ -23,6 +23,7 @@ export function FollowUp({ doc, draft, edit, add, restore, busy, box, selection,
   const active = doc?.questions.some(activeQuestion);
   const problem = doc && quoteProblem(doc, draft);
   const on = draft.quotes.length ? draft.on : undefined;
+  const original = current && current.n === on ? current.document : undefined;
   const older = !!on && on !== current?.n;
   const canAsk = doc && !busy && askAction(doc, draft);
   const refs = useRef(new Map<number, HTMLTextAreaElement>());
@@ -31,20 +32,20 @@ export function FollowUp({ doc, draft, edit, add, restore, busy, box, selection,
     edit(quotes.length ? { ...draft, quotes } : { text: draft.text, quotes });
     requestAnimationFrame(() => (refs.current.get(Math.min(index, quotes.length - 1)) ?? box.current)?.focus());
   };
-  return <div className="grid max-h-1/2 min-w-0 shrink-0 gap-2 overflow-y-auto border-t border-border px-4 py-3" data-learn-composer>
+  return <div className="grid max-h-1/2 min-w-0 shrink-0 gap-1.5 overflow-y-auto border-t border-border px-4 py-2" data-learn-composer>
     {problem && <p role="alert" className="text-xs text-warning">{problem}</p>}
     {older && !problem && <div className="flex flex-wrap items-center gap-1.5 text-xs text-fg-muted" data-learn-earlier>
-      <span className="min-w-0 flex-1">Quotes from revision {on} will update the current explanation. Restore revision {on} to add more quotes.</span>
+      <span className="min-w-0 flex-1">Using quotes from revision {on} to update revision {current?.n}. Restore to add more quotes.</span>
       <Button size="xs" disabled={busy || active} onClick={() => restore(on)}>Restore revision {on}</Button>
     </div>}
     {!!selection.length && !older && <Button size="xs" className="justify-self-start" disabled={busy} onMouseDown={(e) => e.preventDefault()}
-      onClick={() => add(selection)} data-quote-selection><Quote />Quote selection</Button>}
+      onClick={() => add(selection)} data-quote-selection><Quote />{selection.length > 1 ? "Quote " + selection.length + " passages" : "Quote selection"}</Button>}
     {!!draft.quotes.length && <div className="grid max-h-path min-w-0 gap-2 overflow-y-auto px-1 py-1">
       {draft.quotes.map((q, i) => <div key={i} className="grid min-w-0 gap-1 border-l-2 border-accent pl-2" data-learn-quote={q.passage}>
         <div className="flex min-w-0 items-start gap-1 text-xs text-fg-muted">
           <details className="group min-w-0 flex-1">
-            <summary className="cursor-pointer rounded-sm py-1 focus-visible:ring-2 focus-visible:ring-ring">
-              <span className="font-medium text-fg">Quote {i + 1}{on && " · Revision " + on}</span>
+            <summary className="line-clamp-1 cursor-pointer rounded-sm py-1 wrap-anywhere group-open:line-clamp-none focus-visible:ring-2 focus-visible:ring-ring">
+              <span className="font-medium text-fg">{original?.passages.find(p => p.id === q.passage)?.heading || "Quote " + (i + 1)}{on && " · Revision " + on}</span>
               <span className="ml-2 group-open:hidden wrap-anywhere">{q.quote.length > 75 ? q.quote.slice(0, 75) + "…" : q.quote}</span>
             </summary>
             <blockquote className="pb-1.5 text-sm whitespace-pre-wrap text-fg wrap-anywhere">{q.quote}</blockquote>
@@ -58,8 +59,8 @@ export function FollowUp({ doc, draft, edit, add, restore, busy, box, selection,
       </div>)}
     </div>}
     <div className="flex min-w-0 items-end gap-2">
-      <Textarea ref={box} autoFocus aria-label="Ask about this explanation" rows={2} className="max-h-shot min-h-10 min-w-0 resize-none"
-        placeholder={draft.quotes.length ? "Add a question for all passages (optional)" : current || active ? "Ask a follow-up to update this explanation…" : "Ask a question (optional)"}
+      <Textarea ref={box} autoFocus aria-label="Ask about this explanation" rows={1} className="max-h-shot min-h-8 min-w-0 resize-none py-1"
+        placeholder={draft.quotes.length ? "Ask about these quotes…" : current || active ? "Ask a follow-up…" : "Ask a question (optional)"}
         value={draft.text} onChange={(e) => edit({ ...draft, text: e.target.value })} onKeyDown={(e) => { if (!e.nativeEvent.isComposing) sendOnChord(e, ask); }}
         readOnly={busy} data-learn-words />
       <Button variant="accent" disabled={!canAsk} aria-keyshortcuts="Control+Enter Meta+Enter" onClick={ask} data-learn-ask>

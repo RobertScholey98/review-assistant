@@ -4,13 +4,13 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import type { ChainAnchor, ItemAnchor, ItemId, ReviewView } from "../../core/types";
+import type { ChainAnchor, ItemAnchor, ReviewView } from "../../core/types";
 import type { Seen } from "../../core/learning/types";
 import { ReadingContext } from "../readingState";
 import { sendOnChord } from "../sendOnChord";
 import { converse, seenIn, targetName, type Context } from "./conversation";
 import { comparisonLabel } from "./evidence";
-import { noteMark, savedNotes, type Note } from "./notes";
+import { noteAt, noteMark, savedNotes, type Note } from "./notes";
 
 export type NoteHost = Context;
 
@@ -73,7 +73,7 @@ function Preview({ about, text, tip, review, host, seen, close }: {
             <Textarea autoFocus aria-label="Feedback text" rows={5} className="max-h-thumb" readOnly={busy} value={value}
               onChange={(e) => { edit(e.target.value); setCopied(false); }} data-feedback-text />
           </label>
-          {!copy && <p className="text-xs text-fg-muted">Ask read-only sends this to the assistant now. Add to pending saves a change request for the agent who will make the fix when you send changes.</p>}
+          {!copy && <p className="text-xs text-fg-muted">Ask now for a read-only answer, or save a change request for the next batch.</p>}
           {error && <p role="alert" className="text-danger wrap-anywhere">{error}</p>}
         </DialogBody>
         <DialogFooter>
@@ -95,7 +95,7 @@ export function ItemNote({ host, about }: { host: Context; about: Extract<ItemAn
   return (
     <>
       <Button variant="ghost" size="xs" onClick={() => setOpen(true)} disabled={!reading?.ready} data-item-note>
-        <StickyNote />{reading?.notes.has(about.item) ? "View notes" : "Note"}
+        <StickyNote />{reading?.notes.has(about.item) ? "Private notes · " + (reading.noteSources.get(about.item)?.length ?? 1) : "Private note"}
       </Button>
       {open && <NoteDialog host={host} about={about} close={() => setOpen(false)} />}
     </>
@@ -103,13 +103,13 @@ export function ItemNote({ host, about }: { host: Context; about: Extract<ItemAn
 }
 
 export function NoteDialog({ about, host, close }: { about: ItemAnchor; host: Context; close: () => void }) {
-  const reading: (React.ContextType<typeof ReadingContext> & { noteSources?: Map<ItemId, readonly Note[]> }) | null = useContext(ReadingContext);
+  const reading = useContext(ReadingContext);
   const { review } = host;
   const { item } = about;
   const [previous] = useState(() => reading?.notes.get(item) ?? "");
   const [notes] = useState(() => savedNotes(item, previous, reading?.noteSources?.get(item)));
-  const [fresh, newNote] = useState<Note>(() => ({ about, seen: seenIn(review), text: "" }));
-  const [index, choose] = useState(about.kind === "item" ? 0 : notes.length);
+  const [fresh] = useState<Note>(() => ({ about, seen: seenIn(review), text: "" }));
+  const [index, choose] = useState(() => noteAt(notes, about, fresh.seen));
   const note = notes[index] ?? fresh;
   const [value, edit] = useState(note.text);
   const [busy, setBusy] = useState(false);
@@ -142,7 +142,7 @@ export function NoteDialog({ about, host, close }: { about: ItemAnchor; host: Co
       <DialogContent size="form" data-private-note data-no-dive>
         <DialogHeader heading="Private note" />
         <DialogBody>
-          <DialogDescription>Only you can see this. Saving sends nothing to the assistant or author.</DialogDescription>
+          <DialogDescription>Only you can see saved notes.</DialogDescription>
           {!!notes.length && <div className="flex min-w-0 flex-wrap items-center gap-2">
             <Select disabled={dirty || busy} items={Object.fromEntries([...labels, "New note"].map((label, i) => [i, label]))}
               value={index} onValueChange={(i) => { if (i !== null) select(i); }}>
@@ -152,10 +152,7 @@ export function NoteDialog({ about, host, close }: { about: ItemAnchor; host: Co
                 <SelectItem value={notes.length}>New note</SelectItem>
               </SelectContent>
             </Select>
-            {notes[index] && <Button size="xs" variant="ghost" disabled={busy || dirty} onClick={() => {
-              newNote({ about: { kind: "item", item }, seen: seenIn(review), text: "" });
-              select(notes.length);
-            }} data-note-new><Plus />New note</Button>}
+            {notes[index] && <Button size="xs" variant="ghost" disabled={busy || dirty} onClick={() => select(notes.length)} data-note-new><Plus />New note</Button>}
           </div>}
           <div data-note-source><Source about={note.about} seen={note.seen} review={review} /></div>
           {legacy && <p className="text-xs text-warning">This note has no recorded revision and may include several selections. The preview starts blank so you can choose what to share.</p>}

@@ -40,14 +40,18 @@ export function reminderLink(value: LinkedReminder, review: ReviewView) {
   const assignment = review.coordination?.assignments.find(a =>
     a.requests.some(r => r.review === review.review.id && r.chain === chain.n && r.seq === question.seq));
   const request = assignment?.requests.find(r => r.review === review.review.id && r.chain === chain.n && r.seq === question.seq);
+  const pending = chain.ask?.clarification;
+  const needsReply = pending?.question === question.seq;
   const reply = chain.entries.find((e) => {
     if (e.kind !== "reply" || e.seq <= question.seq) return false;
     if (question.kind === "request") return question.round !== null && e.by.kind === "author" && (!request || request.replySeq === e.seq);
     if (e.by.kind !== "ask") return false;
+    if (needsReply) return pending.reply === e.seq;
     const answers = chain.ask?.answers;
     return !answers || answers[e.seq]?.includes(question.seq);
   });
   const status = chain.state === "approved" ? "Conversation resolved"
+    : needsReply ? "Reply to the clarification"
     : request?.outcome === "asked" ? "Answer the follow-up"
     : reply ? question.kind === "ask" ? "Read the answer" : request?.outcome === "changed" ? "Check the fix" : "Review the reply"
     : question.kind === "request" && question.round === null ? "Send the pending request"

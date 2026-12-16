@@ -4,7 +4,8 @@ import type { ChainView, ListedChain, ReviewView } from "../../core/types";
 import type { Api } from "../api";
 import { Markdown } from "../Markdown";
 import { OriginLabel, ReplyEvidence } from "./EvidenceLabel";
-import { exactQuestions, outcome, privateProblem, replyText } from "./conversation";
+import { replyTargets } from "./evidence";
+import { clarificationPair, entryLabel, outcome, privateProblem, replyText } from "./conversation";
 import { FeedbackButton } from "./Promotion";
 
 export function Message({ review, chain, api, refresh }: { review: ReviewView; chain: ListedChain | ChainView; api?: Api; refresh?: () => void }) {
@@ -15,8 +16,12 @@ export function Message({ review, chain, api, refresh }: { review: ReviewView; c
   const peer = review.ownership === "peer";
   const sameLog = full?.entries.at(-1)?.seq === entries.at(-1)?.seq && full?.state === chain.state;
   const details = "ask" in chain ? chain : sameLog ? full : undefined;
-  const latest = entries.findLast((e) => e.kind !== "reply");
-  const last = entries.at(-1);
+  const pending = clarificationPair(details ?? chain);
+  const last = pending?.reply ?? entries.at(-1);
+  const latest = pending?.question ?? entries.findLast((e) => e.kind !== "reply");
+  const source = last && details?.ask?.sources?.[last.seq];
+  const earlier = source && (review.git.kind !== "ok" || source.tip !== review.git.tipSha || source.base !== review.git.mergeBase);
+  const targets = last && !expanded ? replyTargets(review, details ?? chain, last) : [];
   const gone = "gone" in chain && chain.gone;
   // ListedChain may omit private answer metadata. Fetch only an expanded item's log.
   useEffect(() => {
@@ -27,32 +32,40 @@ export function Message({ review, chain, api, refresh }: { review: ReviewView; c
       if (!live) return;
       if (!r.ok) return fail(privateProblem(r.error.message));
       const log = r.data.chains.find((c) => c.n === n);
-      if (!log || log.entries.at(-1)?.seq !== last?.seq || log.state !== chain.state) return fail("This conversation changed. Reopen it to read the latest answer.");
+      if (!log || log.entries.at(-1)?.seq !== entries.at(-1)?.seq || log.state !== chain.state) return fail("This conversation changed. Reopen it to read the latest answer.");
       setFull(log);
     });
     return () => { live = false; };
-  }, [api, review.review.id, expanded, gone, n, last?.seq, chain.state]);
+  }, [api, review.review.id, expanded, gone, n, entries.at(-1)?.seq, chain.state]);
   return (
     <div className="grid min-w-0 gap-2 text-sm">
       <div className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
-        <span className="font-medium text-fg" data-message-outcome>{outcome(details ?? chain)}</span>
+        <span className={pending ? "font-semibold text-warning" : "font-medium text-fg"} data-message-outcome>{outcome(details ?? chain)}</span>
         <OriginLabel origin={origin} />
         {peer && latest && <FeedbackButton review={review} about={anchor} tip={origin?.tip} text={latest.text} />}
       </div>
       {details?.ask?.problem && <p role="alert" className="text-danger wrap-anywhere" data-ask-problem>{privateProblem(details.ask.problem)}</p>}
       {!expanded && latest && <p className="line-clamp-3 wrap-anywhere" data-comment-first>{latest.text}</p>}
-      {!expanded && last?.kind === "reply" && <p className="line-clamp-3 text-fg-muted wrap-anywhere" data-comment-reply>{replyText(last.text)}</p>}
+      {!expanded && last?.kind === "reply" && <div className="grid min-w-0 gap-1">
+        {targets.filter(q => q.seq !== latest?.seq).map(q =>
+          <span key={q.seq} className="line-clamp-2 text-xs text-fg-muted wrap-anywhere">In reply to “{q.text}”</span>)}
+        <p className="line-clamp-3 text-fg-muted wrap-anywhere" data-comment-reply>
+          <span className="font-medium text-fg">{entryLabel(last, details ?? chain)} · </span>{replyText(last.text)}
+        </p>
+        {(pending || earlier || source?.partial || last.by.kind === "author") &&
+          <ReplyEvidence review={review} chain={details ?? chain} entry={last} api={api} refresh={refresh} />}
+      </div>}
       <details onToggle={(e) => setExpanded(e.currentTarget.open)} data-message-log>
         <summary className="cursor-pointer rounded-sm text-xs text-fg-muted focus-visible:ring-2 focus-visible:ring-ring">{expanded ? "Hide conversation" : "Read conversation"}</summary>
         {expanded && <ol className="grid min-w-0 gap-3 pt-3">
           {error && <li role="alert" className="text-danger wrap-anywhere">{error}</li>}
           {!details && !gone && api && !error && <li role="status" className="text-xs text-fg-muted">Reading answer details…</li>}
           {entries.map((entry) => <li key={entry.seq} tabIndex={-1} data-message-entry={entry.seq} className="grid min-w-0 justify-items-start gap-1 rounded-md focus:ring-2 focus:ring-ring">
-            <span className="text-xs font-medium text-fg-muted">{entry.kind === "reply" ? entry.by.kind === "ask" ? "Private answer" : "Author" : entry.kind === "request" ? "Change request" : "You"}</span>
-            {details && exactQuestions(entry, details).map((q) => (
+            <span className="text-xs font-medium text-fg-muted">{entryLabel(entry, details ?? chain)}</span>
+            {replyTargets(review, details ?? chain, entry).map((q) => (
               <Button key={q.seq} size="choice" variant="ghost" data-answer-to={q.seq} onClick={(e) => {
                 e.currentTarget.closest("ol")?.querySelector<HTMLElement>(`[data-message-entry="${q.seq}"]`)?.focus();
-              }}><span className="line-clamp-2 wrap-anywhere">↳ {q.text}</span></Button>
+              }}><span className="line-clamp-2 wrap-anywhere">↳ {q.text}{"basis" in q && q.basis && " · " + q.basis.head.slice(0, 8)}</span></Button>
             ))}
             {entry.kind === "reply" ? <Markdown source={replyText(entry.text)} /> : <p className="whitespace-pre-wrap wrap-anywhere">{entry.text}</p>}
             {(details || gone || error || !api || (entry.kind === "reply" && entry.by.kind === "author")) &&
