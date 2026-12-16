@@ -3,7 +3,9 @@ import { blockCaptions, changeBlocks, DIFF_CAP, diffRows } from "../diff";
 
 export type Layout = "file" | "unified" | "split";
 export type Annotation = ChangeAnnotation;
-export type InspectionDiff = FileDiff;
+export type InspectionDiff = FileDiff & {
+  readonly plain?: { readonly text: string; readonly revision: string };
+};
 
 type FileMark = Extract<WorkspaceMark, { kind: "file" }>;
 
@@ -46,11 +48,34 @@ export function coverage(count: number, fingerprint: string | undefined, prior?:
   return { stale, approved, checked, all, toggle };
 }
 
+/** A citation can be in unchanged context, far from the nearest change marker. */
+export function initialLocation({ rows, blocks }: ReturnType<typeof comparison>, {
+  line, focusBlock, saved, changed, checked,
+}: {
+  line?: number;
+  focusBlock?: number;
+  saved?: number;
+  changed: boolean;
+  checked: (index: number) => boolean;
+}) {
+  if (line !== undefined) {
+    const row = rows.findIndex((r) => r.new === line);
+    if (row !== -1) {
+      const next = blocks.findIndex((block) => block.end > row);
+      const index = next < 0 ? Math.max(0, blocks.length - 1) : next;
+      return { index, row, line };
+    }
+  }
+  const preferred = focusBlock ?? saved;
+  const index = preferred !== undefined && blocks[preferred] ? preferred
+    : changed ? Math.max(0, blocks.findIndex((_, i) => !checked(i))) : 0;
+  return { index, row: blocks[index]?.start ?? 0 };
+}
+
 /** Jump to a distant edit without mounting a generated file's entire prefix. */
-export function inspectionWindow({ rows, blocks }: ReturnType<typeof comparison>, index: number, showAll: boolean) {
-  const block = blocks[index];
-  const start = !showAll && block && block.start >= DIFF_CAP
-    ? Math.min(rows.length - DIFF_CAP, block.start - 12)
+export function inspectionWindow({ rows, blocks }: ReturnType<typeof comparison>, index: number, showAll: boolean, anchor = blocks[index]?.start ?? 0) {
+  const start = !showAll && anchor >= DIFF_CAP
+    ? Math.min(rows.length - DIFF_CAP, anchor - 12)
     : 0;
   const end = showAll ? rows.length : Math.min(rows.length, start + DIFF_CAP);
   return { start, end, complete: start === 0 && end === rows.length };
