@@ -1,6 +1,8 @@
 import type { Result, ReviewId } from "../../core/types";
 import type { Api } from "../api";
 import { sourceBuffer } from "./preview";
+import { reviewDrafts } from "../diveDrafts";
+import type { ReviewMemory } from "../navigation/storage";
 
 export type SourceDraft = {
   fingerprint: string;
@@ -10,6 +12,50 @@ export type SourceDraft = {
   value: string;
   tip?: string;
 };
+
+export const draftsOf = reviewDrafts<string, SourceDraft>().of;
+
+const digest = /^[a-f0-9]{64}$/;
+const prefix = "sourceDraft/";
+const key = (draft: SourceDraft) => prefix + draft.fingerprint;
+
+function savedDraft(field: string, saved: unknown): saved is [string, SourceDraft] {
+  if (!Array.isArray(saved) || saved.length !== 2) return false;
+  const [path, value] = saved;
+  return typeof path === "string" && !!path && !path.includes("\0") &&
+    value && typeof value === "object" &&
+    typeof value.fingerprint === "string" && digest.test(value.fingerprint) && field === key(value) &&
+    typeof value.revision === "string" && digest.test(value.revision) &&
+    (value.ending === "\n" || value.ending === "\r\n") &&
+    typeof value.value === "string" && typeof value.original === "string" &&
+    value.value !== value.original &&
+    (value.tip === undefined || (typeof value.tip === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value.tip)));
+}
+
+/** Store each draft independently in private workspace data. A change needn't rewrite every open source. */
+export function resumeSourceDrafts(memory: ReviewMemory) {
+  const entries = draftsOf(memory.id);
+  for (const [field, value] of Object.entries(memory.fields)) {
+    if (field.startsWith(prefix) && savedDraft(field, value)) entries.set(...value);
+  }
+  let previous = new Map(entries);
+  entries.changed = () => {
+    const changes: Record<string, unknown> = {};
+    for (const [path, old] of previous) {
+      if (entries.get(path)?.fingerprint !== old.fingerprint) changes[key(old)] = null;
+    }
+    for (const [path, draft] of entries) {
+      if (draft !== previous.get(path)) changes[key(draft)] = [path, draft];
+    }
+    previous = new Map(entries);
+    memory.patch(changes);
+  };
+  memory.onClose(() => {
+    entries.changed = undefined;
+    entries.clear();
+    previous.clear();
+  });
+}
 
 export type SourceApi = Pick<Api, "diff" | "saveSource"> & {
   source(id: ReviewId, path: string, fingerprint: string): Promise<Result<{ text: string; revision: string; tip?: string }>>;

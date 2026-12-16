@@ -1,4 +1,5 @@
 import { parseDiveN, type ItemId } from "../../core/types";
+import { resumeSourceDrafts } from "../inspection/draft";
 import { commentDraftsOf } from "../chainDrafts";
 import { draftsOf, openDiveDraft, setOpenDiveDraft } from "../diveDrafts";
 import { itemId, record } from "./state";
@@ -10,6 +11,7 @@ const bound = new WeakSet<ReviewMemory>();
 export function resumeDrafts(memory: ReviewMemory): string | null {
   if (bound.has(memory)) return null;
   bound.add(memory);
+  resumeSourceDrafts(memory);
   const { id, fields } = memory;
   const comments = commentDraftsOf(id);
   const dives = draftsOf(id);

@@ -4,14 +4,13 @@ import { Button } from "@/components/ui/button";
 import type { ReviewId } from "../../core/types";
 import { DIFF_CAP } from "../diff";
 import { Unified } from "../DiffView";
-import { reviewDrafts } from "../diveDrafts";
 import { SourceTokens } from "../SourceTokens";
-import { readSource, sameBase, type SourceApi, type SourceDraft } from "./draft";
+import { draftsOf, readSource, sameBase, type SourceApi, type SourceDraft } from "./draft";
 import { previewRows } from "./preview";
 import { useWriting, writeOnce } from "./writes";
 
 export type { SourceApi, SourceDraft } from "./draft";
-export const draftsOf = reviewDrafts<string, SourceDraft>().of;
+export { draftsOf };
 
 type Mode = "edit" | "preview" | "compare" | "committed";
 const version = (tip?: string) => tip ? " · " + tip.slice(0, 8) : "";

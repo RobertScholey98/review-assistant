@@ -1387,9 +1387,12 @@ export class Reviews {
   saveNavigation(id: ReviewId, patch: Record<string, unknown>): Result<null> {
     if (this.#found(id) === null) return this.#missing(id);
     const at = patch._writtenAt ?? Date.now();
+    // One source draft may contain a full 1 MiB file and its replacement, plus JSON escaping.
+    // Keep the smaller ceiling for ordinary UI state and a hard cap on the whole request.
+    const ordinary = Object.fromEntries(Object.entries(patch).filter(([key]) => !/^sourceDraft\/[0-9a-f]{64}$/.test(key)));
     if (typeof at !== "number" || !Number.isFinite(at) || at < 0 || at > Date.now() + 60_000 ||
       Object.keys(patch).length > 128 || Object.keys(patch).some((key) => ["__proto__", "constructor", "prototype"].includes(key)) ||
-      Buffer.byteLength(JSON.stringify(patch)) > 2_000_000) return fail("usage", "Invalid workspace data or timestamp.");
+      Buffer.byteLength(JSON.stringify(ordinary)) > 2_000_000 || Buffer.byteLength(JSON.stringify(patch)) > 24 * 1024 * 1024) return fail("usage", "Invalid workspace data or timestamp.");
     this.#store.saveNavigation(id, patch, at);
     return ok(null);
   }
