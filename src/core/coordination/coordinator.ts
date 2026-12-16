@@ -11,17 +11,20 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { ChainN, ReviewId, RoundN, ThreadId, ThreadN } from "../types";
 import { checkoutOf, commitsBetween, readCheckout, type CheckoutState, type Commit } from "./checkout";
-import { plan, type Conflict } from "./plan";
+import { claimOf } from "./claim";
+import { plan } from "./plan";
 import { createTables } from "./schema";
 import {
   accountedFor,
   CheckoutBusyError,
+  closedByUser,
   requestKey,
   type Assignment,
   type AssignmentState,
   type AssignmentView,
   type Attempt,
   type Claim,
+  type Conflict,
   type ConflictResolution,
   type CoordinatedRequest,
   type DirtyFile,
@@ -34,6 +37,7 @@ import {
   type Operation,
   type Outcome,
   type PlannedRequest,
+  type ReplyOutcome,
   type RequestBasis,
   type RequestRef,
   type ReviewCoordination,
@@ -69,21 +73,11 @@ const sameVersions = (a: Versions, b: Versions): boolean => {
   return paths.length === Object.keys(b).length && paths.every((path) => path in b && a[path] === b[path]);
 };
 
-/** What a reply says it did. The writer is told to open with "Not changed" when it made no commit for the chain. */
-export function claimOf(reply: string): Claim {
-  if (/^\W*(not|nothing) changed\b/i.test(reply)) return "none";
-  return reply.includes("?") ? "question" : "change";
-}
-
 function outcomeOf(request: CoordinatedRequest, commits: readonly string[], approved: boolean): Outcome {
   if (request.replySeq !== null) return commits.length > 0 ? "changed" : request.claim === "none" ? "unchanged" : request.claim === "question" ? "asked" : "unverified";
   if (commits.length > 0) return "committed";
   return approved ? "resolved" : "unanswered";
 }
-
-/** The commits that name a chain in a trailer. */
-const namedBy = (commits: readonly Commit[], { review, chain }: Pick<RequestRef, "review" | "chain">): string[] =>
-  commits.filter((commit) => commit.trailers.includes(`${review}/${chain}`)).map((commit) => commit.sha);
 
 const refOf = ({ review, chain, seq }: RequestRef): RequestRef => ({ review, chain, seq });
 
@@ -341,7 +335,7 @@ export class Coordinator {
         this.#event("assigned", { checkout: input.checkout, review: input.review, assignment: id }, {
           requests, grouping: group.grouping, head: input.head, versions, duplicates: group.requests.flatMap((r) => duplicates.get(requestKey(r)) ?? []),
         });
-        if (held) this.#hold(id, "conflict", conflictMessage(group.conflicts), { requests: conflictRefs(group.conflicts) });
+        if (held) this.#hold(id, "conflict", conflictMessage(group.conflicts), conflictDetail(group.conflicts));
       }
     });
   }
@@ -363,6 +357,8 @@ export class Coordinator {
   /** Puts an assignment nothing was sent for back, with why. The checkout goes to the next one. */
   hold(id: number, kind: HoldKind, message: string, detail: HoldDetail = {}): void {
     this.#tx(() => {
+      // The user may have settled every request of it while the checkout was read.
+      if (this.requestsIn(id).every((r) => accountedFor(r.outcome))) return this.close(id);
       this.#move(id, "held", message);
       this.#release(id);
       this.#hold(id, kind, message, detail);
@@ -397,8 +393,11 @@ export class Coordinator {
   /** T3 says it took nothing, so no writer runs and the checkout is free. */
   undelivered(id: number, error: string): void {
     this.#tx(() => {
-      this.#endAttempt(id, "not sent", {});
-      this.#move(id, "unsent", error);
+      // What an earlier attempt left is still its own to finish.
+      this.#endAttempt(id, "not sent", this.attempts(id).at(-2)?.leftovers ?? {});
+      this.#dropPassedOver(id);
+      if (this.requestsIn(id).every((r) => accountedFor(r.outcome))) this.#move(id, "done");
+      else this.#move(id, "unsent", error);
       this.#release(id);
     });
   }
@@ -422,17 +421,21 @@ export class Coordinator {
 
   /**
    * The assigned writer's reply to a chain, in the transaction that writes the reply. It answers the requests of that
-   * chain this writer was given, and no later ones. False for a thread that was given no such request.
+   * chain this writer was given, and no others: not a later one, nor one the user settled. `outcome` is what the writer
+   * says it did, and `assignment` the one it answers for, each null when it doesn't say. Answers the assignment that took
+   * the reply, or null for a thread that was given no such request.
    */
-  reply(review: ReviewId, thread: ThreadN, chain: ChainN, seq: number, text: string): boolean {
-    const mine = this.requestsOf(review, thread).filter((r) => r.chain === chain);
+  reply(review: ReviewId, thread: ThreadN, chain: ChainN, seq: number, text: string, outcome: ReplyOutcome | null = null, assignment: number | null = null): number | null {
+    const mine = this.requestsOf(review, thread, assignment).filter((r) => r.chain === chain);
+    const to = mine[0]?.assignment ?? null;
+    if (to === null) return null;
+    const claim = claimOf(text, outcome);
     for (const r of mine) {
       // A retry's second reply is checked afresh.
-      this.#run("UPDATE coordination_request SET reply_seq = ?, claim = ?, recovered = 0, outcome = CASE WHEN outcome IN ('committed','unverified','unanswered') THEN NULL ELSE outcome END WHERE review_id = ? AND chain_n = ? AND seq = ?", seq, claimOf(text), review, chain, r.seq);
+      this.#run("UPDATE coordination_request SET reply_seq = ?, claim = ?, recovered = 0, outcome = CASE WHEN outcome IN ('committed','unverified','unanswered') THEN NULL ELSE outcome END WHERE review_id = ? AND chain_n = ? AND seq = ?", seq, claim, review, chain, r.seq);
     }
-    const [first] = mine;
-    if (first?.assignment != null) this.#event("replied", { review, assignment: first.assignment }, { chain, seq, thread });
-    return mine.length > 0;
+    this.#event("replied", { review, assignment: to }, { chain, seq, thread, claim, declared: outcome !== null });
+    return to;
   }
 
   /**
@@ -446,11 +449,13 @@ export class Coordinator {
       const at = this.#at();
       const attempt = this.attempts(id).at(-1) ?? null;
       const requests = this.requestsIn(id);
+      const credited = this.#credit(id, commits);
       for (const commit of commits) {
-        const named = requests.filter((r) => commit.trailers.includes(`${r.review}/${r.chain}`)).map(refOf);
+        const named = requests.filter((r) => !closedByUser(r.outcome) && credited(r).includes(commit)).map(refOf);
         for (const file of commit.files) this.#effect({ ...file, checkout: found.checkout, operation: null, assignment: id, attempt: attempt?.n ?? null, review: found.review, commit: commit.sha, requests: named, at });
       }
       this.#tally(id, commits, approved);
+      if (stopped) this.#dropPassedOver(id);
       // One that stopped before can only lose what it left. A file changed since is someone else's.
       const before = found.state === "attention" ? (attempt?.leftovers ?? {}) : null;
       const leftovers: Versions = Object.fromEntries(
@@ -469,13 +474,42 @@ export class Coordinator {
     });
   }
 
+  /**
+   * The commits that count for a chain in this assignment: those that name it in a trailer and were made by no other
+   * assignment with a request of the same chain. A chain's trailer is the same for all its requests, so a follow-up's
+   * commit would otherwise pass for the answer to an earlier one.
+   */
+  #credit(id: number, commits: readonly Commit[]): (of: Pick<RequestRef, "review" | "chain">) => readonly Commit[] {
+    const found = new Map<string, readonly Commit[]>();
+    return ({ review, chain }) => {
+      const name = `${review}/${chain}`;
+      const known = found.get(name);
+      if (known !== undefined) return known;
+      const named = commits.filter((commit) => commit.trailers.includes(name));
+      const others = named.length === 0 ? [] : this.#requests("review_id = ? AND chain_n = ? AND assignment_id <> ?", review, chain, id);
+      const theirs = new Set(others.flatMap((r) => r.commits));
+      // One that is writing now has not had its commits counted yet, so a new one is taken for its. This one's own are known, unless it is the writer.
+      const own = new Set(this.requestsIn(id).filter((r) => r.chain === chain && r.review === review).flatMap((r) => r.commits));
+      const writing = !WRITING.has(this.assignment(id)?.state ?? "done") && others.some((r) => r.assignment !== null && WRITING.has(this.assignment(r.assignment)?.state ?? "done"));
+      const mine = named.filter((commit) => own.has(commit.sha) || (!theirs.has(commit.sha) && !writing));
+      found.set(name, mine);
+      return mine;
+    };
+  }
+
   /** Stores what became of each request, from the branch's commits. One already accounted for only gains the commits made since. */
   #tally(id: number, commits: readonly Commit[], approved: ReadonlySet<ChainN>): void {
+    const credited = this.#credit(id, commits);
     for (const r of this.requestsIn(id)) {
-      const mine = namedBy(commits, r);
-      if (accountedFor(r.outcome) && (r.replySeq === null || r.recovered || mine.length <= r.commits.length)) continue;
+      const mine = credited(r).map((commit) => commit.sha);
+      if (closedByUser(r.outcome) || (accountedFor(r.outcome) && (r.replySeq === null || r.recovered || mine.length <= r.commits.length))) continue;
       this.#run("UPDATE coordination_request SET outcome = ?, commits_json = ? WHERE review_id = ? AND chain_n = ? AND seq = ?", outcomeOf(r, mine, approved.has(r.chain)), JSON.stringify(mine), r.review, r.chain, r.seq);
     }
+  }
+
+  /** Its writer has stopped, so what the user passed over and it didn't do is done with. A commit still gets its reply. */
+  #dropPassedOver(id: number): void {
+    this.#run("UPDATE coordination_request SET outcome = 'superseded' WHERE assignment_id = ? AND passed_over = 1 AND (outcome IS NULL OR outcome IN ('unanswered','unverified'))", id);
   }
 
   /**
@@ -490,13 +524,14 @@ export class Coordinator {
       this.#tally(id, commits, approved);
       if (answer !== null) {
         const committed = this.requestsIn(id).filter((r) => r.outcome === "committed");
+        const credited = this.#credit(id, commits);
         for (const chain of new Set(committed.map((r) => r.chain))) {
-          const mine = new Set(namedBy(commits, { review: found.review, chain }));
-          const seq = answer(chain, commits.filter((commit) => mine.has(commit.sha)));
+          const mine = credited({ review: found.review, chain });
+          const seq = answer(chain, mine);
           for (const r of committed.filter((request) => request.chain === chain)) {
             this.#run("UPDATE coordination_request SET outcome = 'changed', reply_seq = ?, claim = 'change', recovered = 1 WHERE review_id = ? AND chain_n = ? AND seq = ?", seq, r.review, r.chain, r.seq);
           }
-          this.#event("reply_recovered", { checkout: found.checkout, review: found.review, assignment: id, attempt: this.attempts(id).at(-1)?.n ?? null }, { chain, seq, commits: [...mine] });
+          this.#event("reply_recovered", { checkout: found.checkout, review: found.review, assignment: id, attempt: this.attempts(id).at(-1)?.n ?? null }, { chain, seq, commits: mine.map((commit) => commit.sha) });
         }
       }
       if (found.state === "attention") {
@@ -556,36 +591,81 @@ export class Coordinator {
 
   // ---- what the user settles ----
 
-  /** Settles a conflict. Null when the hold is not an open conflict, or `keep` names no request of it. */
+  /**
+   * Settles a conflict. `keep` sets aside the requests that contradict the kept one, and no others, though they may share
+   * its chain. What else of the hold still contradicts itself is held again. Null when the hold is not an open conflict,
+   * or `keep` names no request of it that can still be chosen.
+   */
   resolveConflict(holdId: number, resolution: ConflictResolution): Assignment | null {
     return this.#tx(() => {
       const hold = this.#holds("id = ? AND resolved_at IS NULL", holdId)[0];
       if (hold === undefined || hold.kind !== "conflict") return null;
-      const refs = hold.detail.requests ?? [];
-      if (resolution.kind === "keep") {
-        const { request: kept } = resolution;
-        if (!refs.some((r) => requestKey(r) === requestKey(kept))) return null;
-        const dropped = new Set(refs.filter((r) => !(r.review === kept.review && r.chain === kept.chain)).map(requestKey));
-        // The other side may wait in another assignment. One a writer has goes on, and the kept one follows it.
-        const waiting = this.#requests("assignment_id = ? OR assignment_id IN (SELECT id FROM coordination_assignment WHERE checkout = ? AND state IN ('queued','held','unsent'))", hold.assignment, hold.checkout);
-        const elsewhere = new Set<number>();
-        for (const r of waiting) {
-          if (!dropped.has(requestKey(r)) || accountedFor(r.outcome)) continue;
-          this.#run("UPDATE coordination_request SET outcome = 'superseded' WHERE review_id = ? AND chain_n = ? AND seq = ?", r.review, r.chain, r.seq);
-          if (r.assignment !== null && r.assignment !== hold.assignment) elsewhere.add(r.assignment);
-        }
-        for (const id of elsewhere) {
-          if (!this.requestsIn(id).every((r) => accountedFor(r.outcome))) continue;
-          this.#settleHold(id, JSON.stringify(resolution));
-          this.#move(id, "done", null, { resolution });
-        }
+      if (resolution.kind === "both") {
+        this.#guide(hold.assignment, resolution.guidance);
+        this.#settleHold(hold.assignment, JSON.stringify(resolution));
+        this.#move(hold.assignment, "queued", null, { resolution });
+        return this.assignment(hold.assignment);
       }
-      const guidance = resolution.kind === "both" ? resolution.guidance : `The user chose chain ${resolution.request.chain}${resolution.request.review === hold.review ? "" : ` of review ${resolution.request.review}`} where these requests conflict. Follow it, and leave out what contradicts it.`;
-      this.#run("UPDATE coordination_assignment SET guidance = ? WHERE id = ?", guidance, hold.assignment);
-      this.#settleHold(hold.assignment, JSON.stringify(resolution));
-      this.#move(hold.assignment, this.requestsIn(hold.assignment).every((r) => accountedFor(r.outcome)) ? "done" : "queued", null, { resolution });
+      const { request: kept } = resolution;
+      const refs = hold.detail.requests ?? [];
+      const is = (a: RequestRef, b: RequestRef): boolean => requestKey(a) === requestKey(b);
+      const now = this.#requests("review_id = ? AND chain_n = ? AND seq = ?", kept.review, kept.chain, kept.seq)[0];
+      if (!refs.some((r) => is(r, kept)) || (now !== undefined && closedByUser(now.outcome))) return null;
+      // A hold from before the pairs were kept was only ever between chains.
+      const against = hold.detail.pairs?.flatMap(({ a, b }) => (is(a, kept) ? [b] : is(b, kept) ? [a] : [])) ?? refs.filter((r) => !(r.review === kept.review && r.chain === kept.chain));
+      const dropped = [...new Map(against.map((r) => [requestKey(r), refOf(r)])).values()];
+      const touched = new Set([hold.assignment]);
+      for (const ref of dropped) {
+        const r = this.#requests("review_id = ? AND chain_n = ? AND seq = ?", ref.review, ref.chain, ref.seq)[0];
+        if (r === undefined || r.assignment === null || accountedFor(r.outcome)) continue;
+        // One a writer has goes on, and the kept one follows it. If that writer stops without it, nobody takes it up again.
+        this.#run("UPDATE coordination_request SET passed_over = 1 WHERE review_id = ? AND chain_n = ? AND seq = ?", r.review, r.chain, r.seq);
+        if (WRITING.has(this.assignment(r.assignment)?.state ?? "done")) continue;
+        this.#dropPassedOver(r.assignment);
+        touched.add(r.assignment);
+      }
+      const of = (r: RequestRef): string => `chain ${r.chain}, entry ${r.seq}${r.review === hold.review ? "" : ` of review ${r.review}`}`;
+      const aside = dropped.length === 0 ? "" : ` It sets aside ${dropped.map(of).join("; ")}. Don't do that, whatever the conversation shows.`;
+      this.#guide(hold.assignment, `The user chose ${of(kept)} where these requests conflict. Follow it, and leave out what contradicts it.${aside}`);
+      // A hold elsewhere can have been about a request that is out of the way now.
+      for (const { id } of this.#assignments("checkout = ? AND state = 'held'", hold.checkout)) touched.add(id);
+      for (const id of touched) this.#settled(id, resolution, id === hold.assignment);
       return this.assignment(hold.assignment);
     });
+  }
+
+  /** Takes an assignment on after the user set a request aside: to its end, back to the queue, or to what is left of its conflict. `chosen` is for the one they settled. */
+  #settled(id: number, resolution: ConflictResolution, chosen: boolean): void {
+    const found = this.assignment(id);
+    if (found === null || found.state === "preparing") return;
+    const requests = this.requestsIn(id);
+    if (found.state === "attention") {
+      const problem = problemOf(requests, Object.keys(this.attempts(id).at(-1)?.leftovers ?? {}), null);
+      if (problem !== found.problem) this.#move(id, problem === null ? "done" : "attention", problem, { resolution });
+      return;
+    }
+    const open = this.#holds("assignment_id = ? AND resolved_at IS NULL", id)[0];
+    if (requests.every((r) => accountedFor(r.outcome))) {
+      this.#settleHold(id, JSON.stringify(resolution));
+      return this.#move(id, "done", null, { resolution });
+    }
+    if (open?.kind !== "conflict" || (open.detail.pairs === undefined && !chosen)) return;
+    const pairs = open.detail.pairs ?? [];
+    const aside = (r: RequestRef): boolean => {
+      const row = this.#get("SELECT outcome, passed_over FROM coordination_request WHERE review_id = ? AND chain_n = ? AND seq = ?", r.review, r.chain, r.seq);
+      return row !== undefined && (Number(row.passed_over) === 1 || closedByUser(strOrNull(row.outcome) as Outcome | null));
+    };
+    const left = pairs.filter(({ a, b }) => !aside(a) && !aside(b) && !(chosen && resolution.kind === "keep" && [a, b].some((r) => requestKey(r) === requestKey(resolution.request))));
+    if (left.length > 0 && left.length === pairs.length) return;
+    this.#settleHold(id, JSON.stringify(resolution));
+    if (left.length === 0) return this.#move(id, "queued", null, { resolution });
+    this.#hold(id, "conflict", conflictMessage(left), conflictDetail(left));
+  }
+
+  /** Adds to what the writer is told of the user's choices. A group can have more than one conflict to settle. */
+  #guide(id: number, words: string): void {
+    const before = this.assignment(id)?.guidance ?? null;
+    this.#run("UPDATE coordination_assignment SET guidance = ? WHERE id = ?", before === null ? words : `${before}\n${words}`, id);
   }
 
   /**
@@ -681,10 +761,28 @@ export class Coordinator {
     return this.#requests("assignment_id = ?", assignment);
   }
 
-  /** The requests the thread's latest assignment gave it, while that work is in hand or still needs the user. */
-  requestsOf(review: ReviewId, thread: ThreadN): CoordinatedRequest[] {
-    const mine = this.#assignments("review_id = ? AND state IN ('dispatching','working','unknown','attention') ORDER BY id DESC", review).find((a) => this.attempts(a.id).at(-1)?.thread === thread);
-    return mine === undefined ? [] : this.requestsIn(mine.id);
+  /**
+   * The requests a thread has in hand or still owes an answer, without those the user settled. They are the ones of the
+   * assignment it is writing now, or else of its latest that needs the user. A chain it was given again since is left
+   * out of the older one, since nothing in a reply says which of the two it answers, unless `assignment` does.
+   */
+  requestsOf(review: ReviewId, thread: ThreadN, assignment: number | null = null): CoordinatedRequest[] {
+    const given = this.#all(
+      `SELECT t.assignment_id AS id, a.state AS state FROM coordination_attempt t JOIN coordination_assignment a ON a.id = t.assignment_id
+       WHERE a.review_id = ? AND t.thread_n = ? AND t.n = (SELECT max(x.n) FROM coordination_attempt x WHERE x.assignment_id = t.assignment_id AND x.result IS NOT 'not sent') ORDER BY t.rowid DESC`, review, thread,
+    ).map((r) => ({ id: Number(r.id), state: str(r.state) as AssignmentState }));
+    const owes = ({ state }: { readonly state: AssignmentState }): boolean => WRITING.has(state) || state === "attention";
+    const at = given.findIndex((a) => (assignment === null ? WRITING.has(a.state) : a.id === assignment && owes(a)));
+    const found = at >= 0 || assignment !== null ? at : given.findIndex(owes);
+    const mine = given[found];
+    if (mine === undefined) return [];
+    const since = new Set(assignment !== null || WRITING.has(mine.state) ? [] : given.slice(0, found).flatMap((a) => this.requestsIn(a.id).map((r) => r.chain)));
+    return this.requestsIn(mine.id).filter((r) => !closedByUser(r.outcome) && !since.has(r.chain));
+  }
+
+  /** The requests of a review that are not `assignment`'s to do: the user set them aside, or they wait for their own turn. */
+  withheld(review: ReviewId, assignment: number): RequestRef[] {
+    return this.#requests("review_id = ? AND assignment_id IS NOT NULL AND (outcome = 'superseded' OR passed_over = 1 OR (assignment_id <> ? AND outcome IS NULL))", review, assignment).map(refOf);
   }
 
   /** The last session that worked on one of the chains in this checkout and finished, for a follow-up to go back to. */
@@ -931,6 +1029,8 @@ export class Coordinator {
   }
 }
 
+/** The states in which a writer has an assignment, or may have it. */
+const WRITING: ReadonlySet<AssignmentState> = new Set(["dispatching", "working", "unknown"]);
 const LAST_ATTEMPT = "(SELECT max(x.n) FROM coordination_attempt x WHERE x.assignment_id = ?)";
 
 /** Why a writer that ended without a finished run keeps its checkout. */
@@ -942,8 +1042,14 @@ const NO_ENDING: Readonly<Partial<Record<Ending["result"], string>>> = {
 };
 
 const conflictRefs = (conflicts: readonly Conflict[]): RequestRef[] => [...new Map(conflicts.flatMap(({ a, b }) => [a, b]).map((r) => [requestKey(r), refOf(r)])).values()];
+const conflictDetail = (conflicts: readonly Conflict[]): HoldDetail => ({ requests: conflictRefs(conflicts), pairs: conflicts.map(({ a, b, why }) => ({ a: refOf(a), b: refOf(b), why })) });
 const conflictMessage = (conflicts: readonly Conflict[]): string =>
-  conflicts.map(({ a, b, why }) => `Chains ${a.chain} and ${b.chain}${a.review === b.review ? "" : ` (of review ${b.review})`}: ${why}`).join(" ");
+  conflicts
+    .map(({ a, b, why }) => {
+      if (a.review === b.review && a.chain === b.chain) return `Chain ${a.chain}, entries ${Math.min(a.seq, b.seq)} and ${Math.max(a.seq, b.seq)}: ${why}`;
+      return `Chains ${a.chain} and ${b.chain}${a.review === b.review ? "" : ` (of review ${b.review})`}: ${why}`;
+    })
+    .join(" ");
 
 /** What a stopped assignment still needs, or null when it needs nothing. */
 function problemOf(requests: readonly CoordinatedRequest[], leftovers: readonly string[], branch: string | null): string | null {

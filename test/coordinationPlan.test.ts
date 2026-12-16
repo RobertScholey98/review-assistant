@@ -98,12 +98,157 @@ describe("conflicts", () => {
     expect(shape([ask(1, "Remove the cache", item("a"), ["a.ts"]), ask(2, "Keep the cache", item("b"), ["b.ts"])]).held).toEqual([false, false]);
   });
 
-  it("lets the user's later words in a chain refine their earlier ones", () => {
-    expect(shape([ask(1, "Remove the cache", item("a"), ["a.ts"]), ask(1, "Keep the cache", item("a"), ["a.ts"], { seq: 3 })]).held).toEqual([false]);
-  });
-
   it("holds a late request against one a writer already has", () => {
     expect(shape([ask(2, "Keep the retry loop", item("a"), ["a.ts"])], [ask(1, "Remove the retry loop", item("a"), ["a.ts"])]).held).toEqual([true]);
+  });
+});
+
+describe("two requests of one conversation", () => {
+  const at = item("a");
+  const talk = (first: string, second: string) => plan([ask(1, first, at, ["a.ts"]), ask(1, second, at, ["a.ts"], { seq: 3 })], []).groups;
+
+  it.each([
+    ["Set refresh to 90", "Change refresh to 60"],
+    ["Set the refresh interval to 90", "Refresh should be 60"],
+    ["Set refresh to 90", "Use 60 for refresh"],
+    ["Set refresh to 90", "Change it to 60"],
+    ["Keep refresh at 90", "Lower refresh to 60"],
+    ["Set delay to 5s", "Change delay to 5ms"],
+    ["Set offset to -5", "Change offset to 5"],
+    ["Set label to ABC", "Change label to abc"],
+    ["Set label to `ABC`", "Change the label to `abc`"],
+    ["Set refresh to 90", "Don't set refresh to 90"],
+    ["Remove the retry on this failure", "This failure must always retry"],
+    ["This failure must always retry", "Remove the retry on this failure"],
+    ["This failure must always retry", "Never retry this failure"],
+    ["Remove the cache", "Keep the cache"],
+    ["Remove the cache", "Keep the cache warm"],
+    ["Rename the helper and set refresh to 90", "Change refresh to 60. Then test it."],
+    ["Time out after 5s", "Time out after 10s"],
+    ["Return -1 here", "Return 1 here"],
+    ["Set condition to x >= 1", "Change condition to x <= 1"],
+    ["Change label to `a?b`", "Set the label to `a?c`"],
+    ["Log the value", "Don't log the value"],
+    ["Set caching to true", "Change caching to false"],
+    ["Turn caching on", "Turn caching off"],
+    ["Leave refresh as it is", "Set refresh to 60"],
+    ["Remove the timeout", "Set the timeout to 5s"],
+    ["Set refresh to 60 on mobile", "Set refresh to 90"],
+    ["Refresh must not be 90", "Set refresh to 90"],
+    ["Set timeout to at least 5 seconds", "Change the timeout to 2s"],
+    ["Export this function", "This function should not be exported"],
+    ["Set retries to three", "Change retries to 5"],
+    ["The retry must be removed", "Keep the retry"],
+    ["Set refresh to 1,000", "Change refresh to 1,500"],
+    ["Indent by 2", "Indent by 4"],
+    ["Set refresh to +5", "Update refresh to −5"],
+    ["Set refresh to 90", "Please can you change refresh to 60?"],
+    ["Remove the cache and the retry", "Always retry"],
+    ["Stop retrying on this failure", "Keep retrying on this failure"],
+    ["Set refresh to 90", "And could you change refresh to 60"],
+    ["Set label to Hello world", "Change label to Goodbye world"],
+    ["Extract this to a helper", "Inline this"],
+    ["Set refresh to 90\nAdd a test", "Fix the typo.\nChange refresh to 60"],
+    ["Don't change the refresh", "Set refresh to 60"],
+    ["Make sure this failure always retries", "Remove the retry"],
+    ["`refreshMs` should be 90", "Change refreshMs to 60"],
+    ["refresh = 90", "refresh = 60"],
+    ["Limit retries to 3", "Set retries to 5"],
+  ])("that can't both be done wait for the user: %s / %s", (first, second) => {
+    const [group, ...others] = talk(first, second);
+    expect(others).toEqual([]);
+    expect(group?.conflicts).toMatchObject([{ a: { chain: 1, seq: 1 }, b: { chain: 1, seq: 3 } }]);
+    // The same holds while a writer has the first.
+    expect(shape([ask(1, second, at, ["a.ts"], { seq: 3 })], [ask(1, first, at, ["a.ts"])]).held).toEqual([true]);
+  });
+
+  it.each([
+    ["Update the docs to match", "Update the docs to mention refresh"],
+    ["Should this retry?", "Never retry"],
+    ["Move the check to the start", "Move the log to the end"],
+    ["Make the button blue", "Make the label red"],
+    ["Keep the tests green", "Remove the old tests"],
+    ["Add a comment to explain", "Remove the comment on line 3"],
+    ["Return null on error", "Return 5 on success"],
+    ["It should retry", "Don't retry forever"],
+    ["Do not change the API", "Set the timeout to 5s"],
+    ["Reduce the padding", "Increase the margin"],
+    ["Set refresh to 90.", "Is 60 better? Keep it as you think"],
+    ["Remove the cache because it leaks", "Keep the comment because it helps"],
+    ["Use a map. Why is this a list?", "Use a set of ids for lookups"],
+    ["Set retries to 3 and timeout to 5s", "Change delay to 3 and log it"],
+    ["Set refresh to 90", "Never mind, set refresh to 60"],
+    ["On mobile, set refresh to 60", "On desktop, set refresh to 90"],
+    ["Rename the constant", "Rename the constant."],
+    ["Set refresh to 90", "Actually, change refresh to 60"],
+    ["Set refresh to 90", "Use 60 for refresh, not 90"],
+    ["Set refresh to 90", "Set refresh to 60 on mobile"],
+    ["Set refresh to 90 on desktop", "Set refresh to 60 on mobile"],
+    ["Set refresh to 60 on mobile", "Set refresh to 90 everywhere else"],
+    ["Set refresh to 90", "Change refresh to 90 seconds"],
+    ["Set refresh to 1 minute", "Change refresh to 60s"],
+    ["Set refresh to 90", "Set the limit to 60"],
+    ["Set refresh to 90", "And log it"],
+    ["Keep the cache", "And warm it"],
+    ["Rename the constant", "And export it twice"],
+    ["Add a test for 1", "Add a test for 2"],
+    ["Log `a`", "Log `b`"],
+    ["Remove the old retry loop", "Add a retry helper"],
+    ["Change the loop to skip empty rows", "Set the loop to log each row"],
+    ["Don't set refresh to 90", "Set refresh to 60"],
+    ["Set timeout to at least 5 seconds", "Change the timeout to 8s"],
+    ["Remove the log that prints the id", "Keep the log that prints the name"],
+    ["Remove line 4", "Keep line 9"],
+    ["Remove the cache", "Keep the cache for admins"],
+    ["Rename foo to bar", "Move foo to src/bar"],
+    ["Set refresh to 90", "Look again"],
+    ["Extract the helper", "Keep it private"],
+    ["Remove the wrapper", "Keep it simple"],
+    ["Set the minimum refresh to 60", "Set the maximum refresh to 90"],
+    ["Don't remove the retry", "Keep the retry"],
+    ["Don't log the password", "Log the value"],
+    ["Retry on timeouts", "Never retry on auth failures"],
+    ["Set `Foo` to 5", "Set `foo` to 6"],
+    ["Remove the banner", "Add a footer"],
+    ["Add a retry", "Retry at most 3 times"],
+  ])("that add to, narrow or correct one another go to one writer: %s / %s", (first, second) => {
+    expect(talk(first, second)).toMatchObject([{ requests: [{ seq: 1 }, { seq: 3 }], conflicts: [] }]);
+  });
+
+  it("name what they disagree on, and hold every pair that does", () => {
+    const [group] = plan([ask(1, "Set refresh to 90", at, ["a.ts"]), ask(1, "Log it", at, ["a.ts"], { seq: 2 }), ask(1, "Change refresh to 60", at, ["a.ts"], { seq: 3 }), ask(1, "Make refresh 30", at, ["a.ts"], { seq: 4 })], []).groups;
+    expect(group?.requests.map((r) => r.seq)).toEqual([1, 2, 3, 4]);
+    expect(group?.conflicts.map(({ a, b, why }) => [a.seq, b.seq, why])).toEqual([[1, 3], [1, 4], [3, 4]].map((pair) => [...pair, "They ask for different values for refresh."]));
+  });
+
+  it("leave their neighbours free, and link a repeat as before", () => {
+    expect(shape([ask(1, "Set refresh to 90", at, ["a.ts"]), ask(1, "Change refresh to 60", at, ["a.ts"], { seq: 2 }), ask(2, "Fix the typo", at, ["a.ts"])])).toMatchObject({ groups: [[1, 1], [2]], held: [true, false] });
+    expect(shape([ask(1, "Set refresh to 90", at, ["a.ts"]), ask(1, "set refresh to 90.", at, ["a.ts"], { seq: 2 })])).toEqual({ groups: [[1, 1]], held: [false], duplicates: [["r1/1#2", 1]] });
+  });
+});
+
+describe("one change asked for in different words", () => {
+  const pairs = [["Set refresh to 90", "Change refresh to 60"], ["Remove the retry on this failure", "This failure must always retry"], ["Set delay to 5s", "Update delay to 5ms"], ["Set label to ABC", "Change label to abc"], ["Set offset to -5", "Change offset to 5"]] as const;
+
+  it.each(pairs)("is held on one line and not on two: %s / %s", (first, second) => {
+    for (const [x, y] of [[first, second], [second, first]] as const) {
+      const held = (to: ChainAnchor): boolean[] => shape([ask(1, x, lines("a", "a.ts", 3, 4), ["a.ts"]), ask(2, y, to, ["a.ts"])]).held;
+      expect(held(lines("a", "a.ts", 4, 4))).toEqual([true]);
+      expect(held(lines("a", "a.ts", 30, 31))).toEqual([false]);
+      expect(held(lines("a", "b.ts", 3, 4))).toEqual([false]);
+    }
+  });
+
+  it("is held across items for a thing they both name, and not for one each points at", () => {
+    const across = (first: string, second: string, files = ["a.ts"]): boolean => shape([ask(1, first, item("a"), ["a.ts"]), ask(2, second, item("b"), files)]).held.includes(true);
+    expect(across("Set refresh to 90", "Change refresh to 60")).toBe(true);
+    expect(across("Set refresh to 90", "Change refresh to 60", ["b.ts"])).toBe(false);
+    expect(across("Remove the retry on this failure", "This failure must always retry")).toBe(false);
+    expect(across("Set this to 90", "Change this to 60")).toBe(false);
+  });
+
+  it("lets two chains limit it to cases of their own", () => {
+    expect(shape([ask(1, "Set refresh to 90 on desktop", item("a"), ["a.ts"]), ask(2, "Change refresh to 60 on mobile", item("a"), ["a.ts"])]).held).toEqual([false]);
   });
 });
 
