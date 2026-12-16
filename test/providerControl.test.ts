@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { createPrivateRuntime } from "../src/core/bridge/private";
 import { safeText, type AgentOptions, type SessionControl } from "../src/core/bridge/session";
+import type { ModelCatalog } from "../src/core/bridge/models";
 import { parseThreadId } from "../src/core/types";
 import { disposeTemps, tempDir, until } from "./helpers";
 
@@ -37,14 +38,14 @@ const shown = {
 };
 
 /** A real child process standing in for the runtime's CLI. Requests keep their state on disk, so they outlive a restart. */
-function fixture(options: { env?: NodeJS.ProcessEnv; show?: object; refuse?: string; control?: string } = {}) {
+function fixture(options: { env?: NodeJS.ProcessEnv; show?: object; refuse?: string; control?: string; models?: object; modelsMs?: number } = {}) {
   const home = tempDir("review provider ");
   const entry = join(home, "cli.mjs");
   const dir = join(home, "runtime", "userdata");
   const log = join(home, "calls");
   mkdirSync(dir, { recursive: true });
   writeFileSync(entry, `
-    import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+    import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
     const args = process.argv.slice(2);
     const message = args[0] === "thread" ? readFileSync(0, "utf8") : "";
     appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, message, pid: process.pid, mode: process.env.REVIEW_RUNTIME }) + "\\n");
@@ -52,6 +53,13 @@ function fixture(options: { env?: NodeJS.ProcessEnv; show?: object; refuse?: str
     const refuse = ${JSON.stringify(options.refuse ?? null)}, canned = ${JSON.stringify(options.control ?? null)};
     if (args[0] === "serve") {
       writeFileSync(${JSON.stringify(join(dir, "server-runtime.json"))}, JSON.stringify({ pid: process.pid, origin: "http://127.0.0.1:1234" }));
+      // The real one saves each provider's check shortly after it opens.
+      const models = ${JSON.stringify(options.models ?? null)};
+      if (models) setTimeout(() => {
+        mkdirSync(${JSON.stringify(join(home, "runtime", "caches"))}, { recursive: true });
+        for (const provider of ["codex", "claudeAgent"]) writeFileSync(${JSON.stringify(join(home, "runtime", "caches"))} + "/" + provider + ".json", JSON.stringify({
+          instanceId: provider, driver: provider, enabled: true, installed: true, status: "ready", auth: { status: "unknown" }, checkedAt: new Date().toISOString(), models: models[provider] }));
+      }, 200);
       setInterval(() => {}, 1000);
     } else if (args[1] === "start") {
       if (refuse) { console.error(refuse); process.exit(1); }
@@ -70,7 +78,7 @@ function fixture(options: { env?: NodeJS.ProcessEnv; show?: object; refuse?: str
       print({ requestId, status, message: status });
     }
   `);
-  const config = { home, entry, startupMs: 5000, env: { SystemRoot: process.env.SystemRoot, ...options.env } };
+  const config = { home, entry, startupMs: 5000, modelsMs: options.modelsMs, env: { SystemRoot: process.env.SystemRoot, ...options.env } };
   const open = () => {
     const runtime = createPrivateRuntime(config);
     runtimes.push(runtime);
@@ -143,6 +151,32 @@ describe("choosing an agent", () => {
   });
 });
 
+describe("listing the models", () => {
+  const models = { codex: [{ slug: "gpt-6.1-terra", name: "Terra" }], claudeAgent: [{ slug: "claude-sonnet-5-5", name: "Sonnet" }] };
+  const ids = (catalog: ModelCatalog) => catalog.providers.map((p) => [p.source, ...p.models.map((m) => m.id)]);
+
+  it("starts nothing until a person asks, and then no thread", async () => {
+    const { bridge, runtime, open, calls } = fixture({ models });
+    expect(await bridge.models()).toMatchObject({ problem: null, providers: [{ provider: "codex", source: "none", checkedAt: null, models: [] }, { provider: "claudeAgent", source: "none" }] });
+    expect(calls()).toEqual([]);
+    const [live, again] = await Promise.all([bridge.models({ start: true }), bridge.models({ start: true })]);
+    expect([ids(live), live.problem]).toEqual([[["live", "gpt-6.1-terra"], ["live", "claude-sonnet-5-5"]], null]);
+    expect(again).toEqual(live);
+    expect(calls().map((c) => c.args[0])).toEqual(["serve"]);
+    await runtime.close();
+    const later = await open().bridge.models();
+    expect(ids(later)).toEqual([["saved", "gpt-6.1-terra"], ["saved", "claude-sonnet-5-5"]]);
+    expect(calls()).toHaveLength(1);
+  });
+
+  it("gives what was saved, and says why, when the check can't be made", async () => {
+    const { bridge, runtime } = fixture({ modelsMs: 200 });
+    expect(await bridge.models({ start: true })).toMatchObject({ problem: expect.stringContaining("hasn't finished"), providers: [{ source: "none" }, { source: "none" }] });
+    await runtime.close();
+    expect((await bridge.models({ start: true })).problem).toBe("Review Assistant is closing.");
+  });
+});
+
 describe("following a session", () => {
   it("reads what is in effect, the requests that wait and the answer of the run that finished", async () => {
     const read = await fixture().bridge.activity(THREAD);
@@ -156,7 +190,7 @@ describe("following a session", () => {
     ]);
     expect(session?.requests[0]).toMatchObject({ id: "ask-1", run: "run-2", kind: "command", answerable: true, summary: "curl -H 'Authorization: Bearer [hidden]' x" });
     expect(session?.requests[1]?.questions[0]).toMatchObject({ multiple: false, custom: false, options: [{ value: "r" }, { label: "Blue", value: "Blue" }] });
-    expect(session?.events).toEqual([{ id: "item-1", run: "run-2", kind: "command", status: "running", at: "2026-12-16T10:00:00.000Z" }]);
+    expect(session?.events).toEqual([{ id: "item-1", position: 3, run: "run-2", kind: "command", status: "running", at: "2026-12-16T10:00:00.000Z" }]);
     expect(JSON.stringify(read.data)).not.toMatch(/abcdefghijklmnop|\/etc\/private|127\.0\.0\.1/);
   });
 

@@ -8,17 +8,24 @@ import {
   fail, ok, reason, type AgentBridge, type AgentChoice, type Result, type ReviewId, type ReviewSession,
   type SendResult, type SessionActivity, type StartInput, type StartResult, type StatusResult, type ThreadId, type ThreadStatus,
 } from "../types";
+import { accepted, ended, fromActivity, fromStatus, gone, readStored, same, type SessionLast, type SessionRecord } from "./record";
 import { carriedOn, safeText, type ControlAck, type ControllableActivity, type SessionControl } from "./session";
 
 // Keep provider identifiers separate from handles used by the window. In particular a provider
 // session from one review must never be addressable from a different one, even on the same repo.
 const handle = (id: ReviewId, thread: ThreadId) => digest(["session", id, thread]);
 const space = "sessions";
+/** Kept apart from the rows, so a reading of what a session did never writes over what the app sent it. */
+const records = "session_records";
 /**
  * `checkout` is the folder a session that may write was started in. It is null while a session with a worktree of its
  * own has not shown where that is, and left out by a version that stored none.
+ * `unnamed` is set while the last message or answer may have gone to a run the app wasn't told of. `run` may then be an
+ * earlier one, so nothing takes its result until a reading names the right one. `known` is the newest run from before a
+ * message, whose end says nothing of it. It is null for an answer, which may well have gone to that run.
+ * `unsure` is set once a message may have arrived without the app knowing, so a run that shows up can't be put down to the next one.
  */
-type Saved = { thread: ThreadId; run: string | null; view: ReviewSession; watching: boolean; checkout?: string | null };
+type Saved = { thread: ThreadId; run: string | null; view: ReviewSession; watching: boolean; checkout?: string | null; unnamed?: { known: string | null }; unsure?: true };
 /** The assignment a fix is sent for, whose lease covers it. */
 type Covered = { readonly checkout: string };
 type Host = {
@@ -30,13 +37,12 @@ type Host = {
   at(): string;
 };
 
-/** T3's words for a thread with nothing left to run. `waiting`, for work in the background, has no active run either, and may still write. */
-const ENDED = new Set(["idle", "completed", "failed", "error", "interrupted", "stopped", "cancelled", "rolled_back"]);
-const ended = (status: ThreadStatus) => status.activeRunId === null && status.pending === 0 && !status.background && ENDED.has(status.status);
 const CLOSING = "Review Assistant is closing.";
 /** How many readings an unknown session gets before it waits for the user. The runtime may carry on a cancelled run three minutes later. */
 const UNKNOWN_POLLS = 80;
 const WORKING = new Set(["starting", "preparing", "running"]);
+/** A record that says the same again is written this often, so its time is at most this old when the app opens again. */
+const CONFIRM_MS = 15_000;
 /** What the runtime says of a run whose session has stopped: it came out, it is still under way, or nothing can be told. */
 type Outcome = "over" | "open" | "lost";
 const LOST = "The session stopped, but the runtime can't say how its last run ended.";
@@ -55,6 +61,10 @@ export class ReviewSessions {
   readonly #watching = new Map<string, ReviewId>();
   /** The stopped sessions whose run has not come out, with how many readings in a row said so. */
   readonly #unsure = new Map<ThreadId, { readonly run: string | null; readonly polls: number }>();
+  /** The sessions an answer is on its way to, whose run no reading may name yet. */
+  readonly #answering = new Set<string>();
+  /** How this process last fared with the runtime when it asked about a session. */
+  readonly #connection = new Map<ThreadId, "connected" | "offline">();
   #polling = false;
 
   constructor(host: Host) {
@@ -93,12 +103,47 @@ export class ReviewSessions {
   }
 
   /** A stopped session whose lease waits for the user says so until the checkout is released. */
-  list(id: ReviewId): ReviewSession[] {
+  list(id: ReviewId): (ReviewSession & { readonly last?: SessionLast })[] {
     const unknown = new Map(this.#book.sessions().flatMap((s) => (s.state === "unknown" && s.thread !== null ? [[s.thread, s] as const] : [])));
     const numbers = new Map(this.#host.store.threads(id).flatMap(r => r.threadId ? [[r.threadId, r.n] as const] : []));
-    return Array.from(this.#host.store.locals<Saved>(id, space).values(), ({ thread, view }) => ({
-      ...view, ...this.#unconfirmed(view, unknown.get(thread)), ...(numbers.has(thread) ? { thread: numbers.get(thread)! } : {}),
-    })).sort((a, b) => b.at.localeCompare(a.at));
+    const kept = this.#host.store.locals(id, records);
+    return Array.from(this.#host.store.locals<Saved>(id, space).values(), ({ thread, view, run }) => {
+      const record = this.#recorded(kept.get(view.key), run);
+      const last: SessionLast | null = record && { ...record, connection: this.#connection.get(thread) ?? "unread" };
+      // A request from before the app opened may be gone, so it asks for nothing until a reading finds it.
+      const stale = view.pending > 0 && this.#host.bridge.registersCheckout && !this.#connection.has(thread);
+      return {
+        ...view, ...(stale ? { pending: 0 } : {}), ...this.#unconfirmed(view, unknown.get(thread)),
+        ...(last ? { last } : {}), ...(numbers.has(thread) ? { thread: numbers.get(thread)! } : {}),
+      };
+    }).sort((a, b) => b.at.localeCompare(a.at));
+  }
+
+  #recorded(value: unknown, run: string | null): SessionRecord | null {
+    const stored = readStored(value);
+    return stored?.for === run ? stored.record : null;
+  }
+
+  /** Keeps what a reading that began at `at` says of `row`, unless a newer reading or another message came first. */
+  #note(id: ReviewId, row: Saved, at: string, say: (previous: SessionRecord) => SessionRecord) {
+    const latest = this.#read(id, row.view.key);
+    if (!latest || latest.run !== row.run || latest.unnamed) return;
+    const stored = this.#recorded(this.#host.store.local(id, records, row.view.key), row.run);
+    if (stored && stored.at > at) return;
+    const record = say(stored ?? { ...accepted(row.run, at, "unread"), state: "unconfirmed" });
+    const repeats = stored !== null && same(stored, record);
+    if (repeats && Date.parse(record.at) - Date.parse(stored.at) < CONFIRM_MS) return;
+    this.#host.store.setLocal(id, records, row.view.key, { for: row.run, record });
+    if (!repeats) this.#host.changed(id);
+  }
+
+  /** Saves a session that has just been given a message, whose run is `saved.run`. */
+  #begin(id: ReviewId, saved: Saved) {
+    const { bridge, store } = this.#host;
+    if (this.#host.closed() || !store.review(id)) return;
+    const before = readStored(store.local(id, records, saved.view.key))?.record.activity;
+    store.setLocal(id, records, saved.view.key, { for: saved.run, record: accepted(saved.run, saved.view.at, before ?? (bridge.activity ? "unread" : "unsupported")) });
+    this.#save(id, saved);
   }
 
   #unconfirmed(view: ReviewSession, lease: SessionLease | undefined): Partial<ReviewSession> {
@@ -147,8 +192,8 @@ export class ReviewSessions {
       const run = result.run ?? null;
       if (lease !== null) this.#book.moveSession(lease.id, { state: "working", thread: result.thread, run });
       const key = handle(id, result.thread);
-      this.#save(id, {
-        thread: result.thread, run, watching: true, checkout,
+      this.#begin(id, {
+        thread: result.thread, run, watching: true, checkout, ...(run === null ? { unnamed: { known: null } } : {}),
         view: { key, title: safeText(input.title, 200), role: "other", ...source, agent, at: this.#host.at(), status: "starting", pending: 0 },
       });
       return result;
@@ -165,14 +210,29 @@ export class ReviewSessions {
     if (this.#writes(before.view.agent) && this.#outdated(id, before.view.agent)) {
       return { kind: "gone", error: "The review's provider, model, effort or access changed since this session started. Start a new session to use them." };
     }
-    const sent = (run: string | null) => this.#save(id, {
-      ...before, run, watching: true,
+    const sent = (run: string | null) => this.#begin(id, {
+      ...before, run, watching: true, unnamed: run === null ? { known: before.unnamed?.known ?? before.run } : undefined, unsure: undefined,
       view: { ...before.view, status: "starting", pending: 0, at: this.#host.at(), error: undefined },
     });
     if (fix !== undefined || !this.#writes(before.view.agent)) {
       const result = await this.#host.bridge.send(thread, message);
-      if (result.kind === "sent") sent(result.run ?? null);
-      return result;
+      if (this.#host.closed()) return result;
+      if (result.kind === "sent") {
+        sent(result.run ?? null);
+        // A message that answered a question joined a run, and the reply names none.
+        if (result.run === undefined) await this.#name(id, before.view.key, null);
+        return result;
+      }
+      if (result.kind === "gone" || fix !== undefined || neverSent(result.error)) return result;
+      const run = await this.#landed(before);
+      if (this.#host.closed()) return result;
+      if (run !== null) {
+        sent(run);
+        return { kind: "sent", run };
+      }
+      const latest = this.#read(id, before.view.key);
+      if (latest) this.#save(id, { ...latest, unsure: true });
+      return { kind: "failed", error: `${safeText(result.error)}. The session may still have the message, so check it before you send it again.` };
     }
     const { checkout } = before;
     if (checkout == null) {
@@ -225,6 +285,43 @@ export class ReviewSessions {
     });
   }
 
+  /** The run that took a message whose reply was lost, or null when none can be told for certain. */
+  async #landed({ thread, run, unsure, unnamed }: Saved): Promise<string | null> {
+    if (run === null || unsure || unnamed) return null;
+    const read = await this.#host.bridge.activity?.(thread).catch(() => null);
+    const runs = read?.ok ? read.data.session?.runs ?? [] : [];
+    const newest = runs[0];
+    const last = carriedOn(runs, run);
+    // The runtime starts a run by itself only to carry on from a cancelled one, and that one is `last`.
+    return newest && last && last.status !== "cancelled" && newest.id !== last.id ? newest.id : null;
+  }
+
+  /** Reads which run has the last message or answer of a session that was given none. `was` is the run its row had then. */
+  async #name(id: ReviewId, key: string, was: string | null): Promise<void> {
+    const row = this.#read(id, key);
+    if (!row || row.run !== was) return;
+    const read = await this.#status(row.thread);
+    if (read.kind === "ok") this.#adopt(id, row, read.status);
+  }
+
+  /** Gives the row the run that has its last message, if `status` shows one. False when another message came first. */
+  #adopt(id: ReviewId, row: Saved, { latestRunId: run, activeRunId }: ThreadStatus): boolean {
+    const latest = this.#read(id, row.view.key);
+    if (!latest || latest.run !== row.run) return false;
+    const lease = this.#book.sessions().find((s) => s.thread === row.thread);
+    if (lease && this.#busy.has(lease.id)) return false;
+    const known = latest.unnamed?.known ?? null;
+    // No run began since the message, and the one before it isn't at work either, so none has taken it yet.
+    if (run === null || (run === known && activeRunId !== known)) return true;
+    if (run === latest.run) {
+      if (latest.unnamed) this.#save(id, { ...latest, unnamed: undefined });
+      return true;
+    }
+    if (lease) this.#book.moveSession(lease.id, { state: "working", run });
+    this.#begin(id, { ...latest, run, unnamed: undefined, watching: true, view: { ...latest.view, status: "starting", pending: 0, at: this.#host.at(), error: undefined } });
+    return true;
+  }
+
   #claim(id: ReviewId, checkout: string, thread: ThreadId | null, role: ReviewSession["role"] = "other") {
     return this.#book.claimSession({ review: id, checkout, thread, reason: `${role === "other" ? "private" : role} session of review ${id}` });
   }
@@ -239,8 +336,10 @@ export class ReviewSessions {
     }
   }
 
-  #status(thread: ThreadId): Promise<StatusResult> {
-    return this.#host.bridge.status(thread).catch((e: unknown) => ({ kind: "unreachable" as const, error: reason(e) }));
+  async #status(thread: ThreadId): Promise<StatusResult> {
+    const read = await this.#host.bridge.status(thread).catch((e: unknown) => ({ kind: "unreachable" as const, error: reason(e) }));
+    this.#connection.set(thread, read.kind === "unreachable" ? "offline" : "connected");
+    return read;
   }
 
   /** The lease as it was read, or null once a send, a release or another reading changed it. */
@@ -346,6 +445,8 @@ export class ReviewSessions {
     const { bridge } = this.#host;
     if (!bridge.answer && bridge.final) return bridge.final(thread, status, id);
     const row = this.#read(id, handle(id, thread));
+    // The run the row names may be an earlier one until a reading says which has the last message.
+    if (row?.unnamed && row.watching) return null;
     if (!bridge.answer || !row?.run) return { kind: "failed", error: "No run was recorded for this answer. Ask again to start a new run." };
     // latestRunId can already refer to a different question. Read precisely the run acknowledged by start/send.
     const response = await bridge.answer(thread, row.run);
@@ -374,7 +475,7 @@ export class ReviewSessions {
     if (!saved) return { kind: "failed", error: "The writing session is unavailable." };
     if (saved.watching) return null;
     if (saved.view.status !== "idle" && saved.view.status !== "unknown") return { kind: "failed", error: saved.view.error ?? "The writing session ended without a draft." };
-    const status = await this.#host.bridge.status(thread);
+    const status = await this.#status(thread);
     if (status.kind === "unreachable") return null;
     if (status.kind === "gone") return { kind: "failed", error: "The writing session is no longer available." };
     if (status.status.pending) return null;
@@ -385,8 +486,19 @@ export class ReviewSessions {
     const saved = this.#read(id, key);
     if (!saved) return fail("not_found", "No such session in this review.");
     const { bridge } = this.#host;
-    if (!bridge.activity) return fail("unavailable", "Session details are unavailable.");
-    return bridge.activity(saved.thread);
+    const at = this.#host.at();
+    if (!bridge.activity) {
+      this.#note(id, saved, at, (previous) => ({ ...previous, activity: "unsupported" }));
+      return fail("unavailable", "Session details are unavailable.");
+    }
+    const read = await bridge.activity(saved.thread);
+    if (read.ok) {
+      this.#connection.set(saved.thread, "connected");
+      this.#note(id, saved, at, (previous) => fromActivity(previous, read.data, saved.run, at));
+    } else if (neverSent(read.error.message)) this.#connection.set(saved.thread, "offline");
+    // A runtime that answers for the session and not for its activity has none to give. One that answers for neither is offline.
+    else if ((await this.#status(saved.thread)).kind === "ok") this.#note(id, saved, at, (previous) => ({ ...previous, activity: "unsupported" }));
+    return read;
   }
 
   async control(id: ReviewId, key: string, action: SessionControl): Promise<Result<ControlAck>> {
@@ -394,28 +506,43 @@ export class ReviewSessions {
     if (!saved) return fail("not_found", "No such session in this review.");
     const { bridge } = this.#host;
     if (!bridge.control) return fail("unavailable", "This provider cannot control a session.");
-    const before = action.action === "answer" ? await this.#status(saved.thread) : null;
-    const result = await bridge.control(saved.thread, action);
+    const answers = action.action === "answer";
+    if (!answers) return this.#controlled(id, key, saved, action, await bridge.control(saved.thread, action));
+    // An answer to a question its run ended on starts another run, which the session then owes its result to. That is
+    // written down first, so neither a lost reply nor a restart takes the result of the run that asked for it.
+    this.#save(id, { ...saved, unnamed: { known: null }, watching: true });
+    this.#answering.add(key);
+    try {
+      const result = await bridge.control(saved.thread, action);
+      if (!this.#host.closed() && (result.ok || result.error.code === "unavailable")) await this.#name(id, key, saved.run);
+      return await this.#controlled(id, key, saved, action, result);
+    } finally {
+      this.#answering.delete(key);
+    }
+  }
+
+  async #controlled(id: ReviewId, key: string, row: Saved, action: SessionControl, result: Result<ControlAck>): Promise<Result<ControlAck>> {
     if (this.#host.closed()) return result;
     // A refusal says that the session has moved on from what the person saw, so it is read again too.
     this.#watching.set(key, id);
-    if (!result.ok) return result;
-    if (before?.kind === "ok") await this.#answered(id, key, saved, before.status.latestRunId);
-    if (!this.#host.closed()) this.#host.changed(id);
+    if (result.ok) this.#host.changed(id);
+    else if (result.error.code === "unavailable" && !neverSent(result.error.message)) return this.#checked(row.thread, action, result);
     return result;
   }
 
-  /** An answer to a question its run ended on starts another run, which the session then owes its result to. */
-  async #answered(id: ReviewId, key: string, row: Saved, before: string | null): Promise<void> {
-    const read = await this.#status(row.thread);
-    const latest = this.#read(id, key);
-    if (read.kind !== "ok" || !latest || latest.run !== row.run) return;
-    const run = read.status.latestRunId;
-    if (run === null || run === before) return;
-    const lease = this.#book.sessions().find((s) => s.thread === row.thread);
-    if (lease && this.#busy.has(lease.id)) return;
-    if (lease) this.#book.moveSession(lease.id, { state: "working", run });
-    this.#save(id, { ...latest, run, watching: true, view: { ...latest.view, status: "starting", pending: 0, at: this.#host.at(), error: undefined } });
+  /** What became of a control whose reply was lost. It is read from the session and never sent again. */
+  async #checked(thread: ThreadId, action: SessionControl, result: Result<ControlAck>): Promise<Result<ControlAck>> {
+    const read = await this.#host.bridge.activity?.(thread).catch(() => null);
+    const session = read?.ok ? read.data.session : undefined;
+    if (session === undefined) return result;
+    if (action.action === "interrupt") {
+      const run = session.runs.find((r) => r.id === action.run);
+      if (run?.status === "interrupted") return ok({ action: "interrupt", run: run.id, status: "stopped" });
+      return run && ["completed", "failed"].includes(run.status) ? fail("invalid_action", "That run has already ended.") : result;
+    }
+    return session.requests.some((r) => r.id === action.request && r.answerable)
+      ? fail("unavailable", "The connection was lost and the request still waits, so nothing was recorded. Try again.")
+      : fail("unavailable", "The connection was lost, and the request no longer waits. The decision may have been recorded. Check what the session did next.");
   }
 
   key(id: ReviewId, thread: ThreadId) { return handle(id, thread); }
@@ -424,9 +551,19 @@ export class ReviewSessions {
     const key = handle(id, thread);
     const row = this.#read(id, key);
     if (!row?.run || !row.watching) return;
-    const read = await this.#host.bridge.activity?.(row.thread).catch(() => null);
-    const runs = read?.ok ? (read.data as ControllableActivity).session?.runs ?? [] : [];
-    await this.control(id, key, { action: "interrupt", run: carriedOn(runs, row.run)?.id ?? row.run });
+    const { bridge } = this.#host;
+    const find = async (run: string) => {
+      const read = await bridge.activity?.(row.thread).catch(() => null);
+      return carriedOn(read?.ok ? (read.data as ControllableActivity).session?.runs ?? [] : [], run);
+    };
+    let found = await find(row.run);
+    if (found?.status === "cancelled" && bridge.answer) {
+      // After a restart the runtime takes a moment to carry on, and `answer` waits that out. Stopping the cancelled run would stop nothing.
+      await bridge.answer(row.thread, row.run).catch(() => null);
+      found = await find(row.run);
+    }
+    if (this.#read(id, key)?.run !== row.run) return;
+    await this.control(id, key, { action: "interrupt", run: found?.id ?? row.run });
   }
 
   // A bounded queue covers sessions without a thread row as well as writers. A late
@@ -437,11 +574,25 @@ export class ReviewSessions {
     try {
       await Promise.all(Array.from(this.#watching).slice(0, 4).map(async ([key, id]) => {
         this.#watching.delete(key);
-        const row = this.#read(id, key);
+        let row = this.#read(id, key);
         if (!row) return;
         this.#watching.set(key, id);
-        const lease = this.#book.sessions().find((s) => s.thread === row.thread);
-        const result = await this.#status(row.thread);
+        const at = this.#host.at();
+        const { thread } = row;
+        const leased = () => this.#book.sessions().find((s) => s.thread === thread);
+        let lease = leased();
+        const result = await this.#status(thread);
+        if (row.unnamed) {
+          if (this.#answering.has(key)) return;
+          if (result.kind === "ok") {
+            // Naming the run changes the lease, which this reading may still settle if nothing else did.
+            const current = lease === undefined || this.#unchanged(lease);
+            if (!this.#adopt(id, row, result.status)) return;
+            if (current) lease = leased();
+            row = this.#read(id, key);
+            if (!row) return;
+          }
+        }
         if (lease) await this.#settle(lease, result);
         else if (row.checkout == null && result.kind === "ok" && this.#writes(row.view.agent)) await this.#locate(id, key, row, result.status);
         // One that holds no checkout and completed is over for the poll. Whoever wants its answer reads it, and `final` notes one that is lost.
@@ -450,7 +601,7 @@ export class ReviewSessions {
         const latest = this.#read(id, key);
         if (!latest || latest.run !== row.run || latest.view.at !== row.view.at) return;
         row.checkout = latest.checkout;
-        const held = this.#book.sessions().find((s) => s.thread === row.thread);
+        const held = leased();
         const lost = held ? held.state === "unknown" : !lease && this.#givenUp(row.thread, row.run, outcome);
         let pending = 0;
         let status: string;
@@ -483,6 +634,13 @@ export class ReviewSessions {
         if (status !== row.view.status || pending !== row.view.pending || error !== row.view.error || watching !== row.watching) {
           this.#save(id, { ...row, watching, view: { ...row.view, status, pending, error, at: this.#host.at() } });
         } else if (!watching) this.#watching.delete(key);
+        if (result.kind === "gone") this.#note(id, row, at, gone);
+        if (result.kind !== "ok") return;
+        const { run } = row;
+        const state = pending ? "waiting" : status === "unknown" ? "unconfirmed" : watching ? "working" : "finished";
+        this.#note(id, row, at, (previous) => fromStatus(previous, result.status, state, run, at));
+        // What the run left is read once, while the runtime is there to ask.
+        if (!watching && this.#host.bridge.activity) await this.activity(id, key).catch(() => undefined);
       }));
       await this.#pollLeases();
     } finally {

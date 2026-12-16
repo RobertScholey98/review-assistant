@@ -7,9 +7,11 @@ import { z } from "zod";
 import { fail, ok, parseThreadId, type AgentBridge, type Result, type SendResult, type StartInput, type StartResult, type ThreadId } from "../types";
 import { packageRoot } from "../packageRoot";
 import {
-  agentOptionsShape, carriedOn, controlMessage, readActivity, readAnswer, readControl, RUNTIME_MODE, safeText, sessionControlShape, shownShape,
+  agentOptionsShape, carriedOn, controlMessage, PROVIDERS, readActivity, readAnswer, readControl, RUNTIME_MODE, safeText, sessionControlShape, shownShape,
   type AgentOptions, type ControlAck, type ControllableActivity, type RunAnswer, type SessionControl,
 } from "./session";
+import { savedModels } from "./modelCache";
+import type { ModelCatalog } from "./models";
 import { createThreadBridge, type Run } from "./t3";
 
 /** The bridge the private runtime gives the service: the external one, plus choosing an agent and controlling it. */
@@ -20,11 +22,18 @@ export type PrivateBridge = Omit<AgentBridge, "activity" | "start" | "send"> & {
   control(thread: ThreadId, input: SessionControl): Promise<Result<ControlAck>>;
   /** The final text of a run that `start` or `send` named, or of the one that carried on from it after a restart. Null while it is under way. */
   answer(thread: ThreadId, run: string): Promise<Result<RunAnswer | null>>;
+  /**
+   * The models each provider lists, with no agent turn. It reads what was saved and starts nothing, unless `start` is
+   * set, which is for a person who asks: that opens the runtime and waits for its check. It never throws.
+   */
+  models(options?: { readonly start?: boolean }): Promise<ModelCatalog>;
 };
 
 const DEFAULT_MODEL = { codex: "gpt-6.1-terra", claudeAgent: "claude-sonnet-5-5" };
 /** The runtime starts the run that carries on just after it opens, so a cancelled run is read again after this long. */
 const RESUME_MS = 1500;
+/** How long a person who asks for the models waits for the check the runtime makes as it opens. */
+const MODELS_MS = 15_000;
 const EFFORT_OPTION = { codex: "reasoningEffort", claudeAgent: "effort" };
 
 const issues = (error: z.ZodError) => error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ");
@@ -33,6 +42,7 @@ type Options = {
   home: string;
   entry?: string;
   startupMs?: number;
+  modelsMs?: number;
   env?: NodeJS.ProcessEnv;
 };
 
@@ -91,12 +101,14 @@ export function createPrivateRuntime(options: Options) {
   if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = "1";
   const shutdown = new AbortController();
   let active: ChildProcess | undefined;
+  let openedAt: number | null = null;
   let starting: Promise<void> | undefined;
   let closing: Promise<void> | undefined;
 
   async function launch() {
     if (!existsSync(entry)) throw new Error("Private runtime missing. Run pnpm --dir runtime install and pnpm --dir runtime build.");
     mkdirSync(dir, { recursive: true, mode: 0o700 });
+    openedAt = Date.now();
     const child = spawn(node, [entry, "serve", "--host", "127.0.0.1", "--base-dir", dir], {
       env: { ...env, REVIEW_PARENT_IPC: "1" }, cwd: dir, windowsHide: true, stdio: ["ignore", "ignore", "pipe", "ipc"],
     });
@@ -190,6 +202,26 @@ export function createPrivateRuntime(options: Options) {
     }
   }
 
+  async function models({ start = false }: { readonly start?: boolean } = {}): Promise<ModelCatalog> {
+    const read = (): ModelCatalog["providers"] => {
+      const open = active !== undefined && ownsState(state, active);
+      return PROVIDERS.map((provider) => savedModels(dir, provider, open ? openedAt : null));
+    };
+    if (!start) return { providers: read(), problem: null };
+    try {
+      await ready();
+      const deadline = Date.now() + (options.modelsMs ?? MODELS_MS);
+      let providers = read();
+      while (providers.some((p) => p.source !== "live") && Date.now() < deadline) {
+        await delay(100, undefined, { signal: shutdown.signal });
+        providers = read();
+      }
+      return { providers, problem: providers.every((p) => p.source === "live") ? null : "The runtime hasn't finished checking every provider. Try again in a moment." };
+    } catch (error) {
+      return { providers: read(), problem: shutdown.signal.aborted ? "Review Assistant is closing." : safeText(errorText(error), 300) };
+    }
+  }
+
   const invoke = async (args: readonly string[], message: string, timeoutMs: number, cwd = dir): Promise<Run> => {
     try {
       const run = await command(["thread", ...args], message, timeoutMs, cwd);
@@ -228,7 +260,7 @@ export function createPrivateRuntime(options: Options) {
     ).start({ ...input, message: `${input.message}\n${instructions}` });
   }
 
-  const bridge: PrivateBridge = { ...threads, defaultAgent, start, activity, answer, control, registersCheckout: true };
+  const bridge: PrivateBridge = { ...threads, defaultAgent, start, activity, answer, control, models, registersCheckout: true };
 
   return {
     bridge, ready, register,
