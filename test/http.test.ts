@@ -7807,6 +7807,32 @@ describe("private planning, session ownership and review guides", () => {
     }
   });
 
+  it("follows named imports only from the selected revision and only for a private review UI", async () => {
+    const { ctx } = await isolated();
+    const id = await seeded(ctx);
+    const url = "/v1/ui/reviews/" + id + "/imports";
+    const path = "src/chart.ts";
+    ctx.repo.write(path, 'import { b as count } from "./app";');
+    ctx.repo.commit("Show the current count");
+    const revision = ctx.repo.sha("feature");
+    const body = { path, revision };
+    const read = () => ui<import("../src/core/history/types").ImportIndex>(ctx, "POST", url, body);
+    await bad(agent(ctx, "POST", url, body));
+    for (const packet of [{ path }, { path, revision: "HEAD" }, { ...body, repo: ctx.repo.root }]) {
+      expect((await bad(ui(ctx, "POST", url, packet))).status).toBe(400);
+    }
+    await bad(ui(ctx, "POST", url, { ...body, path: "../chart.ts" }));
+    ctx.repo.write(path, 'import { hidden } from "./unstaged";');
+    expect((await good(read())).imports).toEqual([
+      { local: "count", line: 1, imported: "b", from: "./app", target: { path: "src/app.ts", line: 2, via: [] } },
+    ]);
+    ctx.repo.commit("The uncommitted edit becomes current");
+    expect((await bad(read())).message).toMatch(/earlier revision/);
+    const external = await setup();
+    const other = await seeded(external);
+    expect((await bad(ui(external, "POST", "/v1/ui/reviews/" + other + "/imports", body))).message).toContain("private review");
+  });
+
   it("opens a shared file only at the reviewed tip and locates unambiguous excerpts", async () => {
     const { ctx } = await isolated();
     const id = await seeded(ctx);

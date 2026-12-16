@@ -156,7 +156,7 @@ export class Git {
   readonly #mergeBases = new Cache<Promise<string | null>>();
   readonly #trailed = new Cache<Promise<readonly TrailedCommit[]>>();
   readonly #changes = new Cache<Promise<readonly FileChange[]>>();
-  readonly #blobs = new Cache<Promise<ReadonlyMap<string, string>>>();
+  readonly #trees = new Cache<Promise<{ blobs: ReadonlyMap<string, string>; special: ReadonlySet<string> }>>();
   readonly #ahead = new Cache<Promise<number>>();
   readonly #diffs = new Cache<Promise<string | null>>();
   readonly #texts = new Cache<Promise<string | null>>();
@@ -340,19 +340,28 @@ export class Git {
   }
 
   /** Every file at a commit and its blob, which is what a fingerprint is made from. */
-  blobs(repo: string, commit: string): Promise<ReadonlyMap<string, string>> {
+  async blobs(repo: string, commit: string): Promise<ReadonlyMap<string, string>> {
+    return (await this.tree(repo, commit)).blobs;
+  }
+
+  /** Preserve links and submodules for coverage, but never treat their values as source files. */
+  tree(repo: string, commit: string) {
     const key = `${repo}\0${commit}`;
-    return memo(this.#blobs, key, async () => {
+    return memo(this.#trees, key, async () => {
       const out = await run(repo, ["ls-tree", "-r", "-z", commit]);
       if (out.code !== 0) throw new Error(firstLine(out.stderr) || "git ls-tree failed");
-      const map = new Map<string, string>();
+      const blobs = new Map<string, string>();
+      const special = new Set<string>();
       for (const record of out.stdout.split("\0")) {
         const tab = record.indexOf("\t");
         if (tab < 0) continue;
-        const sha = record.slice(0, tab).split(" ")[2];
-        if (sha !== undefined) map.set(record.slice(tab + 1), sha);
+        const [mode, , sha] = record.slice(0, tab).split(" ");
+        if (sha === undefined) continue;
+        const path = record.slice(tab + 1);
+        blobs.set(path, sha);
+        if (mode !== "100644" && mode !== "100755") special.add(path);
       }
-      return map;
+      return { blobs, special };
     });
   }
 

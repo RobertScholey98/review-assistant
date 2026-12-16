@@ -62,6 +62,7 @@ export type Api = {
   saveNavigation(id: ReviewId, patch: Record<string, unknown>): Promise<Result<null>>;
   mark(id: ReviewId, mark: WorkspaceMark): Promise<Result<WorkspaceMark>>;
   diff(id: ReviewId, path: string, thread?: ThreadN, full?: boolean): Promise<Result<FileDiff>>;
+  imports(id: ReviewId, path: string, revision: string): Promise<Result<import("../core/history/types").ImportIndex>>;
   /** Opens the item's files in VS Code, from the checkout that has the tip out. */
   openEditor(id: ReviewId, item: ItemId): Promise<Result<null>>;
   act(id: ReviewId, action: UserAction): Promise<Result<ReviewView>>;
@@ -201,6 +202,7 @@ export function createApi(token: string): Api {
     navigation: (id) => call("GET", `/v1/ui/reviews/${id}/navigation`),
     saveNavigation: (id, patch) => call("POST", `/v1/ui/reviews/${id}/navigation`, patch, true),
     mark: (id, mark) => call("POST", `/v1/ui/reviews/${id}/workspace`, mark),
+    imports: (id, path, revision) => call("POST", `/v1/ui/reviews/${id}/imports`, { path, revision }),
     diff: (id, path, thread, full) => {
       const query = new URLSearchParams({ path });
       if (thread !== undefined) query.set("thread", String(thread));

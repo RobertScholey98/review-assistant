@@ -470,6 +470,15 @@ async function readReview(ui, id) {
       check("The citation opens the changed return line, not the context above it",
         (await find('[data-new="6"][aria-current="location"]').innerText()).includes(".trim()"));
       await shot("citation", "The cited change in the full source, including the existing form store");
+      await click("[data-viewer-imports]");
+      await wait('[data-follow-import="formStore"]');
+      await click('[data-follow-import="formStore"]');
+      await contains('[data-viewer-body][aria-label="src/legacy/formStore.ts"] [data-source-line="1"][aria-current="location"]', "export const formStore");
+      check("An unchanged implementation opens read-only and keeps Workshop on screen",
+        await find('[data-item-page="' + entry.id + '"]').count() === 1 && !await find("[data-edit-source]").count());
+      await shot("legacy-import", "Workshop still imports the original form store, unchanged in the diff.");
+      await click("[data-viewer-back]");
+      await contains('[data-viewer-body][aria-label="' + OFFLINE + '"] [data-full-file]', ".trim()");
       await click("[data-viewer-close]");
     }
     const { content } = await ui.item(id, entry.id);
@@ -489,6 +498,31 @@ async function readReview(ui, id) {
   check("The screen reference opens both sides and both annotated edits", source.includes("formStore") && source.includes("useSettingsForm")
     && await find("[data-block-purpose]").count() === 2);
   await click("[data-viewer-pin]");
+  stage = "Follow an imported symbol from a pinned caller with the keyboard";
+  const positions = () => page.evaluate(() => ["[data-page-scroll]", "[data-viewer-body]"].map(s => {
+    const el = document.querySelector(s);
+    return [el.scrollTop, el.scrollLeft];
+  }));
+  await find("[data-viewer-body]").focus();
+  const initial = await positions();
+  await page.keyboard.press("Control+Shift+o");
+  await wait("[data-import-filter]:focus");
+  await wait('[data-follow-import="useSettingsForm"]');
+  check("Both imported symbols link to their committed definitions", await find("[data-follow-import]").count(), 2);
+  await find("[data-import-filter]").fill("settings");
+  await page.keyboard.press("ArrowDown");
+  await wait('[data-follow-import="useSettingsForm"]:focus');
+  await shot("symbol", "Choose a definition from the pinned Alerts screen without leaving its review item.");
+  await page.keyboard.press("Enter");
+  await wait('[data-viewer-body][aria-label="' + FORM + '"] [data-new="1"][aria-current="location"]');
+  check("Import lookup reads the committed hook and keeps the original item",
+    !dirty.test(await find("[data-full-file]").innerText()) && await find('[data-item-page="' + slug(first) + '"]').count() === 1);
+  await shot("symbol-source", "The exact definition of useSettingsForm at the reviewed commit, with the original reader beside it.");
+  await find("[data-viewer-body]").press("Alt+ArrowLeft");
+  await pinned(first);
+  await reads(positions, initial, "The reader and the original source return to both saved positions");
+  check("Back in code preserves both reading positions and the pin", await positions(), initial);
+  stage = "Keep the caller pinned while continuing the chapter";
   await click("[data-next]");
   await item(second);
   await pinned(first);

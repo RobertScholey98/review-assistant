@@ -91,3 +91,14 @@ export type ImpactScan = {
   /** Also says why nothing was found when part of the scan couldn't be done. Empty for a complete scan. */
   notes: readonly string[];
 };
+
+/** A symbol imported by the open file, with a checked local definition when one is available. */
+export type ImportName = { local: string; imported: string; from: string; line: number };
+export type ImportLocation = { path: string; line: number; via: string[] };
+type LocatedImport = { target: ImportLocation; reason?: never } | { target?: never; reason: string };
+export type ImportIndex = {
+  path: string;
+  revision: string;
+  imports: (ImportName & LocatedImport)[];
+  limited: boolean;
+};

@@ -21,6 +21,8 @@ import { Coverage, decisionToken } from "./coverage";
 import { beforeApproval, type ApprovalUndo } from "./decisions/undo";
 import { changesSinceApproval, inspectHistory, reverseChange } from "./history/inspection";
 import { scanImpacts } from "./history/impacts";
+import { importIndex } from "./history/definitions";
+import type { ImportIndex } from "./history/types";
 import type { ChangeHistory, HistoryQuery } from "./history/types";
 import { pendingToken } from "./coordination/delivery";
 import type { CoordinationAction, ReplyOutcome } from "./coordination/types";
@@ -1132,6 +1134,25 @@ export class Reviews {
     );
     if (files.length === 0) return fail("not_found", `None of the item's files are in ${folder}.`);
     return ok({ folder, files });
+  }
+
+  /** Only the revision actually shown, including unchanged files followed from it. */
+  imports(id: ReviewId, path: string, revision: string): Promise<Result<ImportIndex>> {
+    return this.#consistent<ImportIndex>(id, async () => {
+      const found = this.#found(id);
+      if (!found) return this.#missing(id);
+      const { review, project } = found;
+      if (!this.privateRuntime || review.settledAt !== null) return fail("invalid_action", "Open an active private review to follow imports.");
+      const { git } = await this.#liveOf(review, project, true);
+      if (git.kind !== "ok") return fail("git_unavailable", git.reason);
+      if (git.tipSha !== revision) return fail("invalid_action", "This file is from an earlier revision. Refresh the review before following imports.");
+      try {
+        const index = await importIndex(this.#git, project.repoPath, git.tipSha, path);
+        return index ? ok(index) : fail("invalid_action", "No readable JavaScript or TypeScript source at this revision.");
+      } catch {
+        return fail("git_unavailable", "Couldn’t read the imported files from Git. Try again after checking the repository.");
+      }
+    });
   }
 
   diff(id: ReviewId, path: string, threadN: ThreadN | null, full = false, fresh = false): Promise<Result<FileDiff>> {

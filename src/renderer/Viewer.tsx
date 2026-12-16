@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, ChevronLeft, ChevronRight, CloudOff, FileClock, FileText, Maximize2, Minimize2, Pin, PinOff, WrapText, X, ZoomIn } from "lucide-react";
+import { ArrowLeft, ArrowRight, Braces, ChevronLeft, ChevronRight, CloudOff, FileClock, FileText, Maximize2, Minimize2, Pin, PinOff, WrapText, X, ZoomIn } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -17,6 +17,9 @@ import { HistoryDialog } from "./history/History";
 import { ImpactButton } from "./history/Impacts";
 import type { ItemActions } from "./inspection/Block";
 import { fileCategory, modifier, nameParts, tabPath } from "./inspection/identity";
+import { importShortcut } from "./navigation/keys";
+import { sourceLink } from "./sourceLink";
+import { ImportPicker } from "./inspection/Imports";
 import { PlainSource } from "./inspection/PlainSource";
 import { visibleLine, type Positions } from "./inspection/position";
 import { usePresentation } from "./inspection/presentation";
@@ -25,7 +28,7 @@ import { metadataFor, type InspectionDiff, type Layout } from "./inspection/mode
 import type { PaneLimits } from "./hooks/use-pane-width";
 import { plainProse } from "../core/voice";
 import { BlobImage, Lines, Prose } from "./page";
-import { closeTab, codeHistory, itemDiffs, NO_TABS, replaceTab, selectTab, shownTab, tabKey, type ViewerTabs } from "./viewerTabs";
+import { closeTab, codeHistory, itemDiffs, NO_TABS, openTab, replaceTab, selectTab, shownTab, tabKey, type ViewerTabs } from "./viewerTabs";
 
 /** What the panel on the right shows: one screenshot pair of an item, or one file's diff. */
 export type ViewerState =
@@ -216,6 +219,7 @@ export function Viewer({
   diff: DiffPrefs;
   onDiffPrefs: (prefs: DiffPrefs) => void;
 }) {
+  const [importRevision, setImportRevision] = useState<string>();
   const [historical, setHistorical] = useState<string>();
   const [editor, setEditor] = useState<{ path: string; line: number; fingerprint: string } | null>(null);
   const requestedInput = useRef<"find" | "jump" | null>(null);
@@ -271,6 +275,7 @@ export function Viewer({
   }, [requestedLine, result, positions, focusKey, request]);
   useLayoutEffect(() => {
     setEditor(null);
+    setImportRevision(undefined);
     setCommitted(undefined);
     requestedInput.current = null;
     if (path === null || !pane.current) return;
@@ -336,6 +341,8 @@ export function Viewer({
   let body: ReactNode;
   let fileNavigation: ReactNode;
   let notices: ReactNode;
+  let showImports: (() => void) | undefined;
+  let importPicker: ReactNode;
   let openPlain: (() => void) | undefined;
   if (state.kind === "shot") {
     const shots = item !== null && item.id === state.item ? item.content.shots : [];
@@ -445,8 +452,19 @@ export function Viewer({
         )}
       </>
     );
+    // A compact diff can omit every import. Only hide the action if we have the full text.
+    const maybeImports = !full || /\bimport\b/.test(diff?.plain?.text ?? diff?.text ?? "");
+    if (state.thread === null && !editing && review.privateRuntime && !review.review.settledAt && actual &&
+        review.git.kind === "ok" && actual === review.git.tipSha && (canRead || diff?.plain) &&
+        maybeImports && /\.[cm]?[jt]sx?$/.test(shownPath)) {
+      showImports = () => setImportRevision(actual);
+      if (importRevision === actual) importPicker = <ImportPicker key={actual + shownPath} review={id} api={api}
+        path={shownPath} revision={actual} pane={pane} close={() => setImportRevision(undefined)}
+        follow={(target, line) => onTabs(openTab(tabs, sourceLink(target, null, line, actual)))} />;
+    }
     fileNavigation = (
       <div className="ml-auto flex items-center" data-file-navigation>
+        {showImports && <Tool label="Follow an import" shortcut={importShortcut} keys="Meta+Shift+o Control+Shift+o" onClick={showImports} data-viewer-imports><Braces aria-hidden /></Tool>}
         {plain && wrap}
         {state.thread === null && (
           <>
@@ -558,8 +576,15 @@ export function Viewer({
   return (
     <aside className={cn("relative flex min-h-0 min-w-0 shrink-0 flex-col border-border bg-card", stacked ? "flex-1 border-t" : "border-l")} style={{ width }} aria-label="Screenshot and diff panel" data-viewer={state.kind}
       onKeyDown={(event) => {
-        if (state.kind !== "diff" || event.defaultPrevented || event.shiftKey || event.nativeEvent.isComposing) return;
+        if (state.kind !== "diff" || event.defaultPrevented || event.nativeEvent.isComposing) return;
         if ((event.target as Element).closest("textarea,input,select,[contenteditable],[role=dialog],[data-dive-chat],[data-chain-box]")) return;
+        if (event.shiftKey) {
+          if (showImports && (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "o") {
+            event.preventDefault();
+            if (!event.repeat) showImports();
+          }
+          return;
+        }
         if (event.ctrlKey || event.metaKey) {
           const key = event.key.toLowerCase();
           if (!event.altKey && openPlain && (key === "f" || key === "g")) {
@@ -573,6 +598,7 @@ export function Viewer({
         event.preventDefault();
         if (!event.repeat) onTabs(codeHistory(tabs, event.key === "ArrowLeft" ? -1 : 1));
       }}>
+      {importPicker}
       {historical && <HistoryDialog api={api} review={id} path={historical} layout={layout} onClose={() => setHistorical(undefined)}
         onSaved={(sha) => { setCommitted({ path: historical, sha }); setAttempt((n) => n + 1); onSaved?.(); }}
         onChain={onChain && ((n) => {
