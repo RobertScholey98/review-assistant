@@ -817,6 +817,7 @@ export function ReviewWorkspace({
       {!!learn && view && <ResumeLearning key={learn} n={learn} api={api} review={view} refresh={refreshView} onItem={go} dismiss={() => setLearn(undefined)} />}
       {status && view && <ReviewStatus
         api={api}
+        onChangeAgent={view.agentSetup ? () => setWriterSettings(true) : undefined}
         initialTab={status === "activity" ? "activity" : "status"}
         onRefresh={refreshView}
         onChain={openChain}

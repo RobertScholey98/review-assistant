@@ -8,7 +8,7 @@ import { workSummary, workTitle } from "./work";
 import { FileList } from "./FileList";
 import { reminderStatus } from "../Reminder";
 import { useReading } from "../readingState";
-import { ImpactButton } from "../history/Impacts";
+import { ImpactButton, ScanLimits } from "../history/Impacts";
 import { Effects, FileHistory, type Progress } from "./Changes";
 import { fileApproved, needsInput } from "./model";
 
@@ -107,7 +107,7 @@ export function FileStatus({ progress: p }: { progress: Progress }) {
         <FileHistory progress={p} path={path} />
       </div>}</FileList>
     </section>}
-    {/* Impact scan limits */}
+    <ScanLimits notes={review.impactNotes} />
     {impacts.length > 0 && <section className="grid min-w-0 gap-2 border-t border-border pt-3">
       <h3 className="font-semibold">Possible indirect impact · {impacts.length}</h3>
       <FileList rows={impacts} name="possible impacts">{(impact) => <div key={impact.token} className="flex min-w-0 flex-wrap items-center gap-2">

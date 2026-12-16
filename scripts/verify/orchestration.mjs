@@ -248,7 +248,7 @@ try {
   check("The interrupted writer cannot replace a recovered reply", !late.ok && late.error.code === "invalid_action");
   check("Both recovered replies identify their commit's actual file", done.requests.every(r => r.commitFiles?.[firstSha]?.includes(file)));
   await assignment(blocked.id);
-  await find("[data-conflict]").getByText("Keep " + keep + ".1", { exact: false }).click();
+  await click('[data-conflict] [data-conflict-keep="' + keep + '.1"]');
   await click("[data-resolve-conflict]");
   await until(() => bridge.started.length === 3, "Resolving the conflict did not resume independent writing");
   const second = current();
@@ -282,8 +282,9 @@ try {
   await click("[data-open-journal]");
   await wait("[data-file-effect]");
   const journal = await find("[data-journal]").innerText();
+  const references = await find("[data-journal] [data-request-ref]").evaluateAll(nodes => nodes.map(node => node.dataset.requestRef));
   check("Journal has both commits and references to the corresponding requests", journal.includes(firstSha.slice(0, 8)) &&
-    journal.includes(nextSha.slice(0, 8)) && [one, duplicate, follow].every(n => journal.includes("Request " + n + ".1")), journal.slice(0, 500));
+    journal.includes(nextSha.slice(0, 8)) && [one, duplicate, follow].every(n => references.includes(n + ".1")), { journal: journal.slice(0, 500), references });
   await shot("05", "File effects link both changes to their assignments and each originating conversation");
   await close();
   await wait("[data-chapter-label]");
