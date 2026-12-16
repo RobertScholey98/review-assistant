@@ -46,9 +46,9 @@ class DerivedCache<T> {
   }
 }
 
-export function decisionToken(live: Comparison, item: Item["row"]): string | undefined {
+export function decisionToken(live: Comparison, item: Item["row"], sequence = 0): string | undefined {
   if (live.git.kind !== "ok") return undefined;
-  return digest([item.id, item.revision, item.hash, live.git.baseSha, live.git.mergeBase, live.git.tipSha]);
+  return digest([item.id, item.revision, item.hash, live.git.baseSha, live.git.mergeBase, live.git.tipSha, sequence]);
 }
 
 function selection(proof: FileProof, prior: Previous): Selected {
@@ -216,7 +216,7 @@ export class Coverage {
     return fileDecision(proof, toggle(actual), "block");
   }
 
-  annotations(proof: FileProof, live: Comparison, items: readonly Item[], approvals: ReadonlyMap<ItemId, Approval>): ChangeAnnotation[] {
+  annotations(proof: FileProof, live: Comparison, items: readonly Item[], approvals: ReadonlyMap<ItemId, Approval>, tokens?: ReadonlyMap<ItemId, string | undefined>): ChangeAnnotation[] {
     return items.flatMap((item) => {
       const exact = matched(proof, item);
       const links = new Map(exact);
@@ -242,7 +242,7 @@ export class Coverage {
         block, caption, item: item.row.id, title: item.content.title, summary: item.content.summary,
         ...(exact.has(block) ? {} : { partial: true }),
         ...(historical.has(block) ? { historical: true } : {}),
-        approved: approvals.get(item.row.id)?.state === "approved", decisionToken: decisionToken(live, item.row)!,
+        approved: approvals.get(item.row.id)?.state === "approved", decisionToken: tokens?.get(item.row.id) ?? decisionToken(live, item.row)!,
       }));
     });
   }

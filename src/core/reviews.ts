@@ -724,7 +724,7 @@ export class Reviews {
         approval = { state: valid ? "approved" : "stale", at: verdict.at };
       }
       const freshness = await this.#freshness(repo, live, rows, item, tipRev);
-      const expected = decisionToken(live, row);
+      const expected = decisionToken(live, row, decision?.seq);
       const outdated = freshness === "behind" || freshness === "pending";
       // No extra prompt when a still-approved item has retained all of its verified lines.
       // An edit to the wording invalidates a prior acknowledgement of the writer's questions.
@@ -1157,7 +1157,7 @@ export class Reviews {
           path: change.path, text, from: review.base, to: review.tip, fingerprint: proof.version,
           ...(objects && { objects: { before: objects[0], after: objects[1] } }),
           metadata: metadataFor(change),
-          annotations: this.#coverage.annotations(proof, live, items, new Map(listings.map((l) => [l.id, l.approval]))),
+          annotations: this.#coverage.annotations(proof, live, items, new Map(listings.map((l) => [l.id, l.approval])), new Map(listings.map(l => [l.id, l.decisionToken]))),
           ...(changed ? { changedSinceApproval: true } : {}),
         });
       }
@@ -2042,7 +2042,8 @@ export class Reviews {
         if (live.git.kind !== "ok" || !live.tipBlobs) return fail("git_unavailable", "Reopen the comparison before approving this change.");
         const comparison = live.git;
         // The older external client did not send a token. The private app always requires one.
-        if ((this.privateRuntime || action.expected !== undefined) && action.expected !== decisionToken(live, row)) {
+        const sequence = this.#store.decisions.sequence(id, "item", row.id);
+        if ((this.privateRuntime || action.expected !== undefined) && action.expected !== decisionToken(live, row, sequence)) {
           this.#changed(id);
           return fail("invalid_action", "The item or its code changed. Review the current version before approving.");
         }
@@ -2056,7 +2057,8 @@ export class Reviews {
         }
         const evidence = await this.#coverage.approve(project.repoPath, id, live, { row, content }).catch(() => null);
         if (!evidence) return fail("git_unavailable", "Couldn't verify the code for this item. Refresh the comparison and try again.");
-        if (!await this.#stillCurrent(review, project, live) || this.#store.item(id, action.item)?.revision !== row.revision)
+        if (!await this.#stillCurrent(review, project, live) || this.#store.item(id, action.item)?.revision !== row.revision ||
+          this.#store.decisions.sequence(id, "item", row.id) !== sequence)
           return fail("invalid_action", "The review changed while you were approving it. Check the latest version.");
         const questions: ChainN[] = [];
         if (this.privateRuntime) for (const chain of this.#store.reviewChains(id)) {
@@ -2088,6 +2090,15 @@ export class Reviews {
         return ok(null);
       }
       case "unapprove": {
+        if (this.privateRuntime || action.expected !== undefined) {
+          const live = await this.#liveOf(review, project, true);
+          const row = this.#store.item(id, action.item);
+          const sequence = this.#store.decisions.sequence(id, "item", action.item);
+          if (!row || !action.expected || action.expected !== decisionToken(live, row, sequence)) {
+            this.#changed(id);
+            return fail("invalid_action", "This decision or the code has changed. Check the current item before reopening it.");
+          }
+        }
         const previous = this.#store.decisions.latest(id, "item").get(action.item);
         this.#store.transaction(() => {
           this.#store.clearVerdict(id, action.item);

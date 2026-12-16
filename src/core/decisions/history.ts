@@ -73,13 +73,20 @@ export class DecisionHistory {
     return row && JSON.parse(String(row.record_json));
   }
 
+  /** The row order also disambiguates a revoke followed by another approval of identical code. */
+  sequence(id: ReviewId, kind: "item" | "file", subject: string): number {
+    const row = this.#db.prepare("SELECT MAX(seq) AS seq FROM review_decision WHERE review_id = ? AND scope = ? AND subject = ?")
+      .get(id, kind, subject);
+    return Number(row?.seq ?? 0);
+  }
+
   /** One current projection per subject. Undo is another entry, so earlier reviews remain inspectable. */
-  latest<K extends "file" | "item">(id: ReviewId, kind: K): Map<string, Recorded<K extends "file" ? FileDecision : ItemDecision>> {
+  latest<K extends "file" | "item">(id: ReviewId, kind: K): Map<string, Recorded<K extends "file" ? FileDecision : ItemDecision> & { seq: number }> {
     const rows = this.#db.prepare(`
-      SELECT subject, record_json FROM review_decision WHERE seq IN (
+      SELECT seq, subject, record_json FROM review_decision WHERE seq IN (
         SELECT MAX(seq) FROM review_decision WHERE review_id = ? AND scope = ? GROUP BY subject
       )`).all(id, kind);
-    return new Map(rows.map((row) => [String(row.subject), JSON.parse(String(row.record_json))]));
+    return new Map(rows.map((row) => [String(row.subject), { ...JSON.parse(String(row.record_json)), seq: Number(row.seq) }]));
   }
 
   /** Include item approvals even when the writer supplied no mappable ranges for this file. */

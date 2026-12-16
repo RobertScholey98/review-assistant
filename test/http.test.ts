@@ -7219,6 +7219,24 @@ describe("versioned review decisions", () => {
     expect((await itemView(ctx, id, "app-constants")).approval.state).toBe("none");
   });
 
+  it("cannot replay a decision after another window undoes and reapproves the same item on unchanged code", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const before = await itemView(ctx, id, "app-constants");
+    const item = before.id;
+    const press = async (kind: "approve" | "unapprove", expected?: string) =>
+      (await act(ctx, id, { kind, item, expected })).items.find(i => i.id === item)!;
+    const first = await press("approve", before.decisionToken);
+    const opened = await press("unapprove", first.decisionToken);
+    expect(opened.approval.state).toBe("none");
+    expect((await refused(ctx, id, { kind: "approve", item, expected: before.decisionToken })).code).toBe("invalid_action");
+    const later = await press("approve", opened.decisionToken);
+    expect(later.decisionToken).not.toEqual(first.decisionToken);
+    expect((await refused(ctx, id, { kind: "unapprove", item, expected: first.decisionToken })).code).toBe("invalid_action");
+    expect((await itemView(ctx, id, item)).approval).toEqual(later.approval);
+    expect((await press("unapprove", later.decisionToken)).approval.state).toBe("none");
+  });
+
   it("refuses a click for obsolete code, including before a UI refresh", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
