@@ -318,6 +318,26 @@ async function readReview(ui, id) {
   await contains('[data-section="progress"]', "0 of 303 approved");
   await shot("overview", "Scripted guide, shared context and the revised chapter order");
 
+  stage = "Follow a specific caution and use the overview index at migration scale";
+  check("Each caution links to its own explanation", (await find("[data-attention-item]").evaluateAll(
+    buttons => buttons.map(b => b.dataset.attentionItem))).sort(), [OFFLINE, MISSED, UNCERTAIN].map(slug).sort());
+  await click('[data-attention-item="' + slug(MISSED) + '"]');
+  await item(MISSED);
+  await contains("[data-why-source=reviewer]", "reviewer says");
+  await shot("answer", "The missed screen cites the answer supplied during planning.");
+  await click("[data-page-back]");
+  await click("[data-review-index] > button");
+  await wait('[data-reference-search="index-item"]');
+  check("Every item is in the overview index", await find("[data-index-item]").count(), 303);
+  await find('[data-reference-search="index-item"]').fill("TelematicsScreen00");
+  check("Search by file narrows 303 items to the relevant screen", await find("[data-index-item]").count(), 1);
+  await find("[data-review-index]").getByText("Files", { exact: true }).click();
+  check("All 304 files are available, including the one without an item", await find("[data-index-file]").count(), 304);
+  await find('[data-reference-search="index-file"]').fill(GAP);
+  check("Overview file search can locate a coverage gap directly", await find("[data-index-file]").count(), 1);
+  await shot("find", "The billing file is searchable even without an item.");
+  await click("[data-review-index] > button");
+
   stage = "Find the unmapped change in the evidence gaps filter";
   await click("[data-show-uncovered]");
   await click(`[data-tree-file="${GAP}"]`);
@@ -369,7 +389,18 @@ async function readReview(ui, id) {
   await contains("[data-explainer-dialog]", "298 screens");
   check("The explainer links every other caller and neither exception", await find("[data-explainer-item]").count() === 297
     && !await find(`[data-explainer-item="${slug(MISSED)}"],[data-explainer-item="${slug(OFFLINE)}"]`).count());
-  await shot("shared-context", "Shared explanation with the source file and related screens");
+  const sharedSearch = find('[data-reference-search="explainer-item"]');
+  await sharedSearch.fill("TelematicsScreen00");
+  check("Shared-context search shows the caller requested", await find("[data-explainer-item]").count(), 1);
+  await sharedSearch.press("ArrowDown");
+  check("The keyboard enters the filtered caller list", await find("[data-explainer-item]:focus").getAttribute("data-explainer-item"), slug(UNCERTAIN));
+  await shot("shared-context", "Shared explanation with keyboard focus on a specific caller.");
+  await sharedSearch.fill("");
+  await find('[data-reference-list=explainer-item] [data-reference-group]').selectOption({ index: 1 });
+  const groupSize = await find("[data-explainer-item]").count();
+  check("Filtering by chapter narrows the list", groupSize > 0 && groupSize < 297);
+  await find("[data-explainer-dialog] [data-reference-clear]").click();
+  check("Clearing filters restores all related screens", await find("[data-explainer-item]").count(), 297);
   await click(`[data-explainer-file="${FORM}"]`);
   await contains(`[data-viewer-body][aria-label="${FORM}"] [data-full-file]`, "export const useSettingsForm");
   await wait('[data-sidebar-state="expanded"]');
@@ -385,6 +416,8 @@ async function readReview(ui, id) {
     await click(`[data-item-row="${entry.id}"]`);
     await item(file);
     await contains("[data-item-why]", file === OFFLINE ? "migration commit" : "I infer");
+    check("Rationale source is explicit for " + (file === OFFLINE ? "Workshop" : "Telematics"),
+      await find('[data-section="why"]').getAttribute("data-why-source"), file === OFFLINE ? "commit" : "inference");
     if (file === UNCERTAIN) await contains("[data-question]", "Should tracking keep unsaved edits");
     const { content } = await ui.item(id, entry.id);
     check(file === OFFLINE ? "Workshop records the stated reason" : "Telematics leaves intent open", content.open.length, file === OFFLINE ? 0 : 1);
