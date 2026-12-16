@@ -173,7 +173,7 @@ describe("following a session", () => {
 
   it("hides credentials and cuts long text", () => {
     for (const secret of [`sk-ant-${"a1".repeat(12)}`, `ghp_${"a1".repeat(18)}`, `eyJ${"a1".repeat(6)}.${"b2".repeat(6)}.${"c3".repeat(6)}`]) expect(safeText(`a ${secret} b`)).toBe("a [hidden] b");
-    expect(safeText("https://rob:hunter22@example.com API_KEY='abcdefgh' --password=letmein")).not.toMatch(/hunter22|abcdefgh|letmein/);
+    expect(safeText("https://reader:hunter22@example.com API_KEY='abcdefgh' --password=letmein")).not.toMatch(/hunter22|abcdefgh|letmein/);
     expect(safeText("red\u001b[31m‮text")).toBe("redtext");
     expect(safeText("x".repeat(5000))).toHaveLength(1001);
   });
