@@ -1,5 +1,6 @@
 import {
   type CommandId,
+  type OrchestrationV2UserInputQuestion,
   type ProviderUserInputAnswers,
   type RuntimeRequestId,
   ThreadId,
@@ -9,6 +10,7 @@ import {
   type OrchestrationV2Command,
 } from "@t3tools/contracts";
 import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -33,6 +35,7 @@ import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
+import type { ProjectionRecordFilter } from "../../../orchestration-v2/ProjectionStore.ts";
 import { ThreadToolkit } from "./tools.ts";
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -165,6 +168,50 @@ const readQuestion = Effect.fn("mcp.readQuestion")(function* (input: {
     });
   return { ...context, request, item };
 });
+/** Why `answers` do not answer these questions, or null when they do. */
+function answerProblem(
+  questions: ReadonlyArray<OrchestrationV2UserInputQuestion>,
+  answers: ProviderUserInputAnswers,
+): string | null {
+  if (Object.keys(answers).some((id) => !questions.some((question) => question.id === id)))
+    return "An answer names a question this request does not ask.";
+  for (const question of questions) {
+    const answer = answers[question.id];
+    const values =
+      typeof answer === "string"
+        ? [answer]
+        : Array.isArray(answer) && answer.every((value) => typeof value === "string")
+          ? answer
+          : answer === undefined
+            ? []
+            : null;
+    if (values === null) return "Answers must be text.";
+    if (values.length === 0 || values.some((value) => value === "")) {
+      if (question.required === false && values.length === 0) continue;
+      return "Every question needs an answer.";
+    }
+    if (question.multiSelect !== true && values.length > 1)
+      return "A question that takes one choice has several.";
+    if (values.length < (question.minSelections ?? 1)) return "A question needs more choices.";
+    const offered = question.options.map((option) => option.value ?? option.label);
+    if (question.allowCustomAnswer === false && values.some((value) => !offered.includes(value)))
+      return "An answer is not one of the offered choices.";
+  }
+  return null;
+}
+/** Approvals are the person's to give. An agent must never reach them, even its own thread's. */
+const hostOnly = McpInvocationContext.McpInvocationContext.pipe(
+  Effect.flatMap((scope) =>
+    scope.thread === undefined
+      ? Effect.void
+      : Effect.fail(
+          new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "Only the host app can decide requests. An agent cannot.",
+          }),
+        ),
+  ),
+);
 /** A field the chosen action needs. `null` counts as given, as in `beforeRunId: null`. */
 const required = <A>(value: A | undefined, name: string) =>
   value === undefined
@@ -389,6 +436,101 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         return { sequence: result.sequence };
       }),
     ),
+  ),
+  t3_thread_requests: McpToolAccess.writesEnvironment((input) =>
+    Effect.gen(function* () {
+      yield* hostOnly;
+      const records = ["runtimeRequests", "turnItems"] as const;
+      const filter = {
+        turnItemTypes: ["user_input_request", "approval_request"],
+      } satisfies ProjectionRecordFilter;
+      const { threads, projection } = yield* readThread(input.threadId, records, filter);
+      const itemFor = (requestId: RuntimeRequestId) =>
+        projection.turnItems.find(
+          (item) =>
+            (item.type === "approval_request" || item.type === "user_input_request") &&
+            item.requestId === requestId,
+        );
+      if (input.action === "list") {
+        return {
+          requests: projection.runtimeRequests
+            .filter((request) => request.status === "pending")
+            .map((request) => {
+              const item = itemFor(request.id);
+              const approval = item?.type === "approval_request" ? item : undefined;
+              return {
+                requestId: request.id,
+                runId: item?.runId ?? null,
+                kind: request.kind,
+                createdAt: DateTime.formatIso(request.createdAt),
+                answerable: request.responseCapability.type !== "not_resumable",
+                prompt: approval?.prompt ?? null,
+                reason: approval?.reason ?? null,
+                app: approval?.appName ?? null,
+                questions: item?.type === "user_input_request" ? item.questions : [],
+              };
+            }),
+        };
+      }
+      const requestId = yield* required(input.requestId, "requestId");
+      const refused = (
+        status: "not_found" | "stale" | "wrong_kind" | "invalid_answer",
+        message: string,
+      ) => ({ requestId, status, message });
+      const request = projection.runtimeRequests.find((entry) => entry.id === requestId);
+      const item = itemFor(requestId);
+      if (request === undefined || item === undefined)
+        return refused("not_found", "This thread has no such request.");
+      if (request.status !== "pending")
+        return refused("stale", `This request is already ${request.status}.`);
+      if (request.responseCapability.type === "not_resumable")
+        return refused("stale", "The session that asked has ended, so no answer can reach it.");
+      let response: {
+        decision?: "accept" | "decline";
+        answers?: ProviderUserInputAnswers;
+      };
+      if (input.action === "answer") {
+        if (item.type !== "user_input_request")
+          return refused("wrong_kind", "This request is an approval, not a question.");
+        const answers = yield* required(input.answers, "answers");
+        const problem = answerProblem(item.questions, answers);
+        if (problem !== null) return refused("invalid_answer", problem);
+        response = { answers };
+      } else {
+        if (item.type !== "approval_request")
+          return refused("wrong_kind", "This request is a question, not an approval.");
+        const decision = input.action === "approve_once" ? "accept" : "decline";
+        if (item.options?.some((option) => option.decision === decision) === false)
+          return refused("invalid_answer", "The provider does not offer this decision.");
+        response = { decision };
+      }
+      return yield* threads
+        .dispatch({
+          type: "runtime-request.respond",
+          threadId: projection.thread.id,
+          commandId: yield* newCommandId(),
+          requestId,
+          ...response,
+          createdBy: "user",
+          creationSource: "mcp",
+        })
+        .pipe(
+          Effect.as({ requestId, status: "recorded" as const, message: "Saved." }),
+          // Someone else may have answered, or the run ended, after the read above.
+          Effect.catch((error) =>
+            readThread(input.threadId, records, filter).pipe(
+              Effect.flatMap((after) => {
+                const status = after.projection.runtimeRequests.find(
+                  (entry) => entry.id === requestId,
+                )?.status;
+                return status === undefined || status === "pending"
+                  ? Effect.fail(dispatchFailure(error))
+                  : Effect.succeed(refused("stale", `This request is already ${status}.`));
+              }),
+            ),
+          ),
+        );
+    }),
   ),
   t3_submit_output: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {

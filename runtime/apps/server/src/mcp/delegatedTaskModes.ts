@@ -15,6 +15,8 @@ import * as Effect from "effect/Effect";
 /** How much a runtime mode allows, narrowest first. */
 export function runtimeModeRank(mode: RuntimeMode): number {
   switch (mode) {
+    case "read-only":
+      return -1;
     case "approval-required":
       return 0;
     case "auto-accept-edits":
@@ -58,11 +60,12 @@ export function resolveRuntimeMode(
   if (supported === undefined || supported.length === 0 || supported.includes(resolved)) {
     return Effect.succeed(resolved);
   }
-  if (!inherited) {
+  // Stepping a read-only caller down would give its child more than it has.
+  if (!inherited || resolved === "read-only") {
     return Effect.fail(
       new OrchestratorMcpFailure({
         code: "invalid_request",
-        message: `Provider ${target?.modelSelection.instanceId} does not offer runtime mode ${resolved}, so it would run as approval-required. Use one of: ${supported.join(", ")}.`,
+        message: `Provider ${target?.modelSelection.instanceId} does not offer runtime mode ${resolved}, so it was not started. Use one of: ${supported.join(", ")}.`,
       }),
     );
   }

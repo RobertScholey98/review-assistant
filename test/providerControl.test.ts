@@ -1,0 +1,263 @@
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { createPrivateRuntime } from "../src/core/bridge/private";
+import { safeText, type AgentOptions, type SessionControl } from "../src/core/bridge/session";
+import { parseThreadId } from "../src/core/types";
+import { disposeTemps, tempDir, until } from "./helpers";
+
+const runtimes: ReturnType<typeof createPrivateRuntime>[] = [];
+afterEach(async () => { await Promise.all(runtimes.splice(0).map((runtime) => runtime.close())); });
+afterAll(disposeTemps);
+
+const THREAD = parseThreadId("12222222-1111-4444-8888-000000000000")!;
+const codex: AgentOptions = { provider: "codex", model: "gpt-6.1-terra", effort: "low" };
+const claude: AgentOptions = { provider: "claudeAgent", model: "claude-sonnet-5-5", effort: "low" };
+
+const question = { id: "colour", header: "Colour", question: "Which?", options: [{ label: "Red", description: "", value: "r" }, { label: "Blue", description: "" }], allowCustomAnswer: false };
+const request = (requestId: string, kind: string, more: object = {}) =>
+  ({ requestId, runId: "run-2", kind, createdAt: "2026-12-16T10:00:00.000Z", answerable: true, prompt: null, reason: null, app: null, questions: [], ...more });
+/** What the real CLI prints for a thread whose second run waits on two requests. */
+const shown = {
+  thread: { status: "running", model: "gpt-6.1-terra", providerInstanceId: "codex", runtimeMode: "approval-required", activeRunId: "run-2", latestRunId: "run-2", pendingRequestCount: 2, link: "http://127.0.0.1:1/x" },
+  messages: [
+    { role: "user", runId: "run-1", text: "first" },
+    { role: "assistant", runId: "run-1", text: "looking" },
+    { role: "assistant", runId: "run-1", text: "the answer" },
+    { role: "assistant", runId: "run-2", text: "half an ans" },
+  ],
+  error: null,
+  modelSelection: { instanceId: "codex", model: "gpt-6.1-terra", options: [{ id: "reasoningEffort", value: "low" }] },
+  runs: [{ runId: "run-2", status: "running", model: "gpt-6.1-terra", executedModel: "gpt-6-luna" }, { runId: "run-1", status: "completed", model: "gpt-6.1-terra", executedModel: null }],
+  events: [{ itemId: "item-1", runId: "run-2", position: 3, type: "command_execution", status: "running", title: "cat /etc/private", updatedAt: "2026-12-16T10:00:00.000Z" }],
+  requests: [request("ask-1", "command", { prompt: "curl -H 'Authorization: Bearer abcdefghijklmnop' x" }), request("ask-2", "user_input", { questions: [question] })],
+};
+
+/** A real child process standing in for the runtime's CLI. Requests keep their state on disk, so they outlive a restart. */
+function fixture(options: { env?: NodeJS.ProcessEnv; show?: object; refuse?: string; control?: string } = {}) {
+  const home = tempDir("review provider ");
+  const entry = join(home, "cli.mjs");
+  const dir = join(home, "runtime", "userdata");
+  const log = join(home, "calls");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(entry, `
+    import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+    const args = process.argv.slice(2);
+    const message = args[0] === "thread" ? readFileSync(0, "utf8") : "";
+    appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, message, pid: process.pid }) + "\\n");
+    const print = (value) => console.log(JSON.stringify(value));
+    const refuse = ${JSON.stringify(options.refuse ?? null)}, canned = ${JSON.stringify(options.control ?? null)};
+    if (args[0] === "serve") {
+      writeFileSync(${JSON.stringify(join(dir, "server-runtime.json"))}, JSON.stringify({ pid: process.pid, origin: "http://127.0.0.1:1234" }));
+      setInterval(() => {}, 1000);
+    } else if (args[1] === "start") {
+      if (refuse) { console.error(refuse); process.exit(1); }
+      print({ threadId: ${JSON.stringify(THREAD)}, projectId: "p", runId: "run-1" });
+    } else if (args[1] === "send") print({ threadId: ${JSON.stringify(THREAD)}, runId: "run-9", delivery: "started" });
+    else if (args[1] === "show") print(${JSON.stringify(options.show ?? shown)});
+    else if (args[1] === "control") {
+      if (canned) { console.log(canned); process.exit(0); }
+      const { action, requestId, runId, answers } = JSON.parse(message);
+      if (action === "interrupt") { print({ runId, status: runId === "run-2" ? "stopped" : runId === "run-slow" ? "requested" : "stale", runStatus: "interrupted" }); process.exit(0); }
+      const file = ${JSON.stringify(join(home, "decided-"))} + requestId;
+      const kind = { "ask-1": "approval", "ask-2": "question" }[requestId];
+      const status = !kind ? "not_found" : existsSync(file) ? "stale" : (action === "answer") !== (kind === "question") ? "wrong_kind"
+        : action === "answer" && !["r", "Blue"].includes(answers.colour) ? "invalid_answer" : "recorded";
+      if (status === "recorded") writeFileSync(file, action);
+      print({ requestId, status, message: status });
+    }
+  `);
+  const config = { home, entry, startupMs: 5000, env: { SystemRoot: process.env.SystemRoot, ...options.env } };
+  const open = () => {
+    const runtime = createPrivateRuntime(config);
+    runtimes.push(runtime);
+    return runtime;
+  };
+  const calls = (): { args: string[]; message: string; pid: number }[] =>
+    existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : [];
+  const start = (agent?: AgentOptions) => bridge.start({ cwd: home, worktree: null, title: "Example", message: "inspect", ...(agent && { agent }) });
+  const { bridge, ...runtime } = open();
+  return { home, bridge, runtime, open, calls, start, startCall: () => calls().find((c) => c.args[1] === "start") };
+}
+const flag = (args: string[] | undefined, name: string) => args?.[args.indexOf(name) + 1];
+
+describe("choosing an agent", () => {
+  it.each([
+    [codex, "reasoningEffort=low"],
+    [claude, "effort=low"],
+  ])("starts $provider exactly as asked, at low effort", async (agent, option) => {
+    const { start, startCall } = fixture({ env: { REVIEW_PROVIDER: "codex", REVIEW_MODEL: "other", REVIEW_EFFORT: "high" } });
+    expect(await start({ ...agent, access: "ask" })).toEqual({ kind: "started", thread: THREAD, run: "run-1" });
+    const args = startCall()?.args;
+    expect([flag(args, "--provider"), flag(args, "--model"), flag(args, "--option"), flag(args, "--runtime-mode")]).toEqual([agent.provider, agent.model, option, "approval-required"]);
+    expect(startCall()?.message).toContain("use-review");
+  });
+
+  it("takes the defaults from the environment and leaves access to the project when none is given", async () => {
+    const { start, startCall } = fixture({ env: { REVIEW_PROVIDER: "claudeAgent", REVIEW_MODEL: "claude-sonnet-5-5", REVIEW_EFFORT: "low" } });
+    await start();
+    expect(flag(startCall()?.args, "--option")).toBe("effort=low");
+    expect(startCall()?.args).not.toContain("--runtime-mode");
+  });
+
+  it("asks for a read-only session and does not tell it to run the review CLI", async () => {
+    const { start, startCall } = fixture();
+    await start({ ...codex, access: "read-only" });
+    expect(flag(startCall()?.args, "--runtime-mode")).toBe("read-only");
+    expect(startCall()?.message).not.toMatch(/use-review|REVIEW_RUNTIME|\.mjs/);
+  });
+
+  it.each([
+    [{ ...codex, effort: "max" }, /effort/],
+    [{ ...codex, model: "--help" }, /model/],
+    [{ ...codex, provider: "cursor" }, /provider/],
+    [{ ...codex, access: "everything" }, /access/],
+  ])("refuses a choice it does not know before starting anything: %o", async (agent, words) => {
+    const { start, calls } = fixture();
+    expect(await start(agent as AgentOptions)).toMatchObject({ kind: "failed", error: expect.stringMatching(words) });
+    expect(calls()).toEqual([]);
+  });
+
+  it("refuses an unknown REVIEW_EFFORT", async () => {
+    expect(await fixture({ env: { REVIEW_EFFORT: "extreme" } }).start()).toMatchObject({ kind: "failed", error: expect.stringContaining("REVIEW_EFFORT") });
+  });
+
+  it("reports an unavailable model in the provider's words and does not try another", async () => {
+    const { start, calls } = fixture({ refuse: "Model gpt-6.1-terra is not advertised by provider codex. token=abcdef123456" });
+    expect(await start(codex)).toEqual({ kind: "failed", error: "Model gpt-6.1-terra is not advertised by provider codex. token=[hidden]" });
+    expect(calls().filter((c) => c.args[1] === "start")).toHaveLength(1);
+  });
+});
+
+describe("following a session", () => {
+  it("reads what is in effect, the requests that wait and the answer of the run that finished", async () => {
+    const read = await fixture().bridge.activity(THREAD);
+    if (!read.ok) throw new Error(read.error.message);
+    const { session, ...activity } = read.data;
+    expect(activity.messages.at(-1)).toEqual({ role: "assistant", text: "half an ans" });
+    expect(session?.agent).toEqual({ provider: "codex", model: "gpt-6.1-terra", effort: "low", access: "ask", runtimeMode: "approval-required" });
+    expect(session?.runs).toEqual([
+      { id: "run-2", status: "running", reroutedTo: "gpt-6-luna", answer: null },
+      { id: "run-1", status: "completed", reroutedTo: null, answer: "the answer" },
+    ]);
+    expect(session?.requests[0]).toMatchObject({ id: "ask-1", run: "run-2", kind: "command", answerable: true, summary: "curl -H 'Authorization: Bearer [hidden]' x" });
+    expect(session?.requests[1]?.questions[0]).toMatchObject({ multiple: false, custom: false, options: [{ value: "r" }, { label: "Blue", value: "Blue" }] });
+    expect(session?.events).toEqual([{ id: "item-1", run: "run-2", kind: "command", status: "running", at: "2026-12-16T10:00:00.000Z" }]);
+    expect(JSON.stringify(read.data)).not.toMatch(/abcdefghijklmnop|\/etc\/private|127\.0\.0\.1/);
+  });
+
+  it("refuses a record it cannot read", async () => {
+    expect(await fixture({ show: { thread: {} } }).bridge.activity(THREAD)).toMatchObject({ ok: false, error: { code: "unavailable" } });
+  });
+
+  it("names the run a message started", async () => {
+    expect(await fixture().bridge.send(THREAD, "next")).toEqual({ kind: "sent", run: "run-9" });
+  });
+
+  it("hides credentials and cuts long text", () => {
+    for (const secret of [`sk-ant-${"a1".repeat(12)}`, `ghp_${"a1".repeat(18)}`, `eyJ${"a1".repeat(6)}.${"b2".repeat(6)}.${"c3".repeat(6)}`]) expect(safeText(`a ${secret} b`)).toBe("a [hidden] b");
+    expect(safeText("https://rob:hunter22@example.com API_KEY='abcdefgh' --password=letmein")).not.toMatch(/hunter22|abcdefgh|letmein/);
+    expect(safeText("red\u001b[31m‮text")).toBe("redtext");
+    expect(safeText("x".repeat(5000))).toHaveLength(1001);
+  });
+});
+
+describe("controlling a session", () => {
+  it.each(["approve_once", "deny"] as const)("records %s once and refuses a second decision", async (action) => {
+    const { bridge, calls } = fixture();
+    expect(await bridge.control(THREAD, { action, request: "ask-1" })).toEqual({ ok: true, data: { action, request: "ask-1", status: "recorded" } });
+    expect(await bridge.control(THREAD, { action: "approve_once", request: "ask-1" })).toMatchObject({ ok: false, error: { code: "invalid_action" } });
+    const call = calls().find((c) => c.args[1] === "control")!;
+    expect(call.args).toEqual(["thread", "control", THREAD, "-"]);
+    expect(JSON.parse(call.message)).toEqual({ action, requestId: "ask-1" });
+  });
+
+  it("answers a question, and refuses one that does not fit", async () => {
+    const { bridge } = fixture();
+    const answer = (colour: string) => bridge.control(THREAD, { action: "answer", request: "ask-2", answers: { colour } });
+    expect(await answer("Green")).toMatchObject({ ok: false, error: { code: "usage" } });
+    expect(await answer("Blue")).toMatchObject({ ok: true, data: { status: "recorded" } });
+    expect(await bridge.control(THREAD, { action: "answer", request: "ask-1", answers: { colour: "Blue" } })).toMatchObject({ ok: false, error: { code: "invalid_action" } });
+    expect(await bridge.control(THREAD, { action: "deny", request: "gone" })).toMatchObject({ ok: false, error: { code: "not_found" } });
+  });
+
+  it("tells a confirmed stop from a requested one and a late one", async () => {
+    const { bridge } = fixture();
+    const stop = (run: string) => bridge.control(THREAD, { action: "interrupt", run });
+    expect(await stop("run-2")).toEqual({ ok: true, data: { action: "interrupt", run: "run-2", status: "stopped" } });
+    expect(await stop("run-slow")).toMatchObject({ ok: true, data: { status: "stopping" } });
+    expect(await stop("run-1")).toMatchObject({ ok: false, error: { code: "invalid_action" } });
+  });
+
+  it("refuses input of the wrong shape without reaching the runtime", async () => {
+    const { bridge, calls } = fixture();
+    for (const input of [{ action: "approve_always", request: "ask-1" }, { action: "approve_once" }, { action: "approve_once", request: "ask-1", scope: "session" }, { action: "interrupt" }]) {
+      expect(await bridge.control(THREAD, input as SessionControl)).toMatchObject({ ok: false, error: { code: "usage" } });
+    }
+    expect(await bridge.control("--help" as typeof THREAD, { action: "interrupt", run: "run-2" })).toMatchObject({ ok: false, error: { code: "usage" } });
+    expect(calls()).toEqual([]);
+  });
+
+  it.each(["not json", `{"requestId":"other","status":"recorded","message":""}`, `{"requestId":"ask-1","status":"maybe","message":""}`])("never reads %s as approved", async (control) => {
+    expect(await fixture({ control }).bridge.control(THREAD, { action: "approve_once", request: "ask-1" })).toMatchObject({ ok: false, error: { code: "unavailable" } });
+  });
+
+  it("reconnects to the same session after the server dies and after the app restarts", async () => {
+    const { bridge, runtime, open, calls } = fixture();
+    expect((await bridge.control(THREAD, { action: "approve_once", request: "ask-1" })).ok).toBe(true);
+    const { pid } = calls()[0]!;
+    process.kill(pid, "SIGKILL");
+    await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, "the server to exit");
+    expect((await bridge.activity(THREAD)).ok).toBe(true);
+    await runtime.close();
+    expect(await bridge.activity(THREAD)).toMatchObject({ ok: false, error: { code: "unavailable" } });
+    expect(await bridge.control(THREAD, { action: "deny", request: "ask-1" })).toMatchObject({ ok: false, error: { code: "unavailable" } });
+    const later = open().bridge;
+    expect(await later.send(THREAD, "carry on")).toMatchObject({ kind: "sent" });
+    expect(await later.control(THREAD, { action: "deny", request: "ask-1" })).toMatchObject({ ok: false, error: { code: "invalid_action" } });
+    expect(calls().filter((c) => c.args[0] === "serve")).toHaveLength(3);
+  });
+});
+
+describe("the files a read-only Codex session can reach", () => {
+  it("reads, lists and searches one folder, and nothing outside it or in .git", async () => {
+    const outside = tempDir("outside-");
+    writeFileSync(join(outside, "secret.txt"), "outside words");
+    const root = join(outside, "project");
+    mkdirSync(join(root, ".git"), { recursive: true });
+    writeFileSync(join(root, ".git", "config"), "outside words");
+    writeFileSync(join(root, "a.txt"), "one\nTwo\nthree");
+    symlinkSync(join(outside, "secret.txt"), join(root, "link"));
+    const child = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", fileURLToPath(new URL("../runtime/apps/server/src/read-only-files.ts", import.meta.url)), root], { stdio: ["pipe", "pipe", "inherit"] });
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    let id = 0;
+    const ask = async (method: string, params: object) => {
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params })}\n`);
+      return JSON.parse((await lines.next()).value).result;
+    };
+    const call = async (name: string, input: object) => {
+      const { content, isError = false } = await ask("tools/call", { name, arguments: input });
+      return { text: content[0].text as string, isError };
+    };
+    try {
+      const { tools } = await ask("tools/list", {});
+      expect(tools.map((t: { name: string }) => t.name)).toEqual(["read_file", "list_files", "search_files"]);
+      expect(tools.every((t: { annotations: { readOnlyHint: boolean } }) => t.annotations.readOnlyHint)).toBe(true);
+      expect(await call("read_file", { path: "a.txt", offset: 2, limit: 1 })).toEqual({ text: "2\tTwo\n(1 more lines)", isError: false });
+      expect((await call("list_files", {})).text).toBe("a.txt");
+      expect((await call("search_files", { text: "two", ignore_case: true })).text).toBe("a.txt:2:Two");
+      expect((await call("search_files", { text: "outside" })).text).toBe("No matches.");
+      for (const path of ["../secret.txt", join(outside, "secret.txt"), "link", ".git/config", ".GIT/config", "missing", "."]) {
+        const read = await call("read_file", { path });
+        expect(read.isError, path).toBe(true);
+        expect(read.text).not.toContain("outside words");
+      }
+      expect(await call("write_file", { path: "b.txt" })).toMatchObject({ isError: true });
+    } finally {
+      child.kill();
+    }
+  });
+});

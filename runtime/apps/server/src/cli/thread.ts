@@ -7,7 +7,10 @@ import {
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadWaitResult,
   ProjectId,
+  OrchestratorMcpThreadInterruptResult,
+  ProviderUserInputAnswers,
   RunId,
+  RuntimeMode,
   RuntimeRequestId,
   ThreadId,
   TrimmedNonEmptyString,
@@ -34,6 +37,7 @@ import { Argument, Command, Flag, GlobalFlag } from "effect/cli";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
+import { PendingThreadRequest, ThreadRequestAnswer } from "../mcp/toolkits/thread/tools.ts";
 import { mcpToolSession, type McpToolSession } from "../mcp/AcpMcpStdioBridge.ts";
 import { isNativeMaintenanceCommand } from "../orchestration-v2/CommandPolicy.ts";
 import { expandHomePath } from "../os-jank.ts";
@@ -1058,6 +1062,12 @@ const threadStartCommand = Command.make("start", {
     Flag.optional,
   ),
   option: modelOptionFlag,
+  runtimeMode: Flag.Literals("runtime-mode", RuntimeMode.literals).pipe(
+    Flag.withDescription(
+      "What the agent may do. read-only: read files only, with no T3 or MCP tools. Defaults to the project's mode.",
+    ),
+    Flag.optional,
+  ),
   worktree: Flag.String("worktree").pipe(
     Flag.withDescription(
       "Run in a new git worktree based on this branch, tag, or commit, instead of the project folder.",
@@ -1097,6 +1107,7 @@ const threadStartCommand = Command.make("start", {
               ...output,
               ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
               ...(modelSelection === undefined ? {} : { modelSelection }),
+              ...(Option.isNone(flags.runtimeMode) ? {} : { runtimeMode: flags.runtimeMode.value }),
             },
             ThreadLaunchResult,
           );
@@ -1266,6 +1277,53 @@ const threadSendCommand = Command.make("send", {
   ),
 );
 
+const ThreadConfiguration = Schema.Struct({ threadId: ThreadId, modelSelection: ModelSelection });
+const ThreadRequestList = Schema.Struct({ requests: Schema.Array(PendingThreadRequest) });
+const SESSION_EVENT_LIMIT = 50;
+const SESSION_RUN_LIMIT = 10;
+
+/** What a host app needs to follow and control a session, beyond its messages. */
+const readSession = Effect.fn("cli.thread.readSession")(function* (
+  tools: ThreadTools,
+  threadId: ThreadId,
+) {
+  const { thread, recentRuns, items } = yield* tools.call(
+    "t3_thread_read",
+    {
+      threadId,
+      view: "activity",
+      limit: SESSION_EVENT_LIMIT,
+      maxCharsPerItem: 1,
+      runLimit: SESSION_RUN_LIMIT,
+    },
+    OrchestratorMcpThreadReadResult,
+  );
+  const { modelSelection } = yield* tools.call(
+    "t3_thread_configure",
+    { threadId },
+    ThreadConfiguration,
+  );
+  const { requests } =
+    thread.pendingRequestCount === 0
+      ? { requests: [] }
+      : yield* tools.call("t3_thread_requests", { action: "list", threadId }, ThreadRequestList);
+  return {
+    modelSelection,
+    requests,
+    runs: recentRuns,
+    // No text: a tool item's text is its raw command, output or arguments.
+    events: items.map(({ itemId, runId, position, type, status, title, updatedAt }) => ({
+      itemId,
+      runId,
+      position,
+      type,
+      status,
+      title,
+      updatedAt,
+    })),
+  };
+});
+
 const threadShowCommand = Command.make("show", {
   ...projectLocationFlags,
   thread: threadArgument,
@@ -1273,6 +1331,12 @@ const threadShowCommand = Command.make("show", {
     Flag.withSchema(NonNegativeInt),
     Flag.withDescription("How many of the latest messages to print."),
     Flag.withDefault(10),
+  ),
+  session: Flag.Boolean("session").pipe(
+    Flag.withDescription(
+      "With --json, also print its model options, recent runs, activity, and pending requests.",
+    ),
+    Flag.withDefault(false),
   ),
   json: jsonFlag,
 }).pipe(
@@ -1304,7 +1368,8 @@ const threadShowCommand = Command.make("show", {
           );
           const error = yield* latestRunError(tools, thread);
           if (flags.json) {
-            return yield* printJson({ thread, messages, error });
+            const session = flags.session ? yield* readSession(tools, threadId) : {};
+            return yield* printJson({ thread, messages, error, ...session });
           }
           yield* Console.log(thread.title);
           yield* Console.log(
@@ -1330,7 +1395,6 @@ const threadShowCommand = Command.make("show", {
   ),
 );
 
-const ThreadConfiguration = Schema.Struct({ threadId: ThreadId, modelSelection: ModelSelection });
 const ThreadConfigured = Schema.Struct({ sequence: NonNegativeInt });
 
 const threadConfigureCommand = Command.make("configure", {
@@ -1382,6 +1446,85 @@ const threadConfigureCommand = Command.make("configure", {
   ),
 );
 
+const ControlInput = Schema.Union([
+  Schema.Struct({
+    action: Schema.Literals(["approve_once", "deny"]),
+    requestId: RuntimeRequestId,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("answer"),
+    requestId: RuntimeRequestId,
+    answers: ProviderUserInputAnswers,
+  }),
+  Schema.Struct({ action: Schema.Literal("interrupt"), runId: RunId }),
+]);
+const decodeControlInput = Schema.decodeUnknownEffect(Schema.fromJsonString(ControlInput));
+const INTERRUPT_WAIT_MS = 15_000;
+
+const threadControlCommand = Command.make("control", {
+  ...projectLocationFlags,
+  thread: threadArgument,
+  input: Argument.String("input").pipe(
+    Argument.withDescription(
+      "JSON such as {\"action\":\"interrupt\",\"runId\":\"…\"}, or - to read it from stdin.",
+    ),
+  ),
+  json: jsonFlag,
+}).pipe(
+  Command.withDescription(
+    "Approve once, deny, or answer a thread's pending request, or interrupt one of its runs. Prints what happened as JSON.",
+  ),
+  Command.withHandler((flags) =>
+    Effect.gen(function* () {
+      const threadId = yield* decodeThreadId(flags.thread);
+      const control = yield* decodeControlInput(yield* readMessageArgument(flags.input)).pipe(
+        Effect.mapError(
+          (cause) => new ThreadUsageError({ detail: "The control input is not valid.", cause }),
+        ),
+      );
+      yield* withThreadTools(
+        { ...flags, json: true },
+        Effect.fn("cli.thread.control")(function* (tools) {
+          if (control.action !== "interrupt") {
+            return yield* printJson(
+              yield* tools.call("t3_thread_requests", { threadId, ...control }, ThreadRequestAnswer),
+            );
+          }
+          const { runId } = control;
+          const { thread, recentRuns } = yield* tools.call(
+            "t3_thread_read",
+            { threadId, limit: 1, runLimit: 50 },
+            OrchestratorMcpThreadReadResult,
+          );
+          const run = recentRuns.find((entry) => entry.runId === runId);
+          if (run === undefined)
+            return yield* printJson({ runId, status: "not_found", runStatus: null });
+          if (TERMINAL_RUN_STATUSES.has(run.status) || thread.activeRunId !== runId)
+            return yield* printJson({ runId, status: "stale", runStatus: run.status });
+          const requested = yield* tools.call(
+            "t3_thread_interrupt",
+            { threadId, runId },
+            OrchestratorMcpThreadInterruptResult,
+          );
+          if (requested.status !== "interrupt_requested")
+            return yield* printJson({ runId, status: "stale", runStatus: requested.status });
+          // The provider confirms the stop by ending the run.
+          const waited = yield* tools.call(
+            "t3_thread_wait",
+            { threadId, runId, timeoutMs: INTERRUPT_WAIT_MS },
+            OrchestratorMcpThreadWaitResult,
+          );
+          yield* printJson({
+            runId,
+            status: waited.timedOut ? "requested" : "stopped",
+            runStatus: waited.status,
+          });
+        }),
+      );
+    }).pipe(reportThreadErrors),
+  ),
+);
+
 export const threadCommand = Command.make("thread").pipe(
   Command.withDescription("Start, message, and read threads on the running server."),
   Command.withSubcommands([
@@ -1390,5 +1533,6 @@ export const threadCommand = Command.make("thread").pipe(
     threadSendCommand,
     threadShowCommand,
     threadConfigureCommand,
+    threadControlCommand,
   ]),
 );

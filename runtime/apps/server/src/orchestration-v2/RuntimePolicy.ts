@@ -149,6 +149,18 @@ export const layerFromProjectStore: Layer.Layer<
       resolve: Effect.fn("RuntimePolicyV2.resolve")(function* (input) {
         yield* refuseAboveCeiling(managedPolicy, input.thread);
         const instance = yield* providerInstances.getInstance(input.modelSelection.instanceId);
+        // Only these drivers hold a thread to reading. Any other would answer with its usual tools.
+        if (
+          input.thread.runtimeMode === "read-only" &&
+          instance?.driverKind !== "codex" &&
+          instance?.driverKind !== "claudeAgent"
+        ) {
+          return yield* new RuntimePolicyResolveError({
+            projectId: input.thread.projectId,
+            providerInstanceId: input.modelSelection.instanceId,
+            cause: "This provider cannot run a read-only thread.",
+          });
+        }
         const supportedRuntimeModes =
           instance === undefined
             ? undefined

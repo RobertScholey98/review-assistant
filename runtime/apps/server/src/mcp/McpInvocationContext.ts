@@ -96,6 +96,7 @@ export interface ClientModes {
 }
 
 const runtimeModeRank: Record<RuntimeMode, number> = {
+  "read-only": -1,
   "approval-required": 0,
   "auto-accept-edits": 1,
   auto: 2,

@@ -168,6 +168,44 @@ const PendingRequestTool = Tool.make("t3_pending_request", {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.OpenWorld, true);
 
+/** A request the active run waits on, with what a person needs to decide it. */
+export const PendingThreadRequest = Schema.Struct({
+  requestId: RuntimeRequestId,
+  runId: Schema.NullOr(RunId),
+  kind: Schema.String,
+  createdAt: Schema.String,
+  /** False once the provider session that asked is gone, so no answer can reach it. */
+  answerable: Schema.Boolean,
+  prompt: Schema.NullOr(Schema.String),
+  reason: Schema.NullOr(Schema.String),
+  app: Schema.NullOr(Schema.String),
+  questions: Schema.Array(question),
+});
+/** `recorded`: saved for the provider. Every other status changed nothing. */
+export const ThreadRequestAnswer = Schema.Struct({
+  requestId: RuntimeRequestId,
+  status: Schema.Literals(["recorded", "not_found", "stale", "wrong_kind", "invalid_answer"]),
+  message: Schema.String,
+});
+const ThreadRequestsTool = Tool.make("t3_thread_requests", {
+  ...commandTool,
+  description:
+    "For the host app, never an agent. list: a thread's pending approvals and questions. approve_once, deny: decide one approval. answer: answer one question.",
+  parameters: Schema.Struct({
+    action: Schema.Literals(["list", "approve_once", "deny", "answer"]),
+    threadId: ThreadId,
+    requestId: Schema.optional(RuntimeRequestId),
+    answers: Schema.optional(ProviderUserInputAnswers),
+  }),
+  success: Schema.Union([
+    Schema.Struct({ requests: Schema.Array(PendingThreadRequest) }),
+    ThreadRequestAnswer,
+  ]),
+})
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromThreads);
+
 const threadConfiguration = Schema.Struct({
   threadId: ThreadId,
   modelSelection: ModelSelection,
@@ -286,6 +324,7 @@ export const ThreadToolkit = Toolkit.make(
   ThreadOrganizeTool,
   ThreadGroupTool,
   PendingRequestTool,
+  ThreadRequestsTool,
   QueueTool,
   SubmitOutputTool,
 );

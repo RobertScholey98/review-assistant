@@ -23,6 +23,8 @@ export const ProviderSandboxMode = Schema.Literals([
 export type ProviderSandboxMode = typeof ProviderSandboxMode.Type;
 
 export const RuntimeMode = Schema.Literals([
+  /** Review Assistant: reads the workspace and answers. Never asks, writes, delegates or reaches MCP. */
+  "read-only",
   "approval-required",
   "auto-accept-edits",
   "auto",
@@ -32,6 +34,7 @@ export type RuntimeMode = typeof RuntimeMode.Type;
 export const DEFAULT_RUNTIME_MODE: RuntimeMode = "full-access";
 
 const RUNTIME_MODE_RANK: Record<RuntimeMode, number> = {
+  "read-only": -1,
   "approval-required": 0,
   "auto-accept-edits": 1,
   auto: 2,

@@ -2979,6 +2979,12 @@ export function makeClaudeQueryOptions(input: {
    * CLAUDE_CODE_ENABLE_CFC=1. Claude Code still lets user and managed settings turn it off.
    */
   readonly claudeInChrome?: boolean;
+  /**
+   * The thread may only read. `tools` already limits Claude to its read tools; this keeps out what
+   * would reach past them: MCP servers of any source, hooks, plugins, launch arguments and the
+   * settings a repository under review carries.
+   */
+  readonly readOnly?: boolean;
 }): ClaudeAgentSdkQueryOptions {
   const compiledSelection = compileClaudeModelSelection(input.modelSelection, input.modelCatalog);
   const {
@@ -3184,8 +3190,20 @@ export function makeClaudeQueryOptions(input: {
     ...(input.attachmentsDir === undefined ? [] : [input.attachmentsDir]),
     ...claudeLaunchArgDirectories(input.settings?.launchArgs),
   ];
+  const scoped: ClaudeAgentSdkQueryOptions =
+    input.readOnly === true
+      ? {
+          ...options,
+          settingSources: ["user"],
+          strictMcpConfig: true,
+          settings: {
+            ...(typeof options.settings === "object" ? options.settings : {}),
+            disableAllHooks: true,
+          } as ClaudeSdkSettings,
+        }
+      : options;
   const withDirectories =
-    additionalDirectories.length === 0 ? options : { ...options, additionalDirectories };
+    additionalDirectories.length === 0 ? scoped : { ...scoped, additionalDirectories };
   return input.cwd === null ? withDirectories : { ...withDirectories, cwd: input.cwd };
 }
 
@@ -4298,6 +4316,7 @@ const isClaudeRuntimeReadOnlyFullAccessSandboxPolicy = Schema.is(
 function sandboxPolicyKindForClaudeRuntimePolicy(
   runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy,
 ): ClaudeRuntimeSandboxPolicyKindName | undefined {
+  if (runtimePolicy.runtimeMode === "read-only") return "readOnly";
   return runtimePolicy.sandboxPolicy !== undefined &&
     isClaudeRuntimeSandboxPolicyKind(runtimePolicy.sandboxPolicy)
     ? runtimePolicy.sandboxPolicy.type
@@ -4316,6 +4335,9 @@ function readOnlyPolicyAllowsGlobalReads(
 function permissionModeForClaudeRuntimePolicy(
   runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy,
 ): PermissionMode {
+  if (runtimePolicy.runtimeMode === "read-only") {
+    return "dontAsk";
+  }
   if (runtimePolicy.interactionMode === "plan") {
     return "plan";
   }
@@ -14827,6 +14849,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               toolUseID: callbackOptions.toolUseID,
             } satisfies PermissionResult;
           }
+          // Claude asks only about what its own read-only rules leave open, so the answer is no.
+          if (context.input.runtimePolicy.runtimeMode === "read-only") {
+            return {
+              behavior: "deny",
+              message: "This is a read-only session. Answer from the files in the workspace.",
+              toolUseID: callbackOptions.toolUseID,
+            } satisfies PermissionResult;
+          }
 
           const nativeRequestId = callbackOptions.toolUseID;
           const nativeToolInput = claudeNativeToolInputFromRecord(toolInput);
@@ -15562,6 +15592,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           nativeThreadId: string,
           queryPolicy: Effect.Success<ReturnType<typeof queryPolicyForTurn>>,
         ) {
+          const readOnly = turnInput.runtimePolicy.runtimeMode === "read-only";
+          // Launch arguments can add directories, tools and settings, or pick a permission mode.
+          const settings = readOnly
+            ? { ...adapterOptions.settings, launchArgs: "" }
+            : adapterOptions.settings;
           const mcpSession = yield* mcpSessions.read(turnInput.threadId);
           // Claude Code defers its goal Stop hook only for its own background tasks, so a goal
           // re-prompts in a loop while T3 work that will wake this thread is still running.
@@ -15672,7 +15707,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             existing.queryPolicyKey === queryPolicyKey &&
             !existing.stopping;
           const readLaunchSettings = readClaudeLaunchArgSettings({
-            settings: adapterOptions.settings,
+            settings,
             cwd: turnInput.runtimePolicy.cwd,
             fileSystem,
             path,
@@ -15772,7 +15807,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             yield* Effect.all(
               [
                 readClaudeAppendSystemPromptFile({
-                  settings: adapterOptions.settings,
+                  settings,
                   cwd: turnInput.runtimePolicy.cwd,
                   fileSystem,
                   path,
@@ -15839,7 +15874,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               ? {}
               : { workspace: turnInput.runtimePolicy.workspace }),
             attachmentsDir,
-            settings: adapterOptions.settings,
+            settings,
             // Delegated threads have no one typing, so they never ask for suggestions.
             promptSuggestions:
               !isDelegatedAppThread(turnInput.appThread) && (yield* promptSuggestionsEnabled),
@@ -15878,7 +15913,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             supportedDialogKinds: ["resume_return"],
             ...(appendSystemPromptFileText === undefined ? {} : { appendSystemPromptFileText }),
             ...(toolSearchOverride === undefined ? {} : { toolSearchOverride }),
-            claudeInChrome,
+            claudeInChrome: claudeInChrome && !readOnly,
+            readOnly,
           });
           if (shouldResume) {
             yield* adoptClaudeSessionTaskList({
