@@ -7,6 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import type { PrDescription, ReviewId } from "../../core/types";
 import type { Blocker, Completion } from "../../core/verification/types";
 import type { Api } from "../api";
+import { onDesktopClose } from "../closing";
 import { groupOf } from "./status";
 import { draftPatch, restoreDraft } from "./drafts";
 
@@ -78,7 +79,9 @@ function Ready({ api, review, state, finish, busy, suggest, recheck }: FinishPro
     set(value);
     const at = Math.max(lastWrite.current + 0.001, performance.timeOrigin + performance.now());
     lastWrite.current = at;
-    void api.saveNavigation(review, { ...draftPatch(value, head, state.ownership), _writtenAt: at })
+    const saved = api.saveNavigation(review, { ...draftPatch(value, head, state.ownership), _writtenAt: at });
+    const detach = onDesktopClose(async () => (await saved).ok || at !== lastWrite.current);
+    void saved.finally(detach)
       .then((r) => { if (at === lastWrite.current) setError(r.ok ? "" : r.error.message); },
         () => { if (at === lastWrite.current) setError("Couldn’t save your draft. Edit again to retry."); });
   };

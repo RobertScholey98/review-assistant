@@ -10,6 +10,7 @@ import type { Api } from "./api";
 import { applyReviewTheme } from "./appearance/applyReviewTheme";
 import { chosenTheme } from "./appearance/themeChoice";
 import { SETTLED_TITLE, takeCommentDrafts } from "./chainDrafts";
+import { onDesktopClose } from "./closing";
 import { ENDED_TITLE, takeDrafts } from "./diveDrafts";
 import { HomeOverview } from "./Home";
 import { useWiderThan } from "./hooks/use-mobile";
@@ -199,12 +200,14 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
     });
   }, [nav]);
   useEffect(() => {
+    const detach = onDesktopClose(() => store.drain());
     const flush = () => store.flush(true);
     const visibility = () => { if (document.hidden) flush(); };
     window.addEventListener("beforeunload", flush);
     window.addEventListener("pagehide", flush);
     document.addEventListener("visibilitychange", visibility);
     return () => {
+      detach();
       window.removeEventListener("beforeunload", flush);
       window.removeEventListener("pagehide", flush);
       document.removeEventListener("visibilitychange", visibility);

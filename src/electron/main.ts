@@ -12,6 +12,7 @@ import { chosenTheme, nativeThemeSource, type AppearanceSettings } from "../rend
 import { reviewHome, usePrivatePreview } from "../server/appData";
 import { startServer, type RunningServer } from "../server/index";
 import { createUpdater } from "./updater";
+import { PREPARE_CLOSE } from "../core/types";
 
 if (app.isPackaged) usePrivatePreview();
 const home = reviewHome();
@@ -77,6 +78,27 @@ if (process.platform === "win32") app.setAppUserModelId("io.github.robertscholey
 if (app.requestSingleInstanceLock()) void run();
 else app.quit();
 
+/** pagehide alone can be too late on Quit. Keep the local server and page alive until the
+ * page confirms the queued writes. The only result accepted from the page is a boolean. */
+async function saveBeforeClose(contents: WebContents, origin: string): Promise<boolean> {
+  if (contents.isDestroyed() || contents.isCrashed() || !contents.getURL()) return true;
+  if (new URL(contents.getURL()).origin !== origin) return true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const saved = contents.executeJavaScript(`(async () => {
+      const writes = [];
+      window.dispatchEvent(new CustomEvent(${JSON.stringify(PREPARE_CLOSE)}, { detail: writes }));
+      return (await Promise.all(writes)).every(result => result !== false);
+    })()`);
+    const timeout = new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), 3500); });
+    return (await Promise.race([saved, timeout])) === true;
+  } catch {
+    return contents.isDestroyed() || contents.isCrashed();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function run(): Promise<void> {
   let window: BrowserWindow | null = null;
   app.on("second-instance", () => {
@@ -129,12 +151,27 @@ async function run(): Promise<void> {
   );
 
   let closing = false;
-  app.on("before-quit", (event) => {
-    if (closing) return;
+  const shutdown = async () => {
+    if (window && !window.isDestroyed() && !await saveBeforeClose(window.webContents, origin) && !window.isDestroyed()) {
+      const result = await dialog.showMessageBox(window, {
+        type: "warning", message: "Some recent edits may not have been saved.",
+        detail: "Keep the review open to check your drafts and try again.",
+        buttons: ["Keep reviewing", "Quit anyway"], defaultId: 0, cancelId: 0,
+      });
+      if (result.response !== 1) {
+        closing = false;
+        return;
+      }
+    }
+    try { await server.close(); } finally { app.exit(0); }
+  };
+  const requestClose = (event: { preventDefault(): void }) => {
     event.preventDefault();
+    if (closing) return;
     closing = true;
-    void server.close().finally(() => app.exit(0));
-  });
+    void shutdown();
+  };
+  app.on("before-quit", requestClose);
   app.on("window-all-closed", () => app.quit());
 
   window = new BrowserWindow({
@@ -149,6 +186,7 @@ async function run(): Promise<void> {
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   const shown = window;
+  shown.on("close", requestClose);
   // The page follows prefers-color-scheme, which is the same setting, so the frame needs no word from the renderer.
   nativeTheme.on("updated", paintFrame);
   const contents = window.webContents;

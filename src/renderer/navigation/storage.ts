@@ -20,7 +20,7 @@ export class ReviewMemory {
   #retry = new Map<number, Fields>();
   #edited = new Map<string, number>();
   #timer?: ReturnType<typeof setTimeout>;
-  #inFlight = 0;
+  readonly #inFlight = new Set<Promise<void>>();
   #lastEdit = 0;
   #closed = false;
   #cleanups: (() => void)[] = [];
@@ -60,16 +60,15 @@ export class ReviewMemory {
   flush(final = false) {
     clearTimeout(this.#timer);
     this.#timer = undefined;
-    if (this.#closed || !this.#api.saveNavigation || (!final && this.#inFlight)) return;
+    if (this.#closed || !this.#api.saveNavigation || (!final && this.#inFlight.size)) return;
     if (Object.keys(this.#pending).length) this.#retry.set(this.#lastEdit, this.#pending);
     this.#pending = {};
     for (const [stamp, fields] of this.#retry) {
       this.#retry.delete(stamp);
       const patch = Object.fromEntries(Object.entries(fields).filter(([name]) => this.#edited.get(name)! <= stamp));
       if (!Object.keys(patch).length) continue;
-      this.#inFlight++;
       const done = (ok: boolean) => {
-        this.#inFlight--;
+        this.#inFlight.delete(write);
         if (this.#closed) return;
         if (!ok && Object.keys(patch).some((name) => this.#edited.get(name)! <= stamp)) {
           // Retry on another edit, reconnect or shutdown. Never retry in a loop when offline.
@@ -78,8 +77,20 @@ export class ReviewMemory {
         }
         if (!this.#timer && Object.keys(this.#pending).length) this.flush();
       };
-      void this.#api.saveNavigation(this.id, { ...patch, _writtenAt: stamp }).then((r) => done(r.ok), () => done(false));
+      const write = this.#api.saveNavigation(this.id, { ...patch, _writtenAt: stamp }).then((r) => done(r.ok), () => done(false));
+      this.#inFlight.add(write);
     }
+  }
+
+  /** On desktop quit the local HTTP server is still available. Wait for both the last
+   * keystroke and earlier writes, retrying only fields that still need a receipt. */
+  async drain(): Promise<boolean> {
+    for (let attempt = 0; attempt < 2; ++attempt) {
+      this.flush(true);
+      await Promise.all(this.#inFlight);
+      if (this.#closed || (!this.#inFlight.size && !this.#retry.size && !Object.keys(this.#pending).length)) return true;
+    }
+    return false;
   }
 }
 
@@ -113,6 +124,7 @@ export function navigationStore(api: Api & Partial<NavigationApi>, failed: () =>
     load,
     forget,
     flush: (final = false) => { for (const memory of loaded.values()) memory.flush(final); },
+    drain: async () => (await Promise.all([...loaded.values()].map(m => m.drain()))).every(Boolean),
     close: () => {
       loading.clear();
       for (const id of loaded.keys()) forget(id);

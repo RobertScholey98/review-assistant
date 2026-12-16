@@ -7,6 +7,8 @@ declare const brand: unique symbol;
 export type Brand<T, B extends string> = T & { readonly [brand]: B };
 
 export type ReviewId = Brand<string, "ReviewId">;
+/** Desktop close request. The renderer can register local writes to finish before closing. */
+export const PREPARE_CLOSE = "review:prepare-close";
 /** Review Assistant's own id for a repo, `p_` and 12 hex digits of the hash of its main `.git` path. */
 export type ProjectId = Brand<string, "ProjectId">;
 export type ThreadId = Brand<string, "ThreadId">;
