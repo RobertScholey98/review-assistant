@@ -15,7 +15,7 @@ import { CommentActions, useAccess } from "./feedback/Composer";
 import { DismissClarification } from "./feedback/Clarification";
 import { replyTargets } from "./feedback/evidence";
 import { clarificationPair, converse, entryLabel, outcome, privateProblem, replyText, seenIn, type CommentIntent } from "./feedback/conversation";
-import { FeedbackButton, ItemNote } from "./feedback/Promotion";
+import { FeedbackButton } from "./feedback/Promotion";
 import { OriginLabel, ReplyEvidence } from "./feedback/EvidenceLabel";
 import { Learning, LearnTools } from "./learning/Learning";
 import type { Api } from "./api";
@@ -1176,10 +1176,9 @@ function WholeComments({ about, chains: all, shown, goneDives = [] }: { about: E
   const empty = chains.settled ? (whole.length === 0 ? "A comment on a section the page no longer draws sits here." : null) : said.length === 0 ? words.empty : null;
   const body = (
     <>
-      {privateMode && (
+      {privateMode && about.kind === "review" && (
         <div className="flex flex-wrap items-center gap-1">
           <LearnTools about={about} />
-          {!chains.settled && about.kind === "item" && <ItemNote about={about} host={chains.host} />}
         </div>
       )}
       {goneDives.map((id) => (
@@ -1397,7 +1396,7 @@ export function QuestionBox({ item, question, describedBy, onLeave }: { item: It
 // ---- the layer ----
 
 /** The texts of a section as the page draws them, in page order, without what holds no words of it. */
-function textsIn(section: Element): Text[] {
+export function textsIn(section: Element): Text[] {
   const texts: Text[] = [];
   const walker = document.createTreeWalker(section, NodeFilter.SHOW_TEXT);
   for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {

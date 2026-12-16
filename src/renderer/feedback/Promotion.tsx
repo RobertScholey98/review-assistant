@@ -1,5 +1,5 @@
 import { useContext, useState } from "react";
-import { Copy, Plus, StickyNote } from "lucide-react";
+import { Copy, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -89,27 +89,19 @@ function Preview({ about, text, tip, review, host, seen, close }: {
   );
 }
 
-export function ItemNote({ host, about }: { host: Context; about: Extract<ItemAnchor, { kind: "item" }> }) {
-  const reading = useContext(ReadingContext);
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <Button variant="ghost" size="xs" onClick={() => setOpen(true)} disabled={!reading?.ready} data-item-note>
-        <StickyNote />{reading?.notes.has(about.item) ? "Private notes · " + (reading.noteSources.get(about.item)?.length ?? 1) : "Private note"}
-      </Button>
-      {open && <NoteDialog host={host} about={about} close={() => setOpen(false)} />}
-    </>
-  );
-}
-
-export function NoteDialog({ about, host, close }: { about: ItemAnchor; host: Context; close: () => void }) {
+export function NoteDialog({ about, host, close, selected }: { about: ItemAnchor; host: Context; close: () => void; selected?: Note }) {
   const reading = useContext(ReadingContext);
   const { review } = host;
   const { item } = about;
   const [previous] = useState(() => reading?.notes.get(item) ?? "");
   const [notes] = useState(() => savedNotes(item, previous, reading?.noteSources?.get(item)));
   const [fresh] = useState<Note>(() => ({ about, seen: seenIn(review), text: "" }));
-  const [index, choose] = useState(() => noteAt(notes, about, fresh.seen));
+  const [index, choose] = useState(() => {
+    // Opening from Status can target the second note on the same words,
+    // including a note written on an earlier commit.
+    const found = selected ? notes.indexOf(selected) : -1;
+    return found >= 0 ? found : noteAt(notes, about, fresh.seen);
+  });
   const note = notes[index] ?? fresh;
   const [value, edit] = useState(note.text);
   const [busy, setBusy] = useState(false);

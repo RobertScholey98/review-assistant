@@ -283,6 +283,27 @@ async function startExplanation(text, answer) {
   await noDelivery(label + " needs no resubmission");
 }
 
+async function learnWholeItem() {
+  at("Learn from the whole item without highlighting text");
+  await page.evaluate(() => document.getSelection()?.removeAllRanges());
+  check("One Note action and one Learn action are available beside the reading controls",
+    [await find("[data-item-note]").count(), await find("[data-learn-new]").count(),
+      await find("[data-verdict-bar] [data-item-note], [data-verdict-bar] [data-learn-new]").count()], [1, 1, 2]);
+  const { learn: n } = await mutate("/learn", () => click("[data-verdict-bar] [data-learn-new]"));
+  const [tip] = review.checkout();
+  await delivery("Whole item suggestions", ["Keep vehicle locations fresh", "polling intervals above 300 seconds"],
+    { questions: ["Where is the polling interval checked?", "How does location freshness depend on polling?"] }, tip);
+  await wait('[data-learn-suggestion="1"]');
+  const doc = await ui.call("GET", "/v1/ui/reviews/" + review.id + "/learn/" + n);
+  check("With no selection the whole item is attached to the current revision",
+    [doc.source.about, doc.source.origin.tip, doc.questions.length, await find("[data-learn-words]").inputValue()],
+    [{ kind: "item", item }, tip, 0, ""]);
+  await shot("whole", "Choosing Learn with nothing selected starts with the whole item and optional questions");
+  await page.keyboard.press("Escape");
+  await hidden("[data-learn-dialog]");
+  await noDelivery("Closing the suggestion picker sends no question or request");
+}
+
 async function showDifference(first, second, restarted) {
   const p = first.current.document.passages[0].id;
   const label = restarted ? "Reopened revision" : "New revision";
@@ -412,13 +433,45 @@ async function learn() {
   await page.goto(server.url);
   await openItem();
   await wait('[data-verdict-bar] [aria-label="Unpark"][aria-pressed=true]');
+  await wait("[data-guide-revisit]");
+  check("The guide gives the reason without revealing the text of either note", [
+    await find("[data-row-reminder]").innerText(), (await find("[data-guide-revisit]").innerText()).includes("2 notes"),
+    (await find("[data-guide-progress]").innerText()).includes(codeNote),
+  ], ["Ask someone", true, false]);
   await click("[data-status-open]");
-  const parked = find("[data-review-status] button").filter({ hasText: note });
+  const parked = find("[data-revisit-item]").filter({ hasText: note });
   await parked.waitFor();
-  check("Review status keeps the item parked with its personal note", await parked.getByText(/Parked\s*Private note/).isVisible(), true);
+  check("Review status keeps the item parked with its personal note", await parked.getByText(/Parked\s*2 private notes/).isVisible(), true);
   check("A private question stays attached after reopening the review", await parked.locator("[data-status-reminder]").innerText(), "Ask someone · " + reminder);
+  check("Both original notes retain their own source, text and revision", await parked.locator("[data-status-note]").evaluateAll(nodes =>
+    nodes.map(n => [n.querySelector("blockquote")?.innerText, n.querySelector("p.whitespace-pre-wrap")?.innerText, n.querySelector("code")?.innerText])),
+    [[selection, note, review.tip.slice(0, 8)], [code, codeNote, review.tip.slice(0, 8)]]);
   await shot("parked", "The parked item, selected passage and saved reminder after reload");
-  await parked.click();
+  await click('[data-status-note="1"] [data-status-note-edit]');
+  await wait("[data-private-note]");
+  check("Edit note in Status selects the specific code note rather than the first note",
+    [await find("[data-private-note] textarea").inputValue(), await find("[data-note-source] blockquote").innerText()],
+    [codeNote, code]);
+  await page.keyboard.press("Escape");
+  await hidden("[data-private-note]");
+  await parked.waitFor();
+  await click('[data-status-note="1"] [data-status-note-origin]');
+  await hidden("[data-review-status]");
+  const codeRow = find('[data-viewer="diff"] [data-diff-line][data-new="1"]');
+  await codeRow.waitFor();
+  check("The selected code note opens its actual changed line", (await codeRow.innerText()).includes(code), true);
+  await click("[data-viewer-close]");
+  await click("[data-guide-revisit]");
+  await page.waitForFunction(() => document.activeElement?.hasAttribute("data-revisit-heading"));
+  await click('[data-status-note="0"] [data-status-note-origin]');
+  await hidden("[data-review-status]");
+  await page.waitForFunction(() => CSS.highlights.has("note"));
+  check("Returning to the prose note highlights its unique passage without making a new selection",
+    await page.evaluate(() => [String([...CSS.highlights.get("note")][0]), String(document.getSelection())]), [selection, ""]);
+  await shot("returned-note", "The original passage highlighted after following a private note from the guide");
+  await noDelivery("Visiting the private notebook, the selection and code starts no session");
+  await click("[data-status-open]");
+  await parked.locator("[data-revisit-open]").click();
   await hidden("[data-review-status]");
   await click("[data-learn-library]");
   const search = find("[data-learn-search]");
@@ -1045,6 +1098,7 @@ try {
   const latest = await inspectFix(sent);
   await newNotePicker(latest);
   await partialAnswer(diff);
+  await learnWholeItem();
   check("No note in outbound messages or Learn material outside Learn",
     observations.filter((r) => r.containsPrivateNote || (r.containsLearnMaterial && !["Initial explanation", "Cited revision", "Custom question"].includes(r.purpose))), []);
   check("Unrelated conversations stay out of every new session", observations.filter(r => r.containsUnrelatedConversation), []);

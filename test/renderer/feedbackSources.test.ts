@@ -30,6 +30,7 @@ it("never derives a source from formatted text in an older note", () => {
   expect(savedNotes(item, merged)).toEqual([{ about: { kind: "item", item }, text: merged }]);
   expect(savedNotes(item, "")).toEqual([]);
   expect(savedNotes("other" as ItemId, "", [second])).toEqual([]);
+  expect(savedNotes(item, merged, [second])).toEqual([{ about: { kind: "item", item }, text: merged }]);
 });
 
 it("uses readable titles, file lines and private diagnostics", () => {

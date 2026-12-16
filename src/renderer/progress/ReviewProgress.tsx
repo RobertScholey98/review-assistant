@@ -15,7 +15,7 @@ import { Activity } from "./Activity";
 import type { StatusProps, Tab } from "../ReviewStatus";
 
 export default function ReviewProgress({ review, checkpoint, next, onClose, onItem, onFile, onComments, onOverview,
-  api, initialTab, initialTarget, onRefresh, onVerify, onChain, onLearn, onChangeAgent }: StatusProps) {
+  api, initialTab, initialTarget, onRefresh, onVerify, onChain, onLearn, onChangeAgent, noteHost, onOrigin, revisit }: StatusProps) {
   const [tab, setTab] = useState<Tab>(initialTab ?? "status");
   const [target, setTarget] = useState<Target | undefined>(initialTarget);
   const [turn, reload] = useState(0);
@@ -79,7 +79,8 @@ export default function ReviewProgress({ review, checkpoint, next, onClose, onIt
               <ReviewWork progress={p} />
               <FileStatus progress={p} />
             </>}
-            <ReadingList progress={p} items={items} />
+            <ReadingList progress={p} items={items} noteHost={noteHost} revisit={revisit}
+              onOrigin={onOrigin && (note => visit(() => onOrigin(note)))} />
             {!compact && verify && <section className="grid gap-1 border-t border-border pt-3">
               <h3 className="font-semibold">Verification</h3>
               <Button variant="ghost" size="choice" onClick={() => verify("application")}>

@@ -23,6 +23,7 @@ import { followedPath, STATUS_LABEL } from "../core/machines";
 import type { ItemId, ItemListing, ItemStatus, ReviewView } from "../core/types";
 import { plainLabel } from "./navigation/copy";
 import { guideProgress } from "./navigation/progress";
+import { reasons } from "./feedback/reminders";
 import { syncRow } from "./chainPage";
 import { waitingCount, waitingItems, waitingWords } from "./commentsPage";
 import { contentsGroups, type ContentsGroup } from "./contents";
@@ -207,6 +208,7 @@ export function ReviewPanel({
   onHome,
   onOverview,
   onComments,
+  onRevisit,
   onItem,
   onSync,
 }: {
@@ -232,15 +234,17 @@ export function ReviewPanel({
   onHome: () => void;
   onOverview: () => void;
   onComments: () => void;
+  onRevisit: () => void;
   onItem: (item: ItemId) => void;
   /** Sends the author a sync. True when the server took it. */
   onSync: () => Promise<boolean>;
 }) {
-  const { parked, read, notes, ready } = useReading();
+  const { parked, read, notes, noteSources, reminders, ready } = useReading();
   const uncovered = useMemo(() => (review?.files ?? []).filter(fileHasGaps).length, [review]);
   const groups = useMemo(() => (review === null ? [] : contentsGroups(review, inOrder)), [review, inOrder]);
   const order = useMemo(() => groups.flatMap(group => group.items), [groups]);
   const progress = guideProgress(order, read, parked, current);
+  const noteCount = ready ? order.reduce((n, item) => n + (notes.has(item.id) ? noteSources.get(item.id)?.length || 1 : 0), 0) : 0;
   const marks = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const box = marks.current;
@@ -425,7 +429,12 @@ export function ReviewPanel({
                                     ? <Eye aria-label="Seen" className="size-3.5 text-fg-muted" />
                                     : <StatusMark status={item.status} />}
                                 </span>
-                                <span data-item-row-title className="line-clamp-2 min-w-0 flex-1 text-pretty wrap-anywhere">{plainLabel(item.title)}</span>
+                                <span className="min-w-0 flex-1">
+                                  <span data-item-row-title className="line-clamp-2 text-pretty wrap-anywhere">{plainLabel(item.title)}</span>
+                                  {parked.has(item.id) && reminders.has(item.id) && <span data-row-reminder className="block text-xs text-fg-muted">
+                                    {reasons[reminders.get(item.id)!.reason]}
+                                  </span>}
+                                </span>
                                 {parked.has(item.id) && <Bookmark aria-label="Parked" className="mt-0.5 size-3.5 shrink-0 text-warning" />}
                                 {notes.has(item.id) && <StickyNote aria-label="Private note" className="size-3.5 shrink-0 text-fg-muted" />}
                                 {item.dive !== null && <DiveMark mark={item.dive} className="mt-0.5" />}
@@ -459,7 +468,15 @@ export function ReviewPanel({
           </div>
           <div className="flex flex-wrap justify-between gap-x-2 text-fg-muted">
             <span>{review.tally.approved} approved</span>
-            {ready && progress.parked > 0 && <span className="text-warning">{progress.parked} parked</span>}
+            {ready && (progress.parked > 0 || noteCount > 0) && (
+              <button type="button" data-guide-revisit className="flex flex-wrap items-center gap-x-1 rounded-sm hover:text-fg hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+                onClick={onRevisit} aria-haspopup="dialog">
+                {progress.parked > 0 && <span className="text-warning">{progress.parked} parked</span>}
+                {progress.parked > 0 && noteCount > 0 && <span aria-hidden>·</span>}
+                {noteCount > 0 && <span>{noteCount} {noteCount === 1 ? "note" : "notes"}</span>}
+                <ChevronRight aria-hidden className="size-3" />
+              </button>
+            )}
           </div>
         </div>
       )}

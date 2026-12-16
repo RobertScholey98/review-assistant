@@ -1,15 +1,11 @@
 import { CheckoutStatus } from "./Checkout";
-import { ArrowRight, Bookmark, StickyNote } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { ItemListing } from "../../core/types";
 import { progressLabel, roles, sessionStatus, sessionTitle } from "./labels";
 import { attentionRows } from "./attention";
-import { requestOutcome, workSummary, workTitle } from "./work";
+import { workSummary, workTitle } from "./work";
 import { FileList } from "./FileList";
-import { reminderLink, reminderStatus } from "../feedback/reminders";
-import { savedNotes } from "../feedback/notes";
-import { targetName } from "../feedback/conversation";
-import { comparisonLabel } from "../feedback/evidence";
+import { Revisit, type RevisitProps } from "./Revisit";
 import { useReading } from "../readingState";
 import { ImpactButton, ScanLimits } from "../history/Impacts";
 import { Effects, FileHistory, type Progress } from "./Changes";
@@ -70,49 +66,11 @@ export function ReviewWork({ progress: p }: { progress: Progress }) {
   </section>;
 }
 
-export function ReadingList({ progress: p, items }: { progress: Progress; items: readonly ItemListing[] }) {
-  const { read, parked, reminders, notes, noteSources } = useReading();
+export function ReadingList({ progress: p, items, ...rest }: RevisitProps) {
+  const { read } = useReading();
   const remaining = items.filter((i) => i.approval.state !== "approved");
-  const flagged = items.filter((i) => parked.has(i.id) || notes.has(i.id) || i.approval.state === "stale");
   return <>
-    {flagged.length > 0 && <section className="grid min-w-0 gap-1 border-t border-border pt-3">
-      <h3 className="font-semibold">Revisit · {flagged.length}</h3>
-      {flagged.map((i) => {
-        const reminder = reminders.get(i.id);
-        const linked = reminder && reminderLink(reminder, p.review);
-        const request = linked?.question.kind === "request" && p.review.coordination?.assignments.flatMap(a => a.requests)
-          .find(r => r.review === p.review.review.id && r.chain === linked.chain.n && r.seq === linked.question.seq);
-        const sources = savedNotes(i.id, notes.get(i.id) ?? "", noteSources.get(i.id));
-        return <div key={i.id} className="grid min-w-0 gap-1">
-          <Button variant="ghost" size="choice" onClick={() => p.item(i.id)}>
-            <span className="min-w-0 flex-1 wrap-anywhere">
-              <span className="flex flex-wrap items-center gap-1 text-xs">
-                {parked.has(i.id) && <><Bookmark aria-hidden className="text-warning" />Parked</>}
-                {notes.has(i.id) && <><StickyNote aria-hidden className="text-fg-muted" />Private note</>}
-                {i.approval.state === "stale" && <span className="text-warning">Changed since approval</span>}
-              </span>
-              {progressLabel(p.review, i.title)}
-              {reminder && <span className="block font-normal whitespace-pre-wrap text-fg-muted" data-status-reminder>
-                {request && request.outcome ? requestOutcome(request) + " · " + request.text : reminderStatus(reminder, p.review)}
-                {reminder.text && " · " + reminder.text}
-              </span>}
-              {sources.map(({ about, seen, text }, index) => <span key={index} className="mt-2 grid min-w-0 gap-0.5 font-normal" data-status-note>
-                <span className="text-xs text-fg-muted">
-                  {about.kind !== "item" ? targetName(about, p.review) : seen ? "Whole item" : "Original selection unknown"}
-                  {seen && <> · <code>{seen.tip.slice(0, 8)}</code> · {comparisonLabel(seen, p.review.git)}</>}
-                </span>
-                {"quote" in about && <span className="line-clamp-2 border-l-2 border-border-strong pl-2 text-xs whitespace-pre-wrap text-fg-muted">{about.quote}</span>}
-                <span className="whitespace-pre-wrap">{text}</span>
-              </span>)}
-            </span>
-            <ArrowRight aria-hidden />
-          </Button>
-          {linked && <Button size="xs" className="justify-self-start" onClick={() => p.chain(linked.chain.n)} data-status-reminder-link>
-            {linked.chain.ask?.clarification?.question === linked.question.seq ? "Reply to clarification" : linked.reply ? "Open linked reply" : "Open linked conversation"} <ArrowRight aria-hidden />
-          </Button>}
-        </div>;
-      })}
-    </section>}
+    <Revisit progress={p} items={items} {...rest} />
     {remaining.length > 0 && <details className="border-t border-border pt-3">
       <summary className="cursor-pointer rounded-sm font-medium focus-visible:outline-2 focus-visible:outline-ring">Still to approve · {remaining.length}</summary>
       {remaining.map((i) => <Button variant="ghost" size="choice" key={i.id} onClick={() => p.item(i.id)}>

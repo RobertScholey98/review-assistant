@@ -7,7 +7,7 @@ export type Note = { readonly about: ItemAnchor; readonly text: string; readonly
 export type NoteMark = Extract<WorkspaceMark, { kind: "note" }> & { notes: readonly Note[]; previous: string };
 
 export function savedNotes(item: ItemId, previous: string, notes?: readonly Note[]): readonly Note[] {
-  if (notes?.length && notes.every((note) => note.about.item === item)) return notes;
+  if (notes?.length && notes.every((note) => note.about.item === item) && notes.map(n => n.text).join("\n\n") === previous) return notes;
   return previous ? [{ about: { kind: "item", item }, text: previous }] : [];
 }
 

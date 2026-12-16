@@ -14,10 +14,13 @@ import { ReminderBar } from "./Reminder";
 import { useReading } from "./readingState";
 import type { Act } from "./Threads";
 
-function Action({ label, text, shortcut, onClick, pressed, children }: { label: string; text: string; shortcut?: string; onClick: () => void; pressed?: boolean; children: ReactNode }) {
+function Action({ label, text, shortcut, onClick, pressed, children, ...attrs }: {
+  label: string; text: string; shortcut?: string; onClick: () => void; pressed?: boolean; children: ReactNode;
+  disabled?: boolean; "data-item-note"?: boolean; "data-learn-new"?: boolean;
+}) {
   return (
     <Hint label={label} shortcut={shortcut} side="top">
-      <Button variant="ghost" size="xs" onClick={onClick} aria-label={label} aria-keyshortcuts={shortcut} aria-pressed={pressed} data-reading-action>
+      <Button variant="ghost" size="xs" onClick={onClick} aria-label={label} aria-keyshortcuts={shortcut} aria-pressed={pressed} data-reading-action {...attrs}>
         {children}<span>{text}</span>
       </Button>
     </Hint>
@@ -41,7 +44,8 @@ export function VerdictBar({ review, noteHost, item, act, onPrevious, onNext, ch
   const approved = item.approval.state === "approved";
   const settled = review.review.settledAt !== null;
   const ApprovalHint = settled ? BlockedHint : Hint;
-  const { notes, parked, save } = useReading();
+  const { notes, parked, ready, save } = useReading();
+  const privateTools = review.privateRuntime || review.ownership === "peer";
   const [deciding, decide] = useBusy();
   const [draft, setDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -68,9 +72,9 @@ export function VerdictBar({ review, noteHost, item, act, onPrevious, onNext, ch
             <Action text={held ? "Unpark" : "Park"} label={held ? "Unpark" : "Park for later"} onClick={() => void save({ kind: "park", item: item.id, value: !held })} pressed={held}>
               {held ? <BookmarkCheck className="text-warning" /> : <Bookmark />}
             </Action>
-            <Action text="Note" label="Private note" onClick={() => setDraft(note ?? "")} pressed={!!note}><StickyNote /></Action>
+            <Action text="Note" label="Private note" disabled={!ready} data-item-note onClick={() => setDraft(note ?? "")} pressed={!!note}><StickyNote /></Action>
             {!settled && <>
-              <Action text="Learn" label="Learn from a selection" shortcut="D" onClick={onLearn}><GraduationCap /></Action>
+              <Action text="Learn" label={privateTools ? "Learn about this item or a selection" : "Learn from a selection"} shortcut="D" onClick={onLearn} data-learn-new><GraduationCap /></Action>
               <Action text="Comment" label="Comment" shortcut="C" onClick={onComment}><MessageSquare /></Action>
             </>}
           </div>

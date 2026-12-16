@@ -294,7 +294,7 @@ function SelectionPill({ at, target, onStart, onComment, onNote }: { onNote?: ()
  * What the item page asks of the dive layer from outside it: `D` starts a dive from the selection, and `C` a comment.
  * Each answers false when there is no selection to start from.
  */
-export type DiveHandle = { start(): boolean; comment(): boolean };
+export type DiveHandle = { start(wholeItem?: boolean): boolean; comment(): boolean };
 
 type Ops = {
   /** Opens the dive's chat under its row, or tucks it away when it is the one open. */
@@ -1433,8 +1433,12 @@ export function DiveLayer({
   useEffect(() => () => paint("dive", null), []);
 
   useImperativeHandle(ref, () => ({
-    start: () => {
+    start: (wholeItem) => {
       const from = state.current.picked ?? read();
+      if (!from && tools && !settled && wholeItem) {
+        tools.open({ about: { kind: "item", item: item.id }, seen: seenIn(review) });
+        return true;
+      }
       if (from === null) return false;
       begin(from);
       return true;

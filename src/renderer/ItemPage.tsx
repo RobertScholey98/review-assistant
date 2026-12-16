@@ -15,6 +15,7 @@ import type { Api } from "./api";
 import { aboutWhole, chainSection, type PageShift } from "./chainPage";
 import { ChainLayer, CommentsFoot, type ChainHandle } from "./Chains";
 import { DiveLayer, SectionDives, type DiveHandle } from "./Dives";
+import { LibraryButton, SourceLinks } from "./learning/Learning";
 import { Evidence } from "./Evidence";
 import { suiteEvidence } from "./document/verification";
 import { rationale } from "./document/content";
@@ -463,6 +464,7 @@ export function ItemPage({
                 </p>
               )}
               <SectionDives section="summary" />
+              <SourceLinks />
             </section>
 
             {(stale || behind) && (
@@ -605,11 +607,14 @@ export function ItemPage({
                     </Tag>
                   ))}
                 </div>}
-                <p className="text-xs text-fg-muted" data-item-written>
-                  {written}
-                  {item.revision.note !== null && item.revision.thread !== null ? ` · ${plainProse(item.revision.note)}` : ""}
-                  {earlier === null ? "" : ` · ${earlier}`}
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                  <p className="text-xs text-fg-muted" data-item-written>
+                    {written}
+                    {item.revision.note !== null && item.revision.thread !== null ? ` · ${plainProse(item.revision.note)}` : ""}
+                    {earlier === null ? "" : ` · ${earlier}`}
+                  </p>
+                  <LibraryButton />
+                </div>
               </div>
             </section>
 

@@ -47,6 +47,7 @@ import { Verify, VerifyTrigger, type RunTab } from "./verification/Verify";
 import type { TreeFilter } from "./tree";
 import { VerdictBar, VerdictBarSkeleton } from "./VerdictBar";
 import { sourceLink } from "./sourceLink";
+import { useNotePassage } from "./feedback/notePassage";
 import { stepViewer, Viewer, type ViewerState } from "./Viewer";
 import { availableTabs, closeTab, followItem, itemDiffs, NO_TABS, openTab, replaceTab, shownTab, type ViewerTabs } from "./viewerTabs";
 
@@ -369,6 +370,7 @@ export function ReviewWorkspace({
 
   // Wait for the actual content, not the loading skeleton, before restoring either pane.
   usePassages(memory, scroller, page, shown?.revision.n ?? 0, !!viewer, !!view && (!itemId || !!shown), route.restored);
+  const openPassage = useNotePassage(scroller, itemId, shown?.id, showNotice);
 
   // An item rewritten while the user is on it says so, since its words change under them without a click.
   const seen = useRef<{ readonly id: ItemId; readonly n: number } | null>(null);
@@ -392,7 +394,7 @@ export function ReviewWorkspace({
   const items = useMemo(() => (view === null ? [] : walkOrder(view.items, view.path, prefs.inOrder)), [view, prefs.inOrder]);
   const [writerSettings, setWriterSettings] = useState(false);
   const [verifying, setVerifying] = useState<RunTab | null>(null);
-  const [status, setStatus] = useState<"review" | "checkpoint" | "activity" | ActivityTarget | null>(null);
+  const [status, setStatus] = useState<"review" | "checkpoint" | "revisit" | "activity" | ActivityTarget | null>(null);
   const [learn, setLearn] = useState<Target["learn"]>();
   const windowControls = useContext(WindowControls);
   const groups = useMemo(() => view ? contentsGroups(view, prefs.inOrder).filter((g) => g.items.length > 0) : [], [view, prefs.inOrder]);
@@ -598,6 +600,7 @@ export function ReviewWorkspace({
       onHome={onHome}
       onOverview={() => onPage({ kind: "overview" })}
       onComments={() => onPage({ kind: "comments", filter: "all" })}
+      onRevisit={() => setStatus("revisit")}
       onItem={go}
       onSync={() => act({ kind: "send_sync" })}
     />
@@ -766,7 +769,7 @@ export function ReviewWorkspace({
           nextTitle={after === undefined ? null : plainProse(after.title)}
           onComment={() => { if (!dives.current?.comment()) commentOnWhole(scroller.current); }}
           onLearn={() => {
-            if (dives.current?.start()) return;
+            if (dives.current?.start(true)) return;
             const summary = scroller.current?.querySelector("[data-item-summary]");
             if (summary) {
               summary.scrollIntoView({ block: "nearest" });
@@ -784,10 +787,10 @@ export function ReviewWorkspace({
     );
   }
 
-  function citeSource(path: string, line?: number, revision?: string, origin?: ItemId | null) {
+  function citeSource(path: string, line?: number, revision?: string, origin?: ItemId | null, context = "Learn") {
     const stale = revision && (view?.git.kind !== "ok" || view.git.tipSha !== revision);
     showView(sourceLink(path, view?.files.some((file) => file.path === path) ? origin ?? null : null, stale ? undefined : line));
-    if (stale) showNotice({ title: "Showing the current file", detail: "The citation is from " + revision.slice(0, 8) + ". Check the original excerpt in Learn." });
+    if (stale) showNotice({ title: "Showing the current file", detail: "The citation is from " + revision.slice(0, 8) + ". Check the original excerpt in " + context + "." });
   }
   return (
     <LearnIntegration.Provider value={{
@@ -797,7 +800,7 @@ export function ReviewWorkspace({
       onSource: ({ about, origin }) => {
         if (about.kind === "review") return onPage({ kind: "overview" });
         go(about.item);
-        if (about.kind === "diff") citeSource(about.diff.file, about.diff.lines?.from, origin.tip ?? undefined, about.item);
+        if (about.kind === "diff") citeSource(about.diff.file, about.diff.lines?.side === "after" ? about.diff.lines.from : undefined, origin.tip ?? undefined, about.item);
       },
       onFile: (path, line, revision) => citeSource(path, line, revision, itemId),
     }}>
@@ -885,6 +888,19 @@ export function ReviewWorkspace({
       {!!learn && view && <ResumeLearning key={learn} n={learn} api={api} review={view} refresh={refreshView} onItem={go} dismiss={() => setLearn(undefined)} />}
       {status && view && <ReviewStatus
         api={api}
+        revisit={status === "revisit"}
+        noteHost={view.privateRuntime || view.ownership === "peer" ? { review: view, api, tell, refresh: refreshItem, showNotice } : undefined}
+        onOrigin={({ about, seen }) => {
+          go(about.item);
+          if (about.kind === "diff") {
+            const after = about.diff.lines?.side === "after" && seen?.tip ? about.diff.lines.from : undefined;
+            citeSource(about.diff.file, after, seen?.tip, about.item, "your note");
+          } else if (about.kind === "section") {
+            const fold = FOLD_SECTIONS.find(id => id === about.section);
+            if (fold && !prefs.folds.includes(fold)) setFold(fold, true);
+            openPassage(about);
+          }
+        }}
         onChangeAgent={view.agentSetup ? () => setWriterSettings(true) : undefined}
         initialTab={status === "activity" || typeof status === "object" ? "activity" : "status"}
         initialTarget={typeof status === "object" ? status : undefined}
