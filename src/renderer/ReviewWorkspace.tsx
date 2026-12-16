@@ -36,6 +36,7 @@ import { RoundsControls } from "./Rounds";
 import type { Act } from "./Threads";
 import { useNow } from "./time";
 import { ReviewBar, TopBar } from "./TopBar";
+import { Verify, VerifyTrigger, type RunTab } from "./verification/Verify";
 import type { TreeFilter } from "./tree";
 import { VerdictBar, VerdictBarSkeleton } from "./VerdictBar";
 import { stepViewer, Viewer, type ViewerState } from "./Viewer";
@@ -343,6 +344,7 @@ export function ReviewWorkspace({
 
   // The items in the order the user walks them: the review's own, or its reading order with In order on.
   const items = useMemo(() => (view === null ? [] : walkOrder(view.items, view.path, prefs.inOrder)), [view, prefs.inOrder]);
+  const [verifying, setVerifying] = useState<RunTab | null>(null);
   const [status, setStatus] = useState<"review" | "checkpoint" | null>(null);
   const groups = useMemo(() => view ? contentsGroups(view, prefs.inOrder).filter((g) => g.items.length > 0) : [], [view, prefs.inOrder]);
   const atGroup = groups.findIndex((group) => group.items.some((i) => i.id === itemId));
@@ -685,6 +687,7 @@ export function ReviewWorkspace({
               page={pageTitle === null ? null : plainProse(pageTitle)}
               onOverview={() => onPage({ kind: "overview" })}
               onStatus={() => setStatus("review")}
+              verify={view && <VerifyTrigger review={view} onOpen={setVerifying} />}
               onBack={onBack}
               onNext={goNext}
               rounds={view === null ? null : <RoundsControls review={view} act={act} onChain={openChain} />}
@@ -720,6 +723,13 @@ export function ReviewWorkspace({
           )}
         </div>
       </SidebarInset>
+      {view && verifying && <Verify api={api} review={view} initial={verifying} route={shown?.content.route}
+        onClose={() => setVerifying(null)} onRefresh={refreshView} onVisit={(b) => {
+          if (b.chain) openChain(b.item ?? null, b.chain);
+          else if (b.item) go(b.item);
+          else if (b.path) showView({ kind: "diff", path: b.path, item: null, thread: null });
+          else setStatus("review");
+        }} />}
       {view && <CatchUp groups={catchUp.groups} title={view.review.title} onClose={catchUp.close} onDismiss={catchUp.remove} />}
       {status && view && <ReviewStatus
         review={view}

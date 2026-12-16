@@ -50,6 +50,7 @@ export function ReviewBar({
   page,
   onOverview,
   onStatus,
+  verify,
   onBack,
   onNext,
   rounds,
@@ -64,6 +65,7 @@ export function ReviewBar({
   page: string | null;
   onOverview: () => void;
   onStatus: () => void;
+  verify?: ReactNode;
   /** Goes back to the page shown before, or null when there is none. */
   onBack: (() => void) | null;
   /** Null when nothing is left to review. */
@@ -131,6 +133,7 @@ export function ReviewBar({
             </span>
           </Hint>
         )}
+        {verify}
         <Button variant="ghost" onClick={onStatus} aria-label="Status" data-status-open><Activity aria-hidden /><span>Status</span></Button>
         {onNext === null ? (
           <BlockedHint label={NEXT_UNREVIEWED.none} side="left">
