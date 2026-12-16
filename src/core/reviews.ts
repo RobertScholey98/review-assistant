@@ -282,6 +282,7 @@ export class Reviews {
   readonly #log: (line: string) => void;
   readonly #listeners = new Set<(event: ReviewsEvent) => void>();
   readonly #pending = new Map<string, ReviewsEvent>();
+  readonly #readers = new Map<ReviewId, { active: number; version: number }>();
   readonly #live = new Map<ReviewId, { readonly at: number; readonly key: string; readonly value: Promise<Live> }>();
   readonly #contents = new Map<string, ItemContent<StoredImage>>();
   readonly #watched = new Map<ReviewId, number>();
@@ -488,6 +489,7 @@ export class Reviews {
 
   /** Listeners hear a review once per microtask, however many writes made it change. */
   #emit(event: ReviewsEvent): void {
+    if (event.kind === "review") this.#invalidateRead(event.review);
     const key = eventKey(event);
     if (this.#pending.size === 0) {
       queueMicrotask(() => {
@@ -501,6 +503,30 @@ export class Reviews {
   #changed(review: ReviewId): void {
     this.#emit({ kind: "review", review });
     this.#emit({ kind: "reviews" });
+  }
+
+  #invalidateRead(id: ReviewId) {
+    const readers = this.#readers.get(id);
+    if (readers) ++readers.version;
+  }
+
+  /** SQL reads on either side of an await can belong to different publications. Never hold
+   * a transaction open over Git or a provider call. Repeat a crossed read with fresh rows.
+   * A busy review must not spin forever or starve a writer on a different review. */
+  async #consistent<T>(id: ReviewId, read: () => Promise<Result<T>>): Promise<Result<T>> {
+    const readers = this.#readers.get(id) ?? { active: 0, version: 0 };
+    this.#readers.set(id, readers);
+    ++readers.active;
+    try {
+      for (let pass = 0; pass < 4; ++pass) {
+        const start = readers.version;
+        const result = await read();
+        if (readers.version === start) return result;
+      }
+      return fail("unavailable", "This review is still changing. Refresh to see the latest version.");
+    } finally {
+      if (!--readers.active) this.#readers.delete(id);
+    }
   }
 
   #at(): string {
@@ -828,7 +854,11 @@ export class Reviews {
     return origin ? { ...row, origin } : row;
   }
 
-  async view(id: ReviewId): Promise<Result<ReviewView>> {
+  view(id: ReviewId): Promise<Result<ReviewView>> {
+    return this.#consistent(id, () => this.#view(id));
+  }
+
+  async #view(id: ReviewId): Promise<Result<ReviewView>> {
     const found = this.#found(id);
     if (found === null) return this.#missing(id);
     const { review, project } = found;
@@ -984,7 +1014,11 @@ export class Reviews {
     });
   }
 
-  async item(id: ReviewId, itemId: ItemId): Promise<Result<ItemView>> {
+  item(id: ReviewId, itemId: ItemId): Promise<Result<ItemView>> {
+    return this.#consistent(id, () => this.#item(id, itemId));
+  }
+
+  async #item(id: ReviewId, itemId: ItemId): Promise<Result<ItemView>> {
     const found = this.#found(id);
     if (found === null) return this.#missing(id);
     const { review, project } = found;
@@ -1079,7 +1113,11 @@ export class Reviews {
     return ok({ folder, files });
   }
 
-  async diff(id: ReviewId, path: string, threadN: ThreadN | null, full = false, fresh = false): Promise<Result<FileDiff>> {
+  diff(id: ReviewId, path: string, threadN: ThreadN | null, full = false, fresh = false): Promise<Result<FileDiff>> {
+    return this.#consistent(id, () => this.#diff(id, path, threadN, full, fresh));
+  }
+
+  async #diff(id: ReviewId, path: string, threadN: ThreadN | null, full: boolean, fresh: boolean): Promise<Result<FileDiff>> {
     const found = this.#found(id);
     if (found === null) return this.#missing(id);
     const { review, project } = found;
@@ -1224,13 +1262,17 @@ export class Reviews {
     });
   }
 
-  async #completion(id: ReviewId): Promise<Result<Completion>> {
+  #completion(id: ReviewId): Promise<Result<Completion>> {
+    return this.#consistent(id, () => this.#readCompletion(id));
+  }
+
+  async #readCompletion(id: ReviewId): Promise<Result<Completion>> {
     const found = this.#found(id);
     if (!found) return this.#missing(id);
     const { review, project } = found;
     if (review.settledAt) return fail("invalid_action", SETTLED_REFUSAL);
     const live = await this.#liveOf(review, project, true);
-    const read = await this.view(id);
+    const read = await this.#view(id);
     if (!read.ok) return read;
     const view = read.data;
     const head = live.git.kind === "ok" ? live.git.tipSha : null;
@@ -2273,6 +2315,7 @@ export class Reviews {
       }
       this.#live.delete(id);
       this.#watched.delete(id);
+      this.#invalidateRead(id);
       this.#signatures.delete(id);
       for (const key of [...this.#contents.keys()]) if (key.startsWith(`${id}\0`)) this.#contents.delete(key);
       this.#emit({ kind: "reviews" });
@@ -2575,7 +2618,9 @@ export class Reviews {
     const changed: ItemId[] = [];
     const restamped: { item: ItemId; n: number; rev: string }[] = [];
     let unchanged = 0;
-    const guide = copy.guide ?? this.#store.local<ReviewGuide>(id, "settings", "guide");
+    const lastGuide = this.#store.local<ReviewGuide>(id, "settings", "guide");
+    const guide = copy.guide ?? lastGuide;
+    const guideChanged = copy.guide !== null && JSON.stringify(lastGuide) !== JSON.stringify(copy.guide);
     const guideChecks = guide ? guideIssues(guide, new Set([...byId.keys(), ...inCopy]), new Set([
       ...live.tipBlobs?.keys() ?? [], ...live.files.flatMap(f => f.from ? [f.from, f.path] : [f.path]),
     ])) : [];
@@ -2673,7 +2718,7 @@ export class Reviews {
       // An earlier version's Update all started such a thread to rewrite its item, and nobody reads it, so the commit that writes the item is its end.
       if (settles) this.#store.updateThread(id, thread.n, { state: "closed", closedAt: at });
     });
-    if (created.length > 0 || changed.length > 0 || chapters || path || pr || restamped.length > 0 || reorder || settles) this.#changed(id);
+    if (created.length > 0 || changed.length > 0 || chapters || path || pr || guideChanged || restamped.length > 0 || reorder || settles) this.#changed(id);
     // The author of a sync round learns what is left, so it knows when to stop. The tip's reading from before the write still holds.
     if (owes?.sync !== true) return ok(result);
     return ok({ ...result, sync: await this.#syncWork(id, project, live, this.#items(id)) });

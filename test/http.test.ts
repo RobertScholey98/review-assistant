@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Git, type Repo, type Worktree } from "../src/core/git";
+import { Coverage } from "../src/core/coverage";
 import { cliPath, dbFile, readApi } from "../src/server/appData";
 import type { OpenEditor } from "../src/server/editor";
 import { startServer, type RunningServer } from "../src/server/index";
@@ -7142,6 +7143,39 @@ describe("a thread T3 gave a worktree it did not ask for", () => {
 
 describe("versioned review decisions", () => {
   const path = "src/app.ts";
+
+  it("publishes the guide and items together even when coverage started on an empty review", async () => {
+    const ctx = await setup();
+    const made = await good(agent<NewReviewResult>(ctx, "POST", "/v1/agent/reviews", { title: "Opening", base: "main", tip: "feature", thread: null, path: ctx.repo.root }));
+    const id = made.review.id;
+    let release!: () => void, started!: () => void;
+    const held = new Promise<void>(done => { release = done; });
+    const reading = new Promise<void>(done => { started = done; });
+    const files = Coverage.prototype.files;
+    const spy = vi.spyOn(Coverage.prototype, "files").mockImplementationOnce(async function(this: Coverage, ...args) {
+      started();
+      await held;
+      return files.apply(this, args);
+    });
+    const pending = view(ctx, id);
+    try {
+      await reading;
+      await good(agent<CommitResult>(ctx, "POST", "/v1/agent/reviews/" + id + "/commit", {
+        thread: null, files: {
+          "review.json": manifest(id, undefined, ["app-constants"], { guide: { purpose: "Review the new constants" } }),
+          "items/app-constants/item.json": itemJson(CONSTANTS),
+        },
+      }));
+    } finally {
+      release();
+      spy.mockRestore();
+    }
+    const published = await pending;
+    expect(published.guide?.purpose).toBe("Review the new constants");
+    expect(published.items.map(i => i.id)).toEqual(["app-constants"]);
+    expect(published.chapters[0]?.ready).toBe(true);
+    expect(published.files.find(f => f.path === path)?.items).toEqual(["app-constants"]);
+  });
 
   it("identifies the actual Git objects behind a binary addition and a pure rename", async () => {
     const ctx = await setup();
