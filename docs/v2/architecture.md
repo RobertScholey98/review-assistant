@@ -1,0 +1,55 @@
+# Runtime and review integrity
+
+## Ownership
+
+Keep the Electron app and repository. Extract a one-time copy of the required T3 backend and selected UI primitives, retaining source provenance and licences. No upstream synchronisation workflow. The project owns future SDK, protocol, security and migration work.
+
+| Layer | Owns | Must not assume |
+| --- | --- | --- |
+| Desktop and CLI | Private runtime lifetime, trusted selection of project and revision, workspace restoration | A T3 desktop installation, author credentials or a live originating session |
+| Review service | Review IDs, changes, decisions, provenance, discussions, planning, approval history and coordination | A long-lived model context or one session per comment |
+| Execution runtime | Provider drivers, sessions, tool permissions, cancellation, streams, tasks, checkpoints and recovery | Whether a code change satisfies a review or a PR can be published |
+| Renderer | Reading, navigation, contextual actions and explicit user consent | Access to provider credentials, agent control tokens or raw SQL |
+
+Start with Codex and Claude. Select providers by capability and role. Keep model-specific settings behind drivers. Preserve a lightweight text role for prompts and short copy. Source control adapters are a separate concern from model providers.
+
+## Investigation of the existing code
+
+- The current service stores projects, items, chains and rounds in SQLite. The CLI and UI share the service, but the external author creation route binds the caller as writer. The handoff must go through the independent writer route. Validate project/ref scope before allocating a run.
+- The existing bridge starts, inspects, sends and polls. It cannot represent streamed text, approval prompts, cancellation or child activity. Use it as a transitional client. The server contracts expose command dispatch, thread and shell streams, output and turn diffs. Persist event cursors and stable job identifiers before making these the only route.
+- The T3 orchestration layer also depends on persistence, project registration, workspaces, adapters, policy and MCP services. Copying only the orchestration directory misses actual delegation, provider setup and restart recovery. Keep upstream source separate from handwritten review policy. Remove unnecessary services from composition before exposing the runtime generally.
+- The legacy Git reader is read-only and compares commits. A running checkout can contain additional edits. Distinguish the recorded comparison from uncommitted content. An editor save must never pass off another person's changes as the assistant's.
+- The old home, CLI, database and installed skills must remain recoverable. During development, use a separate home and an explicit opt-in. Do not silently redirect an existing thread ID to a different backend.
+
+## Runtime boundary
+
+A private process serves one Review Assistant home on loopback. Give it a dedicated data directory, project registry, state file and logs. Ignore inherited T3 connection settings. Ensure readiness refers to the child actually launched. Avoid duplicate starts on simultaneous requests. If startup fails, show an actionable failure and allow a new attempt. Never fall back to the author's live T3. Stop only owned processes. No automatic updates of the upstream client or unsolicited publication.
+
+Keep arbitrary commands out of renderer input. Use typed operations, bounded output and explicit permission handling. Untrusted evidence, repository content, PR descriptions and author handoff text cannot authorise code changes or override scope. Any read-only interaction must remain read-only through tool calls and delegation.
+
+## Coordinator and change journal
+
+Give each review a consistent point of contact. A new session reconstructs relevant decisions from durable records. Keep the original request, cited revision and location, batch, work item, dependencies, assignments, tool approvals, attempts, test results and replies linked. Distinguish assignment completion, reviewer acceptance and external publication. Derive Messages and Status from these records.
+
+1. Snapshot pending requests transactionally. Later comments stay pending. Detect duplicates, conflicting requests and overlap with work already in flight. Keep every request identifiable even when combined.
+2. Group by behaviour and shared implementation. Investigations can run in parallel. Initially allow one writer per checkout, including editor writes. Enforce this in the app. Isolated worktrees are an exception for a deliberate reason.
+3. Record the head and file versions at assignment. Before writing, compare against current content. Supply intervening changes with who, why and which request. Reassess obsolete or conflicting work. Stop for unaccounted edits. Never overwrite a user's work.
+4. Verify combined changes, preserve the commit and per-file delta and respond in the original discussions. Show failures honestly. If a commit succeeded but a response was interrupted, reconcile from the journal before attempting another write.
+5. Reconcile changes from agents, user edits and the remote author. Provide the cumulative delta from the approved version and links to individual changes. Support safe reverts that account for later dependent edits.
+
+## Approval rules
+
+Use file identity, base and tip content, explicit changed ranges and reviewed evidence. Never treat a bare line number or a file mention as approval. Retain an old decision as history after invalidation. Re-anchor only when the match is unambiguous.
+
+| Event | Required result |
+| --- | --- |
+| Approve a block | Cover that range on this revision |
+| Approve a file | Cover every change in it. Keep unconsidered behaviours open |
+| Approve an item | Approve the behaviour and all verified implementation ranges. Resolve answered questions only |
+| All ranges covered | Mark the file complete. Retain any independent item decisions |
+| File edits, including manual saves | Revoke file approval. Reopen directly affected blocks and items. Preserve demonstrably unchanged blocks |
+| Indirect dependency changes | Group possible impact by reason, let the reviewer reopen selected consumers. Do not invalidate unchanged consumers automatically |
+| Ambiguous mapping, new file or deletion | Keep an explicit coverage gap until checked |
+| Tests ran on an earlier revision | Expose stale results and withhold ready status |
+
+A useful fixture is a file with five changes. Item A owns three, D owns one, the fifth is unexplained. Approving A and D must leave one gap. Conversely, approving the file first must leave both behaviours open. Include renames, deletions, same-line overlaps, binary files and changed bases in tests.
