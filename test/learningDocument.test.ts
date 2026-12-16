@@ -1,8 +1,8 @@
 import { homedir } from "node:os";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
-import { fingerprint } from "../src/core/git";
+import { afterAll, describe, expect, it, vi } from "vitest";
+import { fingerprint, Git } from "../src/core/git";
 import { nearQuotes } from "../src/core/learning/document";
 import type { LearnAction, LearnDocument, LearnN, LearnStart, PassageId } from "../src/core/learning/types";
 import type { ChainAnchor, DiveN, ReviewId, ThreadId } from "../src/core/types";
@@ -88,6 +88,33 @@ describe("opening Learn on a selection", () => {
     await act(r, n, { kind: "ask", text: "More?" });
     for (const secret of [NOTE, r.repo.root, homedir(), "secret-project", r.id, "/private/", "review context"]) expect(r.provider.words()).not.toContain(secret);
     expect(r.bridge.started.length).toBe(3);
+  });
+});
+
+describe("an answer that can't be checked yet", () => {
+  it("is kept and checked again when git answers, and is given up only after it has had time to", async () => {
+    const r = await rig();
+    const blobs = Git.prototype.blobs;
+    const n = await open(r);
+    await act(r, n, { kind: "ask", text: "" });
+    const broken = vi.spyOn(Git.prototype, "blobs").mockRejectedValue(new Error("index.lock"));
+    try {
+      r.provider.say(r.provider.session().thread, JSON.stringify(FIRST));
+      await r.polls(2);
+      expect(r.learn.view(r.review(), n, null)?.questions[0]?.state.kind).toBe("working");
+      broken.mockImplementation(blobs);
+      await r.polls();
+      expect((await view(r, n)).questions[0]?.state).toEqual({ kind: "done", revision: 1 });
+      const started = r.bridge.started.length;
+      await act(r, n, { kind: "ask", text: "More?" });
+      broken.mockRejectedValue(new Error("gone"));
+      r.provider.say(r.provider.session().thread, JSON.stringify({ edits: [{ op: "append", with: { text: "More." } }] }));
+      await r.polls(12);
+      expect(r.learn.view(r.review(), n, null)).toMatchObject({ questions: [{}, { state: { kind: "failed" } }], current: { n: 1 } });
+      expect(r.bridge.started.length).toBe(started + 1);
+    } finally {
+      broken.mockRestore();
+    }
   });
 });
 

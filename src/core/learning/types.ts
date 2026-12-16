@@ -87,6 +87,9 @@ export type PrivateSessions = {
   readonly source?: (request: SourceRequest) => Promise<Result<Source>>;
 };
 
+/** A reply that asks the reviewer to decide, and waits for them. `question` is the Ask it came from and `reply` its own seq. */
+export type Clarification = { readonly question: number; readonly reply: number };
+
 // ---- where words were selected ----
 
 /** The exact words the user selected and the commits they were looking at. */
