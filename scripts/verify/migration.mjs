@@ -294,6 +294,13 @@ async function readReview(ui, id) {
   await wait('[data-current=true][data-progress-state=held]');
   check("The guide distinguishes approval, reading and parking", await find("[data-progress-state]").evaluateAll((steps) =>
     steps.slice(0, 3).map((step) => step.dataset.progressState)), ["done", "read", "held"]);
+  const swatches = await find("[data-progress-state]").evaluateAll(steps => steps.slice(0, 3).map(step => {
+    const b = step.getBoundingClientRect();
+    const css = getComputedStyle(step);
+    return { width: b.width, height: b.height, color: css.backgroundColor, shadow: css.boxShadow };
+  }));
+  check("Approval, reading and parking marks have distinct visible fills at migration scale", swatches.every(s => s.width >= 2 && s.height >= 3 && s.shadow === "none") &&
+    new Set(swatches.map(s => s.color)).size === 3);
   stage = "Open a checkpoint at the chapter boundary";
   await click("[data-next]");
   await contains("[data-review-status]", "Reading checkpoint");
@@ -376,6 +383,13 @@ async function readReview(ui, id) {
   await click("[data-page-back]");
   await item(first);
   await pinned(first);
+  await page.waitForFunction(() => {
+    const row = document.querySelector("[data-item-row][aria-current=true]");
+    if (!row) return false;
+    const b = row.getBoundingClientRect();
+    return [b.top + 2, b.bottom - 2].every(y => row.contains(document.elementFromPoint(b.left + b.width / 2, y)));
+  }, null, { timeout: 5000 });
+  check("The current row clears the sticky chapter heading on Back", true);
   check("Restored Back history returns to the first caller with its source", await find('[data-current=true][data-progress-state=read]').isVisible());
 }
 

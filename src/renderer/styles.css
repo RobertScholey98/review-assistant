@@ -452,6 +452,18 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
   &[data-progress-state="held"] { background: var(--warning); }
   &[data-current="true"] { height: 9px; min-width: 5px; outline: 1px solid var(--accent); outline-offset: 1px; }
 }
+/* Several short rows leave room for an actual mark and a visible current position on a large review. */
+.guide-grid {
+  display: grid;
+  row-gap: 2px;
+  & .guide-step {
+    height: 4px;
+    min-width: 0;
+    border-radius: 0;
+    box-shadow: none;
+    &[data-current="true"] { position: relative; outline: 2px solid var(--accent); outline-offset: 0; }
+  }
+}
 [data-viewer-body] { container-type: inline-size; }
 [data-full-file] { font-size: 0.8125rem; }
 [data-full-file] [data-diff="unified"] { font-size: 0.8125rem; line-height: 1.75; }

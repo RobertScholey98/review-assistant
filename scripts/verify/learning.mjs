@@ -187,7 +187,7 @@ async function learn() {
   await click("[data-status-open]");
   const parked = find("[data-review-status] button").filter({ hasText: note });
   await parked.waitFor();
-  check("Review status keeps the item parked with its personal note", await parked.locator('[aria-label="Parked"]').count(), 1);
+  check("Review status keeps the item parked with its personal note", await parked.getByText(/Parked\s*Private note/).isVisible(), true);
   await shot("parked", "The parked item, selected passage and saved reminder after reload");
   await parked.click();
   await hidden("[data-review-status]");

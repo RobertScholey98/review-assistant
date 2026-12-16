@@ -204,7 +204,7 @@ export function RoundsControls({ review, act, onChain, api, onRefresh }: { revie
           {label}
         </Button>
       ) : (
-        <BlockedHint label={blocked} side="bottom" data-send-blocked>
+        <BlockedHint label={blocked} side="left" data-send-blocked>
           <Button variant="accent" disabled data-send-changes>
             {label}
           </Button>

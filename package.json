@@ -24,6 +24,8 @@
     "verify:private": "esbuild scripts/verify/private-runtime.ts --platform=node --bundle --format=esm --outfile=dist/verify-private.mjs && node dist/verify-private.mjs",
     "verify:1": "node scripts/verify/1-cli.mjs",
     "verify:2": "node scripts/verify/2-window.mjs",
+    "verify:migration": "node scripts/verify/migration.mjs",
+    "verify:learning": "node scripts/verify/learning.mjs",
     "verify:verification": "node scripts/verify/verification.mjs",
     "verify:inspection": "node scripts/verify/inspection.mjs",
     "verify:workspace": "node scripts/verify/workspace.mjs",

@@ -393,7 +393,7 @@ export function ReviewPanel({
                                 size="tall"
                                 isActive={item.id === current}
                                 aria-current={item.id === current ? "true" : undefined}
-                                className="w-full"
+                                className="w-full scroll-mt-10 scroll-mb-1"
                                 onClick={() => onItem(item.id)}
                                 data-item-row={item.id}
                                 data-status={item.status}
@@ -424,7 +424,11 @@ export function ReviewPanel({
       {review && review.items.length > 0 && (
         <div className="grid shrink-0 gap-2 px-4 py-3 text-xs" data-guide-progress>
           <span className="flex justify-between">Approved <strong className="tabular-nums">{review.tally.approved} / {review.items.length}</strong></span>
-          <div className="flex h-3 items-center overflow-hidden" aria-hidden>
+          <div className={review.items.length <= 44 ? "flex h-3 items-center" : "guide-grid"}
+            style={review.items.length <= 44 ? undefined : {
+              gridTemplateColumns: "repeat(" + Math.ceil(review.items.length / Math.min(6, Math.ceil(review.items.length / 56))) + ", minmax(0, 1fr))",
+            }}
+            aria-hidden>
             {groups.flatMap((g) => g.items).map((item) => (
               <span key={item.id} className="guide-step" data-current={item.id === current} data-progress-state={parked.has(item.id) ? "held" : item.approval.state === "approved" ? "done" : read.has(item.id) ? "read" : "todo"} />
             ))}
