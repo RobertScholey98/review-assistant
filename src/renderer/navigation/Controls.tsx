@@ -1,0 +1,157 @@
+import { ArrowRight, Bell, Check, ChevronDown, House, Settings, X } from "lucide-react";
+import { createContext, useContext, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Popover, PopoverContent, PopoverHeader, PopoverTrigger } from "@/components/ui/popover";
+import { Hint } from "@/components/ui/tooltip";
+import { Truncate } from "@/components/ui/truncate";
+import type { ReviewId, ReviewListing } from "../../core/types";
+import { arrowFocus } from "../arrowFocus";
+import type { Group, Target } from "./notifications";
+import type { Notifications } from "./useNotifications";
+import "./titlebar.css";
+
+type Controls = {
+  current: ReviewId | null;
+  reviews: readonly ReviewListing[] | null;
+  onHome: () => void;
+  onSettings: () => void;
+  onReview: (id: ReviewId, target?: Target) => void;
+  news: Notifications;
+};
+
+export const WindowControls = createContext<Controls | null>(null);
+
+export function ReviewSwitcher() {
+  const controls = useContext(WindowControls);
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const input = useRef<HTMLInputElement>(null);
+  if (!controls) return null;
+  const { current, reviews, onReview, onHome, onSettings } = controls;
+  const matches = (reviews ?? []).filter((r) =>
+    [r.title, r.projectName, r.tip, r.base].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
+  const visit = (action: () => void) => {
+    setOpen(false);
+    action();
+  };
+  return (
+    <Popover open={open} onOpenChange={(next) => { setOpen(next); if (next) setQuery(""); }}>
+      <Hint label="Switch reviews" side="right">
+        <PopoverTrigger render={
+          <Button variant="ghost" size={current ? "icon-xs" : "default"} aria-label="Switch reviews" data-review-switcher>
+            {!current && "Reviews"}<ChevronDown aria-hidden />
+          </Button>
+        } />
+      </Hint>
+      <PopoverContent size="md" align="start" initialFocus={input} data-review-picker onKeyDown={(event) => arrowFocus(event, "input, button")}>
+        <PopoverHeader heading="Switch reviews" />
+        <Input type="search" ref={input} aria-label="Search reviews" placeholder="Search by review, project or branch" value={query}
+          onChange={(event) => setQuery(event.currentTarget.value)}
+          onKeyDown={(event) => {
+            const first = matches[0];
+            if (first && event.key === "Enter" && !event.nativeEvent.isComposing) visit(() => onReview(first.id));
+          }} />
+        <div className="grid max-h-picker min-h-0 gap-0.5 overflow-y-auto p-1">
+          {matches.map((review) => (
+            <button key={review.id} type="button" aria-current={review.id === current || undefined} data-switch-review={review.id}
+              onClick={() => visit(() => onReview(review.id))}
+              className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring">
+              <span className="grid min-w-0 flex-1 gap-0.5">
+                <Truncate className="font-medium">{review.title}</Truncate>
+                <Truncate className="text-xs text-fg-muted">{review.projectName + " · " + review.tip}</Truncate>
+              </span>
+              {review.settledAt !== null && <span className="text-xs text-fg-muted">Settled</span>}
+              {review.id === current && <Check aria-hidden className="size-4 text-accent" />}
+            </button>
+          ))}
+          {!matches.length && <p className="p-2 text-fg-muted">{reviews === null ? "Loading reviews…" : "No matching reviews"}</p>}
+        </div>
+        <div className="flex items-center justify-between border-t border-border pt-2">
+          <Button variant="ghost" onClick={() => visit(onHome)}><House aria-hidden />Home</Button>
+          <Button variant="ghost" onClick={() => visit(onSettings)}><Settings aria-hidden />Settings</Button>
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function Updates({ groups, onVisit, onDismiss }: { groups: Group[]; onVisit: (target: Target) => void; onDismiss: (group: Group) => void }) {
+  return (
+    <ul className="grid min-w-0 gap-1">
+      {groups.map((group) => (
+        <li key={group.kind} className="flex min-w-0 items-start gap-1" data-notification={group.kind}>
+          <button type="button" className="flex min-w-0 flex-1 items-center gap-2 rounded-md p-2 text-left outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={() => onVisit(group.target)} data-notification-open>
+            <span className="grid min-w-0 flex-1 gap-0.5 wrap-anywhere">
+              <span className="font-medium">{group.title}</span>
+              <span className="line-clamp-2 text-xs text-fg-muted">{group.detail}</span>
+            </span>
+            <ArrowRight aria-hidden className="size-3.5 shrink-0 text-fg-muted" />
+          </button>
+          <Hint label="Dismiss notification" side="left">
+            <Button variant="ghost" size="icon-xs" className="mt-1.5" aria-label={`Dismiss ${group.title}`} onClick={() => onDismiss(group)} data-notification-dismiss>
+              <X aria-hidden />
+            </Button>
+          </Hint>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function GlobalActions() {
+  const controls = useContext(WindowControls);
+  if (!controls) return null;
+  const { news, onReview, onHome, onSettings } = controls;
+  const count = news.inbox.reduce((n, row) => n + row.groups.length, 0);
+  return (
+    <div className="ml-auto flex shrink-0 items-center gap-0.5" data-global-actions>
+      {controls.current && <Hint label="Home" side="left">
+        <Button variant="ghost" size="icon-xs" aria-label="Home" onClick={onHome} data-title-home><House aria-hidden /></Button>
+      </Hint>}
+      <Popover open={news.open} onOpenChange={news.show}>
+        <Hint label="Notifications" side="left">
+          <PopoverTrigger render={<Button variant="ghost" size="icon-xs" aria-label={count ? `Notifications, ${count} updates` : "Notifications"} data-notifications>
+            <Bell aria-hidden />
+            {count > 0 && <span aria-hidden className="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-accent" />}
+          </Button>} />
+        </Hint>
+        <PopoverContent size="md" align="end" data-notification-list>
+          <PopoverHeader heading="Notifications" description="Dismissing an update leaves the work open." />
+          {news.inbox.map(({ review, groups }) => (
+            <section key={review.id} className="grid min-w-0 gap-1 border-t border-border pt-3" data-notification-review={review.id}>
+              <h3 className="min-w-0 px-2 text-xs font-semibold text-fg-muted"><Truncate>{review.projectName + " · " + review.title}</Truncate></h3>
+              <Updates groups={groups} onVisit={(target) => { news.show(false); onReview(review.id, target); }} onDismiss={(group) => news.dismiss(review.id, group)} />
+            </section>
+          ))}
+          {news.failed && <p role="alert" className="text-xs text-warning">Some reviews couldn’t be checked. Reopen notifications to retry.</p>}
+          {(news.pending || !count && !news.failed) && <p role="status" className="p-2 text-fg-muted">{news.pending ? "Checking reviews…" : "You’re all caught up."}</p>}
+        </PopoverContent>
+      </Popover>
+      <Hint label="Settings" side="left">
+        <Button variant="ghost" size="icon-xs" aria-label="Open settings" onClick={onSettings} data-title-settings><Settings aria-hidden /></Button>
+      </Hint>
+    </div>
+  );
+}
+
+export function CatchUp({ groups, title, onClose, onDismiss }: { groups: Group[]; title: string; onClose: () => void; onDismiss: (group: Group) => void }) {
+  const controls = useContext(WindowControls);
+  if (!controls?.current || !groups.length) return null;
+  const { current, onReview, news } = controls;
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent size="confirm" data-catch-up>
+        <DialogHeader heading="While you were away" />
+        <DialogBody>
+          <DialogDescription className="text-fg-muted wrap-anywhere">{title}</DialogDescription>
+          <Updates groups={groups} onVisit={(target) => { onClose(); onReview(current, target); }}
+            onDismiss={(group) => { news.dismiss(current, group); onDismiss(group); }} />
+        </DialogBody>
+        <DialogFooter><Button variant="outline" onClick={onClose}>Resume reading</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
