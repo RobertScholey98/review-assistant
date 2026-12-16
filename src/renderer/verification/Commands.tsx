@@ -1,10 +1,13 @@
 import { Check, CircleAlert, Pause, Play, RotateCw, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import type { RunPlan, ServiceView, TestStanding, VerificationAction, VerificationView } from "../../core/verification/types";
-import { RouteLink } from "./RouteLink";
+import type { Blocker, RunPlan, ServiceView, VerificationAction, VerificationView } from "../../core/verification/types";
+import { staleWords } from "../../core/verification/readiness";
+import { RouteChecks } from "./RouteLink";
+import { selectedTest, testLabel } from "./status";
 
 const short = (sha: string) => sha.slice(0, 8);
 type Execute = (action: VerificationAction) => void;
@@ -17,14 +20,14 @@ function Command({ plan }: { plan: RunPlan }) {
       )}
       <ol className="grid gap-1.5 border-l-2 border-border-strong pl-3">
         {plan.steps.map((s) => (
-          <li className="grid gap-1" key={s.name}>
-            <span className="text-xs text-fg-muted">{s.name}</span>
+          <li className="grid min-w-0 gap-0.5" key={s.name}>
+            <span className="text-xs text-fg-muted wrap-anywhere">{s.name}</span>
             <span className="font-mono text-sm whitespace-pre-wrap wrap-anywhere">{s.command}</span>
           </li>
         ))}
       </ol>
       <details className="text-xs text-fg-muted">
-        <summary className="cursor-pointer">Folder and environment</summary>
+        <summary className="cursor-pointer focus-visible:outline-2 focus-visible:outline-ring">Folder and environment</summary>
         <div className="mt-2 grid gap-1">
           <p className="font-mono wrap-anywhere">{plan.folder}</p>
           <p>Runs these commands directly in your shell. Only run scripts from a project you trust.</p>
@@ -55,77 +58,130 @@ function Log({ text, active }: { text: string; active: boolean }) {
   );
 }
 
-const testLabel = (t: TestStanding) => {
-  if (!t.run) return "Not run";
-  if (t.stale.length) return "Out of date";
-  return { running: "Running", passed: "Passed", failed: "Failed", empty: "No tests found",
-    stopped: "Stopped", interrupted: "Interrupted", timed_out: "Timed out" }[t.run.outcome];
-};
+type CommandProps = { data: VerificationView; busy: boolean; execute: Execute };
 
-export function TestCommands({ data, busy, execute }: { data: VerificationView; busy: boolean; execute: Execute }) {
-  const [selected, set] = useState<string>();
-  const test = data.tests.find((t) => t.plan === selected) ?? data.tests.find((t) => t.run?.outcome === "running")
-    ?? data.tests.find((t) => t.required) ?? data.tests[0];
-  if (!test) return <p className="text-fg-muted">{data.planProblem ?? "This project has no recognised test command. Add a test script to package.json."}</p>;
+export function TestCommands({ data, busy, execute, initial, blockers }: CommandProps & { initial?: string; blockers: readonly Blocker[] }) {
+  const [selected, set] = useState(() => selectedTest(data.tests, initial)?.plan);
+  const test = selectedTest(data.tests, selected);
+  const chosen = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    // A Finish blocker replaces the focused button with a new panel.
+    if (initial) chosen.current?.focus();
+  }, [initial]);
+  useEffect(() => {
+    chosen.current?.scrollIntoView({ block: "nearest" });
+  }, [test?.plan]);
+  const unknown = data.checkout.kind !== "ok" || data.planProblem !== null;
+  if (!test) return <p className="text-fg-muted" data-test-state={unknown ? "Unknown" : "Missing"}>
+    {data.planProblem ?? (unknown ? "Test status unknown." : "No known test command. Add a test script to package.json.")}
+  </p>;
   const plan = data.plans.find((p) => p.purpose === "test" && p.id === test.plan);
-  const run = test.run;
+  const { run, failure } = test;
   const running = run?.outcome === "running";
-  const stale = test.stale.length > 0;
-  const current = testLabel(test);
-  const passed = current === "Passed";
-  const another = data.tests.some((t) => t.run?.outcome === "running" && t !== test);
+  const current = testLabel(test, data);
+  const another = data.tests.find((t) => t.run?.outcome === "running" && t !== test);
+  const unavailable = blockers.find((b) => b.code === "tests_missing" && !b.plan);
+  const canChoose = !busy && !data.checkout.reason && !unknown;
   return (
     <>
-      <section className="grid gap-2">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h3 className="text-lg font-semibold">{test.required ? "Required tests" : "Other tests"}</h3>
-          {data.tests.length > 1 && (
-            <Select value={test.plan} items={data.tests.map((t) => ({ label: t.plan, value: t.plan }))} onValueChange={(p) => set(p ?? undefined)}>
-              <SelectTrigger aria-label="Test command"><SelectValue /></SelectTrigger>
-              <SelectContent>{data.tests.map((t) => <SelectItem value={t.plan} key={t.plan}>{t.plan} · {testLabel(t)}</SelectItem>)}</SelectContent>
-            </Select>
+      <section className="grid min-w-0 gap-1.5">
+        <div className="flex flex-wrap items-baseline justify-between gap-1">
+          <h3 className="font-semibold">Required suites</h3>
+          <span className="text-xs text-fg-muted">Select suites to require. Run each separately.</span>
+        </div>
+        {unavailable && <p className="text-warning">{unavailable.message}</p>}
+        <ul aria-label="Test suites" className="max-h-menu overflow-y-auto">
+          {data.tests.map((t) => {
+            const primary = t.requiredBy === "project";
+            const label = testLabel(t, data);
+            return (
+              <li key={t.plan} className="flex min-w-0 items-center gap-3 rounded-md px-3 data-current:bg-selected" data-current={t === test || undefined}>
+                <Checkbox checked={t.required} data-require-tests={t.plan} aria-label={"Require " + t.plan + (primary ? " (project default)" : "")}
+                  disabled={!canChoose || primary || !t.offered}
+                  onCheckedChange={(required) => {
+                    set(t.plan);
+                    execute({ kind: "require_tests", plan: t.plan, required });
+                  }} />
+                <Button variant="ghost" size="choice" className="min-w-0 flex-1" aria-pressed={t === test} data-select-tests={t.plan}
+                  ref={t === test ? chosen : undefined} onClick={() => set(t.plan)}>
+                  <span className="min-w-0 flex-1 font-mono wrap-anywhere">{t.plan}</span>
+                  {primary && <span className="text-xs text-fg-muted">Project default</span>}
+                  <span className={t.failure ? "text-danger" : "text-xs"}>{t.failure && label !== "Failed" && label !== "Timed out" ? "Unresolved failure · " : ""}{label}</span>
+                </Button>
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+      <section className="grid min-w-0 gap-2 border-t border-border pt-3" data-test-plan={test.plan}>
+        {plan ? <Command plan={plan} /> : <>
+          <p className="wrap-anywhere">{test.plan} · {unknown ? "The command can’t be checked." : "The project no longer offers this suite."}</p>
+          {!unknown && (test.required || failure) && <>
+            <p className="text-fg-muted">Restore the script to rerun it, or release this suite{failure && " and set aside its failure"} for this review.</p>
+            <Button className="justify-self-start" disabled={!canChoose || running} data-release-tests={test.plan}
+              onClick={() => execute({ kind: "require_tests", plan: test.plan, required: false })}>Release removed suite</Button>
+          </>}
+        </>}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="grid gap-0.5" role="status" data-test-state={current}>
+            <span className="flex items-center gap-1.5 font-medium">
+              {running ? <Spinner /> : current === "Passed" ? <Check className="size-4 text-success" aria-hidden /> : run ? <CircleAlert className="size-4 text-warning" aria-hidden /> : <Pause className="size-4 text-fg-muted" aria-hidden />}
+              {current}
+              {run && <span className="font-mono text-xs text-fg-muted">{short(run.revision.head)}</span>}
+            </span>
+            {run && !running && <span className="text-xs text-fg-muted">{new Date(run.finishedAt ?? run.startedAt).toLocaleString()}</span>}
+          </div>
+          {running ? (
+            <Button disabled={busy} data-stop-tests onClick={() => execute({ kind: "stop_tests", run: run.id })}><Square aria-hidden />Stop tests</Button>
+          ) : plan && (
+            <Button key={plan.token} variant="accent" disabled={!plan.token || busy || !!another} data-run-tests onClick={() => plan.token && execute({ kind: "run_tests", plan: plan.id, token: plan.token })}>
+              <Play aria-hidden />{run ? "Rerun tests" : "Run tests"}
+            </Button>
           )}
         </div>
-        {plan ? <Command plan={plan} /> : <p>The project no longer offers this command.</p>}
+        {another && <p className="text-fg-muted wrap-anywhere">Wait for {another.plan} to finish or select it to stop the run.</p>}
+        {!!test.stale.length && run && !unknown && <p className="text-warning">This run used {staleWords(test.stale)}.{plan && " Rerun for the current revision."}</p>}
+        {current === "Local pass" && <p className="text-warning">This pass includes uncommitted files. Rerun on the clean commit for approval.</p>}
+        {run?.detail && <p className="wrap-anywhere">{run.detail}</p>}
+        {failure && <p className="text-danger wrap-anywhere" data-test-failure>
+          {(failure.run !== run?.id || current === "Out of date" || !plan) && <>
+            {failure.outcome === "failed" ? "Failed" : "Timed out"} on {short(failure.head)}. {failure.run !== run?.id && failure.detail}{" "}
+          </>}
+          {plan ? "A clean pass is still needed, even if this suite is optional." : "The failure is unresolved."}
+        </p>}
       </section>
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
-        <div className="grid gap-1" role="status" data-test-state={current}>
-          <span className="flex items-center gap-1.5 font-medium">
-            {running ? <Spinner /> : passed ? <Check className="size-4 text-success" aria-hidden /> : run ? <CircleAlert className="size-4 text-warning" aria-hidden /> : <Pause className="size-4 text-fg-muted" aria-hidden />}
-            {current}
-            {run && <span className="font-mono text-xs text-fg-muted">{short(run.revision.head)}</span>}
-          </span>
-          {run && !running && <span className="text-xs text-fg-muted">{new Date(run.finishedAt ?? run.startedAt).toLocaleString()}</span>}
-        </div>
-        {running ? (
-          <Button variant="outline" disabled={busy} data-stop-tests onClick={() => execute({ kind: "stop_tests", run: run.id })}><Square aria-hidden />Stop tests</Button>
-        ) : plan && (
-          <Button variant="accent" disabled={!plan.token || busy || another} data-run-tests onClick={() => plan.token && execute({ kind: "run_tests", plan: plan.id, token: plan.token })}>
-            <Play aria-hidden />{run ? "Rerun tests" : "Run tests"}
-          </Button>
-        )}
-      </div>
-      {another && <p className="text-fg-muted">Another test command is running.</p>}
-      {stale && <p role="status" className="text-warning">These results were recorded {test.stale.includes("commit") ? "on another commit" : "with different files or settings"}. Rerun tests for this revision.</p>}
-      {run?.detail && <p className="wrap-anywhere">{run.detail}</p>}
       {run && <Log key={run.id} text={run.log} active={running} />}
     </>
   );
 }
 
-function serviceLabel(service: ServiceView | null) {
-  const phase = service?.state.kind;
-  return phase ? { starting: "Starting…", ready: "Running", stopped: "Stopped", stopping: "Stopping…", failed: "Failed to run" }[phase] : "Ready to start";
+function ServiceHealth({ service }: { service: ServiceView }) {
+  const { state, earlierFailure: earlier, problems, cause } = service;
+  return (
+    <>
+      {state.kind === "failed" && <p data-service-problem="failed" role="alert" className="text-danger wrap-anywhere">{state.reason}</p>}
+      {problems.filter((p) => p.code !== "route" && !(p.code === "failed" && state.kind === "failed")).map((p) => (
+        <p key={p.code} data-service-problem={p.code} role="status" className="text-warning wrap-anywhere">{p.message}</p>
+      ))}
+      {cause && !problems.some((p) => state.kind === "starting" && p.code === "failed" && p.message.includes(cause)) && <p className="wrap-anywhere" data-service-cause><strong>First error</strong> <span className="font-mono">{cause}</span></p>}
+      {earlier && <div className="grid gap-1 border-l-2 border-warning pl-3 text-sm wrap-anywhere" data-earlier-failure>
+        <h4 className="font-medium">Earlier failure on {short(earlier.head)} · {new Date(earlier.at).toLocaleString()}</h4>
+        <p>{earlier.reason}</p>
+        {earlier.cause && <p className="font-mono">{earlier.cause}</p>}
+      </div>}
+    </>
+  );
 }
 
-export function ServiceCommands({ data, busy, execute, route }: { data: VerificationView; busy: boolean; execute: Execute; route?: string }) {
+export function ServiceCommands({ data, busy, execute, route }: CommandProps & { route?: string }) {
   const plans = data.plans.filter((p) => p.purpose === "service");
   const [selected, set] = useState<string>();
   const service = data.service;
   const state = service?.state;
   const active = state && ["starting", "ready", "stopping"].includes(state.kind);
-  const plan = plans.find((p) => p.id === (active ? service?.plan : selected)) ?? plans.find((p) => p.primary) ?? plans[0];
-  if (!plan && !service) return <p className="text-fg-muted">{data.planProblem ?? "Add a dev, start or serve script to package.json to run the application from this review."}</p>;
+  const last = plans.find((p) => p.id === service?.plan);
+  const plan = active ? last : plans.find((p) => p.id === selected) ?? last ?? plans.find((p) => p.primary) ?? plans[0];
+  const phase = state ? { starting: "Starting…", ready: "Running", stopped: "Stopped", stopping: "Stopping…", failed: "Failed to run" }[state.kind] : "Not running";
   const launch = () => {
     if (!plan?.token) return;
     execute(active && service ? { kind: "restart_service", run: service.run, plan: plan.id, token: plan.token } :
@@ -133,35 +189,36 @@ export function ServiceCommands({ data, busy, execute, route }: { data: Verifica
   };
   return (
     <>
-      <section className="grid gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h3 className="text-lg font-semibold">Run application</h3>
+      <section className="grid min-w-0 gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-semibold">{active ? "Restart command" : "Run application"}</h3>
           {plans.length > 1 && plan && (
-            <Select value={plan.id} disabled={!!active} items={plans.map((p) => ({ value: p.id, label: p.id }))} onValueChange={(p) => set(p ?? undefined)}>
-              <SelectTrigger aria-label="Service command"><SelectValue /></SelectTrigger>
+            <Select value={plan.id} disabled={!!active || busy} items={plans.map((p) => ({ value: p.id, label: p.id }))} onValueChange={(p) => set(p ?? undefined)}>
+              <SelectTrigger className="max-w-full" aria-label="Service command"><SelectValue /></SelectTrigger>
               <SelectContent>{plans.map((p) => <SelectItem key={p.id} value={p.id}>{p.id}</SelectItem>)}</SelectContent>
             </Select>
           )}
         </div>
-        {plan && <Command plan={plan} />}
+        {plan ? <>
+          <Command plan={plan} />
+          <p className="text-xs text-fg-muted">Startup checks the reported local page or the site root.</p>
+        </> : <p className="text-fg-muted">{data.planProblem ?? (active ? "The running script is missing. Stop the app to choose another command." : "Add a dev, start or serve script to package.json to run the application.")}</p>}
       </section>
       <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
-        <div role="status" className="mr-auto flex items-center gap-1.5 font-medium" data-service-state={state?.kind ?? "idle"}>
-          {state?.kind === "ready" ? <Check className="size-4 text-success" aria-hidden /> : active ? <Spinner /> : null}
-          {serviceLabel(service)}
-          {service && <span className="font-mono text-xs text-fg-muted">{short(service.revision.head)}</span>}
+        <div role="status" className="mr-auto flex flex-wrap items-center gap-1.5 font-medium" data-service-state={state?.kind ?? "idle"}>
+          {state?.kind === "starting" || state?.kind === "stopping" ? <Spinner /> : null}
+          {phase}
+          {service && <span className="font-mono text-xs text-fg-muted wrap-anywhere">{service.plan} · {short(service.revision.head)}</span>}
+          {state?.kind === "ready" && <span className="font-mono text-xs text-fg-muted">{state.origin}</span>}
         </div>
-        {active && service && <Button variant="outline" disabled={busy || state?.kind === "stopping"} data-stop-service
+        {active && service && <Button disabled={busy || state?.kind === "stopping"} data-stop-service
           onClick={() => execute({ kind: "stop_service", run: service.run })}><Square aria-hidden />Stop</Button>}
-        {plan && <Button variant={active ? "outline" : "accent"} disabled={busy || !plan.token || state?.kind === "stopping"} onClick={launch}
-          data-run-service={active ? "restart" : "start"}>{active ? <RotateCw aria-hidden /> : <Play aria-hidden />}{active ? "Restart" : "Run application"}</Button>}
+        {plan && <Button key={plan.token} variant={active ? "outline" : "accent"} disabled={busy || !plan.token || state?.kind === "stopping"} onClick={launch}
+          data-run-service={active ? "restart" : "start"}>{active ? <RotateCw aria-hidden /> : <Play aria-hidden />}{active ? "Restart" : state?.kind === "failed" ? "Try again" : "Run application"}</Button>}
       </div>
-      {state?.kind === "failed" && <p role="alert" className="text-danger wrap-anywhere">{state.reason}</p>}
-      {!!service?.stale.length && active && <p role="alert" className="text-warning">The running service may use older code. Restart it to inspect the current revision.</p>}
-      {state?.kind === "ready" && <>
-        {state.exposure !== "loopback" && <p className="text-warning">{state.exposure === "network" ? "This app is also listening on your network." : "Couldn’t verify that this app is only listening locally."}</p>}
-        <RouteLink service={service} route={route ?? (state.printed?.slice(state.origin.length) || "/")} />
-      </>}
+      {service && <ServiceHealth service={service} />}
+      {service && state?.kind === "ready" && !data.checkout.reason && <RouteChecks key={service.run} service={service} busy={busy} execute={execute}
+        route={route ?? (state.printed?.slice(state.origin.length) || "/")} />}
       {service && <Log key={service.run} text={service.log} active={!!active} />}
     </>
   );
