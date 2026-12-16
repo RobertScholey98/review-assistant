@@ -73,6 +73,11 @@ const planRun = { plan: z.string().min(1).max(240), token: z.string().min(1).max
 const run = z.string().min(1).max(100);
 const verificationRequest = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("check") }),
+  z.strictObject({ kind: z.literal("require_tests"), plan: planRun.plan, required: z.boolean() }),
+  z.strictObject({
+    kind: z.literal("check_route"), run, route: z.string().min(1).max(4096),
+    params: z.record(z.string().regex(/^\w+$/).max(240), z.string().max(4096)).optional(),
+  }),
   z.strictObject({ kind: z.literal("run_tests"), ...planRun }),
   z.strictObject({ kind: z.literal("stop_tests"), run }),
   z.strictObject({ kind: z.literal("start_service"), ...planRun }),
