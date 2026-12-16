@@ -2,6 +2,8 @@ import { Fragment, useMemo, type ReactNode } from "react";
 import { cn } from "cn";
 import { Code } from "@/components/ui/kbd";
 import { parseMarkdown, type Inline } from "./markdownSubset";
+import { fenceLanguages } from "./document/content";
+import { SourceTokens } from "./SourceTokens";
 
 function inline(nodes: readonly Inline[]): ReactNode {
   return nodes.map((n, i) =>
@@ -22,6 +24,8 @@ function inline(nodes: readonly Inline[]): ReactNode {
 /** An agent's Markdown, drawn from the subset as elements. Nothing in it is parsed as HTML. */
 export function Markdown({ source, className }: { source: string; className?: string }) {
   const blocks = useMemo(() => parseMarkdown(source), [source]);
+  const languages = useMemo(() => blocks.some(b => b.kind === "code") ? fenceLanguages(source) : [], [blocks, source]);
+  let fence = 0;
   return (
     <div className={cn("grid min-w-0 gap-2 text-sm/relaxed", className)} data-markdown>
       {blocks.map((b, i) =>
@@ -30,12 +34,12 @@ export function Markdown({ source, className }: { source: string; className?: st
             {inline(b.inline)}
           </p>
         ) : b.kind === "heading" ? (
-          <p key={i} className="min-w-0 font-semibold wrap-anywhere">
+          <h3 key={i} className="min-w-0 pt-1 font-semibold wrap-anywhere">
             {inline(b.inline)}
-          </p>
+          </h3>
         ) : b.kind === "code" ? (
-          <pre key={i} className="tab-2 min-w-0 overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-xs/relaxed">
-            {b.text}
+          <pre key={i} className="tab-2 min-w-0 overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-sm/relaxed select-text">
+            <SourceTokens path={languages[fence++] ?? ""} text={b.text} />
           </pre>
         ) : b.ordered ? (
           <ol key={i} className="grid min-w-0 list-decimal gap-1 pl-5">

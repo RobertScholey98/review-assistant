@@ -1,14 +1,18 @@
 import { ArrowUpRight, ChevronRight, Code2, Footprints, ImageIcon, ImageOff } from "lucide-react";
-import { useId, useMemo, useState, type ReactNode } from "react";
+import { useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
-import { Count } from "@/components/ui/count";
 import type { Excerpt, ReviewView, Shot, Steps, StoredImage, TestRef } from "../core/types";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import { lineDiff } from "./diff";
 import { SectionDives } from "./Dives";
-import { Absent, BlobImage, CodeBox, Lines, PageSection, PathText, Prose } from "./page";
+import { Absent, BlobImage, Lines, PageSection, PathText, Prose } from "./page";
+import { CodeSample } from "./document/CodeSample";
+import { LONG_LIST, References } from "./document/References";
+import { folder } from "./document/referenceIndex";
+import { strings } from "./navigation/state";
+import type { ReviewMemory } from "./navigation/storage";
 import { IN_FILE_ROWS, sectionAttr, type EvidencePart, type EvidenceView, type FileRow } from "./sections";
 import { Tag } from "./status";
 import type { Side } from "./Viewer";
@@ -74,19 +78,29 @@ type Sources = {
   open: (path: string, from: HTMLElement, line?: number) => void;
 };
 
-function ExcerptBlock({ excerpt: x, base, links }: { excerpt: Excerpt; base: string; links?: Sources }) {
+function shortExample(row: FileRow) {
+  if (row.tests.length || row.excerpts.length !== 1) return false;
+  const { before, after } = row.excerpts[0]!;
+  return [before, after].every(side => side === null || (side.length <= 240 && side.split("\n").length <= 3));
+}
+
+function LineLink({ excerpt: x, links }: { excerpt: Excerpt; links?: Sources }) {
   const line = links?.line(x);
+  return line && links ? <Button variant="ghost" size="xs" onClick={(e) => links.open(x.file, e.currentTarget, line)}
+    aria-label={"Open " + x.file + " at line " + line} data-excerpt-location={line}>Line {line}<ArrowUpRight aria-hidden /></Button> : null;
+}
+
+function ExcerptBlock({ excerpt: x, links, compact }: { excerpt: Excerpt; links?: Sources; compact: boolean }) {
   const [keptBefore, keptAfter] = useMemo(() => (x.before !== null && x.after !== null ? lineDiff(x.before.split("\n"), x.after.split("\n")) : [null, null]), [x.before, x.after]);
   return (
     <div className="grid min-w-0 gap-2" data-excerpt={x.file}>
-      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-        <p className="min-w-0 text-base wrap-anywhere"><Prose text={x.caption} /></p>
-        {line && links && <Button variant="ghost" size="xs" onClick={(e) => links.open(x.file, e.currentTarget, line)}
-          aria-label={"Open " + x.file + " at line " + line} data-excerpt-location={line}>Line {line}<ArrowUpRight aria-hidden /></Button>}
-      </div>
-      <div className={cn("grid gap-3", (!links || x.before && x.after) && "grid-pair")}>
-        {links && x.before === null ? null : x.before === null ? <Absent>{`New: nothing here on ${base}.`}</Absent> : <CodeBox label="Before" text={x.before} kept={keptBefore} tint="diff-del" />}
-        {links && x.after === null ? null : x.after === null ? <Absent>Removed: nothing here now.</Absent> : <CodeBox label="After" text={x.after} kept={keptAfter} tint="diff-add" />}
+      {!compact && <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+        <p className="min-w-0 text-base/relaxed wrap-anywhere"><Prose text={x.caption} /></p>
+        <LineLink excerpt={x} links={links} />
+      </div>}
+      <div className="grid min-w-0 overflow-hidden rounded-md bg-muted">
+        {x.before !== null && <CodeSample side="Before" path={x.file} text={x.before} kept={keptBefore} />}
+        {x.after !== null && <CodeSample side="After" path={x.file} text={x.after} kept={keptAfter} />}
       </div>
     </div>
   );
@@ -112,14 +126,13 @@ function TestBlock({ test: t, index }: { test: TestRef; index: number }) {
 }
 
 /** One part of Evidence under its own small heading, ruled off from the part above. */
-function Part({ icon, title, count, children, ...data }: { icon: ReactNode; title: string; count?: number; children: ReactNode } & { [attr: `data-${string}`]: unknown }) {
+function Part({ icon, title, children, ...data }: { icon: ReactNode; title?: string; children: ReactNode } & { [attr: `data-${string}`]: unknown }) {
   return (
     <div className="grid min-w-0 gap-3 border-t border-border pt-4 first:border-t-0 first:pt-0" {...data}>
-      <h3 className="flex items-center gap-1.5 text-base font-medium text-fg-muted">
+      {title && <h3 className="flex items-center gap-1.5 text-base font-medium text-fg-muted">
         {icon}
         {title}
-        {count !== undefined && <Count>{count}</Count>}
-      </h3>
+      </h3>}
       {children}
     </div>
   );
@@ -157,12 +170,13 @@ function StepsList({ steps }: { steps: Steps }) {
  * One of the item's files: its path, its line counts, what shows it and Full diff on one line, its note under them, and
  * the excerpts and tests that show it when the row is open. A row that nothing shows has nothing to open.
  */
-function FileLine({ row, base, gitLine, open, onOpen, viewing, onDiff, links }: { links?: Sources; row: FileRow; base: string; gitLine: boolean; open: boolean; onOpen: (open: boolean) => void; viewing: boolean; onDiff: (path: string, from: HTMLElement) => void }) {
+function FileLine({ row, compact, gitLine, open, onOpen, viewing, onDiff, links }: { links?: Sources; row: FileRow; compact: boolean; gitLine: boolean; open: boolean; onOpen: (open: boolean) => void; viewing: boolean; onDiff: (path: string, from: HTMLElement) => void }) {
   const opens = row.excerpts.length + row.tests.length > 0;
+  const single = compact ? row.excerpts[0] : undefined;
   const available = links?.available.includes(row.path);
   const body = useId();
   return (
-    <li className="grid min-w-0 gap-1 border-t border-border py-3 first:border-t-0 first:pt-0 last:pb-0" data-file={row.path} data-file-row={open ? "open" : "shut"}>
+    <li tabIndex={-1} className="grid min-w-0 gap-1 rounded-sm border-t border-border py-3 text-fg outline-none first:border-t-0 first:pt-0 last:pb-0 focus-visible:ring-2 focus-visible:ring-ring" data-file={row.path} data-file-row={open ? "open" : "shut"}>
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
         {opens ? (
           <button
@@ -185,6 +199,7 @@ function FileLine({ row, base, gitLine, open, onOpen, viewing, onDiff, links }: 
         <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1" data-file-aside>
           {row.change !== null ? <Lines change={row.change} /> : available ? <span className="text-xs text-fg-muted">Unchanged</span> : row.listed && gitLine && <span className="shrink-0 text-xs text-fg-muted">No longer changed</span>}
           {row.shownBy && !open && <span className="text-xs text-fg-muted">{row.shownBy}</span>}
+          {single && open && <LineLink excerpt={single} links={links} />}
           {(row.change !== null || available) && (
             <Button size="xs" aria-pressed={viewing} aria-label={`Full file for ${row.path}`} onClick={(e) => {
               if (links && !row.change && !viewing) links.open(row.path, e.currentTarget);
@@ -201,11 +216,11 @@ function FileLine({ row, base, gitLine, open, onOpen, viewing, onDiff, links }: 
         </p>
       )}
       {open && opens && (
-        <div id={body} className="mt-2 ml-5 grid min-w-0 gap-4 rounded-lg bg-muted p-3">
+        <div id={body} className="mt-2 grid min-w-0 gap-4">
           {row.excerpts.length > 0 && (
             <div className="grid min-w-0 gap-4" {...sectionAttr("excerpts")}>
               {row.excerpts.map((x, i) => (
-                <ExcerptBlock key={i} excerpt={x} base={base} links={links} />
+                <ExcerptBlock key={i} excerpt={x} compact={x === single} links={links} />
               ))}
             </div>
           )}
@@ -230,6 +245,10 @@ function FileLine({ row, base, gitLine, open, onOpen, viewing, onDiff, links }: 
 export function Evidence({
   api,
   review,
+  item,
+  memory,
+  introductoryText,
+  revision,
   evidence: e,
   links,
   shotViewing,
@@ -239,6 +258,10 @@ export function Evidence({
 }: {
   api: Api;
   review: ReviewView;
+  item: string;
+  memory?: ReviewMemory;
+  introductoryText: readonly string[];
+  revision: ReactNode;
   evidence: EvidenceView;
   links?: Sources;
   /** The side the panel shows of a pair, by the pair's index. */
@@ -248,7 +271,26 @@ export function Evidence({
   onDiff: (path: string, from: HTMLElement) => void;
 }) {
   const { base, tip } = review.review;
-  const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set(e.open === null ? [] : [e.open]));
+  const list = useRef<HTMLUListElement>(null);
+  const field = "evidence:" + item;
+  const jumpField = "fileIndex:" + item;
+  const [finding, setFinding] = useState(() => memory?.fields[jumpField] === true);
+  const [open, setOpen] = useState(() => {
+    const saved = memory?.fields[field];
+    if (Array.isArray(saved)) return new Set(strings(saved));
+    // A pair of short, related edits can be read together without opening a second row.
+    if (review.privateRuntime && e.files.length === 2 && e.files.every(shortExample)) {
+      return new Set(e.files.map(row => row.path));
+    }
+    return new Set(e.open === null ? [] : [e.open]);
+  });
+  const expand = (path: string, value: boolean) => {
+    const next = new Set(open);
+    if (value) next.add(path);
+    else next.delete(path);
+    setOpen(next);
+    memory?.patch({ [field]: [...next] });
+  };
   const settled = review.review.settledAt !== null;
   const pair = (shot: Shot<StoredImage>, index: number) => <ShotPair key={index} api={api} shot={shot} index={index} viewing={shotViewing(index)} onOpen={onShot} base={base} tip={tip} />;
   const parts: Record<EvidencePart, ReactNode> = {
@@ -283,21 +325,38 @@ export function Evidence({
       </Part>
     ),
     files: (
-      <Part key="files" icon={<Code2 aria-hidden className="size-3.5" />} title="The files" count={e.files.length} data-evidence="files">
+      <Part key="files" icon={<Code2 aria-hidden className="size-3.5" />} title={e.parts.length > 1 ? "Files" : undefined} data-evidence="files">
         <div className="grid min-w-0 gap-3" {...sectionAttr("files")} data-section-holds={IN_FILE_ROWS.join(" ")}>
           {review.git.kind !== "ok" && (
-            <p className="text-xs text-fg-muted">{settled ? "This review is settled, so git isn't read for it, and line counts and diffs are missing." : "Git can't be read just now, so line counts and diffs are missing."}</p>
+            <p className="text-sm text-fg-muted">{settled ? "Restore this review to compare files." : "Git is unavailable. File comparisons and line counts are missing."}</p>
           )}
-          <ul className="grid min-w-0">
+          {e.files.length >= LONG_LIST && <div data-no-dive className="grid min-w-0 gap-2">
+            <button type="button" className="justify-self-start rounded-sm text-sm font-medium text-accent outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+              aria-expanded={finding} onClick={() => { setFinding(!finding); memory?.patch({ [jumpField]: !finding }); }}>
+              {finding ? "Close file search" : "Jump to a file"}
+            </button>
+            {finding && <References target="jump-file" name="Search evidence files" memory={memory} scope={"jump:" + item}
+              rows={e.files.map((row, i) => ({
+                id: row.path, label: row.path, group: folder(row.path), search: row.note ?? undefined,
+                open: () => {
+                  const el = list.current?.children[i];
+                  if (!(el instanceof HTMLElement)) return;
+                  if (row.excerpts.length || row.tests.length) expand(row.path, true);
+                  el.focus({ preventScroll: true });
+                  el.scrollIntoView({ block: "start" });
+                },
+              }))} />}
+          </div>}
+          <ul ref={list} className="grid min-w-0">
             {e.files.map((row) => (
               <FileLine
                 key={row.path}
                 row={row}
                 links={links}
-                base={base}
+                compact={row.excerpts.length === 1 && introductoryText.includes(row.excerpts[0]!.caption)}
                 gitLine={review.git.kind === "ok"}
                 open={open.has(row.path)}
-                onOpen={(next) => setOpen((before) => new Set(next ? [...before, row.path] : [...before].filter((path) => path !== row.path)))}
+                onOpen={(next) => expand(row.path, next)}
                 viewing={diffOn(row.path)}
                 onDiff={onDiff}
               />
@@ -314,7 +373,10 @@ export function Evidence({
     ),
   };
   return (
-    <PageSection heading="Evidence" meta={e.parts.length > 1 ? e.meta : undefined} {...sectionAttr("evidence")}>
+    <PageSection heading="Evidence" meta={<span className="flex flex-wrap items-baseline gap-x-3 gap-y-1" data-no-dive>
+      {(e.parts.length > 1 || e.files.length > 1) && <span>{e.meta}</span>}
+      {revision}
+    </span>} {...sectionAttr("evidence")}>
       {e.none !== null && (
         <p className="max-w-measure text-base text-fg-muted" data-no-evidence>
           <Prose text={e.none} />
