@@ -9,11 +9,11 @@ import { OPENABLE, type Openable, type SkillHost } from "../core/about";
 import { DEFAULT_SETTINGS, type AppSettings } from "../core/prefs";
 import { windowColours } from "../renderer/appearance/reviewTheme";
 import { chosenTheme, nativeThemeSource, type AppearanceSettings } from "../renderer/appearance/themeChoice";
-import { reviewHome } from "../server/appData";
+import { reviewHome, usePrivatePreview } from "../server/appData";
 import { startServer, type RunningServer } from "../server/index";
 import { createUpdater } from "./updater";
 
-if (app.isPackaged && existsSync(new URL("runtime/preview", packageRoot()))) process.env.REVIEW_RUNTIME = "private";
+if (app.isPackaged) usePrivatePreview();
 const home = reviewHome();
 const icon = fileURLToPath(new URL("assets/owl.png", packageRoot()));
 // Electron's profile defaults to %APPDATA%\<name>, which is REVIEW_HOME's default too. Keeping it under home also
