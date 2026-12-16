@@ -19,7 +19,7 @@ import { Chains } from "./chains";
 import { locateEvidence } from "./evidence";
 import { Coverage, decisionToken } from "./coverage";
 import { inspectHistory, reverseChange } from "./history/inspection";
-import { possibleImpacts } from "./history/impacts";
+import { scanImpacts } from "./history/impacts";
 import type { ChangeHistory, HistoryQuery } from "./history/types";
 import { pendingToken } from "./coordination/delivery";
 import type { CoordinationAction } from "./coordination/types";
@@ -859,28 +859,34 @@ export class Reviews {
     const agent = this.#agent(id);
     const runState = review.settledAt === null && this.#verification.hasRuns(id)
       ? await this.#verification.view(this.#target(review, live, project)).catch(() => null) : null;
-    const impacts = await possibleImpacts(this.#store, this.#git, project.repoPath, id, live, listings);
+    const { impacts, notes: impactNotes } = await scanImpacts(this.#store, this.#git, project.repoPath, id, live, listings);
     const coordination = this.#rounds.coordination(id);
     const attention: Array<NonNullable<ReviewView["attention"]>[number]> = [];
     const sessions = this.privateRuntime ? this.#sessions.list(id) : [];
     const setup = this.privateRuntime && !review.settledAt
       ? agentSetup(this.#store, id, live.git, agent.ok ? agent.data : null, sessions, coordination) : undefined;
-    if (setup?.retry) attention.push({
+    const heldSessions = coordination?.leases.filter(l => l.session === id && l.state === "unknown") ?? [];
+    if (setup?.retry && !(setup.retry.blocked && heldSessions.length)) attention.push({
       id: "writer/" + setup.retry.thread + "/" + setup.token, kind: "request", title: "The review writer needs you",
       detail: setup.retry.blocked ?? setup.retry.reason, at: this.#store.thread(id, setup.retry.thread)?.activeAt ?? review.createdAt,
     });
-    const heldSessions = coordination?.leases.filter(l => l.session === id && l.state === "unknown") ?? [];
+    const unknown = heldSessions.length ? this.#store.coordination.sessions().filter(s => s.review === id && s.state === "unknown") : [];
+    const releaseKeys = new Set<string>();
     for (const held of heldSessions) {
+      const thread = unknown.find(s => s.id === held.holder.id)?.thread;
+      const session = thread ? sessions.find(s => s.key === this.#sessions.key(id, thread)) : undefined;
+      if (session) releaseKeys.add(session.key);
       attention.push({
-        id: "release/" + held.holder.id, kind: "request", title: "Check the writer before freeing this checkout",
-        detail: "A writer may still have access. Confirm that it stopped before starting another edit.",
+        id: "release/" + held.holder.id, kind: "request", title: "Check this session",
+        detail: session?.error ? session.title + " · " + session.error
+          : "A writer may still have access to this checkout. Check that it stopped, then release it in Status.",
         at: held.since,
       });
     }
     for (const s of sessions) {
       // A terminal failure is recorded in Activity. Any work still owed has its own assignment
       // or unanswered conversation. Historical failures must not permanently block a resolved review.
-      if (!s.pending && !(s.status === "unreachable" && s.agent?.access !== "read-only" && !heldSessions.length)) continue;
+      if (!s.pending && !(s.status === "unreachable" && s.agent?.access !== "read-only" && !releaseKeys.has(s.key))) continue;
       attention.push({
         id: "session/" + s.key + "/" + s.at, kind: "request", title: s.pending ? "Session needs a response" : "Check this session",
         detail: s.title + (s.error ? " · " + s.error : ""), at: s.at,
@@ -926,6 +932,7 @@ export class Reviews {
       ...(runState?.service ? { service: runState.service } : {}),
       ...(runState?.tests.length ? { tests: runState.tests } : {}),
       ...(impacts.length ? { impacts } : {}),
+      ...(impactNotes.length ? { impactNotes } : {}),
       ...(coordination ? { coordination } : {}),
       ...(attention.length ? { attention } : {}),
       git: live.git,
@@ -1467,12 +1474,17 @@ export class Reviews {
       if (!found) return this.#missing(id);
       if (mark.kind !== "file") {
         if (this.#store.item(id, mark.item) === null) return fail("not_found", "This item is no longer in the review.");
-        if (mark.kind === "park" && mark.reminder?.chain !== undefined && !this.#store.chain(id, mark.reminder.chain)) {
-          return fail("not_found", "Choose a conversation from this review.");
+        if (mark.kind === "park" && mark.reminder?.chain !== undefined) {
+          const row = this.#store.chain(id, mark.reminder.chain);
+          if (!row) return fail("not_found", "Choose a conversation from this review.");
+          const { seq, reason } = mark.reminder;
+          const kind = reason === "feedback" ? "request" : "ask";
+          if (seq !== undefined && !row.facts.entries.some(e => e.seq === seq && e.kind === kind))
+            return fail("invalid_action", "Choose a matching question or change request from this conversation.");
         }
         if (mark.kind === "note") {
           const { previous, ...saved } = mark;
-          if (saved.notes && (Boolean(saved.value) !== !!saved.notes.length ||
+          if (saved.notes && (saved.value !== saved.notes.map(n => n.text).join("\n\n") ||
             saved.notes.some(n => n.about.item !== mark.item || !n.text.trim() ||
               (n.about.kind === "diff" && n.about.diff.lines && n.about.diff.lines.from > n.about.diff.lines.to)) ||
             JSON.stringify(saved.notes).length > 160000)) return fail("invalid_action", "Check each note and its source before saving.");

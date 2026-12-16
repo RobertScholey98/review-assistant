@@ -554,6 +554,7 @@ export type Reminder = {
   readonly reason: "ask" | "waiting" | "later" | "feedback";
   readonly text: string;
   readonly chain?: ChainN;
+  readonly seq?: number;
 };
 
 /** Keep the source of each private note separate from the words offered for sharing. */
@@ -1143,6 +1144,7 @@ export type ReviewView = {
   readonly batchToken?: string;
   readonly learning?: readonly import("./learning/types").LearnView[];
   readonly impacts?: readonly import("./history/types").Impact[];
+  readonly impactNotes?: readonly string[];
   /** Available once a command has run. Use the on-demand completion endpoint for fresh plans and logs. */
   readonly service?: import("./verification/types").ServiceView;
   readonly tests?: readonly import("./verification/types").TestStanding[];

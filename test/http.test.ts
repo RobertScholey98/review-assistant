@@ -964,12 +964,13 @@ describe("a review whose words need tightening", () => {
     const diff = { file: "src/app.ts", lines: { side: "after", from: 1, to: 2 } };
     const about = { kind: "diff", item, diff, quote: "quoted range" };
     const notes = [{ about, seen, text: "Check the threshold" }, { about: { kind: "item", item }, seen, text: "Ask first" }];
-    const saved = { kind: "note", item, notes, value: "Check the threshold\\nAsk first" };
+    const saved = { kind: "note", item, notes, value: "Check the threshold\n\nAsk first" };
     await good(ui(ctx, "POST", url, { ...saved, previous: "" }));
     expect(await good(ui(ctx, "GET", url))).toContainEqual(saved);
     expect(JSON.stringify(await view(ctx, id))).not.toContain(notes[0]!.text);
     const edit = { kind: "note", item, notes: [], value: "" };
     await bad(ui(ctx, "POST", url, { ...edit, previous: "a different window" }));
+    await bad(ui(ctx, "POST", url, { ...saved, value: "Unrelated text" }));
     await bad(ui(ctx, "POST", url, { ...saved, notes: [{ about: { ...about, item: "other" }, text: "Wrong item" }] }));
     await bad(ui(ctx, "POST", url, { ...saved, notes: [{ about, seen: { tip: "HEAD", base: null }, text: "Invalid revision" }] }));
     await bad(ui(ctx, "POST", url, { ...saved, notes: [{ about: { ...about, diff: { ...diff, lines: { side: "after", from: 2, to: 1 } } }, text: "Reversed" }] }));

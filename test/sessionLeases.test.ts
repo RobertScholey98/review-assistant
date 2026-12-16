@@ -668,7 +668,10 @@ describe("the whole service", () => {
       const stuck = good(await service.view(review));
       const held = stuck.coordination!.leases[0]!;
       expect(held).toMatchObject({ session: review, state: "unknown" });
-      expect(stuck.attention).toContainEqual(expect.objectContaining({ title: "Check this session", detail: expect.stringContaining("release it in Status") }));
+      expect(stuck.attention).toContainEqual(expect.objectContaining({
+        id: "release/" + held.holder.id, title: "Check this session", detail: expect.stringContaining("release it in Status"),
+      }));
+      expect(stuck.attention?.filter(a => a.id.startsWith("session/"))).toEqual([]);
       const action = { kind: "release_session", operation: held.holder.id, confirmedStopped: true } as const;
       good(await service.coordinate(review, action));
       const freed = good(await service.view(review));

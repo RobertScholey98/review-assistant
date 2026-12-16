@@ -51,6 +51,8 @@ function prepare() {
     "  return value > 0 && value <= maximumInterval;", "}", "",
   ].join("\n");
   write(repo, path, body(900));
+  write(repo, "src/shared.ts", 'export { validateInterval } from "./validation";\n');
+  write(repo, "tsconfig.json", JSON.stringify({ compilerOptions: { paths: { "@fleet/*": ["./src/*"] } } }));
   write(repo, "package.json", JSON.stringify({ private: true, scripts: { test: "node verify.cjs" } }));
   write(repo, "verify.cjs", "require('assert').match(require('fs').readFileSync('src/validation.ts', 'utf8'), /maximumInterval = [0-9]+;/);\n");
   commit(repo, "Define the validation interval");
@@ -58,7 +60,7 @@ function prepare() {
   write(repo, path, body(300));
   const consumers = ["telematics", "diagnostics", "trips"];
   const fields = (slug) => "src/" + slug + ".ts";
-  const contents = (slug) => 'import { validateInterval } from "./validation";\nexport const save' + slug + ' = (n: number) => validateInterval(n);\n';
+  const contents = (slug) => 'import React from "react";\nimport { validateInterval } from "@fleet/shared";\nexport const save' + slug + ' = (n: number) => validateInterval(n);\n';
   for (const slug of consumers) write(repo, fields(slug), contents(slug));
   const original = commit(repo, "Validate intervals across vehicle forms");
   const cli = (...args) => {
@@ -131,6 +133,10 @@ try {
   await click("[data-impact]");
   await wait("[data-impact-decisions]");
   check("One group identifies three importers", (await ui.view(id)).impacts.map((i) => i.groups.map((g) => g.items.length)), [[3]]);
+  check("The impact follows the alias and re-export, with no unrelated React label",
+    [(await find("[data-impact-decisions]").innerText()).includes("validateInterval"),
+      (await find("[data-impact-decisions]").innerText()).includes("React"),
+      (await find("[data-impact-via]").innerText()).includes("src/shared.ts")], [true, false, true]);
   await find("[data-impact-decisions]").getByText("Check the trips interval", { exact: true }).click();
   await shot("03", "Reopen only Trips and retain the other approvals");
   await click("[data-impact-apply]");
@@ -222,6 +228,25 @@ try {
   await click("[data-preview-recovery]");
   const merged = await save();
   check("A fresh save preserves the competing commit and records the reviewer’s choice", [merged.ok, git(repo, "rev-parse", "HEAD^"), read()], [true, competing, body(180)]);
+  const known = head();
+  write(repo, "src/palette.ts", "export const blue = '#058';\n");
+  const later = commit(repo, "Add the Fleet palette");
+  await ui.act(id, { kind: "check" });
+  await click("[data-file-history]");
+  await wait("[data-history-body]");
+  await choose(known);
+  await click("[data-history-preview]");
+  await wait("[data-revert-keeps]");
+  await click("[data-revert-keeps] summary");
+  check("Independent later work is identified before a whole-fix revert", [
+    (await find("[data-revert-keeps]").innerText()).includes("Add the Fleet palette"), head(), read()], [true, later, body(180)]);
+  await shot("12", "The palette is independent of the editor fix. The preview keeps its later commit.");
+  await click("[data-history-revert]");
+  await find("[data-history]").waitFor({ state: "hidden" });
+  check("Reversing an earlier fix leaves the intervening commit and tree intact", [
+    git(repo, "rev-parse", "HEAD^"), read(), git(repo, "show", "HEAD:src/palette.ts"),
+    git(repo, "diff", "--name-only", later, "HEAD"), git(repo, "status", "--porcelain"),
+  ], [later, body(360), "export const blue = '#058';", path, ""]);
   check("Renderer exceptions", errors, []);
 } catch (error) {
   await shot("failure", "Inspection failure").catch(() => {});

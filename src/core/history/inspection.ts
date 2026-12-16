@@ -90,7 +90,6 @@ export async function inspectHistory(ctx: Inspection, query: HistoryQuery): Prom
   const { path, reverse = false } = query;
   const change = live.files.find((f) => samePath(f, path));
   const records = db.decisions.forPath(review.id, path);
-  if (!change && records.length === 0) throw new Error("This file has no change or decision in the review.");
   const points: HistoryPoint[] = [];
   const seen = new Set<string>();
   for (const record of records) {
@@ -104,6 +103,10 @@ export async function inspectHistory(ctx: Inspection, query: HistoryQuery): Prom
   const names = new Set([path, change?.path, change?.from]);
   const graph = await commitsBetween(repo, base, head);
   const commits = describe(ctx, graph.filter((c) => c.files.some((f) => names.has(f.path))));
+  // Reverting a recorded edit may return a file exactly to the comparison base.
+  // Its original request and the revert must still be inspectable, even without a prior approval.
+  if (!change && records.length === 0 && !commits.some(c => c.origin !== "other"))
+    throw new Error("This file has no change, decision or recorded edit in the review.");
   const selected = query.commit ? commits.find((c) => c.sha === query.commit) : undefined;
   if ((query.commit && !selected) || (reverse && !selected)) throw new Error("Choose a commit in this file’s history.");
   let from = query.since ?? points.find((p) => p.sha !== head)?.sha ?? base;

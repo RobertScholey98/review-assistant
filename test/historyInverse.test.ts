@@ -77,6 +77,17 @@ const refusal = async (r: Rig, sha: string, why: RegExp, path?: string) => {
 };
 
 describe("undoing an earlier fix", () => {
+  it("can inspect the inverse even when it restored the base and there was no approval", async () => {
+    const r = await reviewed();
+    const fix = r.fix();
+    const reverted = await r.revert(fix, tokenOf(await r.preview(fix)).token);
+    expect(r.file("src/hook.ts")).toBe(START["src/hook.ts"]);
+    const again = await r.preview(reverted.sha);
+    expect(again.commits.map(c => c.origin)).toEqual(["revert", "editor"]);
+    await r.revert(reverted.sha, tokenOf(again).token);
+    expect(r.file("src/hook.ts")).toBe(FIX["src/hook.ts"]);
+  });
+
   it("puts back only its files and keeps unrelated later work, in one new commit", async () => {
     const r = await reviewed({ "src/hook.ts": "export const limit = 5;\n" });
     r.commit("Feature work", { "src/hook.ts": START["src/hook.ts"]! });

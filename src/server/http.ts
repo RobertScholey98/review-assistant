@@ -82,7 +82,8 @@ const verificationRequest = z.discriminatedUnion("kind", [
 const chainN = zBranded(z.number(), parseChainN, "chain number");
 const reminder = z.strictObject({
   reason: z.enum(["ask", "waiting", "later", "feedback"]), text: z.string().trim().max(2000), chain: chainN.optional(),
-}).refine((value) => value.chain === undefined || value.reason === "feedback" || value.reason === "waiting", "Only feedback or a wait can reference a conversation.");
+  seq: z.number().int().positive().optional(),
+}).refine(value => value.seq === undefined || value.chain !== undefined, "Select a conversation for this message.").refine((value) => value.chain === undefined || value.reason === "feedback" || value.reason === "waiting", "Only feedback or a wait can reference a conversation.");
 const blobHash = zBranded(z.string(), parseBlobHash, "image hash");
 const threadN = zBranded(z.number(), parseThreadN, "thread number");
 const diveN = zBranded(z.number(), parseDiveN, "dive number");

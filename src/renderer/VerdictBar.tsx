@@ -92,7 +92,7 @@ export function VerdictBar({ review, noteHost, item, act, onPrevious, onNext, ch
           </div>
         </div>
       </div>
-      {review.privateRuntime ? (draft !== null && <NoteDialog about={{ kind: "item", item: item.id }} host={noteHost} close={() => setDraft(null)} />)
+      {review.privateRuntime || review.ownership === "peer" ? (draft !== null && <NoteDialog about={{ kind: "item", item: item.id }} host={noteHost} close={() => setDraft(null)} />)
         : <Dialog open={draft !== null} onOpenChange={(open) => { if (!open) setDraft(null); }}>
         <DialogContent size="form">
           <DialogHeader heading="Private note" />
