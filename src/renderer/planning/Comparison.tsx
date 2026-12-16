@@ -16,6 +16,7 @@ function Checkout({ checkout, label }: { checkout: PlanCheckout; label: string }
       {work.clean ? <p className="text-fg-muted">No uncommitted changes</p> : (
         <div className="grid gap-1 border-l-2 border-warning pl-3" data-plan-excluded>
           <p className="font-medium text-warning">Excluded from review</p>
+          <p>The comparison uses commits. Agents may still see local edits in this checkout.</p>
           <p>{work.staged} staged · {work.unstaged} unstaged · {work.untracked} untracked{work.conflicted > 0 && ` · ${work.conflicted} conflicted`}</p>
           {work.overlapping.length > 0 && <p>The copies on disk differ from the reviewed files below.</p>}
           {work.overlapping.map((path) => <p key={path} className="font-mono">{path}</p>)}
@@ -89,8 +90,9 @@ function Preview({ plan }: { plan: Plan }) {
           <details data-plan-checks>
             <summary className={disclosure}>PR checks and linked work</summary>
             <div className="grid gap-1 py-2">
-              <p>Reported at <span className="font-mono">{tip.sha.slice(0, 8)}</span></p>
+              <p>Provider checks at <span className="font-mono select-text">{tip.sha}</span></p>
               {pr.checks === null ? "Checks unavailable" : pr.checks.length === 0 ? "No checks reported" : pr.checks.map((c, i) => <p key={i}>{c.name} · {c.state}</p>)}
+              <p className="text-xs text-fg-muted">Local test runs are tracked separately.</p>
               {pr.linkedWork.map((w) => <p key={w.id}>Linked work · {w.id}{w.title && ` · ${w.title}`}</p>)}
               <p>{pr.conversations === null ? "Conversations unavailable" : `Conversations · ${pr.conversations}`}</p>
               {!!pr.verdicts?.length && (
@@ -111,12 +113,13 @@ function Preview({ plan }: { plan: Plan }) {
             {plan.claims.map((claim, i) => (
               <blockquote className="grid gap-1 py-2" key={i}>
                 <p className="text-xs font-medium text-fg-muted">
-                  {claim.from.replace("-", " ")}{claim.who && ` · ${claim.who}`}{claim.byAuthor && " · PR author"}
+                  {{ description: "PR description", conversation: "PR comment", "linked-work": "Linked work", commit: "Commit message" }[claim.from]}
+                  {claim.who ? " · " + claim.who : " · Author unknown"}{claim.byAuthor && " · PR author"}
                   {claim.thread && " · " + (claim.thread === "wont-fix" ? "won’t fix" : claim.thread.replace("-", " "))}
                   {claim.truncated && " · excerpt"}
                 </p>
                 {claim.at && <p className="text-xs text-fg-muted" data-claim-location>
-                  <span className="font-mono">{claim.at.path}{claim.at.line != null && "#" + claim.at.line}</span> · at time of comment
+                  <span className="font-mono">{claim.at.path}{claim.at.line != null && "#" + claim.at.line}</span> · at time of comment · revision unknown
                 </p>}
                 <p className="whitespace-pre-wrap">{claim.text}</p>
               </blockquote>

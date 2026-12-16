@@ -6,6 +6,7 @@ import { Callout } from "@/components/ui/callout";
 import { Count } from "@/components/ui/count";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Code, Kbd } from "@/components/ui/kbd";
+import { Spinner } from "@/components/ui/spinner";
 import { PageHeader } from "@/components/ui/page-header";
 import { isOpen, tally as tallyOf, unreviewed } from "../core/machines";
 import type { ChainN, ItemId, ReviewView, ThreadPurpose, ThreadView, UserAction } from "../core/types";
@@ -247,7 +248,6 @@ export function Overview({
       {recovery ? "Review settings and retry" : "Change provider or model"}
     </Button>;
   const writerError = !!writer?.error || ["failed", "error", "interrupted", "cancelled", "unreachable", "unknown"].includes(writer?.status ?? "");
-  const emptyResult = !review.items.length && !!writer && !writing && !writer.pending;
   const unread = (id: ItemId) => !reading?.ready || !reading.read.has(id);
   const path = review.path?.groups.find((group) => group.items.some(unread));
   const first = path?.items.find(unread);
@@ -272,6 +272,8 @@ export function Overview({
   /** Whether a thread with this purpose was started and is still open. Whether its agent is still at work, only T3 knows. */
   const startedFor = (purpose: ThreadPurpose) => open.some((th) => th.phase.kind !== "start_failed" && th.scope.kind === "review" && th.scope.purpose === purpose);
   const writerStarted = review.items.length === 0 && startedFor("generate");
+  const waiting = !settled && !recovery && !failedWriter && !writerError && !writer?.pending && (writing || (!writer && writerStarted));
+  const firstFile = review.git.kind === "ok" ? review.files[0]?.path : undefined;
   const tighten = tightenOffer({ settled, items: review.items.length, needsTightening: review.needsTightening, hasPath: review.path !== null, pr: prStanding(review.pr), round: review.tighten, writerOpen: startedFor("generate") });
   const sendTighten = () =>
     void runTighten(async () => {
@@ -402,35 +404,52 @@ export function Overview({
       {chatControls}
 
       {review.items.length === 0 ? (
-        <Empty className="rounded-lg bg-card ring-1 ring-border" data-review-empty>
-          <EmptyHeader>
-            <EmptyMedia variant="icon">
-              <FileSearch aria-hidden />
-            </EmptyMedia>
-            <EmptyTitle>{!review.privateRuntime ? "This review has no items yet" : settled ? "No items to show" :
-              recovery ? (recovery.blocked ? "The comparison changed" : "The writer couldn’t finish") :
-              writer?.pending ? "The writer needs your input" : writer?.status === "unreachable" ? "Check the writer in Activity" :
-              writing || !writer && writerStarted ? "Writing the review…" : "The writer hasn’t published any items"}</EmptyTitle>
-            {settled ? (
-              <EmptyDescription>{review.privateRuntime ? "Restore the review to continue." : "It was settled before an agent wrote any. Bring it back to have an agent write them."}</EmptyDescription>
-            ) : (
-              <EmptyDescription>
-                {recovery ? <span className="wrap-anywhere">{privateLabel(recovery.blocked ?? review.agentSetup?.blocked ?? recovery.reason)}</span> :
-                  review.privateRuntime ? writer?.pending ? "Review the question or permission request in Activity." :
+        review.privateRuntime ? (
+          <section className="grid min-w-0 gap-3 border-t border-border pt-4" data-review-empty>
+            <div role="status" className="grid min-w-0 gap-1">
+              <h2 className="flex items-center gap-2 text-base font-semibold">
+                {waiting && <Spinner aria-hidden className="size-4 text-fg-muted" />}
+                {settled ? "No items to show" :
+                  recovery ? (recovery.blocked ? "The comparison changed" : "The writer couldn’t finish") :
+                  writer?.pending ? "The writer needs your input" :
+                  waiting ? "Writing the review…" : "No items published"}
+              </h2>
+              <p className="max-w-measure text-sm/relaxed text-fg-muted wrap-anywhere">
+                {settled ? "Bring the review back to continue." :
+                  recovery ? privateLabel(recovery.blocked ?? review.agentSetup?.blocked ?? recovery.reason) :
+                  writer?.pending ? "Open Activity to answer a question or review a permission request." :
                   failedWriter ? "Check the error above, then retry." :
-                  emptyResult ? "Inspect the writer’s last response in Activity." :
-                  "Chapters appear here as the writer publishes them. You can leave and come back." :
+                  writer?.status === "unreachable" ? "Check the writer’s connection in Activity before trying again." :
+                  waiting ? "Items appear here as the writer publishes them. You can come back later." :
+                  writer ? "Check the writer’s last response in Activity." : "Activity shows whether the writer started."}
+              </p>
+            </div>
+            {!settled && <div className="flex min-w-0 flex-wrap items-center gap-2">
+              {recovery && !recovery.blocked && !review.agentSetup?.blocked && changeAgent}
+              {onActivity && <Button variant={writer?.pending ? "accent" : "outline"} onClick={onActivity} data-writer-activity>
+                <Activity aria-hidden />Open activity
+              </Button>}
+              {waiting && firstFile && (
+                <Button variant="ghost" onClick={() => onViewer(sourceLink(firstFile, null))} data-first-file>
+                  <FileSearch aria-hidden />Inspect first changed file
+                </Button>
+              )}
+              {writer && !waiting && !writer.pending && !recovery && !failedWriter && !writerError && changeAgent}
+            </div>}
+          </section>
+        ) : (
+          <Empty className="rounded-lg bg-card ring-1 ring-border" data-review-empty>
+            <EmptyHeader>
+              <EmptyMedia variant="icon"><FileSearch aria-hidden /></EmptyMedia>
+              <EmptyTitle>This review has no items yet</EmptyTitle>
+              <EmptyDescription>
+                {settled ? "It was settled before an agent wrote any. Bring it back to have an agent write them." :
                   review.agent ? <>Chapters and items appear as the writer finishes them. You can leave and come back.</> :
                   <>Start a writer from New review or run <Code>/use-review</Code> in T3 on {review.project.name}.</>}
               </EmptyDescription>
-            )}
-          </EmptyHeader>
-          {recovery && !recovery.blocked && !review.agentSetup?.blocked && changeAgent}
-          {review.privateRuntime && onActivity && !settled && (!recovery || !!writer || !!review.agentSetup?.blocked) && <Button variant="outline" onClick={onActivity} data-writer-activity>
-            <Activity aria-hidden />Open activity
-          </Button>}
-          {emptyResult && !recovery && !failedWriter && !writerError && changeAgent}
-        </Empty>
+            </EmptyHeader>
+          </Empty>
+        )
       ) : (
         <section className={guided ? "grid min-w-0 gap-3 border-t border-border pt-4" : "grid min-w-0 gap-4 rounded-lg bg-card p-4 shadow-xs ring-1 ring-border"} data-section="progress">
           {guided ? (

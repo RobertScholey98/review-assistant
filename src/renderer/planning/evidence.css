@@ -28,22 +28,34 @@
 [data-review-page="item"] [data-reading-section][data-section="evidence"] {
   padding-top: var(--spacing-4);
 }
+/* Inline boxes keep the raw newlines in a single selection block. Generated
+   gutters never become part of a copied passage or a saved quote. */
 [data-sample-line] {
-  display: block;
+  display: inline-block;
+  width: 100%;
+  vertical-align: top;
   position: relative;
-  padding-inline: 2rem .75rem;
+  padding-inline: 5rem .75rem;
   min-height: 1lh;
 }
-[data-code] [data-changed]::before {
+[data-sample-line][data-changed]::before,
+[data-sample-line][data-label]::after {
   position: absolute;
-  left: .625rem;
+  top: 0;
   font-weight: var(--font-weight-medium);
   user-select: none;
 }
-[data-code="Before"] [data-changed]::before { content: "−" / ""; color: var(--danger); }
-[data-code="After"] [data-changed]::before { content: "+" / ""; color: var(--success); }
-[data-excerpt] [data-code]:first-child [data-sample-line]:first-child { padding-top: .375rem; }
-[data-excerpt] [data-code]:last-child [data-sample-line]:last-child { padding-bottom: .375rem; }
+[data-sample-line][data-changed]::before { left: 3.75rem; }
+[data-sample-line][data-changed="Before"]::before { content: "−" / ""; color: var(--danger); }
+[data-sample-line][data-changed="After"]::before { content: "+" / ""; color: var(--success); }
+[data-sample-line][data-label]::after {
+  content: attr(data-label) / "";
+  left: .625rem;
+  font-family: var(--font-ui);
+  font-size: var(--text-xs);
+  line-height: inherit;
+  color: var(--fg-muted);
+}
 
 [data-reference-list] :is(input, select) { min-height: 2rem; }
 [data-reference-list] select { max-width: min(100%, 13rem); }

@@ -1,5 +1,5 @@
-import { ChevronRight, FileDiff, GitCommitHorizontal, List } from "lucide-react";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { ArrowUpRight, ChevronRight, FileDiff, GitCommitHorizontal, List } from "lucide-react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -16,6 +16,7 @@ import { aboutWhole, chainSection, type PageShift } from "./chainPage";
 import { ChainLayer, CommentsFoot, type ChainHandle } from "./Chains";
 import { DiveLayer, SectionDives, type DiveHandle } from "./Dives";
 import { Evidence } from "./Evidence";
+import { suiteEvidence } from "./document/verification";
 import { rationale } from "./document/content";
 import type { Notice } from "./notice";
 import type { ReviewMemory } from "./navigation/storage";
@@ -282,11 +283,13 @@ export function ItemPage({
   needs,
   memory,
   demo,
+  onTests,
   chatControls,
 }: {
   memory?: ReviewMemory;
   /** The host resolves routes against its running checkout and owns the live revision warning. */
   demo?: ReactNode;
+  onTests?: () => void;
   chatControls?: ReactNode;
   api: Api;
   review: ReviewView;
@@ -324,12 +327,15 @@ export function ItemPage({
   const c = item.content;
   const { base, tip } = review.review;
   const settled = review.review.settledAt !== null;
-  const page = pageOf(item, settled);
+  const page = useMemo(() => pageOf(item, settled), [item, settled]);
   const anchored = (id: string) => item.dives.some((d) => d.section === id) || item.chains.some((chain) => !aboutWhole(chain.anchor) && chainSection(chain.anchor) === id);
-  const why = rationale("whySource" in c ? c.whySource : undefined);
+  const why = rationale(c.whySource);
   const hasWhy = (!!page.why && page.why !== c.summary) || anchored("why");
   const summarySource = !hasWhy && page.why ? why.source : undefined;
-  const hasEvidence = page.evidence.parts.length > 0 || !!c.noEvidence || ["evidence", "files", "tests", "excerpts"].some(anchored);
+  const hasEvidence = review.privateRuntime || page.evidence.parts.length > 0 || !!c.noEvidence || ["evidence", "files", "tests", "excerpts"].some(anchored);
+  const missingEvidence = review.privateRuntime ? "No example, test or manual check was supplied for this item." : null;
+  const evidence = page.evidence.none && !c.noEvidence && (review.privateRuntime || page.evidence.files.length)
+    ? { ...page.evidence, none: missingEvidence } : page.evidence;
   const outline = page.outline.filter(({ target }) => {
     if (target === '[data-section="why"]') return hasWhy;
     if (target === '[data-section="evidence"]') return hasEvidence;
@@ -431,6 +437,11 @@ export function ItemPage({
               <p className="max-w-measure text-what wrap-anywhere" data-item-summary>
                 <Prose text={c.summary} />
               </p>
+              {review.privateRuntime && !hasWhy && !summarySource && (
+                <p className="mt-1 text-xs text-fg-muted" data-no-dive data-no-why>
+                  {page.why ? "Source of the explanation unknown" : "No rationale supplied"}
+                </p>
+              )}
               <SectionDives section="summary" />
             </section>
 
@@ -489,8 +500,10 @@ export function ItemPage({
                 <h2 tabIndex={-1} data-section-heading className="flex items-center gap-1.5 rounded-sm text-sm font-semibold text-fg-muted outline-none focus-visible:ring-2 focus-visible:ring-ring">
                   {why.source === "commit" && <GitCommitHorizontal className="size-4" aria-hidden />}
                   {why.label}
+                  {review.privateRuntime && !why.source && page.why && <span data-no-dive className="font-normal">· Source unknown</span>}
                 </h2>
                 {page.why && <p className="max-w-measure text-lg/relaxed wrap-anywhere" data-item-why><Prose text={page.why} /></p>}
+                {!page.why && <p data-no-dive data-no-why className="text-sm text-fg-muted">No rationale in this version.</p>}
                 <SectionDives section="why" />
               </section>
             )}
@@ -511,8 +524,17 @@ export function ItemPage({
                   item={item.id}
                   introductoryText={anchored("excerpts") ? [] : [c.title, c.summary]}
                   revision={<>
-                    {review.privateRuntime && c.tests.length > 0 && <span>See Run for test results.</span>}
+                    {review.privateRuntime && item.freshness === "unknown" && <span>Item revision unknown</span>}
                     <Revision review={review} />
+                    {review.privateRuntime && c.tests.length > 0 && (
+                      <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 wrap-anywhere">
+                        <span data-suite-evidence>{suiteEvidence(review)}</span>
+                        {!settled && onTests && <button type="button" data-evidence-tests onClick={onTests}
+                          className="inline-flex items-center gap-1 rounded-sm font-medium text-accent outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+                          Tests <ArrowUpRight aria-hidden className="size-3" />
+                        </button>}
+                      </span>
+                    )}
                   </>}
                   links={locations ? {
                     available: locations.available,
@@ -522,7 +544,7 @@ export function ItemPage({
                       onViewer(sourceLink(path, changes.get(path) ? item.id : null, line));
                     },
                   } : undefined}
-                  evidence={c.noEvidence || !page.evidence.files.length ? page.evidence : { ...page.evidence, none: null }}
+                  evidence={evidence}
                   shotViewing={(index) => (viewer?.kind === "shot" && viewer.item === item.id && viewer.index === index ? viewer.side : null)}
                   onShot={openShot}
                   diffOn={diffOn}
