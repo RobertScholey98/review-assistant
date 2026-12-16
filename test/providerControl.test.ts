@@ -149,6 +149,20 @@ describe("following a session", () => {
     expect(JSON.stringify(read.data)).not.toMatch(/abcdefghijklmnop|\/etc\/private|127\.0\.0\.1/);
   });
 
+  it("gives the host one run's final text, and says why when there is none", async () => {
+    const { bridge } = fixture();
+    expect(await bridge.answer(THREAD, "run-1")).toEqual({ ok: true, data: { kind: "text", text: "the answer" } });
+    expect(await bridge.answer(THREAD, "run-2")).toEqual({ ok: true, data: null });
+    expect(await bridge.answer(THREAD, "run-0")).toMatchObject({ ok: false, error: { code: "not_found" } });
+    const run = (runId: string, status: string) => ({ runId, status, model: "gpt-6.1-terra" });
+    const ended = fixture({ show: { ...shown, error: "Usage limit reached.", runs: [run("run-5", "failed"), run("run-4", "failed"), run("run-3", "interrupted"), run("run-2", "completed"), run("run-0", "completed")] } }).bridge;
+    expect(await ended.answer(THREAD, "run-5")).toEqual({ ok: true, data: { kind: "failed", error: "Usage limit reached." } });
+    for (const id of ["run-4", "run-3", "run-0"]) {
+      const read = await ended.answer(THREAD, id);
+      expect(read).toMatchObject({ ok: true, data: { kind: "failed", error: expect.not.stringContaining("Usage limit") } });
+    }
+  });
+
   it("refuses a record it cannot read", async () => {
     expect(await fixture({ show: { thread: {} } }).bridge.activity(THREAD)).toMatchObject({ ok: false, error: { code: "unavailable" } });
   });

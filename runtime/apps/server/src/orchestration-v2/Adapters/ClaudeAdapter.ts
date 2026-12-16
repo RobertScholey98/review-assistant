@@ -15875,8 +15875,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               : { workspace: turnInput.runtimePolicy.workspace }),
             attachmentsDir,
             settings,
-            // Delegated threads have no one typing, so they never ask for suggestions.
+            // Delegated and read-only threads have no one typing, so they never ask for suggestions.
             promptSuggestions:
+              !readOnly &&
               !isDelegatedAppThread(turnInput.appThread) && (yield* promptSuggestionsEnabled),
             ...(sdkSettings === undefined ? {} : { sdkSettings }),
             environment: claudeQueryEnvironment(

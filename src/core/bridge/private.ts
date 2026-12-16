@@ -7,8 +7,8 @@ import { z } from "zod";
 import { fail, ok, parseThreadId, type AgentBridge, type Result, type SendResult, type StartInput, type StartResult, type ThreadId } from "../types";
 import { packageRoot } from "../packageRoot";
 import {
-  agentOptionsShape, controlMessage, readActivity, readControl, RUNTIME_MODE, safeText, sessionControlShape, shownShape,
-  type AgentOptions, type ControlAck, type ControllableActivity, type SessionControl,
+  agentOptionsShape, controlMessage, readActivity, readAnswer, readControl, RUNTIME_MODE, safeText, sessionControlShape, shownShape,
+  type AgentOptions, type ControlAck, type ControllableActivity, type RunAnswer, type SessionControl,
 } from "./session";
 import { createThreadBridge, type Run } from "./t3";
 
@@ -18,6 +18,8 @@ export type PrivateBridge = Omit<AgentBridge, "activity" | "start" | "send"> & {
   send(thread: ThreadId, message: string): Promise<SendResult & { readonly run?: string }>;
   activity(thread: ThreadId): Promise<Result<ControllableActivity>>;
   control(thread: ThreadId, input: SessionControl): Promise<Result<ControlAck>>;
+  /** The final text of a run that `start` or `send` named, for the app to store. Null while the run is under way. */
+  answer(thread: ThreadId, run: string): Promise<Result<RunAnswer | null>>;
 };
 
 const DEFAULT_MODEL = { codex: "gpt-6.3-astra", claudeAgent: "claude-opus-5-5" };
@@ -162,6 +164,11 @@ export function createPrivateRuntime(options: Options) {
     }
   }
 
+  async function answer(thread: ThreadId, run: string): Promise<Result<RunAnswer | null>> {
+    const read = await activity(thread);
+    return read.ok ? readAnswer(read.data, run) : read;
+  }
+
   async function control(thread: ThreadId, input: SessionControl): Promise<Result<ControlAck>> {
     if (!parseThreadId(thread)) return fail("usage", "Invalid thread id.");
     const checked = sessionControlShape.safeParse(input);
@@ -215,7 +222,7 @@ export function createPrivateRuntime(options: Options) {
     ).start({ ...input, message: `${input.message}\n${instructions}` });
   }
 
-  const bridge: PrivateBridge = { ...threads, start, activity, control, registersCheckout: true };
+  const bridge: PrivateBridge = { ...threads, start, activity, answer, control, registersCheckout: true };
 
   return {
     bridge, ready, register,

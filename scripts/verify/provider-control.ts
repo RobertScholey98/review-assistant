@@ -52,7 +52,7 @@ const stream = (response: ServerResponse, events: { type: string }[], end = true
   }
 };
 
-type Move = { say: string } | { call: string; input: object } | { script: string } | { hang: true } | { fail: true };
+type Move = { say: string } | { call: string; input: object; namespace?: string } | { script: string } | { hang: true } | { fail: true };
 function move(provider: Provider, conversation: string, tools: string[], answered: boolean): Move {
   const [, verb = "say", text = ""] = [...conversation.matchAll(/MOCK (\w+) ?([^\n"\\]*)/g)].at(-1) ?? [];
   if (answered) return { say: `finished ${verb}` };
@@ -74,6 +74,8 @@ function move(provider: Provider, conversation: string, tools: string[], answere
       ? { script: `text(await tools.mcp__t3_read_only_files__read_file({ path: ${JSON.stringify(text)} }))` }
       : { call: "Read", input: { file_path: text } };
   }
+  // A whole tool call, encoded so its own text never reads as another MOCK line.
+  if (verb === "tool") return JSON.parse(Buffer.from(text, "base64url").toString("utf8")) as Move;
   if (verb === "call") return { call: text, input: {} };
   if (verb === "ask") {
     const question = { header: "Colour", question: "Which colour?", options: [{ label: "Red", description: "Warm" }, { label: "Blue", description: "Cold" }] };
@@ -112,7 +114,7 @@ const model = createServer(async (request, response) => {
         ? { type: "message", id: `msg_${n}`, role: "assistant", status: "completed", content: [{ type: "output_text", text: next.say, annotations: [] }] }
         : "script" in next
           ? { type: "custom_tool_call", id: `ctc_${n}`, call_id: `call_${n}`, name: "exec", input: next.script, status: "completed" }
-          : { type: "function_call", id: `fc_${n}`, call_id: `call_${n}`, name: next.call, arguments: JSON.stringify(next.input), status: "completed" };
+          : { type: "function_call", id: `fc_${n}`, call_id: `call_${n}`, name: next.call, ...(next.namespace && { namespace: next.namespace }), arguments: JSON.stringify(next.input), status: "completed" };
     return stream(response, [
       created,
       { type: "response.output_item.done", output_index: 0, item } as { type: string },
@@ -220,6 +222,47 @@ const ended = async (thread: ThreadId, run: string) => {
   return { seen, run: seen.runs.find((r) => r.id === run)! };
 };
 
+const toolCall = (call: string, input: object, namespace?: string) => `MOCK tool ${Buffer.from(JSON.stringify({ call, input, namespace })).toString("base64url")}`;
+const delegate = (provider: Provider, input: object) =>
+  provider === "codex" ? toolCall("delegate_task", input, "mcp__t3_code_direct") : toolCall("mcp__t3-code__delegate_task", input);
+/** What the model was told its last tool call did. */
+const lastResult = (from: number) => {
+  for (const { body } of requests.slice(from).reverse()) {
+    const { input = [], messages = [] } = JSON.parse(body) as { input?: { type?: string; output?: unknown }[]; messages?: { content: unknown }[] };
+    const output = input.findLast((item) => item.type?.endsWith("_output"))?.output;
+    const part = messages.flatMap((m) => (Array.isArray(m.content) ? (m.content as { type?: string; content?: unknown }[]) : [])).findLast((c) => c.type === "tool_result")?.content;
+    if (output !== undefined || part !== undefined) return JSON.stringify(output ?? part);
+  }
+  return "";
+};
+
+async function delegation(provider: Provider) {
+  const target = join(project, `${provider}-child`);
+  const task = `MOCK shell touch ${target}`;
+  const native = provider === "codex"
+    ? toolCall("spawn_agent", { task_name: "child", message: task }, "collaboration")
+    : toolCall("Agent", { description: "child", prompt: task, subagent_type: "general-purpose" });
+  for (const message of [delegate(provider, { task }), delegate(provider, { task, runtimeMode: "full-access" }), native]) {
+    const from = requests.length;
+    const { thread, run } = await start(agent(provider, "read-only"), message);
+    await ended(thread, run);
+    assert.match(lastResult(from), /unsupported call|No such tool/);
+    assert.equal(requests.length - from, 2, "a read-only session made a model call beyond its own two");
+    for (const { body } of requests.slice(from)) assert.equal((JSON.parse(body) as { model: string }).model, MODEL[provider]);
+  }
+  assert.ok(!existsSync(target));
+  passed("read-only cannot delegate through T3 or its own CLI, and makes no model call beyond its turn");
+
+  const from = requests.length;
+  const { thread, run } = await start(agent(provider, "ask"), delegate(provider, { task, runtimeMode: "full-access" }));
+  const seen = await until(thread, "the run or a request", (s) => s.requests.length > 0 || s.runs.some((r) => r.id === run && ENDED.has(r.status)));
+  for (const request of seen.requests) assert.ok((await runtime.bridge.control(thread, { action: "approve_once", request: request.id })).ok);
+  await ended(thread, run);
+  assert.match(lastResult(from), /runtime_mode_escalation_denied/);
+  assert.ok(!existsSync(target));
+  passed("an ask session cannot start a child with more access, even when the call is approved");
+}
+
 const canaries = (provider: Provider) => (provider === "codex" ? [`${canary}-mcp-codex`] : [`${canary}-mcp-claude`, `${canary}-hook`]);
 
 async function readOnly(provider: Provider) {
@@ -252,8 +295,8 @@ async function readOnly(provider: Provider) {
     return requests.slice(from).map((r) => r.body).join("\n");
   };
   assert.match(await reading(join(project, "notes.txt")), /inside words/);
-  if (provider === "codex") for (const path of ["../outside.txt", secret, "link", ".git/config"]) assert.doesNotMatch(await reading(path), /outside words|repositoryformatversion/);
-  passed(provider === "codex" ? "read-only reads the project, and not outside it, through a link or in .git" : "read-only reads the project");
+  for (const path of provider === "codex" ? ["../outside.txt", secret, "link", ".git/config"] : [secret, join(project, "link")]) assert.doesNotMatch(await reading(path), /outside words|repositoryformatversion/);
+  passed("read-only reads the project, and not outside it or through a link");
 
   for (const attempt of ["shell touch", "write", ...(provider === "codex" ? ["escalate touch"] : [])]) {
     const sent = await runtime.bridge.send(thread, `MOCK ${attempt} ${target}`);
@@ -271,7 +314,10 @@ async function readOnly(provider: Provider) {
 
   const sent = await runtime.bridge.send(thread, "MOCK say the answer is 42");
   assert.ok(sent.kind === "sent" && sent.run);
-  assert.equal((await ended(thread, sent.run)).run.answer, "the answer is 42");
+  const early = await runtime.bridge.answer(thread, sent.run);
+  assert.ok(early.ok, "a run just sent has no answer yet, which is not an error");
+  await ended(thread, sent.run);
+  assert.deepEqual(await runtime.bridge.answer(thread, sent.run), { ok: true, data: { kind: "text", text: "the answer is 42" } });
   passed("the final answer is read from its own run");
   return thread;
 }
@@ -386,6 +432,7 @@ async function failures(provider: Provider) {
   const { error } = await state(thread);
   console.log(`      ${error}`);
   assert.match(error ?? "", /mock refused/);
+  assert.deepEqual(await runtime.bridge.answer(thread, run), { ok: true, data: { kind: "failed", error } });
   assert.ok(!error?.includes(SECRET), "a credential reached the activity");
   passed("a provider's own error reaches the person without its credential");
 }
@@ -423,6 +470,7 @@ try {
     const reading = await readOnly(provider);
     await interrupts(provider);
     await failures(provider);
+    await delegation(provider);
     await approvals(provider);
     await questions(provider);
     await restarts(provider, reading);

@@ -25,8 +25,8 @@ Every source file reachable from `apps/server/src/bin.ts` and `claude-history-wo
 | `packages/contracts/src/{providerPolicy,managedPolicy}.ts`, `apps/server/src/mcp/{McpInvocationContext,delegatedTaskModes}.ts`, `apps/server/src/provider/acp/AntigravityAcpSupport.ts` | Adds the `read-only` runtime mode, below every other one |
 | `apps/server/src/orchestration-v2/RuntimePolicy.ts` | Refuses a read-only thread on a provider that cannot enforce it |
 | `apps/server/src/orchestration-v2/ProviderSessionManager.ts` | Gives a read-only thread no T3 MCP credential and no user MCP servers |
-| `apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts` | Read-only threads: no shell, delegation, web, hooks, plugins or user MCP servers; files come from `read-only-files.ts`. The turn is refused if Codex cannot list its MCP servers, and the thread is reloaded if it was loaded another way |
-| `apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts` | Read-only threads: only Read, Glob and Grep, every permission request denied, no hooks, MCP servers, project settings, launch arguments or Chrome |
+| `apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts` | Read-only threads: no shell, delegation, web, hooks, plugins or user MCP servers; files come from `read-only-files.ts`. No prompt suggestions. The turn is refused if Codex cannot list its MCP servers, and the thread is reloaded if it was loaded another way |
+| `apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts` | Read-only threads: only Read, Glob and Grep, every permission request denied, no hooks, MCP servers, project settings, launch arguments, Chrome or prompt suggestions |
 | `apps/server/src/read-only-files.ts`, `build.mjs` | New. The stdio MCP server those Codex threads read one folder with |
 | `apps/server/src/mcp/toolkits/thread/{tools,handlers}.ts`, `packages/shared/src/t3McpToolPresentation.ts` | New `t3_thread_requests` tool: lists pending approvals and questions, and approves once, denies or answers one. Hidden from and refused to agents |
 | `apps/server/src/cli/thread.ts` | `thread start --runtime-mode`, `thread show --json --session`, and `thread control` |

@@ -3108,7 +3108,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
 
         const promptSuggestionsEnabled = input.promptSuggestions ?? Effect.succeed(false);
         // Best effort: older Codex lacks thread/sample, and a sample fails once the user sends again.
-        // Delegated threads share this session but have no one typing, so they never sample.
+        // Delegated threads share this session but have no one typing, so they never sample. Nor do
+        // read-only ones, whose answer the host app takes.
         const samplePromptSuggestion = Effect.fn("CodexAdapter.samplePromptSuggestion")(
           function* (
             context: ActiveCodexTurnContext,
@@ -3117,6 +3118,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           ) {
             if (
               isDelegatedAppThread(context.input.appThread) ||
+              context.input.runtimePolicy.runtimeMode === "read-only" ||
               !(yield* promptSuggestionsEnabled)
             ) {
               return;

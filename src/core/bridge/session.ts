@@ -235,6 +235,29 @@ export function readActivity(shown: z.infer<typeof shownShape>): ControllableAct
   };
 }
 
+/** How a run came out: the agent's last message alone, or why there is none. */
+export type RunAnswer = { readonly kind: "text"; readonly text: string } | { readonly kind: "failed"; readonly error: string };
+
+const UNANSWERED: Record<string, string> = {
+  failed: "The agent failed before it answered.",
+  interrupted: "The session was stopped before it answered.",
+  cancelled: "The session ended before it answered.",
+  rolled_back: "This question was undone.",
+};
+
+/** The answer of one run, or null while it is still under way. A run among the newest ten is found. */
+export function readAnswer({ error, session }: ControllableActivity, run: string): Result<RunAnswer | null> {
+  const found = session?.runs.find(({ id }) => id === run);
+  if (session === undefined || found === undefined) return fail("not_found", "This session has no such recent run.");
+  if (found.status === "completed") {
+    return ok(found.answer?.trim() ? { kind: "text", text: found.answer } : { kind: "failed", error: "The agent finished without an answer." });
+  }
+  const unanswered = UNANSWERED[found.status];
+  if (unanswered === undefined) return ok(null);
+  // The runtime's error is the latest run's.
+  return ok({ kind: "failed", error: (session.runs[0]?.id === run ? error : null) ?? unanswered });
+}
+
 const controlShape = z.union([
   z.object({ requestId: z.string(), status: z.enum(["recorded", "not_found", "stale", "wrong_kind", "invalid_answer"]), message: z.string() }),
   z.object({ runId: z.string(), status: z.enum(["stopped", "requested", "stale", "not_found"]), runStatus: z.string().nullable() }),
