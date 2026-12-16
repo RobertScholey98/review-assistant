@@ -190,7 +190,7 @@ describe("what the writer is given to cite", () => {
     expect(plan.claims).toEqual([expect.objectContaining({ from: "commit", sha: plan.tip.sha })]);
     const described: Plan = { ...plan, claims: [{ from: "description", who: "sam", text: `${why.replace("drops, so", "drops,\nso")}\n\nCloses #7.`, url: null, truncated: false }, ...plan.claims] };
     const message = generationMessage(described, { kind: "skip" });
-    expect(message).toContain(`Commit ${plan.tip.sha.slice(0, 12)} by "Test":\n> Keep drafts offline\n>\n> Only the panels change.\n  The rest of it is quoted above.`);
+    expect(message).toContain(`Commit ${plan.tip.sha} by "Test":\n> Keep drafts offline\n>\n> Only the panels change.\n  The rest of it is quoted above.`);
     expect(message.match(/The old store loses a draft/g)).toHaveLength(1);
     // Words that were cut short above were never shown whole, so they are quoted again.
     const long: Plan = { ...described, claims: [{ ...described.claims[0]!, text: `${"word ".repeat(1000)}\n\n${why}` }, plan.claims[0]!] };
