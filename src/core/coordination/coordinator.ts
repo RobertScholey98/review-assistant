@@ -102,8 +102,8 @@ export type Dispatch = Pick<Attempt, "thread" | "threadId" | "head" | "versions"
 
 /** What was read once a writer stopped. `commits` is everything on the branch since the assignment was first sent. */
 export type Ending = {
-  readonly result: "stopped" | "failed" | "lost" | "never ran" | "confirmed stopped";
-  /** Whether the writer is known to have stopped, so that the checkout can go to another. */
+  readonly result: "stopped" | "failed" | "lost" | "never ran" | "unconfirmed" | "unreachable" | "confirmed stopped";
+  /** Whether the writer's own run is known to have ended, so that the checkout can go to another. No reply, commit or clean checkout says so. */
   readonly stopped: boolean;
   readonly state: CheckoutState;
   readonly commits: readonly Commit[];
@@ -386,11 +386,11 @@ export class Coordinator {
     });
   }
 
-  /** T3 has the message, and `thread` is the session that writes. `thread` is null for one the review no longer has. */
-  delivered(id: number, thread: ThreadN | null, threadId: ThreadId): void {
+  /** T3 has the message, `thread` is the session that writes, and `run` the run T3 named for it. `thread` is null for one the review no longer has. */
+  delivered(id: number, thread: ThreadN | null, threadId: ThreadId, run: string | null = null): void {
     this.#tx(() => {
-      this.#run(`UPDATE coordination_attempt SET thread_n = ?, thread_id = ? WHERE assignment_id = ? AND n = ${LAST_ATTEMPT}`, thread, threadId, id, id);
-      this.#move(id, "working", null, { thread, threadId });
+      this.#run(`UPDATE coordination_attempt SET thread_n = ?, thread_id = ?, run_id = ? WHERE assignment_id = ? AND n = ${LAST_ATTEMPT}`, thread, threadId, run, id, id);
+      this.#move(id, "working", null, { thread, threadId, run });
     });
   }
 
@@ -405,7 +405,8 @@ export class Coordinator {
 
   /** A writer may be running, and nothing says so. The checkout stays taken. */
   uncertain(id: number, problem: string): void {
-    if (this.assignment(id)?.state !== "unknown") this.#move(id, "unknown", problem);
+    const found = this.assignment(id);
+    if (found?.state !== "unknown" || found.problem !== problem) this.#move(id, "unknown", problem);
   }
 
   /** What a reading showed of the writer's runs, kept so that a restart can still tell its run from an earlier one. */
@@ -427,7 +428,7 @@ export class Coordinator {
     const mine = this.requestsOf(review, thread).filter((r) => r.chain === chain);
     for (const r of mine) {
       // A retry's second reply is checked afresh.
-      this.#run("UPDATE coordination_request SET reply_seq = ?, claim = ?, outcome = CASE WHEN outcome IN ('committed','unverified','unanswered') THEN NULL ELSE outcome END WHERE review_id = ? AND chain_n = ? AND seq = ?", seq, claimOf(text), review, chain, r.seq);
+      this.#run("UPDATE coordination_request SET reply_seq = ?, claim = ?, recovered = 0, outcome = CASE WHEN outcome IN ('committed','unverified','unanswered') THEN NULL ELSE outcome END WHERE review_id = ? AND chain_n = ? AND seq = ?", seq, claimOf(text), review, chain, r.seq);
     }
     const [first] = mine;
     if (first?.assignment != null) this.#event("replied", { review, assignment: first.assignment }, { chain, seq, thread });
@@ -435,9 +436,8 @@ export class Coordinator {
   }
 
   /**
-   * Checks an assignment against what git and its replies show. The checkout is released when its writer is known to
-   * have stopped, or when every request is accounted for and nothing is left uncommitted. Otherwise it stays taken and
-   * the assignment reads unknown.
+   * Checks an assignment against what git and its replies show. The checkout is released only when its writer is known to
+   * have stopped. Until then it stays taken and the assignment reads unknown, though every request may be accounted for.
    */
   finish(id: number, { result, stopped, state, commits, approved }: Ending): void {
     this.#tx(() => {
@@ -450,32 +450,59 @@ export class Coordinator {
         const named = requests.filter((r) => commit.trailers.includes(`${r.review}/${r.chain}`)).map(refOf);
         for (const file of commit.files) this.#effect({ ...file, checkout: found.checkout, operation: null, assignment: id, attempt: attempt?.n ?? null, review: found.review, commit: commit.sha, requests: named, at });
       }
-      for (const r of requests) {
-        if (accountedFor(r.outcome)) continue;
-        const mine = namedBy(commits, r);
-        this.#run("UPDATE coordination_request SET outcome = ?, commits_json = ? WHERE review_id = ? AND chain_n = ? AND seq = ?", outcomeOf(r, mine, approved.has(r.chain)), JSON.stringify(mine), r.review, r.chain, r.seq);
-      }
-      const leftovers: Versions = Object.fromEntries(Object.entries(state.dirty).filter(([path, version]) => this.#accountOf(found.checkout, path, version) === null));
+      this.#tally(id, commits, approved);
+      // One that stopped before can only lose what it left. A file changed since is someone else's.
+      const before = found.state === "attention" ? (attempt?.leftovers ?? {}) : null;
+      const leftovers: Versions = Object.fromEntries(
+        Object.entries(state.dirty).filter(([path, version]) => (before === null || (path in before && before[path] === version)) && this.#accountOf(found.checkout, path, version) === null),
+      );
       const problem = problemOf(this.requestsIn(id), Object.keys(leftovers), state.branch === found.branch ? null : `The writer left ${state.branch ?? "a detached commit"} checked out, not ${found.branch}.`);
-      if (!stopped && problem !== null) return this.uncertain(id, `${NO_ENDING[result] ?? "The writer may still be running."} ${problem}`);
-      for (const [path, version] of Object.entries(leftovers)) {
-        this.#effect({ checkout: found.checkout, operation: null, assignment: id, attempt: attempt?.n ?? null, review: found.review, commit: null, path, change: version === null ? "deleted" : "modified", before: null, after: version, requests: [], at });
+      if (!stopped) return this.uncertain(id, `${NO_ENDING[result] ?? "The writer may still be running."} ${problem ?? "Every request is accounted for, which doesn't show that the writer stopped."}`);
+      if (before === null) {
+        for (const [path, version] of Object.entries(leftovers)) {
+          this.#effect({ checkout: found.checkout, operation: null, assignment: id, attempt: attempt?.n ?? null, review: found.review, commit: null, path, change: version === null ? "deleted" : "modified", before: null, after: version, requests: [], at });
+        }
       }
       this.#endAttempt(id, result, leftovers);
-      this.#move(id, problem === null ? "done" : "attention", problem, { result, commits: commits.map((c) => c.sha), leftovers: Object.keys(leftovers) });
+      this.#move(id, problem === null ? "done" : "attention", problem, { result, run: attempt?.run ?? null, commits: commits.map((c) => c.sha), leftovers: Object.keys(leftovers) });
       this.#release(id);
     });
   }
 
-  /** Brings a resumed assignment's requests up to date with git before it is sent again, so nothing committed is written twice. */
-  reconcile(id: number, commits: readonly Commit[], approved: ReadonlySet<ChainN>): readonly CoordinatedRequest[] {
+  /** Stores what became of each request, from the branch's commits. One already accounted for only gains the commits made since. */
+  #tally(id: number, commits: readonly Commit[], approved: ReadonlySet<ChainN>): void {
+    for (const r of this.requestsIn(id)) {
+      const mine = namedBy(commits, r);
+      if (accountedFor(r.outcome) && (r.replySeq === null || r.recovered || mine.length <= r.commits.length)) continue;
+      this.#run("UPDATE coordination_request SET outcome = ?, commits_json = ? WHERE review_id = ? AND chain_n = ? AND seq = ?", outcomeOf(r, mine, approved.has(r.chain)), JSON.stringify(mine), r.review, r.chain, r.seq);
+    }
+  }
+
+  /**
+   * Brings a stopped assignment's requests up to date with the branch's history, which needs no checkout. `answer` writes
+   * the missing reply of a chain whose commit is there and gives its entry, so a writer is never sent for it. Answers what
+   * is still to be done.
+   */
+  reconcile(id: number, commits: readonly Commit[], approved: ReadonlySet<ChainN>, answer: ((chain: ChainN, commits: readonly Commit[]) => number) | null): readonly CoordinatedRequest[] {
     return this.#tx(() => {
-      for (const r of this.requestsIn(id)) {
-        if (accountedFor(r.outcome)) continue;
-        const mine = namedBy(commits, r);
-        const outcome = outcomeOf(r, mine, approved.has(r.chain));
-        this.#run("UPDATE coordination_request SET outcome = ?, commits_json = ? WHERE review_id = ? AND chain_n = ? AND seq = ?", outcome === "unanswered" ? null : outcome, JSON.stringify(mine), r.review, r.chain, r.seq);
+      const found = this.assignment(id);
+      if (found === null) return [];
+      this.#tally(id, commits, approved);
+      if (answer !== null) {
+        const committed = this.requestsIn(id).filter((r) => r.outcome === "committed");
+        for (const chain of new Set(committed.map((r) => r.chain))) {
+          const mine = new Set(namedBy(commits, { review: found.review, chain }));
+          const seq = answer(chain, commits.filter((commit) => mine.has(commit.sha)));
+          for (const r of committed.filter((request) => request.chain === chain)) {
+            this.#run("UPDATE coordination_request SET outcome = 'changed', reply_seq = ?, claim = 'change', recovered = 1 WHERE review_id = ? AND chain_n = ? AND seq = ?", seq, r.review, r.chain, r.seq);
+          }
+          this.#event("reply_recovered", { checkout: found.checkout, review: found.review, assignment: id, attempt: this.attempts(id).at(-1)?.n ?? null }, { chain, seq, commits: [...mine] });
+        }
       }
+      if (found.state === "attention") {
+        const problem = problemOf(this.requestsIn(id), Object.keys(this.attempts(id).at(-1)?.leftovers ?? {}), null);
+        if (problem !== found.problem) this.#move(id, problem === null ? "done" : "attention", problem);
+      } else this.#run("UPDATE coordination_request SET outcome = NULL WHERE assignment_id = ? AND outcome = 'unanswered'", id);
       return this.requestsIn(id).filter((r) => !accountedFor(r.outcome));
     });
   }
@@ -506,6 +533,8 @@ export class Coordinator {
     this.#tx(() => {
       this.#settleHold(id, "checked again");
       this.#run("UPDATE coordination_assignment SET fresh = ? WHERE id = ?", fresh ? 1 : 0, id);
+      // What nobody answered waits for a writer again.
+      this.#run("UPDATE coordination_request SET outcome = NULL WHERE assignment_id = ? AND outcome = 'unanswered'", id);
       this.#move(id, "queued", null, { fresh });
     });
   }
@@ -536,12 +565,22 @@ export class Coordinator {
       if (resolution.kind === "keep") {
         const { request: kept } = resolution;
         if (!refs.some((r) => requestKey(r) === requestKey(kept))) return null;
-        for (const r of this.requestsIn(hold.assignment)) {
-          const dropped = refs.some((ref) => requestKey(ref) === requestKey(r)) && !(r.review === kept.review && r.chain === kept.chain);
-          if (dropped) this.#run("UPDATE coordination_request SET outcome = 'superseded' WHERE review_id = ? AND chain_n = ? AND seq = ?", r.review, r.chain, r.seq);
+        const dropped = new Set(refs.filter((r) => !(r.review === kept.review && r.chain === kept.chain)).map(requestKey));
+        // The other side may wait in another assignment. One a writer has goes on, and the kept one follows it.
+        const waiting = this.#requests("assignment_id = ? OR assignment_id IN (SELECT id FROM coordination_assignment WHERE checkout = ? AND state IN ('queued','held','unsent'))", hold.assignment, hold.checkout);
+        const elsewhere = new Set<number>();
+        for (const r of waiting) {
+          if (!dropped.has(requestKey(r)) || accountedFor(r.outcome)) continue;
+          this.#run("UPDATE coordination_request SET outcome = 'superseded' WHERE review_id = ? AND chain_n = ? AND seq = ?", r.review, r.chain, r.seq);
+          if (r.assignment !== null && r.assignment !== hold.assignment) elsewhere.add(r.assignment);
+        }
+        for (const id of elsewhere) {
+          if (!this.requestsIn(id).every((r) => accountedFor(r.outcome))) continue;
+          this.#settleHold(id, JSON.stringify(resolution));
+          this.#move(id, "done", null, { resolution });
         }
       }
-      const guidance = resolution.kind === "both" ? resolution.guidance : `The user chose chain ${resolution.request.chain} where these requests conflict. Follow it, and leave out what contradicts it.`;
+      const guidance = resolution.kind === "both" ? resolution.guidance : `The user chose chain ${resolution.request.chain}${resolution.request.review === hold.review ? "" : ` of review ${resolution.request.review}`} where these requests conflict. Follow it, and leave out what contradicts it.`;
       this.#run("UPDATE coordination_assignment SET guidance = ? WHERE id = ?", guidance, hold.assignment);
       this.#settleHold(hold.assignment, JSON.stringify(resolution));
       this.#move(hold.assignment, this.requestsIn(hold.assignment).every((r) => accountedFor(r.outcome)) ? "done" : "queued", null, { resolution });
@@ -634,7 +673,7 @@ export class Coordinator {
     return this.#all("SELECT * FROM coordination_attempt WHERE assignment_id = ? ORDER BY n", assignment).map((r) => ({
       assignment, n: Number(r.n), thread: numOrNull(r.thread_n) as ThreadN | null, threadId: strOrNull(r.thread_id) as ThreadId | null, head: str(r.head), versions: json(r.versions_json),
       sinceRequest: json(r.since_request_json), sinceAssignment: json(r.since_assignment_json), prompt: str(r.prompt), knownRun: Number(r.run_known) === 1 ? strOrNull(r.known_run) : undefined,
-      ran: Number(r.ran) === 1, result: strOrNull(r.result), leftovers: json(r.leftovers_json), startedAt: str(r.started_at), endedAt: strOrNull(r.ended_at),
+      ran: Number(r.ran) === 1, run: strOrNull(r.run_id), result: strOrNull(r.result), leftovers: json(r.leftovers_json), startedAt: str(r.started_at), endedAt: strOrNull(r.ended_at),
     }));
   }
 
@@ -777,7 +816,7 @@ export class Coordinator {
   }
 
   #endAttempt(id: number, result: string, leftovers: Versions): void {
-    this.#run(`UPDATE coordination_attempt SET result = ?, leftovers_json = ?, ended_at = ? WHERE assignment_id = ? AND n = ${LAST_ATTEMPT}`, result, JSON.stringify(leftovers), this.#at(), id, id);
+    this.#run(`UPDATE coordination_attempt SET result = ?, leftovers_json = ?, ended_at = COALESCE(ended_at, ?) WHERE assignment_id = ? AND n = ${LAST_ATTEMPT}`, result, JSON.stringify(leftovers), this.#at(), id, id);
   }
 
   #hold(assignment: number, kind: HoldKind, message: string, detail: HoldDetail): void {
@@ -819,7 +858,7 @@ export class Coordinator {
       files: r.files_json === null ? null : json(r.files_json), text: str(r.text), requestedAt: str(r.requested_at),
       basis: r.head === null ? null : { head: str(r.head), versions: json(r.versions_json), exact: Number(r.exact) === 1 }, assignment: numOrNull(r.assignment_id),
       duplicateOf: r.duplicate_json === null ? null : json(r.duplicate_json), outcome: strOrNull(r.outcome) as Outcome | null, replySeq: numOrNull(r.reply_seq), claim: strOrNull(r.claim) as Claim | null,
-      commits: json(r.commits_json),
+      commits: json(r.commits_json), recovered: Number(r.recovered) === 1,
     }));
   }
 
@@ -827,10 +866,22 @@ export class Coordinator {
     return this.#all(`SELECT * FROM coordination_hold WHERE ${where}`, ...args).flatMap((r) => {
       const found = this.assignment(Number(r.assignment_id));
       return found === null ? [] : [{
-        id: Number(r.id), assignment: found.id, review: found.review, checkout: found.checkout, kind: str(r.kind) as HoldKind, message: str(r.message), detail: json<HoldDetail>(r.detail_json),
+        id: Number(r.id), assignment: found.id, review: found.review, checkout: found.checkout, kind: str(r.kind) as HoldKind, message: str(r.message), detail: this.#detail(json(r.detail_json)),
         createdAt: str(r.created_at), resolvedAt: strOrNull(r.resolved_at), resolution: strOrNull(r.resolution),
       }];
     });
+  }
+
+  /** A conflict's requests with their words, read now, since the words go when their review is deleted. */
+  #detail(detail: HoldDetail): HoldDetail {
+    if (detail.requests === undefined) return detail;
+    return {
+      ...detail,
+      requests: detail.requests.map((ref) => {
+        const row = this.#get("SELECT text, assignment_id FROM coordination_request WHERE review_id = ? AND chain_n = ? AND seq = ?", ref.review, ref.chain, ref.seq);
+        return row === undefined ? ref : { ...ref, text: str(row.text), assignment: numOrNull(row.assignment_id) };
+      }),
+    };
   }
 
   #leases(where: string, ...args: Value[]): Lease[] {
@@ -886,6 +937,8 @@ const LAST_ATTEMPT = "(SELECT max(x.n) FROM coordination_attempt x WHERE x.assig
 const NO_ENDING: Readonly<Partial<Record<Ending["result"], string>>> = {
   lost: "T3 no longer has the writer's session, so the app can't tell whether it stopped.",
   "never ran": "T3 took the message and never started on it.",
+  unconfirmed: "The writer's session is idle, and T3 doesn't show that this assignment's run ended.",
+  unreachable: "T3 doesn't answer for the writer's session, so the app can't tell whether it stopped.",
 };
 
 const conflictRefs = (conflicts: readonly Conflict[]): RequestRef[] => [...new Map(conflicts.flatMap(({ a, b }) => [a, b]).map((r) => [requestKey(r), refOf(r)])).values()];
