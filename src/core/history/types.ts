@@ -60,4 +60,3 @@ export type Impact = {
   groups: readonly ConsumerGroup[];
   incomplete?: boolean;
 };
-

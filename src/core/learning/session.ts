@@ -49,4 +49,3 @@ export async function answerOf(sessions: PrivateSessions, thread: ThreadId, t3: 
   if (answer === null) return t3.idlePolls < QUIET_POLLS ? null : { kind: "failed", error: NO_ANSWER };
   return answer.kind === "text" && answer.text.trim() === "" ? { kind: "failed", error: NO_ANSWER } : answer;
 }
-

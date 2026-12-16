@@ -34,4 +34,3 @@ it("isolates the Finder and CLI launch profiles of a side-by-side build", () => 
   writeFileSync(marker, "hc-../existing");
   expect(() => usePrivatePreview(plain, marker)).toThrow(/Unrecognised/);
 });
-
