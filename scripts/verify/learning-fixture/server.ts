@@ -18,8 +18,7 @@ class OfflineBridge extends FakeBridge {
   }
 }
 
-export async function launch(home: string) {
-  const bridge = new OfflineBridge();
+export async function launch(home: string, bridge = new OfflineBridge()) {
   const server = await startServer({ home, bridge, trackerMs: 0 });
   const { service } = server;
   return {
