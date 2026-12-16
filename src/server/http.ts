@@ -169,6 +169,7 @@ const chainAnchor: z.ZodType<ChainAnchor> = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("review") }),
 ]);
 const seen = z.strictObject({ tip: historyRevision, base: historyRevision.nullable() }).optional();
+const fileSelection = z.union([z.literal("all"), z.array(z.number().int().nonnegative()).max(50000)]);
 const workspaceMark = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("read"), item: itemId, value: z.boolean() }),
   z.strictObject({ kind: z.literal("park"), item: itemId, value: z.boolean(), reminder: reminder.optional() }),
@@ -179,7 +180,10 @@ const workspaceMark = z.discriminatedUnion("kind", [
       text: z.string().min(1).max(16000), seen,
     })).max(250).optional(),
   }),
-  z.strictObject({ kind: z.literal("file"), path: z.string().min(1).max(4096), fingerprint: z.string().regex(/^[a-f0-9]{64}$/), value: z.union([z.literal("all"), z.array(z.number().int().nonnegative()).max(50000)]) }),
+  z.strictObject({
+    kind: z.literal("file"), path: z.string().min(1).max(4096), fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+    value: fileSelection, previous: fileSelection.optional(), block: z.number().int().nonnegative().optional(),
+  }),
 ]);
 const chainFrom: z.ZodType<ChainFrom> = z.strictObject({ about: chainAnchor, text: z.string(), seen });
 const words = { text: z.string(), access: z.enum(["auto", "read-only", "change"]) };
@@ -589,8 +593,10 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
     {
       method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/source\/commit$/, auth: "ui",
       handle: withReview(async (id, { body }) => {
-        const parsed = parseBody(z.strictObject({ path: sourcePath, revision: sourceVersion, text: z.string().max(1024 * 1024) }), body);
-        return parsed.ok ? service.saveSource(id, parsed.data.path, parsed.data.revision, parsed.data.text) : parsed;
+        const parsed = parseBody(z.strictObject({
+          path: sourcePath, revision: sourceVersion, text: z.string().max(1024 * 1024), subject: z.string().trim().min(1).max(72).optional(),
+        }), body);
+        return parsed.ok ? service.saveSource(id, parsed.data.path, parsed.data.revision, parsed.data.text, parsed.data.subject) : parsed;
       }),
     },
     {

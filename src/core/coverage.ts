@@ -140,6 +140,37 @@ export class Coverage {
     return fileDecision(proof, value, "block");
   }
 
+  /** Called inside the transaction that will append the decision. Distinct blocks can change
+   * independently. Never treat the other checks in an old window as fresh instructions. */
+  decide(id: ReviewId, proof: FileProof, mark: FileMark, privateRuntime: boolean, legacy: () => FileMark | undefined) {
+    const { previous, value, block } = mark;
+    if (previous === undefined) {
+      // Only the original external API accepts an unguarded whole selection.
+      return privateRuntime || block !== undefined ? null : this.manual(proof, value);
+    }
+    const prior = this.#history.file(id, proof.file.path);
+    const old = prior ? undefined : legacy();
+    const actual = prior ? selection(proof, prior) : old?.fingerprint === proof.version ? old.value : [];
+    const valid = (a: FileMark["previous"]) => a === "all" || (a !== undefined &&
+      a.every((i, n) => Number.isInteger(i) && i >= 0 && i < proof.map.blocks.length && (!n || i > a[n - 1]!)));
+    if (!valid(previous) || !valid(value)) return null;
+    const same = (a: "all" | readonly number[], b: Selected) =>
+      a === b || (a !== "all" && b !== "all" && a.length === b.length && a.every((i, n) => i === b[n]));
+    if (block === undefined) {
+      if (!same(previous, actual) || (value !== "all" && value.length)) return null;
+      return this.manual(proof, value);
+    }
+    if (!Number.isInteger(block) || block < 0 || block >= proof.map.blocks.length) return null;
+    const toggle = (from: "all" | readonly number[]): Selected => {
+      const checks = new Set(from === "all" ? indexes(proof.map, "all") : from);
+      if (!checks.delete(block)) checks.add(block);
+      return checks.size === countChanges(proof) ? "all" : [...checks].sort((a, b) => a - b);
+    };
+    const checked = (a: "all" | readonly number[]) => a === "all" || a.includes(block);
+    if (checked(previous) !== checked(actual) || !same(value, toggle(previous))) return null;
+    return fileDecision(proof, toggle(actual), "block");
+  }
+
   annotations(proof: FileProof, live: Comparison, items: readonly Item[], approvals: ReadonlyMap<ItemId, Approval>): ChangeAnnotation[] {
     return items.flatMap((item) => {
       const exact = matched(proof, item);

@@ -44,7 +44,7 @@ const blockedBy = async (id, label, codes) => {
 const approve = async (id) => {
   const view = await ui.view(id);
   for (const item of view.items) await ui.act(id, { kind: "approve", item: item.id, expected: item.decisionToken, confirmed: item.reviewCheck?.token });
-  for (const f of view.files) await mark(id, { kind: "file", path: f.path, fingerprint: f.fingerprint, value: "all" });
+  for (const f of (await ui.view(id)).files) await mark(id, { kind: "file", path: f.path, fingerprint: f.fingerprint, previous: f.coverage.selection, value: "all" });
 };
 const visit = async (id) => {
   await page.goto(server.url);
@@ -285,7 +285,7 @@ try {
     afterUnit.token !== firstReady.token && afterUnit.verification.tests.filter(t => t.required && t.run?.revision.head === latest).length === 2);
   await shot("suites", "The selected device checks and default suite passed separately");
   const interval = (await ui.view(id)).files.find(f => f.path === file);
-  await mark(id, { kind: "file", path: file, fingerprint: interval.fingerprint, value: [] });
+  await mark(id, { kind: "file", path: file, fingerprint: interval.fingerprint, previous: interval.coverage.selection, value: [] });
   await blockedBy(id, "One uncovered file alone withholds readiness", ["file_unapproved"]);
   await refusal("Removing coverage invalidates the previous token", afterUnit.token);
   await approve(id);
@@ -354,7 +354,7 @@ try {
   await close();
   await page.goto("about:blank");
   const peer = await fixture("peer", 90);
-  for (const f of (await ui.view(peer)).files) await mark(peer, { kind: "file", path: f.path, fingerprint: f.fingerprint, value: "all" });
+  for (const f of (await ui.view(peer)).files) await mark(peer, { kind: "file", path: f.path, fingerprint: f.fingerprint, previous: f.coverage.selection, value: "all" });
   await visit(peer);
   await click("[data-verification]");
   await tab("tests");

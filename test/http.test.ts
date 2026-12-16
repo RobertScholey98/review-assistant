@@ -7143,6 +7143,48 @@ describe("a thread T3 gave a worktree it did not ask for", () => {
 describe("versioned review decisions", () => {
   const path = "src/app.ts";
 
+  it("identifies the actual Git objects behind a binary addition and a pure rename", async () => {
+    const ctx = await setup();
+    const name = "src/icon[1].bin";
+    ctx.repo.write(name, "a\0b");
+    ctx.repo.commit("Add a three-byte icon");
+    const id = await seeded(ctx);
+    const open = (path: string) => good(ui<FileDiff>(ctx, "GET", "/v1/ui/reviews/" + id + "/diff?context=file&path=" + encodeURIComponent(path)));
+    const binary = await open(name);
+    expect(binary.text).toBeNull();
+    expect(binary.objects).toEqual({
+      before: null, after: { mode: "100644", oid: ctx.repo.sha("HEAD:" + name), bytes: 3 },
+    });
+    const rename = await open("src/new-name.ts");
+    expect(rename.objects?.before?.oid).toBe(ctx.repo.sha("main:src/old-name.ts"));
+    expect(rename.objects?.after).toEqual(rename.objects?.before);
+    expect((await open(path)).objects).toBeUndefined();
+  });
+
+  it("merges independent block decisions from two windows without reapproving a withdrawn range", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const route = "/v1/ui/reviews/" + id + "/workspace";
+    const file = (await view(ctx, id)).files.find((f) => f.path === path)!;
+    const mark = { kind: "file", path, fingerprint: file.fingerprint };
+    const save = (data: object) => ui(ctx, "POST", route, { ...mark, ...data });
+    await good(save({ block: 0, previous: [], value: [0] }));
+    // Both windows see block 0 checked. A unchecks it while B checks 1.
+    await good(save({ block: 0, previous: [0], value: [] }));
+    expect(await good(save({ block: 1, previous: [0], value: "all" }))).toEqual({ ...mark, value: [1] });
+    expect(await good(ui(ctx, "GET", route))).toContainEqual({ ...mark, value: [1] });
+    // A stale undo would silently withdraw someone else's work. File-wide decisions compare all ranges.
+    expect((await bad(save({ block: 0, previous: [0], value: [] }))).code).toBe("invalid_action");
+    expect((await bad(save({ previous: [], value: "all" }))).code).toBe("invalid_action");
+    expect((await bad(save({ previous: [1], block: 0, value: [] }))).code).toBe("invalid_action");
+    expect((await bad(save({ previous: [1], block: 2, value: "all" }))).code).toBe("invalid_action");
+    expect((await bad(save({ block: 0, value: "all" }))).code).toBe("invalid_action");
+    expect((await good(save({ previous: [1], block: 0, value: "all" })))).toEqual({ ...mark, value: "all" });
+    expect(await good(save({ previous: "all", block: 1, value: [0] }))).toEqual({ ...mark, value: [0] });
+    expect((await view(ctx, id)).files.find(f => f.path === path)?.coverage).toMatchObject({ selection: [0], approved: false });
+    expect((await itemView(ctx, id, "app-constants")).approval.state).toBe("none");
+  });
+
   it("refuses a click for obsolete code, including before a UI refresh", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
@@ -7173,8 +7215,11 @@ describe("versioned review decisions", () => {
     git(root, "add", "--", "docs/notes.md");
     ctx.repo.write("other.md", "Untracked\n");
     const edited = text.replace("b = 20", "b = 21");
-    const { sha } = await good(ui<{ sha: string }>(ctx, "POST", base + "/source/commit", { path, revision, text: edited }));
+    const subject = "Adjust the upper limit after review";
+    await bad(ui(ctx, "POST", base + "/source/commit", { path, revision, text: edited, subject: subject + "\nInvalid trailer" }));
+    const { sha } = await good(ui<{ sha: string }>(ctx, "POST", base + "/source/commit", { path, revision, text: edited, subject }));
     expect(sha).toEqual(ctx.repo.sha("HEAD"));
+    expect(git(root, "log", "-1", "--format=%s")).toBe(subject);
     expect(git(root, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD")).toEqual(path);
     expect(git(root, "diff", "--cached", "--name-only")).toEqual("docs/notes.md");
     expect(readFileSync(join(root, "other.md"), "utf8")).toEqual("Untracked\n");

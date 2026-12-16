@@ -73,8 +73,10 @@ export async function openSource(target: Target, expected: string): Promise<Sour
 /** Use an isolated index to build a commit from the exact tip plus one file. No unrelated working
  * or staged file can enter the commit. Git's two-tree update refuses to trample local changes.
  * Moving the named ref is a compare-and-swap. Never reset a checkout we no longer recognise. */
-export async function commitSource(target: Target, revision: string, text: string, current: () => Promise<boolean>): Promise<{ sha: string }> {
+export async function commitSource(target: Target, revision: string, text: string, current: () => Promise<boolean>, subject?: string): Promise<{ sha: string }> {
   const { folder, path, branch, review } = target;
+  if (subject !== undefined && (!subject.trim() || subject.length > 72 || /[\x00-\x1f\x7f\u2028\u2029]/.test(subject)))
+    throw new Error("Use one line of up to 72 characters for the commit title.");
   if (Buffer.byteLength(text) > LIMIT || text.includes("\0") || Buffer.from(text).toString("utf8") !== text)
     throw new Error("Save a UTF-8 text file up to 1 MB.");
   const file = await inspect(target);
@@ -88,7 +90,7 @@ export async function commitSource(target: Target, revision: string, text: strin
     await write(["read-tree", file.head]);
     await write(["update-index", "--cacheinfo", file.mode + "," + object + "," + path]);
     const tree = await write(["write-tree"]);
-    const title = "Review edit in " + path.replace(/[\x00-\x1f]/g, " ");
+    const title = subject?.trim() ?? "Review edit in " + path.replace(/[\x00-\x1f]/g, " ");
     const sha = await write(["commit-tree", tree, "-p", file.head, "-m", title, "-m", "Review-Edit: " + review]);
     if (!await current() || (await inspect(target)).revision !== revision) throw new Error(CHECK);
     await advanceCheckout(folder, branch, title, file.head, sha);

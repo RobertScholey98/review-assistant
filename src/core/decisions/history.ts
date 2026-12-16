@@ -67,6 +67,12 @@ export class DecisionHistory {
       .run(id, decision.kind, decision.kind === "file" ? decision.path : decision.item, JSON.stringify({ ...decision, at, comparison }));
   }
 
+  file(id: ReviewId, path: string): Recorded<FileDecision> | undefined {
+    const row = this.#db.prepare(`SELECT record_json FROM review_decision
+      WHERE review_id = ? AND scope = 'file' AND subject = ? ORDER BY seq DESC LIMIT 1`).get(id, path);
+    return row && JSON.parse(String(row.record_json));
+  }
+
   /** One current projection per subject. Undo is another entry, so earlier reviews remain inspectable. */
   latest<K extends "file" | "item">(id: ReviewId, kind: K): Map<string, Recorded<K extends "file" ? FileDecision : ItemDecision>> {
     const rows = this.#db.prepare(`

@@ -56,7 +56,7 @@ export type Api = {
   workspace(id: ReviewId): Promise<Result<WorkspaceMark[]>>;
   coordinate(id: ReviewId, action: import("../core/coordination/types").CoordinationAction): Promise<Result<null>>;
   source(id: ReviewId, path: string, fingerprint: string): Promise<Result<{ text: string; revision: string; tip?: string }>>;
-  saveSource(id: ReviewId, path: string, revision: string, text: string): Promise<Result<{ sha: string }>>;
+  saveSource(id: ReviewId, path: string, revision: string, text: string, subject?: string): Promise<Result<{ sha: string }>>;
   navigation(id: ReviewId): Promise<Result<Record<string, unknown>>>;
   saveNavigation(id: ReviewId, patch: Record<string, unknown>): Promise<Result<null>>;
   mark(id: ReviewId, mark: WorkspaceMark): Promise<Result<WorkspaceMark>>;
@@ -195,7 +195,7 @@ export function createApi(token: string): Api {
     workspace: (id) => call("GET", `/v1/ui/reviews/${id}/workspace`),
     coordinate: (id, action) => call("POST", `/v1/ui/reviews/${id}/assignments`, action),
     source: (id, path, fingerprint) => call("POST", `/v1/ui/reviews/${id}/source`, { path, fingerprint }),
-    saveSource: (id, path, revision, text) => call("POST", `/v1/ui/reviews/${id}/source/commit`, { path, revision, text }),
+    saveSource: (id, path, revision, text, subject) => call("POST", `/v1/ui/reviews/${id}/source/commit`, { path, revision, text, subject }),
     navigation: (id) => call("GET", `/v1/ui/reviews/${id}/navigation`),
     saveNavigation: (id, patch) => call("POST", `/v1/ui/reviews/${id}/navigation`, patch, true),
     mark: (id, mark) => call("POST", `/v1/ui/reviews/${id}/workspace`, mark),

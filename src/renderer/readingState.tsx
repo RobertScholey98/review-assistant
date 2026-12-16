@@ -66,7 +66,7 @@ export function useReviewReading(api: Api, id: ReviewId, item: ItemId | undefine
       }
       setMarks((old) => {
         const next = new Map(old).set(markKey(mark), r.data);
-        if (mark.kind === "file" && !mark.value.length) next.delete(markKey(mark));
+        if (r.data.kind === "file" && !r.data.value.length) next.delete(markKey(mark));
         return next;
       });
       return true;

@@ -6,7 +6,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { basename, dirname, resolve } from "node:path";
-import { COMMENT_TRAILER, REF_PATTERN, type FileChange, type FileStatus, type GitState, type RepoInfo, type TrailedCommit } from "./types";
+import { COMMENT_TRAILER, REF_PATTERN, type FileChange, type FileObject, type FileStatus, type GitState, type RepoInfo, type TrailedCommit } from "./types";
 
 const TIMEOUT_MS = 30_000;
 const MAX_BUFFER = 256 * 1024 * 1024;
@@ -261,6 +261,16 @@ export class Git {
       if (out.code !== 0) throw new Error(firstLine(out.stderr) || "git diff failed");
       return /^@@ /m.test(out.stdout) ? out.stdout : null;
     });
+  }
+
+  /** Inspect a committed file without materialising a binary, following a symlink or reading the checkout. */
+  async fileObject(repo: string, commit: string, path: string): Promise<FileObject | null> {
+    const out = await run(repo, ["--literal-pathspecs", "ls-tree", "-z", "--long", commit, "--", path]);
+    if (out.code !== 0) throw new Error(firstLine(out.stderr) || "git ls-tree failed");
+    const row = /^([0-7]+) (blob|tree|commit) ([0-9a-f]+) +(-|\d+)\t([\s\S]*)\0$/.exec(out.stdout);
+    if (!out.stdout || row?.[2] === "tree") return null;
+    if (!row || row[5] !== path) throw new Error("Couldn't verify the committed file.");
+    return { mode: row[1]!, oid: row[3]!, bytes: row[4] === "-" ? null : Number(row[4]) };
   }
 
   /** Every file at a commit and its blob, which is what a fingerprint is made from. */

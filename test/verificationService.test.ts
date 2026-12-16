@@ -53,7 +53,7 @@ it("finishes a review only with the suites it requires now, and ties the receipt
     await run("test");
     const view = read(await service.view(review));
     for (const { id, decisionToken } of view.items) read(await service.act(review, { kind: "approve", item: id, expected: decisionToken }));
-    for (const file of view.files) read(await service.mark(review, { kind: "file", path: file.path, fingerprint: file.fingerprint!, value: "all" }));
+    for (const file of read(await service.view(review)).files) read(await service.mark(review, { kind: "file", path: file.path, fingerprint: file.fingerprint!, previous: file.coverage!.selection, value: "all" }));
     expect((await verify()).readiness).toEqual({ ready: true, blockers: [] });
 
     await verify({ kind: "require_tests", plan: "test:unit", required: true });

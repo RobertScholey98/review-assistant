@@ -569,7 +569,12 @@ export type WorkspaceMark =
   | { kind: "read"; item: ItemId; value: boolean }
   | { kind: "park"; item: ItemId; value: boolean; reminder?: Reminder }
   | { kind: "note"; item: ItemId; value: string; notes?: readonly PrivateNote[]; previous?: string }
-  | { kind: "file"; path: string; fingerprint: string; value: "all" | number[] };
+  | {
+      kind: "file"; path: string; fingerprint: string; value: "all" | number[];
+      /** On writes, compare the selection actually displayed. A block write only owns that block. */
+      previous?: "all" | readonly number[];
+      block?: number;
+    };
 
 export type ChangeAnnotation = {
   /** A prior explanation matched the original side but the replacement has changed. */
@@ -600,7 +605,10 @@ export type FileCoverage = {
   readonly reviewedAt?: string;
   readonly selection: "all" | readonly number[];
 };
+export type FileObject = { readonly oid: string; readonly bytes: number | null; readonly mode: string };
 export type FileDiff = {
+  /** Committed tree entries for a non-text comparison. A missing side is an addition or deletion. */
+  readonly objects?: { readonly before: FileObject | null; readonly after: FileObject | null };
   readonly metadata?: readonly string[];
   /** An unchanged source from this revision. There is no approval or editing authority. */
   readonly plain?: { text: string; revision: string };
@@ -955,6 +963,8 @@ export type ChainView = {
     readonly link: string | null;
     readonly problem?: string;
     readonly answers?: Readonly<Record<string, readonly number[]>>;
+    readonly clarification?: { readonly question: number; readonly reply: number };
+    readonly clarifying?: readonly number[];
     readonly sources?: Readonly<Record<string, import("./learning/types").Delivered>>;
   } | null;
   readonly origin?: import("./learning/types").Origin;

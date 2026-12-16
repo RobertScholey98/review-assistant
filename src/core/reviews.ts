@@ -1093,8 +1093,15 @@ export class Reviews {
         const listings = await this.#listings(id, repo, live, items, [], new Set());
         const previous = this.#store.decisions.latest(id, "file").get(change.path);
         const changed = previous && previous.value.length > 0 && previous.fingerprint !== proof.version;
+        const objects = text === null || change.oldMode === "160000" || change.newMode === "160000"
+          ? await Promise.all([
+            this.#git.fileObject(repo, live.git.mergeBase, change.from ?? change.path),
+            this.#git.fileObject(repo, live.git.tipSha, change.path),
+          ])
+          : null;
         return ok({
           path: change.path, text, from: review.base, to: review.tip, fingerprint: proof.version,
+          ...(objects && { objects: { before: objects[0], after: objects[1] } }),
           metadata: metadataFor(change),
           annotations: this.#coverage.annotations(proof, live, items, new Map(listings.map((l) => [l.id, l.approval]))),
           ...(changed ? { changedSinceApproval: true } : {}),
@@ -1394,7 +1401,7 @@ export class Reviews {
     }
   }
 
-  async saveSource(id: ReviewId, path: string, revision: string, text: string): Promise<Result<{ sha: string }>> {
+  async saveSource(id: ReviewId, path: string, revision: string, text: string, subject?: string): Promise<Result<{ sha: string }>> {
     return this.#inTurn(id, async (): Promise<Result<{ sha: string }>> => {
       const found = this.#found(id);
       if (!found) return this.#missing(id);
@@ -1407,7 +1414,7 @@ export class Reviews {
       try {
         const result = await this.#store.coordination.withCheckout(folder, `Edit ${path} in ${id}`, () =>
           commitSource({ folder, review: id, branch: review.tip, path, live }, revision, text,
-            () => this.#stillCurrent(review, project, live)));
+            () => this.#stillCurrent(review, project, live), subject));
         this.#store.setLocal(id, "edits", result.sha, { kind: "editor", paths: [path], parent: live.git.kind === "ok" ? live.git.tipSha : null });
         return ok(result);
       } catch (e) {
@@ -1506,12 +1513,17 @@ export class Reviews {
       }
       const proof = await this.#coverage.proof(project.repoPath, live, file).catch(() => null);
       if (!proof) return fail("git_unavailable", "Couldn't verify this file. Refresh the comparison and try again.");
-      const decision = this.#coverage.manual(proof, mark.value);
-      if (!decision) return fail("invalid_action", "That change is outside the displayed file. Refresh the file and try again.");
       if (!await this.#stillCurrent(review, project, live)) return fail("invalid_action", "The comparison changed. Refresh the file before approving it.");
-      this.#store.decisions.record(id, live.git, this.#at(), decision);
+      const comparison = live.git;
+      const decision = this.#store.transaction(() => {
+        const next = this.#coverage.decide(id, proof, mark, this.privateRuntime, () =>
+          this.#store.workspace(id).find((m): m is Extract<WorkspaceMark, { kind: "file" }> => m.kind === "file" && m.path === mark.path));
+        if (next) this.#store.decisions.record(id, comparison, this.#at(), next);
+        return next;
+      });
       this.#changed(id);
-      return ok(mark);
+      if (!decision) return fail("invalid_action", "The file decisions no longer match what you saw. Check the latest approvals and try again.");
+      return ok({ kind: "file", path: decision.path, fingerprint: decision.fingerprint, value: decision.value });
     });
   }
 
