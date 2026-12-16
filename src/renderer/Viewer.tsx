@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight, CloudOff, Pin, PinOff, WrapText, X, ZoomIn } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type RefObject, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject, type ReactNode } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
@@ -9,10 +9,12 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs } from "@/components/ui/tabs";
 import { Hint } from "@/components/ui/tooltip";
 import type { DiffPrefs } from "../core/prefs";
-import type { FileChange, FileDiff, ItemId, ItemView, ReviewView, Shot, StoredImage, ThreadN } from "../core/types";
+import type { FileChange, ItemId, ItemView, ReviewView, Shot, StoredImage, ThreadN } from "../core/types";
 import type { Api } from "./api";
 import { FullFile } from "./FullFile";
-import { DiffView } from "./DiffView";
+import type { ItemActions } from "./inspection/Block";
+import { WorkingCopy, draftsOf, type SourceApi } from "./inspection/WorkingCopy";
+import type { InspectionDiff, Layout } from "./inspection/model";
 import type { PaneLimits } from "./hooks/use-pane-width";
 import { plainProse } from "../core/voice";
 import { BlobImage, Lines, Prose } from "./page";
@@ -26,10 +28,10 @@ export type ViewerState =
 
 export type Side = "before" | "after" | "both";
 
-/** Two columns of code need this much; under it a diff is unified whatever the user chose. */
-const SPLIT_MIN = 620;
+// Persist this small enum in the same per-review map as the individual scroll positions.
+const LAYOUTS: readonly Layout[] = ["file", "unified", "split"];
 
-type Loaded = { readonly key: string; readonly result: { readonly ok: true; readonly diff: FileDiff } | { readonly ok: false; readonly message: string } };
+type Loaded = { readonly key: string; readonly result: { readonly ok: true; readonly diff: InspectionDiff } | { readonly ok: false; readonly message: string } };
 
 /** How many diffs the panel keeps once read, so a tab the user comes back to shows at once. */
 const KEPT_DIFFS = 40;
@@ -74,10 +76,42 @@ function Tool({ label, shortcut, pressed, disabled, onClick, children, ...data }
   );
 }
 
-function Shots({ api, shot, side, zoom, onZoom, base, tip }: { api: Api; shot: Shot<StoredImage>; side: Side; zoom: "fit" | "full"; onZoom: () => void; base: string; tip: string }) {
+type Positions = RefObject<Map<string, [number, number]>>;
+
+function Shots({ api, shot, side, zoom, onZoom, base, tip, positions, positionKey }: { api: Api; positions: Positions; positionKey: string; shot: Shot<StoredImage>; side: Side; zoom: "fit" | "full"; onZoom: () => void; base: string; tip: string }) {
   const sides = (["before", "after"] as const).filter((s) => shot[s] !== null && (side === "both" || side === s));
+  const shots = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const root = shots.current;
+    const body = root?.closest<HTMLElement>("[data-viewer-body]");
+    if (!root || !body) return;
+    // Lazy images grow the panel in stages. Don't replace a saved position with a placeholder's height.
+    const top = positions.current.get(positionKey)?.[0] ?? 0;
+    let pending = true;
+    const remember = () => positions.current.set(positionKey, [pending ? top : body.scrollTop, 0]);
+    const restore = () => {
+      if (!pending) return;
+      body.scrollTop = top;
+      const loading = root.querySelector("[data-image-loading]") || Array.from(root.querySelectorAll("img")).some((image) => !image.complete);
+      if (!loading || Math.abs(body.scrollTop - top) < 1) {
+        pending = false;
+        observer.disconnect();
+        remember();
+      }
+    };
+    const observer = new ResizeObserver(restore);
+    observer.observe(root);
+    restore();
+    remember();
+    body.addEventListener("scroll", remember);
+    return () => {
+      observer.disconnect();
+      body.removeEventListener("scroll", remember);
+      remember();
+    };
+  }, [positions, positionKey]);
   return (
-    <div className={cn("grid gap-4 p-3", zoom === "full" && "w-max min-w-full")} data-viewer-shot data-zoom={zoom}>
+    <div ref={shots} className={cn("grid gap-4 p-3", zoom === "full" && "w-max min-w-full")} data-viewer-shot data-zoom={zoom}>
       {sides.map((s) => (
         <figure key={s} className="grid min-w-0 gap-1.5" data-side={s}>
           <figcaption className="sticky left-3 w-fit text-xs font-medium text-fg-muted">{s === "before" ? `Before · ${base}` : `After · ${tip}`}</figcaption>
@@ -118,14 +152,19 @@ export function Viewer({
   onWidth,
   diff: prefs,
   onDiffPrefs,
-}: {
-  api: Api;
+  onItem,
+  onApproveItem,
+  onSaved,
+}: ItemActions & {
+  api: Api & Partial<SourceApi>;
+  /** Refresh the workspace and its decisions after a local commit. */
+  onSaved?: () => void;
   review: ReviewView;
   /** The item on the page, which a screenshot or an item's file list comes from. */
   item: ItemView | null;
   /** Never empty: the workspace shows no panel when nothing is open. */
   stacked: boolean;
-  positions: RefObject<Map<string, [number, number]>>;
+  positions: Positions;
   tabs: ViewerTabs;
   onTabs: (tabs: ViewerTabs) => void;
   width: number;
@@ -134,7 +173,13 @@ export function Viewer({
   diff: DiffPrefs;
   onDiffPrefs: (prefs: DiffPrefs) => void;
 }) {
-  const [full, setFull] = useState(true);
+  const [{ layout, previous }, setLayout] = useState<{ layout: Layout; previous?: Layout }>(() => ({
+    layout: LAYOUTS[positions.current.get("layout")?.[0] ?? 0] ?? "file",
+  }));
+  const full = layout === "file";
+  const [editor, setEditor] = useState<{ path: string; line: number } | null>(null);
+  const pane = useRef<HTMLDivElement>(null);
+  const [committed, setCommitted] = useState<{ path: string; sha: string }>();
   const [zoom, setZoom] = useState<"fit" | "full">("fit");
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const kept = useRef(new Map<string, Loaded["result"]>());
@@ -145,9 +190,26 @@ export function Viewer({
   // A diff is read again when the commits under it move: the review's own with the tip, a thread's with its branch.
   const thread = state.kind === "diff" && state.thread !== null ? review.threads.find((t) => t.n === state.thread) : undefined;
   const under = review.git.kind === "ok" ? `${review.git.mergeBase}..${review.git.tipSha}` : "none";
-  const key = state.kind === "diff" ? `${full}|${state.path}|${state.thread ?? ""}|${under}|${thread?.work?.ahead ?? ""}|${attempt}` : null;
   const path = state.kind === "diff" ? state.path : null;
   const threadN = state.kind === "diff" ? state.thread : null;
+  const comparison = [id, path, threadN, under, thread?.work?.ahead];
+  const positionKey = JSON.stringify([...comparison, layout]);
+  // The first visit to another layout follows the same edit. Subsequent visits have their own scroll offset.
+  const carry = previous && !positions.current.has(positionKey)
+    ? positions.current.get(JSON.stringify([...comparison, previous]))?.[1]
+    : undefined;
+  // A rewrite or behaviour approval can change verified annotations without moving Git.
+  const evidence = threadN === null ? review.items.map((i) => [i.id, i.updatedAt, i.approval.state]) : null;
+  const key = path === null ? null : JSON.stringify([...comparison, full, attempt, evidence]);
+  useLayoutEffect(() => {
+    setEditor(null);
+    setCommitted(undefined);
+    if (path === null || !pane.current) return;
+    pane.current.scrollLeft = 0;
+    if (!document.activeElement?.closest("textarea, input, [contenteditable=true], [role=dialog]")) {
+      pane.current.focus({ preventScroll: true });
+    }
+  }, [id, path, threadN]);
   useEffect(() => {
     if (key === null || path === null || kept.current.has(key)) return;
     let live = true;
@@ -190,6 +252,7 @@ export function Viewer({
   let heading: ReactNode;
   let tools: ReactNode;
   let body: ReactNode;
+  let fileNavigation: ReactNode;
   if (state.kind === "shot") {
     const shots = item !== null && item.id === state.item ? item.content.shots : [];
     const shot = shots[state.index];
@@ -224,23 +287,42 @@ export function Viewer({
       shot === undefined ? (
         <p className="p-4 text-sm text-fg-muted">The item no longer has this screenshot.</p>
       ) : (
-        <Shots api={api} shot={shot} side={side} zoom={zoom} onZoom={() => setZoom((z) => (z === "fit" ? "full" : "fit"))} base={review.review.base} tip={review.review.tip} />
+        <Shots api={api} shot={shot} side={side} positions={positions} positionKey={JSON.stringify([id, tabKey(state), side, zoom])} zoom={zoom} onZoom={() => setZoom((z) => (z === "fit" ? "full" : "fit"))} base={review.review.base} tip={review.review.tip} />
       );
   } else {
     const list = diffList(state, review, item);
     const at = list.findIndex((f) => f.path === state.path);
-    const change = list[at] ?? review.files.find((f) => f.path === state.path) ?? null;
-    const roomy = width >= SPLIT_MIN;
-    const layout = full ? "file" : prefs.layout === "split" && roomy ? "split" : "unified";
+    const change = list[at] ?? review.files.find((f) => f.path === state.path || f.from === state.path) ?? null;
     const result = (key === null ? undefined : kept.current.get(key)) ?? (loaded !== null && loaded.key === key ? loaded.result : null);
     eyebrow = (
       <span className="flex min-w-0 flex-wrap items-center gap-x-2">
         <span>{state.thread !== null ? `Thread ${state.thread} against ${review.review.tip}` : state.pinned ? "Pinned file" : at >= 0 ? `File ${at + 1} of ${list.length} in this item` : "Review file"}</span>
         {change !== null && <Lines change={change} />}
+        {committed && committed.path === state.path && state.thread === null && (
+          <span role="status" className="text-success">Committed locally · <span className="font-mono">{committed.sha.slice(0, 8)}</span></span>
+        )}
       </span>
     );
-    heading = <span className="font-mono text-sm font-medium wrap-anywhere">{state.path}</span>;
-    tools = (
+    heading = <span className="font-mono text-sm font-medium wrap-anywhere">{change?.path ?? state.path}</span>;
+    fileNavigation = (
+      <div className="ml-auto flex items-center gap-1">
+        {state.thread === null && (
+          <Tool label={state.pinned ? "Unpin and follow the review" : "Pin this file"} pressed={!!state.pinned} onClick={() => onState({ ...state, pinned: !state.pinned })} data-viewer-pin>
+            {state.pinned ? <PinOff aria-hidden /> : <Pin aria-hidden />}
+          </Tool>
+        )}
+        {stepper("file")}
+        {close}
+      </div>
+    );
+    const diff = result?.ok ? result.diff : null;
+    const fingerprint = state.thread === null && review.review.settledAt === null ? diff?.fingerprint : undefined;
+    const draft = diff ? draftsOf(id).has(diff.path) : false;
+    const source = fingerprint && api.source && api.saveSource && (draft || (diff?.text !== null && !change?.binary && change?.status !== "deleted"))
+      ? { api: api as SourceApi, fingerprint }
+      : null;
+    const editing = source && editor?.path === diff?.path && editor;
+    tools = editing ? null : (
       <>
         <Segmented
           aria-label="How the diff is laid out"
@@ -248,27 +330,21 @@ export function Viewer({
           itemData="viewer-layout"
           value={layout}
           onValueChange={(next: "file" | "split" | "unified") => {
-            setFull(next === "file");
+            positions.current.set("layout", [LAYOUTS.indexOf(next), 0]);
+            setLayout({ layout: next, previous: layout });
             if (next !== "file") onDiffPrefs({ ...prefs, layout: next });
           }}
           options={[
             { value: "file", label: "Full file" },
             { value: "unified", label: "Diff" },
-            ...(roomy ? [{ value: "split" as const, label: "Side by side" }] : []),
+            { value: "split", label: "Side by side" },
           ]}
         />
-        {state.thread === null && (
-          <Tool label={state.pinned ? "Unpin and follow the review" : "Pin this file"} pressed={!!state.pinned} onClick={() => onState({ ...state, pinned: !state.pinned })} data-viewer-pin>
-            {state.pinned ? <PinOff aria-hidden /> : <Pin aria-hidden />}
-          </Tool>
-        )}
         {layout !== "split" && (
           <Tool label="Wrap lines" pressed={prefs.wrap} onClick={() => onDiffPrefs({ ...prefs, wrap: !prefs.wrap })} data-viewer-wrap>
             <WrapText aria-hidden />
           </Tool>
         )}
-        {stepper("file")}
-        {close}
       </>
     );
     body =
@@ -291,17 +367,28 @@ export function Viewer({
             <Button onClick={() => setAttempt((a) => a + 1)}>Try again</Button>
           </EmptyContent>
         </Empty>
-      ) : result.diff.text === null ? (
-        <p className="p-4 text-sm text-fg-muted" data-diff-none>
-          No text diff for this file: it is binary, or it was only renamed.
-        </p>
+      ) : editing && source ? (
+        <WorkingCopy
+          key={result.diff.path} id={id} path={result.diff.path} line={editing.line}
+          {...source} wrap={prefs.wrap}
+          onClose={() => { setEditor(null); pane.current?.focus({ preventScroll: true }); }}
+          onSaved={(sha) => {
+            setCommitted({ path: state.path, sha });
+            setEditor((current) => current === editing ? null : current);
+            setAttempt((n) => n + 1);
+            onSaved?.();
+          }}
+        />
       ) : (
-        // The item page's dive layer reads a selection in here, and puts its button and its chat in here too. A dive
-        // starts only from the review's own diff, while an item is on the page to land it under.
-        <div className="relative min-w-full" data-dive-surface data-dive-file={state.thread === null && item !== null && review.review.settledAt === null ? state.path : undefined}>
-          {layout === "file" ? (
-            <FullFile key={key} text={result.diff.text} path={result.diff.path} fingerprint={result.diff.fingerprint} item={state.thread === null ? item : null} wrap={prefs.wrap} positions={positions} positionKey={key!} />
-          ) : <DiffView key={key} text={result.diff.text} layout={layout} wrap={prefs.wrap} from={result.diff.from} to={result.diff.to} />}
+        // A selection belongs only to the recorded comparison, never the editable working copy.
+        <div className="relative min-w-full" data-dive-surface data-dive-file={state.thread === null && item !== null && review.review.settledAt === null && result.diff.text !== null ? result.diff.path : undefined}>
+          <FullFile
+            key={positionKey} {...result.diff} fingerprint={fingerprint} focusBlock={result.diff.focusBlock ?? carry}
+            layout={layout} reviewId={id} change={change} item={state.thread === null ? item : null}
+            wrap={prefs.wrap} positions={positions} positionKey={positionKey}
+            onItem={onItem} onApproveItem={onApproveItem}
+            onEdit={source ? (line) => setEditor({ path: result.diff.path, line }) : undefined} draft={draft}
+          />
         </div>
       );
   }
@@ -322,13 +409,14 @@ export function Viewer({
         </div>
       )}
       <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-border py-2 pr-2 pl-4" data-viewer-head>
-        <div className="grid min-w-0 flex-1 basis-picker gap-0.5">
+        <div className={cn("grid min-w-0 flex-1 gap-0.5", state.kind === "shot" && "basis-picker")}>
           <div className="min-w-0 text-xs text-fg-muted">{eyebrow}</div>
           {heading}
         </div>
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5">{tools}</div>
+        {tools && <div className="flex min-w-0 flex-wrap items-center gap-1.5" data-file-layouts={state.kind === "diff" ? "" : undefined}>{tools}</div>}
+        {fileNavigation}
       </div>
-      <div className="min-h-0 flex-1 overflow-auto bg-canvas" tabIndex={0} data-viewer-body>
+      <div ref={pane} className="min-h-0 flex-1 overflow-auto bg-canvas focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring" tabIndex={0} aria-label={path ?? "Screenshot"} data-viewer-body>
         {body}
       </div>
     </aside>
