@@ -13,6 +13,7 @@ import { startServer, type RunningServer } from "../server/index";
 import { createUpdater } from "./updater";
 
 const home = reviewHome();
+const icon = fileURLToPath(new URL("assets/owl.png", packageRoot()));
 // Electron's profile defaults to %APPDATA%\<name>, which is REVIEW_HOME's default too. Keeping it under home also
 // scopes the single-instance lock to one home, so a test app on a temp home never focuses the user's window.
 app.setPath("userData", join(home, "electron"));
@@ -81,6 +82,7 @@ async function run(): Promise<void> {
   });
 
   await app.whenReady();
+  if (MAC) app.dock?.setIcon(icon);
   Menu.setApplicationMenu(null);
 
   let server: RunningServer;
@@ -124,6 +126,7 @@ async function run(): Promise<void> {
   app.on("window-all-closed", () => app.quit());
 
   window = new BrowserWindow({
+    icon,
     width: 1440,
     height: 900,
     minWidth: 1100,

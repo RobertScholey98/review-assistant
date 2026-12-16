@@ -7,8 +7,10 @@ directories:
   output: release
 # Agents run the CLI as `node <install>/resources/app/bin/review.mjs`, and node can't read inside an asar archive.
 asar: false
+icon: assets/owl.png
 files:
   - package.json
+  - assets/owl.png
   - bin/**
   - dist/**
   - skills/**
