@@ -2,7 +2,7 @@ import { useState } from "react";
 import { ArrowRight, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { roundWords } from "../../core/machines";
-import { plainProse } from "../../core/voice";
+import { progressLabel } from "./labels";
 import { chainCounts, FILTER_LABEL, type ChainFilter } from "../commentsPage";
 import { roundGroups } from "../chainPage";
 import type { Progress } from "./Changes";
@@ -24,11 +24,11 @@ export function Pending({ progress: p, compact }: { progress: Progress; compact:
     try {
       const blocked = await checkBatch(api, review.review.id, key);
       if (blocked) {
-        setError(blocked);
+        setError(progressLabel(review, blocked));
         return false;
       }
       const r = await api.act(review.review.id, { kind: "send_round", batchToken: review.batchToken });
-      if (!r.ok) { setError(r.error.message); return false; }
+      if (!r.ok) { setError(progressLabel(review, r.error.message)); return false; }
       setNotice("Requests submitted. You can follow them in Activity.");
       return true;
     } catch {
@@ -47,15 +47,18 @@ export function Pending({ progress: p, compact }: { progress: Progress; compact:
             <Send aria-hidden />Send changes
           </Button>}
         </div>
+        {review.privateRuntime && review.ownership !== "peer" && <p className="text-xs text-fg-muted">
+          The writer can commit fixes locally on <code>{review.review.tip}</code>. Later requests stay pending.
+        </p>}
         {batch.blocked && <p className="text-warning">{batch.blocked}</p>}
         <details open={!compact && count <= 4}>
           <summary className="cursor-pointer rounded-sm text-xs text-fg-muted focus-visible:outline-2 focus-visible:outline-ring">
             Send together across the whole review{compact && " · You can continue without sending"}
           </summary>
           {roundGroups(pending).map((group) => <div key={group.key} className="mt-2 grid min-w-0 gap-1">
-            <h4 className="text-xs font-medium text-fg-muted">{group.title}</h4>
+            <h4 className="text-xs font-medium text-fg-muted">{progressLabel(review, group.title)}</h4>
             {group.chains.map((row, i) => <Button key={row.chain + "/" + i} variant="ghost" size="choice" onClick={() => p.chain(row.chain)} data-pending-chain={row.chain}>
-              <span className="min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere">{row.words}</span><ArrowRight aria-hidden />
+              <span className="min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere">{progressLabel(review, row.words)}</span><ArrowRight aria-hidden />
             </Button>)}
           </div>)}
         </details>
@@ -72,7 +75,7 @@ export function Conversations({ progress: p, comments, compact }: {
   const { review } = p;
   const counts = chainCounts(review);
   if (!counts.all) return null;
-  const titles = new Map(review.items.map((i) => [i.id, plainProse(i.title)]));
+  const titles = new Map(review.items.map((i) => [i.id, progressLabel(review, i.title)]));
   const pending = new Set(review.rounds.open.map((r) => r.chain));
   const outstanding = [...review.chains, ...review.itemChains].filter((c) => !pending.has(c.n));
   return (
@@ -91,11 +94,13 @@ export function Conversations({ progress: p, comments, compact }: {
           {chains.map(({ n, anchor, entries }) => {
             const latest = entries.at(-1);
             const title = anchor.kind === "review" ? "Whole review" : titles.get(anchor.item) ?? "Removed item";
-            const kind = latest?.kind === "ask" ? "Question" : latest?.kind === "request" ? "Request" : latest?.kind === "reply" ? "Reply" : "Comment";
+            const recovered = latest?.kind === "reply" && review.coordination?.assignments.some((a) =>
+              a.requests.some((r) => r.recovered && r.chain === n && r.replySeq === latest.seq));
+            const kind = recovered ? "Recovered reply" : latest?.kind === "ask" ? "Question" : latest?.kind === "request" ? "Request" : latest?.kind === "reply" ? "Reply" : "Comment";
             return <Button variant="ghost" size="choice" key={n} onClick={() => p.chain(n)} data-status-chain={n}>
               <span className="min-w-0 flex-1 wrap-anywhere">
-                <span className="block text-xs font-normal text-fg-muted">{kind} {n} · {title}</span>
-                {roundWords(plainProse(latest?.text ?? ""))}
+                <span className="block text-xs font-normal text-fg-muted">{kind} · {title}</span>
+                {roundWords(progressLabel(review, latest?.text ?? ""))}
               </span>
               <ArrowRight aria-hidden />
             </Button>;

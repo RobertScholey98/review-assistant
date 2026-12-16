@@ -18,6 +18,7 @@ export type StatusProps = {
   onFile: (path: string) => void;
   onComments: (filter: ChainFilter, at?: ChainN) => void;
   onOverview: () => void;
+  onChangeAgent?: () => void;
   api?: Api;
   initialTab?: Tab;
   onRefresh?: () => void;
