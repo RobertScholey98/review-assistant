@@ -3,9 +3,9 @@
  * keeps its rows in the store's database and writes them in the caller's transaction when there is one. It talks to no
  * agent: `delivery.ts` sends the work and reports back here.
  *
- * A checkout has one lease, whoever holds it: an agent's assignment across every review, or a write the app makes
- * through `withCheckout`. An assignment's lease outlives the app, and goes only once its writer is known to have
- * stopped, or the user says so.
+ * A checkout has one lease, whoever holds it: an agent's assignment across every review, a private session that may
+ * write outside one, or a write the app makes through `withCheckout`. An assignment's and a session's lease outlive the
+ * app, and go only once the writer is known to have stopped, or the user says so.
  */
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
@@ -37,6 +37,7 @@ import {
   type RequestBasis,
   type RequestRef,
   type ReviewCoordination,
+  type SessionLease,
   type Versions,
 } from "./types";
 
@@ -245,6 +246,55 @@ export class Coordinator {
     if (lease === undefined) return false;
     this.#endOperation(operation, lease.checkout, "interrupted", "The app closed during this write. The user checked what it left.");
     return true;
+  }
+
+  // ---- private sessions that may write ----
+
+  /**
+   * Gives the checkout to a private session that may write and has no assignment. A session that already has it keeps
+   * it, since T3 runs one session's messages in turn. It throws `CheckoutBusyError` while anything else has it, or may.
+   */
+  claimSession(input: { readonly review: ReviewId; readonly checkout: string; readonly thread: ThreadId | null; readonly reason: string }): SessionLease {
+    return this.#tx(() => {
+      const own = input.thread === null ? undefined : this.sessions().find((s) => s.thread === input.thread && s.checkout === input.checkout);
+      if (own !== undefined) return own;
+      const id = this.#beginOperation(input.checkout, input.reason, randomUUID());
+      this.#run("UPDATE coordination_operation SET session_state = 'preparing', review_id = ?, thread_id = ? WHERE id = ?", input.review, input.thread, id);
+      return { id, review: input.review, checkout: input.checkout, state: "preparing", thread: input.thread, run: null, known: null };
+    });
+  }
+
+  /** Stores where a session's message or run stands. */
+  moveSession(id: number, to: Partial<Pick<SessionLease, "state" | "thread" | "run" | "known">>, problem: string | null = null): void {
+    this.#tx(() => {
+      const found = this.sessions().find((s) => s.id === id);
+      if (found === undefined) return;
+      const { state, thread, run, known, checkout } = { ...found, ...to };
+      this.#run("UPDATE coordination_operation SET session_state = ?, thread_id = ?, run_id = ?, known_run = ?, error = ? WHERE id = ?", state, thread, run, known, problem, id);
+      this.#event(`session_${state}`, { checkout, operation: id }, problem === null ? { run } : { run, problem });
+    });
+  }
+
+  /** The session's run is over, or never began, so the checkout is free. */
+  endSession(id: number, error: string | null = null): void {
+    const found = this.sessions().find((s) => s.id === id);
+    if (found !== undefined) this.#endOperation(id, found.checkout, error === null ? "done" : "failed", error);
+  }
+
+  /** The private sessions that hold a checkout, whatever became of their reviews. */
+  sessions(): SessionLease[] {
+    return this.#all("SELECT o.* FROM coordination_operation o JOIN coordination_lease l ON l.operation_id = o.id WHERE o.session_state IS NOT NULL ORDER BY o.id").map((r) => ({
+      id: Number(r.id), review: str(r.review_id) as ReviewId, checkout: str(r.checkout), state: str(r.session_state) as SessionLease["state"],
+      thread: strOrNull(r.thread_id) as ThreadId | null, run: strOrNull(r.run_id), known: strOrNull(r.known_run),
+    }));
+  }
+
+  /** The app opened again. A session nothing was sent to gives its checkout back, and one that may have a message keeps it. */
+  recoverSessions(): void {
+    for (const { id, state } of this.sessions()) {
+      if (state === "preparing") this.endSession(id, "The app closed before anything was sent.");
+      else if (state === "sending") this.moveSession(id, { state: "unknown" }, "Review Assistant closed while sending this. A session may have it.");
+    }
   }
 
   // ---- requests and their groups ----
@@ -567,7 +617,7 @@ export class Coordinator {
 
   status(review: ReviewId): ReviewCoordination {
     const assignments = this.assignments(review);
-    const checkouts = new Set(assignments.map((a) => a.checkout));
+    const checkouts = new Set([...assignments, ...this.sessions().filter((s) => s.review === review)].map((a) => a.checkout));
     return { assignments, leases: this.leases().filter((lease) => checkouts.has(lease.checkout)) };
   }
 
@@ -785,12 +835,13 @@ export class Coordinator {
 
   #leases(where: string, ...args: Value[]): Lease[] {
     return this.#all(
-      `SELECT l.*, o.pid, o.token, a.state AS assignment_state FROM coordination_lease l
+      `SELECT l.*, o.pid, o.token, o.session_state, o.review_id AS session_review, a.state AS assignment_state FROM coordination_lease l
        LEFT JOIN coordination_operation o ON o.id = l.operation_id LEFT JOIN coordination_assignment a ON a.id = l.assignment_id WHERE ${where} ORDER BY l.since`, ...args,
     ).map((r) => ({
       checkout: str(r.checkout), reason: str(r.reason), since: str(r.since),
       holder: r.assignment_id === null ? { kind: "operation", id: Number(r.operation_id) } : { kind: "assignment", id: Number(r.assignment_id) },
-      state: r.assignment_id !== null ? (r.assignment_state === "unknown" ? "unknown" : "active") : alive(Number(r.pid), str(r.token)) ? "active" : "interrupted",
+      state: r.assignment_id !== null || r.session_state !== null ? ((r.assignment_state ?? r.session_state) === "unknown" ? "unknown" : "active") : alive(Number(r.pid), str(r.token)) ? "active" : "interrupted",
+      ...(r.session_state === null ? {} : { session: str(r.session_review) as ReviewId }),
     }));
   }
 

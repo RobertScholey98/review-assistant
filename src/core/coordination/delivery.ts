@@ -30,7 +30,7 @@ import { readingOf, type Since } from "../watch";
 import { branchHead, checkoutOf, commitsBetween, headWhen, readCheckout, versionsAt, type CheckoutState, type Commit } from "./checkout";
 import type { Coordinator, Ending } from "./coordinator";
 import { writerPrompt } from "./prompt";
-import { accountedFor, type Assignment, type CoordinationAction, type CoordinationView, type WriterReading, type Intervening, type PlannedRequest, type RequestBasis, type Versions } from "./types";
+import { accountedFor, neverSent, type Assignment, type CoordinationAction, type CoordinationView, type WriterReading, type Intervening, type PlannedRequest, type RequestBasis, type Versions } from "./types";
 
 /** A Send button applies only to the exact changes and checkout that were displayed. */
 export function pendingToken(id: ReviewId, tip: TipReading, chains: readonly ChainRow[]): string {
@@ -57,13 +57,6 @@ export type DeliveryHost = {
   /** The round reached a session the review already has, which is its author now. */
   readonly reached: (review: ReviewId, round: RoundN, thread: ThreadN) => void;
 };
-
-/**
- * The failures that say no session was started and no message taken. Any other one, a timeout above all, may hide a
- * writer at work, so its checkout stays taken.
- */
-const NEVER_SENT =
-  /^(Private runtime (missing|failed to start|is unavailable)|Private server identity changed|Review Assistant is closing|Choose codex or claudeAgent|Unable to register this checkout)|No T3 Code project matches|is not a T3 thread id|is not a ref name/i;
 
 /** How often a checkout that moves while a message is being written is read again before its assignment is held. */
 const DISPATCH_TRIES = 3;
@@ -298,10 +291,10 @@ export class Delivery {
   async #send(a: Assignment, review: ReviewSummary, session: { readonly thread: ThreadN; readonly threadId: ThreadId; readonly run: string | null } | null, message: string, cwd: string): Promise<void> {
     if (session !== null) {
       const { thread, threadId, run } = session;
-      const sent = await (this.#host.managed?.send(a.review, threadId, message) ?? this.#host.bridge.send(threadId, message)).catch((e: unknown): SendResult => ({ kind: "failed", error: `The send broke off: ${reason(e)}` }));
+      const sent = await (this.#host.managed?.send(a.review, threadId, message, a) ?? this.#host.bridge.send(threadId, message)).catch((e: unknown): SendResult => ({ kind: "failed", error: `The send broke off: ${reason(e)}` }));
       if (this.#host.closed()) return;
       if (sent.kind === "failed") {
-        if (NEVER_SENT.test(sent.error)) return this.#book.undelivered(a.id, sent.error);
+        if (neverSent(sent.error)) return this.#book.undelivered(a.id, sent.error);
         // T3 may have taken it and lost the answer. A run it did not have before says so.
         const read = await this.#status(threadId);
         if (this.#host.closed()) return;
@@ -316,11 +309,11 @@ export class Delivery {
       }
     }
     const title = threadTitle({ kind: "review", purpose: "rounds" }, null, review.title);
-    const started = await (this.#host.managed?.start(a.review, { cwd, title, message, worktree: null, source: { role: "fix" } })
+    const started = await (this.#host.managed?.start(a.review, { cwd, title, message, worktree: null, source: { role: "fix" } }, a)
       ?? this.#host.bridge.start({ cwd, title, message, worktree: null })).catch((e: unknown): StartResult => ({ kind: "failed", error: `The start broke off: ${reason(e)}` }));
     if (this.#host.closed()) return;
     if (started.kind === "failed") {
-      if (NEVER_SENT.test(started.error)) this.#book.undelivered(a.id, started.error);
+      if (neverSent(started.error)) this.#book.undelivered(a.id, started.error);
       else this.#book.uncertain(a.id, `${started.error}. A session may have started that the app doesn't know of.`);
       return;
     }
