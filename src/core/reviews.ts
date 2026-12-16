@@ -22,7 +22,7 @@ import { inspectHistory, reverseChange } from "./history/inspection";
 import { scanImpacts } from "./history/impacts";
 import type { ChangeHistory, HistoryQuery } from "./history/types";
 import { pendingToken } from "./coordination/delivery";
-import type { CoordinationAction } from "./coordination/types";
+import type { CoordinationAction, ReplyOutcome } from "./coordination/types";
 import { commitSource, openSource, type Source } from "./decisions/editor";
 import { agentSetup, comparisonKey, retryProblem, sessionBusy } from "./bridge/choices";
 import { agentOptionsShape } from "./bridge/session";
@@ -2485,11 +2485,12 @@ export class Reviews {
    * `review reply`: the author answers a chain, and learns what the round still needs. Git is read for the items behind
    * the code only once no chain owes a reply, since until then the replies come first.
    */
-  async reply(id: ReviewId, input: { thread: ThreadId | null; chain: ChainN; text: string }): Promise<Result<ReplyResult>> {
+  async reply(id: ReviewId, input: { thread: ThreadId | null; chain: ChainN; text: string; assignment?: number; outcome?: ReplyOutcome }): Promise<Result<ReplyResult>> {
     const caller = this.#caller(id, input.thread);
     const refused = this.#refused("reply", caller, true);
     if (refused !== null) return refused;
     if (caller.kind === "ask") {
+      if (input.assignment != null || input.outcome != null) return fail("invalid_action", "Assignment details belong to a change request. Answer the question without those options.");
       const answered = this.#asks.reply(id, caller.chain, input);
       return answered.ok ? ok({ chain: input.chain, warnings: answered.data.warnings, left: { kind: "ask" } }) : answered;
     }
@@ -2497,7 +2498,7 @@ export class Reviews {
     if (!replied.ok) return replied;
     const { review, warnings, owed } = replied.data;
     const done = { chain: input.chain, warnings };
-    if (owed.length > 0) return ok({ ...done, left: { kind: "owed", chains: owed } });
+    if (owed.length > 0) return ok({ ...done, left: { kind: "owed", chains: owed, ...(replied.data.assignment == null ? {} : { assignment: replied.data.assignment }) } });
     const project = this.#store.project(review.projectId);
     if (project === null) return this.#missing(id);
     const listed = await this.#agentItems(id, project, await this.#liveUnlessSettled(review, project, true), this.#items(id));

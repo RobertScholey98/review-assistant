@@ -1419,6 +1419,8 @@ export type AgentAsk = AgentDiscuss & {
  * ask about, and the sync and tighten rounds that are not over with what they ask for.
  */
 export type AgentRounds = {
+  /** Identifies the work being answered, even when this writer subsequently receives more work on the same chain. */
+  readonly assignment?: number;
   /** The changes rounds that owe a reply, oldest first. */
   readonly rounds: readonly RoundN[];
   /** By number. */
@@ -1507,7 +1509,7 @@ export type DiveResult = {
  * none is owed, the items whose words read behind the code, or nothing, when they are finished.
  */
 export type RoundLeft =
-  | { readonly kind: "owed"; readonly chains: readonly ChainN[] }
+  | { readonly kind: "owed"; readonly chains: readonly ChainN[]; readonly assignment?: number }
   | { readonly kind: "behind"; readonly items: readonly ItemId[] }
   | { readonly kind: "finished" };
 

@@ -4,6 +4,7 @@ import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSy
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { REPLY_OUTCOMES } from "../core/coordination/types";
 import { HANDOFF_CONTEXT_MAX_BYTES, type HandoffResult } from "../core/handoff";
 import { readArtifact } from "../core/importArtifact";
 import { installedExecutable } from "../core/installedApp";
@@ -57,7 +58,7 @@ const USAGE = `usage:
   review remove   <review> <item>... [--thread <id>]
   review ask      <review> <question> [--option <text>]... [--thread <id>]
   review dive     <review> --from <dive.json> [--thread <id>]
-  review reply    <review> <chain> [--thread <id>] -- <text>
+  review reply    <review> <chain> [--thread <id>] [--assignment <number>] [--outcome changed|unchanged|question] -- <text>
   review import   <guide.html> --project <path> [--base <ref>] [--tip <ref>] [--title <t>] [--verdicts <file.json>] [--allow-missing-images]
 Every command takes --json. --thread defaults to $T3CODE_THREAD_ID; --out and --from default to .review/<review>;
 --project defaults to this folder. review dive's --from names one file and has no default.
@@ -557,7 +558,7 @@ const COMMANDS: Record<string, Command> = {
     },
   },
   reply: {
-    options: threadOption,
+    options: { ...threadOption, assignment: { type: "string" }, outcome: { type: "string" } },
     // A reply often opens with a list, so its text comes after `--`, which ends the options.
     unknownOption: "review reply reads a reply that starts with a dash as an option. Put -- before the reply: review reply <review> <chain> [--thread <id>] -- <text>",
     positionals: { names: "<review> <chain> <text>", min: 3, max: 3 },
@@ -568,7 +569,17 @@ const COMMANDS: Record<string, Command> = {
       if (chain === null) return failed(usage(`"${positionals[1]}" is not a chain's number`));
       const thread = threadFrom(flags);
       if (isFailure(thread)) return failed(thread);
-      const result = await call<ReplyResult>("POST", `/v1/agent/reviews/${review}/reply`, { thread, chain, text: positionals[2] ?? "" });
+      const n = str(flags, "assignment");
+      if (n !== undefined && (!/^[1-9]\d*$/.test(n) || !Number.isSafeInteger(Number(n)))) {
+        return failed(usage("--assignment needs the positive number from the writer's assignment."));
+      }
+      const outcome = str(flags, "outcome");
+      if (outcome !== undefined && !REPLY_OUTCOMES.some(option => option === outcome)) {
+        return failed(usage("--outcome must be changed, unchanged or question."));
+      }
+      const result = await call<ReplyResult>("POST", `/v1/agent/reviews/${review}/reply`, {
+        thread, chain, text: positionals[2] ?? "", assignment: n === undefined ? undefined : Number(n), outcome,
+      });
       return { result, lines: result.ok ? replyLines(result.data, review) : [] };
     },
   },

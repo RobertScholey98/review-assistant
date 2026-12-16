@@ -1388,6 +1388,12 @@ function tightenTodo(rounds: AgentRounds, tighten: NonNullable<AgentRounds["tigh
 /** Which kinds of round the author owes, from the rounds `review context` gives it. */
 const owesOf = (rounds: AgentRounds): Owes => ({ changes: rounds.rounds.length > 0, sync: rounds.sync !== null, tighten: rounds.tighten !== null });
 
+/** Keep the same assignment number in both the initial context and every remaining reply. */
+export function replyCommand(id: ReviewId, chain: number, assignment?: number): string {
+  const options = assignment == null ? "" : ` --assignment ${assignment} --outcome "<changed|unchanged|question>"`;
+  return `review reply ${id} ${chain}${options} -- "<what changed and why>"`;
+}
+
 /**
  * The commands for each round the author owes work on: one pull per item behind the code for a sync, then the review's
  * own. A commit follows only a pull. While git can't be read a sync asks for nothing but `review context` again.
@@ -1400,7 +1406,7 @@ function roundsNext(id: ReviewId, rounds: AgentRounds): string[] {
     ...pulls,
     ...(tighten === null ? [] : [`review validate ${id}`]),
     ...(pulls.length === 0 ? [] : [`review commit ${id} --note "<what changed>"`]),
-    ...rounds.chains.filter((chain) => chain.reply === "owed").map((chain) => `review reply ${id} ${chain.n} -- "<what changed and why>"`),
+    ...rounds.chains.filter((chain) => chain.reply === "owed").map((chain) => replyCommand(id, chain.n, rounds.assignment)),
     ...(sync?.unread == null ? [] : [`review context ${id}`]),
   ];
 }

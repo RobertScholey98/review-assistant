@@ -65,6 +65,7 @@ export function writerPrompt(input: {
     "- If two requests can't both be done, or one no longer applies, don't choose for the user. Reply on that chain with the question or the reason. Only where a later entry of a chain says itself that it corrects or narrows an earlier one, follow the later one.",
     `- Commit on ${assignment.branch} in this checkout before you reply. Stage the files you changed by path. Don't push, amend, rebase, stash, reset, switch branches or add a worktree.`,
     '- Reply on every chain. A reply that claims a change needs a commit that names its chain. Start with "Not changed" when you made none.',
+    `- Use review reply ${assignment.review} <chain> --assignment ${assignment.id} --outcome changed -- "<what changed and why>" for each committed fix. Replace changed with unchanged if you made no change or question if you need a decision. Use this assignment number only, even if another assignment is waiting.`,
     "- Leave nothing you wrote uncommitted when you stop.",
     ...(assignment.guidance === null ? [] : ["", "The user settled a conflict between these requests:", ...quoted(assignment.guidance)]),
     "",

@@ -7,6 +7,7 @@ import type { AppAbout, SkillHost } from "../core/about";
 import type { AppUpdates } from "../core/appUpdate";
 import { inspectPlan, planChoiceSchema, planInputSchema } from "../core/planning";
 import { agentOptionsShape, sessionControlShape } from "../core/bridge/session";
+import { REPLY_OUTCOMES } from "../core/coordination/types";
 import { handoffMessage } from "../core/handoff";
 import { packageRoot } from "../core/packageRoot";
 import type { OpenEditor } from "./editor";
@@ -129,7 +130,11 @@ const removeBody = z.strictObject({ thread: callingThread, items: z.array(itemId
 const askBody = z.strictObject({ thread: callingThread, question: z.string(), options: z.array(z.string()).default([]) });
 const diveBody = z.strictObject({ thread: callingThread, text: z.string() });
 /** The service checks a reply's length, so its own sentence is the one the agent reads. */
-const replyBody = z.strictObject({ thread: callingThread, chain: chainN, text: z.string() });
+const replyBody = z.strictObject({
+  thread: callingThread, chain: chainN, text: z.string(),
+  assignment: z.number().int().positive().optional(),
+  outcome: z.enum(REPLY_OUTCOMES).optional(),
+});
 const missingBody = z.strictObject({ hashes: z.array(z.string()).max(10_000) });
 const importBody = z.strictObject({
   path: z.string().trim().min(1),

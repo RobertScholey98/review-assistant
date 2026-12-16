@@ -310,6 +310,7 @@ export class Rounds {
     const [given] = assigned;
     const withheld = new Set(given?.assignment == null ? [] : this.#coordination?.withheld(review.id, given.assignment).map(requestKey));
     return {
+      ...(given?.assignment == null ? {} : { assignment: given.assignment }),
       rounds,
       sync: sync.length === 0 ? null : { rounds: sync, ...work.sync },
       tighten: tighten.length === 0 ? null : { rounds: tighten, ...work.tighten() },
@@ -346,7 +347,7 @@ export class Rounds {
   reply(
     id: ReviewId,
     input: { readonly thread: ThreadId | null; readonly chain: ChainN; readonly text: string; readonly outcome?: ReplyOutcome | null; readonly assignment?: number | null },
-  ): Result<{ readonly review: ReviewSummary; readonly warnings: readonly Issue[]; readonly owed: readonly ChainN[] }> {
+  ): Result<{ readonly review: ReviewSummary; readonly warnings: readonly Issue[]; readonly owed: readonly ChainN[]; readonly assignment?: number }> {
     if (input.thread === null) return fail("usage", outsideThread("review reply", "the review's author thread"));
     const review = this.#store.review(id);
     if (review === null) return fail("not_found", `there is no review ${id}`);
@@ -374,7 +375,7 @@ export class Rounds {
     this.#host.changed(id);
     // The reply answers every request before it, so its own chain owes nothing now.
     const owed = chains.flatMap(({ n, facts }) => (n !== chain.n && (chainReply(facts, sent) === "owed" || assigned.some((request) => request.chain === n && owesReply(request))) ? [n] : []));
-    return ok({ review, warnings: replyIssues(text), owed });
+    return ok({ review, warnings: replyIssues(text), owed, ...(assigned[0]?.assignment == null ? {} : { assignment: assigned[0].assignment }) });
   }
 
   // ---- what the user does ----

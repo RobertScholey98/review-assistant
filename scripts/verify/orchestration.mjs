@@ -1,6 +1,8 @@
 /** Rehearse the failure between a writer's commit and its reply. Only the provider is simulated.
  * Uses the real private service, SQLite file, Git checkout, IPC actions and built renderer. */
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { chromium } from "playwright";
 import { commit, git, initRepo, removeQuietly, tempDir, write } from "../lib/harness.mjs";
 import { diagnostics, privateFixture } from "../lib/privateFixture.mjs";
@@ -67,6 +69,15 @@ const page = await browser.newPage({ colorScheme: "light", reducedMotion: "reduc
 page.setDefaultTimeout(9000);
 const { find, check, click, wait, shot, report, errors } = diagnostics(page, process.argv[2], "orchestration");
 const current = () => bridge.started.at(-1).thread;
+const runCLI = promisify(execFile);
+async function invokeWriter(thread, ...args) {
+  const result = await runCLI(process.execPath, [resolve("dist/cli/main.js"), args[0], "--json", ...args.slice(1).map(String)], {
+    env: { ...process.env, REVIEW_HOME: join(temp, "review"), T3CODE_THREAD_ID: thread },
+    cwd: repo, timeout: 10000,
+  }).catch(error => error);
+  if (!result.stdout) throw Error("No response from review " + args[0] + ": " + result.stderr);
+  return JSON.parse(result.stdout);
+}
 const head = () => git(repo, "rev-parse", "HEAD");
 const interval = n => "export const interval = " + n + ";";
 const file = "interval.ts";
@@ -254,7 +265,18 @@ try {
   const second = current();
   const prompt = bridge.started.at(-1).message;
   check("Only the selected instruction reaches the next session", second !== first && prompt.includes("The user chose chain " + keep) && !prompt.includes("Remove the constant"));
-  await reply(second, keep, "Not changed. The constant remains exported.");
+  const context = await invokeWriter(second, "context", id);
+  const assigned = context.data?.rounds?.assignment;
+  check("Writer prompt and context both give the exact reply number", assigned === blocked.id &&
+    prompt.includes("--assignment " + assigned + " --outcome") && context.data.next.some(command => command.includes("--assignment " + assigned)), context.error);
+  const respond = (n, answer) => invokeWriter(second, "reply", id, keep, "--assignment", n, "--outcome", answer, "--", "The constant remains exported.");
+  check("The CLI refuses a fractional assignment", (await respond(assigned + 0.5, "unchanged")).error?.code === "usage");
+  check("The CLI refuses unknown outcomes", (await respond(assigned, "maybe")).error?.code === "usage");
+  const wrong = await respond(running.id, "unchanged");
+  check("A stale assignment number never saves a reply", wrong.error?.code === "invalid_action" &&
+    (await assignments()).find(a => a.id === assigned).requests.find(r => r.chain === keep).replySeq == null, wrong.error);
+  const correct = await respond(assigned, "unchanged");
+  check("Explicit unchanged outcome works without a phrase prefix", correct.ok, correct.error);
   bridge.finish(second);
   await tick();
   await record("After conflict resolution");
@@ -267,7 +289,9 @@ try {
   check("A second batch has one new writer on the current revision", [first, second].every(w => w !== third) && (await view()).coordination.leases.length === 1 && head() === firstSha);
   save(45);
   const nextSha = commitFor("Tighten report timing", follow);
-  await reply(third, follow, "The reporting interval is now 45 seconds.");
+  const thirdJob = (await assignments()).find(a => a.state === "working");
+  const changed = await invokeWriter(third, "reply", id, follow, "--outcome", "changed", "--assignment", thirdJob.id, "--", "The reporting interval is now 45 seconds.");
+  check("The CLI associates the commit with its assignment", changed.ok, changed.error);
   await tick();
   check("The writer keeps its lease until the run ends", (await view()).coordination.leases.length === 1);
   bridge.finish(third);
