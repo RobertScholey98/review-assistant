@@ -472,6 +472,8 @@ export type SessionActivity = {
 };
 
 export interface AgentBridge {
+  /** The last assistant response for precisely the idle run read from this thread. */
+  final?: import("./learning/types").PrivateSessions["final"];
   activity?(thread: ThreadId): Promise<Result<SessionActivity>>;
   /** The private service registers the exact checkout. External T3 needs an existing project folder. */
   readonly registersCheckout?: boolean;

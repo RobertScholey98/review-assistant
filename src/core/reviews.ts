@@ -6,6 +6,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { Asks } from "./asks";
+import { Conversations, type Said } from "./learning/conversation";
+import { Learn } from "./learning/learn";
+import type { LearnAction, LearnN, LearnStart, LearnView, PrivateSessions, Words } from "./learning/types";
 import { Chains } from "./chains";
 import { Coverage, decisionToken } from "./coverage";
 import { inspectHistory, reverseChange } from "./history/inspection";
@@ -280,6 +283,8 @@ export class Reviews {
   readonly #rounds: Rounds;
   /** The Asks a chain's own thread answers, and the poller that reads those threads. */
   readonly #asks: Asks;
+  readonly #conversations: Conversations;
+  readonly #learn: Learn;
   /** The disposable threads Discuss in T3 starts on a chain, for the user to talk it through. */
   readonly #disposables: Disposables;
   /**
@@ -312,7 +317,14 @@ export class Reviews {
       track: (work: Promise<void>) => this.#track(work),
       changed: (review: ReviewId) => this.#emit({ kind: "review", review }),
       shown: (thread: ShownThread, shown: Shown) => this.#shown(thread, shown),
-      start: async (review: ReviewSummary, project: ProjectRow, input: Omit<StartInput, "cwd">) => this.#startFromFolders(project, await this.#startFolders(review, project), input),
+      start: async (review: ReviewSummary, project: ProjectRow, input: Omit<StartInput, "cwd">): Promise<StartResult> => {
+        if (this.privateRuntime && input.agent?.access === "read-only") {
+          const cwd = await this.#git.checkoutOf(project.repoPath, review.tip) ?? project.repoPath;
+          if (!this.#bridge.final) return { kind: "failed", error: "This provider can’t return a read-only answer. Check the private runtime." };
+          return this.#bridge.start({ ...input, cwd });
+        }
+        return this.#startFromFolders(project, await this.#startFolders(review, project), input);
+      },
     };
     this.#dives = new Dives({
       ...threads,
@@ -348,7 +360,19 @@ export class Reviews {
       settled: (review, closed) => this.#tellSettled(review, [closed]),
       shown: (thread, shown) => this.#shown(thread, shown),
     });
-    this.#asks = new Asks({ ...threads, tells: this.#tells, item: (review, item) => this.#itemContent(review, item) });
+    const sessions: PrivateSessions = {
+      agent: (_role, id) => this.#agent(id),
+      final: (thread, status) => this.#bridge.final?.(thread, status) ?? Promise.resolve({ kind: "failed", error: "Read-only sessions are unavailable." }),
+    };
+    const privateHost = {
+      ...sessions,
+      tip: (review: ReviewSummary, project: ProjectRow) => this.#liveOf(review, project, true),
+    };
+    this.#asks = new Asks({ ...threads, tells: this.#tells, item: (review, item) => this.#itemContent(review, item),
+      ...(this.privateRuntime ? { private: privateHost } : {}),
+    });
+    this.#conversations = new Conversations({ chains: this.#chains, asks: this.#asks, chain: (id, n) => this.#store.chain(id, n) });
+    this.#learn = new Learn({ ...threads, git: this.#git, sessions, item: (id, item) => this.#itemContent(id, item), tip: privateHost.tip });
     this.#disposables = new Disposables({
       ...threads,
       tip: (review, project) => this.#liveUnlessSettled(review, project),
@@ -372,6 +396,7 @@ export class Reviews {
     service.#dives.reopen();
     service.#rounds.reopen();
     service.#asks.reopen();
+    if (service.privateRuntime) service.#learn.reopen();
     service.#disposables.reopen();
     service.#askForLinks();
     return service;
@@ -716,6 +741,11 @@ export class Reviews {
     };
   }
 
+  #origin<T extends { n: ChainN }>(id: ReviewId, row: T): T {
+    const origin = this.privateRuntime ? this.#chains.origin(id, row.n) : null;
+    return origin ? { ...row, origin } : row;
+  }
+
   async view(id: ReviewId): Promise<Result<ReviewView>> {
     const found = this.#found(id);
     if (found === null) return this.#missing(id);
@@ -745,6 +775,7 @@ export class Reviews {
     const toSync = syncOf(items, listings, live);
     const titles = titlesOf(items);
     const statuses = this.#rounds.statuses(review, chains);
+    const agent = this.#agent(id);
     const runState = review.settledAt === null && this.#verification.hasRuns(id)
       ? await this.#verification.view(this.#target(review, live, project)).catch(() => null) : null;
     const impacts = await possibleImpacts(this.#store, this.#git, project.repoPath, id, live, listings);
@@ -783,6 +814,9 @@ export class Reviews {
     return ok({
       review,
       project: { id: project.id, name: project.name, repoPath: project.repoPath },
+      ...(this.privateRuntime ? {
+        privateRuntime: true, ...(agent.ok ? { agent: agent.data } : {}), learning: this.#learn.list(review, live),
+      } : {}),
       ownership: this.#store.local<"mine" | "peer">(id, "settings", "ownership") ?? "mine",
       ...(runState?.service ? { service: runState.service } : {}),
       ...(runState?.tests.length ? { tests: runState.tests } : {}),
@@ -809,8 +843,8 @@ export class Reviews {
         statuses,
         (chain) => this.#asks.view(review, chain),
         (chain) => (whole.get(chain) ?? []).map((item) => ({ id: item, title: titles.get(item) ?? item })),
-      ),
-      itemChains: this.#chains.listed(chains, statuses, (chain) => this.#asks.status(review, chain), contentsOf(items)),
+      ).map((c) => this.#origin(id, c)),
+      itemChains: this.#chains.listed(chains, statuses, (chain) => this.#asks.status(review, chain), contentsOf(items)).map((c) => this.#origin(id, c)),
       sync: { behind: toSync.behind.length, uncovered: toSync.uncovered.length, round: this.#rounds.chore(review, "sync") },
       tighten: this.#rounds.chore(review, "tighten"),
     });
@@ -867,7 +901,7 @@ export class Reviews {
         this.#rounds.statuses(review, chains),
         (chain) => this.#asks.view(review, chain),
         (chain) => (touched.get(chain) ?? []).map(titled),
-      ),
+      ).map((c) => this.#origin(id, c)),
       changedFor,
     });
   }
@@ -955,6 +989,11 @@ export class Reviews {
   #target(review: ReviewSummary, live: Live, project: ProjectRow): VerificationTarget {
     // A missing tip checkout cannot start a command. Its saved process may still need stopping.
     return { id: review.id, folder: live.tipCheckout ?? project.repoPath, branch: review.tip, head: live.git.kind === "ok" ? live.git.tipSha : "" };
+  }
+
+  #agent(id: ReviewId) {
+    const selected = this.#store.local<import("./types").AgentChoice>(id, "settings", "agent");
+    return selected ? ok(selected) : this.agentDefaults();
   }
 
   agentDefaults(): Result<import("./types").AgentChoice> {
@@ -1538,8 +1577,8 @@ export class Reviews {
   }
 
   /** The Asks' poller, which reads each chain's Ask thread while it owes an answer. It reads T3 alone. */
-  pollAsks(): Promise<void> {
-    return this.#asks.poll();
+  async pollAsks(): Promise<void> {
+    await Promise.all([this.#asks.poll(), ...(this.privateRuntime ? [this.#learn.poll()] : [])]);
   }
 
   async #watchGit(id: ReviewId, now: number): Promise<void> {
@@ -1748,6 +1787,8 @@ export class Reviews {
       case "retry_round":
       case "send_sync":
       case "send_tighten":
+        if (this.#store.local(id, "settings", "ownership") === "peer" && (action.kind === "send_round" || action.kind === "retry_round"))
+          return fail("invalid_action", "This review is read-only. Copy your proposed feedback for the author.");
         return this.#rounds.act(review, project, action);
       case "ask_chain":
       case "retry_ask":
@@ -1762,6 +1803,53 @@ export class Reviews {
    * Discuss in T3, which puts the words in as a plain comment and starts a disposable thread on them. It waits its turn
    * with their actions on the review.
    */
+  converse(id: ReviewId, from: Words & (ChainFrom | { chain: ChainN })): Promise<Result<Said>> {
+    return this.#inTurn(id, async () => {
+      const found = this.#found(id);
+      if (!found) return this.#missing(id);
+      const { review, project } = found;
+      if (!this.privateRuntime) return fail("unavailable", "Use the private runtime for anchored questions.");
+      if (review.settledAt) return fail("invalid_action", SETTLED_REFUSAL);
+      const peer = this.#store.local(id, "settings", "ownership") === "peer";
+      if (peer && from.access === "change") return fail("invalid_action", "Draft feedback for the author instead of editing this branch.");
+      const words = peer ? { ...from, access: "read-only" as const } : from;
+      const result = "chain" in words ? this.#conversations.say(review, words) : await this.#conversations.start(review, project, words);
+      if (result.ok && result.data.route.kind === "change") await this.#rounds.noteRequests(review, project);
+      return result;
+    });
+  }
+
+  openLearn(id: ReviewId, input: LearnStart): Promise<Result<{ learn: LearnN }>> {
+    return this.#inTurn(id, async () => {
+      const found = this.#found(id);
+      if (!found) return this.#missing(id);
+      if (!this.privateRuntime) return fail("unavailable", "Use the private runtime to start a learning document.");
+      return this.#learn.open(found.review, found.project, input);
+    });
+  }
+
+  async learnList(id: ReviewId): Promise<Result<LearnView[]>> {
+    const found = this.#found(id);
+    if (!found) return this.#missing(id);
+    return ok(this.#learn.list(found.review, await this.#liveUnlessSettled(found.review, found.project)));
+  }
+
+  async learn(id: ReviewId, n: LearnN, action?: LearnAction): Promise<Result<LearnView>> {
+    const read = async (): Promise<Result<LearnView>> => {
+      const found = this.#found(id);
+      if (!found) return this.#missing(id);
+      if (action) {
+        if (!this.privateRuntime) return fail("unavailable", "Use the private runtime to update a learning document.");
+        if (found.review.settledAt) return fail("invalid_action", SETTLED_REFUSAL);
+        const result = this.#learn.act(found.review, n, action);
+        if (!result.ok) return result;
+      }
+      const document = this.#learn.view(found.review, n, await this.#liveUnlessSettled(found.review, found.project));
+      return document ? ok(document) : fail("not_found", "The learning document wasn’t found in this review.");
+    };
+    return action ? this.#inTurn(id, read) : read();
+  }
+
   startChain(id: ReviewId, from: ChainFrom, kind: "request" | "ask" | "discuss"): Promise<Result<{ readonly chain: ChainN }>> {
     return this.#inTurn(id, async () => {
       const found = this.#found(id);

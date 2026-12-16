@@ -161,7 +161,25 @@ const chainAnchor: z.ZodType<ChainAnchor> = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("item"), item: itemId }),
   z.strictObject({ kind: z.literal("review") }),
 ]);
-const chainFrom: z.ZodType<ChainFrom> = z.strictObject({ about: chainAnchor, text: z.string() });
+const seen = z.strictObject({ tip: historyRevision, base: historyRevision.nullable() }).optional();
+const chainFrom: z.ZodType<ChainFrom> = z.strictObject({ about: chainAnchor, text: z.string(), seen });
+const words = { text: z.string(), access: z.enum(["auto", "read-only", "change"]) };
+const conversation = z.union([
+  z.strictObject({ ...words, about: chainAnchor, seen }),
+  z.strictObject({ ...words, chain: chainN }),
+]);
+const learnStart = z.union([z.strictObject({ about: chainAnchor, seen }), z.strictObject({ dive: diveN })]);
+const learnAction: z.ZodType<import("../core/learning/types").LearnAction> = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("ask"), text: z.string(), quotes: z.array(z.strictObject({
+    passage: z.custom<import("../core/learning/types").PassageId>((p) => typeof p === "string" && /^p\d+$/.test(p)), quote: z.string(), comment: z.string(),
+  })).optional() }),
+  z.strictObject({ kind: z.literal("rebuild") }),
+  z.strictObject({ kind: z.literal("retry"), question: z.number().int().positive() }),
+  z.strictObject({ kind: z.literal("stop"), question: z.number().int().positive() }),
+  z.strictObject({ kind: z.literal("undo") }),
+  z.strictObject({ kind: z.literal("restore"), revision: z.number().int().positive() }),
+  z.strictObject({ kind: z.literal("suggest") }),
+]);
 /** The window makes one key for each click, so a click posted twice is one turn. */
 const clientKey = z.string().min(1).max(100);
 
@@ -427,6 +445,32 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
     },
 
     // ---- window ----
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/conversation$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(conversation, body);
+        return parsed.ok ? service.converse(id, parsed.data) : parsed;
+      }),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/learn$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(learnStart, body);
+        return parsed.ok ? service.openLearn(id, parsed.data) : parsed;
+      }),
+    },
+    { method: "GET", path: /^\/v1\/ui\/reviews\/([^/]+)\/learn$/, auth: "ui", handle: withReview((id) => service.learnList(id)) },
+    {
+      method: "GET", path: /^\/v1\/ui\/reviews\/([^/]+)\/learn\/([1-9]\d{0,8})$/, auth: "ui",
+      handle: withReview((id, { params }) => service.learn(id, Number(params[1]) as import("../core/learning/types").LearnN)),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/learn\/([1-9]\d{0,8})$/, auth: "ui",
+      handle: withReview(async (id, { body, params }) => {
+        const parsed = parseBody(learnAction, body);
+        return parsed.ok ? service.learn(id, Number(params[1]) as import("../core/learning/types").LearnN, parsed.data) : parsed;
+      }),
+    },
     { method: "GET", path: /^\/v1\/ui\/agent-defaults$/, auth: "ui", handle: async () => service.agentDefaults() },
     {
       method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/verify$/, auth: "ui",
