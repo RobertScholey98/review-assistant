@@ -10,8 +10,8 @@ const { dependencies } = JSON.parse(await readFile(path.join(root, "package.json
 
 const result = await build({
   absWorkingDir: root,
-  // The server finds bin.mjs and claude-history-worker.mjs beside its own chunks, so dist stays flat.
-  entryPoints: ["apps/server/src/bin.ts", "apps/server/src/claude-history-worker.ts"],
+  // The server finds bin.mjs, claude-history-worker.mjs and read-only-files.mjs beside its own chunks, so dist stays flat.
+  entryPoints: ["apps/server/src/bin.ts", "apps/server/src/claude-history-worker.ts", "apps/server/src/read-only-files.ts"],
   outdir,
   entryNames: "[name]",
   chunkNames: "chunk-[name]-[hash]",

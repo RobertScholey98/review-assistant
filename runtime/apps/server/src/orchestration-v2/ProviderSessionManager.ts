@@ -841,6 +841,15 @@ export const layerWithOptions = (
         mcpPrepareLock.withLock(
           threadId,
           Effect.gen(function* () {
+            // A read-only thread gets no T3 credential, so it has no tool to delegate or write with.
+            // An unreadable thread fails here instead of being taken for one that may have them.
+            const { runtimeMode } = yield* projectionStore
+              .getThread(threadId)
+              .pipe(Effect.orDie);
+            if (runtimeMode === "read-only") {
+              yield* clearMcpSession(threadId);
+              return { mcpCredentialId: undefined, issued: false };
+            }
             // Live providers build MCP clients once; reuse credentials across workspace handoffs.
             const {
               mcpProject,

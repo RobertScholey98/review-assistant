@@ -226,6 +226,7 @@ export function antigravityPermissionMode(runtimeMode: RuntimeMode): string {
     case "auto":
       return "auto";
     case "approval-required":
+    case "read-only":
       return "default";
   }
 }
