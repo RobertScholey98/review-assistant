@@ -1,4 +1,5 @@
-import { lstat } from "node:fs/promises";
+import { lstat, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { commitsBetween, readCheckout } from "../coordination/checkout";
 import { advanceCheckout, checkoutGit } from "../decisions/checkout";
@@ -6,6 +7,7 @@ import { digest, type Comparison } from "../decisions/ranges";
 import type { Git } from "../git";
 import type { Store } from "../store";
 import type { ChainN, FileChange, ReviewSummary } from "../types";
+import { treeWithout, undoUnder, type Later } from "./inverse";
 import type { ChangeHistory, HistoryCommit, HistoryPoint, HistoryQuery } from "./types";
 
 export type Inspection = {
@@ -50,24 +52,31 @@ function describe({ db, review }: Inspection, commits: Awaited<ReturnType<typeof
   }).reverse();
 }
 
-async function eligible(ctx: Inspection, selected: HistoryCommit, parents: string[], affected: readonly FileChange[]) {
+/** Why the selected commit can't be undone here, or the later commits that undoing it keeps. */
+async function eligible(ctx: Inspection, selected: HistoryCommit, parents: string[], affected: readonly FileChange[]): Promise<{ reason: string } | { later: Later }> {
+  const reason = await blocked(ctx, selected, parents, affected);
+  if (reason) return { reason };
+  if (ctx.live.git.kind !== "ok" || selected.sha === ctx.live.git.tipSha) return { later: [] };
+  return undoUnder(ctx.git, ctx.repo, selected.sha, parents[0]!, ctx.live.git.tipSha)
+    .catch(() => ({ reason: "Git couldn’t check the later commits. Try again, or request a follow-up fix." }));
+}
+
+async function blocked(ctx: Inspection, selected: HistoryCommit, parents: string[], affected: readonly FileChange[]): Promise<string | null> {
   const { db, review, live } = ctx;
   const folder = live.tipCheckout;
   if (db.local(review.id, "settings", "ownership") === "peer") return "Reverts are disabled on someone else’s review.";
   if (selected.origin === "other") return "Only changes recorded by Review Assistant can be reverted here.";
   if (parents.length !== 1) return "Merge commits need a manual revert.";
-  if (live.git.kind !== "ok" || selected.sha !== live.git.tipSha)
-    return "Later commits may depend on this change. Compare them first and request a follow-up fix to keep their work intact.";
+  if (live.git.kind !== "ok") return live.git.reason;
   if (!folder) return "Check out the reviewed branch to revert this change.";
   const state = await readCheckout(folder);
-  if (state.head !== selected.sha || state.branch !== review.tip) return "The branch moved. Refresh the history.";
+  if (state.head !== live.git.tipSha || state.branch !== review.tip) return "The branch moved. Refresh the history.";
   if (state.unfinished) return "Finish " + state.unfinished + " before reverting.";
   if (Object.keys(state.dirty).length) return "Commit or stash local work before reverting.";
   for (const change of affected) {
-    // Restoring a deleted or renamed path must never replace an ignored local file.
-    const path = change.from ?? (change.status === "added" ? change.path : null);
-    if (!path) continue;
-    const exists = await lstat(join(folder, path)).then(() => true, (e: NodeJS.ErrnoException) => e.code !== "ENOENT");
+    // Restoring a deleted or renamed path must never replace an ignored local file. In the inverse, `from` is the name now.
+    if (change.from === null && change.status !== "added") continue;
+    const exists = await lstat(join(folder, change.path)).then(() => true, (e: NodeJS.ErrnoException) => e.code !== "ENOENT");
     if (exists) return "A local path would be overwritten. Move it out of the way first.";
   }
   return null;
@@ -120,8 +129,11 @@ export async function inspectHistory(ctx: Inspection, query: HistoryQuery): Prom
   let revert: ChangeHistory["revert"];
   if (selected) {
     if (reverse) {
-      const reason = await eligible(ctx, selected, parents, files);
-      revert = reason ? { reason } : { token: digest(["revert", review.id, review.tip, live.git, selected.sha, parents[0], path, files]) };
+      const answer = await eligible(ctx, selected, parents, files);
+      revert = "reason" in answer ? answer : {
+        token: digest(["revert", review.id, review.tip, live.git, selected.sha, parents[0], path, files]),
+        ...(answer.later.length ? { later: answer.later } : {}),
+      };
     } else if (selected.origin === "other") {
       revert = { reason: "Only changes recorded by Review Assistant can be reverted here." };
     }
@@ -129,18 +141,30 @@ export async function inspectHistory(ctx: Inspection, query: HistoryQuery): Prom
   return { path, head, base, points, commits, from, to, selected: selected?.sha, reverse, files, diff, revert };
 }
 
-/** Caller holds the checkout lease. The parent tree recreates the exact preview in a new, auditable commit. */
+/** Caller holds the checkout lease. Every file of the commit returns to its parent's version in a new, auditable commit. */
 export async function reverseChange(ctx: Inspection, input: { path: string; commit: string; token: string }, current: () => Promise<boolean>) {
   const { db, review, live } = ctx;
   const folder = live.tipCheckout;
   const preview = await inspectHistory(ctx, { path: input.path, commit: input.commit, reverse: true });
   if (preview.revert && "reason" in preview.revert) throw new Error(preview.revert.reason);
   if (!folder || !preview.revert || preview.revert.token !== input.token) throw new Error("The preview expired. Inspect the reverse change again.");
-  const tree = await checkoutGit(folder, ["rev-parse", "--verify", preview.to + "^{tree}"]);
+  const { head } = preview;
+  const tree = await inverseTree(folder, input.commit, preview.to, head);
   const title = "Revert reviewed change " + short(input.commit);
-  const sha = await checkoutGit(folder, ["commit-tree", tree, "-p", input.commit, "-m", title, "-m", "Reverts " + input.commit + " in " + review.id + "."]);
+  const sha = await checkoutGit(folder, ["commit-tree", tree, "-p", head, "-m", title, "-m", "Reverts " + input.commit + " in " + review.id + "."]);
   if (!await current()) throw new Error("The comparison moved. Reopen the preview before reverting.");
-  await advanceCheckout(folder, review.tip, title, input.commit, sha);
-  db.setLocal(review.id, "edits", sha, { kind: "revert", paths: preview.files.map((f) => f.path), parent: input.commit } satisfies LocalEdit);
+  await advanceCheckout(folder, review.tip, title, head, sha);
+  db.setLocal(review.id, "edits", sha, { kind: "revert", paths: preview.files.map((f) => f.path), parent: head } satisfies LocalEdit);
   return { sha };
+}
+
+/** The parent's own tree recreates the preview of the latest commit. An earlier one needs its files put back under the later work. */
+async function inverseTree(folder: string, commit: string, parent: string, head: string): Promise<string> {
+  if (commit === head) return checkoutGit(folder, ["rev-parse", "--verify", parent + "^{tree}"]);
+  const scratch = await mkdtemp(join(tmpdir(), "review-inverse-"));
+  try {
+    return await treeWithout(folder, commit, parent, head, join(scratch, "index"));
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
 }
