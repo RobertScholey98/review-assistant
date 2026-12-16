@@ -190,7 +190,10 @@ type Live = {
   readonly tipBlobs: ReadonlyMap<string, string> | null;
   /** Local branches and their commits. */
   readonly heads: ReadonlyMap<string, string>;
+  /** Only a named, checked-out target branch may receive edits or fixes. */
   readonly tipCheckout: string | null;
+  /** A literal commit can also be verified in an exact checkout, including a detached HEAD. */
+  readonly pinnedCheckout?: { path: string; branch: string };
 };
 
 type Loaded = { readonly row: ItemRow; readonly content: ItemContent<StoredImage> };
@@ -503,20 +506,30 @@ export class Reviews {
     return value;
   }
 
-  async #readLive(review: ReviewSummary, project: ProjectRow): Promise<Live> {
+  async #pinnedCheckout(review: ReviewSummary, project: ProjectRow, requested?: string) {
+    if (!this.privateRuntime || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(review.tip)) return undefined;
+    const preferred = requested ?? this.#store.local<{ checkout?: string }>(review.id, "settings", "plan")?.checkout ?? project.repoPath;
+    const matches = (await this.#git.worktrees(project.repoPath)).filter((tree) => tree.head === review.tip);
+    const target = matches.find((tree) => samePath(tree.path, preferred)) ?? (matches.length === 1 ? matches[0] : undefined);
+    return target && { path: target.path, branch: target.branch ?? "(detached)" };
+  }
+
+  async #readLive(review: ReviewSummary, project: ProjectRow, requested?: string): Promise<Live> {
     const repo = project.repoPath;
     try {
       if (!existsSync(repo)) return NO_GIT(`The repository at ${repo} is gone.`);
       const git = await this.#git.state(repo, review.base, review.tip);
       if (git.kind !== "ok") return { ...NO_GIT(""), git };
-      const [files, baseBlobs, tipBlobs, heads, tipCheckout] = await Promise.all([
+      const pinned = this.privateRuntime && review.tip === git.tipSha;
+      const [files, baseBlobs, tipBlobs, heads, tipCheckout, pinnedCheckout] = await Promise.all([
         this.#git.changes(repo, git.mergeBase, git.tipSha),
         this.#git.blobs(repo, git.mergeBase),
         this.#git.blobs(repo, git.tipSha),
         this.#git.heads(repo),
-        this.#git.checkoutOf(repo, review.tip),
+        pinned ? null : this.#git.checkoutOf(repo, review.tip),
+        pinned ? this.#pinnedCheckout(review, project, requested) : undefined,
       ]);
-      return { git, files, baseBlobs, tipBlobs, heads, tipCheckout };
+      return { git, files, baseBlobs, tipBlobs, heads, tipCheckout, pinnedCheckout };
     } catch (e) {
       return NO_GIT(`Git couldn't read the repository at ${repo}: ${reason(e)}`);
     }
@@ -1056,7 +1069,12 @@ export class Reviews {
 
   #target(review: ReviewSummary, live: Live, project: ProjectRow): VerificationTarget {
     // A missing tip checkout cannot start a command. Its saved process may still need stopping.
-    return { id: review.id, folder: live.tipCheckout ?? project.repoPath, branch: review.tip, head: live.git.kind === "ok" ? live.git.tipSha : "" };
+    return {
+      id: review.id,
+      folder: live.tipCheckout ?? live.pinnedCheckout?.path ?? project.repoPath,
+      branch: live.pinnedCheckout?.branch ?? review.tip,
+      head: live.git.kind === "ok" ? live.git.tipSha : "",
+    };
   }
 
   #agent(id: ReviewId) {
@@ -1091,8 +1109,8 @@ export class Reviews {
       const { review, project } = found;
       if (review.settledAt) return fail("invalid_action", SETTLED_REFUSAL);
       const live = await this.#liveOf(review, project, true);
-      if ((!live.tipCheckout || live.git.kind !== "ok") && action.kind !== "stop_service" && action.kind !== "stop_tests")
-        return fail("invalid_action", "Check out the reviewed branch before running a command.");
+      if ((!(live.tipCheckout || live.pinnedCheckout) || live.git.kind !== "ok") && action.kind !== "stop_service" && action.kind !== "stop_tests")
+        return fail("invalid_action", "Check out the reviewed branch or exact commit before running a command.");
       const result = await this.#verification.act(this.#target(review, live, project), action);
       if (!result.ok) return result;
       this.#changed(id);
@@ -1110,7 +1128,7 @@ export class Reviews {
     if (!read.ok) return read;
     const view = read.data;
     const head = live.git.kind === "ok" ? live.git.tipSha : null;
-    const verification: VerificationView | null = live.tipCheckout || this.#verification.hasRuns(id)
+    const verification: VerificationView | null = live.tipCheckout || live.pinnedCheckout || this.#verification.hasRuns(id)
       ? await this.#verification.view(this.#target(review, live, project)) : null;
     const work = (view.coordination?.assignments ?? [])
       .filter((a) => a.state !== "done" && a.state !== "cancelled")
@@ -1507,7 +1525,7 @@ export class Reviews {
     if (!prepared.ok) return prepared;
     const { project, title } = prepared.data;
     const review: ReviewSummary = { id: newReviewId(), projectId: project.id, title, base: input.base, tip: input.tip, createdAt: this.#at(), settledAt: null };
-    const live = await this.#readLive(review, project);
+    const live = await this.#readLive(review, project, settings?.plan.checkout.path);
     if (live.git.kind !== "ok") return fail("git_unavailable", live.git.reason);
     const plan = settings?.plan;
     if (plan && (plan.base.sha !== live.git.baseSha || plan.tip.sha !== live.git.tipSha || plan.mergeBase !== live.git.mergeBase))
@@ -1520,13 +1538,14 @@ export class Reviews {
       if (settings) {
         this.#store.setLocal(review.id, "settings", "ownership", settings.ownership);
         this.#store.setLocal(review.id, "settings", "plan", {
-          token: settings.plan.token, source: settings.plan.source, base: settings.plan.base, tip: settings.plan.tip, mergeBase: settings.plan.mergeBase,
+          token: settings.plan.token, checkout: settings.plan.checkout.path, source: settings.plan.source, base: settings.plan.base, tip: settings.plan.tip, mergeBase: settings.plan.mergeBase,
         });
       }
     });
     // Writing a review changes no code, so it runs in the project folder when that already has the tip out, where the
     // app's dependencies are installed for screenshots; otherwise it gets a worktree of the tip.
-    const mode: ThreadMode = live.tipCheckout !== null && (this.#bridge.registersCheckout || samePath(live.tipCheckout, project.repoPath)) ? "tip" : "worktree";
+    const checkout = live.tipCheckout ?? live.pinnedCheckout?.path;
+    const mode: ThreadMode = checkout && (this.#bridge.registersCheckout || samePath(checkout, project.repoPath)) ? "tip" : "worktree";
     const started = this.#startWriter(review, live, input.instructions, mode);
     if (!started.ok) return started;
     this.#changed(review.id);
@@ -1613,7 +1632,8 @@ export class Reviews {
     let result: StartResult;
     if (this.#bridge.registersCheckout) {
       // A linked checkout can have its dependencies and dev server ready. Re-check the branch at dispatch.
-      const cwd = row.mode === "tip" ? await this.#git.checkoutOf(project.repoPath, review.tip) : project.repoPath;
+      const pinned = row.purpose === "generate" && row.mode === "tip" ? await this.#pinnedCheckout(review, project) : undefined;
+      const cwd = row.mode === "tip" ? pinned?.path ?? await this.#git.checkoutOf(project.repoPath, review.tip) : project.repoPath;
       const plan = row.purpose === "generate" ? this.#store.local<Pick<Plan, "base" | "tip" | "mergeBase">>(id, "settings", "plan") : null;
       const compared = plan ? await this.#git.state(project.repoPath, review.base, review.tip) : null;
       result = this.#closed || !this.#store.review(id) || (plan && (compared?.kind !== "ok" || compared.baseSha !== plan.base.sha || compared.tipSha !== plan.tip.sha || compared.mergeBase !== plan.mergeBase))
@@ -1794,7 +1814,7 @@ export class Reviews {
       .threads(id)
       .filter((t) => t.mode === "worktree" && t.branch !== null)
       .map((t) => `${t.branch}=${live.heads.get(t.branch ?? "") ?? "-"}`);
-    const signature = [live.git.kind === "ok" ? `${live.git.baseSha}:${live.git.tipSha}` : live.git.reason, live.tipCheckout ?? "", ...branches].join("|");
+    const signature = [live.git.kind === "ok" ? `${live.git.baseSha}:${live.git.tipSha}` : live.git.reason, live.tipCheckout ?? live.pinnedCheckout?.path ?? "", live.pinnedCheckout?.branch ?? "", ...branches].join("|");
     this.#signatures.set(id, { at: now, signature });
     // The first look has nothing to compare with, and what moved before it may be on screen as it was, so it says so once.
     if (last === undefined || last.signature !== signature) this.#changed(id);
