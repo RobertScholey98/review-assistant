@@ -6,14 +6,14 @@ import type { FileChange, ItemView, ReviewId } from "../core/types";
 import { DIFF_CAP, type DiffRow } from "./diff";
 import { Split, Unified } from "./DiffView";
 import { Block, type ItemActions } from "./inspection/Block";
-import { comparison, coverage, editLine, initialLocation, inspectionWindow, purposes, type InspectionDiff, type Layout } from "./inspection/model";
-import { reveal, savePosition, type Positions } from "./inspection/position";
+import { comparison, coverage, editLine, initialLocation, inspectionWindow, metadataFor, purposes, type InspectionDiff, type Layout } from "./inspection/model";
+import { reveal, savePosition, useInspectionViewport, type Positions } from "./inspection/position";
 import { useWriting, writeOnce } from "./inspection/writes";
 import { Prose } from "./page";
 import { useReading } from "./readingState";
 import "./inspection/inspection.css";
 
-type Props = Pick<InspectionDiff, "path" | "text" | "fingerprint" | "annotations" | "changedSinceApproval" | "focusBlock"> & ItemActions & {
+type Props = Pick<InspectionDiff, "path" | "text" | "metadata" | "fingerprint" | "annotations" | "changedSinceApproval" | "focusBlock"> & ItemActions & {
   item: ItemView | null;
   wrap: boolean;
   positions: Positions;
@@ -33,7 +33,6 @@ type Props = Pick<InspectionDiff, "path" | "text" | "fingerprint" | "annotations
 function NoText({ change }: { change?: FileChange | null }) {
   return (
     <div className="sticky left-0 grid gap-1 p-4 text-sm text-fg-muted" data-no-dive data-diff-none>
-      {change?.from && <p className="wrap-anywhere">Renamed from <span className="font-mono text-fg">{change.from}</span></p>}
       <p>{change?.binary ? "Binary file. No text preview is available."
         : change?.from && !change.added && !change.removed ? "The contents are unchanged."
         : "No text changes to display."}</p>
@@ -44,7 +43,7 @@ function NoText({ change }: { change?: FileChange | null }) {
 /** The comparison owns its decisions and position. Only the rows below the controls vary by layout. */
 export function FullFile({
   text, path, fingerprint, annotations, changedSinceApproval, focusBlock, focusLine, retained, item, wrap, positions, positionKey,
-  layout = "file", from = "", to = "", change, reviewId, onItem, onApproveItem, onEdit, onCompare, draft,
+  layout = "file", from = "", to = "", change, metadata = metadataFor(change), reviewId, onItem, onApproveItem, onEdit, onCompare, draft,
 }: Props) {
   const reading = useReading();
   const scope = reviewId ?? positionKey;
@@ -55,7 +54,8 @@ export function FullFile({
   const labels = useMemo(() => purposes(model, annotations, item?.content.excerpts.filter((x) => x.file === path) ?? []),
     [model, annotations, item?.content.excerpts, path]);
   const prior = reading.decisions.get(path);
-  const marks = useMemo(() => coverage(blocks.length, fingerprint, prior, changedSinceApproval), [blocks.length, fingerprint, prior, changedSinceApproval]);
+  const marks = useMemo(() => coverage(blocks.length, fingerprint, prior, changedSinceApproval, !!metadata.length),
+    [blocks.length, fingerprint, prior, changedSinceApproval, metadata.length]);
   const [error, setError] = useState<string>();
   const [initial] = useState(() => {
     const saved = positions.current.get(positionKey);
@@ -76,6 +76,7 @@ export function FullFile({
   const { start, end, complete } = inspectionWindow(model, index, anchor === rows.length, anchor);
   const shown = useMemo(() => complete ? rows : rows.slice(start, end), [rows, complete, start, end]);
   const file = useRef<HTMLDivElement>(null);
+  useInspectionViewport(file);
   const jumping = useRef(false);
   const mounted = useRef(false);
 
@@ -170,7 +171,7 @@ export function FullFile({
               ) : <span className="text-fg-muted tabular-nums" aria-live="polite">Change {index + 1} / {blocks.length}</span>}
             </>
           )}
-          <div className="ml-auto flex items-center gap-1">
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
             {onEdit && <Button variant="ghost" size="xs" disabled={busy} onClick={() => onEdit(editLine(model, index))} data-edit-source><Pencil aria-hidden />{draft ? "Resume draft" : "Edit"}</Button>}
             {fingerprint && (
               <Button
@@ -182,6 +183,12 @@ export function FullFile({
             )}
           </div>
         </div>
+        {metadata.length > 0 && (
+          <div data-file-metadata className="grid gap-0.5 px-3 pb-2 wrap-anywhere">
+            {metadata.map((label) => <p key={label} className="font-mono">{label}</p>)}
+            {fingerprint && !marks.all && blocks.length > 0 && <p className="text-fg-muted">Approve the file to include these changes.</p>}
+          </div>
+        )}
         {stale && (
           <p className="px-3 pb-2 text-warning" role="status">
             <span>This file changed. Review it again.</span>
@@ -201,8 +208,8 @@ export function FullFile({
       {text === null || rows.length === 0 ? <NoText change={change} /> : (
         <div className="tab-2 min-w-full bg-card font-mono text-xs/relaxed">
           {layout === "split"
-            ? <Split rows={shown} from={from} to={to} marker={marker} />
-            : <Unified rows={shown} wrap={wrap} full={layout === "file"} marker={(i) => marker(shown[i]!)} />}
+            ? <Split path={path} rows={shown} from={from} to={to} marker={marker} />
+            : <Unified path={path} rows={shown} wrap={wrap} full={layout === "file"} marker={(i) => marker(shown[i]!)} />}
         </div>
       )}
     </div>

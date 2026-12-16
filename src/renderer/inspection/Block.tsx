@@ -31,7 +31,7 @@ export function Block({
   const first = links[0];
   const caption = first ? plainProse(first.caption || first.title) : captions.map((text) => plainProse(text)).join(" ");
   const label = caption
-    ? <span data-block-purpose>{caption}</span>
+    ? <span data-block-purpose>{first?.historical && <span className="text-warning">Previously linked · </span>}{caption}</span>
     : <span>{verified ? "No linked item" : `Change ${index + 1}`} · +{added} −{removed}</span>;
 
   return (
@@ -40,10 +40,10 @@ export function Block({
       data-no-dive data-block={index} aria-current={current}
       onFocus={onSelect}
     >
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <button
           type="button"
-          className="flex min-w-0 items-center gap-1 rounded-sm px-1 py-0.5 text-left font-medium wrap-anywhere outline-none hover:text-accent focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex min-w-0 flex-1 basis-menu items-center gap-1 rounded-sm px-1 py-0.5 text-left font-medium wrap-anywhere outline-none hover:text-accent focus-visible:ring-2 focus-visible:ring-ring"
           aria-expanded={first ? expanded : undefined}
           onClick={() => { onSelect(); if (first) setExpanded(!expanded); }}
         >
@@ -66,10 +66,11 @@ export function Block({
           <h3 className="font-medium"><Prose text={link.title} /></h3>
           {i > 0 && link.caption && <p data-block-purpose><Prose text={link.caption} /></p>}
           {link.summary && <p className="leading-relaxed text-fg-muted"><Prose text={link.summary} /></p>}
-          {link.partial && <p className="text-xs text-warning">The excerpt covers part of this change. Review the block separately.</p>}
+          {link.historical && <p className="text-xs text-warning">This item covered an earlier version. Check the current change separately.</p>}
+          {!link.historical && link.partial && <p className="text-xs text-warning">The excerpt covers part of this change. Review the block separately.</p>}
           <div className="flex flex-wrap items-center gap-2">
             {onItem && <Button variant="ghost" size="xs" onClick={() => onItem(link.item)}>Open item <ArrowUpRight aria-hidden /></Button>}
-            {link.approved ? (
+            {link.historical ? null : link.approved ? (
               <span className="flex items-center gap-1 text-xs text-success"><Check className="size-3.5" aria-hidden />Item approved</span>
             ) : onApproveItem && link.decisionToken && (
               <Button size="xs" disabled={busy} data-approve-item={link.item} onClick={() => void onApproveItem(link.item, link.decisionToken)}>

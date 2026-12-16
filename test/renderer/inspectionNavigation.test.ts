@@ -83,6 +83,14 @@ describe("plain source", () => {
     expect(sourceLines({ text: null, plain: { text: "", revision: "tip" } })).toEqual([]);
   });
 
+  it("visits repeated matches on one line before wrapping", () => {
+    const lines = ["one one", "another one"];
+    expect(findLine(lines, "one", 1, 1, 0)).toEqual({ line: 1, column: 4 });
+    expect(findLine(lines, "one", 1, 1, 4)).toEqual({ line: 2, column: 8 });
+    expect(findLine(lines, "one", 2, -1, 8)).toEqual({ line: 1, column: 4 });
+    expect(findLine(lines, "one", 1, -1, 0)).toEqual({ line: 2, column: 8 });
+  });
+
   it("finds literal text across windows and wraps in both directions", () => {
     const lines = ["  [x]", ...Array<string>(DIFF_CAP).fill("same"), "[X]"];
     expect(findLine(lines, "[x]", 1, 1)).toEqual({ line: lines.length, column: 0 });

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ItemId, WorkspaceMark } from "../../src/core/types";
 import { DIFF_CAP, splitRows } from "../../src/renderer/diff";
-import { comparison, coverage, editLine, inspectionWindow, purposes, type Annotation } from "../../src/renderer/inspection/model";
+import { comparison, coverage, editLine, inspectionWindow, metadataFor, purposes, type Annotation } from "../../src/renderer/inspection/model";
 import { writeOnce } from "../../src/renderer/inspection/writes";
 
 const expanded = "@@ -1,8 +1,8 @@\n-a\n-b\n+c\n+d\n+e\n gap\n gap\n gap\n gap\n gap\n-z\n";
@@ -98,5 +98,32 @@ describe("approval and undo", () => {
     await expect(start).rejects.toThrow("conflict");
     await writeOnce("a", save);
     expect(save).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("file metadata and older evidence", () => {
+  it("labels a rename with a mode change even without coverage on a historical diff", () => {
+    expect(metadataFor({
+      path: "script", from: "old", binary: false, added: 1, removed: 1, status: "renamed", oldMode: "100644", newMode: "100755",
+    })).toEqual(["Renamed from old", "Mode 100644 → 100755"]);
+  });
+
+  it("requires a separate file decision even when every text block is checked", () => {
+    const partial = coverage(2, "current", mark([0]), false, true);
+    expect(partial.toggle(1)).toEqual([0, 1]);
+    const text = coverage(2, "current", mark([0, 1]), false, true);
+    expect(text.all).toBe(false);
+    expect(text.toggle()).toBe("all");
+    const all = coverage(2, "current", mark("all"), false, true);
+    expect(all.all).toBe(true);
+    expect(all.toggle(1)).toEqual([0]);
+  });
+
+  it("keeps historical links identifiable and gives current evidence priority", () => {
+    const historical: Annotation = {
+      block: 0, item: "a" as ItemId, title: "Old", summary: "", caption: "Before", historical: true, approved: true, decisionToken: "old",
+    };
+    const current = { ...historical, historical: false, item: "b" as ItemId, title: "Current" };
+    expect(purposes(comparison(expanded), [historical, current], [])[0]?.links).toEqual([current, historical]);
   });
 });
