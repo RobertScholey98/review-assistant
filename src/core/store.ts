@@ -3,6 +3,7 @@ import { existsSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { DECISION_SCHEMA, DecisionHistory } from "./decisions/history";
+import { Coordinator } from "./coordination/coordinator";
 import type {
   WorkspaceMark,
   AskThread,
@@ -595,6 +596,7 @@ function saveCopy(db: DatabaseSync, path: string, version: number): void {
 export class Store {
   readonly #db: DatabaseSync;
   readonly decisions: DecisionHistory;
+  readonly coordination: Coordinator;
 
   /**
    * Opens the database and brings it to this build's schema. A database that already holds data is copied beside itself
@@ -624,6 +626,7 @@ export class Store {
           throw e;
         }
       }
+      this.coordination = new Coordinator(this.#db);
     } catch (e) {
       this.#db.close();
       throw e;
@@ -723,6 +726,7 @@ export class Store {
   }
   /** Every row the review has, in each table that holds any. Its project stays, and so do the images. */
   deleteReview(id: ReviewId): void {
+    this.coordination.forgetReview(id);
     // A log's rows go before what they belong to, and those before the review, as their foreign keys ask.
     for (const table of ["round", "chain_entry", "disposable", "chain", "dive_turn", "dive", "thread", "verdict", "item_revision", "item", "chapter"]) this.#run(`DELETE FROM ${table} WHERE review_id = ?`, id);
     this.#run("DELETE FROM ui_pref WHERE instr(key, ?) = 1", `workspace:${id}:`);

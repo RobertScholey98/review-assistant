@@ -99,9 +99,6 @@ function PageSkeleton() {
   );
 }
 
-// Accept both the legacy reading hook and the version that refreshes decisions from the current view.
-const useReadingForView: (api: Api, id: ReviewId, item: ItemId | undefined, notify: (notice: Notice) => void, view: ReviewView | null) => ReturnType<typeof useReviewReading> = useReviewReading;
-
 /** One open review. It is keyed by review, so everything here starts fresh when another one opens. */
 export function ReviewWorkspace({
   api,
@@ -190,7 +187,7 @@ export function ReviewWorkspace({
   const [itemTurn, setItemTurn] = useState(0);
   const [shift, setShift] = useState<PageShift>({ px: 0, glide: false });
   const moved = movedBy(shift);
-  const reading = useReadingForView(api, reviewId, shown?.id, showNotice, view);
+  const reading = useReviewReading(api, reviewId, shown?.id, showNotice, view);
   const settled = view !== null && view.review.settledAt !== null;
   const loaded = useRef(false);
   const scroller = useRef<HTMLDivElement>(null);
@@ -265,10 +262,10 @@ export function ReviewWorkspace({
   const send = useCallback(
     async (action: UserAction): Promise<ReviewView | null> => {
       let request = action;
-      if (action.kind === "approve" || action.kind === "unapprove") {
+      if ((action.kind === "approve" || action.kind === "unapprove") && !action.expected) {
         if (!shown || shown !== displayed.current || shown.id !== action.item) return null;
         // Consent applies to exactly what the user saw, including for the approval shortcut.
-        const expected = (shown as ItemView & { decisionToken?: string }).decisionToken;
+        const expected = shown.decisionToken;
         if (expected) {
           const guarded = { ...action, expected };
           request = guarded;
@@ -715,6 +712,9 @@ export function ReviewWorkspace({
               onWidth={(width) => { memory.patch({ viewerWidth: width }); setViewerWidth(width); }}
               diff={prefs.diff}
               onDiffPrefs={(diff) => savePrefs({ diff })}
+              onItem={go}
+              onApproveItem={(item, expected) => act({ kind: "approve", item, expected })}
+              onSaved={() => { setViewTurn((v) => v + 1); setItemTurn((i) => i + 1); }}
             />
           )}
         </div>

@@ -93,6 +93,18 @@ export function anchorKeys(map: ChangeMap, indexes: readonly number[]): string[]
   return indexes.map((index) => map.blocks[index]!.key);
 }
 
+/** A short quote may explain one part of an edit without justifying approval of the rest.
+ * Permit indentation stripped for display here only. Never use this to transfer a decision. */
+export function relatedBlock(map: ChangeMap, excerpt: Excerpt): number | null {
+  const position = (body: string, quote: string | null) => quote && locate(body.replace(/^[ \t]+/gm, ""), quote.replace(/^[ \t]+/gm, ""));
+  const before = position(map.before, excerpt.before);
+  const after = position(map.after, excerpt.after);
+  if (excerpt.before !== null && !before || excerpt.after !== null && !after || !before && !after) return null;
+  const overlaps = (a: Span, b: Span | null) => b && a.last >= b.first && a.first <= b.last;
+  const matches = map.blocks.flatMap((b, i) => (!before || overlaps(before, b.before)) && (!after || overlaps(after, b.after)) ? [i] : []);
+  return matches.length === 1 ? matches[0]! : null;
+}
+
 /** Even if an upstream diff has duplicated a path, never choose between two candidate anchors. */
 export function retainedBlocks(map: ChangeMap, keys: readonly string[]): number[] {
   const unique = new Map<string, number | null>();

@@ -36,6 +36,7 @@ export type Api = {
   item(id: ReviewId, item: ItemId): Promise<Result<ItemView>>;
   /** One file's diff: the review's own, or with `thread` what that worktree thread's branch changes against the tip. */
   workspace(id: ReviewId): Promise<Result<WorkspaceMark[]>>;
+  coordinate(id: ReviewId, action: import("../core/coordination/types").CoordinationAction): Promise<Result<null>>;
   source(id: ReviewId, path: string, fingerprint: string): Promise<Result<{ text: string; revision: string }>>;
   saveSource(id: ReviewId, path: string, revision: string, text: string): Promise<Result<{ sha: string }>>;
   navigation(id: ReviewId): Promise<Result<Record<string, unknown>>>;
@@ -157,6 +158,7 @@ export function createApi(token: string): Api {
     view: (id) => call("GET", `/v1/ui/reviews/${id}`),
     item: (id, item) => call("GET", `/v1/ui/reviews/${id}/items/${item}`),
     workspace: (id) => call("GET", `/v1/ui/reviews/${id}/workspace`),
+    coordinate: (id, action) => call("POST", `/v1/ui/reviews/${id}/assignments`, action),
     source: (id, path, fingerprint) => call("POST", `/v1/ui/reviews/${id}/source`, { path, fingerprint }),
     saveSource: (id, path, revision, text) => call("POST", `/v1/ui/reviews/${id}/source/commit`, { path, revision, text }),
     navigation: (id) => call("GET", `/v1/ui/reviews/${id}/navigation`),

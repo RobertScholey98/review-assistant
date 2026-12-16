@@ -8,6 +8,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { Asks } from "./asks";
 import { Chains } from "./chains";
 import { Coverage, decisionToken } from "./coverage";
+import type { CoordinationAction } from "./coordination/types";
 import { commitSource, openSource, type Source } from "./decisions/editor";
 import { fileIdentity } from "./decisions/ranges";
 import { Dives, SETTLED_REFUSAL, WORDS_MAX } from "./dives";
@@ -243,7 +244,6 @@ export class Reviews {
   readonly #store: Store;
   readonly #git: Git;
   readonly #coverage: Coverage;
-  readonly #editing = new Set<string>();
   readonly #bridge: AgentBridge;
   readonly #blobsDir: string;
   readonly #cli: string | null;
@@ -736,11 +736,31 @@ export class Reviews {
     const toSync = syncOf(items, listings, live);
     const titles = titlesOf(items);
     const statuses = this.#rounds.statuses(review, chains);
+    const coordination = this.#rounds.coordination(id);
+    const attention: Array<NonNullable<ReviewView["attention"]>[number]> = [];
+    for (const a of coordination?.assignments ?? []) {
+      if (!["held", "unknown", "unsent", "attention"].includes(a.state) && coordination?.writers[a.id] !== "blocked") continue;
+      attention.push({
+        id: `assignment/${a.id}/${a.state}/${a.attempts.length}`, kind: "assignment",
+        title: a.hold?.kind === "conflict" ? "Conflicting requests" : "An assignment needs you",
+        detail: a.hold?.message ?? a.problem ?? "Open Activity to review the request.",
+        at: a.hold?.createdAt ?? a.endedAt ?? a.attempts.at(-1)?.startedAt ?? a.createdAt,
+      });
+    }
+    for (const f of files) if (f.coverage?.changed) {
+      attention.push({
+        id: `file/${f.path}/${f.fingerprint}`, kind: "changed", title: "Changed since approval",
+        detail: f.path, item: f.items.find((id) => listings.some((i) => i.id === id && i.approval.state === "stale")),
+        at: f.coverage.reviewedAt ?? review.createdAt,
+      });
+    }
     // The overview's chains list the items their commits touched, which git is asked for only when the review has one.
     const whole = chains.some((chain) => chain.anchor.kind === "review") ? (await this.#touched(id, project.repoPath, live, items, chains)).touched : new Map<ChainN, readonly ItemId[]>();
     return ok({
       review,
       project: { id: project.id, name: project.name, repoPath: project.repoPath },
+      ...(coordination ? { coordination } : {}),
+      ...(attention.length ? { attention } : {}),
       git: live.git,
       chapters,
       items: listings,
@@ -927,19 +947,28 @@ export class Reviews {
       const live = await this.#liveOf(review, project, true);
       const folder = live.tipCheckout;
       if (!folder) return fail("invalid_action", "Check out the reviewed branch before saving here.");
-      if (this.#editing.has(folder)) return fail("invalid_action", "A write is already in progress in this checkout.");
-      this.#editing.add(folder);
       try {
-        const result = await commitSource({ folder, review: id, branch: review.tip, path, live }, revision, text,
-          () => this.#stillCurrent(review, project, live));
+        const result = await this.#store.coordination.withCheckout(folder, `Edit ${path} in ${id}`, () =>
+          commitSource({ folder, review: id, branch: review.tip, path, live }, revision, text,
+            () => this.#stillCurrent(review, project, live)));
         return ok(result);
       } catch (e) {
         return fail("invalid_action", reason(e));
       } finally {
-        this.#editing.delete(folder);
         this.#live.delete(id);
         this.#changed(id);
       }
+    });
+  }
+
+  async coordinate(id: ReviewId, action: CoordinationAction): Promise<Result<null>> {
+    return this.#inTurn(id, async (): Promise<Result<null>> => {
+      const found = this.#found(id);
+      if (!found) return this.#missing(id);
+      if (found.review.settledAt) return fail("invalid_action", SETTLED_REFUSAL);
+      const result = await this.#rounds.coordinate(found.review, found.project, action);
+      this.#changed(id);
+      return result;
     });
   }
 
@@ -1529,7 +1558,11 @@ export class Reviews {
       case "remove_dive":
       case "restore_dive":
         return this.#dives.act(review, action);
-      case "request_chain":
+      case "request_chain": {
+        const result = await this.#chains.act(review, action);
+        if (result.ok) await this.#rounds.noteRequests(review, project);
+        return result;
+      }
       case "approve_chain":
       case "withdraw_chain":
         return this.#chains.act(review, action);
@@ -1556,6 +1589,7 @@ export class Reviews {
       const found = this.#found(id);
       if (found === null) return this.#missing(id);
       const started = await this.#chains.start(found.review, found.project, from, kind === "discuss" ? "comment" : kind);
+      if (started.ok && kind === "request") await this.#rounds.noteRequests(found.review, found.project);
       if (started.ok && kind === "ask") this.#asks.deliver(id, started.data.chain);
       if (started.ok && kind === "discuss") this.#disposables.begin(id, started.data.chain);
       return started;

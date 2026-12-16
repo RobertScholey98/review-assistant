@@ -75,6 +75,19 @@ const blobHash = zBranded(z.string(), parseBlobHash, "image hash");
 const threadN = zBranded(z.number(), parseThreadN, "thread number");
 const diveN = zBranded(z.number(), parseDiveN, "dive number");
 const chainN = zBranded(z.number(), parseChainN, "chain number");
+const assignment = z.number().int().positive();
+const resolutionText = z.string().trim().min(1).max(8000);
+const coordinationAction = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("check"), assignment }),
+  z.strictObject({ kind: z.literal("cancel"), assignment }),
+  z.strictObject({ kind: z.enum(["retry", "restart"]), assignment, confirmedStopped: z.boolean().optional() }),
+  z.strictObject({ kind: z.literal("account_for_edits"), hold: assignment, note: resolutionText }),
+  z.strictObject({ kind: z.literal("acknowledge"), assignment, note: resolutionText }),
+  z.strictObject({ kind: z.literal("resolve_conflict"), hold: assignment, resolution: z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("both"), guidance: resolutionText }),
+    z.strictObject({ kind: z.literal("keep"), request: z.strictObject({ review: zBranded(z.string(), parseReviewId, "review id"), chain: chainN, seq: assignment }) }),
+  ]) }),
+]);
 const roundN = zBranded(z.number(), parseRoundN, "round number");
 const sectionId = zBranded(z.string(), parseSectionId, "section of an item page");
 const callingThread = threadId.nullable().default(null);
@@ -415,6 +428,13 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
     },
     { method: "GET", path: /^\/v1\/ui\/reviews\/([^/]+)$/, auth: "ui", handle: withReview((id) => service.view(id)) },
     { method: "GET", path: /^\/v1\/ui\/reviews\/([^/]+)\/navigation$/, auth: "ui", handle: withReview(async (id) => service.navigation(id)) },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/assignments$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(coordinationAction, body);
+        return parsed.ok ? service.coordinate(id, parsed.data) : parsed;
+      }),
+    },
     {
       method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/source$/, auth: "ui",
       handle: withReview(async (id, { body }) => {

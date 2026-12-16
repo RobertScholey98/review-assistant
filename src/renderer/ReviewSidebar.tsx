@@ -31,16 +31,10 @@ import { useBusy, useSay } from "./hooks";
 import { useReading } from "./readingState";
 import { DiveMark, firstDiveMark, ReplyMark, StatusMark } from "./status";
 import type { ReviewMemory } from "./navigation/storage";
-import * as tree from "./tree";
-import type { TreeFilter } from "./tree";
-
-// Older views report just the list of items covering a file.
-const { fileHasGaps = (file) => file.items.length === 0 } = tree as typeof tree & {
-  fileHasGaps?: (file: ReviewView["files"][number]) => boolean;
-};
+import { fileHasGaps, type TreeFilter } from "./tree";
 
 export type SidebarTab = "items" | "files";
-const TREE_FILTERS: Record<TreeFilter, string> = { all: "All files", open: "Not yet approved", uncovered: "No item covers" };
+const TREE_FILTERS: Record<TreeFilter, string> = { all: "All files", open: "Not yet approved", uncovered: "Evidence gaps" };
 const NO_READING_ORDER = "This review has no reading order yet";
 
 /** What a shut group says of the threads inside it: one that couldn't start, else that one is open. */

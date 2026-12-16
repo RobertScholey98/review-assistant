@@ -79,7 +79,7 @@ export function App({ api }: { api: Api }) {
   const theme = prefs === null ? null : chosenTheme(prefs.settings);
   // Before the paint, so the window never shows one frame in the colours it is leaving.
   useLayoutEffect(() => applyReviewTheme(theme), [theme]);
-  const textSize = (prefs?.settings as (UiPrefs["settings"] & { textSize?: "standard" | "medium" | "large" }) | undefined)?.textSize;
+  const textSize = prefs?.settings.textSize;
   useLayoutEffect(() => {
     document.documentElement.dataset.textSize = textSize ?? "standard";
   }, [textSize]);

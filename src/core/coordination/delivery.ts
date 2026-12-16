@@ -29,7 +29,7 @@ import { readingOf, type Since } from "../watch";
 import { branchHead, checkoutOf, commitsBetween, headWhen, readCheckout, versionsAt, type CheckoutState, type Commit } from "./checkout";
 import type { Coordinator, Ending } from "./coordinator";
 import { writerPrompt } from "./prompt";
-import { accountedFor, type Assignment, type ConflictResolution, type Intervening, type PlannedRequest, type RequestBasis, type ReviewCoordination, type Versions } from "./types";
+import { accountedFor, type Assignment, type CoordinationAction, type CoordinationView, type WriterReading, type Intervening, type PlannedRequest, type RequestBasis, type Versions } from "./types";
 
 export type DeliveryHost = {
   readonly store: Store;
@@ -48,24 +48,6 @@ export type DeliveryHost = {
   /** The round reached a session the review already has, which is its author now. */
   readonly reached: (review: ReviewId, round: RoundN, thread: ThreadN) => void;
 };
-
-/** What the user can do about an assignment. `Rounds.coordinate` takes one. */
-export type CoordinationAction =
-  /** Reads the writer, the checkout and the commits again now. */
-  | { readonly kind: "check"; readonly assignment: number }
-  /**
-   * Checks again and sends what is still open, to the same session, or with `restart` to a new one. An assignment whose
-   * writer may be running needs `confirmedStopped`, and is refused even then while T3 shows it at work.
-   */
-  | { readonly kind: "retry" | "restart"; readonly assignment: number; readonly confirmedStopped?: boolean }
-  | { readonly kind: "resolve_conflict"; readonly hold: number; readonly resolution: ConflictResolution }
-  | { readonly kind: "account_for_edits"; readonly hold: number; readonly note: string }
-  | { readonly kind: "acknowledge"; readonly assignment: number; readonly note: string }
-  | { readonly kind: "cancel"; readonly assignment: number };
-
-/** How the app last found a writer. `blocked` waits on the user for a permission. */
-export type WriterReading = "unread" | "working" | "blocked" | "idle" | "unreachable" | "gone";
-export type CoordinationView = ReviewCoordination & { readonly writers: Readonly<Record<number, WriterReading>> };
 
 /**
  * The failures that say no session was started and no message taken. Any other one, a timeout above all, may hide a

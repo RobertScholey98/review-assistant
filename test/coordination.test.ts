@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, onTestFinished } from "vitest";
 import { CheckoutBusyError, Coordinator, type AssignmentView, type CoordinationAction } from "../src/core/coordination";
 import { Git } from "../src/core/git";
 import { formatRoundMessage } from "../src/core/machines";
@@ -11,34 +11,6 @@ import { Store, type ProjectRow } from "../src/core/store";
 import { NOT_WRITTEN, type ChainAnchor, type ChainN, type ItemContent, type ItemId, type ProjectId, type ReviewId, type ReviewSummary, type RoundN, type StartInput, type StoredImage, type ThreadId } from "../src/core/types";
 import { FakeBridge } from "./fakeBridge";
 import { disposeTemps, git, makeRepo, tempDir, until, type TestRepo } from "./helpers";
-
-/**
- * The store's own coordinator, or one on the store's connection until the store carries it. `exec` is the one way to
- * that connection from outside.
- */
-const made = new WeakMap<Store, Coordinator>();
-function connectionOf(store: Store): DatabaseSync {
-  const { exec } = DatabaseSync.prototype;
-  let db: DatabaseSync | null = null;
-  DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string) {
-    db = this;
-    return exec.call(this, sql);
-  };
-  try {
-    store.transaction(() => undefined);
-  } finally {
-    DatabaseSync.prototype.exec = exec;
-  }
-  if (db === null) throw new Error("the store opened no transaction");
-  return db;
-}
-Object.defineProperty(Store.prototype, "coordination", {
-  configurable: true,
-  get(this: Store) {
-    return made.get(this) ?? made.set(this, new Coordinator(connectionOf(this))).get(this);
-  },
-});
-const coordinatorOf = (store: Store): Coordinator => (store as unknown as { coordination: Coordinator }).coordination;
 
 class PrivateBridge extends FakeBridge {
   readonly registersCheckout = true;
@@ -97,7 +69,7 @@ class App {
   }
 
   get book(): Coordinator {
-    return coordinatorOf(this.store);
+    return this.store.coordination;
   }
   get project(): ProjectRow {
     return { id: "p1" as ProjectId, repoGit: join(this.repo.root, ".git"), repoPath: this.repo.root, name: "scratch" };
@@ -735,7 +707,8 @@ describe("the app's own writes", () => {
 
   it("that were cut off free the checkout only when they changed nothing", async () => {
     const app = new App();
-    const db = connectionOf(app.store);
+    const db = new DatabaseSync(app.dbPath);
+    onTestFinished(() => db.close());
     const cutOff = async (write: () => void): Promise<void> => {
       void app.book.withCheckout(app.repo.root, "Revert", async () => {
         write();

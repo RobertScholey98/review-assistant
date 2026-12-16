@@ -126,8 +126,6 @@ export type RoundsHost = {
   readonly settled: (review: ReviewId, closed: ThreadRow) => void;
 };
 
-/** The store once it carries the coordinator. */
-type Coordinated = Store & { readonly coordination?: Coordinator };
 
 type RoundAction = Extract<UserAction, { readonly kind: "send_round" | "retry_round" | "send_sync" | "send_tighten" }>;
 
@@ -157,8 +155,7 @@ export class Rounds {
     this.#store = host.store;
     this.#watch = new T3Watch<RoundStatus>({ bridge: host.bridge, closed: host.closed, track: host.track, log: host.log, rests: roundAtRest, shown: host.shown, restPolls: 1 });
     this.#lanes = new Lanes(host.track);
-    const coordination = (host.store as Coordinated).coordination;
-    this.#coordination = host.bridge.registersCheckout === true ? (coordination ?? null) : null;
+    this.#coordination = host.bridge.registersCheckout === true ? host.store.coordination : null;
     this.#delivery =
       this.#coordination === null
         ? null

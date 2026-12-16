@@ -23,7 +23,7 @@ export function ReviewStatus({ review, checkpoint, next, onClose, onItem, onFile
   const items = checkpoint?.items ?? review.items;
   const remaining = items.filter((i) => i.approval.state !== "approved");
   const flagged = items.filter((i) => parked.has(i.id) || notes.has(i.id) || i.approval.state === "stale");
-  const changed = review.files.filter((f) => decisions.has(f.path) && decisions.get(f.path)?.fingerprint !== f.fingerprint);
+  const changed = review.files.filter((f) => f.coverage?.changed || (decisions.has(f.path) && decisions.get(f.path)?.fingerprint !== f.fingerprint));
   const first = next?.items[0];
   const chapter = next?.kind === "chapter" ? review.chapters.find((c) => c.n === next.n) : null;
   const visit = (action: () => void) => { onClose(); action(); };

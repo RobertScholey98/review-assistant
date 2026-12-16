@@ -519,6 +519,8 @@ export type WorkspaceMark =
   | { kind: "file"; path: string; fingerprint: string; value: "all" | number[] };
 
 export type ChangeAnnotation = {
+  /** A verifiable location that does not account for every line of the change. */
+  readonly partial?: boolean;
   readonly block: number;
   readonly item: ItemId;
   readonly title: string;
@@ -538,6 +540,7 @@ export type FileCoverage = {
   /** No verifiable excerpt, including a file with no text hunks, or an unavailable comparison. */
   readonly unmapped: boolean;
   readonly previousTip?: string;
+  readonly reviewedAt?: string;
   readonly selection: "all" | readonly number[];
 };
 export type FileDiff = {
@@ -1054,6 +1057,7 @@ export type ReviewListing = ReviewSummary & {
 };
 
 export type ReviewView = {
+  readonly coordination?: import("./coordination/types").CoordinationView;
   readonly attention?: readonly {
     id: string; title: string; detail: string; item?: ItemId; at: string;
     kind: "request" | "fix" | "question" | "test" | "changed" | "assignment";

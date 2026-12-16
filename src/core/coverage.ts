@@ -1,6 +1,6 @@
 import type { Git } from "./git";
 import type { DecisionHistory, FileDecision, FileMark, ItemDecision, Recorded } from "./decisions/history";
-import { anchorKeys, changeFor, digest, fileIdentity, identityAt, mapChanges, retainedBlocks, verifiedBlocks, type ChangeMap, type Comparison } from "./decisions/ranges";
+import { anchorKeys, changeFor, digest, fileIdentity, identityAt, mapChanges, relatedBlock, retainedBlocks, verifiedBlocks, type ChangeMap, type Comparison } from "./decisions/ranges";
 import type { Approval, ChangeAnnotation, FileChange, FileCoverage, ItemContent, ItemId, ReviewId, WorkspaceMark } from "./types";
 
 type Item = {
@@ -136,10 +136,20 @@ export class Coverage {
   }
 
   annotations(proof: FileProof, live: Comparison, items: readonly Item[], approvals: ReadonlyMap<ItemId, Approval>): ChangeAnnotation[] {
-    return items.flatMap((item) => [...matched(proof, item)].map(([block, caption]) => ({
-      block, caption, item: item.row.id, title: item.content.title, summary: item.content.summary,
-      approved: approvals.get(item.row.id)?.state === "approved", decisionToken: decisionToken(live, item.row)!,
-    })));
+    return items.flatMap((item) => {
+      const exact = matched(proof, item);
+      const links = new Map(exact);
+      for (const excerpt of item.content.excerpts) {
+        if (!describes(proof.file, excerpt.file) || verifiedBlocks(proof.map, excerpt).length) continue;
+        const block = relatedBlock(proof.map, excerpt);
+        if (block !== null && !links.has(block)) links.set(block, excerpt.caption);
+      }
+      return [...links].map(([block, caption]) => ({
+        block, caption, item: item.row.id, title: item.content.title, summary: item.content.summary,
+        ...(exact.has(block) ? {} : { partial: true }),
+        approved: approvals.get(item.row.id)?.state === "approved", decisionToken: decisionToken(live, item.row)!,
+      }));
+    });
   }
 
   async files(repo: string, id: ReviewId, live: Comparison, items: readonly Item[], privateMarks: readonly WorkspaceMark[]): Promise<Map<string, FileCoverage>> {
@@ -184,7 +194,7 @@ export class Coverage {
       const approved = !changed && (selected === "all" || (total !== null && covered === total));
       result.set(file.path, {
         approved, total, covered, gaps, changed, unmapped, selection: approved ? "all" : selected,
-        ...(prior && changed ? { previousTip: prior.comparison.tipSha } : {}),
+        ...(prior && changed ? { previousTip: prior.comparison.tipSha, reviewedAt: prior.at } : {}),
       });
     });
     return result;

@@ -66,6 +66,7 @@ export function Block({
           <h3 className="font-medium"><Prose text={link.title} /></h3>
           {i > 0 && link.caption && <p data-block-purpose><Prose text={link.caption} /></p>}
           {link.summary && <p className="leading-relaxed text-fg-muted"><Prose text={link.summary} /></p>}
+          {link.partial && <p className="text-xs text-warning">The excerpt covers part of this change. Review the block separately.</p>}
           <div className="flex flex-wrap items-center gap-2">
             {onItem && <Button variant="ghost" size="xs" onClick={() => onItem(link.item)}>Open item <ArrowUpRight aria-hidden /></Button>}
             {link.approved ? (
