@@ -272,10 +272,11 @@ export function NeedsYou({
       {/* The place line's parts sit in the bar's own row. The place and Back give way as the bar narrows, and the status tag
           and Needs you always show whole. */}
       <p className="contents" data-item-place>
-        <Truncate className="text-xs text-fg-muted @max-md:sr-only">{`Chapter ${c.chapter}${chapter === undefined ? "" : ` · ${plainProse(chapter.title)}`} · item ${position + 1} of ${review.items.length}`}</Truncate>
-        <Tag tone={item.status === "none" ? "plain" : status.tone} data-status={item.status}>
+        <Truncate className="min-w-0 text-xs font-semibold text-accent">{chapter ? plainProse(chapter.title) : `Chapter ${c.chapter}`}</Truncate>
+        <span className="shrink-0 text-xs text-fg-muted">{`·  Item ${position + 1} of ${review.items.length}`}</span>
+        {item.status !== "none" && <Tag tone={status.tone} data-status={item.status}>
           {STATUS_LABEL[item.status]}
-        </Tag>
+        </Tag>}
       </p>
       {back !== null && (
         <Hint label="Back to where you were reading" side="bottom" align="end">

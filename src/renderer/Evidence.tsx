@@ -174,10 +174,10 @@ function FileLine({ row, base, gitLine, open, onOpen, viewing, onDiff }: { row: 
         )}
         <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1" data-file-aside>
           {row.change !== null ? <Lines change={row.change} /> : row.listed && gitLine && <span className="shrink-0 text-xs text-fg-muted">No longer changed</span>}
-          <Tag tone={row.shownBy === null ? "warning" : "plain"}>{row.shownBy === null ? "no evidence shown" : `shown by ${row.shownBy}`}</Tag>
+          {row.shownBy && !open && <span className="text-xs text-fg-muted">{row.shownBy}</span>}
           {row.change !== null && (
-            <Button size="xs" aria-pressed={viewing} aria-label={`Full diff of ${row.path}`} onClick={(e) => onDiff(row.path, e.currentTarget)} data-diff-open={row.path}>
-              Full diff
+            <Button size="xs" aria-pressed={viewing} aria-label={`Full file for ${row.path}`} onClick={(e) => onDiff(row.path, e.currentTarget)} data-diff-open={row.path}>
+              Full file
             </Button>
           )}
         </div>
@@ -210,7 +210,7 @@ function FileLine({ row, base, gitLine, open, onOpen, viewing, onDiff }: { row: 
 }
 
 /**
- * The evidence every item has, numbered 3: the parts in the order the page data gives, each under its own heading. An
+ * Show the evidence in the order the page data gives, each part under its own heading. An
  * item that nothing shows says why in a sentence over its files. The rows of the files start shut but for the row of
  * the lead excerpt or test, and the user opens and shuts them on this item alone.
  */
@@ -298,7 +298,7 @@ export function Evidence({
     ),
   };
   return (
-    <PageSection heading="Evidence" n={3} meta={e.meta === "" ? undefined : e.meta} {...sectionAttr("evidence")}>
+    <PageSection heading="Evidence" meta={e.parts.length > 1 ? e.meta : undefined} {...sectionAttr("evidence")}>
       {e.none !== null && (
         <p className="max-w-measure text-base text-fg-muted" data-no-evidence>
           <Prose text={e.none} />

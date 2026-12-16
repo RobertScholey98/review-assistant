@@ -23,6 +23,16 @@ const A = item("a", { "src/one.ts": change("src/one.ts"), "src/gone.ts": null, "
 const B = item("b", { "src/two.ts": change("src/two.ts"), "src/three.ts": change("src/three.ts") });
 
 describe("the viewer's tabs", () => {
+  it("keeps pinned files through navigation including shared files, then follows again on unpin", () => {
+    const pinned: ViewerState = { kind: "diff", path: "src/one.ts", item: A.id, thread: null, pinned: true };
+    const tabs = openTab(NO_TABS, pinned);
+    expect(shownTab(followItem(tabs, B, false))).toEqual(pinned);
+    expect(shownTab(followItem(tabs, null, true))).toEqual(pinned);
+    expect(shownTab(openTab(tabs, diff("src/one.ts", "b")))).toEqual(pinned);
+    const unpinned = replaceTab(tabs, { ...pinned, pinned: false });
+    expect(shownTab(followItem(unpinned, B, false))).toEqual(diff("src/two.ts", "b"));
+  });
+
   it("lists an item's diffs by the path the diff has now, leaving out a file it no longer changes", () => {
     expect(itemDiffs(A).map((s) => s.kind === "diff" && s.path)).toEqual(["src/one.ts", "src/new.ts"]);
   });

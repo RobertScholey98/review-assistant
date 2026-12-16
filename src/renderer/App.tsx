@@ -242,8 +242,24 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   const homePanel = (
     <HomePanel reviews={reviews} failed={listError !== null} current={reviewId} home={nav.kind === "home"} onHome={() => setNav({ kind: "home" })} onReview={openReview} onNew={() => setNewOpen(true)} />
   );
+  // Inspecting code borrows the guide's space without changing the user's normal sidebar choice.
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [inspecting, setInspecting] = useState(false);
+  const [peek, setPeek] = useState(false);
+  const [guidePinned, setGuidePinned] = useState(false);
+  const guide = nav.kind === "review" && nav.panel !== "home";
+  const autoHidden = guide && inspecting && !guidePinned;
+  const inspectionChanged = useCallback((open: boolean) => {
+    setInspecting(open);
+    setPeek(false);
+  }, []);
+  const toggleGuidePin = () => {
+    setSidebarOpen(true);
+    setPeek(false);
+    setGuidePinned((p) => !p);
+  };
   const sidebar = (panel: ReactNode) => (
-    <AppSidebar width={sidebarWidth} limits={sidebarLimits} onWidth={setSidebarWidth} update={footUpdate}>
+    <AppSidebar width={sidebarWidth} limits={sidebarLimits} onWidth={setSidebarWidth} update={footUpdate} guide={guide ? { pinned: guidePinned, toggle: toggleGuidePin } : null}>
       {panel}
     </AppSidebar>
   );
@@ -271,7 +287,16 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
 
   return (
     <TooltipProvider>
-      <SidebarProvider className="h-svh min-h-0 overflow-hidden" style={{ "--sidebar-width": `${sidebarWidth}px` } as CSSProperties}>
+      <SidebarProvider
+        open={autoHidden ? peek : sidebarOpen}
+        onOpenChange={(open) => {
+          if (autoHidden) setPeek(open);
+          else {
+            setSidebarOpen(open);
+            if (!open && guide) setGuidePinned(false);
+          }
+        }}
+        className="h-svh min-h-0 overflow-hidden" style={{ "--sidebar-width": `${sidebarWidth}px` } as CSSProperties}>
         {nav.kind === "home" ? (
           <>
             {sidebar(homePanel)}
@@ -303,6 +328,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
             onPage={(page, replace = false) => setNav((at) => toPage(at, nav.id, page, replace))}
             onBack={nav.back.length === 0 ? null : () => setNav((at) => backPage(at, nav.id))}
             sidebar={sidebar}
+            onInspection={inspectionChanged}
             homePanel={nav.panel === "home" ? homePanel : null}
             onHome={() => setNav({ ...nav, panel: "home" })}
             onSettle={setSettling}

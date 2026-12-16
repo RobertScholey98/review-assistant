@@ -244,10 +244,10 @@ export class Git {
   }
 
   /** One file's unified diff between two commits, or null when it is binary or only renamed. */
-  diff(repo: string, from: string, to: string, path: string, renamedFrom: string | null): Promise<string | null> {
-    const key = `${repo}\0${from}\0${to}\0${path}`;
+  diff(repo: string, from: string, to: string, path: string, renamedFrom: string | null, full = false): Promise<string | null> {
+    const key = `${repo}\0${from}\0${to}\0${full}\0${path}`;
     return memo(this.#diffs, key, async () => {
-      const out = await run(repo, ["diff", "--no-color", "--no-ext-diff", "-M", from, to, "--", ...(renamedFrom === null ? [] : [renamedFrom]), path]);
+      const out = await run(repo, ["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", ...(full ? [`--unified=${MAX_BUFFER}`] : []), from, to, "--", ...(renamedFrom === null ? [] : [renamedFrom]), path]);
       if (out.code !== 0) throw new Error(firstLine(out.stderr) || "git diff failed");
       return /^@@ /m.test(out.stdout) ? out.stdout : null;
     });

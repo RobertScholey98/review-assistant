@@ -513,7 +513,15 @@ export type EditorFiles = {
   readonly files: readonly string[];
 };
 
+/** Personal reading state, available only through the window's API. */
+export type WorkspaceMark =
+  | { kind: "read" | "park"; item: ItemId; value: boolean }
+  | { kind: "note"; item: ItemId; value: string }
+  | { kind: "file"; path: string; fingerprint: string; value: "all" | number[] };
+
 export type FileDiff = {
+  /** Identity of the complete comparison, for private file and block decisions. */
+  readonly fingerprint?: string;
   readonly path: string;
   /** A unified diff, or null when the file is binary or only renamed. */
   readonly text: string | null;
@@ -979,7 +987,7 @@ export type ChapterView = Chapter & {
 };
 
 /** A changed file, and the items that cover it. No items means nothing in the review describes it. */
-export type FileView = FileChange & { readonly items: readonly ItemId[] };
+export type FileView = FileChange & { readonly items: readonly ItemId[]; readonly fingerprint?: string };
 
 export type ReviewSummary = {
   readonly id: ReviewId;

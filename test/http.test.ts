@@ -953,6 +953,32 @@ describe("a review whose words need tightening", () => {
     expect((await view(ctx, id)).needsTightening).toBe(1);
   });
 
+  it("keeps reading marks private, refuses stale file decisions and preserves unrelated approvals", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const url = `/v1/ui/reviews/${id}/workspace`;
+    const note = { kind: "note", item: "app-constants", value: "Only for the reviewer" };
+    await good(ui(ctx, "POST", url, note));
+    expect((await bad(agent(ctx, "GET", url))).status).toBe(401);
+    expect(JSON.stringify(await view(ctx, id))).not.toContain(note.value);
+    expect((await bad(ui(ctx, "POST", url, { ...note, item: "absent" }))).status).toBe(404);
+    const read = () => good(ui<FileDiff>(ctx, "GET", `/v1/ui/reviews/${id}/diff?path=src%2Fapp.ts&context=file`));
+    const before = await read();
+    expect(before.fingerprint).toMatch(/^[a-f0-9]{64}$/);
+    const file = { kind: "file", path: before.path, fingerprint: before.fingerprint, value: "all" };
+    await good(ui(ctx, "POST", url, file));
+    expect(await good(ui(ctx, "GET", url))).toEqual(expect.arrayContaining([note, file]));
+    ctx.repo.write("unrelated.ts", "export const a = 1;");
+    ctx.repo.commit("Unrelated change");
+    await good(ui(ctx, "POST", url, file));
+    ctx.repo.write("src/app.ts", "export const a = 77;");
+    ctx.repo.commit("Change the approved file");
+    expect((await bad(ui(ctx, "POST", url, file))).code).toBe("invalid_action");
+    expect((await read()).fingerprint).not.toBe(file.fingerprint);
+    await good(ui(ctx, "POST", url, { ...note, value: "" }));
+    expect(await good(ui(ctx, "GET", url))).toEqual([file]);
+  });
+
   it("keeps the user's approval of an item rewritten in new words with the same files", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);

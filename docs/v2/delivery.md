@@ -10,7 +10,7 @@ One branch and one draft PR. Keep the v1 application recoverable until the repla
 - [x] Verify the one-time source extraction, dependency lock, provenance and private runtime startup.
 - [x] Verify an independent writer handoff from a linked checkout without adopting the caller's session.
 - [x] Verify the owl identity asset and appearance foundations.
-- [ ] Compare realistic layout directions with the reviewer before selecting the production layout.
+- [x] Compare realistic layout directions with the reviewer before selecting the production layout.
 
 ## Working preview
 
@@ -28,11 +28,14 @@ One branch and one draft PR. Keep the v1 application recoverable until the repla
 
 - [ ] Provider-neutral thread controls and events, questions, permissions, cancellation, reconnect and recovery. Test with local fakes and then authorised real providers.
 - [ ] Project and PR entry points, optional planning, independent generation and shared explainers. Confirm a simple item can omit every unnecessary section.
-- [ ] Per-review navigation and restoration, chapter checkpoints, document and editable source split, citations, code annotations and reviewable deletions.
+- [x] Document view, chapter checkpoints, automatic guide collapse and separate guide and file pins. Inspect full source with inline additions and deletions.
+- [x] Local reading progress, parked items and private notes. Revisit them through Status and see changed file approvals.
+- [x] File and block decisions tied to the Git comparison. Reject approval if the file changed while it was open.
+- [ ] Restore across reviews, edit source in place and link code annotations to all relevant review items.
 - [ ] Versioned coverage and editor coordination. Run the asymmetric approval and stale revision scenarios in the architecture contract.
 - [ ] Coordinator, assignment journal, feedback batching, write exclusion, recovery from partial completion and cumulative re-review.
-- [ ] Comment, Learn, Note and Park. Verify a question can become a change without exposing private text.
-- [ ] Messages, Status, Activity, global notifications and absence catch-up. Verify restoration across two reviews, including drafts.
+- [ ] Unified comment conversations and evolving Learn documents. Verify a question can become a change without exposing private text.
+- [ ] Messages, expanded Status and Activity, global notifications and absence catch-up. Verify restoration across two reviews, including drafts.
 - [ ] Dev services and verification links, revision-specific tests, completion and copyable PR content. External submissions always require a separate preview and explicit action.
 - [ ] Isolated migration rehearsal, installer and update testing on Windows and macOS, source notices, recovery instructions and release readiness.
 

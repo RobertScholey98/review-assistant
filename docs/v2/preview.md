@@ -1,6 +1,6 @@
 # Running the private preview
 
-This branch has two startup paths. The source checkout still uses the existing external bridge by default. The unpacked preview starts its own agent server on demand. It keeps the current reading layout while work on the new design continues.
+This branch has two startup paths. The source checkout still uses the existing external bridge by default. The unpacked preview starts its own agent server on demand. Both use the new reading workspace. Open an item, then a file to see the full source with inline changes. The guide collapses automatically. Pin it open to keep the chapter list beside the document and source. Run `npm run build` and `npm run verify:workspace` to exercise the workspace with a temporary review and fake agents.
 
 ## Setup
 
@@ -43,6 +43,7 @@ After setup, run `npm run package:private` to build an unpacked preview for the 
 
 | Command | What it exercises |
 | --- | --- |
+| `npm run verify:workspace` | Pinning, reading, chapter checkpoints, inline code and private decisions with a temporary review. |
 | `npm run verify:private` | Real server, v2 discovery, project registration, shutdown. No provider turns. |
 | `npm run verify:handoff` | Two installed CLIs with local mock model endpoints. Checks independent writer identity, linked checkout, replies, context and recovery after a parent crash. |
 | `npm run verify:package:mac` | Packaged macOS Electron app, owl, bundled CLI and both mock provider replies in Activity. |

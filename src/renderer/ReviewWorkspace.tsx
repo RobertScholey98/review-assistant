@@ -21,6 +21,9 @@ import { ItemPage } from "./ItemPage";
 import type { NeedsHandle } from "./NeedsYou";
 import { failedTitle, type Notice } from "./notice";
 import { Overview } from "./Overview";
+import { ReadingContext, useReviewReading } from "./readingState";
+import { contentsGroups } from "./contents";
+import { ReviewStatus } from "./ReviewStatus";
 import { ReviewPanel, type SidebarTab } from "./ReviewSidebar";
 import { RoundsControls } from "./Rounds";
 import type { Act } from "./Threads";
@@ -45,7 +48,7 @@ export type Page = { readonly kind: "overview" } | { readonly kind: "item"; read
 const BACK_BUTTON = 3;
 
 /** Whether a dialog, a select or a popover is open over the page, which keeps the window's keys. */
-const layerOpen = (): boolean => document.querySelector("[data-slot='dialog-content'], [data-slot='select-content'], [data-slot='popover-content']") !== null;
+const layerOpen = (): boolean => document.querySelector(":popover-open, [data-slot='dialog-content'], [data-slot='select-content'], [data-slot='popover-content']") !== null;
 
 /** Whether the user is typing in `target`. */
 const typing = (target: EventTarget | null): boolean => target instanceof HTMLElement && target.closest("input, textarea, select, [contenteditable='true']") !== null;
@@ -100,6 +103,7 @@ export function ReviewWorkspace({
   onPage,
   onBack,
   sidebar,
+  onInspection,
   homePanel,
   onHome,
   onSettle,
@@ -121,6 +125,7 @@ export function ReviewWorkspace({
   onPage: (page: Page, replace?: boolean) => void;
   /** Goes back to the page shown before, or null when there is none. */
   onBack: (() => void) | null;
+  onInspection: (open: boolean) => void;
   sidebar: (panel: ReactNode) => ReactNode;
   /** The home list in the sidebar's place, while the user picks another review with this one still open. */
   homePanel: ReactNode | null;
@@ -139,11 +144,17 @@ export function ReviewWorkspace({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [item, setItem] = useState<ItemView | null>(null);
   const [itemError, setItemError] = useState<string | null>(null);
+  const filePositions = useRef(new Map<string, [number, number]>());
   const [tabs, setTabs] = useState<ViewerTabs>(NO_TABS);
   const viewer = shownTab(tabs);
   /** A page opens a view in a tab, or shuts the tab it shows with null. */
   const showView = useCallback((state: ViewerState | null) => setTabs((t) => (state === null ? closeTab(t, t.active) : openTab(t, state))), []);
   const [tab, setTab] = useState<SidebarTab>("items");
+  const inspecting = viewer !== null && tab === "items";
+  useLayoutEffect(() => {
+    onInspection(inspecting);
+    return () => onInspection(false);
+  }, [inspecting, onInspection]);
   const [treeFilter, setTreeFilter] = useState<TreeFilter>("all");
   const [attempt, setAttempt] = useState(0);
   const [viewTurn, setViewTurn] = useState(0);
@@ -152,6 +163,7 @@ export function ReviewWorkspace({
   const moved = movedBy(shift);
   const itemId = page.kind === "item" ? page.item : null;
   const shown = item !== null && item.id === itemId ? item : null;
+  const reading = useReviewReading(api, reviewId, shown?.id, showNotice);
   const settled = view !== null && view.review.settledAt !== null;
   const loaded = useRef(false);
   const scroller = useRef<HTMLDivElement>(null);
@@ -248,10 +260,18 @@ export function ReviewWorkspace({
     if (settled) setTabs((t) => dropTabs(t, (s) => s.kind === "diff"));
   }, [settled]);
 
-  // A new item starts at its top.
+  // Reading and inspection have different line lengths. Remember a place in each, including on Back.
+  const places = useRef(new Map<string, number>());
+  const location = shown ? `${shown.id}:${shown.revision.n}:${!!viewer}` : page.kind;
   useLayoutEffect(() => {
-    scroller.current?.scrollTo({ top: 0 });
-  }, [itemId, page.kind]);
+    const pane = scroller.current;
+    if (!pane) return;
+    const top = places.current.get(location);
+    if (top !== undefined) pane.scrollTop = top;
+    const remember = () => places.current.set(location, pane.scrollTop);
+    pane.addEventListener("scroll", remember);
+    return () => { pane.removeEventListener("scroll", remember); remember(); };
+  }, [location, !!view]);
 
   // An item rewritten while the user is on it says so, since its words change under them without a click.
   const seen = useRef<{ readonly id: ItemId; readonly n: number } | null>(null);
@@ -267,10 +287,15 @@ export function ReviewWorkspace({
   // review closes an item's own tabs, as the overview does.
   useEffect(() => {
     setTabs((t) => followItem(t, shown, page.kind !== "item"));
-  }, [shown, page.kind]);
+  }, [shown, page.kind, viewer?.kind === "diff" && viewer.pinned]);
 
   // The items in the order the user walks them: the review's own, or its reading order with In order on.
   const items = useMemo(() => (view === null ? [] : walkOrder(view.items, view.path, prefs.inOrder)), [view, prefs.inOrder]);
+  const [status, setStatus] = useState<"review" | "checkpoint" | null>(null);
+  const groups = useMemo(() => view ? contentsGroups(view, prefs.inOrder).filter((g) => g.items.length > 0) : [], [view, prefs.inOrder]);
+  const atGroup = groups.findIndex((group) => group.items.some((i) => i.id === itemId));
+  const current = groups[atGroup];
+  const boundary = current?.items.at(-1)?.id === itemId;
   const position = itemId === null ? -1 : items.findIndex((i) => i.id === itemId);
   const go = useCallback((target: ItemId) => onPage({ kind: "item", item: target }), [onPage]);
   const nextOpen = useMemo(() => nextUnreviewed(items, itemId), [items, itemId]);
@@ -372,9 +397,11 @@ export function ReviewWorkspace({
     sizes.observe(el);
     return () => sizes.disconnect();
   }, []);
-  const [viewerWidth, setViewerWidth] = usePaneWidth(prefs.panes.viewer, VIEWER, (w) => savePrefs({ panes: { viewer: w } }));
-  const limits = useMemo<PaneLimits>(() => ({ ...VIEWER, max: Math.max(VIEWER.min, room - PAGE_MIN) }), [room]);
-  const width = clampWidth(viewerWidth, limits);
+  const sizing = { ...VIEWER, fallback: clampWidth(room * 0.55, VIEWER) };
+  const [viewerWidth, setViewerWidth] = usePaneWidth(prefs.panes.viewer, sizing, (w) => savePrefs({ panes: { viewer: w } }));
+  const limits = useMemo<PaneLimits>(() => ({ ...sizing, max: Math.max(VIEWER.min, room - PAGE_MIN) }), [room]);
+  const stacked = room > 0 && room < PAGE_MIN + VIEWER.min;
+  const width = stacked ? room : clampWidth(viewerWidth, limits);
 
   const file = viewer?.kind === "diff" && viewer.item === null && viewer.thread === null ? viewer.path : null;
   const panel = homePanel ?? (
@@ -410,13 +437,13 @@ export function ReviewWorkspace({
         head={
           head === true ? (
             <div className="px-6">
-              <div ref={setBar} className={cn("mx-auto w-full max-w-page", moved.className)} style={moved.style} data-item-bar-slot />
+              <div ref={setBar} className={cn("mx-auto w-full max-w-sheet", moved.className)} style={moved.style} data-item-bar-slot />
             </div>
           ) : undefined
         }
         data-page-scroll
       >
-        <div className={cn("@container mx-auto w-full max-w-page pt-6 pb-8", moved.className)} style={moved.style}>
+        <div className={cn("@container mx-auto w-full pb-8", head ? "max-w-sheet pt-3" : "max-w-page pt-6", moved.className)} style={moved.style}>
           {children}
         </div>
       </ScrollPane>
@@ -526,8 +553,24 @@ export function ReviewWorkspace({
           item={shown}
           act={act}
           onPrevious={before === undefined ? null : () => go(before.id)}
-          onNext={after === undefined ? null : () => go(after.id)}
-          onApproveNext={() => void approveNext()}
+          key={shown.id}
+          onNext={() => boundary || !after ? setStatus("checkpoint") : go(after.id)}
+          checkpoint={boundary}
+          nextTitle={after === undefined ? null : plainProse(after.title)}
+          onComment={() => { if (!dives.current?.comment()) commentOnWhole(scroller.current); }}
+          onLearn={() => {
+            if (dives.current?.start()) return;
+            const summary = scroller.current?.querySelector("[data-item-summary]");
+            if (summary) {
+              summary.scrollIntoView({ block: "nearest" });
+              const range = document.createRange();
+              range.selectNodeContents(summary);
+              const selection = document.getSelection();
+              selection?.removeAllRanges();
+              selection?.addRange(range);
+            }
+            if (!dives.current?.start()) showNotice({ title: "Select a passage to learn about", detail: "Highlight text in the review or code, then press D.", tone: "info" });
+          }}
           column={moved}
         />
       </>
@@ -536,7 +579,7 @@ export function ReviewWorkspace({
 
   const pageTitle = page.kind === "comments" ? "Comments" : (shown?.content.title ?? (itemId !== null ? (items[position]?.title ?? null) : null));
   return (
-    <>
+    <ReadingContext.Provider value={reading}>
       {sidebar(panel)}
       <SidebarInset
         header={
@@ -549,6 +592,7 @@ export function ReviewWorkspace({
               tally={view?.tally ?? null}
               page={pageTitle === null ? null : plainProse(pageTitle)}
               onOverview={() => onPage({ kind: "overview" })}
+              onStatus={() => setStatus("review")}
               onBack={onBack}
               onNext={goNext}
               rounds={view === null ? null : <RoundsControls review={view} act={act} onChain={openChain} />}
@@ -556,8 +600,8 @@ export function ReviewWorkspace({
           </TopBar>
         }
       >
-        <div ref={row} className="flex min-h-0 min-w-0 flex-1">
-          <section className="relative flex min-w-0 flex-1 flex-col bg-canvas" aria-label={view?.review.title ?? title} data-review-page={page.kind}>
+        <div ref={row} className={cn("flex min-h-0 min-w-0 flex-1", stacked && "flex-col")} data-workspace-layout={stacked ? "stacked" : "columns"}>
+          <section className={cn("relative flex min-h-0 min-w-0 flex-1 flex-col", page.kind === "item" ? "bg-card" : "bg-canvas")} aria-label={view?.review.title ?? title} data-review-page={page.kind}>
             {content}
             {/* A page that scrolls holds the notice itself, clear of the verdict bar; any other state shows it here. */}
             {!scrolls && toast}
@@ -567,6 +611,8 @@ export function ReviewWorkspace({
               api={api}
               review={view}
               item={shown}
+              positions={filePositions}
+              stacked={stacked}
               tabs={tabs}
               onTabs={setTabs}
               width={width}
@@ -578,6 +624,16 @@ export function ReviewWorkspace({
           )}
         </div>
       </SidebarInset>
-    </>
+      {status && view && <ReviewStatus
+        review={view}
+        checkpoint={status === "checkpoint" ? current ?? null : null}
+        next={groups[atGroup + 1] ?? null}
+        onClose={() => setStatus(null)}
+        onItem={go}
+        onFile={(path) => showView({ kind: "diff", path, thread: null, item: null })}
+        onOverview={() => onPage({ kind: "overview" })}
+        onComments={(filter) => onPage({ kind: "comments", filter })}
+      />}
+    </ReadingContext.Provider>
   );
 }

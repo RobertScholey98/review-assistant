@@ -29,6 +29,8 @@ function settle(entries: readonly Entry[], fallback: number): ViewerTabs {
     if (was === undefined) {
       at.set(key, open.length);
       open.push(state);
+    } else if (state.kind === "diff" && state.pinned) {
+      open[was] = state;
     }
     if (shown && active === -1) active = was ?? open.length - 1;
   }
@@ -38,7 +40,7 @@ function settle(entries: readonly Entry[], fallback: number): ViewerTabs {
 /** Opens a view in a tab of its own beside the shown one, or brings forward the tab that has it. */
 export function openTab(tabs: ViewerTabs, state: ViewerState): ViewerTabs {
   const at = tabs.open.findIndex((s) => tabKey(s) === tabKey(state));
-  if (at >= 0) return { open: tabs.open.map((s, i) => (i === at ? state : s)), active: at };
+  if (at >= 0) return { open: tabs.open.map((s, i) => (i === at && !(s.kind === "diff" && s.pinned) ? state : s)), active: at };
   const index = tabs.open.length === 0 ? 0 : tabs.active + 1;
   return { open: [...tabs.open.slice(0, index), state, ...tabs.open.slice(index)], active: index };
 }
@@ -71,9 +73,9 @@ export function dropTabs(tabs: ViewerTabs, drop: (state: ViewerState) => boolean
  * the panel had more than one, or else its first.
  */
 export function followItem(tabs: ViewerTabs, item: ItemView | null, overview: boolean): ViewerTabs {
-  if (overview) return dropTabs(tabs, (s) => s.kind === "shot" || (s.item !== null && s.thread === null));
+  if (overview) return dropTabs(tabs, (s) => s.kind === "shot" || (!s.pinned && s.item !== null && s.thread === null));
   if (item === null) return tabs;
-  const left = (s: ViewerState) => s.item !== null && s.item !== item.id;
+  const left = (s: ViewerState) => (s.kind !== "diff" || !s.pinned) && s.item !== null && s.item !== item.id;
   if (!tabs.open.some(left)) return tabs;
   const diffs = itemDiffs(item);
   const takeAll = tabs.open.filter((s) => left(s) && s.kind === "diff").length > 1;

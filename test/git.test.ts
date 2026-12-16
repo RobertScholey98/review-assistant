@@ -62,6 +62,26 @@ describe("Git", () => {
     run(repo.root, "reset", "-q", "--hard", before);
   });
 
+  it("keeps full file context separate from compact diffs and takes filenames literally", async () => {
+    const repo = makeRepo();
+    const name = "item[1].ts";
+    const lines = Array.from({ length: 100 }, (_, i) => `line ${i}`);
+    repo.write(name, lines.join("\n"));
+    repo.write("item1.ts", "other");
+    const from = repo.commit("Before");
+    lines[50] = "changed";
+    repo.write(name, lines.join("\n"));
+    repo.write("item1.ts", "unrelated");
+    const to = repo.commit("After");
+    const compact = await git.diff(repo.root, from, to, name, null);
+    const full = await git.diff(repo.root, from, to, name, null, true);
+    expect(compact).not.toContain("line 99");
+    expect(full).toContain("line 0\n");
+    expect(full).toContain("line 99");
+    expect(full).not.toContain("unrelated");
+    expect(await git.diff(repo.root, from, to, name, null)).toBe(compact);
+  });
+
   it("gives one file's unified diff, and null for a pure rename", async () => {
     const [from, to] = [repo.sha("main"), repo.sha("feature")];
     const diff = await git.diff(repo.root, from, to, "src/app.ts", null);

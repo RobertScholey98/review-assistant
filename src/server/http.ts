@@ -64,6 +64,11 @@ const STATUS: Record<FailureCode, number> = {
 
 const threadId = zBranded(z.string(), parseThreadId, "T3 thread id");
 const itemId = zBranded(z.string(), parseItemId, "item id");
+const workspaceMark = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.enum(["read", "park"]), item: itemId, value: z.boolean() }),
+  z.strictObject({ kind: z.literal("note"), item: itemId, value: z.string().max(16000) }),
+  z.strictObject({ kind: z.literal("file"), path: z.string().min(1).max(4096), fingerprint: z.string().regex(/^[a-f0-9]{64}$/), value: z.union([z.literal("all"), z.array(z.number().int().nonnegative()).max(50000)]) }),
+]);
 const blobHash = zBranded(z.string(), parseBlobHash, "image hash");
 const threadN = zBranded(z.number(), parseThreadN, "thread number");
 const diveN = zBranded(z.number(), parseDiveN, "dive number");
@@ -439,6 +444,21 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
     },
     {
       method: "GET",
+      path: /^\/v1\/ui\/reviews\/([^/]+)\/workspace$/,
+      auth: "ui",
+      handle: withReview(async (id) => service.workspace(id)),
+    },
+    {
+      method: "POST",
+      path: /^\/v1\/ui\/reviews\/([^/]+)\/workspace$/,
+      auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(workspaceMark, body);
+        return parsed.ok ? service.mark(id, parsed.data) : parsed;
+      }),
+    },
+    {
+      method: "GET",
       path: /^\/v1\/ui\/reviews\/([^/]+)\/diff$/,
       auth: "ui",
       handle: withReview(async (id, { query }) => {
@@ -447,7 +467,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         const rawThread = query.get("thread");
         const thread = rawThread === null ? null : parseThreadN(Number(rawThread));
         if (rawThread !== null && thread === null) return usage(`"${rawThread}" is not a thread number`);
-        return service.diff(id, path, thread);
+        return service.diff(id, path, thread, query.get("context") === "file");
       }),
     },
     {

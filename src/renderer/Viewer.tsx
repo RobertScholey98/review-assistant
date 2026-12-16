@@ -1,5 +1,5 @@
-import { ChevronLeft, ChevronRight, CloudOff, WrapText, X, ZoomIn } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { ChevronLeft, ChevronRight, CloudOff, Pin, PinOff, WrapText, X, ZoomIn } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type RefObject, type ReactNode } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
@@ -11,6 +11,7 @@ import { Hint } from "@/components/ui/tooltip";
 import type { DiffPrefs } from "../core/prefs";
 import type { FileChange, FileDiff, ItemId, ItemView, ReviewView, Shot, StoredImage, ThreadN } from "../core/types";
 import type { Api } from "./api";
+import { FullFile } from "./FullFile";
 import { DiffView } from "./DiffView";
 import type { PaneLimits } from "./hooks/use-pane-width";
 import { plainProse } from "../core/voice";
@@ -21,7 +22,7 @@ import { closeTab, NO_TABS, replaceTab, shownTab, tabKey, type ViewerTabs } from
 export type ViewerState =
   | { readonly kind: "shot"; readonly item: ItemId; readonly index: number; readonly side: Side }
   /** `thread` is a worktree thread whose branch the diff is of; null is the review's own diff. `item` is the item whose files `[` and `]` step through. */
-  | { readonly kind: "diff"; readonly path: string; readonly thread: ThreadN | null; readonly item: ItemId | null };
+  | { readonly kind: "diff"; readonly path: string; readonly pinned?: boolean; readonly thread: ThreadN | null; readonly item: ItemId | null };
 
 export type Side = "before" | "after" | "both";
 
@@ -109,6 +110,8 @@ export function Viewer({
   review,
   item,
   tabs,
+  stacked,
+  positions,
   onTabs,
   width,
   limits,
@@ -121,6 +124,8 @@ export function Viewer({
   /** The item on the page, which a screenshot or an item's file list comes from. */
   item: ItemView | null;
   /** Never empty: the workspace shows no panel when nothing is open. */
+  stacked: boolean;
+  positions: RefObject<Map<string, [number, number]>>;
   tabs: ViewerTabs;
   onTabs: (tabs: ViewerTabs) => void;
   width: number;
@@ -129,6 +134,7 @@ export function Viewer({
   diff: DiffPrefs;
   onDiffPrefs: (prefs: DiffPrefs) => void;
 }) {
+  const [full, setFull] = useState(true);
   const [zoom, setZoom] = useState<"fit" | "full">("fit");
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const kept = useRef(new Map<string, Loaded["result"]>());
@@ -139,13 +145,13 @@ export function Viewer({
   // A diff is read again when the commits under it move: the review's own with the tip, a thread's with its branch.
   const thread = state.kind === "diff" && state.thread !== null ? review.threads.find((t) => t.n === state.thread) : undefined;
   const under = review.git.kind === "ok" ? `${review.git.mergeBase}..${review.git.tipSha}` : "none";
-  const key = state.kind === "diff" ? `${state.path}|${state.thread ?? ""}|${under}|${thread?.work?.ahead ?? ""}|${attempt}` : null;
+  const key = state.kind === "diff" ? `${full}|${state.path}|${state.thread ?? ""}|${under}|${thread?.work?.ahead ?? ""}|${attempt}` : null;
   const path = state.kind === "diff" ? state.path : null;
   const threadN = state.kind === "diff" ? state.thread : null;
   useEffect(() => {
     if (key === null || path === null || kept.current.has(key)) return;
     let live = true;
-    void api.diff(id, path, threadN ?? undefined).then((r) => {
+    void api.diff(id, path, threadN ?? undefined, full).then((r) => {
       if (!live) return;
       const result: Loaded["result"] = r.ok ? { ok: true, diff: r.data } : { ok: false, message: r.error.message };
       // Only a diff that loaded is kept; one that failed is read again when the user comes back to its tab.
@@ -158,7 +164,7 @@ export function Viewer({
     return () => {
       live = false;
     };
-  }, [api, id, key, path, threadN]);
+  }, [api, id, key, path, threadN, full]);
   const step = useCallback((by: -1 | 1) => stepViewer(state, by, review, item), [state, review, item]);
   const stepper = (what: string) => {
     const [prev, next] = [step(-1), step(1)];
@@ -225,11 +231,11 @@ export function Viewer({
     const at = list.findIndex((f) => f.path === state.path);
     const change = list[at] ?? review.files.find((f) => f.path === state.path) ?? null;
     const roomy = width >= SPLIT_MIN;
-    const layout = prefs.layout === "split" && roomy ? "split" : "unified";
+    const layout = full ? "file" : prefs.layout === "split" && roomy ? "split" : "unified";
     const result = (key === null ? undefined : kept.current.get(key)) ?? (loaded !== null && loaded.key === key ? loaded.result : null);
     eyebrow = (
       <span className="flex min-w-0 flex-wrap items-center gap-x-2">
-        <span>{state.thread !== null ? `Thread ${state.thread}'s branch against ${review.review.tip}` : at >= 0 ? `Full diff · file ${at + 1} of ${list.length} in this item` : "Full diff"}</span>
+        <span>{state.thread !== null ? `Thread ${state.thread} against ${review.review.tip}` : state.pinned ? "Pinned file" : at >= 0 ? `File ${at + 1} of ${list.length} in this item` : "Review file"}</span>
         {change !== null && <Lines change={change} />}
       </span>
     );
@@ -241,13 +247,22 @@ export function Viewer({
           fit="content"
           itemData="viewer-layout"
           value={layout}
-          onValueChange={(next) => roomy && onDiffPrefs({ ...prefs, layout: next })}
+          onValueChange={(next: "file" | "split" | "unified") => {
+            setFull(next === "file");
+            if (next !== "file") onDiffPrefs({ ...prefs, layout: next });
+          }}
           options={[
-            { value: "split", label: "Side by side", hint: roomy ? undefined : "Side by side needs a wider panel" },
-            { value: "unified", label: "Unified" },
+            { value: "file", label: "Full file" },
+            { value: "unified", label: "Diff" },
+            ...(roomy ? [{ value: "split" as const, label: "Side by side" }] : []),
           ]}
         />
-        {layout === "unified" && (
+        {state.thread === null && (
+          <Tool label={state.pinned ? "Unpin and follow the review" : "Pin this file"} pressed={!!state.pinned} onClick={() => onState({ ...state, pinned: !state.pinned })} data-viewer-pin>
+            {state.pinned ? <PinOff aria-hidden /> : <Pin aria-hidden />}
+          </Tool>
+        )}
+        {layout !== "split" && (
           <Tool label="Wrap lines" pressed={prefs.wrap} onClick={() => onDiffPrefs({ ...prefs, wrap: !prefs.wrap })} data-viewer-wrap>
             <WrapText aria-hidden />
           </Tool>
@@ -284,14 +299,16 @@ export function Viewer({
         // The item page's dive layer reads a selection in here, and puts its button and its chat in here too. A dive
         // starts only from the review's own diff, while an item is on the page to land it under.
         <div className="relative min-w-full" data-dive-surface data-dive-file={state.thread === null && item !== null && review.review.settledAt === null ? state.path : undefined}>
-          <DiffView key={key} text={result.diff.text} layout={layout} wrap={prefs.wrap} from={result.diff.from} to={result.diff.to} />
+          {layout === "file" ? (
+            <FullFile key={key} text={result.diff.text} path={result.diff.path} fingerprint={result.diff.fingerprint} item={state.thread === null ? item : null} wrap={prefs.wrap} positions={positions} positionKey={key!} />
+          ) : <DiffView key={key} text={result.diff.text} layout={layout} wrap={prefs.wrap} from={result.diff.from} to={result.diff.to} />}
         </div>
       );
   }
 
   return (
-    <aside className="relative flex min-w-0 shrink-0 flex-col border-l border-border bg-card" style={{ width }} aria-label="Screenshot and diff panel" data-viewer={state.kind}>
-      <ResizeHandle edge="left" value={width} min={limits.min} max={limits.max} reset={limits.fallback} onValueChange={onWidth} aria-label="Panel width" />
+    <aside className={cn("relative flex min-h-0 min-w-0 shrink-0 flex-col border-border bg-card", stacked ? "flex-1 border-t" : "border-l")} style={{ width }} aria-label="Screenshot and diff panel" data-viewer={state.kind}>
+      {!stacked && <ResizeHandle edge="left" value={width} min={limits.min} max={limits.max} reset={limits.fallback} onValueChange={onWidth} aria-label="Panel width" />}
       {tabs.open.length > 1 && (
         <div className="flex h-10 shrink-0 border-b border-border px-2" data-viewer-tabs>
           <Tabs

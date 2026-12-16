@@ -3,6 +3,7 @@ import { existsSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type {
+  WorkspaceMark,
   AskThread,
   BlobHash,
   ChainAnchor,
@@ -710,6 +711,7 @@ export class Store {
   deleteReview(id: ReviewId): void {
     // A log's rows go before what they belong to, and those before the review, as their foreign keys ask.
     for (const table of ["round", "chain_entry", "disposable", "chain", "dive_turn", "dive", "thread", "verdict", "item_revision", "item", "chapter"]) this.#run(`DELETE FROM ${table} WHERE review_id = ?`, id);
+    this.#run("DELETE FROM ui_pref WHERE instr(key, ?) = 1", `workspace:${id}:`);
     this.#run("DELETE FROM review WHERE id = ?", id);
   }
 
@@ -790,6 +792,7 @@ export class Store {
   }
   /** The item goes; its revisions stay as its record. */
   deleteItem(review: ReviewId, item: ItemId): void {
+    for (const kind of ["read", "park", "note"]) this.#run("DELETE FROM ui_pref WHERE key = ?", `workspace:${review}:${kind}:${item}`);
     this.#run("DELETE FROM item WHERE review_id = ? AND id = ?", review, item);
     this.#run("DELETE FROM verdict WHERE review_id = ? AND item_id = ?", review, item);
   }
@@ -1350,8 +1353,18 @@ export class Store {
 
   // ---- preferences ----
 
+  // Keep private marks out of general preferences and every agent-facing review representation.
+  workspace(id: ReviewId): WorkspaceMark[] {
+    return this.#all("SELECT value_json FROM ui_pref WHERE instr(key, ?) = 1", `workspace:${id}:`).map((row) => JSON.parse(str(row.value_json)) as WorkspaceMark);
+  }
+  mark(id: ReviewId, mark: WorkspaceMark): void {
+    const key = `workspace:${id}:${mark.kind}:${mark.kind === "file" ? mark.path : mark.item}`;
+    if (!mark.value || (Array.isArray(mark.value) && !mark.value.length)) this.#run("DELETE FROM ui_pref WHERE key = ?", key);
+    else this.setPref(key, mark);
+  }
+
   prefRows(): { key: string; json: string }[] {
-    return this.#all("SELECT key, value_json FROM ui_pref").map((r) => ({ key: str(r.key), json: str(r.value_json) }));
+    return this.#all("SELECT key, value_json FROM ui_pref WHERE key NOT GLOB 'workspace:*'").map((r) => ({ key: str(r.key), json: str(r.value_json) }));
   }
   setPref(key: string, value: unknown): void {
     this.#run("INSERT INTO ui_pref(key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json", key, JSON.stringify(value));

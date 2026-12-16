@@ -1,0 +1,69 @@
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import type { ItemId, ReviewId, WorkspaceMark } from "../core/types";
+import type { Api } from "./api";
+import type { Notice } from "./notice";
+
+type FileMark = Extract<WorkspaceMark, { kind: "file" }>;
+type Reading = {
+  read: Set<ItemId>;
+  parked: Set<ItemId>;
+  notes: Map<ItemId, string>;
+  decisions: Map<string, FileMark>;
+  save: (mark: WorkspaceMark) => Promise<boolean>;
+};
+
+export const ReadingContext = createContext<Reading | null>(null);
+export function useReading() {
+  const value = useContext(ReadingContext);
+  if (!value) throw new Error("Reading state needs an open review");
+  return value;
+}
+
+export function markKey(mark: WorkspaceMark): string {
+  return mark.kind + ":" + (mark.kind === "file" ? mark.path : mark.item);
+}
+
+export function useReviewReading(api: Api, id: ReviewId, item: ItemId | undefined, notify: (n: Notice) => void): Reading {
+  const [marks, setMarks] = useState<Map<string, WorkspaceMark> | null>(null);
+  const writes = useRef(Promise.resolve());
+  useEffect(() => {
+    let current = true;
+    void api.workspace(id).then((r) => {
+      if (!current) return;
+      if (!r.ok) notify({ title: "Couldn't read your review progress", detail: r.error.message });
+      else setMarks((current) => new Map([...r.data.map((m) => [markKey(m), m] as const), ...(current ?? [])]));
+    });
+    return () => { current = false; };
+  }, [api, id, notify]);
+  const save = useCallback((mark: WorkspaceMark) => {
+    const request = writes.current.then(() => api.mark(id, mark));
+    writes.current = request.then(() => {});
+    return request.then((r) => {
+      if (!r.ok) {
+        notify({ title: "Couldn't save your review progress", detail: r.error.message });
+        return false;
+      }
+      setMarks((old) => {
+        const next = new Map(old).set(markKey(mark), mark);
+        if (mark.kind === "file" && !mark.value.length) next.delete(markKey(mark));
+        return next;
+      });
+      return true;
+    });
+  }, [api, id, notify]);
+  const ready = marks !== null;
+  const reading = useMemo(() => {
+    const result: Reading = { read: new Set(), parked: new Set(), notes: new Map(), decisions: new Map(), save };
+    for (const mark of marks?.values() ?? []) {
+      if (mark.kind === "file") result.decisions.set(mark.path, mark);
+      else if (mark.kind === "note") { if (mark.value) result.notes.set(mark.item, mark.value); }
+      else if (mark.value) (mark.kind === "park" ? result.parked : result.read).add(mark.item);
+    }
+    return result;
+  }, [marks, save]);
+  const read = item !== undefined && reading.read.has(item);
+  useEffect(() => {
+    if (ready && item !== undefined && !read) void save({ kind: "read", item, value: true });
+  }, [item, read, ready, save]);
+  return reading;
+}

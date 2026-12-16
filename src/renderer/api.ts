@@ -8,6 +8,7 @@ import type {
   DiveFrom,
   DiveN,
   FileDiff,
+  WorkspaceMark,
   ItemId,
   ItemView,
   NewReviewInput,
@@ -34,7 +35,9 @@ export type Api = {
   view(id: ReviewId): Promise<Result<ReviewView>>;
   item(id: ReviewId, item: ItemId): Promise<Result<ItemView>>;
   /** One file's diff: the review's own, or with `thread` what that worktree thread's branch changes against the tip. */
-  diff(id: ReviewId, path: string, thread?: ThreadN): Promise<Result<FileDiff>>;
+  workspace(id: ReviewId): Promise<Result<WorkspaceMark[]>>;
+  mark(id: ReviewId, mark: WorkspaceMark): Promise<Result<WorkspaceMark>>;
+  diff(id: ReviewId, path: string, thread?: ThreadN, full?: boolean): Promise<Result<FileDiff>>;
   /** Opens the item's files in VS Code, from the checkout that has the tip out. */
   openEditor(id: ReviewId, item: ItemId): Promise<Result<null>>;
   act(id: ReviewId, action: UserAction): Promise<Result<ReviewView>>;
@@ -148,9 +151,12 @@ export function createApi(token: string): Api {
     newReview: (input) => call("POST", "/v1/ui/reviews", input),
     view: (id) => call("GET", `/v1/ui/reviews/${id}`),
     item: (id, item) => call("GET", `/v1/ui/reviews/${id}/items/${item}`),
-    diff: (id, path, thread) => {
+    workspace: (id) => call("GET", `/v1/ui/reviews/${id}/workspace`),
+    mark: (id, mark) => call("POST", `/v1/ui/reviews/${id}/workspace`, mark),
+    diff: (id, path, thread, full) => {
       const query = new URLSearchParams({ path });
       if (thread !== undefined) query.set("thread", String(thread));
+      if (full) query.set("context", "file");
       return call("GET", `/v1/ui/reviews/${id}/diff?${query.toString()}`);
     },
     openEditor: (id, item) => call("POST", `/v1/ui/reviews/${id}/items/${item}/open-editor`),

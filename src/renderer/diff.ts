@@ -1,3 +1,5 @@
+import type { Excerpt } from "../core/types";
+
 /**
  * A unified diff read into rows the viewer draws, in both layouts. Ported from the published guide's own script, so a
  * diff reads here as it did there. Everything is plain data; the viewer turns it into elements, never into HTML.
@@ -124,4 +126,45 @@ export function lineDiff(a: readonly string[], b: readonly string[]): readonly [
     else j += 1;
   }
   return [keepA, keepB];
+}
+
+/** A block is a contiguous edit. End is exclusive, including any missing-newline notices. */
+export function changeBlocks(rows: readonly DiffRow[]) {
+  const blocks: { start: number; end: number; added: number; removed: number }[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    if (row.kind === "ctx" || row.kind === "hunk") continue;
+    let current = blocks.at(-1);
+    if (!current || current.end !== i) {
+      if (row.kind === "meta") continue;
+      current = { start: i, end: i, added: 0, removed: 0 };
+      blocks.push(current);
+    }
+    current.end++;
+    if (row.kind === "add") current.added++;
+    if (row.kind === "del") current.removed++;
+  }
+  return blocks;
+}
+
+/** Only attach an author's caption when the supplied lines identify exactly one edited block. */
+export function blockCaptions(rows: readonly DiffRow[], blocks: ReturnType<typeof changeBlocks>, excerpts: readonly Excerpt[]) {
+  const captions = new Map<number, string[]>();
+  if (!excerpts.length) return captions;
+  const lines = (text: string) => "\n" + text.trim().split("\n").map((s) => s.trim()).join("\n") + "\n";
+  const changes = blocks.map(({ start, end }) => {
+    const part = rows.slice(start, end);
+    const side = (kind: RowKind) => lines(part.filter((row) => row.kind === kind).map((row) => row.text).join("\n"));
+    return { start, before: side("del"), after: side("add") };
+  });
+  for (const excerpt of excerpts) {
+    const before = excerpt.before?.trim() ? lines(excerpt.before) : null;
+    const after = excerpt.after?.trim() ? lines(excerpt.after) : null;
+    if (!before && !after) continue;
+    const matches = changes.filter((change) => (!before || change.before.includes(before)) && (!after || change.after.includes(after)));
+    if (matches.length !== 1) continue;
+    const line = matches[0]!.start;
+    captions.set(line, [...(captions.get(line) ?? []), excerpt.caption]);
+  }
+  return captions;
 }

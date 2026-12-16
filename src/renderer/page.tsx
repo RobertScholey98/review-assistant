@@ -73,7 +73,7 @@ export function PageSection({
   children: ReactNode;
 } & { [attr: `data-${string}`]: unknown }) {
   return (
-    <section className={cn("grid min-w-0 gap-4 rounded-lg px-5 pt-4 pb-5", PAGE_SECTION_TONE[tone])} {...data}>
+    <section className={cn("grid min-w-0 gap-4 rounded-lg px-5 pt-4 pb-5", PAGE_SECTION_TONE[tone])} data-reading-section {...data}>
       <div className={cn("flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 border-b pb-3", tone === "accent" ? "border-accent" : "border-border")}>
         <div className="flex min-w-fit grow basis-0 items-center gap-3" data-section-title>
           {n !== undefined && (

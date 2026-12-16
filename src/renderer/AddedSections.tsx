@@ -126,9 +126,9 @@ const BODY: { readonly [T in AddedSectionType]: Body<T> } = {
   Costs: ({ at }) => <Points items={at.costs.map((i) => at.item.content.cons[i] ?? "")} mark="warning" />,
   BeforeAfter: ({ section, at }) => (
     // Side by side while the page is wide enough to hold the outline, and one over the other in a narrower column.
-    <div className="grid min-w-0 gap-3 @outline:grid-sides @outline:gap-4" data-sides>
+    <div className="grid min-w-0 gap-3 @pair:grid-sides @pair:gap-4" data-sides>
       <Side label={`Before · ${at.base}`} text={section.before} was />
-      <ArrowRight aria-hidden className="mt-6 hidden size-4 text-fg-muted @outline:block" />
+      <ArrowRight aria-hidden className="mt-6 hidden size-4 text-fg-muted @pair:block" />
       <Side label={`After · ${at.tip}`} text={section.after} was={false} />
     </div>
   ),

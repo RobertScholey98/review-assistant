@@ -1,7 +1,8 @@
-import { ChevronRight, LayoutGrid, Plus } from "lucide-react";
+import { ChevronRight, LayoutGrid, Pin, Plus } from "lucide-react";
 import { useMemo, type ReactNode } from "react";
 import { arrowFocus } from "./arrowFocus";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Button } from "@/components/ui/button";
 import { Count } from "@/components/ui/count";
 import { ResizeHandle } from "@/components/ui/resize-handle";
 import {
@@ -35,8 +36,10 @@ export function AppSidebar({
   limits,
   onWidth,
   update,
+  guide,
   children,
 }: {
+  guide: { pinned: boolean; toggle: () => void } | null;
   width: number;
   limits: PaneLimits;
   onWidth: (width: number) => void;
@@ -51,7 +54,14 @@ export function AppSidebar({
       <SidebarHeader className="-mt-2 h-12 flex-row items-center gap-2 px-1 py-0" data-drag-region data-window-start>
         <SidebarTrigger />
         <Mark size={20} />
-        <Truncate className="text-sm font-semibold">Review Assistant</Truncate>
+        <Truncate className="min-w-0 flex-1 whitespace-nowrap text-sm font-semibold">{guide ? "Review guide" : "Review Assistant"}</Truncate>
+        {guide && !isMobile && (
+          <Hint label={guide.pinned ? "Unpin review guide" : "Keep the guide open while inspecting code"} side="right">
+            <Button size="icon-xs" variant="ghost" aria-label="Pin review guide" aria-pressed={guide.pinned} onClick={guide.toggle} data-guide-pin>
+              <Pin aria-hidden className={guide.pinned ? "text-accent" : "rotate-45 text-fg-muted"} />
+            </Button>
+          </Hint>
+        )}
       </SidebarHeader>
       {children}
       <SidebarFoot {...update} />

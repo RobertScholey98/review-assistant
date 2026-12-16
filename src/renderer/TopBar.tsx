@@ -1,6 +1,5 @@
-import { ArrowLeft, ArrowRight, ChevronRight, GitCompareArrows } from "lucide-react";
+import { Activity, ArrowLeft, ArrowRight, ChevronRight, GitCompareArrows } from "lucide-react";
 import type { ReactNode } from "react";
-import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Count } from "@/components/ui/count";
 import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
@@ -48,6 +47,7 @@ export function ReviewBar({
   tally,
   page,
   onOverview,
+  onStatus,
   onBack,
   onNext,
   rounds,
@@ -61,6 +61,7 @@ export function ReviewBar({
   /** The item on the page, for the breadcrumb's last step. */
   page: string | null;
   onOverview: () => void;
+  onStatus: () => void;
   /** Goes back to the page shown before, or null when there is none. */
   onBack: (() => void) | null;
   /** Null when nothing is left to review. */
@@ -84,7 +85,7 @@ export function ReviewBar({
         </Hint>
       )}
       <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center gap-1.5 text-sm" data-breadcrumb>
-        {project !== null && (
+        {project !== null && page === null && (
           <>
             <span className="max-w-menu min-w-0 shrink text-fg-muted">
               <Truncate>{project}</Truncate>
@@ -96,7 +97,7 @@ export function ReviewBar({
           type="button"
           onClick={onOverview}
           aria-current={page === null ? "page" : undefined}
-          className={cn("flex min-w-0 shrink rounded-sm font-semibold outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring", page !== null && "font-normal text-fg-muted")}
+          className="flex min-w-0 shrink-0 rounded-sm font-semibold outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
           data-review-title
         >
           <Truncate>{title}</Truncate>
@@ -104,7 +105,7 @@ export function ReviewBar({
         {page !== null && (
           <>
             <ChevronRight aria-hidden className="size-3.5 shrink-0 text-fg-muted" />
-            <span className="flex min-w-0 shrink font-semibold" aria-current="page">
+            <span className="flex min-w-0 shrink text-fg-muted" aria-current="page">
               <Truncate>{page}</Truncate>
             </span>
           </>
@@ -127,18 +128,17 @@ export function ReviewBar({
             </span>
           </Hint>
         )}
+        <Button variant="ghost" onClick={onStatus} data-status-open><Activity aria-hidden />Status</Button>
         {onNext === null ? (
           <BlockedHint label={NEXT_UNREVIEWED.none} side="left">
-            <Button disabled data-next-unreviewed>
-              Next unreviewed
-              <ArrowRight data-icon="inline-end" aria-hidden />
+            <Button variant="ghost" size="icon-xs" disabled aria-label="Next unreviewed" data-next-unreviewed>
+              <ArrowRight aria-hidden />
             </Button>
           </BlockedHint>
         ) : (
           <Hint label={NEXT_UNREVIEWED.hint} shortcut="N" side="left">
-            <Button onClick={onNext} data-next-unreviewed>
-              Next unreviewed
-              <ArrowRight data-icon="inline-end" aria-hidden />
+            <Button variant="ghost" size="icon-xs" onClick={onNext} aria-label="Next unreviewed" data-next-unreviewed>
+              <ArrowRight aria-hidden />
             </Button>
           </Hint>
         )}

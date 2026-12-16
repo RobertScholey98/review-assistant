@@ -39,20 +39,23 @@ function lineAttrs(row: DiffRow, old: number | null, now: number | null, side?: 
 }
 
 /** One file's diff in one column, as git prints it: both line numbers, the sign, the line. It scrolls sideways unless `wrap`. */
-function Unified({ rows, wrap }: { rows: readonly DiffRow[]; wrap: boolean }) {
+export function Unified({ rows, wrap, full, marker }: { rows: readonly DiffRow[]; wrap: boolean; full?: boolean; marker?: (index: number) => ReactNode }) {
   return (
     <div className={cn("pb-2 align-top", wrap ? "block" : "inline-block min-w-full")} data-diff="unified" data-wrap={wrap}>
       {rows.map((r, i) => (
-        <div key={i} className={cn("flex", FILL[r.kind])} data-row={r.kind}>
+        <Fragment key={i}>
+        {marker?.(i)}
+        <div className={cn("flex", FILL[r.kind])} data-row={r.kind}>
           <span className="sticky left-0 flex shrink-0 bg-inherit text-fg-muted tabular-nums select-none" data-no-dive>
-            <span className="w-10 pr-2 text-right">{r.old ?? ""}</span>
-            <span className="w-10 pr-2 text-right">{r.new ?? ""}</span>
+            {!full && <span className="w-10 pr-2 text-right">{r.old ?? ""}</span>}
+            <span className="min-w-10 pr-2 text-right">{r.new ?? (full ? r.old : null) ?? ""}</span>
             <span className="w-4 text-center">{SIGN[r.kind]}</span>
           </span>
           <span className={cn("pr-4", wrap ? "min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere" : "flex-1 whitespace-pre")} {...lineAttrs(r, r.old, r.new)}>
             {r.text === "" ? " " : r.text}
           </span>
         </div>
+        </Fragment>
       ))}
     </div>
   );

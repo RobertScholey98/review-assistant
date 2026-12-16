@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, LayoutDashboard, MessagesSquare, RefreshCw } from "lucide-react";
+import { Bookmark, Eye, StickyNote, ChevronLeft, ChevronRight, LayoutDashboard, MessagesSquare, RefreshCw } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { cn } from "cn";
 import { arrowFocus } from "./arrowFocus";
@@ -28,6 +28,7 @@ import { contentsGroups, type ContentsGroup } from "./contents";
 import { FileTree } from "./FileTree";
 import { FilterChips } from "./FilterChips";
 import { useBusy, useSay } from "./hooks";
+import { useReading } from "./readingState";
 import { DiveMark, firstDiveMark, ReplyMark, StatusMark } from "./status";
 import type { TreeFilter } from "./tree";
 
@@ -231,6 +232,7 @@ export function ReviewPanel({
   /** Sends the author a sync. True when the server took it. */
   onSync: () => Promise<boolean>;
 }) {
+  const { parked, read, notes } = useReading();
   const uncovered = useMemo(() => (review?.files ?? []).filter((f) => f.items.length === 0).length, [review]);
   const groups = useMemo(() => (review === null ? [] : contentsGroups(review, inOrder)), [review, inOrder]);
   const followed = followedPath(review?.path ?? null, inOrder) !== null;
@@ -277,7 +279,7 @@ export function ReviewPanel({
             value={tab}
             onValueChange={onTab}
             options={[
-              { value: "items", label: "Review items" },
+              { value: "items", label: "Items" },
               { value: "files", label: "Files" },
             ]}
           />
@@ -388,9 +390,11 @@ export function ReviewPanel({
                                 data-status={item.status}
                               >
                                 <span className="mt-0.5 grid size-4 shrink-0 place-items-center">
-                                  <StatusMark status={item.status} />
+                                  {parked.has(item.id) ? <Bookmark aria-label="Parked" className="size-3.5 text-warning" /> :
+                                    item.status === "none" && read.has(item.id) ? <Eye aria-label="Read" className="size-3.5 text-fg-muted" /> : <StatusMark status={item.status} />}
                                 </span>
                                 <span className="line-clamp-2 min-w-0 flex-1 text-pretty">{plainProse(item.title)}</span>
+                                {notes.has(item.id) && <StickyNote aria-label="Private note" className="size-3.5 shrink-0 text-fg-muted" />}
                                 {item.dive !== null && <DiveMark mark={item.dive} className="mt-0.5" />}
                                 {replies.has(item.id) && <ReplyMark className="mt-0.5" />}
                                 <span className="sr-only">{STATUS_LABEL[item.status]}</span>
@@ -408,6 +412,17 @@ export function ReviewPanel({
           </>
         )}
       </SidebarContent>
+      {review && review.items.length > 0 && (
+        <div className="grid shrink-0 gap-2 px-4 py-3 text-xs" data-guide-progress>
+          <span className="flex justify-between">Approved <strong className="tabular-nums">{review.tally.approved} / {review.items.length}</strong></span>
+          <div className="flex h-3 items-center overflow-hidden" aria-hidden>
+            {groups.flatMap((g) => g.items).map((item) => (
+              <span key={item.id} className="guide-step" data-current={item.id === current} data-progress-state={parked.has(item.id) ? "held" : item.approval.state === "approved" ? "done" : read.has(item.id) ? "read" : "todo"} />
+            ))}
+          </div>
+          <span className="text-fg-muted">{review.items.filter((i) => read.has(i.id) || i.approval.state === "approved").length} read · {parked.size} parked</span>
+        </div>
+      )}
     </>
   );
 }

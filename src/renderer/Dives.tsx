@@ -236,7 +236,7 @@ export function useLeft(x: number, pad: number): { readonly ref: RefObject<HTMLD
 const keepSelection = { onPointerDown: (e: { preventDefault(): void }) => e.preventDefault(), onMouseDown: (e: { preventDefault(): void }) => e.preventDefault() };
 
 /**
- * The two buttons a selection gets, Dive deeper and Comment, in a tooltip's look, beside the words and never over them.
+ * The two buttons a selection gets, Learn and Comment, in a tooltip's look, beside the words and never over them.
  * They take no focus, so the selection stays painted while the user reaches for them.
  */
 function SelectionPill({ at, target, onStart, onComment }: { at: Place & { readonly above: boolean }; target: DiveTarget; onStart: () => void; onComment: () => void }) {
@@ -253,7 +253,7 @@ function SelectionPill({ at, target, onStart, onComment }: { at: Place & { reado
     >
       <TooltipLabel>
         <TooltipAction first tabIndex={-1} aria-keyshortcuts="D" {...keepSelection} onClick={onStart} data-pill-dive>
-          Dive deeper
+          Learn
           <Kbd tone="inverse">D</Kbd>
         </TooltipAction>
         <TooltipAction tabIndex={-1} aria-keyshortcuts="C" {...keepSelection} onClick={onComment} data-pill-comment>
@@ -575,7 +575,7 @@ function DiveChat({
     >
       <div className="flex min-w-0 items-center gap-1">
         <h2 id={heading} className="min-w-0 flex-1 text-sm font-semibold">
-          Dive deeper
+          Learn
         </h2>
         {dive !== null && dive.link !== null && <OpenInT3 link={dive.link} name={`dive on "${quoteLine(quote)}"`} icon data-dive-open />}
         {dive !== null && actions?.discard === true && !stopped && (
@@ -1384,7 +1384,7 @@ export function DiveLayer({
   useEffect(() => {
     if (picked === null || offered.current) return;
     offered.current = true;
-    say("Dive deeper and Comment are available. Press D or C.");
+    say("Learn and Comment are available. Press D or C.");
   }, [picked]);
   // The painted selection goes with the page.
   useEffect(() => () => paint("dive", null), []);

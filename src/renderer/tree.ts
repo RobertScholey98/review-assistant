@@ -35,8 +35,6 @@ export function fileState(items: readonly ItemId[], statusOf: (item: ItemId) => 
   return statuses.includes("approved") ? "partial" : "none";
 }
 
-const keeps = (filter: TreeFilter, state: FileState): boolean => filter === "all" || (filter === "uncovered" ? state === "uncovered" : state !== "approved");
-
 type Draft = { name: string; path: string; dirs: Map<string, Draft>; files: TreeFile[] };
 
 function seal(draft: Draft): TreeDir {
@@ -52,7 +50,7 @@ function seal(draft: Draft): TreeDir {
   const count = (pick: (d: TreeDir) => number, own: (f: TreeFile) => boolean) => dirs.reduce((n, d) => n + pick(d), 0) + files.filter(own).length;
   const total = count((d) => d.total, () => true);
   const approved = count((d) => d.approved, (f) => f.state === "approved");
-  const uncovered = count((d) => d.uncovered, (f) => f.state === "uncovered");
+  const uncovered = count((d) => d.uncovered, (f) => f.file.items.length === 0);
   const states = new Set<FileState>([...dirs.map((d) => d.state), ...files.map((f) => f.state)]);
   const state: FileState = states.has("thread")
     ? "thread"
@@ -69,11 +67,12 @@ function seal(draft: Draft): TreeDir {
 }
 
 /** The changed files as a tree of folders, each rolled up, holding only what `filter` lets through. */
-export function buildTree(files: readonly FileView[], statusOf: (item: ItemId) => ItemStatus | undefined, filter: TreeFilter = "all"): TreeDir {
+export function buildTree(files: readonly FileView[], statusOf: (item: ItemId) => ItemStatus | undefined, filter: TreeFilter = "all", decision?: (file: FileView) => FileState | undefined): TreeDir {
   const root: Draft = { name: "", path: "", dirs: new Map(), files: [] };
   for (const file of files) {
-    const state = fileState(file.items, statusOf);
-    if (!keeps(filter, state)) continue;
+    const state = decision?.(file) ?? fileState(file.items, statusOf);
+    if (filter === "uncovered" && file.items.length > 0) continue;
+    if (filter === "open" && state === "approved") continue;
     const parts = file.path.split("/");
     let node = root;
     for (const part of parts.slice(0, -1)) {

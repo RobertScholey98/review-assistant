@@ -20,7 +20,7 @@ Review Assistant keeps the guide's chapters and items and replaces what was froz
 - A review can have a reading order: groups of items, each with a few words on why they belong together. You turn on In order in the sidebar to read by it. A review with long items or no reading order offers Tighten, which asks the T3 thread that wrote the review to tighten it.
 - The note box and Needs change are now comments: on words you select, at the foot of an item, or on the overview about the whole review. The changes you ask for go to the T3 thread that wrote the review, together, when you press Send changes.
 - "Changed since you approved" and "these words are behind the code" are worked out from the files each item lists.
-- A question about an item no longer needs a new conversation. You select the words you want to know more about and press Dive deeper, and the answer is kept on the page where you asked.
+- A question about an item no longer needs a new conversation. You select the words you want to know more about and press Learn, and the answer is kept on the page where you asked.
 
 ## Your first review
 
@@ -32,7 +32,15 @@ Install the app from the latest release on this repository's Releases page: the 
 2. Press Start the review. The app makes an empty review and starts a T3 thread in the repository that writes it. That thread is the review's author.
 3. While the author writes, the overview says a thread was started to write the review, with Open in T3 to watch it. Chapters and items show in the sidebar as the agent commits them, with no reload. The app can't tell whether the agent is still at work, so look in T3 before you ask for more.
 4. Open an item from the sidebar. Select a few of its words, press Comment under the selection, type, and press Request change. The comment waits in the open round until you press Send changes at the right of the header.
-5. When an item's words and code hold up, press Approve in the bar at the foot of the item, or Approve and next. Its mark in the sidebar turns to approved.
+5. When an item's words and code hold up, press Approve in the bar at the foot of the item, or press `A` to approve and advance. Its mark in the sidebar turns to approved.
+
+## Reading a review
+
+Use **Next** to follow the guide. At a chapter boundary you can check outstanding decisions and read the next introduction. **Status** brings you back to parked items, private notes, comments and files changed since approval.
+
+Open a file reference to see the full file with changes inline. The guide folds away and returns when you close the viewer. Pin the guide to keep it open during inspection. The separate pin in the file viewer keeps that file in place when you move to another item. Both pins last for the current session.
+
+You can approve a single changed block or the entire file. If the file changes, the previous decision becomes stale. Approving a file leaves the individual review items for you to consider. Read markers, parked items, private notes and file decisions are saved locally.
 
 ## Review with it
 
@@ -67,9 +75,9 @@ When the work is done, you settle the review. The window asks first, and warns w
 
 When the agent changes the code, it rewrites the item through the CLI and the window updates at once. The app talks to T3 only through the `t3` CLI, in `src/core/bridge/t3.ts`.
 
-## Dive deeper
+## Learn
 
-You select prose or code inside one section of an item's page. A button reading Dive deeper shows under the selection, and `D` does the same. A selection inside an earlier dive's answer starts a dive nested in that one. A selection in a file's diff in the viewer works the same way while an item is on the page: the chat opens in the viewer, the agent is told the file and the lines, and the answer lands under the item's Files.
+You select prose or code inside one section of an item's page. A button reading Learn shows under the selection, and `D` does the same. A selection inside an earlier dive's answer starts a dive nested in that one. A selection in a file's diff in the viewer works the same way while an item is on the page: the chat opens in the viewer, the agent is told the file and the lines, and the answer lands under the item's Files.
 
 - Each dive starts a T3 thread of its own, with no worktree. T3 runs it in the project's folder, and `review context` tells the agent where the tip is checked out.
 - A chat opens where you selected, and its text box works at once. The agent asks with `review ask`, and its options show as buttons. Your choice or your typed words go to the thread through `t3 thread send`.

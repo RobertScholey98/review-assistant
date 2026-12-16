@@ -94,7 +94,7 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   const noPill = async (what) => {
     // The button follows a selection by a tenth of a second, so its absence is read after that.
     await sleep(450);
-    if ((await pill.count()) !== 0) throw new Error(`${what} gets the Dive deeper button`);
+    if ((await pill.count()) !== 0) throw new Error(`${what} gets the Learn button`);
     await unselect();
   };
   const pillFor = async () => {
@@ -178,7 +178,7 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
       focusOnIt: button.contains(document.activeElement),
     };
   });
-  same([placed.text, placed.tabIndex, placed.shortcut, placed.focusOnIt], ["Dive deeper D Comment C", -1, "D", false], "the buttons' words, and that Dive deeper takes no focus");
+  same([placed.text, placed.tabIndex, placed.shortcut, placed.focusOnIt], ["Learn D Comment C", -1, "D", false], "the buttons' words, and that Learn takes no focus");
   if (placed.selected === 0) throw new Error("the drag selected nothing");
   if (placed.off > 2 || placed.gap < 4 || placed.gap > 8) throw new Error(`the button sits ${placed.off} px off the selection's centre and ${placed.gap} px under it`);
   same(await pillFor(), ["risk", null], "where a dive from the drag would land");
@@ -186,7 +186,7 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   await page.keyboard.press("Escape");
   await pill.waitFor({ state: "detached", timeout: 5000 });
   await unselect();
-  await say("a drag over a sentence under What it costs puts Dive deeper and Comment under the selection, centred on it, and Escape takes them away");
+  await say("a drag over a sentence under What it costs puts Learn and Comment under the selection, centred on it, and Escape takes them away");
 
   // ---- 2. selections made through the selection API ----
   at("which selections get the button");
@@ -265,7 +265,7 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
     await focusIs("[data-chat-box]", "the chat's text box");
     await reads(lineOf(chat), "Starting a thread in T3", "the chat's line while T3 is held");
     const dialog = await chat.evaluate((el) => [el.getAttribute("role"), el.getAttribute("aria-modal"), document.getElementById(el.getAttribute("aria-labelledby"))?.textContent, document.getElementById(el.getAttribute("aria-describedby"))?.textContent]);
-    same(dialog, ["dialog", "false", "Dive deeper", firstCost], "the chat as a screen reader meets it");
+    same(dialog, ["dialog", "false", "Learn", firstCost], "the chat as a screen reader meets it");
     same(await page.evaluate(() => [CSS.highlights.has("dive"), getSelection().isCollapsed]), [true, true], "the selection, painted in the page and no longer selected");
     const waiting = section("risk").locator("[data-dive-row]");
     await waiting.waitFor({ timeout: 10_000 });
@@ -778,7 +778,7 @@ export async function settledDives({ page, same, openItem }, dives) {
       getSelection().selectAllChildren(el);
     }, selector);
     await sleep(450);
-    if ((await page.locator("[data-dive-pill]").count()) !== 0) throw new Error("a settled review offers Dive deeper on a selection");
+    if ((await page.locator("[data-dive-pill]").count()) !== 0) throw new Error("a settled review offers Learn on a selection");
     await page.keyboard.press("d");
     await sleep(300);
     if ((await page.locator("[data-dive-chat]").count()) !== 0) throw new Error("D started a dive on a settled review");

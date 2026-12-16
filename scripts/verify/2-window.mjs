@@ -3,7 +3,7 @@
 // sidebar in that order, and reads the offer to tighten a review. It reads an item's blocks, its file rows and the
 // rows of Also on file, opens one row and finds it open on the next item and after a reload, opens a screenshot and a
 // diff, reads a chapter, a title and a screenshot whose words name code, and a shut row's button as a screen reader
-// hears it, reads the verdict bar's four buttons, commits on the branch of the thread the seed started from an item
+// hears it, reads the verdict bar's buttons, commits on the branch of the thread the seed started from an item
 // and merges it the way an agent would, and approves. It dives deeper from a selection, with the steps in dives.mjs,
 // comments, with the steps in chains.mjs, and sends a round of requests to the review's author, with the steps in
 // rounds.mjs, asks in chains, with the steps in asks.mjs, and discusses chains in disposable T3 threads, with the
@@ -320,7 +320,7 @@ try {
   // The item's agent added three sections: a BeforeAfter, a Costs that names two of the three costs, and a Ruling. They
   // follow Needs you, and the costs the Costs leaves out stay in Also on file, in a row that is the section risk too.
   same(await sections(), ["summary", "why", "evidence", "shot", "shots", "steps", "files", "excerpts", "tests", "needs", "page:change", "risk", "ruling", "risk", "weigh", "threads"], "the item's sections, top to bottom");
-  same(await itemPage.locator("[data-section-heading]").allInnerTexts(), ["What it does", "Why it is done this way", "Evidence", "Needs you", "The dark theme", "What it costs", "What you ruled", "Also on file", "Comments", "Threads"], "the item's blocks, top to bottom");
+  same(await itemPage.locator("[data-section-heading]").allInnerTexts(), ["What it does", "Why this approach", "Evidence", "Needs you", "The dark theme", "What it costs", "What you ruled", "Further context", "Comments", "Threads"], "the item's blocks, top to bottom");
   if (!(await itemPage.locator("[data-item-summary]").innerText()).startsWith("On main the stylesheet had a variable per colour")) throw new Error(`the summary reads "${await itemPage.locator("[data-item-summary]").innerText()}"`);
   if (!(await itemPage.locator("[data-item-why]").innerText()).startsWith("The user ruled that the dark theme comes from the tokens")) throw new Error(`the why reads "${await itemPage.locator("[data-item-why]").innerText()}"`);
   await drawn('[data-item-page] [data-section="shot"] [data-shot="0"]', "the first screenshot pair");
@@ -338,7 +338,7 @@ try {
       await page.locator("[data-item-bar] [data-needs-chip]").innerText(),
       await page.locator("[data-item-bar] [data-item-back]").count(),
     ],
-    ["Chapter 1 · Look and feel · item 1 of 8", 1, "Needs you · 1", 0],
+    ["Look and feel", 1, "Needs you · 1", 0],
     "the item bar: where the item sits and its status, the question count, and no Back before a jump",
   );
   same(
@@ -496,7 +496,7 @@ try {
   same(await codeIn(page.locator("[data-breadcrumb]"), renamed, "the top bar"), [], "the code in the top bar's title");
   const head = itemPage.locator("[data-item-head]");
   same(await codeIn(head, renamed, "the item's heading"), ["Toast", "Notice"], "the code in the item's heading");
-  same(await codeIn(page.locator("[data-item-bar] [data-item-place]"), "Chapter 2 · When get() fails · item 7 of 8", "the item's chapter line"), [], "the code in the item bar's chapter line");
+  same(await codeIn(page.locator("[data-item-bar] [data-item-place]"), "When get() fails", "the item's chapter line"), [], "the code in the item bar's chapter line");
   say("a title that names code is one plain line in the sidebar, the top bar and the item bar, and the item page draws the code in it");
 
   step = "a screenshot whose label and note name code";
@@ -557,8 +557,8 @@ try {
   step = "the verdict bar";
   const verdictBar = page.locator("[data-verdict-bar]");
   same(
-    await verdictBar.locator("button").evaluateAll((buttons) => buttons.map((b) => b.textContent.trim())),
-    ["Previous", "Next", "Approve", "Approve and next"],
+    await verdictBar.locator("button").evaluateAll((buttons) => buttons.map((b) => b.hasAttribute("data-next") ? "Next" : b.getAttribute("aria-label"))),
+    ["Previous item", "Park for later", "Private note", "Learn from a selection", "Comment", "Approve item", "Next"],
     "the verdict bar's buttons",
   );
   same(await verdictBar.locator("textarea, input").count(), 0, "the text boxes in the verdict bar");
@@ -569,7 +569,7 @@ try {
   same(await page.locator('[data-item-page] [data-section="threads"]').count(), 0, "the Threads sections on an item with no threads");
   await openItem("dashboard-loading-and-failure");
   await foot.locator('[data-thread][data-phase="started"]').waitFor();
-  say("the verdict bar holds Previous, Next, Approve and Approve and next and no text box, and an item with no threads has no Threads section");
+  say("the verdict bar holds navigation, reading actions and approval and no text box, and an item with no threads has no Threads section");
 
   commitOnBranch(seed.repo, branch, "Add a Retry button to the failure state", (tree) => write(tree, "src/pages/Dashboard.tsx", "export function Dashboard() {\n  return <button>Retry</button>;\n}\n"));
   await foot.locator('[data-thread][data-thread-work="ahead"]').waitFor({ timeout: 30_000 });
@@ -733,6 +733,8 @@ try {
   const dives = await diveSteps({ page, t3, seed, env, shot, say, same, openItem, at: (text) => (step = text), openReview });
 
   // ---- comment chains ----
+  // Exercise markers before the wide margin scenarios. A 720px article leaves room for cards sooner.
+  await app.evaluate(({ BrowserWindow }) => { const win = BrowserWindow.getAllWindows()[0]; win.setSize(1320, win.getSize()[1]); });
   const chains = await chainSteps({ app, page, shot, say, same, openItem, at: (text) => (step = text), openReview, expectLog: (want) => expectedLogs.push(want) });
 
   // ---- a round of requests ----

@@ -1,4 +1,4 @@
-import { ChevronRight, FileDiff, GitCommitHorizontal } from "lucide-react";
+import { ChevronRight, FileDiff, GitCommitHorizontal, List } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -12,7 +12,7 @@ import { isOpen } from "../core/machines";
 import { sectionHeading, type ChainN, type FoldId, type ItemContent, type ItemId, type ItemView, type ReviewView, type UserAction, type StoredImage } from "../core/types";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
-import type { PageShift } from "./chainPage";
+import { aboutWhole, chainSection, type PageShift } from "./chainPage";
 import { ChainLayer, CommentsFoot, type ChainHandle } from "./Chains";
 import { DiveLayer, SectionDives, type DiveHandle } from "./Dives";
 import { Evidence } from "./Evidence";
@@ -168,12 +168,18 @@ function Outline({ entries }: { entries: readonly OutlineEntry[] }) {
     const at = places();
     const block = at?.page.querySelector<HTMLElement>(entry.target) ?? null;
     if (at === null || block === null) return;
+    nav.current?.hidePopover();
     const top = block.getBoundingClientRect().top - at.scroller.getBoundingClientRect().top + at.scroller.scrollTop - OUTLINE_LINE;
     at.scroller.scrollTo({ top, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
     block.querySelector<HTMLElement>("[data-section-heading]")?.focus({ preventScroll: true });
   };
+  const id = useId();
   return (
-    <nav ref={nav} aria-label="On this item" className="sticky top-6 hidden self-start pt-12 @outline:grid" data-no-dive data-outline>
+    <>
+    <Hint label="Jump to a section" side="bottom">
+      <Button size="icon" variant="ghost" aria-label="Jump to a section" popoverTarget={id} data-item-outline><List aria-hidden /></Button>
+    </Hint>
+    <nav ref={nav} id={id} popover="auto" aria-label="On this item" className="m-auto max-w-sm rounded-lg border border-border bg-card p-3 text-fg" data-no-dive data-outline>
       <ul className="grid gap-0.5">
         {entries.map((entry, i) => (
           <li key={entry.target} className="grid">
@@ -190,6 +196,7 @@ function Outline({ entries }: { entries: readonly OutlineEntry[] }) {
         ))}
       </ul>
     </nav>
+    </>
   );
 }
 
@@ -236,8 +243,7 @@ function useKeepPressed(open: boolean): (from: HTMLElement | null) => void {
 }
 
 /**
- * One review item, read top down as named blocks: what it does, why it is done this way and its evidence, numbered on
- * every item, then Needs you when the item asks, then the sections the agent added, then Also on file, Comments and
+ * An item starts with its purpose and any distinct rationale. Evidence, questions, optional sections, Comments and
  * Threads. `pageOf` decides what each block holds and which blocks the item has, and the outline names them. Each
  * section ends with the dives the user started from its words. The dive layer the page sits in gives a selection its
  * buttons, and the chain layer inside it draws the comments: a marker on the content's edge for each chain on a
@@ -304,6 +310,7 @@ export function ItemPage({
   const { base, tip } = review.review;
   const settled = review.review.settledAt !== null;
   const page = pageOf(item, settled);
+  const hasWhy = !!page.why || item.dives.some((d) => d.section === "why") || item.chains.some((chain) => !aboutWhole(chain.anchor) && chainSection(chain.anchor) === "why");
   const open = item.threads.filter((t) => isOpen(t.phase.kind));
   const closed = item.threads.filter((t) => !isOpen(t.phase.kind));
   const changes = new Map(item.files.map((f) => [f.path, f.change]));
@@ -363,9 +370,8 @@ export function ItemPage({
       onComment={(from) => chains.current?.comment(from)}
     >
       <ChainLayer ref={chains} api={api} review={review} item={item} act={act} tell={tell} refresh={refresh} showNotice={showNotice} asked={chainAsked} onAsked={onChainAsked} onShow={(n) => onChain(item.id, n)} onShowWhole={(n) => onChain(null, n)} onItem={onItem} onShift={onShift} gone={page.gone}>
-        <div className="grid min-w-0 gap-8 @outline:grid-outline">
-          <Outline entries={page.outline} />
-          <div className="grid min-w-0 gap-4" data-item-blocks>
+        <div className="grid min-w-0">
+          <div className="grid min-w-0 gap-6" data-item-blocks>
             {item.approval.state === "stale" && (
               <Callout
                 tone="warning"
@@ -411,34 +417,32 @@ export function ItemPage({
               </p>
             ))}
 
-            <header className="grid min-w-0 gap-2 pb-2" data-item-head>
+            <header className="grid min-w-0 gap-2" data-item-head>
               <div className="flex min-w-0 items-start gap-4">
                 <div className="min-w-0 flex-1">
                   <PageHeader heading={<Prose text={c.title} />} />
                 </div>
-                <ItemTools api={api} review={review} item={item} showNotice={showNotice} onAllDiffs={onAllDiffs} />
+                <div className="flex shrink-0 items-center" data-no-dive>
+                  <Outline entries={page.outline.filter((entry) => hasWhy || entry.target !== '[data-section="why"]')} />
+                  <ItemTools api={api} review={review} item={item} showNotice={showNotice} onAllDiffs={onAllDiffs} />
+                </div>
               </div>
             </header>
 
-            <PageSection heading={sectionHeading("summary", c.sections)} n={1} {...sectionAttr("summary")}>
+            <section className="min-w-0" {...sectionAttr("summary")}>
+              <h2 className="sr-only" tabIndex={-1} data-section-heading>{sectionHeading("summary", c.sections)}</h2>
               <p className="max-w-measure text-what wrap-anywhere" data-item-summary>
                 <Prose text={c.summary} />
               </p>
               <SectionDives section="summary" />
-            </PageSection>
+            </section>
 
-            <PageSection heading={sectionHeading("why", c.sections)} n={2} {...sectionAttr("why")}>
-              {page.why === null ? (
-                <p className="text-base text-fg-muted" data-item-why data-no-why>
-                  No reason was written for this item.
-                </p>
-              ) : (
-                <p className="max-w-measure text-lg/relaxed wrap-anywhere" data-item-why>
-                  <Prose text={page.why} />
-                </p>
-              )}
-              <SectionDives section="why" />
-            </PageSection>
+            {hasWhy && (
+              <PageSection heading="Why this approach" {...sectionAttr("why")}>
+                {page.why && <p className="max-w-measure text-lg/relaxed wrap-anywhere" data-item-why><Prose text={page.why} /></p>}
+                <SectionDives section="why" />
+              </PageSection>
+            )}
 
             <Evidence
               api={api}
@@ -454,7 +458,7 @@ export function ItemPage({
 
             <AddedSections added={page.added} at={{ api, item, base, tip, costs: page.costs.shown }} />
 
-            <PageSection heading="Also on file" tone="quiet" meta="What the item holds that the page has not shown" data-on-file>
+            <PageSection heading="Further context" tone="quiet" data-on-file>
               {page.onFile.length > 0 && (
                 <div className="grid min-w-0">
                   {page.onFile.map((fold) => (

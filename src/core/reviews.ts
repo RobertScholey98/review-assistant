@@ -65,6 +65,7 @@ import {
   type EditorFiles,
   type FileChange,
   type FileDiff,
+  type WorkspaceMark,
   type FileView,
   type Freshness,
   type GitState,
@@ -160,18 +161,25 @@ export type ReviewsOptions = {
 type Live = {
   readonly git: GitState;
   readonly files: readonly FileChange[];
+  readonly baseBlobs: ReadonlyMap<string, string>;
   readonly tipBlobs: ReadonlyMap<string, string> | null;
   /** Local branches and their commits. */
   readonly heads: ReadonlyMap<string, string>;
   readonly tipCheckout: string | null;
 };
 
+/** Both versions matter. Moving an unrelated part of the branch must not invalidate reviewed lines. */
+function fileIdentity(file: FileChange, live: Live): string {
+  const before = file.from ?? file.path;
+  return createHash("sha256").update(JSON.stringify([before, live.baseBlobs.get(before), file.path, live.tipBlobs?.get(file.path), file.status])).digest("hex");
+}
+
 type Loaded = { readonly row: ItemRow; readonly content: ItemContent<StoredImage> };
 
 /** A thread as it reads now: its row, what git says of its branch, and the phase that follows from both. */
 type ThreadNow = { readonly row: ThreadRow; readonly work: BranchWork | null; readonly phase: ThreadPhase };
 
-const NO_GIT = (reason: string): Live => ({ git: { kind: "unavailable", reason }, files: [], tipBlobs: null, heads: new Map(), tipCheckout: null });
+const NO_GIT = (reason: string): Live => ({ git: { kind: "unavailable", reason }, files: [], baseBlobs: new Map(), tipBlobs: null, heads: new Map(), tipCheckout: null });
 /** Why a settled review has no git reading, as its `GitState` says it. */
 const SETTLED = "settled";
 /** What an agent is told when it would change a settled review. */
@@ -445,13 +453,14 @@ export class Reviews {
       if (!existsSync(repo)) return NO_GIT(`The repository at ${repo} is gone.`);
       const git = await this.#git.state(repo, review.base, review.tip);
       if (git.kind !== "ok") return { ...NO_GIT(""), git };
-      const [files, tipBlobs, heads, tipCheckout] = await Promise.all([
+      const [files, baseBlobs, tipBlobs, heads, tipCheckout] = await Promise.all([
         this.#git.changes(repo, git.mergeBase, git.tipSha),
+        this.#git.blobs(repo, git.mergeBase),
         this.#git.blobs(repo, git.tipSha),
         this.#git.heads(repo),
         this.#git.checkoutOf(repo, review.tip),
       ]);
-      return { git, files, tipBlobs, heads, tipCheckout };
+      return { git, files, baseBlobs, tipBlobs, heads, tipCheckout };
     } catch (e) {
       return NO_GIT(`Git couldn't read the repository at ${repo}: ${reason(e)}`);
     }
@@ -706,6 +715,7 @@ export class Reviews {
     const chapterOf = new Map(items.map(({ row, content }) => [row.id, content.chapter]));
     const files: FileView[] = live.files.map((change) => ({
       ...change,
+      fingerprint: fileIdentity(change, live),
       items: [...new Set([...(covers.get(change.path) ?? []), ...(change.from === null ? [] : (covers.get(change.from) ?? []))])],
     }));
     const chapters: ChapterView[] = this.#store.chapters(id).map((c) => ({
@@ -839,20 +849,21 @@ export class Reviews {
     return ok({ folder, files });
   }
 
-  async diff(id: ReviewId, path: string, threadN: ThreadN | null): Promise<Result<FileDiff>> {
+  async diff(id: ReviewId, path: string, threadN: ThreadN | null, full = false, fresh = false): Promise<Result<FileDiff>> {
     const found = this.#found(id);
     if (found === null) return this.#missing(id);
     const { review, project } = found;
     if (review.settledAt !== null) return fail("invalid_action", "This review is settled, so its diffs are not read. Bring it back first.");
-    const live = await this.#liveOf(review, project);
+    const live = await this.#liveOf(review, project, fresh);
     if (live.git.kind !== "ok") return fail("git_unavailable", live.git.reason);
     const repo = project.repoPath;
     try {
       if (threadN === null) {
         const change = live.files.find((f) => f.path === path || f.from === path);
         if (change === undefined) return fail("not_found", `the review's diff doesn't change ${path}`);
-        const text = change.binary ? null : await this.#git.diff(repo, live.git.mergeBase, live.git.tipSha, change.path, change.from);
-        return ok({ path: change.path, text, from: review.base, to: review.tip });
+        const text = change.binary ? null : await this.#git.diff(repo, live.git.mergeBase, live.git.tipSha, change.path, change.from, full);
+        const identity = full && text !== null ? { fingerprint: fileIdentity(change, live) } : {};
+        return ok({ path: change.path, text, from: review.base, to: review.tip, ...identity });
       }
       const row = this.#store.thread(id, threadN);
       if (row === null) return fail("not_found", `review ${id} has no thread ${threadN}`);
@@ -862,7 +873,7 @@ export class Reviews {
       if (work === null || sha === undefined || change === undefined) return fail("not_found", `thread ${threadN}'s branch doesn't change ${path}`);
       const from = await this.#git.mergeBase(repo, live.git.tipSha, sha);
       if (from === null) return fail("git_unavailable", `${work.branch} and ${review.tip} share no history`);
-      const text = change.binary ? null : await this.#git.diff(repo, from, sha, change.path, change.from);
+      const text = change.binary ? null : await this.#git.diff(repo, from, sha, change.path, change.from, full);
       return ok({ path: change.path, text, from: review.tip, to: work.branch });
     } catch (e) {
       return fail("git_unavailable", reason(e));
@@ -872,6 +883,22 @@ export class Reviews {
   async repo(path: string): Promise<Result<RepoInfo>> {
     const info = existsSync(path) ? await this.#git.info(path) : null;
     return info === null ? fail("not_found", `${path} is not inside a git repository`) : ok(info);
+  }
+
+  workspace(id: ReviewId): Result<WorkspaceMark[]> {
+    return this.#found(id) === null ? this.#missing(id) : ok(this.#store.workspace(id));
+  }
+
+  async mark(id: ReviewId, mark: WorkspaceMark): Promise<Result<WorkspaceMark>> {
+    if (this.#found(id) === null) return this.#missing(id);
+    if (mark.kind === "file") {
+      const result = await this.diff(id, mark.path, null, true, true);
+      if (!result.ok) return result;
+      if (result.data.fingerprint !== mark.fingerprint || result.data.path !== mark.path)
+        return fail("invalid_action", "The comparison changed. Refresh the file before approving it.");
+    } else if (this.#store.item(id, mark.item) === null) return fail("not_found", "This item is no longer in the review.");
+    this.#store.mark(id, mark);
+    return ok(mark);
   }
 
   // ---- preferences ----

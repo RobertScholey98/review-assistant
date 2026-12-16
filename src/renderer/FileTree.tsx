@@ -6,6 +6,7 @@ import { Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import type { ItemId, ItemListing, ReviewView } from "../core/types";
 import { plainProse } from "../core/voice";
+import { useReading } from "./readingState";
 import { Lines } from "./page";
 import { FILE_STATE, FileMark, StatusMark } from "./status";
 import { ancestors, buildTree, type TreeDir, type TreeFile, type TreeFilter } from "./tree";
@@ -130,7 +131,13 @@ export function FileTree({
   onItem: (item: ItemId) => void;
 }) {
   const items = useMemo(() => new Map(review.items.map((i) => [i.id, i])), [review.items]);
-  const tree = useMemo(() => buildTree(review.files, (id) => items.get(id)?.status, filter), [review.files, items, filter]);
+  const { decisions } = useReading();
+  const tree = useMemo(() => buildTree(review.files, (id) => items.get(id)?.status, filter, (file) => {
+    const decision = decisions.get(file.path);
+    if (!decision) return undefined;
+    if (decision.fingerprint !== file.fingerprint) return "stale";
+    return decision.value === "all" ? "approved" : "partial";
+  }), [review.files, items, filter, decisions]);
   // The user's own opens and shuts, over the default: top folders open in a small tree, and the way to the chosen file.
   const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map());
   const onWay = useMemo(() => new Set(selected === null ? [] : ancestors(tree, selected)), [tree, selected]);
@@ -140,7 +147,7 @@ export function FileTree({
   if (tree.total === 0) {
     return (
       <p className="px-2 py-3 text-sm/relaxed text-fg-muted" data-tree-empty>
-        {filter === "uncovered" ? "Every changed file is covered by an item." : filter === "open" ? "Every file's items are approved." : "The diff changes no files."}
+        {filter === "uncovered" ? "Every changed file is covered by an item." : filter === "open" ? "Every file is approved." : "The diff changes no files."}
       </p>
     );
   }
