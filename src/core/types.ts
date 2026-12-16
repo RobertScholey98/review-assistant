@@ -513,6 +513,9 @@ export interface AgentBridge {
 export type FileStatus = "added" | "modified" | "deleted" | "renamed";
 
 export type FileChange = {
+  /** Explicit for non-regular files and permission changes. Omitted on ordinary 100644 edits. */
+  readonly oldMode?: string | null;
+  readonly newMode?: string | null;
   readonly path: string;
   /** Lines added and removed; both 0 for a binary file. */
   readonly added: number;
@@ -555,6 +558,8 @@ export type WorkspaceMark =
   | { kind: "file"; path: string; fingerprint: string; value: "all" | number[] };
 
 export type ChangeAnnotation = {
+  /** A prior explanation matched the original side but the replacement has changed. */
+  readonly historical?: boolean;
   /** A verifiable location that does not account for every line of the change. */
   readonly partial?: boolean;
   readonly block: number;
@@ -568,6 +573,8 @@ export type ChangeAnnotation = {
 
 /** Gaps are unmapped changes, independent of the user's own block and file decisions. */
 export type FileCoverage = {
+  /** A separate decision for path and permission changes, made by approving the file. */
+  readonly metadata?: readonly string[];
   readonly total: number | null;
   readonly covered: number;
   readonly approved: boolean;
@@ -580,6 +587,7 @@ export type FileCoverage = {
   readonly selection: "all" | readonly number[];
 };
 export type FileDiff = {
+  readonly metadata?: readonly string[];
   /** An unchanged source from this revision. There is no approval or editing authority. */
   readonly plain?: { text: string; revision: string };
   readonly annotations?: readonly ChangeAnnotation[];

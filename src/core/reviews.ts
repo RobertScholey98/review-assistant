@@ -22,7 +22,7 @@ import type { ChangeHistory, HistoryQuery } from "./history/types";
 import { pendingToken } from "./coordination/delivery";
 import type { CoordinationAction } from "./coordination/types";
 import { commitSource, openSource, type Source } from "./decisions/editor";
-import { digest, fileIdentity } from "./decisions/ranges";
+import { digest, fileIdentity, metadataFor } from "./decisions/ranges";
 import { draftMessage, localDraft, parseDraft, textAgent } from "./verification/drafts";
 import { readiness, type DraftSuggestion, type Completion, type Verification, type VerificationAction, type VerificationTarget, type VerificationView } from "./verification";
 import { Dives, SETTLED_REFUSAL, WORDS_MAX } from "./dives";
@@ -1029,6 +1029,7 @@ export class Reviews {
         const changed = previous && previous.value.length > 0 && previous.fingerprint !== proof.version;
         return ok({
           path: change.path, text, from: review.base, to: review.tip, fingerprint: proof.version,
+          metadata: metadataFor(change),
           annotations: this.#coverage.annotations(proof, live, items, new Map(listings.map((l) => [l.id, l.approval]))),
           ...(changed ? { changedSinceApproval: true } : {}),
         });

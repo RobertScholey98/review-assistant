@@ -13,9 +13,27 @@ export function digest(parts: unknown): string {
   return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 }
 
+/** Older records omit ordinary modes. New records also distinguish identical blobs with different permissions. */
+export function treeChange(file: FileChange): string | undefined {
+  return file.oldMode === undefined && file.newMode === undefined ? undefined : [file.oldMode, file.newMode].join("/");
+}
+
+export function metadataFor(file: FileChange): readonly string[] | undefined {
+  const names: Record<string, string> = { "100644": "Regular file", "100755": "Executable", "120000": "Symbolic link", "160000": "Submodule" };
+  const mode = (v: string) => (names[v] ?? "Mode") + " (" + v + ")";
+  const changes = file.from ? ["Renamed from " + file.from] : [];
+  if (file.oldMode !== file.newMode) {
+    if (file.oldMode && file.newMode) changes.push(mode(file.oldMode) + " → " + mode(file.newMode));
+    else if (file.newMode) changes.push("Added " + mode(file.newMode).toLowerCase());
+    else if (file.oldMode) changes.push("Removed " + mode(file.oldMode).toLowerCase());
+  }
+  return changes.length ? changes : undefined;
+}
+
 export function fileIdentity(file: FileChange, live: Comparison): string {
   const before = file.from ?? file.path;
-  return digest([before, live.baseBlobs.get(before), file.path, live.tipBlobs?.get(file.path), file.status]);
+  const mode = treeChange(file);
+  return digest([before, live.baseBlobs.get(before), file.path, live.tipBlobs?.get(file.path), file.status, ...(mode ? [mode] : [])]);
 }
 
 export function changeFor(live: Comparison, path: string): FileChange | undefined {

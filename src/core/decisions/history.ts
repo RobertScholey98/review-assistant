@@ -7,6 +7,8 @@ export type ReviewedRevision = Extract<GitState, { kind: "ok" }>;
 export type Binding = {
   path: string;
   fingerprint: string;
+  /** Keep mode transitions separate from line anchors so text survives an executable-bit edit. */
+  tree?: string;
   /** Empty when no entire change could be verified. Fall back to requiring the exact file. */
   anchors: string[];
 };
