@@ -7,10 +7,22 @@ One branch and one draft PR. Keep the v1 application recoverable until the repla
 - [x] Record product, interaction, visual, generation and architectural decisions.
 - [x] Verify the starting build, both TypeScript projects and the existing suite (940 tests).
 - [x] Map the existing CLI, writer, bridge, SQLite store and git reader to the T3 runtime dependencies.
-- [ ] Verify the one-time source extraction, dependency lock, provenance and private runtime startup.
-- [ ] Verify an independent writer handoff from a linked checkout without adopting the caller's session.
-- [ ] Verify the owl identity asset and appearance foundations.
+- [x] Verify the one-time source extraction, dependency lock, provenance and private runtime startup.
+- [x] Verify an independent writer handoff from a linked checkout without adopting the caller's session.
+- [x] Verify the owl identity asset and appearance foundations.
 - [ ] Compare realistic layout directions with the reviewer before selecting the production layout.
+
+## Working preview
+
+[Setup, commands, limitations and recovery](preview.md)
+
+- [x] Private runtime with isolated storage, registration, restart after a crash, shutdown on parent loss and read-only session activity.
+- [x] Verify the installed Codex and Claude clients against local model fixtures through the app and a linked repository.
+- [x] Accept a minimal writer example with purpose, evidence and files. Remove guidance encouraging speculative trade-offs.
+- [x] Persist the built-in palettes and one validated custom colour theme. Check native appearance, import failure, restart and reset on macOS.
+- [x] Build and exercise an ad hoc signed Apple Silicon package with a bundled runtime and CLI.
+- [ ] Verify an end-to-end review with real provider permissions, generation, feedback and subsequent commits.
+- [ ] Verify Windows and Intel Mac packages.
 
 ## Delivery after the foundations
 
