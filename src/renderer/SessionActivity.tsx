@@ -11,11 +11,15 @@ const limits: Record<SessionState["agent"]["access"], string> = {
   "read-only": "Read-only", ask: "Approval required", write: "Full access", other: "Custom access",
 };
 
+function providerName(provider: string) {
+  return provider === "codex" ? "Codex" : provider === "claudeAgent" ? "Claude" : provider;
+}
+
 function Events({ session }: { session: SessionState }) {
   return (
     <details className="border-t border-border pt-3" data-session-events>
       <summary className="cursor-pointer rounded-sm font-medium focus-visible:outline-2 focus-visible:outline-ring">
-        Run and event details · {session.runs.length} runs · {session.events.length} events
+        Run and event details · {session.runs.length} {session.runs.length === 1 ? "run" : "runs"} · {session.events.length} {session.events.length === 1 ? "event" : "events"}
       </summary>
       <p className="my-2 text-xs text-fg-muted">Latest 10 runs and 50 events at most · {session.agent.runtimeMode}</p>
       {session.runs.map((run) => <p key={run.id} className="py-1 text-xs">
@@ -107,13 +111,14 @@ export function SessionPanel({ api, review, target, title, requested, stamp, onR
             <Square aria-hidden />Interrupt run
           </Button>}
         </div>
-        {data && <p>{agent?.provider ?? data.thread.providerInstanceId} · {agent?.model ?? data.thread.model}
+        {data && <p>{providerName(agent?.provider ?? data.thread.providerInstanceId)} · {agent?.model ?? data.thread.model}
           {agent?.effort && " · " + agent.effort + " effort"} · {agent ? limits[agent.access] : "Access unknown"}
         </p>}
-        {requested && !agent && <p className="text-xs text-fg-muted">Requested · {requested.provider} · {requested.model} · {requested.effort} effort{requested.access && " · " + limits[requested.access]}</p>}
+        {requested && !agent && <p className="text-xs text-fg-muted">Requested · {providerName(requested.provider)} · {requested.model} · {requested.effort} effort{requested.access && " · " + limits[requested.access]}</p>}
         {latest?.reroutedTo && <p className="text-warning">Rerouted to {latest.reroutedTo}</p>}
-        {data && <p className="text-xs text-fg-muted">{failure && "Last known state · "}{data.thread.status}
-          {run && <> · Run <code>{run}</code></>}{latest && " · " + latest.status}
+        {data && <p className="text-xs text-fg-muted" data-session-state>
+          {failure && "Last known state · "}{data.thread.pendingRequestCount > 0 ? "Waiting for your response" : "Session · " + data.thread.status}
+          {latest && latest.status !== data.thread.status && " · Latest run · " + latest.status}
         </p>}
         {origin}
       </div>

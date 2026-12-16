@@ -170,7 +170,7 @@ async function run(provider: Provider) {
     await pending.waitFor();
     verify("Activity shows the waiting writer and effective permissions", {
       waiting: (await row.innerText()).includes("1 waiting for input"),
-      summary: (await panel.innerText()).includes(`${provider} · ${agent.model} · low effort · Approval required`),
+      summary: (await panel.innerText()).includes(`${label} · ${agent.model} · low effort · Approval required`),
       agent: first.agent,
     }, { waiting: true, summary: true, agent: { ...agent, runtimeMode: "approval-required" } });
 
@@ -211,7 +211,7 @@ async function run(provider: Provider) {
       if (name === "approved") {
         await control("approve", { action: "approve_once", request: request.id }, "Approved once.");
       } else {
-        if (provider === "claudeAgent") await shot(window, "claude-permission", "Claude asks again after one approval");
+        await shot(window, label.toLowerCase() + "-permission", label + " asks again after one approval");
         await control("deny", { action: "deny", request: request.id }, "Permission denied.");
       }
     }
@@ -235,7 +235,7 @@ async function run(provider: Provider) {
     const blue = pending.getByRole("button", { name: /^Blue/ });
     await blue.click();
     await pending.locator("[data-session-answer]:enabled").waitFor();
-    if (provider === "codex") await shot(window, "codex-question", "Codex clarification with Blue selected");
+    await shot(window, label.toLowerCase() + "-question", label + " clarification with Blue selected");
     verify("Only Blue is selected", {
       blue: await blue.getAttribute("aria-pressed"), selected: await pending.locator('[aria-pressed="true"]').count(),
     }, { blue: "true", selected: 1 });
@@ -254,9 +254,10 @@ async function run(provider: Provider) {
     await control("interrupt", { action: "interrupt", run }, "Run stopped.");
     const stopped = await state(s => !s.activeRun && s.runs[0]?.id === run);
     await panel.locator("[data-session-interrupt]").waitFor({ state: "hidden" });
-    await panel.getByText(/· interrupted$/).filter({ visible: true }).waitFor();
+    await panel.locator("[data-session-state]").filter({ hasText: /· interrupted$/ }).waitFor();
     await refresh();
     await row.getByText("Writer · interrupted", { exact: true }).waitFor();
+    await shot(window, label.toLowerCase() + "-stopped", label + " confirms interruption of the selected run");
     verify("The provider stopped without an answer or a denied write", {
       status: stopped.runs[0]?.status, answer: stopped.runs[0]?.answer, openStreams: hung.size,
       denied: existsSync(join(repo, "denied")), sameHead: git(repo, "rev-parse", "HEAD") === tip,

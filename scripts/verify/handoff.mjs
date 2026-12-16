@@ -8,7 +8,10 @@ import { root, startHeadless, uiClient } from "../lib/harness.mjs";
 
 async function verifyDesktop({ childEnv, work, requests, reply, provider }) {
   const { _electron: electron } = await import("playwright");
-  const contents = join(root, "release/preview", "mac-" + process.arch, "Review Assistant.app/Contents");
+  const build = process.env.REVIEW_PREVIEW_ID ?? "preview";
+  assert.match(build, /^(preview|hc-[0-9a-f]{12})$/);
+  const contents = join(root, "release", build, "mac-" + process.arch, "Review Assistant.app/Contents");
+  assert.equal(readFileSync(join(contents, "Resources/app/runtime/preview"), "utf8").trim(), build === "preview" ? "private" : build);
   const { ELECTRON_RUN_AS_NODE, REVIEW_RUNTIME, ...env } = childEnv;
   const app = await electron.launch({ executablePath: join(contents, "MacOS/Review Assistant"), env, timeout: 30_000 });
   try {
@@ -22,14 +25,16 @@ async function verifyDesktop({ childEnv, work, requests, reply, provider }) {
     ], { cwd: work, env, encoding: "utf8", timeout: 20_000 });
     const id = JSON.parse(output).data.review;
     await page.locator(`[data-review-card="${id}"] [data-card-open]`).click({ timeout: 15_000 });
-    await page.getByRole("button", { name: /Activity for/ }).click({ timeout: 45_000 });
-    const dialog = page.locator("[data-session-activity]");
+    await page.locator("[data-writer-activity]").click({ timeout: 45_000 });
+    await page.locator("[data-activity-session]").first().click({ timeout: 45_000 });
+    const dialog = page.locator("[data-review-activity] [data-session-panel]");
     for (let i = 0; i < 12 && !(await dialog.innerText()).includes(reply); i++) {
       await sleep(500);
       await dialog.getByText("Refresh", { exact: true }).click({ timeout: 15_000 });
     }
     const text = await dialog.innerText();
-    assert(text.includes(reply) && text.includes(provider));
+    assert(text.includes(reply) && text.includes(provider === "codex" ? "Codex" : "Claude"));
+    assert(text.includes(childEnv.REVIEW_MODEL) && text.includes("low effort"));
     assert(requests.some((request) => request.body.includes(id)));
     console.log(provider, "verified packaged writer and reply in Activity");
   } finally {
@@ -53,6 +58,7 @@ export async function verifyHandoff({ env, repo, home, requests, reply }) {
     const reviewHome = join(home, "review " + provider);
     const childEnv = {
       ...env, REVIEW_HOME: reviewHome, REVIEW_RUNTIME: "private", REVIEW_PROVIDER: provider,
+      REVIEW_MODEL: provider === "codex" ? "gpt-6.1-terra" : "claude-sonnet-5-5", REVIEW_EFFORT: "low",
       T3CODE_THREAD_ID: "a1111111-1111-4444-8888-000000000000",
     };
     if (process.argv.includes("--desktop")) {

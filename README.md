@@ -2,7 +2,9 @@
 
 # Review Assistant
 
-This branch includes a [private runtime preview](docs/v2/preview.md). See the [v2 design](docs/v2/README.md) and [delivery checklist](docs/v2/delivery.md) for what works and what remains. The original external workflow is described below.
+This branch includes a [private runtime preview](docs/v2/preview.md). See the [v2 design](docs/v2/README.md) and [delivery checklist](docs/v2/delivery.md) for what works and what remains. The private app uses its own Codex and Claude sessions. Try the Apple Silicon build with the [example walkthrough](docs/v2/preview.md#try-the-example). Build from source with `REVIEW_RUNTIME=private npm start` after [installing the runtime](docs/v2/preview.md#build-and-check-from-source).
+
+## Original external workflow
 
 A local Electron app that keeps a code review current. A review is a guide to everything on one branch (the tip) that is not yet on another (the base): chapters of items, each one behaviour or decision you can say yes or no to. An agent in a T3 Code thread writes the items through the `review` CLI, and that thread is the review's author. You approve an item, or comment on it, and the changes you ask for go back to the author, as you'd hand a pull request's review back to the one who wrote it. You can also select words on an item's page and dive deeper. A T3 thread of its own answers that one question, and the answer lands under the section you selected in.
 
