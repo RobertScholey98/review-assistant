@@ -1,4 +1,4 @@
-import { CircleAlert, Clock, ListChecks, RotateCw, Send, X, type LucideIcon } from "lucide-react";
+import { CircleAlert, Clock, History, ListChecks, RotateCw, Send, X, type LucideIcon } from "lucide-react";
 import { useState, type ComponentProps } from "react";
 import { Button } from "@/components/ui/button";
 import { Count } from "@/components/ui/count";
@@ -11,9 +11,10 @@ import { retryBlocked, roundGroups, roundsLook, underwayLine, underwayRounds, un
 import { useBusy, useSay } from "./hooks";
 import { TONE_TEXT, type Tone } from "./status";
 import type { Api } from "./api";
-import { needsInput, pendingEntries, writeBlocked } from "./progress/model";
+import { needsInput, pendingEntries, writeBlocked, type Target } from "./progress/model";
 import { progressLabel } from "./progress/labels";
-import { workTitle } from "./progress/work";
+import { pendingNow } from "./progress/session";
+import { requestOutcome, workTitle } from "./progress/work";
 import { checkBatch, useBatch } from "./progress/useBatch";
 import type { Act } from "./Threads";
 
@@ -46,24 +47,27 @@ export function RetryButton({ name, blocked = null, retry, ...props }: { name: s
 }
 
 /** One chain of a round: the start of the request, which opens the chain on its item, and for the open round, Take out. */
-function RoundRow({ row, onOpen, onTakeOut, requests = 1 }: { row: RoundChain; requests?: number; onOpen: (() => void) | null; onTakeOut?: () => Promise<unknown> }) {
+function RoundRow({ row, onOpen, onTakeOut, outcome, requests = 1 }: { row: RoundChain; outcome?: string; requests?: number; onOpen: (() => void) | null; onTakeOut?: () => Promise<unknown> }) {
   const [busy, run] = useBusy();
+  const words = outcome ? <span className="grid min-w-0 gap-0.5">
+    <Truncate data-round-words>{row.words}</Truncate><span className="text-xs font-normal text-fg-muted">{outcome}</span>
+  </span> : <Truncate>{row.words}</Truncate>;
   const withdraw = requests > 1 ? "Take all " + requests + " pending requests in this conversation out of the round" : undefined;
   return (
     <li className="flex min-w-0 items-center gap-1" data-round-row={row.chain} data-chain-state={row.state}>
       {onOpen === null ? (
-        <span className="flex min-w-0 flex-1 px-2 py-1 text-fg-muted" data-round-words>
-          <Truncate>{row.words}</Truncate>
+        <span className="flex min-w-0 flex-1 px-2 py-1 text-fg-muted" data-round-words={outcome ? undefined : true}>
+          {words}
         </span>
       ) : (
-        <Button variant="ghost" size="choice" className="min-w-0 flex-1" onClick={onOpen} data-round-open data-round-words>
-          <Truncate>{row.words}</Truncate>
+        <Button variant="ghost" size="choice" className="min-w-0 flex-1" onClick={onOpen} data-round-open data-round-words={outcome ? undefined : true}>
+          {words}
         </Button>
       )}
       {onTakeOut !== undefined && (
         <Hint label={withdraw ?? "Take out of the round. Its words stay as a comment"} side="left">
-          <Button variant="ghost" size="icon-xs" aria-label={withdraw ?? `Take "${row.words}" out of the round`} disabled={busy} onClick={() => void run(onTakeOut)} data-round-take-out>
-            <X aria-hidden />
+          <Button variant="ghost" size={withdraw ? "xs" : "icon-xs"} aria-label={withdraw ?? `Take "${row.words}" out of the round`} disabled={busy} onClick={() => void run(onTakeOut)} data-round-take-out>
+            <X aria-hidden />{withdraw && "Take out all " + requests}
           </Button>
         </Hint>
       )}
@@ -71,12 +75,13 @@ function RoundRow({ row, onOpen, onTakeOut, requests = 1 }: { row: RoundChain; r
   );
 }
 
-/**
- * The header's way to send the user's requests: a dropdown of the open round's chains and the rounds underway of every
- * kind, then Send changes, which sends the open round to the review's author. It is the last control before the
- * window's buttons.
- */
-export function RoundsControls({ review, act, onChain, api, onRefresh }: { review: ReviewView; act: Act; api?: Api; onRefresh?: () => void; onChain: (item: ItemId | null, chain: ChainN) => void }) {
+/** In a private workspace the idle send slot opens Activity. The menu stays
+ * available for inspecting the exact pending batch and each round underway. */
+export function RoundsControls({ review, act, onChain, api, onRefresh, onActivity }: {
+  review: ReviewView; act: Act; api?: Api; onRefresh?: () => void;
+  onActivity?: (target?: Target) => void;
+  onChain: (item: ItemId | null, chain: ChainN) => void;
+}) {
   const [open, setOpen] = useState(false);
   const [problem, setProblem] = useState("");
   const { busy: sending, blocked, send: run } = useBatch(review);
@@ -85,12 +90,17 @@ export function RoundsControls({ review, act, onChain, api, onRefresh }: { revie
   const settled = review.review.settledAt !== null;
   const pending = review.privateRuntime ? pendingEntries(review) : rounds.open;
   const requests = pending.length;
+  const activity = review.privateRuntime && onActivity ? (target?: Target) => {
+    setOpen(false);
+    onActivity(target);
+  } : undefined;
   const counts = new Map<ChainN, number>();
   for (const row of pending) counts.set(row.chain, (counts.get(row.chain) ?? 0) + 1);
   const labelRow = (row: RoundChain) => review.privateRuntime ? { ...row, words: progressLabel(review, row.words) } : row;
   const underway = underwayRounds(review);
   const look = roundsLook(underway, settled);
   const needsReview = !settled && review.coordination?.assignments.some((a) => needsInput(a, review.coordination?.writers[a.id]));
+  const waiting = review.sessions?.some(s => pendingNow(s) > 0);
   const glyph = TRIGGER_LOOK[needsReview ? "retry" : look.kind];
   /** A row opens its chain on its item, or on the overview for a chain about the whole review. A removed item's chain has no page. */
   const opener = (row: RoundChain) => {
@@ -143,6 +153,9 @@ export function RoundsControls({ review, act, onChain, api, onRefresh }: { revie
             ? review.ownership === "peer" ? "Feedback stays private. Copy it from Messages when ready."
               : "Send these requests together. The writer can commit fixes locally. Later requests stay pending."
             : "Send changes sends these to the review's author as one round."} />
+          {activity && <Button variant="ghost" size="choice" onClick={() => activity()} data-rounds-activity>
+            <History aria-hidden />Open Activity
+          </Button>}
           {problem && <p role="alert" className="text-warning wrap-anywhere">{progressLabel(review, problem)}</p>}
           {review.privateRuntime && !!requests && blocked && <p className="text-warning wrap-anywhere">{blocked}</p>}
           {requests === 0 && underway.length === 0 && (
@@ -150,17 +163,17 @@ export function RoundsControls({ review, act, onChain, api, onRefresh }: { revie
               {review.privateRuntime ? "Choose Comment on an item, describe the change and select Add to pending. You can send related requests together." : "Nothing is requested yet. Select words on an item, press Comment, and confirm with Request change. Each request waits here until you send it."}
             </p>
           )}
-          {roundGroups(rounds.open).map((group) => (
+          {roundGroups(pending).map((group) => (
             <section key={group.key} className="grid min-w-0 gap-1" data-round-group={group.key}>
               <h3 className="flex min-w-0 text-xs font-semibold text-fg-muted" data-round-group-title>
                 <Truncate>{review.privateRuntime ? progressLabel(review, group.title) : group.title}</Truncate>
               </h3>
               <ul className="grid min-w-0 gap-0.5">
-                {group.chains.map((row) => {
+                {group.chains.map((row, index) => {
                   const count = counts.get(row.chain) ?? 1;
-                  const label = labelRow(row);
-                  return <RoundRow key={row.chain} requests={count} row={count === 1 ? label : { ...label, words: count + " requests · " + label.words }}
-                    onOpen={opener(row)} onTakeOut={settled ? undefined : () => act({ kind: "withdraw_chain", chain: row.chain })} />;
+                  const last = group.chains[index + 1]?.chain !== row.chain;
+                  return <RoundRow key={row.chain + "/" + index} requests={count} row={row}
+                    onOpen={opener(row)} onTakeOut={settled || !last ? undefined : () => act({ kind: "withdraw_chain", chain: row.chain })} />;
                 })}
               </ul>
             </section>
@@ -171,7 +184,7 @@ export function RoundsControls({ review, act, onChain, api, onRefresh }: { revie
               {underway.map((round) => {
                 const groups = review.coordination?.assignments.filter((a) => a.round === round.n) ?? [];
                 const active = groups.filter((a) => !["cancelled", "done"].includes(a.state));
-                const summary = [...new Set(active.map((a) => workTitle(review, a)))].join(" · ");
+                const summary = [...new Set((active.length ? active : groups).map((a) => workTitle(review, a)))].join(" · ");
                 return (
                   <div key={round.n} tabIndex={-1} className="grid min-w-0 gap-1 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" data-underway-round={round.n} data-round-kind={round.kind} data-round-status={round.status.kind}>
                     <div className="flex min-w-0 items-center gap-2">
@@ -198,9 +211,14 @@ export function RoundsControls({ review, act, onChain, api, onRefresh }: { revie
                         />
                       )}
                     </div>
-                    {!!groups.length && <p className="text-xs text-fg-muted" data-round-next>
+                    {!!groups.length && (activity ? <div className="grid min-w-0 gap-1" data-round-next>
+                      {groups.map(a => <Button key={a.id} variant="ghost" size="choice" data-round-work={a.id}
+                        onClick={() => activity({ kind: "assignment", id: a.id })}>
+                        <History aria-hidden />{groups.length === 1 ? "View work" : workTitle(review, a)} · {a.requests.length} {a.requests.length === 1 ? "request" : "requests"}
+                      </Button>)}
+                    </div> : <p className="text-xs text-fg-muted" data-round-next>
                       Open Status → Activity to inspect each request group and resume unfinished work.
-                    </p>}
+                    </p>)}
                     {!groups.length && round.status.kind === "unsent" && (
                       <p className="text-xs text-danger wrap-anywhere" data-underway-reason>
                         {review.privateRuntime ? progressLabel(review, round.status.error) : round.status.error}
@@ -208,9 +226,11 @@ export function RoundsControls({ review, act, onChain, api, onRefresh }: { revie
                     )}
                     {round.chains.length > 0 && (
                       <ul className="grid min-w-0 gap-0.5">
-                        {round.chains.map((row) => (
-                          <RoundRow key={row.chain} row={labelRow(row)} onOpen={opener(row)} />
-                        ))}
+                        {round.chains.map((row) => {
+                          const entries = groups.flatMap(a => a.requests.filter(r => r.review === review.review.id && r.chain === row.chain));
+                          return entries.length ? entries.map(r => <RoundRow key={r.chain + "/" + r.seq} row={{ ...row, words: r.text }}
+                            outcome={r.outcome ? requestOutcome(r) : undefined} onOpen={opener(row)} />) : <RoundRow key={row.chain} row={labelRow(row)} onOpen={opener(row)} />;
+                        })}
                       </ul>
                     )}
                   </div>
@@ -220,7 +240,12 @@ export function RoundsControls({ review, act, onChain, api, onRefresh }: { revie
           )}
         </PopoverContent>
       </Popover>
-      {blocked === null ? (
+      {activity && !requests ? (
+        <Button variant="ghost" onClick={() => activity()} data-activity-open>
+          {waiting ? <><CircleAlert className="text-warning" aria-hidden /><span className="sr-only">Input needed in </span></> : <History aria-hidden />}
+          Activity
+        </Button>
+      ) : blocked === null ? (
         <Button variant="accent" disabled={sending} onClick={() => void send()} data-send-changes>
           {label}
         </Button>

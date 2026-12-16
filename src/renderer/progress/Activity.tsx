@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { FileClock, SlidersHorizontal } from "lucide-react";
+import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import type { CoordinationAction } from "../../core/coordination/types";
 import type { ReviewSession, ReviewView } from "../../core/types";
@@ -9,13 +10,14 @@ import { Assignment } from "./Assignment";
 import { CheckoutStatus } from "./Checkout";
 import { mayRelease, needsInput, sessionsOf, type Target } from "./model";
 import { agentLabel, progressLabel, roles, sessionStatus, sessionTitle } from "./labels";
-import { workSummary, workTitle } from "./work";
+import { pendingNow } from "./session";
+import { matchesWork, workSummary, workTitle } from "./work";
 
 function firstTarget(review: ReviewView): Target {
   const first = sessionsOf(review)[0];
   const assignments = review.coordination?.assignments ?? [];
   const urgent = assignments.find((a) => needsInput(a, review.coordination?.writers[a.id]));
-  if (first?.pending) return { kind: "session", key: first.key };
+  if (first && pendingNow(first)) return { kind: "session", key: first.key };
   const release = review.coordination?.leases.find((l) => mayRelease(review, l));
   if (release) return { kind: "release", operation: release.holder.id };
   if (urgent) return { kind: "assignment", id: urgent.id };
@@ -30,18 +32,21 @@ function Origin({ progress: p, session }: { progress: Progress; session: ReviewS
   const scope = p.review.threads.find((t) => t.n === session.thread)?.scope;
   const item = anchor && anchor.kind !== "review" ? anchor.item : scope?.kind === "item" ? scope.item : undefined;
   const assignment = session.thread == null ? undefined : p.review.coordination?.assignments.findLast((a) => a.attempts.some((t) => t.thread === session.thread));
+  const lease = p.review.attention?.find(e => e.target?.kind === "release" && e.target.sessionKey === session.key)?.target;
   return <div className="flex flex-wrap gap-1">
-    {session.status === "unknown" && <p className="w-full text-warning">{session.role === "question"
+    {session.status === "unknown" && session.last?.state !== "finished" && <p className="w-full text-warning">{session.role === "question"
       ? "The answer couldn’t be retrieved. Check recent messages and the conversation before asking again."
       : "The run’s outcome is unconfirmed. Refresh to check before retrying."}</p>}
-    {session.status === "unreachable" && <p className="w-full text-warning">Connection lost. Refresh to reconnect. The run may still be active.</p>}
+    {lease?.kind === "release" && <Button size="choice" onClick={() => p.activity({ kind: "release", operation: lease.operation })}>
+      Check whether this checkout can be released
+    </Button>}
     {session.chain !== undefined && <Button variant="ghost" size="xs" onClick={() => p.chain(session.chain!)}>Open conversation</Button>}
     {doc && p.learn && <Button variant="ghost" size="xs" onClick={() => p.learn?.(doc.n)}>Open Learn document</Button>}
     {anchor?.kind === "review" && <Button variant="ghost" size="xs" onClick={p.overview}>Open overview</Button>}
     {item && <Button variant="ghost" size="xs" onClick={() => p.item(item)}>Open item</Button>}
     {assignment && <Button size="choice" onClick={() => p.activity({ kind: "assignment", id: assignment.id })} data-session-work>
-      <span className="min-w-0 wrap-anywhere">{session.pending ? "Open requested work" : workTitle(p.review, assignment)}
-        <span className="block text-xs font-normal text-fg-muted">{assignment.state === "working" && !session.pending
+      <span className="min-w-0 wrap-anywhere">{pendingNow(session) ? "Open requested work" : workTitle(p.review, assignment)}
+        <span className="block text-xs font-normal text-fg-muted">{assignment.state === "working" && !pendingNow(session)
           ? "After the run ends, Review Assistant checks commits and replies before releasing the checkout. Open work to check again."
           : "Review requests, changes and next steps"}</span>
       </span>
@@ -49,7 +54,7 @@ function Origin({ progress: p, session }: { progress: Progress; session: ReviewS
   </div>;
 }
 
-export function Activity({ progress: p, selected, turn }: { progress: Progress; selected?: Target; turn: number }) {
+export function Activity({ progress: p, selected, turn, refreshView }: { progress: Progress; selected?: Target; turn: number; refreshView?: () => void }) {
   const { review, api } = p;
   const [initial] = useState(() => firstTarget(review));
   const target = selected ?? initial;
@@ -59,6 +64,13 @@ export function Activity({ progress: p, selected, turn }: { progress: Progress; 
   const assignments = review.coordination?.assignments.toReversed() ?? [];
   const session = target.kind === "session" ? sessions.find((s) => s.key === target.key) : undefined;
   const assignment = target.kind === "assignment" ? assignments.find((a) => a.id === target.id) : undefined;
+  const [unavailable, setUnavailable] = useState<string>();
+  const [query, setQuery] = useState("");
+  const [workOnly, setWorkOnly] = useState(false);
+  const filter = query.trim().toLowerCase();
+  const visibleSessions = workOnly ? [] : sessions.filter(s => !filter ||
+    [sessionTitle(review, s), sessionStatus(s), roles[s.role], s.agent?.model, s.last?.run?.id].some(v => v?.toLowerCase().includes(filter)));
+  const visibleWork = assignments.filter(a => matchesWork(review, a, filter));
   const nav = useRef<HTMLElement>(null);
   const details = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
@@ -69,7 +81,11 @@ export function Activity({ progress: p, selected, turn }: { progress: Progress; 
   const activeKey = useRef(key);
   useLayoutEffect(() => {
     activeKey.current = key;
-    const current = nav.current?.querySelector<HTMLElement>('[aria-pressed="true"]');
+    const current = nav.current?.querySelector<HTMLElement>('[data-activity-list] [aria-pressed="true"]');
+    if (!current) {
+      setQuery("");
+      setWorkOnly(false);
+    }
     current?.scrollIntoView({ block: "nearest" });
     if (document.activeElement === document.body || nav.current?.contains(document.activeElement)) details.current?.focus();
     setError("");
@@ -109,7 +125,7 @@ export function Activity({ progress: p, selected, turn }: { progress: Progress; 
       </div>}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col @pair:flex-row">
         <nav ref={nav} aria-label="Review activity" onKeyDown={(e) => {
-          const rows = Array.from(e.currentTarget.querySelectorAll("button"));
+          const rows = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>("[data-activity-list] button"));
           const index = rows.indexOf(e.target as HTMLButtonElement);
           if (index < 0) return;
           const next = e.key === "Home" ? 0 : e.key === "End" ? rows.length - 1 :
@@ -121,38 +137,46 @@ export function Activity({ progress: p, selected, turn }: { progress: Progress; 
             e.preventDefault();
             details.current?.focus();
           }
-        }} className="flex min-h-0 max-h-meter min-w-0 shrink-0 flex-col gap-1 overflow-auto border-b border-border bg-app p-2 @pair:max-h-none @pair:w-1/3 @pair:max-w-inspector @pair:border-r @pair:border-b-0">
-          <Button variant="ghost" size="choice" aria-pressed={target.kind === "journal"} data-open-journal
-            onClick={() => p.activity({ kind: "journal" })}><FileClock aria-hidden />Change journal</Button>
-          {releases.map((lease) => <Button key={lease.holder.id} variant="ghost" size="choice" aria-pressed={release === lease}
-            data-activity-release={lease.holder.id} onClick={() => p.activity({ kind: "release", operation: lease.holder.id })}>
-            <span className="min-w-0 text-warning wrap-anywhere">Check session
-              <code className="block text-xs text-fg-muted">{lease.checkout}</code>
-            </span>
-          </Button>)}
-          {!!sessions.length && <h3 className="px-2 pt-3 text-xs font-semibold text-fg-muted">Sessions · {sessions.length}</h3>}
-          {sessions.map((s) => (
-            <Button key={s.key} variant="ghost" size="choice" aria-pressed={session?.key === s.key}
-              onClick={() => p.activity({ kind: "session", key: s.key })} data-activity-session={s.key}>
-              <span className="grid min-w-0 gap-0.5 wrap-anywhere">
-                <span className="line-clamp-2">{sessionTitle(review, s)}</span>
-                <span className={s.pending || s.error || s.status === "unknown" || s.status === "unreachable" ? "text-xs text-warning" : "text-xs font-normal text-fg-muted"}>
-                  {roles[s.role]} · {sessionStatus(s)}
+        }} className="flex min-h-0 max-h-meter min-w-0 shrink-0 flex-col border-b border-border bg-app @pair:max-h-none @pair:w-1/3 @pair:max-w-inspector @pair:border-r @pair:border-b-0">
+          {(assignments.length > 0 || sessions.length > 5) && <div className="flex min-w-0 items-center gap-1 p-2 pb-1">
+            <Input type="search" placeholder={workOnly ? "Filter work" : "Filter activity"} aria-label="Filter sessions and work" value={query}
+              onChange={e => setQuery(e.target.value)} data-activity-filter />
+            {!!assignments.length && <Button size="xs" aria-label="Show requested work only" aria-pressed={workOnly} onClick={() => setWorkOnly(!workOnly)}>Work</Button>}
+          </div>}
+          <div className="flex min-h-0 flex-col gap-1 overflow-auto p-2" data-activity-list>
+            <Button variant="ghost" size="choice" aria-pressed={target.kind === "journal"} data-open-journal
+              onClick={() => p.activity({ kind: "journal" })}><FileClock aria-hidden />Change journal</Button>
+            {releases.map((lease) => <Button key={lease.holder.id} variant="ghost" size="choice" aria-pressed={release === lease}
+              data-activity-release={lease.holder.id} onClick={() => p.activity({ kind: "release", operation: lease.holder.id })}>
+              <span className="min-w-0 text-warning wrap-anywhere">Check session
+                <code className="block text-xs text-fg-muted">{lease.checkout}</code>
+              </span>
+            </Button>)}
+            {!visibleSessions.length && !visibleWork.length && filter && <p role="status" className="px-2 text-xs text-fg-muted">No matches</p>}
+            {!!visibleSessions.length && <h3 className="px-2 pt-3 text-xs font-semibold text-fg-muted">Sessions · {visibleSessions.length}</h3>}
+            {visibleSessions.map((s) => (
+              <Button key={s.key} variant="ghost" size="choice" aria-pressed={session?.key === s.key}
+                onClick={() => p.activity({ kind: "session", key: s.key })} data-activity-session={s.key}>
+                <span className="grid min-w-0 gap-0.5 wrap-anywhere">
+                  <span className="line-clamp-2">{sessionTitle(review, s)}</span>
+                  <span className={pendingNow(s) || (s.last ? s.last.state === "unconfirmed" : s.error || s.status === "unknown" || s.status === "unreachable") ? "text-xs text-warning" : "text-xs font-normal text-fg-muted"}>
+                    {roles[s.role]} · {unavailable === s.key && pendingNow(s) ? "Input unconfirmed" : sessionStatus(s)}
+                  </span>
                 </span>
+              </Button>
+            ))}
+            {!sessions.length && !workOnly && review.privateRuntime && <p className="px-2 py-1 text-xs text-fg-muted">No sessions yet.</p>}
+            {!!visibleWork.length && <h3 className="px-2 pt-3 text-xs font-semibold text-fg-muted">Requested work · {visibleWork.length}</h3>}
+            {visibleWork.map((a) => <Button key={a.id} variant="ghost" size="choice" aria-pressed={assignment?.id === a.id}
+              onClick={() => p.activity({ kind: "assignment", id: a.id })} data-activity-assignment={a.id}>
+              <span className="grid min-w-0 gap-0.5 wrap-anywhere">
+                <span className={needsInput(a, review.coordination?.writers[a.id]) ? "text-warning" : undefined}>
+                  {workTitle(review, a)}
+                </span>
+                <span className="line-clamp-2 text-xs font-normal text-fg-muted">Round {a.round} · {workSummary(review, a)}</span>
               </span>
-            </Button>
-          ))}
-          {!sessions.length && review.privateRuntime && <p className="px-2 py-1 text-xs text-fg-muted">No sessions yet.</p>}
-          {!!assignments.length && <h3 className="px-2 pt-3 text-xs font-semibold text-fg-muted">Requested work · {assignments.length}</h3>}
-          {assignments.map((a) => <Button key={a.id} variant="ghost" size="choice" aria-pressed={assignment?.id === a.id}
-            onClick={() => p.activity({ kind: "assignment", id: a.id })} data-activity-assignment={a.id}>
-            <span className="grid min-w-0 gap-0.5 wrap-anywhere">
-              <span className={needsInput(a, review.coordination?.writers[a.id]) ? "text-warning" : undefined}>
-                {workTitle(review, a)}
-              </span>
-              <span className="line-clamp-2 text-xs font-normal text-fg-muted">{workSummary(review, a)}</span>
-            </span>
-          </Button>)}
+            </Button>)}
+          </div>
         </nav>
         <div ref={details} key={key} role="region" className="min-h-0 min-w-0 flex-1 overflow-auto p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring" tabIndex={0} aria-label="Activity details">
           {error && <p role="alert" className="mb-3 text-danger wrap-anywhere">{error}</p>}
@@ -166,9 +190,14 @@ export function Activity({ progress: p, selected, turn }: { progress: Progress; 
           ) : assignment ?
             <Assignment progress={p} assignment={assignment} sessions={sessions} busy={busy} submit={submit} /> :
             session && api ? <>
-              {session.error && <p className="mb-2 text-warning wrap-anywhere">{progressLabel(review, session.error)}</p>}
-              <SessionPanel requested={session.agent} title={sessionTitle(review, session)} roleName={roles[session.role]} privateRuntime={review.privateRuntime} api={api} review={review.review.id} target={session.thread ?? session.key}
-                stamp={JSON.stringify([turn, session.at, session.status, session.pending])}
+              {session.error && !session.last && <p className="mb-2 text-warning wrap-anywhere">{progressLabel(review, session.error)}</p>}
+              <SessionPanel last={session.last} requested={session.agent} title={sessionTitle(review, session)} roleName={roles[session.role]} privateRuntime={review.privateRuntime} api={api} review={review.review.id} target={session.thread ?? session.key}
+                stamp={JSON.stringify([turn, session.at, session.status, session.pending, session.last?.connection, session.last?.activity, session.last?.state, session.last?.run?.id, session.last?.run?.status, session.last?.pending])}
+                onRead={(ok) => {
+                  setUnavailable(ok ? undefined : session.key);
+                  // Connection-only changes need a view read, not another activity refresh.
+                  if (session.last && (!ok || session.last.connection !== "connected")) refreshView?.();
+                }}
                 onRefresh={p.refresh} origin={<Origin progress={p} session={session} />} />
             </> : <p role="status">This activity is unavailable. Refresh to check again.</p>}
         </div>

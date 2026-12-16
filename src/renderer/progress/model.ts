@@ -2,6 +2,7 @@ import type { SessionControl, SessionQuestion } from "../../core/bridge/session"
 import type { AssignmentView, Lease, WriterReading } from "../../core/coordination/types";
 import type { FileView, ReviewSession, ReviewView, RoundChain, ThreadN, WorkspaceMark } from "../../core/types";
 import { progressLabel } from "./labels";
+import { pendingNow } from "./session";
 import { sendBlocked } from "../chainPage";
 
 export type Target = { kind: "assignment"; id: number } | { kind: "session"; key: string } | { kind: "release"; operation: number } | { kind: "journal" };
@@ -16,7 +17,7 @@ export function sessionsOf(review: ReviewView): ReviewSession[] {
       status: thread.phase.kind, pending: 0, at: "",
     });
   }
-  return list.sort((a, b) => Number(b.pending > 0) - Number(a.pending > 0) || b.at.localeCompare(a.at));
+  return list.sort((a, b) => Number(pendingNow(b) > 0) - Number(pendingNow(a) > 0) || b.at.localeCompare(a.at));
 }
 
 export function forThread(sessions: ReviewSession[], thread?: ThreadN | null): Target | undefined {

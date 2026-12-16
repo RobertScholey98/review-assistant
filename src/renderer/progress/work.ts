@@ -1,6 +1,7 @@
-import { requestKey, type AssignmentView, type CoordinationAction, type Hold, type Recovery, type RequestRef } from "../../core/coordination/types";
+import { requestKey, type AssignmentView, type CoordinatedRequest, type CoordinationAction, type Outcome, type Hold, type Recovery, type RequestRef } from "../../core/coordination/types";
 import type { ReviewView } from "../../core/types";
-import { progressLabel } from "./labels";
+import { appearsActive } from "./session";
+import { progressLabel, workSubject } from "./labels";
 
 function recoveryFor(review: ReviewView, a: AssignmentView) {
   return review.coordination?.recovery?.[a.id];
@@ -14,9 +15,11 @@ export function workTitle(review: ReviewView, a: AssignmentView) {
     case "preparing": return "Checking the checkout";
     case "dispatching": return "Contacting the writer";
     case "working": {
-      if (writer === "blocked") return "Writer needs a response";
       const thread = a.attempts.at(-1)?.thread;
-      const status = thread == null ? undefined : review.sessions?.find((s) => s.thread === thread)?.status;
+      const session = thread == null ? undefined : review.sessions?.find((s) => s.thread === thread);
+      if (session?.last?.state === "finished") return "Checking the writer’s result";
+      if (writer === "blocked") return "Writer needs a response";
+      const status = session?.status;
       if (writer === "idle" || (status && ["idle", "completed", "interrupted", "failed", "cancelled", "stopped"].includes(status)))
         return "Checking the writer’s result";
       if (writer === "unreachable" || writer === "gone") return "Checking the writer’s status";
@@ -34,7 +37,10 @@ export function workTitle(review: ReviewView, a: AssignmentView) {
       if (recovery?.retry === "reply_and_send") return "Partly committed · work remains";
       return recovery?.work.length ? "Writer stopped · work remains" : "Check the writer’s result";
     case "done":
+      if (a.requests.some((r) => r.outcome === "asked" || r.claim === "question")) return "Writer asked a question";
       if (a.requests.some((r) => r.recovered)) return "Reply recovered";
+      if (a.requests.some((r) => r.outcome === "acknowledged")) return "Acknowledged";
+      if (a.requests.length && a.requests.every((r) => r.outcome === "unchanged")) return "No change reported";
       return a.requests.length && a.requests.every((r) => r.outcome === "superseded") ? "Set aside" : "Finished";
     case "cancelled": return "Cancelled";
   }
@@ -44,7 +50,7 @@ export function workSummary(review: ReviewView, a: AssignmentView) {
   const open = recoveryFor(review, a);
   const request = open?.work[0] ?? open?.replies[0];
   const first = request && a.requests.find((r) => requestKey(r) === requestKey(request));
-  return progressLabel(review, (first ?? a.requests[0])?.text ?? a.grouping);
+  return progressLabel(review, (first ?? workSubject(a))?.text ?? a.grouping);
 }
 
 export function conflictChoices(review: ReviewView, assignment: AssignmentView, hold: Hold) {
@@ -56,8 +62,42 @@ export function conflictChoices(review: ReviewView, assignment: AssignmentView, 
     const words = text ?? source?.requests.find((r) => requestKey(r) === key)?.text;
     const origin = id !== assignment.review ? "Another review" : source === assignment ? "This group" :
       source ? "Another group · " + workTitle(review, source) : "Another group";
-    return { key, request, origin, words: words && progressLabel(review, words) };
+    return { key, request, origin, words: words && progressLabel(review, words), original: words };
   });
+}
+
+/** A pre-pairs hold was between whole conversations. New holds can even
+ * contradict themselves within one conversation. Use the same edges as the coordinator. */
+export function conflictImpact(hold: Hold, kept: RequestRef) {
+  const key = requestKey(kept);
+  const pairs = hold.detail.pairs;
+  const opposite = pairs?.flatMap(({ a, b }) =>
+    requestKey(a) === key ? [b] : requestKey(b) === key ? [a] : [])
+    ?? hold.detail.requests?.filter(r => r.review !== kept.review || r.chain !== kept.chain) ?? [];
+  const against = new Set(opposite.map(requestKey));
+  const remaining = pairs?.filter(({ a, b }) => !against.has(requestKey(a)) && !against.has(requestKey(b))) ?? [];
+  return { against, remaining };
+}
+
+const outcomes: Record<Outcome, string> = {
+  changed: "Committed locally", unchanged: "No change reported", asked: "Writer asked a question", resolved: "Resolved",
+  superseded: "Set aside", cancelled: "Cancelled", acknowledged: "Acknowledged", committed: "Committed · missing reply",
+  unverified: "Reply reports a change · no matching commit", unanswered: "No reply or commit",
+};
+
+export function requestOutcome(r: CoordinatedRequest) {
+  const result = r.outcome ? outcomes[r.outcome] : r.replySeq != null ? "Reply received · Awaiting checks" : "Outstanding";
+  if (r.recovered) return result + " · Reply recovered by Review Assistant";
+  if (r.claim === "question" && r.outcome !== "asked") return result + " · Writer asked a question";
+  if (r.claim === "none" && r.outcome === "changed") return result + " · Writer reported no change";
+  return result;
+}
+
+export function retryStep(recovery: Recovery | undefined, r: RequestRef) {
+  if (!recovery || recovery.retry === "none") return;
+  const match = (ref: RequestRef) => requestKey(r) === requestKey(ref);
+  if (recovery.replies.some(match)) return "Rebuild reply from commit";
+  if (recovery.work.some(match)) return "Send to writer";
 }
 
 export function retryPlan(review: ReviewView, a: AssignmentView) {
@@ -65,6 +105,7 @@ export function retryPlan(review: ReviewView, a: AssignmentView) {
   if (!recovery) return null;
   const latest = a.attempts.at(-1);
   const writer = review.coordination?.writers[a.id];
+  const session = latest?.thread == null ? undefined : review.sessions?.find(s => s.thread === latest.thread);
   const confirm = recovery.retry === "confirm_first";
   const send = recovery.retry === "send" || recovery.retry === "reply_and_send" || (confirm && recovery.work.length > 0);
   const available = recovery.retry !== "none" && a.hold?.kind !== "conflict" &&
@@ -75,7 +116,7 @@ export function retryPlan(review: ReviewView, a: AssignmentView) {
   else if ((latest?.n ?? null) !== recovery.attempt || (confirm && !latest) || confirm !== (a.state === "unknown") ||
     confirm !== (recovery.writer === "unconfirmed"))
     blocked = "Refresh to check which attempt needs your attention.";
-  else if (writer === "working" || writer === "blocked" || recovery.writer === "active")
+  else if (writer === "working" || writer === "blocked" || recovery.writer === "active" || (confirm && session && appearsActive(session)))
     blocked = "The writer is still active. Open its session to respond or interrupt the run, then check again.";
   else if (send && review.git.kind !== "ok") blocked = progressLabel(review, review.git.reason);
   else if (send && review.tipCheckout === null) blocked = "Check out " + review.review.tip + " before sending more work.";
@@ -105,9 +146,25 @@ export function retryDescription({ replies, work, retry }: Recovery) {
   return parts.join(" ");
 }
 
-export function recoveredResponse(review: ReviewView, request: RequestRef & { recovered: boolean; replySeq: number | null }) {
-  if (!request.recovered || request.review !== review.review.id) return;
+export function requestReply(review: ReviewView, request: RequestRef & { replySeq: number | null }) {
+  if (request.replySeq == null || request.review !== review.review.id) return;
   const chain = [...review.chains, ...review.itemChains].find((c) => c.n === request.chain);
-  const entry = chain?.entries.find((e) => e.kind === "reply" && e.seq === request.replySeq);
-  if (entry) return progressLabel(review, entry.text);
+  const entry = chain?.entries.find((e) => e.kind === "reply" && e.seq === request.replySeq && e.by?.kind !== "ask");
+  return entry?.text;
+}
+
+export function recoveredResponse(review: ReviewView, request: RequestRef & { recovered: boolean; replySeq: number | null }) {
+  const text = request.recovered && requestReply(review, request);
+  if (text) return progressLabel(review, text);
+}
+
+export function matchesRequest(r: CoordinatedRequest, filter: string) {
+  const has = (text: string) => text.toLowerCase().includes(filter);
+  return has(r.text) || has(requestOutcome(r)) || !!r.files?.some(has)
+    || r.commits.some(sha => has(sha) || r.commitFiles?.[sha]?.some(has));
+}
+
+export function matchesWork(review: ReviewView, a: AssignmentView, filter: string) {
+  return !filter || [workTitle(review, a), a.state, "Round " + a.round, a.branch, a.head, a.checkout].some(text => text.toLowerCase().includes(filter))
+    || a.requests.some(r => matchesRequest(r, filter));
 }
