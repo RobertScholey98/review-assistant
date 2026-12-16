@@ -7534,7 +7534,10 @@ describe("private learning and completion through the window", () => {
     const passage = first.document.passages[0]!.id;
     await call({ kind: "ask", text: "How does this apply here?", quotes: [{ passage, quote: "binding", comment: "Clarify this name." }] });
     await respond(JSON.stringify({ edits: [{ op: "replace", passage, with: { text: "The binding b cannot be reassigned after initialisation." } }] }));
-    const second = (await call()).current!;
+    const expanded = await call();
+    const second = expanded.current!;
+    expect(expanded.previous).toEqual(first);
+    expect((await view(ctx, id)).learning?.[0]?.previous).toBeUndefined();
     expect(second.n).toBeGreaterThan(first.n);
     expect(second.replaced).toEqual([passage]);
     await call({ kind: "undo" });
@@ -7542,6 +7545,9 @@ describe("private learning and completion through the window", () => {
     const restored = (await view(after, id)).learning?.[0];
     expect(restored?.revisions).toHaveLength(2);
     expect(restored?.current).toEqual(first);
+    const reopen = await good(ui<import("../src/core/learning/types").LearnView>(after, "POST", endpoint + "/" + learn, { kind: "restore", revision: second.n }));
+    expect(reopen.current).toEqual(second);
+    expect(reopen.previous).toEqual(first);
     await bad(agent(after, "GET", endpoint));
     expect(JSON.stringify(await contextOf(after, id, after.bridge.started[0]!.thread))).not.toMatch(/binding|Clarify this name|my private reminder/);
   });

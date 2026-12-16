@@ -179,7 +179,7 @@ export class Learn {
   /** A document as its dialog draws it, or null when the review has none by that number. `tip` null leaves `stale` unknown. */
   view(review: ReviewSummary, n: LearnN, tip: TipReading | null): LearnView | null {
     const row = this.#row(review.id, n);
-    return row === null ? null : this.#viewOf(review, row, tip);
+    return row === null ? null : this.#viewOf(review, row, tip, true);
   }
 
   /** Every document of a review, by number, to reopen or to link from the words it began with. */
@@ -187,9 +187,10 @@ export class Learn {
     return this.#rows(review.id).map((row) => this.#viewOf(review, row, tip));
   }
 
-  #viewOf(review: ReviewSummary, row: Row, tip: TipReading | null): LearnView {
+  #viewOf(review: ReviewSummary, row: Row, tip: TipReading | null, includePrevious = false): LearnView {
     const revisions = this.#revisions(review.id, row.n);
     const current = revisions.find((revision) => revision.n === row.current) ?? null;
+    const previous = includePrevious && current?.parent != null ? revisions.find(r => r.n === current.parent) : undefined;
     const blobs = tip?.tipBlobs ?? null;
     return {
       n: row.n,
@@ -202,6 +203,7 @@ export class Learn {
         return blocked ? { ...question, state: { kind: "blocked", thread: state.thread } } : question;
       }),
       current,
+      ...(previous && { previous }),
       revisions: revisions.map(({ document: _document, blobs: _blobs, ...revision }) => revision),
       canUndo: current !== null && current.parent !== null,
       // Words copied from a dive whose code had already moved name no commit, so they are behind until they are rebuilt.

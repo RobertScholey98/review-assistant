@@ -204,6 +204,8 @@ export type LearnView = {
   readonly questions: readonly LearnQuestion[];
   /** The version shown now, kept through every failure. Null before the first is written. */
   readonly current: LearnRevision | null;
+  /** The current revision's parent, only when opening a specific document. */
+  readonly previous?: LearnRevision;
   /** Every version, oldest first, without its words. */
   readonly revisions: readonly Omit<LearnRevision, "document" | "blobs">[];
   readonly canUndo: boolean;
