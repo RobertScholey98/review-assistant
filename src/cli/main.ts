@@ -1,9 +1,10 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { HANDOFF_CONTEXT_MAX_BYTES, type HandoffResult } from "../core/handoff";
 import { readArtifact } from "../core/importArtifact";
 import { installedExecutable } from "../core/installedApp";
 import { logFile, reviewHome, readApi, type ApiInfo } from "../server/appData";
@@ -47,6 +48,7 @@ const EXIT = { ok: 0, rejected: 1, usage: 2, unavailable: 3 } as const;
 
 const USAGE = `usage:
   review new      --title <t> --base <ref> --tip <ref> [--thread <id>] [--project <path>]
+  review handoff  --title <t> --base <ref> --tip <ref> [--project <path>] [--context-file <file|->]
   review list     [--project <path>]
   review context  <review> [--item <id>] [--thread <id>]
   review pull     <review> [--item <id>]... [--out <dir>]
@@ -58,7 +60,8 @@ const USAGE = `usage:
   review reply    <review> <chain> [--thread <id>] -- <text>
   review import   <guide.html> --project <path> [--base <ref>] [--tip <ref>] [--title <t>] [--verdicts <file.json>] [--allow-missing-images]
 Every command takes --json. --thread defaults to $T3CODE_THREAD_ID; --out and --from default to .review/<review>;
---project defaults to this folder. review dive's --from names one file and has no default.`;
+--project defaults to this folder. review dive's --from names one file and has no default.
+review handoff starts a new T3 thread to write the review, whatever thread runs it. --context-file - reads stdin.`;
 
 type Output = { readonly result: Result<unknown>; readonly lines: readonly string[]; readonly exit?: number };
 
@@ -94,7 +97,8 @@ function launch(home: string): void {
   const headless = process.env.REVIEW_APP === "headless";
   const [command, args] = headless ? [process.execPath, ["--disable-warning=ExperimentalWarning", join(root, "dist", "server", "headless.js")]] : app(root);
   // An agent running inside an Electron host such as T3 can inherit this, which would make electron run as plain node.
-  const { ELECTRON_RUN_AS_NODE: _, ...env } = process.env;
+  // The app outlives the thread that launched it and starts threads of its own, so it must not pass for that thread.
+  const { ELECTRON_RUN_AS_NODE: _, T3CODE_THREAD_ID: __, ...env } = process.env;
   // stdout carries the UI URL with its token, which must never reach disk; only stderr is logged.
   spawn(command, args, { detached: true, stdio: ["ignore", "ignore", log], windowsHide: headless, env }).unref();
   closeSync(log);
@@ -376,6 +380,23 @@ function withoutImages(itemJson: string, missing: ReadonlySet<string>): string {
   return JSON.stringify(item, null, 2) + "\n";
 }
 
+/** What `--context-file` names, or stdin for `-`. It stops reading once the text is over the limit. */
+async function readContext(file: string): Promise<string | Failure> {
+  const from = file === "-" ? "stdin" : resolve(file);
+  const chunks: Buffer[] = [];
+  let size = 0;
+  try {
+    for await (const chunk of file === "-" ? process.stdin : createReadStream(from)) {
+      chunks.push(chunk as Buffer);
+      size += (chunk as Buffer).length;
+      if (size > HANDOFF_CONTEXT_MAX_BYTES) return usage(`${from} holds more than ${HANDOFF_CONTEXT_MAX_BYTES} bytes; a handoff's context is a summary of the change`);
+    }
+    return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
+  } catch (e) {
+    return usage(`couldn't read the context from ${from} as UTF-8 text: ${(e as Error).message}`);
+  }
+}
+
 const COMMANDS: Record<string, Command> = {
   new: {
     options: { title: { type: "string" }, base: { type: "string" }, tip: { type: "string" }, project: { type: "string" }, ...threadOption },
@@ -391,6 +412,25 @@ const COMMANDS: Record<string, Command> = {
       return {
         result,
         lines: [review.id, `created "${review.title}": ${review.tip} against ${review.base}${result.data.thread === null ? "" : `, with this thread as thread ${result.data.thread}`}`, `next: review context ${review.id}`],
+      };
+    },
+  },
+  handoff: {
+    // It takes no --thread and never reads $T3CODE_THREAD_ID: the author is a new thread, not the caller's.
+    options: { title: { type: "string" }, base: { type: "string" }, tip: { type: "string" }, project: { type: "string" }, "context-file": { type: "string" } },
+    positionals: { names: "", min: 0, max: 0 },
+    async run({ flags }) {
+      const [title, base, tip] = [str(flags, "title"), str(flags, "base"), str(flags, "tip")];
+      if (title === undefined || title.trim() === "" || base === undefined || tip === undefined) return failed(usage("review handoff needs --title <t>, --base <ref> and --tip <ref>"));
+      const file = str(flags, "context-file");
+      const context = file === undefined ? "" : await readContext(file);
+      if (isFailure(context)) return failed(context);
+      const result = await call<HandoffResult>("POST", "/v1/agent/handoff", { title, base, tip, path: projectDir(flags), context });
+      return {
+        result,
+        lines: result.ok
+          ? [result.data.review, `handed off "${title.trim()}": ${tip} against ${base}`, "A new T3 thread is starting to write it. The user follows it in Review Assistant, and this thread has nothing more to do."]
+          : [],
       };
     },
   },

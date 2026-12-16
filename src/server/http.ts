@@ -1,9 +1,11 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { isAbsolute } from "node:path";
 import { z } from "zod";
 import type { AppAbout, SkillHost } from "../core/about";
 import type { AppUpdates } from "../core/appUpdate";
+import { handoffMessage } from "../core/handoff";
 import { packageRoot } from "../core/packageRoot";
 import type { OpenEditor } from "./editor";
 import { zBranded } from "../core/parse";
@@ -72,6 +74,17 @@ const callingThread = threadId.nullable().default(null);
 const wireFiles = z.record(z.string(), z.union([z.strictObject({ text: z.string() }), z.strictObject({ blob: blobHash })]));
 
 const newReviewBody = z.strictObject({ title: z.string(), base: z.string(), tip: z.string(), thread: callingThread, path: z.string().trim().min(1) });
+/**
+ * A handoff names no thread and gives no instructions, so a caller can't make itself the author or word the start. An
+ * unknown field is refused, and the context reaches the author only as quoted claims.
+ */
+const handoffBody = z.strictObject({
+  path: z.string().trim().refine(isAbsolute, "must be an absolute path"),
+  title: z.string(),
+  base: z.string(),
+  tip: z.string(),
+  context: z.string().default(""),
+});
 const commitBody = z.strictObject({ thread: callingThread, files: wireFiles, note: z.string().nullable().default(null) });
 const removeBody = z.strictObject({ thread: callingThread, items: z.array(itemId).min(1) });
 /** The service checks a question's and an option's length, so its own sentence is the one the agent reads. */
@@ -258,6 +271,21 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       handle: async ({ body }) => {
         const b = parseBody(newReviewBody, body);
         return b.ok ? service.newReview(b.data) : b;
+      },
+    },
+    {
+      // The one thread an agent can have the app start: the author of a new review, by the New review dialog's own path.
+      method: "POST",
+      path: /^\/v1\/agent\/handoff$/,
+      auth: "agent",
+      handle: async ({ body }) => {
+        const b = parseBody(handoffBody, body);
+        if (!b.ok) return b;
+        const { path, title, base, tip, context } = b.data;
+        const repo = await service.repo(path);
+        if (!repo.ok) return repo;
+        const message = handoffMessage({ base, tip, folder: path, repo: repo.data, context });
+        return message.ok ? service.createReview({ path, title, base, tip, instructions: message.data }) : message;
       },
     },
     { method: "GET", path: /^\/v1\/agent\/reviews$/, auth: "agent", handle: async ({ query }) => service.listReviews(query.get("path")) },
