@@ -74,6 +74,7 @@ import {
 import { readLoginShellVariables } from "../os-jank.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+import { appManagedSessions } from "./appManagedSessions.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import {
@@ -566,21 +567,24 @@ export const layerWithOptions = (
               .hasAgentServerForThreads(threadIds)
               .pipe(Effect.catchCause(() => Effect.succeed(false)));
       const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
+      const appManaged = yield* appManagedSessions;
       // Read live: Codex per turn (its shared session outlives a toggle), Claude per query.
       // Unreadable settings keep it off.
-      const promptSuggestionsEnabled = Option.isNone(serverSettings)
-        ? Effect.succeed(false)
-        : serverSettings.value.getSettings.pipe(
-            Effect.map((settings) => settings.promptSuggestionsEnabled),
-            Effect.orElseSucceed(() => false),
-          );
+      const promptSuggestionsEnabled =
+        appManaged || Option.isNone(serverSettings)
+          ? Effect.succeed(false)
+          : serverSettings.value.getSettings.pipe(
+              Effect.map((settings) => settings.promptSuggestionsEnabled),
+              Effect.orElseSucceed(() => false),
+            );
       // Labs flag, read live: Codex picks it up when a thread loads, the others at once.
-      const backgroundCompactionEnabled = Option.isNone(serverSettings)
-        ? Effect.succeed(false)
-        : serverSettings.value.getSettings.pipe(
-            Effect.map((settings) => settings.backgroundCompactionEnabled),
-            Effect.orElseSucceed(() => false),
-          );
+      const backgroundCompactionEnabled =
+        appManaged || Option.isNone(serverSettings)
+          ? Effect.succeed(false)
+          : serverSettings.value.getSettings.pipe(
+              Effect.map((settings) => settings.backgroundCompactionEnabled),
+              Effect.orElseSucceed(() => false),
+            );
       // Read per turn, so the feedback instruction follows the setting without a restart.
       const agentFeedbackMode = Option.isNone(serverSettings)
         ? Effect.succeed("off" as const)
@@ -841,12 +845,13 @@ export const layerWithOptions = (
         mcpPrepareLock.withLock(
           threadId,
           Effect.gen(function* () {
-            // A read-only thread gets no T3 credential, so it has no tool to delegate or write with.
+            // A read-only or app-managed thread gets no T3 credential, so it has no tool to
+            // delegate with, and none of the user's MCP servers, which travel with it.
             // An unreadable thread fails here instead of being taken for one that may have them.
             const { runtimeMode } = yield* projectionStore
               .getThread(threadId)
               .pipe(Effect.orDie);
-            if (runtimeMode === "read-only") {
+            if (appManaged || runtimeMode === "read-only") {
               yield* clearMcpSession(threadId);
               return { mcpCredentialId: undefined, issued: false };
             }

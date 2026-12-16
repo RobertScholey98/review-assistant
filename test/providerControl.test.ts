@@ -47,7 +47,7 @@ function fixture(options: { env?: NodeJS.ProcessEnv; show?: object; refuse?: str
     import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
     const args = process.argv.slice(2);
     const message = args[0] === "thread" ? readFileSync(0, "utf8") : "";
-    appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, message, pid: process.pid }) + "\\n");
+    appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, message, pid: process.pid, mode: process.env.REVIEW_RUNTIME }) + "\\n");
     const print = (value) => console.log(JSON.stringify(value));
     const refuse = ${JSON.stringify(options.refuse ?? null)}, canned = ${JSON.stringify(options.control ?? null)};
     if (args[0] === "serve") {
@@ -76,7 +76,7 @@ function fixture(options: { env?: NodeJS.ProcessEnv; show?: object; refuse?: str
     runtimes.push(runtime);
     return runtime;
   };
-  const calls = (): { args: string[]; message: string; pid: number }[] =>
+  const calls = (): { args: string[]; message: string; pid: number; mode?: string }[] =>
     existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : [];
   const start = (agent?: AgentOptions) => bridge.start({ cwd: home, worktree: null, title: "Example", message: "inspect", ...(agent && { agent }) });
   const { bridge, ...runtime } = open();
@@ -94,6 +94,17 @@ describe("choosing an agent", () => {
     const args = startCall()?.args;
     expect([flag(args, "--provider"), flag(args, "--model"), flag(args, "--option"), flag(args, "--runtime-mode")]).toEqual([agent.provider, agent.model, option, "approval-required"]);
     expect(startCall()?.message).toContain("use-review");
+  });
+
+  // The runtime withholds delegation, MCP servers and generated titles only when it sees this mark.
+  it("marks the server and every call as app-managed, whatever the environment says, and names the thread itself", async () => {
+    const { bridge, start, startCall, calls } = fixture({ env: { REVIEW_RUNTIME: "external" } });
+    await start({ ...claude, access: "write" });
+    await bridge.send(THREAD, "next");
+    expect(calls().map((c) => c.args[0])).toEqual(["serve", "project", "thread", "thread"]);
+    expect(new Set(calls().map((c) => c.mode))).toEqual(new Set(["private"]));
+    expect(flag(startCall()?.args, "--title")).toBe("Example");
+    expect(startCall()?.args).not.toContain("--generate-title");
   });
 
   it("takes the defaults from the environment and leaves access to the project when none is given", async () => {
