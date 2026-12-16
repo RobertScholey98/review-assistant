@@ -239,10 +239,13 @@ export function Overview({
   const writing = writer && ["starting", "running", "preparing"].includes(writer.status);
   const fileCount = review.files.filter((f) => f.coverage?.approved).length;
   const gaps = review.files.filter(fileHasGaps);
-  const failedStarts = review.threads.filter(th => th.phase.kind === "start_failed");
+  const recovery = review.agentSetup?.retry;
+  const failedStarts = review.threads.filter(th => th.phase.kind === "start_failed" && th.n !== recovery?.thread);
   const failedWriter = failedStarts.some(th => th.scope.kind === "review" && th.scope.purpose === "generate");
   const changeAgent = review.privateRuntime && !settled && onChangeAgent &&
-    <Button variant="outline" onClick={onChangeAgent} data-change-agent>Change provider or model</Button>;
+    <Button variant={recovery ? "accent" : "outline"} onClick={onChangeAgent} data-change-agent>
+      {recovery ? "Review settings and retry" : "Change provider or model"}
+    </Button>;
   const writerError = !!writer?.error || ["failed", "error", "interrupted", "cancelled", "unreachable"].includes(writer?.status ?? "");
   const emptyResult = !review.items.length && !!writer && !writing && !writer.pending;
   const unread = (id: ItemId) => !reading?.ready || !reading.read.has(id);
@@ -387,7 +390,7 @@ export function Overview({
       {review.privateRuntime && failedStarts.length > 0 && (
         <ul className="grid min-w-0">{failedStarts.map(line)}</ul>
       )}
-      {review.privateRuntime && !settled && !failedWriter && writerError && (
+      {review.privateRuntime && !settled && !recovery && !failedWriter && writerError && (
         <Callout tone="warning" heading={writer?.status === "unreachable" ? "Lost contact with the writer" : "Review generation needs attention"}
           actions={changeAgent} data-writer-error>
           {writer?.error && <p className="wrap-anywhere">{privateLabel(writer.error)}</p>}
@@ -405,13 +408,15 @@ export function Overview({
               <FileSearch aria-hidden />
             </EmptyMedia>
             <EmptyTitle>{!review.privateRuntime ? "This review has no items yet" : settled ? "No items to show" :
+              recovery ? (recovery.blocked ? "The comparison changed" : "The writer couldn’t finish") :
               writer?.pending ? "The writer needs your input" : writer?.status === "unreachable" ? "Waiting to reconnect" :
               writing || !writer && writerStarted ? "Writing the review…" : "The writer hasn’t published any items"}</EmptyTitle>
             {settled ? (
               <EmptyDescription>{review.privateRuntime ? "Restore the review to continue." : "It was settled before an agent wrote any. Bring it back to have an agent write them."}</EmptyDescription>
             ) : (
               <EmptyDescription>
-                {review.privateRuntime ? writer?.pending ? "Review the question or permission request in Activity." :
+                {recovery ? <span className="wrap-anywhere">{privateLabel(recovery.blocked ?? review.agentSetup?.blocked ?? recovery.reason)}</span> :
+                  review.privateRuntime ? writer?.pending ? "Review the question or permission request in Activity." :
                   failedWriter ? "Check the error above, then retry." :
                   emptyResult ? "Inspect the writer’s last response in Activity." :
                   "Chapters appear here as the writer publishes them. You can leave and come back." :
@@ -420,10 +425,11 @@ export function Overview({
               </EmptyDescription>
             )}
           </EmptyHeader>
-          {review.privateRuntime && onActivity && !settled && <Button variant="outline" onClick={onActivity} data-writer-activity>
+          {recovery && !recovery.blocked && !review.agentSetup?.blocked && changeAgent}
+          {review.privateRuntime && onActivity && !settled && (!recovery || !!writer || !!review.agentSetup?.blocked) && <Button variant="outline" onClick={onActivity} data-writer-activity>
             <Activity aria-hidden />Open activity
           </Button>}
-          {emptyResult && !failedWriter && !writerError && changeAgent}
+          {emptyResult && !recovery && !failedWriter && !writerError && changeAgent}
         </Empty>
       ) : (
         <section className={guided ? "grid min-w-0 gap-3 border-t border-border pt-4" : "grid min-w-0 gap-4 rounded-lg bg-card p-4 shadow-xs ring-1 ring-border"} data-section="progress">
@@ -433,7 +439,7 @@ export function Overview({
                 {reading?.ready && <span>{read} of {t.total} seen</span>}
                 <span>{t.approved} of {t.total} approved</span>
                 {t.stale > 0 && <span className="text-warning">{t.stale} changed since approval</span>}
-                {!!review.files.length && review.files.every(f => f.coverage) && <span>{fileCount} of {review.files.length} files approved</span>}
+                {!!review.files.length && review.files.every(f => f.coverage) && <span>{fileCount} of {review.files.length} {review.files.length === 1 ? "file" : "files"} approved</span>}
                 {gaps.length > 0 && <button type="button" onClick={onUncovered} data-show-uncovered data-banner="uncovered"
                   className="rounded-sm font-medium text-warning outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
                   {gaps.length} {gaps.length === 1 ? "file" : "files"} with evidence gaps

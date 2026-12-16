@@ -17,6 +17,8 @@ export function plainLabel(source: string): string {
 /** A private review has no external T3 thread to visit. Keep service identities in the routing data. */
 export function privateLabel(source: string): string {
   return plainLabel(source)
+    .replace(/Model (\S+) is not advertised by provider (codex|claudeAgent)\. Choose another\.?/gi,
+      (_, model: string, provider: string) => (provider.toLowerCase() === "codex" ? "Codex" : "Claude") + " doesn’t offer " + model + ". Choose another model or provider.")
     // A shortened preview may stop in the middle of a bold phrase or link.
     .replace(/\*\*/g, "")
     .replace(/\[([^\]\n]+)\]\([^)]*…$/g, "$1…")

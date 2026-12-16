@@ -28,6 +28,7 @@ import { reconcile, reviewPrefs, visit, type Route } from "./navigation/state";
 import type { ReviewMemory } from "./navigation/storage";
 import { useCatchUp, type Notifications } from "./navigation/useNotifications";
 import { failedTitle, type Notice } from "./notice";
+import { WriterSettings } from "./planning/WriterSettings";
 import { Overview } from "./Overview";
 import { ReadingContext, useReviewReading } from "./readingState";
 import { contentsGroups } from "./contents";
@@ -377,6 +378,7 @@ export function ReviewWorkspace({
 
   // The items in the order the user walks them: the review's own, or its reading order with In order on.
   const items = useMemo(() => (view === null ? [] : walkOrder(view.items, view.path, prefs.inOrder)), [view, prefs.inOrder]);
+  const [writerSettings, setWriterSettings] = useState(false);
   const [verifying, setVerifying] = useState<RunTab | null>(null);
   const [status, setStatus] = useState<"review" | "checkpoint" | "activity" | null>(null);
   const [learn, setLearn] = useState<Target["learn"]>();
@@ -610,6 +612,7 @@ export function ReviewWorkspace({
   } else if (page.kind === "overview") {
     content = scroll(
       <Overview
+        onChangeAgent={view.agentSetup ? () => setWriterSettings(true) : undefined}
         onActivity={() => setStatus("activity")}
         onFinish={() => setVerifying("finish")}
         memory={memory}
@@ -800,6 +803,8 @@ export function ReviewWorkspace({
           showView({ kind: "diff", path: file?.path ?? path, item, thread: null });
         }
       }} />
+      {writerSettings && view?.agentSetup && <WriterSettings key={reviewId} api={api} view={view} setup={view.agentSetup}
+        close={() => setWriterSettings(false)} refresh={refreshView} />}
       {view && verifying && <Verify api={api} review={view} initial={verifying} route={shown?.content.route}
         onClose={() => setVerifying(null)} onRefresh={refreshView} onVisit={(b) => {
           if (b.chain) openChain(b.item ?? null, b.chain);

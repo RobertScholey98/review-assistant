@@ -438,7 +438,7 @@ export function ReviewPanel({
       {review && progress.total > 0 && (
         <div className="grid shrink-0 gap-1.5 px-4 py-2 text-xs tabular-nums" data-guide-progress>
           <div className="flex flex-wrap items-center justify-between gap-x-2">
-            <span>{progress.position ? `Item ${progress.position} of ${progress.total}` : `${progress.total} items`}</span>
+            <span>{progress.position ? `Item ${progress.position} of ${progress.total}` : `${progress.total} ${progress.total === 1 ? "item" : "items"}`}</span>
             <span className="font-medium">{review.tally.approved} approved</span>
           </div>
           <div className={progress.columns ? "guide-grid" : "flex h-3 items-center"} aria-hidden
