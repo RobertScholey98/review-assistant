@@ -98,6 +98,8 @@ async function submit(host: Context, target: ChainAnchor | ChainN, text: string,
   const fresh = await api.view(id);
   if (!fresh.ok) return report("Couldn't check pending requests", fresh.error.message, true);
   if (fresh.data.review.id !== id || !onlyRequest(fresh.data, chain, text)) return report("Check pending requests", "The batch changed. No round was sent from here.", true);
-  const error = await host.tell({ kind: "send_round" });
+  const entry = [...fresh.data.chains, ...fresh.data.itemChains].find(c => c.n === chain)?.entries.find(e => e.kind === "request" && e.round === null);
+  if (!entry) return report("Check pending requests", "This request has already been handled.", true);
+  const error = await host.tell({ kind: "send_round", only: { chain, seq: entry.seq } });
   return error === null ? report("Change submitted", "Follow the request in Messages.") : report("Request saved, couldn't confirm delivery", error, true);
 }

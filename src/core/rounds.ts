@@ -98,6 +98,7 @@ export const SETTLED_TO_AUTHOR = "This review is settled, so it takes no reply. 
 
 /** What the rounds need of the service they are part of. */
 export type RoundsHost = {
+  readonly managed?: import("./bridge/registry").ReviewSessions;
   readonly store: Store;
   readonly bridge: AgentBridge;
   /** The `review` command's own path, and the app's home when it isn't the default, for the round's message. */
@@ -162,6 +163,7 @@ export class Rounds {
         : new Delivery({
             store: host.store,
             bridge: host.bridge,
+            managed: host.managed,
             coordination: this.#coordination,
             closed: host.closed,
             log: host.log,
@@ -370,7 +372,7 @@ export class Rounds {
     const id = review.id;
     if (action.kind === "send_round" && this.#store.openRequests(id) === 0) return fail("invalid_action", EMPTY);
     if (action.kind === "send_round" && this.#host.bridge.registersCheckout === true) {
-      return this.#delivery === null ? fail("unavailable", NO_COORDINATOR) : this.#delivery.enrol(review, project, null, () => this.#store.takeOpenRound(id, this.#at()));
+      return this.#delivery === null ? fail("unavailable", NO_COORDINATOR) : this.#delivery.enrol(review, project, null, () => this.#store.takeOpenRound(id, this.#at()), action.only);
     }
     if (action.kind === "retry_round" && this.#delivery?.planned(id, action.round)) return this.#delivery.retryRound(review, project, action.round);
     if (action.kind === "retry_round") {
@@ -509,7 +511,7 @@ export class Rounds {
     const author = this.#store.author(id);
     const thread = author === null ? null : (this.#store.thread(id, author)?.threadId ?? null);
     if (author !== null && thread !== null) {
-      const sent = await this.#host.bridge.send(thread, message);
+      const sent = await (this.#host.managed?.send(id, thread, message) ?? this.#host.bridge.send(thread, message));
       if (this.#host.closed()) return;
       if (sent.kind === "sent") {
         if (this.#store.markRoundSent(id, n, author, this.#at())) this.#reached(id, n, author, thread);
@@ -530,7 +532,9 @@ export class Rounds {
     // A private session starts where it is told, so it is told the tip's own checkout when there is one.
     const cwd = this.#host.bridge.registersCheckout === true ? (await this.#host.tip(review, project)).tipCheckout : null;
     if (this.#host.closed()) return;
-    const started = await (cwd === null ? this.#host.start(review, project, { title, message, worktree: null }) : this.#host.bridge.start({ cwd, title, message, worktree: null }));
+    const input = { title, message, worktree: null, source: { role: "writer" as const } };
+    const started = await (cwd === null ? this.#host.start(review, project, input)
+      : this.#host.managed?.start(id, { ...input, cwd }) ?? this.#host.bridge.start({ cwd, title, message, worktree: null }));
     if (this.#host.closed()) return;
     if (started.kind === "failed") return this.#failed(id, n, started.error);
     const written = this.#store.transaction(() => {

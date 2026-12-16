@@ -32,6 +32,7 @@ import { writerPrompt } from "./prompt";
 import { accountedFor, type Assignment, type CoordinationAction, type CoordinationView, type WriterReading, type Intervening, type PlannedRequest, type RequestBasis, type Versions } from "./types";
 
 export type DeliveryHost = {
+  readonly managed?: import("../bridge/registry").ReviewSessions;
   readonly store: Store;
   readonly bridge: AgentBridge;
   readonly coordination: Coordinator;
@@ -121,7 +122,7 @@ export class Delivery {
   }
 
   /** Takes a round's requests into the queue. `take` writes the round, or names one whose requests were never queued. */
-  async enrol(review: ReviewSummary, project: ProjectRow, from: RoundN | null, take: () => RoundN): Promise<Result<null>> {
+  async enrol(review: ReviewSummary, project: ProjectRow, from: RoundN | null, take: () => RoundN, only?: { chain: ChainN; seq: number }): Promise<Result<null>> {
     const { id } = review;
     const tip = await this.#host.tip(review, project);
     if (tip.git.kind !== "ok") return fail("git_unavailable", tip.git.reason);
@@ -144,7 +145,13 @@ export class Delivery {
       return fail("git_unavailable", `Git can't read the checkout: ${reason(e)}`);
     }
     if (this.#host.closed()) return fail("unavailable", "Review Assistant is closing.");
-    this.#store.transaction(() => {
+    const accepted = this.#store.transaction(() => {
+      // Git reads above can yield to another window. Compare the actual request identities where
+      // we assign the round, including any extra request subsequently made on the same chain.
+      if (only) {
+        const entries = this.#store.chain(id, only.chain)?.facts.entries;
+        if (this.#store.openRequests(id) !== 1 || !entries?.some(e => e.kind === "request" && e.seq === only.seq && e.round === null)) return false;
+      }
       const round = take();
       const requests = this.#requests(id, round, this.#store.reviewChains(id)).map((r) => ({
         ...r,
@@ -152,7 +159,9 @@ export class Delivery {
         basis: this.#book.basis(r) ?? bases.get(key(r)) ?? { head, versions: pick(versions, r.files ?? []), exact: false },
       }));
       this.#book.enrol({ review: id, round, checkout, branch: review.tip, head, versions, requests });
+      return true;
     });
+    if (!accepted) return fail("invalid_action", "The pending requests changed. Review the batch before sending.");
     this.#pump(checkout);
     this.#host.changed(id);
     return ok(null);
@@ -280,7 +289,7 @@ export class Delivery {
   async #send(a: Assignment, review: ReviewSummary, session: { readonly thread: ThreadN; readonly threadId: ThreadId; readonly run: string | null } | null, message: string, cwd: string): Promise<void> {
     if (session !== null) {
       const { thread, threadId, run } = session;
-      const sent = await this.#host.bridge.send(threadId, message).catch((e: unknown): SendResult => ({ kind: "failed", error: `The send broke off: ${reason(e)}` }));
+      const sent = await (this.#host.managed?.send(a.review, threadId, message) ?? this.#host.bridge.send(threadId, message)).catch((e: unknown): SendResult => ({ kind: "failed", error: `The send broke off: ${reason(e)}` }));
       if (this.#host.closed()) return;
       if (sent.kind === "failed") {
         if (NEVER_SENT.test(sent.error)) return this.#book.undelivered(a.id, sent.error);
@@ -298,7 +307,8 @@ export class Delivery {
       }
     }
     const title = threadTitle({ kind: "review", purpose: "rounds" }, null, review.title);
-    const started = await this.#host.bridge.start({ cwd, title, message, worktree: null }).catch((e: unknown): StartResult => ({ kind: "failed", error: `The start broke off: ${reason(e)}` }));
+    const started = await (this.#host.managed?.start(a.review, { cwd, title, message, worktree: null, source: { role: "fix" } })
+      ?? this.#host.bridge.start({ cwd, title, message, worktree: null })).catch((e: unknown): StartResult => ({ kind: "failed", error: `The start broke off: ${reason(e)}` }));
     if (this.#host.closed()) return;
     if (started.kind === "failed") {
       if (NEVER_SENT.test(started.error)) this.#book.undelivered(a.id, started.error);

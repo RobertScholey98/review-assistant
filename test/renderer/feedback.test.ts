@@ -30,7 +30,7 @@ describe("private comments", () => {
     const host = context();
     await converse(host, n, text, { access: "auto", now: true });
     expect(host.api.converse).toHaveBeenCalledWith("example", { text, chain: n, access: "auto" });
-    expect(host.tell).toHaveBeenCalledExactlyOnceWith({ kind: "send_round" });
+    expect(host.tell).toHaveBeenCalledExactlyOnceWith({ kind: "send_round", only: { chain: n, seq: 5 } });
   });
   it("saves the actual comparison and untrimmed selection with the first message", async () => {
     const host = context();

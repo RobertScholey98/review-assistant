@@ -36,6 +36,8 @@ import { RoundsControls } from "./Rounds";
 import type { Act } from "./Threads";
 import { useNow } from "./time";
 import { ReviewBar, TopBar } from "./TopBar";
+import { RouteLink } from "./verification/RouteLink";
+import { LearnIntegration } from "./learning/integration";
 import { Verify, VerifyTrigger, type RunTab } from "./verification/Verify";
 import type { TreeFilter } from "./tree";
 import { VerdictBar, VerdictBarSkeleton } from "./VerdictBar";
@@ -569,6 +571,7 @@ export function ReviewWorkspace({
   } else if (page.kind === "overview") {
     content = scroll(
       <Overview
+        memory={memory}
         api={api}
         review={view}
         act={act}
@@ -594,6 +597,8 @@ export function ReviewWorkspace({
   } else if (page.kind === "comments") {
     content = scroll(
       <CommentsPage
+        api={api}
+        refresh={refreshView}
         review={view}
         filter={page.filter}
         onFilter={(filter) => onPage({ kind: "comments", filter }, true)}
@@ -639,7 +644,9 @@ export function ReviewWorkspace({
     content = (
       <>
         {scroll(
-          <ItemPage api={api} review={view} item={shown} now={now} act={act} tell={tell} refresh={refreshItem} showNotice={showNotice} dives={dives} viewer={viewer} onViewer={showView} onAllDiffs={() => setTabs({ open: itemDiffs(shown), active: 0 })} chainAsked={chainAsked?.item === shown.id ? chainAsked.n : null} onChainAsked={chainAskedDone} onChain={openChain} onItem={go} onShift={setShift} openFolds={prefs.folds} onFold={setFold} position={position} bar={bar} needs={needs} />,
+          <ItemPage api={api} memory={memory} demo={shown.content.route
+            ? <RouteLink key={shown.id} service={view.service} route={shown.content.route} onRun={() => setVerifying("application")} />
+            : undefined} review={view} item={shown} now={now} act={act} tell={tell} refresh={refreshItem} showNotice={showNotice} dives={dives} viewer={viewer} onViewer={showView} onAllDiffs={() => setTabs({ open: itemDiffs(shown), active: 0 })} chainAsked={chainAsked?.item === shown.id ? chainAsked.n : null} onChainAsked={chainAskedDone} onChain={openChain} onItem={go} onShift={setShift} openFolds={prefs.folds} onFold={setFold} position={position} bar={bar} needs={needs} />,
           true,
         )}
         <VerdictBar
@@ -673,6 +680,15 @@ export function ReviewWorkspace({
 
   const pageTitle = page.kind === "comments" ? "Comments" : (shown?.content.title ?? (itemId !== null ? (items[position]?.title ?? null) : null));
   return (
+    <LearnIntegration.Provider value={{
+      memory,
+      onSource: ({ about }) => {
+        if (about.kind === "review") return onPage({ kind: "overview" });
+        go(about.item);
+        if (about.kind === "diff") showView({ kind: "diff", path: about.diff.file, thread: null, item: about.item });
+      },
+      onFile: (path) => showView({ kind: "diff", path, item: itemId, thread: null }),
+    }}>
     <ReadingContext.Provider value={reading}>
       {sidebar(panel)}
       <SidebarInset
@@ -748,5 +764,6 @@ export function ReviewWorkspace({
         onComments={(filter) => onPage({ kind: "comments", filter })}
       />}
     </ReadingContext.Provider>
+    </LearnIntegration.Provider>
   );
 }

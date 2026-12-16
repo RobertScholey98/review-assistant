@@ -28,10 +28,12 @@ export type PrivateSessions = {
   /** The model configured for a role in a review, or why none can run. Access is set here to read-only, whatever this answers. */
   readonly agent: (role: PrivateRole, review: ReviewId) => Result<StartAgent>;
   /**
-   * What `status.latestRunId` ended with. It is asked only once that run is over. Null means the runtime has not written
+   * What the acknowledged run ended with. It is asked only once that run is over. Null means the runtime has not written
    * it down yet, and it is asked again at the next poll.
    */
-  readonly final: (thread: ThreadId, status: ThreadStatus) => Promise<FinalAnswer | null>;
+  readonly final: (thread: ThreadId, status: ThreadStatus, review: ReviewId) => Promise<FinalAnswer | null>;
+  readonly send?: (review: ReviewId, thread: ThreadId, message: string) => Promise<import("../types").SendResult>;
+  readonly stop?: (review: ReviewId, thread: ThreadId) => Promise<void>;
 };
 
 // ---- where words were selected ----

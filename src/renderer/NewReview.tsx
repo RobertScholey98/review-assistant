@@ -58,7 +58,9 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, privateRun
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
-  const { agent, choose, defaults, loading } = useWriter(api, open && privateRuntime);
+  const { agent: selected, choose, defaults, loading } = useWriter(api, open && privateRuntime);
+  const access = ownership === "mine" && selected.access === "write" ? "write" as const : "ask" as const;
+  const agent = { ...selected, access };
   const folder = path.trim();
   const pr = privateRuntime && source === "pr";
   const info = repo.kind === "ok" ? repo.info : null;
@@ -235,7 +237,7 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, privateRun
             <Popover>
               <PopoverTrigger render={
                 <Button variant="ghost" disabled={starting || loading} className="min-w-0 max-w-popover-sm" data-plan-writer>
-                  <Truncate>{loading ? "Checking writer…" : `${agent.provider === "codex" ? "Codex" : "Claude"} · ${agent.model.trim() || "Choose a model"} · ${agent.effort}`}</Truncate>
+                  <Truncate>{loading ? "Checking writer…" : `${agent.provider === "codex" ? "Codex" : "Claude"} · ${agent.model.trim() || "Choose a model"} · ${agent.effort} · ${access === "write" ? "Full access" : "Ask first"}`}</Truncate>
                   <ChevronUp aria-hidden />
                 </Button>
               } />
@@ -255,6 +257,16 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, privateRun
                   <FieldLabel>Model</FieldLabel>
                   <Input className="font-mono" spellCheck={false} value={agent.model} onChange={(e) => choose({ ...agent, model: e.target.value })} aria-invalid={!agent.model.trim()} data-plan-model />
                 </label>
+                <div className="grid gap-1.5">
+                  <FieldLabel>Writer and fixes</FieldLabel>
+                  {ownership === "mine" && <Segmented aria-label="Writer access" value={access} itemData="plan-access"
+                    onValueChange={(access) => choose({ ...agent, access })} fit="content"
+                    options={[{ value: "ask", label: "Ask first" }, { value: "write", label: "Full access" }]} />}
+                  <p className="text-xs text-fg-muted">
+                    {access === "ask" ? "Answer permission requests in Activity. Questions and Learn always run read-only."
+                      : "The writer and fix sessions can run commands and edit files without asking. Use only on trusted projects."}
+                  </p>
+                </div>
               </PopoverContent>
             </Popover>
           )}

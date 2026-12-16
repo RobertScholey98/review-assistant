@@ -286,7 +286,7 @@ export class Learn {
       case "stop": {
         const question = row.questions.find((one) => one.n === action.question);
         if (question === undefined) return fail("not_found", `document ${n} has no question ${action.question}`);
-        // The session may run on in the provider, and what it says is thrown away.
+        if (question.state.kind === "working" && question.state.thread) this.#interrupt(id, question.state.thread);
         if (question.state.kind === "waiting" || question.state.kind === "working") this.#setQuestion(id, n, question.n, { state: { kind: "stopped" } });
         break;
       }
@@ -351,12 +351,17 @@ export class Learn {
       if (found === null) return;
       const { review, project, row } = found;
       const message = suggestPrompt(this.#subject(id, row, await this.#host.tip(review, project)));
-      const started = await startReadOnly(this.#host.sessions, this.#host.start, review, project, "suggest", { title: titled("suggested questions"), message });
+      const started = await startReadOnly(this.#host.sessions, this.#host.start, review, project, "suggest", { title: titled("suggested questions"), message, learn: n });
       if (started.kind === "failed") return set({ kind: "failed", error: started.error });
       set({ kind: "working", thread: started.thread });
       this.#reads({ review: id, n, question: SUGGESTING, thread: started.thread });
     };
     this.#host.track(run().catch((e: unknown) => set({ kind: "failed", error: unfinished(e) })));
+  }
+
+  #interrupt(id: ReviewId, thread: ThreadId) {
+    const stop = this.#host.sessions.stop;
+    if (stop) this.#host.track(stop(id, thread).catch(() => undefined));
   }
 
   /** Puts the document's next question behind whatever its lane is doing. Calling it twice is harmless. */
@@ -392,14 +397,17 @@ export class Learn {
         tip.git.kind !== "ok"
           ? { kind: "failed", error: tip.git.reason }
           : await startReadOnly(this.#host.sessions, this.#host.start, review, project, "learn", {
-              title: titled(question.kind === "rebuild" ? (document?.title ?? "") : question.text === "" ? "explain" : question.text),
+              learn: n, title: titled(question.kind === "rebuild" ? (document?.title ?? "") : question.text === "" ? "explain" : question.text),
               message: learnPrompt({ subject: this.#subject(id, row, tip), job: this.#job(row, question, document), refused: question.refused }),
             });
       if (this.#host.closed()) return;
       const now = this.#row(id, n)?.questions.find((one) => one.n === question.n)?.state;
       // The user stopped it, or the review was deleted, while the provider answered.
-      if (now === undefined) return;
-      if (now.kind !== "working") continue;
+      if (now?.kind !== "working") {
+        if (started.kind === "started") this.#interrupt(id, started.thread);
+        if (now === undefined) return;
+        continue;
+      }
       if (started.kind === "failed") {
         this.#setQuestion(id, n, question.n, { state: { kind: "failed", error: started.error } });
         this.#host.changed(id);
@@ -494,7 +502,7 @@ export class Learn {
     if (stand === "lost") return this.#fail(job, "The session is gone. Ask again to start another.");
     if (stand === "stopped") return this.#fail(job, NO_ANSWER);
     if (stand !== "ended") return;
-    const answer = await answerOf(this.#host.sessions, job.thread, reading);
+    const answer = await answerOf(this.#host.sessions, job.thread, reading, job.review);
     if (answer === null || this.#host.closed() || !this.#still(job)) return;
     if (answer.kind === "failed") return this.#fail(job, answer.error);
     if (job.question !== SUGGESTING) return this.#land(job, answer.text);

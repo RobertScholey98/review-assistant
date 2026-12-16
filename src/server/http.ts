@@ -5,6 +5,8 @@ import { isAbsolute } from "node:path";
 import { z } from "zod";
 import type { AppAbout, SkillHost } from "../core/about";
 import type { AppUpdates } from "../core/appUpdate";
+import { inspectPlan, planChoiceSchema, planInputSchema } from "../core/planning";
+import { agentOptionsShape, sessionControlShape } from "../core/bridge/session";
 import { handoffMessage } from "../core/handoff";
 import { packageRoot } from "../core/packageRoot";
 import type { OpenEditor } from "./editor";
@@ -201,7 +203,7 @@ const ACTIONS: { readonly [K in UserAction["kind"]]: z.ZodType<Extract<UserActio
   request_chain: z.strictObject({ kind: z.literal("request_chain"), chain: chainN, text: z.string() }),
   approve_chain: z.strictObject({ kind: z.literal("approve_chain"), chain: chainN }),
   withdraw_chain: z.strictObject({ kind: z.literal("withdraw_chain"), chain: chainN }),
-  send_round: z.strictObject({ kind: z.literal("send_round") }),
+  send_round: z.strictObject({ kind: z.literal("send_round"), only: z.strictObject({ chain: chainN, seq: z.number().int().positive() }).optional() }),
   retry_round: z.strictObject({ kind: z.literal("retry_round"), round: roundN }),
   send_sync: z.strictObject({ kind: z.literal("send_sync") }),
   send_tighten: z.strictObject({ kind: z.literal("send_tighten") }),
@@ -471,6 +473,23 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         return parsed.ok ? service.learn(id, Number(params[1]) as import("../core/learning/types").LearnN, parsed.data) : parsed;
       }),
     },
+    {
+      method: "POST", path: /^\/v1\/ui\/plans$/, auth: "ui",
+      handle: async ({ body }) => {
+        const request = parseBody(planInputSchema, body);
+        return request.ok ? inspectPlan(request.data) : request;
+      },
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/plans\/create$/, auth: "ui",
+      handle: async ({ body }) => {
+        const request = parseBody(z.strictObject({
+          input: planInputSchema, token: z.string().min(1).max(300), title: z.string().trim().min(1),
+          choice: planChoiceSchema, ownership: z.enum(["mine", "peer"]), agent: agentOptionsShape.optional(),
+        }), body);
+        return request.ok ? service.createPlan(request.data) : request;
+      },
+    },
     { method: "GET", path: /^\/v1\/ui\/agent-defaults$/, auth: "ui", handle: async () => service.agentDefaults() },
     {
       method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/verify$/, auth: "ui",
@@ -559,6 +578,20 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         return thread === null ? usage("Invalid thread number.") : service.activity(id, thread);
       }),
     },
+    {
+      method: "GET", path: /^\/v1\/ui\/reviews\/([^/]+)\/session\/([a-f0-9]{64})$/, auth: "ui",
+      handle: withReview((id, { params }) => service.session(id, params[1]!)),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/session\/([a-f0-9]{64}|[0-9]{1,10})\/control$/, auth: "ui",
+      handle: withReview(async (id, { params, body }) => {
+        const key = params[1]!.length === 64 ? params[1]! : parseThreadN(Number(params[1]));
+        if (key === null) return usage("Invalid session.");
+        const action = parseBody(sessionControlShape, body);
+        return action.ok ? service.control(id, key, action.data) : action;
+      }),
+    },
+    { method: "GET", path: /^\/v1\/ui\/reviews\/([^/]+)\/journal$/, auth: "ui", handle: withReview(async (id) => service.journal(id)) },
     { method: "DELETE", path: /^\/v1\/ui\/reviews\/([^/]+)$/, auth: "ui", handle: withReview((id) => service.deleteReview(id)) },
     {
       method: "GET",

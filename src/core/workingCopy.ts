@@ -172,7 +172,7 @@ const itemShape = z
     files: z.array(repoPath).transform((paths) => [...new Set(paths)]),
     fileNotes: z.record(repoPath, text).default({}),
     sections: z.array(addedSection).max(LIMITS.sections, `an item adds at most ${LIMITS.sections} sections`).default([]),
-    route: route.nullable().optional(),
+    route: route.nullable().optional().transform(value => value ?? undefined),
   })
   .superRefine((item, ctx) => {
     for (const path of Object.keys(item.fileNotes)) {

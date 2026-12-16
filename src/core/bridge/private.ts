@@ -22,7 +22,7 @@ export type PrivateBridge = Omit<AgentBridge, "activity" | "start" | "send"> & {
   answer(thread: ThreadId, run: string): Promise<Result<RunAnswer | null>>;
 };
 
-const DEFAULT_MODEL = { codex: "gpt-6.3-astra", claudeAgent: "claude-opus-5-5" };
+const DEFAULT_MODEL = { codex: "gpt-6.1-terra", claudeAgent: "claude-sonnet-5-5" };
 const EFFORT_OPTION = { codex: "reasoningEffort", claudeAgent: "effort" };
 
 const issues = (error: z.ZodError) => error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ");
@@ -147,7 +147,7 @@ export function createPrivateRuntime(options: Options) {
   function defaultAgent(): AgentOptions {
     const provider = env.REVIEW_PROVIDER || "codex";
     if (provider !== "codex" && provider !== "claudeAgent") throw new Error("Choose codex or claudeAgent as REVIEW_PROVIDER.");
-    const chosen = agentOptionsShape.safeParse({ provider, model: env.REVIEW_MODEL || DEFAULT_MODEL[provider], effort: env.REVIEW_EFFORT || "high" });
+    const chosen = agentOptionsShape.safeParse({ provider, model: env.REVIEW_MODEL || DEFAULT_MODEL[provider], effort: env.REVIEW_EFFORT || "low" });
     if (!chosen.success) throw new Error(`Check REVIEW_MODEL and REVIEW_EFFORT. ${issues(chosen.error)}`);
     return chosen.data;
   }
@@ -222,7 +222,7 @@ export function createPrivateRuntime(options: Options) {
     ).start({ ...input, message: `${input.message}\n${instructions}` });
   }
 
-  const bridge: PrivateBridge = { ...threads, start, activity, answer, control, registersCheckout: true };
+  const bridge: PrivateBridge = { ...threads, defaultAgent, start, activity, answer, control, registersCheckout: true };
 
   return {
     bridge, ready, register,

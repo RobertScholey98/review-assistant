@@ -203,7 +203,7 @@ export class Questions {
 
       if (thread === null) {
         const first = asks[0]!;
-        const started = await startReadOnly(this.#host.private, this.#host.start, now, project, "question", { title: askTitle(first.text), message });
+        const started = await startReadOnly(this.#host.private, this.#host.start, now, project, "question", { title: askTitle(first.text), message, chain: n });
         if (this.#host.closed()) return;
         if (started.kind === "failed") {
           this.#store.setAskStartError(id, n, started.error);
@@ -219,7 +219,7 @@ export class Questions {
         return;
       }
 
-      const sent = await this.#host.bridge.send(thread, message).catch((e: unknown): SendResult => ({ kind: "failed", error: reason(e) }));
+      const sent = await (this.#host.private.send?.(id, thread, message) ?? this.#host.bridge.send(thread, message)).catch((e: unknown): SendResult => ({ kind: "failed", error: reason(e) }));
       if (this.#host.closed()) return;
       if (sent.kind === "gone") {
         // A new session is given the whole conversation, so nothing is lost with the old one.
@@ -289,7 +289,7 @@ export class Questions {
   async #collect(id: ReviewId, n: ChainN, thread: ThreadId): Promise<void> {
     const reading = this.#watch.reading(keyOf(id, n));
     if (runStand(reading, this.#asked(id, n).lastRun) !== "ended") return;
-    const answer = await answerOf(this.#host.private, thread, reading);
+    const answer = await answerOf(this.#host.private, thread, reading, id);
     if (answer === null || this.#host.closed()) return;
     const run = reading?.kind === "ok" ? reading.status.latestRunId : null;
     const wrote = this.#store.transaction((): boolean => {

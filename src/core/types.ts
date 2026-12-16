@@ -424,6 +424,7 @@ export type SendResult =
 
 export type AgentChoice = { provider: "codex" | "claudeAgent"; model: string; effort: "low" | "medium" | "high"; access?: "read-only" | "ask" | "write" };
 export type StartInput = {
+  readonly source?: Pick<ReviewSession, "role" | "chain" | "learn">;
   readonly agent?: AgentChoice;
   /** A folder inside the T3 project. The CLI runs there and names the project as `.`, so no path reaches a command line. */
   readonly cwd: string;
@@ -488,6 +489,7 @@ export type SessionActivity = {
 };
 
 export interface AgentBridge {
+  defaultAgent?(): AgentChoice;
   /** The last assistant response for precisely the idle run read from this thread. */
   final?: import("./learning/types").PrivateSessions["final"];
   answer?(thread: ThreadId, run: string): Promise<Result<import("./bridge/session").RunAnswer | null>>;
@@ -1216,7 +1218,7 @@ export type UserAction =
    */
   | { readonly kind: "discuss_chain"; readonly chain: ChainN; readonly text: string }
   /** Sends the open round to the review's author as one message, or starts an author with it. */
-  | { readonly kind: "send_round" }
+  | { readonly kind: "send_round"; readonly only?: { readonly chain: ChainN; readonly seq: number } }
   /** Sends a round of any kind that is unsent, stopped, failed or lost again. */
   | { readonly kind: "retry_round"; readonly round: RoundN }
   /** Sends the author a sync round: bring each item behind the code up to date, and cover each changed file no item lists. */
