@@ -42,19 +42,19 @@ function lineAttrs(row: DiffRow, old: number | null, now: number | null, side?: 
 export function Unified({ rows, wrap, full, marker }: { rows: readonly DiffRow[]; wrap: boolean; full?: boolean; marker?: (index: number) => ReactNode }) {
   return (
     <div className={cn("pb-2 align-top", wrap ? "block" : "inline-block min-w-full")} data-diff="unified" data-wrap={wrap}>
-      {rows.map((r, i) => (
+      {rows.map((r, i) => full && r.kind === "hunk" ? null : (
         <Fragment key={i}>
-        {marker?.(i)}
-        <div className={cn("flex", FILL[r.kind])} data-row={r.kind}>
-          <span className="sticky left-0 flex shrink-0 bg-inherit text-fg-muted tabular-nums select-none" data-no-dive>
-            {!full && <span className="w-10 pr-2 text-right">{r.old ?? ""}</span>}
-            <span className="min-w-10 pr-2 text-right">{r.new ?? (full ? r.old : null) ?? ""}</span>
-            <span className="w-4 text-center">{SIGN[r.kind]}</span>
-          </span>
-          <span className={cn("pr-4", wrap ? "min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere" : "flex-1 whitespace-pre")} {...lineAttrs(r, r.old, r.new)}>
-            {r.text === "" ? " " : r.text}
-          </span>
-        </div>
+          {marker?.(i)}
+          <div className={cn("flex", FILL[r.kind])} data-row={r.kind}>
+            <span className="sticky left-0 flex shrink-0 bg-inherit text-fg-muted tabular-nums select-none" data-no-dive>
+              {!full && <span className="w-10 pr-2 text-right">{r.old ?? ""}</span>}
+              <span className="min-w-10 pr-2 text-right">{r.new ?? (full ? r.old : null) ?? ""}</span>
+              <span className="w-4 text-center">{SIGN[r.kind]}</span>
+            </span>
+            <span className={cn("pr-4", wrap ? "min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere" : "flex-1 whitespace-pre")} {...lineAttrs(r, r.old, r.new)}>
+              {r.text === "" ? " " : r.text}
+            </span>
+          </div>
         </Fragment>
       ))}
     </div>
@@ -89,49 +89,45 @@ function Half({ row, pair, side }: { row: DiffRow | null; pair: DiffRow | null |
 }
 
 /** Side by side: a removed line stands against the added line that replaced it, with the part that differs marked. */
-function Split({ rows, from, to }: { rows: readonly DiffRow[]; from: string; to: string }) {
-  const [all, setAll] = useState(false);
+export function Split({ rows, from, to, marker }: { rows: readonly DiffRow[]; from: string; to: string; marker?: (row: DiffRow) => ReactNode }) {
   const pairs = useMemo(() => splitRows(rows), [rows]);
-  const shown = all ? pairs : pairs.slice(0, DIFF_CAP);
-  const head = "sticky top-0 z-raised col-span-2 border-b border-border bg-card px-3 py-1.5 font-sans text-xs font-medium text-fg-muted";
+  const head = "col-span-2 border-b border-border bg-card px-3 py-1.5 font-sans text-xs font-medium wrap-anywhere text-fg-muted";
   return (
-    <>
-      <div
-        className="grid-split grid pb-2"
-        data-diff="split"
-        // The column a press lands in is the one a selection may take, which styles.css holds the other column to.
-        onPointerDown={(e) => {
-          const side = e.target instanceof Element ? e.target.closest<HTMLElement>("[data-side]")?.dataset.side : undefined;
-          if (side === undefined) delete e.currentTarget.dataset.selecting;
-          else e.currentTarget.dataset.selecting = side;
-        }}
-      >
-        <span className={head} data-no-dive>
-          Before · {from}
-        </span>
-        <span className={cn(head, "border-l")} data-no-dive>
-          After · {to}
-        </span>
-        {shown.map((p, i) =>
-          p.kind === "pair" ? (
-            <Fragment key={i}>
-              <Half row={p.del} pair={p.add} side="old" />
-              <Half row={p.add} pair={p.del} side="new" />
-            </Fragment>
-          ) : p.kind === "ctx" ? (
-            <Fragment key={i}>
-              <Half row={p.row} pair={undefined} side="old" />
-              <Half row={p.row} pair={undefined} side="new" />
-            </Fragment>
-          ) : (
-            <span key={i} className={cn("col-span-full px-3 py-0.5", p.kind === "hunk" ? "diff-hunk" : "text-fg-muted")} data-row={p.kind} data-no-dive>
-              {p.row.text}
-            </span>
-          ),
-        )}
-      </div>
-      {pairs.length > shown.length && <More hidden={pairs.length - shown.length} unit="rows" onShow={() => setAll(true)} />}
-    </>
+    <div
+      className="grid-split grid min-w-dialog pb-2"
+      data-diff="split"
+      // The column a press lands in is the one a selection may take, which styles.css holds the other column to.
+      onPointerDown={(e) => {
+        const side = e.target instanceof Element ? e.target.closest<HTMLElement>("[data-side]")?.dataset.side : undefined;
+        if (side === undefined) delete e.currentTarget.dataset.selecting;
+        else e.currentTarget.dataset.selecting = side;
+      }}
+    >
+      <span className={head} data-no-dive>
+        Before · {from}
+      </span>
+      <span className={cn(head, "border-l")} data-no-dive>
+        After · {to}
+      </span>
+      {pairs.map((p, i) =>
+        p.kind === "pair" ? (
+          <Fragment key={i}>
+            {marker?.(p.del ?? p.add!)}
+            <Half row={p.del} pair={p.add} side="old" />
+            <Half row={p.add} pair={p.del} side="new" />
+          </Fragment>
+        ) : p.kind === "ctx" ? (
+          <Fragment key={i}>
+            <Half row={p.row} pair={undefined} side="old" />
+            <Half row={p.row} pair={undefined} side="new" />
+          </Fragment>
+        ) : (
+          <span key={i} className={cn("col-span-full px-3 py-0.5", p.kind === "hunk" ? "diff-hunk" : "text-fg-muted")} data-row={p.kind} data-no-dive>
+            {p.row.text}
+          </span>
+        ),
+      )}
+    </div>
   );
 }
 
@@ -142,17 +138,16 @@ function Split({ rows, from, to }: { rows: readonly DiffRow[]; from: string; to:
 export function DiffView({ text, layout, wrap, from, to }: { text: string; layout: "split" | "unified"; wrap: boolean; from: string; to: string }) {
   const rows = useMemo(() => diffRows(text), [text]);
   const [all, setAll] = useState(false);
+  const shown = all ? rows : rows.slice(0, DIFF_CAP);
   if (rows.length === 0) return <p className="p-4 text-sm text-fg-muted">The two sides are the same.</p>;
   return (
     <div className="tab-2 min-w-full bg-card font-mono text-xs/relaxed" data-diff-view>
       {layout === "split" ? (
-        <Split rows={rows} from={from} to={to} />
+        <Split rows={shown} from={from} to={to} />
       ) : (
-        <>
-          <Unified rows={all ? rows : rows.slice(0, DIFF_CAP)} wrap={wrap} />
-          {!all && rows.length > DIFF_CAP && <More hidden={rows.length - DIFF_CAP} unit="lines" onShow={() => setAll(true)} />}
-        </>
+        <Unified rows={shown} wrap={wrap} />
       )}
+      {rows.length > shown.length && <More hidden={rows.length - shown.length} unit="lines" onShow={() => setAll(true)} />}
     </div>
   );
 }

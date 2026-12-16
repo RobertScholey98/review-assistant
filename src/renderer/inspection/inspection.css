@@ -1,0 +1,25 @@
+/* Keep Close at the end of the file name row when the layout switch needs a row of its own. */
+[data-viewer="diff"] [data-viewer-head] {
+  container-type: inline-size;
+}
+@container (max-width: 580px) {
+  [data-file-layouts] {
+    order: 1;
+    flex-basis: 100%;
+  }
+}
+
+/* Give sticky controls the entire horizontal track to travel on while their contents
+   stay within the visible pane. The code grid can be wider than the pane. */
+[data-inspection="split"] {
+  min-width: var(--spacing-dialog);
+}
+[data-inspection] > [data-no-dive] {
+  width: 100cqi;
+}
+[data-inspection] [data-block] {
+  scroll-margin-block-start: 6rem;
+}
+[data-inspection] [data-block]:not([aria-current=true]) {
+  color: var(--fg-muted);
+}
