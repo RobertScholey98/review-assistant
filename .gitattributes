@@ -1,3 +1,8 @@
 *.cmd -text
 *.sh text eol=lf
 test/fake-t3/t3 text eol=lf
+# Collapse the imported server in PRs. Build files and app integration remain in the review.
+runtime/apps/** linguist-vendored
+runtime/packages/** linguist-vendored
+# Context lines in unified diffs require a single space. Keep the bytes used by the lockfile.
+runtime/patches/*.patch -text whitespace=-blank-at-eol linguist-vendored
