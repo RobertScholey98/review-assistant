@@ -7,6 +7,7 @@ type Integration = {
   memory?: ReviewMemory;
   onSource?: (source: LearnSource) => void;
   onFile?: (path: string, line?: number, revision?: string, from?: HTMLElement) => void;
+  onSession?: (key: string) => void;
   related?: readonly { id: ReviewId; title: string }[];
   onRelated?: (id: ReviewId, n: LearnN) => void;
 };

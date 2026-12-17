@@ -812,6 +812,7 @@ export function ReviewWorkspace({
     <LearnIntegration.Provider value={{
       memory,
       related: windowControls?.reviews?.filter(r => r.id !== reviewId).map(({ id, title }) => ({ id, title })),
+      onSession: key => setStatus({ kind: "session", key }),
       onRelated: (id, learn) => windowControls?.onReview(id, { page: { kind: "overview" }, learn }),
       onSource: ({ about, origin }) => {
         if (about.kind === "review") return onPage({ kind: "overview" });

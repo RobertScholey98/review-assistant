@@ -1,12 +1,30 @@
-import { Reply } from "lucide-react";
+import { useContext } from "react";
+import { ArrowUpRight, Reply } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Hint } from "@/components/ui/tooltip";
 import { AnswerReferences } from "./AnswerReferences";
 import type { Delivered, Origin } from "../../core/learning/types";
-import type { ChainEntry, ChainView, ListedChain, ReviewView } from "../../core/types";
+import type { ChainEntry, ChainView, ListedChain, ReviewSession, ReviewView } from "../../core/types";
 import type { Api } from "../api";
 import { HistoryButton } from "../history/History";
+import { LearnIntegration } from "../learning/integration";
+import { agentLabel, providerName } from "../progress/labels";
 import { comparisonLabel, replyImpact, replyPatches, replyRequests } from "./evidence";
+
+export function ReplySession({ session }: { session: ReviewSession }) {
+  const { onSession } = useContext(LearnIntegration);
+  if (!session.agent) return null;
+  const provider = providerName(session.agent.provider);
+  if (!onSession) return <span>{provider}</span>;
+  const description = "Open in Activity · " + agentLabel(session.agent);
+  return <Hint label={description} side="top">
+    <button type="button" className="inline-flex min-h-5 items-center gap-0.5 rounded-sm text-xs text-fg-muted hover:text-fg hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+      data-reply-session={session.key} data-reply-provider={session.agent.provider} aria-label={description}
+      onClick={() => onSession(session.key)}>
+      {provider}<ArrowUpRight aria-hidden className="size-3" />
+    </button>
+  </Hint>;
+}
 
 /** Keep the source question one keystroke away without repeating it in the next line. */
 export function DirectQuestion({ question, chain }: { question: ChainEntry; chain?: number }) {

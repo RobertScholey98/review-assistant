@@ -16,7 +16,7 @@ import { DismissClarification } from "./feedback/Clarification";
 import { entryDetails } from "./feedback/evidence";
 import { clarificationPair, converse, outcome, privateProblem, seenIn, type CommentIntent } from "./feedback/conversation";
 import { FeedbackButton } from "./feedback/Promotion";
-import { DirectQuestion, OriginLabel, ReplyEvidence } from "./feedback/EvidenceLabel";
+import { DirectQuestion, OriginLabel, ReplyEvidence, ReplySession } from "./feedback/EvidenceLabel";
 import { Learning, LearnTools } from "./learning/Learning";
 import type { Api } from "./api";
 import { commentDraftsOf } from "./chainDrafts";
@@ -774,7 +774,7 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
           </span>
           , {clock}
         </p>
-        <div className="flex min-w-0 items-center gap-1 text-xs text-fg-muted">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs text-fg-muted">
           <div aria-hidden data-chain-head className={cn("flex min-h-5 min-w-0 flex-wrap items-center gap-x-2", mine && "flex-row-reverse")}>
             <span className="font-semibold text-fg">{name}</span>
             {tag !== null && <Tag>{tag}</Tag>}
@@ -782,6 +782,7 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
             <time dateTime={entry.at} className="tabular-nums">{clock}</time>
             {note !== null && <span className={note === "not sent" ? "text-danger" : undefined}>{note}</span>}
           </div>
+          {details?.session && <ReplySession session={details.session} />}
           {direct && <DirectQuestion chain={chain.n} question={direct} />}
         </div>
         <div className={cn("grid max-w-full min-w-0 gap-2 px-3 py-2 text-base/relaxed", mine ? "mine-wash rounded-xl rounded-tr-sm" : "rounded-xl rounded-tl-sm bg-muted")}>

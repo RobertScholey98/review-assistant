@@ -72,6 +72,8 @@ export type Delivered = {
   readonly base: string;
   readonly partial: boolean;
   readonly citations?: readonly AnswerCitation[];
+  /** Review-scoped Activity handle. Older answers have no durable link to their session. */
+  readonly session?: string;
 };
 
 /** How a run that ended did: its last assistant message, or why there is none. */
@@ -81,6 +83,8 @@ export type FinalAnswer = { readonly kind: "text"; readonly text: string } | { r
 export type PrivateSessions = {
   /** The model configured for a role in a review, or why none can run. Access is set here to read-only, whatever this answers. */
   readonly agent: (role: PrivateRole, review: ReviewId) => Result<StartAgent>;
+  /** A private question may reuse its reader only while the model and effort still match. */
+  readonly questionSession?: (review: ReviewId, thread: ThreadId) => { readonly key: string; readonly current: boolean } | null;
   /**
    * What the acknowledged run ended with. It is asked only once that run is over. Null means the runtime has not written
    * it down yet, and it is asked again at the next poll.

@@ -17,6 +17,17 @@ export function replyRequests(review: ReviewView, chain: ChainN, entry: ChainEnt
     r.review === review.review.id && r.chain === chain && r.replySeq === entry.seq));
 }
 
+/** The current agent can change between answers. Never infer the sender from today's settings. */
+function replySession(review: ReviewView, chain: ListedChain | ChainView, entry: ChainEntry) {
+  if (entry.kind !== "reply") return;
+  const by = entry.by;
+  if (by.kind === "author") {
+    return review.sessions?.find(s => s.thread === by.thread && (s.role === "writer" || s.role === "fix"));
+  }
+  const key = chain.ask?.sources?.[entry.seq]?.session;
+  if (key) return review.sessions?.find(s => s.key === key && s.role === "question" && (s.chain === undefined || s.chain === chain.n));
+}
+
 /** Only an assignment record can attribute a message to the app. A writer can quote the recovery notice. */
 export function entryDetails(review: ReviewView, chain: ListedChain | ChainView, entry: ChainEntry) {
   const writer = entry.kind === "reply" && entry.by.kind === "author";
@@ -29,6 +40,7 @@ export function entryDetails(review: ReviewView, chain: ListedChain | ChainView,
   return {
     direct, targets: writer ? requests : questions,
     recovered,
+    session: recovered ? undefined : replySession(review, chain, entry),
     label: recovered ? "Recovered by Review Assistant" : entryLabel(entry, chain),
     text: replyText(entry.text, recovered),
   };

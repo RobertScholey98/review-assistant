@@ -268,12 +268,14 @@ export class Questions {
       const { entries } = row.facts;
       const asked = this.#asked(id, n);
       const reads = { ...deliveredOf(source.data), cwd: source.data.cwd };
-      // A session can't leave its folder, so one that reads other commits is let go. The next is told all that was said.
-      if (had !== null && asked.reads?.cwd !== reads.cwd) {
+      // The discussion survives a revision or model switch. Its old session cannot change
+      // the files it sees or the provider it sends to, so only continue a matching reader.
+      const inspect = this.#host.private.questionSession;
+      const thread = had !== null && asked.reads?.cwd === reads.cwd && (!inspect || inspect(id, had)?.current) ? had : null;
+      if (had !== null && thread === null) {
         if (!this.#store.dropAskThread(id, n, had)) return;
         this.forget(id, n);
       }
-      const thread = asked.reads?.cwd === reads.cwd ? had : null;
       // Written down before anything is sent, so an answer found after a crash is never put down to another commit.
       this.#save(id, n, { reads });
       const answeredAt = entries.findLastIndex((entry) => entry.kind === "reply" && entry.by.kind === "ask");
@@ -407,8 +409,10 @@ export class Questions {
       }
       this.#store.insertChainEntry(id, n, { kind: "reply", text: body, by: { kind: "ask" } }, this.#host.now().toISOString());
       const reply = this.#store.chain(id, n)?.facts.entries.at(-1)?.seq ?? 0;
+      const session = this.#host.private.questionSession?.(id, thread);
       const read = asked.reads === null ? {} : { [reply]: {
         tip: asked.reads.tip, base: asked.reads.base, partial: asked.reads.partial,
+        ...(session && { session: session.key }),
         ...(citations.length && { citations }),
       } };
       // A session can call its work done and leave the change it was asked for undecided, so the user's words come first.

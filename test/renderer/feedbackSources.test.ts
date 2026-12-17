@@ -64,16 +64,31 @@ it("attaches every recorded commit and all its files to the matching reply alone
   expect(outcome({ state: "waiting", entries: [{ kind: "request", seq: 5, text: "", round: null, at: "" }, reply] })).toBe("Pending review");
 });
 
+it("opens only the recorded reader for an answer, even after a model switch", () => {
+  const entry: ChainEntry = { kind: "reply", by: { kind: "ask" }, seq: 2, text: "Earlier answer", at: "" };
+  const chain = { n: 1, ask: { sources: { 2: { session: "original" }, 4: { session: "latest" } } } } as unknown as ChainView;
+  const review = { sessions: [
+    { role: "question", chain: 1, key: "latest" },
+    { role: "question", chain: 1, key: "original" },
+  ] } as unknown as ReviewView;
+  expect(entryDetails(review, chain, entry).session?.key).toBe("original");
+  expect(entryDetails(review, chain, { ...entry, seq: 4 }).session?.key).toBe("latest");
+  expect(entryDetails(review, chain, { ...entry, seq: 6 }).session).toBeUndefined();
+  expect(entryDetails(review, { ...chain, n: 2 as ChainN }, entry).session).toBeUndefined();
+  expect(entryDetails({ ...review, sessions: [] }, chain, entry).session).toBeUndefined();
+});
+
 it("credits a recovery to the app only for the exact recorded reply, even if the writer quotes it", () => {
   const text = "Recovered by Review Assistant. Commit carries Review-Comment: review/429";
   const entry: ChainEntry = { kind: "reply", by: { kind: "author", thread: 2 as ThreadN }, seq: 7, text, at: "" };
   const ref = { review: "example", chain: 1, replySeq: 7, recovered: true };
-  const review = { review: { id: ref.review }, coordination: { assignments: [{ requests: [
+  const review = { review: { id: ref.review }, sessions: [{ role: "fix", thread: 2, key: "fixer" }], coordination: { assignments: [{ requests: [
     ref, { ...ref, replySeq: 9, review: "other" }, { ...ref, replySeq: 9, chain: 3 },
   ] }] } } as unknown as ReviewView;
   const chain = { n: 1 } as ChainView;
   expect(entryDetails(review, chain, entry)).toMatchObject({ label: "Recovered by Review Assistant", text: expect.stringContaining("Check the patch") });
-  expect(entryDetails(review, chain, { ...entry, seq: 9 })).toMatchObject({ label: "Writer’s reply", text });
+  expect(entryDetails(review, chain, entry).session).toBeUndefined();
+  expect(entryDetails(review, chain, { ...entry, seq: 9 })).toMatchObject({ label: "Writer’s reply", text, session: { key: "fixer" } });
   expect(entryDetails(review, chain, { ...entry, by: { kind: "ask" } })).toMatchObject({ label: "Read-only answer", text });
 });
 

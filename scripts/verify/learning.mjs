@@ -222,6 +222,18 @@ async function noteAndPark() {
 }
 
 const cited = [{ file, from: 1, to: 1, code }];
+async function verifiedSource(label, scope, { session, ...source }) {
+  const reader = (await review.view()).sessions.find(s => s.key === session);
+  const opensReader = await scope.locator("[data-reply-session]").evaluateAll((buttons, key) =>
+    buttons.some(button => button.dataset.replySession === key), session);
+  check(label + " links to the recorded read-only session", [
+    typeof session, reader?.role, reader?.agent?.access, opensReader,
+  ], ["string", "question", "read-only", true]);
+  return source;
+}
+async function questionEvidence(label, scope, source, latest, citations) {
+  return answerEvidence(label, scope, await verifiedSource(label, scope, source), latest, citations);
+}
 async function answerEvidence(label, scope, source, latest = review.tip, citations) {
   const evidence = scope.locator("[data-answer-on]");
   await evidence.waitFor();
@@ -619,7 +631,7 @@ async function citedQuestion(diff) {
     await inline.locator("[data-chain-quote]").innerText(), await inline.locator("[data-origin]").getAttribute("data-origin"),
     await inline.locator("[data-answer-to]").getAttribute("data-answer-to"),
   ], [quote, review.tip, String(entries[0].seq)]);
-  await answerEvidence(label + " inline", inline, chain.ask.sources[entries[1].seq], review.tip, diff ? cited : undefined);
+  await questionEvidence(label + " inline", inline, chain.ask.sources[entries[1].seq], review.tip, diff ? cited : undefined);
   await dismissNotice();
   await inline.evaluate((el) => el.scrollIntoView({ block: "center" }));
   await shot(diff ? "code-answer" : "text-answer", label + " with the private answer at its source");
@@ -667,7 +679,7 @@ async function messages(text, diff) {
       (await message.locator("[data-message-log]").innerText()).split(question).length - 1,
     ], [String(first), 1]);
     const chain = await details(n);
-    await answerEvidence("Messages for “" + quote + "”", message, chain.ask.sources[chain.entries[1].seq], review.tip,
+    await questionEvidence("Messages for “" + quote + "”", message, chain.ask.sources[chain.entries[1].seq], review.tip,
       n === diff.n ? cited : undefined);
     if (n === diff.n) check("The same checked citation is available in Messages",
       await message.locator('[data-answer-link="src/polling.ts:1"]').isVisible(), true);
@@ -720,7 +732,7 @@ async function clarificationApproval() {
     await status.locator("[data-message-outcome]").innerText(), await clarification.locator("[data-reply-impact]").innerText(),
     await clarification.locator("[data-answer-to]").getAttribute("data-answer-to"), await status.locator("[data-chain-approve]").count(),
   ], ["answered", { question: 1, reply: 2 }, [1], [mixed, question], [], "Needs your reply", "Read-only · No change requested", "1", 0]);
-  await answerEvidence("Clarification", clarification, chain.ask.sources[2]);
+  await questionEvidence("Clarification", clarification, chain.ask.sources[2]);
   check("The reply heading distinguishes a complete answer from a pending clarification", [
     await find(`[data-chain-seq="${normal}-2"] [data-chain-head] span`).first().innerText(),
     await clarification.locator("[data-chain-head] span").first().innerText(),
@@ -1059,7 +1071,11 @@ async function inspectFix({ writer, pinned }) {
   const inline = find(card(n));
   const changed = inline.locator(`[data-chain-seq="${n}-${reply.seq}"] [data-changed-in="${sha}"]`);
   await changed.waitFor();
-  await answerEvidence("Earlier private answer after the fix", inline, chain.ask.sources[chain.entries[1].seq], sha, cited);
+  const fixer = view.sessions.find(s => s.thread === reply.by.thread && s.role === "fix");
+  check("A change reply links to the session that made the commit", [
+    !!fixer, await inline.locator(`[data-chain-seq="${n}-${reply.seq}"] [data-reply-session]`).getAttribute("data-reply-session") === fixer?.key,
+  ], [true, true]);
+  await questionEvidence("Earlier private answer after the fix", inline, chain.ask.sources[chain.entries[1].seq], sha, cited);
   const refs = inline.locator("[data-answer-references]");
   await refs.locator("summary").click();
   check("An earlier answer keeps the original code and offers no stale line jump", [
@@ -1126,7 +1142,7 @@ async function partialAnswer(diff) {
     patch.includes(sentinel), run.message.includes(sentinel),
   ], [true, false, true, false, false]);
   check("An incomplete answer names its actual revision and warns that code was unavailable", [
-    chain.ask.sources[reply.seq], await entry.locator("[data-answer-on]").getAttribute("data-answer-on"),
+    await verifiedSource("Partial context", entry, chain.ask.sources[reply.seq]), await entry.locator("[data-answer-on]").getAttribute("data-answer-on"),
     await entry.locator("[data-answer-partial]").innerText(),
   ], [{ tip, base: review.base, partial: true }, tip, "Partial context · Some code was unavailable"]);
   await dismissNotice();

@@ -31,6 +31,8 @@ Check the comparison before asking for generation. The review is based on commit
 
 Choose the provider, model and effort in the writer settings. **Check available models** asks the installed clients for their lists without sending a review or starting a model turn. If the list is incomplete, you can still type an ID. The runtime checks it when the session starts. Defaults are Codex Terra 6.1 or Claude Sonnet 5.5 at Low, with **Ask first** for new reviews. The command-line defaults are `REVIEW_PROVIDER=codex` or `REVIEW_PROVIDER=claudeAgent`, with optional `REVIEW_MODEL` and `REVIEW_EFFORT`. Restart the app to change its environment. There is no spending cap. To change an existing review’s writer, open **Activity → Change agent**. If a model is unavailable, repair the choice before retrying. Check the comparison first. Changing the model does not restart a completed assignment.
 
+Changing the provider, model or effort starts a new read-only session the next time you ask a follow-up. The selected provider receives earlier messages in that conversation. Saving settings alone starts no turn. Click a provider name on an answer to inspect the original session in **Activity**. Older answers may lack a session link.
+
 An external agent can hand off a comparison and optional context from a source checkout with a built CLI.
 
 ```sh

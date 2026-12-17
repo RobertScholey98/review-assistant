@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import type { ChainView, ListedChain, ReviewView } from "../../core/types";
 import type { Api } from "../api";
 import { AnswerMarkdown } from "./AnswerReferences";
-import { DirectQuestion, OriginLabel, ReplyEvidence } from "./EvidenceLabel";
+import { DirectQuestion, OriginLabel, ReplyEvidence, ReplySession } from "./EvidenceLabel";
 import { entryDetails } from "./evidence";
 import { clarificationPair, outcome, privateProblem } from "./conversation";
 import { FeedbackButton } from "./Promotion";
@@ -42,6 +42,7 @@ export function Message({ review, chain, api, refresh }: { review: ReviewView; c
       <div className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
         <span className={pending ? "font-semibold text-warning" : "font-medium text-fg"} data-message-outcome>{outcome(details ?? chain)}</span>
         <OriginLabel origin={origin} />
+        {summary?.session && <ReplySession session={summary.session} />}
         {peer && latest && <FeedbackButton review={review} about={anchor} tip={origin?.tip} text={latest.text} />}
       </div>
       {details?.ask?.problem && <p role="alert" className="text-danger wrap-anywhere" data-ask-problem>{privateProblem(details.ask.problem)}</p>}
@@ -63,8 +64,9 @@ export function Message({ review, chain, api, refresh }: { review: ReviewView; c
           {entries.map((entry) => {
             const info = entryDetails(review, details ?? chain, entry);
             return <li key={entry.seq} tabIndex={-1} data-message-entry={entry.seq} className="grid min-w-0 max-w-full justify-self-start justify-items-start gap-1 rounded-md focus:ring-2 focus:ring-ring">
-              <div className="flex min-w-0 items-center gap-1 text-xs font-medium text-fg-muted">
+              <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs font-medium text-fg-muted">
                 {info.label}
+                {info.session && <ReplySession session={info.session} />}
                 {info.direct && <DirectQuestion question={info.direct} />}
               </div>
               {!info.direct && info.targets.map((q) => (

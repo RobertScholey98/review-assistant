@@ -2,6 +2,7 @@ import { useContext, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/segmented";
 import { LearnIntegration } from "../learning/integration";
+import { providerName } from "../progress/labels";
 import { routeWords } from "../../core/learning/intent";
 import type { Access } from "../../core/learning/types";
 import type { ChainView, ReviewView } from "../../core/types";
@@ -30,11 +31,15 @@ export function CommentActions({ review, access, select, text, conversation, sen
   const pending = review.rounds.open.length > 0;
   const disabled = sending || !text.trim();
   const writer = review.agent?.access === "write" ? "Full access" : review.agent?.access === "read-only" ? "Read-only" : review.agent ? "Ask first" : "Access unknown";
-  const hint = change ? "Change request · " + writer + (conversation ? " · The writer can read earlier messages and private answers." : "")
+  const provider = review.agent ? providerName(review.agent.provider) : "";
+  const hint = change ? "Change request · " + writer
     : peer ? "Private · Read-only"
     : access === "read-only" ? "Read-only · No code changes"
     : !text.trim() ? ""
     : route.kind === "clarify" ? "Read-only · Clarify before requesting changes" : "Read-only · Answer only";
+  const history = conversation && text.trim() && (change
+    ? "The writer can read earlier messages and private answers."
+    : "Includes earlier messages in this conversation.");
   return (
     <div className="grid min-w-0 gap-1.5" data-private-comment={peer ? "read-only" : access} data-route={route.kind}>
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -48,7 +53,9 @@ export function CommentActions({ review, access, select, text, conversation, sen
           </Button>
         </div>
       </div>
-      <p id={id} role="status" className="text-xs text-fg-muted wrap-anywhere empty:hidden" data-comment-hint>{hint}</p>
+      <p id={id} role="status" className="text-xs text-fg-muted wrap-anywhere empty:hidden" data-comment-hint>
+        {hint && [provider, hint, history].filter(Boolean).join(" · ")}
+      </p>
     </div>
   );
 }

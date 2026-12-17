@@ -556,6 +556,16 @@ export class ReviewSessions {
 
   key(id: ReviewId, thread: ThreadId) { return handle(id, thread); }
 
+  questionSession(id: ReviewId, thread: ThreadId) {
+    const key = handle(id, thread);
+    const reader = this.#read(id, key)?.view;
+    const agent = reader?.agent;
+    if (reader?.role !== "question" || agent?.access !== "read-only") return null;
+    const choice = this.#host.agent(id);
+    // Writer access can change without affecting a reader, which is always read-only.
+    return { key, current: choice.ok && (["provider", "model", "effort"] as const).every(k => agent[k] === choice.data[k]) };
+  }
+
   async stop(id: ReviewId, thread: ThreadId) {
     const key = handle(id, thread);
     const row = this.#read(id, key);
