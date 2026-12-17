@@ -17,11 +17,12 @@ import type { ReviewView } from "../../src/core/types";
 import { startServer, type RunningServer } from "../../src/server/index";
 import { commit, git, initRepo, removeQuietly, tempDir, uiClient, write } from "../lib/harness.mjs";
 import { startMockModel, MODEL } from "./provider-fixture/model";
+import { addFixFixture, exerciseFixes, publishColours } from "./provider-fixture/coordination";
 
 const output = process.argv[2];
 if (output) mkdirSync(output, { recursive: true });
 const checks: { name: string; observed: unknown; expected?: unknown; passed: boolean }[] = [];
-const files: { file: string; label: string; width: number; height: number; theme: string; reduced: boolean }[] = [];
+const files: { file: string; label: string; width: number; height: number; theme: string; reduced: boolean; masked: { ranges: number; fields: number } }[] = [];
 const errors: string[] = [];
 const viewport = { width: 1440, height: 920 };
 const sensitive = /[\w.+-]+@[\w.-]+|[\w-]{43,}|(?:\/(?:Users|home|private|var|tmp)\/|\b[A-Z]:[\\/])[^\n"']+|sk-ant-\w+|#ui=\S+/i;
@@ -100,12 +101,15 @@ async function run(provider: Provider) {
     process.env.GIT_CONFIG_NOSYSTEM = "1";
     const repo = initRepo(join(root, "palette"));
     write(repo, "palette.ts", 'export const colour = "red";\n');
+    addFixFixture(repo, home);
     commit(repo, "Original colour");
     git(repo, "checkout", "-qb", "feature");
     write(repo, "palette.ts", 'export const colour = "blue";\n');
-    const tip = commit(repo, "Change the default colour");
+    write(repo, "contrast.ts", "export const contrast = 4;\n");
+    const tip = commit(repo, "Change the default colour and contrast");
     // Codex can continue streaming during an asynchronous question. The answer replaces that stream.
-    mock = await startMockModel({ script: ["MOCK shell mkdir approved", "MOCK shell mkdir denied", "MOCK ask", "MOCK hang", "MOCK hang"] });
+    const script = ["MOCK shell mkdir approved", "MOCK shell mkdir denied", "MOCK ask", "MOCK hang", "MOCK hang"];
+    mock = await startMockModel({ script });
     const { requests, hung, lastResult } = mock;
     const env = environment(root, repo, provider, mock);
     runtime = createPrivateRuntime({ home, env });
@@ -230,6 +234,7 @@ async function run(provider: Provider) {
       const request = current.requests[0]!;
       if (name === "denied") await refresh();
       await pending.getByText("mkdir " + name, { exact: false }).waitFor();
+      await pending.getByText("Approval covers this command only.", { exact: false }).waitFor();
       await pending.locator("[data-session-deny]:enabled").waitFor();
       verify("mkdir " + name + " waits for a separate decision", {
         kind: request.kind, sameRun: request.run === run, sameRequest: request.id === await pending.getAttribute("data-session-request"),
@@ -287,6 +292,9 @@ async function run(provider: Provider) {
       sameRun: (await readback.json()).data.session.activeRun === run,
       event: !!(await latest.textContent()), turns: requests.length - seen, actions: controls.length,
     }, { sameRun: true, event: true, turns: 0, actions: 3 });
+    const author = view.threads.find(t => t.n === writer.thread)?.thread;
+    if (!author) throw Error("Missing author for the simulated review");
+    await publishColours(server, review, author);
     await control("interrupt", { action: "interrupt", run }, "Run stopped.");
     const stopped = await state(s => !s.activeRun && s.runs[0]?.id === run);
     await panel.locator("[data-session-interrupt]").waitFor({ state: "hidden" });
@@ -322,6 +330,13 @@ async function run(provider: Provider) {
         return provider === "codex" ? body.reasoning?.effort : body.output_config?.effort;
       }))],
     }, { calls: beforeReply + 1, endpoints: [endpoint], models: [agent.model], efforts: ["low"] });
+    step = "Coordinate two fixes through the installed client";
+    await exerciseFixes({ server, page: window, id: review, repo, tip, script, mock, verify,
+      capture: (name, title) => shot(window, label.toLowerCase() + "-" + name, label + " · " + title) });
+    verify("Fixes use only the selected model and effort", requests.slice(beforeReply + 1).map(r => {
+      const body = JSON.parse(r.body);
+      return [r.model, provider === "codex" ? body.reasoning?.effort : body.output_config?.effort];
+    }), Array(4).fill([agent.model, "low"]));
     verify("Renderer exceptions", errors.slice(errorCount), []);
   } catch (error) {
     const message = clean(error instanceof Error ? error.message : String(error));

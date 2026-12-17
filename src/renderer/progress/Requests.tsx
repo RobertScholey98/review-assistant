@@ -36,7 +36,9 @@ export function Request({ actor, request, visible, disabled, control }: {
         {request.kind !== "question" && <p className="mt-1 text-xs text-fg-muted">
           {!request.summary ? "The provider gave no action summary. " :
             (request.summary.endsWith("…") || request.summary.includes("[hidden]")) && "Some details are hidden or shortened. "}
-          Approve once allows this action only. Deny refuses it. Neither changes session access.
+          {request.kind === "command"
+            ? "Approval covers this command only. File permissions can still block a write. Check the result in Activity."
+            : "Approve once allows this action only. Deny refuses it. Neither changes session access."}
         </p>}
       </div>
       {request.kind === "question" ? <>

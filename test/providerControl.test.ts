@@ -101,7 +101,11 @@ describe("choosing an agent", () => {
     expect(await start({ ...agent, access: "ask" })).toEqual({ kind: "started", thread: THREAD, run: "run-1" });
     const args = startCall()?.args;
     expect([flag(args, "--provider"), flag(args, "--model"), flag(args, "--option"), flag(args, "--runtime-mode")]).toEqual([agent.provider, agent.model, option, "approval-required"]);
-    expect(startCall()?.message).toContain("use-review");
+    const instructions = startCall()?.message ?? "";
+    expect(instructions).toContain("use-review");
+    expect(instructions).toContain("Check the result");
+    expect(instructions).toContain("If the reviewer declines, stop");
+    expect(instructions.includes("write access for that command")).toBe(agent.provider === "codex");
   });
 
   // The runtime withholds delegation, MCP servers and generated titles only when it sees this mark.
@@ -126,7 +130,7 @@ describe("choosing an agent", () => {
     const { start, startCall } = fixture();
     await start({ ...codex, access: "read-only" });
     expect(flag(startCall()?.args, "--runtime-mode")).toBe("read-only");
-    expect(startCall()?.message).not.toMatch(/use-review|REVIEW_RUNTIME|\.mjs/);
+    expect(startCall()?.message).not.toMatch(/use-review|REVIEW_RUNTIME|\.mjs|write access for that command/);
   });
 
   it.each([

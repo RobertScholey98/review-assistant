@@ -14,10 +14,10 @@ This is an ad hoc signed developer preview with automatic updates off. It has no
 2. Open `src/settings.mjs`. Pick **Side by side** and approve one block. Switch to **Diff** to find that same approval. Undo it in **Full file**. The item still needs your judgment.
 3. Approve the two items covering fleet defaults. Together their evidence covers four changes. The last change has no linked item. Inspect it and decide separately. Approving a whole file first still leaves the behaviours open.
 4. Park a decision, leave a private note and open **Status**. Try the guide pin and file pin separately. The guide can stay open while the file follows the review.
-5. Open **Run and verify** in the header. Read the command before you start the sample application. Check the Telematics page and follow its link from the item. Stop the service when done. Run the tests and check **Finish** for the remaining decisions.
-6. To exercise a real fix, ask the assistant to change the refresh interval and its test together. Check the pending requests, then choose **Send changes**. Follow the assignment through **Status → Activity** and review the reply where you asked. Open file history for the cumulative change since approval. Run the tests again at the new commit.
+5. Choose **Verify** in the header, then **Application**. Read the command before you start the sample application. Check the Telematics page and follow its link from the item. Stop the service when done. Run the tests and check **Finish** for the remaining decisions.
+6. To exercise a real fix, select **Comment → Change** and enter “Set the fleet refresh interval to 20 seconds and update its test.” Check the pending requests, then choose **Send changes**. Follow the assignment through **Status → Activity** and review the reply where you asked. Open file history for the cumulative change since approval. Run the tests again at the new commit.
 
-Press **?** outside a text field for shortcuts. **F6** moves between panes and **Shift+F6** goes back. **Next** advances through the chapter without approving anything. The end of each chapter is a checkpoint.
+Press **?** outside a text field for shortcuts. **⌘B** toggles the guide. **F6** moves between panes and **Shift+F6** goes back. **Next** advances through the chapter without approving anything. The end of each chapter is a checkpoint.
 
 **Real sessions consume provider allowance.** A change request can create local commits in the example repository. Questions, Learn, suggestions and generated drafts can also use a provider. A private note stays local until you explicitly share it. A later change request can share the preceding conversation in that thread with the writer.
 
@@ -29,7 +29,7 @@ Expand **PR checks and linked work** to check the source provider’s verdicts, 
 
 Check the comparison before asking for generation. The review is based on commits. Uncommitted work is excluded from the comparison but can be visible to agents in the checkout. **Plan with me** lets you amend chapters and answer optional questions. Skipping uses the original plan. Verify ownership before starting. A review of somebody else's PR supports local investigation and a copyable reply.
 
-Choose the provider, model and effort in the writer settings. Defaults are Codex Terra 6.1 or Claude Sonnet 5.5 at Low, with **Ask first** for new reviews. The command-line defaults are `REVIEW_PROVIDER=codex` or `REVIEW_PROVIDER=claudeAgent`, with optional `REVIEW_MODEL` and `REVIEW_EFFORT`. Restart the app to change its environment. There is no spending cap. To change an existing review’s writer, open **Activity → Change agent**. If a model is unavailable, repair the choice before retrying. Check the comparison first. Changing the model does not restart a completed assignment.
+Choose the provider, model and effort in the writer settings. **Check available models** asks the installed clients for their lists without sending a review or starting a model turn. If the list is incomplete, you can still type an ID. The runtime checks it when the session starts. Defaults are Codex Terra 6.1 or Claude Sonnet 5.5 at Low, with **Ask first** for new reviews. The command-line defaults are `REVIEW_PROVIDER=codex` or `REVIEW_PROVIDER=claudeAgent`, with optional `REVIEW_MODEL` and `REVIEW_EFFORT`. Restart the app to change its environment. There is no spending cap. To change an existing review’s writer, open **Activity → Change agent**. If a model is unavailable, repair the choice before retrying. Check the comparison first. Changing the model does not restart a completed assignment.
 
 An external agent can hand off a comparison and optional context from a source checkout with a built CLI.
 
@@ -46,26 +46,31 @@ The command uses the default private profile. For a revision-specific app, use t
 
 ## Questions, feedback and code
 
-**Comment** starts a conversation anchored to the selected words or code. A question can become a change request in the same conversation. Choose read-only access for an investigation, or make an explicit request and review the pending batch before sending. A clarification keeps the decision with you.
+**Comment** starts a conversation anchored to the selected words or code. A question can become a change request in the same conversation. Choose read-only access for an investigation, or make an explicit request and review the pending batch before sending. If **Needs your reply** appears, answer the clarification or choose **Dismiss… → Dismiss and resolve** to drop it. Approving an item can resolve answered questions. It cannot dismiss a pending clarification.
 
 Private questions and **Learn** read a copy of the selected Git revisions. It includes the committed tip, earlier versions of changed files and the patch where available. It omits links, binaries, likely secret files and oversized content. The limits are 20,000 files, 64 MiB in total and 1 MB per file. A token embedded in ordinary source may still be visible. Look for the revision and any incomplete-source notice on the reply. A follow-up after the branch changes uses the new revision and preserves earlier answers.
 
+**Learn** opens an explanation. Pick a suggested question, type your own or leave it blank for a general explanation. Quote a passage to refine it. You can compare the new wording with the previous version, undo an expansion and retrieve the document from the library in **Messages**.
+
 Each private note keeps its own selection. In **Preview feedback**, check both the excerpt and the text before sharing it. Existing notes with unknown origins open with a blank sharing field. A parked reminder can follow one question or request through later replies.
 
-Use **Edit** in the source pane for a local change. Preview the proposed patch before committing. If another writer has changed the file, open **Compare with latest commit**. The original draft stays available until you discard or replace it. Content changes reopen the matching decisions. A file mode change requires a separate file decision.
+The **Before** and **After** labels mark changed lines in an example. Open the source to see the entire file in context. From a JavaScript or TypeScript file, press **⇧⌘O** for **Follow an import**. Search by symbol or file, then use the code pane’s Back button to return. A missing or ambiguous definition has no automatic jump.
+
+Use **Edit** in the source pane for a local change. Review the proposed patch and commit subject before making a local commit. If another writer has changed the file, open **Compare with latest commit**. The original draft stays available until you discard or replace it. Content changes reopen the matching decisions. A file mode change requires a separate file decision.
 
 ## Permissions and recovery
 
-- **Activity** shows the provider, model, access, recent messages, runs and requests. Grant one command, deny it, answer a clarification or interrupt the selected run. Closing Activity leaves the work running.
-- **Ask first** can prompt for tool access. **Full access** permits writes without those prompts. Provider configuration, user hooks and repository scripts can run local code. The private runtime has separate session data. Installed clients may still use your credentials, settings and history. Use a trusted checkout. See the [runtime limits](../../runtime/UPSTREAM.md).
-- **Send changes** includes the displayed requests. New feedback waits for another send. Fixes, editor saves and test runs share checkout guards. Other applications can still edit the repository. Check the journal for existing commits before retrying. If the writer committed but its reply was lost, the app can reconstruct a labelled reply from the recorded commit. Inspect the patch before approving it.
+- **Activity** shows the provider, model, access, recent messages, runs and requests. Grant one command, deny it, answer a clarification or interrupt the selected run. Closing Activity leaves the work running. Reopen a session to see which actions were confirmed. A saved outcome can remain visible while its provider is offline. Check the live state before repeating an action.
+- **Ask first** can prompt for tool access. Check the command, working directory and reason. **Approve once** records your decision for that command. Codex may still need permission to write. Verify the result in Activity and the resulting commit in file history.
+- **Full access** permits writes without those prompts. Provider configuration, user hooks and repository scripts can run local code. The private runtime has separate session data. Installed clients may still use your credentials, settings and history. Use a trusted checkout. See the [runtime limits](../../runtime/UPSTREAM.md).
+- **Send changes** includes the displayed requests. New feedback waits for another send. Fixes, editor saves and test runs share checkout guards. Other applications can still edit the repository. Check the journal for existing commits before retrying. If the writer committed but its reply was lost, **Recover reply** can reconstruct a labelled reply from the recorded commit without starting another model turn. Inspect the patch before approving it.
 - If a writer disconnects, verify that it has stopped before releasing the checkout in Status. Queued work may start immediately. Confirmations apply to the specific attempt shown.
 - **File history** shows the change since approval and each individual commit. Reverting creates a new commit. A later unrelated edit can stay in place. Overlap or uncertain dependencies can prevent the revert. Review the affected files in the preview.
 - **Related approvals** groups possible impacts through local imports, aliases and re-exports. Check the scan limits. Indirect data flow, runtime wiring and unsupported languages can hide dependencies. You choose which consumers to reopen.
 
 ## Run and finish
 
-Open **Run and verify** for supported scripts from the root `package.json`. Inspect each command and its hooks before running it. A listening server can still return a missing page. Use **Check page** to request the exact path on the running app. A redirect stops the check. A single-page app may serve its shell even on an unknown route, so open the link and check the behaviour too.
+Choose **Verify** for supported scripts from the root `package.json`. Inspect each command and its hooks before running it. A listening server can still return a missing page. Use **Check page** to request the exact path on the running app. A redirect stops the check. A single-page app may serve its shell even on an unknown route, so open the link and check the behaviour too.
 
 The project’s primary test stays required. Select any additional suites you need and run each separately. A pass applies to the recorded checkout and commit. A failed test needs a clean pass. Stopping a test on this version or deselecting it cannot certify that version. If a script disappears, decide whether the check is still needed.
 
@@ -91,7 +96,7 @@ For an isolated, unpacked build use `REVIEW_PREVIEW_ID=hc-$(git rev-parse --shor
 | `npm run verify:learning`, `npm run verify:orchestration` | Questions, evolving explanations, private notes, assignments, conflicts, interruptions and recovery |
 | `npm run verify:verification` | Demo application, test failures, revision changes, completion blockers and copyable drafts |
 | `npm run verify:private`, `npm run verify:handoff`, `npm run verify:writer-recovery` | Private service lifecycle, linked checkout handoff and recovery from a missing model |
-| `npm run verify:providers`, `npm run verify:provider-window` | Installed CLIs with local model fixtures, grants, denials, interruption and recovery |
+| `npm run verify:providers`, `npm run verify:provider-window` | Installed clients with local model fixtures, grants, denials, interruption after commit, a queued writer and local reply recovery |
 | `npm run verify:package:mac` | Handoff from the packaged CLI, both local provider fixtures and the writer reply in Activity. Set the same `REVIEW_PREVIEW_ID` used for packaging |
 | `npm run verify:1`, `npm run verify:2` | External bridge compatibility using a fake T3 service |
 

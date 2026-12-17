@@ -27,7 +27,7 @@ function move(provider: Provider, conversation: string, tools: string[], answere
       ? { script: `text(await tools.exec_command({ cmd: ${JSON.stringify(text)} }))` }
       : { call: "Bash", input: { command: text, description: "Run it" } };
   }
-  if (verb === "escalate") return { script: `text(await tools.exec_command({ cmd: ${JSON.stringify(text)}, sandbox_permissions: "require_escalated", justification: "x" }))` };
+  if (verb === "escalate") return { script: `text(await tools.exec_command({ cmd: ${JSON.stringify(text)}, sandbox_permissions: "require_escalated", justification: "Allow this command to write in the disposable test checkout?" }))` };
   if (verb === "write") {
     return provider === "codex"
       ? { script: `text(await tools.apply_patch(${JSON.stringify(`*** Begin Patch\n*** Add File: ${text}\n+written\n*** End Patch\n`)}))` }

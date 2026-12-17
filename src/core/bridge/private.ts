@@ -249,6 +249,15 @@ export function createPrivateRuntime(options: Options) {
       "--provider", provider, "--model", model, "--option", `${EFFORT_OPTION[provider]}=${effort}`,
       ...(access === undefined ? [] : ["--runtime-mode", RUNTIME_MODE[access]]),
     ];
+    // A command grant and a successful write are separate events. Codex can run an
+    // approved command while keeping the checkout read-only.
+    const grants = access === "ask" ? [
+      "Explain each requested permission and limit it to the exact action needed.",
+      ...(provider === "codex" ? [
+        "For a command that must write, ask for write access for that command and identify the affected paths. An ordinary command approval can still leave files read-only.",
+      ] : []),
+      "If the reviewer declines, stop and report what is blocked. Check the result of each command before continuing, especially the commit and reply. Never repeat a write whose outcome is uncertain.",
+    ] : [];
     // A read-only session has no way to run the CLI. The app reads its last message instead.
     const instructions = access === "read-only"
       ? "You can read files here and nothing else. Give your whole answer in your last message."
@@ -257,7 +266,7 @@ export function createPrivateRuntime(options: Options) {
     return createThreadBridge(
       ([command = "start", ...args], message, timeoutMs, cwd) => invoke([command, ...flags, ...args], message, timeoutMs, cwd),
       settings,
-    ).start({ ...input, message: `${input.message}\n${instructions}` });
+    ).start({ ...input, message: [input.message, instructions, ...grants].join("\n") });
   }
 
   const bridge: PrivateBridge = { ...threads, defaultAgent, start, activity, answer, control, models, registersCheckout: true };
