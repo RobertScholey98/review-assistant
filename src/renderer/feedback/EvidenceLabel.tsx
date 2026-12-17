@@ -1,9 +1,28 @@
+import { Reply } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Hint } from "@/components/ui/tooltip";
 import { AnswerReferences } from "./AnswerReferences";
 import type { Delivered, Origin } from "../../core/learning/types";
 import type { ChainEntry, ChainView, ListedChain, ReviewView } from "../../core/types";
 import type { Api } from "../api";
 import { HistoryButton } from "../history/History";
 import { comparisonLabel, replyImpact, replyPatches, replyRequests } from "./evidence";
+
+/** Keep the source question one keystroke away without repeating it in the next line. */
+export function DirectQuestion({ question, chain }: { question: ChainEntry; chain?: number }) {
+  const words = question.text.replace(/\s+/g, " ").trim();
+  const label = "Back to “" + (words.length > 100 ? words.slice(0, 99) + "…" : words) + "”";
+  return <Hint label={label} side="top">
+    <Button type="button" variant="ghost" size="icon-xs" aria-label={label} data-answer-to={question.seq} data-question-back
+      onClick={e => {
+        const target = chain === undefined
+          ? e.currentTarget.closest("ol")?.querySelector<HTMLElement>(`[data-message-entry="${question.seq}"]`)
+          : e.currentTarget.closest("[role=log]")?.querySelector<HTMLElement>(`[data-chain-seq="${chain}-${question.seq}"]`);
+        target?.focus({ preventScroll: true });
+        target?.scrollIntoView({ block: "center" });
+      }}><Reply aria-hidden /></Button>
+  </Hint>;
+}
 
 export function OriginLabel({ origin }: { origin?: Origin }) {
   return origin?.tip && <span data-origin={origin.tip}>
@@ -25,7 +44,7 @@ export function ReplyEvidence({ review, chain, entry, api, refresh }: {
   if (entry.kind !== "reply" || !(review.privateRuntime || review.ownership === "peer")) return null;
   if (entry.by.kind === "ask") {
     const source = chain.ask?.sources?.[entry.seq];
-    return <div className="grid min-w-0 gap-0.5 text-xs text-fg-muted">
+    return <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs text-fg-muted">
       <span data-reply-impact>{chain.ask?.clarification?.reply === entry.seq ? "Read-only · No change requested" : "No code changes"}</span>
       {source ? <AnswerSource source={source} git={review.git} /> :
         <span>Answer revision unavailable</span>}

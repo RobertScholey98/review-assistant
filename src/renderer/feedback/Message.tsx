@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import type { ChainView, ListedChain, ReviewView } from "../../core/types";
 import type { Api } from "../api";
 import { AnswerMarkdown } from "./AnswerReferences";
-import { OriginLabel, ReplyEvidence } from "./EvidenceLabel";
+import { DirectQuestion, OriginLabel, ReplyEvidence } from "./EvidenceLabel";
 import { entryDetails } from "./evidence";
 import { clarificationPair, outcome, privateProblem } from "./conversation";
 import { FeedbackButton } from "./Promotion";
@@ -62,9 +62,12 @@ export function Message({ review, chain, api, refresh }: { review: ReviewView; c
           {!details && !gone && api && !error && <li role="status" className="text-xs text-fg-muted">Reading answer details…</li>}
           {entries.map((entry) => {
             const info = entryDetails(review, details ?? chain, entry);
-            return <li key={entry.seq} tabIndex={-1} data-message-entry={entry.seq} className="grid min-w-0 justify-items-start gap-1 rounded-md focus:ring-2 focus:ring-ring">
-              <span className="text-xs font-medium text-fg-muted">{info.label}</span>
-              {info.targets.map((q) => (
+            return <li key={entry.seq} tabIndex={-1} data-message-entry={entry.seq} className="grid min-w-0 max-w-full justify-self-start justify-items-start gap-1 rounded-md focus:ring-2 focus:ring-ring">
+              <div className="flex min-w-0 items-center gap-1 text-xs font-medium text-fg-muted">
+                {info.label}
+                {info.direct && <DirectQuestion question={info.direct} />}
+              </div>
+              {!info.direct && info.targets.map((q) => (
                 <Button key={q.seq} size="choice" variant="ghost" data-answer-to={q.seq} onClick={(e) => {
                   e.currentTarget.closest("ol")?.querySelector<HTMLElement>(`[data-message-entry="${q.seq}"]`)?.focus();
                 }}><span className="line-clamp-2 wrap-anywhere">↳ {q.text}{"basis" in q && q.basis && " · " + q.basis.head.slice(0, 8)}</span></Button>

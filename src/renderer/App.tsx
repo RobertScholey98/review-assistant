@@ -416,7 +416,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
 
   return (
     <TooltipProvider>
-      <WindowControls.Provider value={{ current: reviewId, backLabel, reviews, onHome: home, onSettings: footUpdate.onSettings, onReview: openReview, news }}>
+      <WindowControls.Provider value={{ current: reviewId, privateRuntime: privateMode, backLabel, reviews, onHome: home, onSettings: footUpdate.onSettings, onReview: openReview, news }}>
         <SidebarProvider
           open={sidebarVisible}
           onOpenChange={(open) => {

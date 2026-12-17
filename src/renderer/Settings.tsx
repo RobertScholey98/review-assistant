@@ -12,7 +12,7 @@ import type { AppUpdateState } from "../core/appUpdate";
 import type { AppSettings, NotifyChoice, PaletteChoice, UiPrefs, UiPrefsPatch } from "../core/prefs";
 import { onlyAppearance, ThemeFileError } from "./appearance/reviewTheme";
 import { chosenTheme, paletteNames, readThemeFile } from "./appearance/themeChoice";
-import { askShortcut, backShortcut, confirmShortcut, previousPaneShortcut, settingsShortcut, sidebarShortcut } from "./navigation/keys";
+import { askShortcut, backShortcut, confirmShortcut, importShortcut, noteShortcut, previousPaneShortcut, settingsShortcut, sidebarShortcut } from "./navigation/keys";
 import { useNow } from "./time";
 import { updateMove, updateStatus } from "./Update";
 
@@ -56,6 +56,8 @@ const PRIVATE_SHORTCUTS: typeof SHORTCUTS = [
   { keys: backShortcut, title: "Back", description: "Return to your previous place in the review." },
   { keys: "C", title: "Comment", description: "Start a conversation about the selection or the open item." },
   { keys: "D", title: "Learn", description: "Explain the selected passage." },
+  { keys: noteShortcut, title: "Private note", description: "Attach a note to the selected passage or code." },
+  { keys: importShortcut, title: "Follow an import", description: "Find an imported JavaScript or TypeScript definition from the code pane." },
   { keys: confirmShortcut, title: "Send", description: "Submit a question or add a change to the pending batch." },
   { keys: askShortcut, title: "Ask read-only", description: "Send a question without granting access to edit files." },
   ...SHORTCUTS.slice(9),

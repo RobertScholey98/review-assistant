@@ -203,7 +203,8 @@ async function noteAndPark() {
   await hidden("[data-reminder-form]");
   await find("[data-parked-reminder]").getByText(reminder, { exact: false }).waitFor();
   await selectInSummary(page, selection);
-  await click("[data-pill-note]");
+  await wait("[data-pill-note]");
+  await page.keyboard.press("Alt+n");
   await find("[data-private-note] textarea").fill(note);
   await click("[data-save-note]");
   await hidden("[data-private-note]");
@@ -331,6 +332,22 @@ async function showDifference(first, second, restarted) {
 async function learn() {
   at("Learn from a selection and ask a suggested question");
   await selectInSummary(page, selection);
+  await wait("[data-dive-pill]");
+  check("The selection menu clears the title, summary and both saved Learn links", await find("[data-dive-pill]").evaluate((pill) => {
+    const area = pill.getBoundingClientRect();
+    const covered = (box) => box.top < area.bottom && box.bottom > area.top && box.left < area.right && box.right > area.left;
+    const links = [...document.querySelectorAll("[data-learn-source]")];
+    const range = document.createRange();
+    for (const element of [...links, ...document.querySelectorAll("h1, [data-item-summary]")]) {
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        range.selectNodeContents(n);
+        if ([...range.getClientRects()].some(covered)) return n.textContent;
+      }
+      if ([...element.querySelectorAll("svg")].some((el) => covered(el.getBoundingClientRect()))) return "icon";
+    }
+    return links.length;
+  }), 2);
   await shot("selection", "Comment, Learn and Note on selected review text");
   const { learn: n } = await mutate("/learn", () => click("[data-pill-dive]"));
   const endpoint = "/learn/" + n;
@@ -644,6 +661,11 @@ async function messages(text, diff) {
       await message.locator("[data-comment-quote]").innerText(), await message.locator("[data-origin]").getAttribute("data-origin"),
       await message.locator("[data-message-outcome]").innerText(), await message.locator("[data-answer-to]").getAttribute("data-answer-to"),
     ], [quote, review.tip, outcome, String(first)]);
+    await message.locator("[data-question-back]").press("Enter");
+    check("The answer link returns to the question within this message only", [
+      await message.locator("[data-message-entry]:focus").getAttribute("data-message-entry"),
+      (await message.locator("[data-message-log]").innerText()).split(question).length - 1,
+    ], [String(first), 1]);
     const chain = await details(n);
     await answerEvidence("Messages for “" + quote + "”", message, chain.ask.sources[chain.entries[1].seq], review.tip,
       n === diff.n ? cited : undefined);
@@ -703,8 +725,27 @@ async function clarificationApproval() {
     await find(`[data-chain-seq="${normal}-2"] [data-chain-head] span`).first().innerText(),
     await clarification.locator("[data-chain-head] span").first().innerText(),
   ], ["Read-only answer", "Clarification"]);
+  await clarification.locator("[data-question-back]").press("Enter");
+  check("The clarification header focuses the original words without echoing them into its bubble", [
+    await find("[data-chain-seq]:focus").getAttribute("data-chain-seq"),
+    (await clarification.innerText()).includes(mixed),
+    (await clarification.locator("[data-question-back]").getAttribute("aria-label")).includes(mixed),
+  ], [n + "-1", false, true]);
   await clarification.evaluate(el => el.scrollIntoView({ block: "center" }));
   await focusedShot("decision", "Only the unanswered decision offers Reply and Dismiss", clarification, reply, status.locator("[data-clarification-dismiss]"));
+
+  const original = page.viewportSize();
+  await page.setViewportSize({ width: 1100, height: 720 });
+  await clarification.evaluate(el => el.scrollIntoView({ block: "center" }));
+  check("The focused question keeps a tight outline and a short question fits on one line", await find(`[data-chain-seq="${normal}-1"]`).evaluate(el => {
+    const words = el.querySelector("[data-chain-text]");
+    const text = document.createRange();
+    text.selectNodeContents(words);
+    const target = document.querySelector("[data-chain-seq]:focus");
+    return [text.getClientRects().length, target?.offsetWidth < target?.parentElement?.offsetWidth, el.offsetWidth < el.parentElement.offsetWidth];
+  }), [1, true, true]);
+  await focusedShot("narrow-decision", "Jump back to a precise question at the narrow window size", clarification, reply);
+  await page.setViewportSize(original);
 
   at("Try item approval in the window and directly against the running server");
   const approve = "[data-verdict-bar] [data-approve]";
@@ -1037,6 +1078,8 @@ async function inspectFix({ writer, pinned }) {
     await inline.locator(`[data-chain-seq="${n}-${follow.seq}"] [data-chain-head]`).getByText("Change request · Pending").isVisible(),
     await inline.locator("[data-message-outcome]").innerText(),
   ], [["No code changes", "Committed locally"], [chain.entries[0].seq, pinned.seq], String(pinned.seq), true, "Pending review"]);
+  check("The delayed writer reply still quotes its exact earlier request above the patch",
+    (await author.locator("[data-answer-to]").innerText()).includes(request.text), true);
   check("Only the author reply links the changed file", [
     await inline.locator("[data-changed-in]").count(), await changed.locator("[data-file-history]").innerText(),
   ], [1, "View patch · 1 file"]);

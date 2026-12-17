@@ -22,8 +22,12 @@ export function entryDetails(review: ReviewView, chain: ListedChain | ChainView,
   const writer = entry.kind === "reply" && entry.by.kind === "author";
   const requests = writer ? replyRequests(review, chain.n, entry) : [];
   const recovered = requests.some(r => r.recovered);
+  const questions = writer ? [] : exactQuestions(entry, chain);
+  // A direct answer can point back to the question in its heading. Preserve
+  // every quote on delayed or grouped answers and all writer replies.
+  const direct = questions.length === 1 && questions[0]?.seq === entry.seq - 1 ? questions[0] : undefined;
   return {
-    targets: writer ? requests : exactQuestions(entry, chain),
+    direct, targets: writer ? requests : questions,
     recovered,
     label: recovered ? "Recovered by Review Assistant" : entryLabel(entry, chain),
     text: replyText(entry.text, recovered),

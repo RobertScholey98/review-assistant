@@ -16,7 +16,7 @@ import { DismissClarification } from "./feedback/Clarification";
 import { entryDetails } from "./feedback/evidence";
 import { clarificationPair, converse, outcome, privateProblem, seenIn, type CommentIntent } from "./feedback/conversation";
 import { FeedbackButton } from "./feedback/Promotion";
-import { OriginLabel, ReplyEvidence } from "./feedback/EvidenceLabel";
+import { DirectQuestion, OriginLabel, ReplyEvidence } from "./feedback/EvidenceLabel";
 import { Learning, LearnTools } from "./learning/Learning";
 import type { Api } from "./api";
 import { commentDraftsOf } from "./chainDrafts";
@@ -758,14 +758,15 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
   const privateMode = peer || chains?.host.review.privateRuntime;
   const mine = entry.kind !== "reply";
   const details = privateMode && chains ? entryDetails(chains.host.review, chain, entry) : undefined;
-  const questions = details?.targets ?? [];
+  const direct = answers === null ? details?.direct : undefined;
+  const questions = direct ? [] : details?.targets ?? [];
   const name = details?.label ?? entryName(entry);
   const tag = privateMode ? null : entryTag(entry);
   const clock = clockOf(entry.at);
   return (
-    <div className={cn("flex min-w-0 items-start gap-3 rounded-md focus:outline-2 focus:outline-offset-2 focus:outline-ring", mine && "flex-row-reverse")} data-chain-entry={entry.kind} tabIndex={-1} data-chain-seq={chain.n + "-" + entry.seq}>
+    <div className={cn("flex min-w-0 items-start gap-3 rounded-md focus:outline-2 focus:outline-offset-2 focus:outline-ring", privateMode && mine && ["ml-auto w-fit", aboutWhole(chain.anchor) ? "max-w-bubble" : "max-w-full"], mine && "flex-row-reverse")} data-chain-entry={entry.kind} tabIndex={-1} data-chain-seq={chain.n + "-" + entry.seq}>
       {entry.kind === "reply" && (!privateMode || aboutWhole(chain.anchor)) && <Face by={details?.recovered ? "recovered" : entry.by.kind} />}
-      <div className={cn("grid min-w-0 gap-1", privateMode && !aboutWhole(chain.anchor) ? "max-w-full" : "max-w-bubble", mine ? "justify-items-end" : "justify-items-start")}>
+      <div className={cn("grid min-w-0 gap-1", privateMode && (mine || !aboutWhole(chain.anchor)) ? "max-w-full" : "max-w-bubble", mine ? "justify-items-end" : "justify-items-start")}>
         <p className="sr-only">
           <span data-chain-who>
             {privateMode ? name : entryWho(entry)}
@@ -773,14 +774,15 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
           </span>
           , {clock}
         </p>
-        <div aria-hidden className={cn("flex min-h-5 min-w-0 flex-wrap items-center gap-x-2 text-xs text-fg-muted", mine && "flex-row-reverse")} data-chain-head>
-          <span className="font-semibold text-fg">{name}</span>
-          {tag !== null && <Tag>{tag}</Tag>}
-          {!privateMode && round !== null && <span>round {round}</span>}
-          <time dateTime={entry.at} className="tabular-nums">
-            {clock}
-          </time>
-          {note !== null && <span className={note === "not sent" ? "text-danger" : undefined}>{note}</span>}
+        <div className="flex min-w-0 items-center gap-1 text-xs text-fg-muted">
+          <div aria-hidden data-chain-head className={cn("flex min-h-5 min-w-0 flex-wrap items-center gap-x-2", mine && "flex-row-reverse")}>
+            <span className="font-semibold text-fg">{name}</span>
+            {tag !== null && <Tag>{tag}</Tag>}
+            {!privateMode && round !== null && <span>round {round}</span>}
+            <time dateTime={entry.at} className="tabular-nums">{clock}</time>
+            {note !== null && <span className={note === "not sent" ? "text-danger" : undefined}>{note}</span>}
+          </div>
+          {direct && <DirectQuestion chain={chain.n} question={direct} />}
         </div>
         <div className={cn("grid max-w-full min-w-0 gap-2 px-3 py-2 text-base/relaxed", mine ? "mine-wash rounded-xl rounded-tr-sm" : "rounded-xl rounded-tl-sm bg-muted")}>
           {questions.map((question) => (
@@ -854,7 +856,7 @@ function ChainWords({ chain }: { chain: ChainView }) {
 
 function PrivateStatus({ chain }: { chain: ChainView }) {
   return (
-    <div className="mr-auto grid min-w-0 gap-0.5 text-xs text-fg-muted">
+    <div className="mr-auto flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs text-fg-muted">
       <span className={chain.ask?.clarification ? "font-semibold text-warning" : "font-medium text-fg"} data-message-outcome>{outcome(chain)}</span>
       <OriginLabel origin={chain.origin} />
     </div>

@@ -2,6 +2,8 @@
 const mac = typeof navigator !== "undefined" && /Macintosh/.test(navigator.userAgent);
 export const sidebarShortcut = mac ? "⌘B" : "Ctrl+B";
 export const settingsShortcut = mac ? "⌘," : "Ctrl+,";
+export const noteShortcut = mac ? "⌥N" : "Alt+N";
+export const noteSpeech = mac ? "Option N" : "Alt N";
 export const importShortcut = mac ? "⇧⌘O" : "Ctrl+Shift+O";
 export const backShortcut = mac ? "⌥←" : "Alt+←";
 export const previousPaneShortcut = mac ? "⇧F6" : "Shift+F6";

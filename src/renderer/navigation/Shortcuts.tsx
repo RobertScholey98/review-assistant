@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { Popover, PopoverContent, PopoverHeader, PopoverTrigger } from "@/components/ui/popover";
 import { Hint } from "@/components/ui/tooltip";
-import { backShortcut, importShortcut, previousPaneShortcut, settingsShortcut, sidebarShortcut } from "./keys";
+import { backShortcut, importShortcut, noteShortcut, previousPaneShortcut, settingsShortcut, sidebarShortcut } from "./keys";
 
 // Order is independent of DOM nesting. The decision bar is inside the reading pane.
 const panes = [
@@ -49,7 +49,6 @@ const windowKeys = [
 const reviewKeys = [
   ...windowKeys,
   [backShortcut, "Go back in the review or code"],
-  [importShortcut, "Follow an import from the code pane"],
   ["J", "Next item or checkpoint"],
   ["K", "Previous item"],
   ["N", "Next unreviewed item"],
@@ -61,8 +60,14 @@ const reviewKeys = [
   ["Esc", "Restore or close the code panel"],
 ] as const;
 
-export function Shortcuts({ review }: { review: boolean }) {
-  const keys = review ? reviewKeys : windowKeys;
+const privateKeys = [
+  ...reviewKeys,
+  [noteShortcut, "Private note on a selection"],
+  [importShortcut, "Follow an import from the code pane"],
+] as const;
+
+export function Shortcuts({ review, privateRuntime }: { review: boolean; privateRuntime?: boolean }) {
+  const keys = !review ? windowKeys : privateRuntime ? privateKeys : reviewKeys;
   const [open, setOpen] = useState(false);
   const help = useRef<HTMLButtonElement>(null);
   useEffect(() => {

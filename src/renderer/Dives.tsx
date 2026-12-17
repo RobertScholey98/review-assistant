@@ -1,6 +1,8 @@
 import { Check, ChevronDown, ChevronRight, CircleAlert, ExternalLink, MessageCircleQuestionMark, MessagesSquare, RotateCcw, Trash2, TriangleAlert, X } from "lucide-react";
 import { createContext, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type Ref, type RefObject } from "react";
 import { createPortal } from "react-dom";
+import { placeInDocument } from "./document/selectionPlace";
+import { noteShortcut, noteSpeech } from "./navigation/keys";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -256,13 +258,18 @@ const keepSelection = { onPointerDown: (e: { preventDefault(): void }) => e.prev
  * Selection actions use the tooltip surface. Private reviews also offer a note.
  * They take no focus, so the selection stays painted while the user reaches for them.
  */
-function SelectionPill({ at, target, onStart, onComment, onNote }: { onNote?: () => void; at: Place & { readonly above: boolean }; target: DiveTarget; onStart: () => void; onComment: () => void }) {
+function SelectionPill({ at, target, selected, onStart, onComment, onNote }: { selected: Range | null; onNote?: () => void; at: Place & { readonly above: boolean }; target: DiveTarget; onStart: () => void; onComment: () => void }) {
   const { ref, left, maxWidth } = useLeft(at.x, EDGE);
+  const [clear, setClear] = useState<{ left: number; top: number } | null>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    setClear(el && selected && left !== null ? placeInDocument(el, selected, GAP, EDGE) : null);
+  }, [ref, left, maxWidth, selected]);
   return (
     <div
       ref={ref}
-      className={cn("absolute z-popover select-none", at.above && "-translate-y-full", left === null && "invisible")}
-      style={{ top: at.top, left: left ?? 0, maxWidth }}
+      className={cn("absolute z-popover select-none", !clear && at.above && "-translate-y-full", left === null && "invisible")}
+      style={{ top: clear?.top ?? at.top, left: clear?.left ?? left ?? 0, maxWidth }}
       data-no-dive
       data-dive-pill
       data-pill-section={target.section}
@@ -272,7 +279,7 @@ function SelectionPill({ at, target, onStart, onComment, onNote }: { onNote?: ()
         <TooltipLabel>
           <TooltipAction first tabIndex={-1} aria-keyshortcuts="C" {...keepSelection} onClick={onComment} data-pill-comment>Comment <Kbd tone="inverse">C</Kbd></TooltipAction>
           <TooltipAction tabIndex={-1} aria-keyshortcuts="D" {...keepSelection} onClick={onStart} data-pill-dive>Learn <Kbd tone="inverse">D</Kbd></TooltipAction>
-          <TooltipAction tabIndex={-1} aria-keyshortcuts="Alt+N" {...keepSelection} onClick={onNote} data-pill-note>Note <Kbd tone="inverse">Alt N</Kbd></TooltipAction>
+          <TooltipAction tabIndex={-1} aria-keyshortcuts="Alt+N" {...keepSelection} onClick={onNote} data-pill-note>Note <Kbd tone="inverse">{noteShortcut}</Kbd></TooltipAction>
         </TooltipLabel>
       ) : <TooltipLabel>
         <TooltipAction first tabIndex={-1} aria-keyshortcuts="D" {...keepSelection} onClick={onStart} data-pill-dive>
@@ -1427,7 +1434,7 @@ export function DiveLayer({
   useEffect(() => {
     if (picked === null || offered.current) return;
     offered.current = true;
-    say(tools ? "Press C to comment, D to learn, or Alt N for a private note." : "Learn and Comment are available. Press D or C.");
+    say(tools ? "Press C to comment, D to learn, or " + noteSpeech + " for a private note." : "Learn and Comment are available. Press D or C.");
   }, [picked]);
   // The painted selection goes with the page.
   useEffect(() => () => paint("dive", null), []);
@@ -1467,7 +1474,7 @@ export function DiveLayer({
       <LayerContext.Provider value={layer}><LearnContext.Provider value={tools}>{children}</LearnContext.Provider></LayerContext.Provider>
       {dialog}
       {note && !settled && <NoteDialog about={note} host={{ api, review, tell, refresh, showNotice }} close={() => setNote(undefined)} />}
-      {picked !== null && !settled && where(<SelectionPill at={picked.at} target={picked.target} onStart={() => begin(picked)} onNote={tools ? () => takeNote(picked) : undefined} onComment={() => comment(picked)} />, picked.surface)}
+      {picked !== null && !settled && where(<SelectionPill selected={tools && !picked.surface ? picked.range : null} at={picked.at} target={picked.target} onStart={() => begin(picked)} onNote={tools ? () => takeNote(picked) : undefined} onComment={() => comment(picked)} />, picked.surface)}
       {chat !== null &&
         where(
         <DiveChat

@@ -1,6 +1,7 @@
 import { Activity, Archive, ArrowRight, Check, CircleCheck, Copy, FileSearch } from "lucide-react";
 import { Fragment, type ReactNode, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "cn";
+import { askShortcut, backShortcut, confirmShortcut, importShortcut, noteShortcut } from "./navigation/keys";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Count } from "@/components/ui/count";
@@ -50,11 +51,14 @@ const KEYS: readonly (readonly [string, string])[] = [
 ];
 
 const PRIVATE_KEYS: typeof KEYS = [
-  ...KEYS.slice(0, 5),
+  ...KEYS.slice(0, 4),
+  [backShortcut, "Back in the active pane"],
   ["C", "Comment on a selection or on the item"],
   ["D", "Learn about a selection"],
-  ["Ctrl+Enter", "Submit your question or add a change to the pending batch"],
-  ["Alt+Enter", "Ask a read-only question"],
+  [noteShortcut, "Save a private note about your selection"],
+  [importShortcut, "Follow an import from the code pane"],
+  [confirmShortcut, "Submit your question or add a change to the pending batch"],
+  [askShortcut, "Ask a read-only question"],
   ...KEYS.slice(8),
 ];
 

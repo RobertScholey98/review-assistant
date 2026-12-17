@@ -5,6 +5,7 @@ import { Callout } from "@/components/ui/callout";
 import { Dialog, DialogContent, DialogHeader } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { SubmitKey } from "@/components/ui/kbd";
+import { confirmShortcut } from "./navigation/keys";
 import { FieldLabel } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
@@ -255,7 +256,7 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, privateRun
               <Button disabled={!plan || starting} onClick={() => { if (plan) { setDraft(draft?.token === plan.token ? draft : proposal(plan)); setEditing(true); } }} data-plan-edit>{planned ? "Edit plan" : "Plan with me"}</Button>
             )}
             {!valid && <span role="alert" className="text-xs text-danger">Name each chapter</span>}
-            <SubmitKey disabled={!ready || !valid}>
+            <SubmitKey shortcut={privateRuntime ? confirmShortcut : undefined} disabled={!ready || !valid}>
               <Button variant="accent" disabled={!ready || !valid} onClick={() => void start()} data-new-review-start>
                 {starting && <Spinner data-icon="inline-start" aria-hidden />}
                 {planned ? "Start with this plan" : "Start the review"}

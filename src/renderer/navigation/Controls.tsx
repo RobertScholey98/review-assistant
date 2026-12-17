@@ -17,6 +17,7 @@ import "./titlebar.css";
 
 type Controls = {
   current: ReviewId | null;
+  privateRuntime?: boolean;
   backLabel?: string;
   reviews: readonly ReviewListing[] | null;
   onHome: () => void;
@@ -169,7 +170,7 @@ export function GlobalActions() {
           {(news.pending || !count && !news.failed) && <p role="status" className="p-2 text-fg-muted">{news.pending ? "Checking reviews…" : "You’re all caught up."}</p>}
         </PopoverContent>
       </Popover>
-      <Shortcuts review={controls.current !== null} />
+      <Shortcuts review={controls.current !== null} privateRuntime={controls.privateRuntime} />
       <Hint label="Settings" shortcut={settingsShortcut} side="left">
         <Button variant="ghost" size="icon-xs" aria-label="Open settings" aria-keyshortcuts="Meta+, Control+," onClick={onSettings} data-title-settings><Settings aria-hidden /></Button>
       </Hint>
