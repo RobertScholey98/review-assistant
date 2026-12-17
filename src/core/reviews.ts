@@ -31,7 +31,7 @@ import { agentSetup, comparisonKey, retryProblem, sessionBusy } from "./bridge/c
 import { agentOptionsShape } from "./bridge/session";
 import { digest, fileIdentity, metadataFor } from "./decisions/ranges";
 import { draftMessage, localDraft, parseDraft, textAgent } from "./verification/drafts";
-import { outstandingWork } from "./verification/work";
+import { checkoutHold, outstandingWork } from "./verification/work";
 import { readiness, type DraftSuggestion, type Completion, type Verification, type VerificationAction, type VerificationTarget, type VerificationView } from "./verification";
 import { Dives, SETTLED_REFUSAL, WORDS_MAX } from "./dives";
 import { Disposables } from "./disposables";
@@ -1331,6 +1331,8 @@ export class Reviews {
     const verification: VerificationView | null = live.tipCheckout || live.pinnedCheckout || this.#verification.hasRuns(id)
       ? await this.#verification.view(this.#target(review, live, project)) : null;
     const work = outstandingWork(view);
+    const testHold = checkoutHold(verification, work, this.#store.coordination, (owner, thread) => this.#sessions.key(owner, thread));
+    if (testHold && !work.some(w => w.id === testHold.id)) work.push(testHold);
     const marks = this.#store.workspace(id);
     const check = readiness({ review: view, marks, verification, work });
     const ownership = view.ownership ?? "mine";
@@ -1351,7 +1353,11 @@ export class Reviews {
       suggestion: await this.#suggestion(id, token, ownership),
       outdatedDescription: ownership === "mine" && !!view.pr && !current,
     } : {};
-    return ok({ readiness: check, verification, head, ownership, token, completedAt, draft, ...extras });
+    // A writer for another review can start while we await Git or a draft.
+    // It doesn't invalidate this review's own publication counter.
+    if (token && verification?.checkout.kind === "ok" && this.#store.coordination.lease(verification.checkout.revision.folder))
+      return fail("invalid_action", "The checkout became busy. Refresh checks to see the current work.");
+    return ok({ readiness: check, verification, testHold, head, ownership, token, completedAt, draft, ...extras });
   }
 
   async #suggestion(id: ReviewId, token: string, owner: Completion["ownership"]): Promise<DraftSuggestion | undefined> {

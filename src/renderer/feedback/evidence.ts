@@ -53,6 +53,7 @@ export function replyImpact(requests: readonly CoordinatedRequest[]) {
     if (r.outcome === "asked" || r.claim === "question") return "Writer asked a question";
     if (r.commits.length) return r.recovered ? "Recovered commit" : "Committed locally";
     if (r.outcome === "unchanged" || r.claim === "none") return "No change reported";
+    if (r.outcome === null && r.claim === "change") return "Checking for the writer’s commit…";
     return "No linked commit";
   });
   return [...new Set(labels)].join(" · ");

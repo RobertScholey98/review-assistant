@@ -76,6 +76,8 @@ Choose **Verify** for supported scripts from the root `package.json`. Inspect ea
 
 The project’s primary test stays required. Select any additional suites you need and run each separately. A pass applies to the recorded checkout and commit. A failed test needs a clean pass. Stopping a test on this version or deselecting it cannot certify that version. If a script disappears, decide whether the check is still needed.
 
+If a writer still has the checkout, **Tests** points to its work, even in another review. A reply can arrive before the writer finishes and the app links its commit. Wait for the checkout to become free before running tests or finishing. No test starts automatically when the writer stops.
+
 **Finish** links to the decisions that remain. Once those are settled and tests pass, edit and copy the local PR description or peer reply. Generating alternate wording is optional and uses a model. **Finish review** records a local decision. Archiving is separate. The app never submits a vote or publishes the draft.
 
 ## Build and check from source

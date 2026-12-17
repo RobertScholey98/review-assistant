@@ -12,6 +12,8 @@ import type { Api } from "../api";
 import { ServiceCommands, TestCommands } from "./Commands";
 import { Finish } from "./Finish";
 import { ReadingContext } from "../readingState";
+import { WindowControls } from "../navigation/Controls";
+import { plainLabel } from "../navigation/copy";
 import { verifySummary } from "./status";
 
 export type RunTab = "application" | "tests" | "finish";
@@ -47,6 +49,7 @@ export function Verify(props: VerifyProps) {
 /** A passive refresh cannot mask a command result. Multiple updates only queue one fresh read. */
 function ReviewChecks({ review, api, initial, route, onClose, onVisit, onRefresh, onFinished }: VerifyProps) {
   const id = review.review.id;
+  const controls = useContext(WindowControls);
   const [tab, setTab] = useState(initial);
   const [plan, select] = useState<string>();
   const [state, setState] = useState<Completion>();
@@ -93,9 +96,13 @@ function ReviewChecks({ review, api, initial, route, onClose, onVisit, onRefresh
     }
   }, [api, id, onRefresh, onFinished]);
 
+  // If a sibling review has a writer, the app-wide list hears about it
+  // before this review's files change. Recheck the actual checkout on the server.
+  const otherWriters = controls?.reviews?.filter(r => r.id !== id && r.projectId === review.review.projectId && r.activity?.active)
+    .map(r => r.id + "/" + r.activity?.active).sort().join(",");
   useEffect(() => {
     void load();
-  }, [load, review]);
+  }, [load, review, otherWriters]);
   useEffect(() => {
     const refresh = () => void load();
     window.addEventListener("focus", refresh);
@@ -105,10 +112,10 @@ function ReviewChecks({ review, api, initial, route, onClose, onVisit, onRefresh
       request.current = null;
     };
   }, [load]);
-  // Most updates are delivered by the review event stream. If the provider's status arrives
-  // before its final message, read again without starting another session.
+  // A writer in another review can release our checkout without a local event.
+  // Refresh the decision only. A test always needs an explicit click.
   useEffect(() => {
-    if (state?.suggestion?.kind !== "writing") return;
+    if (state?.suggestion?.kind !== "writing" && !state?.testHold) return;
     const timer = setTimeout(() => void load(), 3000);
     return () => clearTimeout(timer);
   }, [load, state]);
@@ -120,9 +127,16 @@ function ReviewChecks({ review, api, initial, route, onClose, onVisit, onRefresh
     if (changed) onRefresh();
   }, [changed, onRefresh]);
   const execute = (action: VerificationAction) => void load(action);
+  const held = state?.testHold;
+  const blocker = held && state?.readiness.blockers.find(b => b.key === "work:" + held.id);
+  const other = held?.otherReview && controls?.reviews?.find(r => r.id === held.otherReview);
   const inspect = (b: Blocker) => {
     if (b.code.startsWith("tests_")) { select(b.plan); setTab("tests"); }
-    else { onClose(); onVisit(b); }
+    else if (b.key === blocker?.key && held?.otherReview) {
+      if (!other || !controls) { setTab("tests"); void load(); return; }
+      onClose();
+      controls.onReview(other.id, { page: { kind: "overview" }, work: held.target, status: !held.target });
+    } else { onClose(); onVisit(b); }
   };
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
@@ -166,7 +180,18 @@ function ReviewChecks({ review, api, initial, route, onClose, onVisit, onRefresh
                 {data.checkout.kind === "ok" && !!data.checkout.revision.uncommitted && (
                   <p className="text-warning">Commands include local edits. Run tests from a clean checkout to finish.</p>
                 )}
-                {tab === "tests" ? <TestCommands initial={plan} blockers={state.readiness.blockers} data={data} execute={execute} busy={busy} />
+                {tab === "tests" && held && (
+                  <div role="status" data-test-hold className="flex flex-wrap items-center gap-2 rounded-md border border-border px-3 py-2">
+                    <div className="min-w-0 flex-1">
+                      <p className="font-medium">Tests can run when the checkout is free</p>
+                      <p className="text-fg-muted wrap-anywhere">{held.title}{other && " · " + plainLabel(other.title)}</p>
+                    </div>
+                    {blocker && (held.otherReview ? other : held.target) && (
+                      <Button variant="ghost" onClick={() => inspect(blocker)}>{other ? "Open review" : "View activity"}</Button>
+                    )}
+                  </div>
+                )}
+                {tab === "tests" ? <TestCommands held={!!held} initial={plan} blockers={state.readiness.blockers} data={data} execute={execute} busy={busy} />
                   : <ServiceCommands data={data} route={route} execute={execute} busy={busy} />}
               </>
             )}

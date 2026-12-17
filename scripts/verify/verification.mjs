@@ -352,6 +352,12 @@ try {
   const underway = await statuses(id);
   check("The agent remains outstanding even after its reply is accepted", underway.includes("work_open") && !underway.some(k => k.startsWith("conversation_")), underway);
   await refusal("An active writer blocks completion after resolving the request", afterUnit.token);
+  await tab("tests");
+  await click("[data-refresh-checks]");
+  await wait("[data-test-hold]");
+  check("The Tests tab explains why this checkout cannot run tests yet",
+    await find("[data-run-tests]").isDisabled() && (await find("[data-test-hold]").innerText()).includes("90 seconds"));
+  await shot("waiting-for-writer", "Tests wait for the writer that is still using this checkout");
   await tab("finish");
   await click("[data-refresh-checks]");
   await wait('[data-blocker="work_open"]');
@@ -367,9 +373,19 @@ try {
   bridge.finish(writer.thread);
   await tick();
   check("An idle writer without an end receipt still holds the checkout", (await statuses(id)).includes("work_open"));
+  await click("[data-verification]");
+  await tab("tests");
+  await wait("[data-test-hold]");
+  const runIds = async () => (await state(id)).verification.tests.map(t => t.run?.id).join(",");
+  const beforeRelease = await runIds();
+  check("An idle writer without a receipt cannot enable Run tests", await find("[data-run-tests]").isDisabled());
   answers.set(writer.thread, { kind: "text", text: "Confirmed the existing interval and replied." });
   await tick();
   check("The exact writer receipt restores readiness", (await state(id)).readiness.ready);
+  await wait("[data-run-tests]:enabled");
+  check("Releasing the writer enables Test without launching another command",
+    !await find("[data-test-hold]").count() && beforeRelease === await runIds());
+  await close();
   await mark(id, { kind: "note", item: "interval", value: "Private reminder only" });
   await mark(id, { kind: "park", item: "interval", value: true });
   await approve(id);
@@ -419,6 +435,28 @@ try {
   await copy("LGTM 🦉 The tracking interval checks out.");
   await shot("10", "The peer can edit and copy a reply");
   check("Copying a reply leaves the repository alone", head() === latest && !git(repo, "status", "--porcelain"));
+  // Keep the dialog open while work starts in a different review. There is
+  // no event on the current review and the working tree has not moved yet.
+  await tab("tests");
+  await wait("[data-run-tests]:enabled");
+  await wait('[data-refresh-checks]:not(:has([data-slot="spinner"]))');
+  const sibling = await create(repo, "Device rollout");
+  const other = await state(peer);
+  check("A writer in another review prevents signing off on this checkout",
+    !other.readiness.ready && !other.token && other.testHold?.otherReview === sibling.id &&
+    other.testHold.target?.kind === "session");
+  await wait("[data-test-hold] button");
+  check("Already open tests report the other review even before the first edit",
+    await find("[data-run-tests]").isDisabled() && (await find("[data-test-hold]").innerText()).includes("Device rollout"));
+  await shot("shared", "A new writer for another review holds the same checkout");
+  await click("[data-test-hold] button");
+  await wait('[data-review-status] [data-activity-session="' + other.testHold.target.key + '"][aria-pressed="true"]');
+  await shot("shared-writer", "The blocked reviewer can inspect the exact writer in the other review");
+  answers.set(sibling.thread, { kind: "text", text: "Stopped without making changes." });
+  bridge.finish(sibling.thread);
+  await tick();
+  check("The other review released this checkout without invalidating the tests",
+    (await state(peer)).readiness.ready && head() === latest && !git(repo, "status", "--porcelain"));
   check("Renderer exceptions", !errors.length, errors);
 } catch (error) {
   await shot("failure", "Verification stopped").catch(() => {});

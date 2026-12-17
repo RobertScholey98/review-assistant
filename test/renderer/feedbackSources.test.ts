@@ -113,6 +113,11 @@ it("uses the original requests and recorded outcomes, never a later draft or an 
   const requests = replyRequests(review, chain, reply);
   expect(requests.map(r => r.seq)).toEqual([2, 3]);
   expect(replyImpact(requests)).toBe("Change unverified · Writer asked a question");
+  const active = { ...requests[0]!, claim: "change" as const, outcome: null };
+  expect(replyImpact([active])).toBe("Checking for the writer’s commit…");
+  expect(replyImpact([{ ...active, claim: "none" }])).toBe("No change reported");
+  expect(replyImpact([{ ...active, outcome: "unverified" }])).toBe("Change unverified");
+  expect(replyImpact([{ ...active, commits: ["abc"] }])).toBe("Committed locally");
   expect(replyImpact([{ ...requests[0]!, outcome: "unchanged" }])).toBe("No change reported");
   expect(replyImpact([{ ...requests[0]!, outcome: "changed", commits: ["abc"] }])).toBe("Committed locally");
 });

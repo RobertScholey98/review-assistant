@@ -60,7 +60,7 @@ function Log({ text, active }: { text: string; active: boolean }) {
 
 type CommandProps = { data: VerificationView; busy: boolean; execute: Execute };
 
-export function TestCommands({ data, busy, execute, initial, blockers }: CommandProps & { initial?: string; blockers: readonly Blocker[] }) {
+export function TestCommands({ data, busy, execute, initial, blockers, held }: CommandProps & { initial?: string; blockers: readonly Blocker[]; held?: boolean }) {
   const [selected, set] = useState(() => selectedTest(data.tests, initial, data)?.plan);
   const test = selectedTest(data.tests, selected, data);
   const chosen = useRef<HTMLButtonElement>(null);
@@ -155,7 +155,7 @@ export function TestCommands({ data, busy, execute, initial, blockers }: Command
           {running ? (
             <Button disabled={busy} data-stop-tests onClick={() => execute({ kind: "stop_tests", run: run.id })}><Square aria-hidden />Stop tests</Button>
           ) : plan && (
-            <Button key={plan.token} variant="accent" disabled={!plan.token || busy || !!another} data-run-tests onClick={() => plan.token && execute({ kind: "run_tests", plan: plan.id, token: plan.token })}>
+            <Button key={plan.token} variant="accent" disabled={!plan.token || busy || held || !!another} data-run-tests onClick={() => plan.token && execute({ kind: "run_tests", plan: plan.id, token: plan.token })}>
               <Play aria-hidden />{run ? "Rerun tests" : "Run tests"}
             </Button>
           )}

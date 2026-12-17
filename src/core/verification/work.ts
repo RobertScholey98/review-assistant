@@ -1,7 +1,7 @@
 import { sessionBusy } from "../bridge/choices";
-import type { AssignmentView } from "../coordination/types";
-import type { ReviewView } from "../types";
-import type { OpenWork } from "./types";
+import type { AssignmentView, Coordinator } from "../coordination";
+import type { ReviewId, ReviewView, ThreadId } from "../types";
+import type { CheckoutHold, OpenWork, VerificationView, WorkTarget } from "./types";
 
 function assignmentTitle(a: AssignmentView, pending: boolean) {
   const action = pending ? "Respond to the writer" : {
@@ -56,4 +56,41 @@ export function outstandingWork(view: Pick<ReviewView, "review" | "coordination"
     });
   }
   return work;
+}
+
+/** The coordinator owns the checkout across reviews. Reuse the local action if
+ * the writer already appears in Activity. Never quote another review’s request. */
+export function checkoutHold(
+  verification: VerificationView | null, work: readonly OpenWork[], coordinator: Coordinator,
+  sessionKey: (id: ReviewId, thread: ThreadId) => string,
+): CheckoutHold | undefined {
+  if (verification?.checkout.kind !== "ok") return;
+  const lease = coordinator.lease(verification.checkout.revision.folder);
+  if (!lease) return;
+  const { holder } = lease;
+  let id = holder.kind + "-" + holder.id;
+  let target: WorkTarget | undefined;
+  let owner = lease.session;
+  if (holder.kind === "assignment") {
+    owner = coordinator.assignment(holder.id)?.review;
+    target = { kind: "assignment", id: holder.id };
+  } else if (owner) {
+    const session = coordinator.sessions().find(s => s.id === holder.id);
+    if (lease.state === "unknown") target = { kind: "release", operation: holder.id };
+    else if (session?.thread) {
+      const key = sessionKey(owner, session.thread);
+      id = "session-" + key;
+      target = { kind: "session", key };
+    }
+  } else {
+    // Our own running suite already has an actionable test blocker and a Stop button.
+    if (verification.tests.some(t => t.run?.outcome === "running")) return;
+    return { id, title: lease.reason === "Run project tests"
+      ? "Another review is running tests in this checkout."
+      : "Wait for the current checkout operation to finish." };
+  }
+  if (owner && owner !== verification.target.id) {
+    return { id, target, otherReview: owner, title: "Another review has a writer using this checkout." };
+  }
+  return work.find(w => w.id === id) ?? { id, target, title: "Waiting for the writer to release this checkout." };
 }
