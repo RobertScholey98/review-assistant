@@ -1,3 +1,4 @@
+import { MODEL } from "./models";
 import { z } from "zod";
 import { fail, ok, type Result, type SessionActivity } from "../types";
 
@@ -22,8 +23,7 @@ export type AgentOptions = {
   readonly access?: Access;
 };
 
-// It goes on a command line as its own argument, so it cannot start like a flag.
-export const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,99}$/;
+export { MODEL };
 export const agentOptionsShape: z.ZodType<AgentOptions> = z.strictObject({
   provider: z.enum(PROVIDERS),
   model: z.string().regex(MODEL, "is not a model name"),

@@ -6,6 +6,7 @@ import type { AgentSetup, ReviewView } from "../../core/types";
 import type { Api } from "../api";
 import { privateLabel } from "../navigation/copy";
 import { WriterFields } from "./WriterFields";
+import { MODEL } from "../../core/bridge/models";
 import { writer } from "./choices";
 
 type Props = { api: Api; view: ReviewView; setup: AgentSetup; close: () => void; refresh: () => void };
@@ -20,7 +21,7 @@ export function WriterSettings({ api, view, setup, close, refresh }: Props) {
   const access = ownership === "mine" && agent.access === "write" ? "write" : "ask";
   const model = agent.model.trim();
   const stale = setup.token !== opened.token;
-  const invalid = !/^[A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,99}$/.test(model);
+  const invalid = !MODEL.test(model);
   const blocked = stale || !!setup.blocked || invalid;
   const retry = setup.retry;
   async function save(restart: boolean) {
@@ -43,17 +44,20 @@ export function WriterSettings({ api, view, setup, close, refresh }: Props) {
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !pending.current) close(); }}>
       <DialogContent size="form" data-review-settings>
-        <DialogHeader heading={retry ? "Review writer" : "Provider for this review"} />
+        <DialogHeader heading={retry ? "Review writer" : "Change agent"} />
         <DialogBody>
           {retry && !stale && <Callout tone="warning" heading={retry.blocked ? "The writer can’t restart" : "No review items were published"}>
             <span className="wrap-anywhere">{privateLabel(retry.blocked ?? retry.reason)}</span>
           </Callout>}
           <DialogDescription>
             {retry && !retry.blocked ? "Restart with the original instructions and comparison. " : ""}
-            New questions and fixes use this choice. When you send a follow-up, the selected provider receives earlier messages in that conversation. Previous sessions stay in Activity.
+            New questions and fixes use this model. Follow-ups share earlier messages in that conversation with the selected provider.
           </DialogDescription>
-          <WriterFields api={api} scope="review" agent={agent} ownership={ownership} defaults={opened.agent}
-            choose={next => { setError(""); choose(next); }} />
+          <div className="rounded-lg border border-border-strong bg-card p-1.5">
+            <WriterFields api={api} scope="review" agent={agent} ownership={ownership} disabled={working}
+              choose={next => { setError(""); choose(next); }} />
+          </div>
+          <p className="text-xs text-fg-muted">Questions and Learn always run read-only. Previous sessions stay in Activity.</p>
           {invalid && <p role="alert" className="text-sm text-danger">Enter a model name, such as {writer(agent.provider).model}.</p>}
           {(stale || setup.blocked || error) && <Callout tone="danger" role="alert" heading="Check before saving">
             {stale ? "The comparison or settings changed. Close this window and reopen the settings." : setup.blocked ?? privateLabel(error)}

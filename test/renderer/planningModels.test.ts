@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { writer } from "../../src/renderer/planning/choices";
-import { modelLabel, modelOptions, type ModelCatalog } from "../../src/renderer/planning/modelCatalog";
+import { prefRows, readPrefs, uiPrefsPatch } from "../../src/core/prefs";
+import { pickerRows, modelLabel, modelOptions, type ModelCatalog } from "../../src/renderer/planning/modelCatalog";
 
 const entry = {
   provider: "codex", source: "saved", problem: null, complete: false, checkedAt: "2026-01-01T11:00:00Z",
@@ -38,6 +39,43 @@ describe("writer model options", () => {
       const result = modelOptions({ providers: [{ ...entry, problem }], problem: "Check unavailable" }, writer("codex"));
       expect(result.status).toContain("Check unavailable");
       expect(result.models).toHaveLength(1);
+    }
+  });
+});
+
+describe("model picker", () => {
+  const agent = { ...writer("codex"), model: "alpha-1" };
+  const star = { provider: "claudeAgent", model: "alpha-1" } as const;
+  const both: ModelCatalog = { ...catalog, providers: [...catalog.providers, { ...entry, provider: star.provider }] };
+
+  it("scopes a blank search and matches provider, alias and title across providers when typing", () => {
+    expect(pickerRows(both, agent, [], "claudeAgent", " ")).toMatchObject([{ provider: "claudeAgent", selected: false }]);
+    expect(pickerRows(both, agent, [], "codex", "  LATEST Claude alpha ")).toMatchObject([{ ...star, selected: false }]);
+    expect(pickerRows(both, agent, [], "favorites", "missing")).toEqual([]);
+  });
+
+  it("distinguishes the same ID on different providers and ranks favourites first", () => {
+    expect(pickerRows(both, agent, [star], "favorites", "")).toMatchObject([{ ...star, favorite: true, selected: false }]);
+    expect(pickerRows(both, agent, [star], "codex", "alpha")).toMatchObject([
+      { ...star, selected: false, favorite: true },
+      { provider: "codex", selected: true, favorite: false },
+    ]);
+  });
+
+  it("keeps presets and custom selections available without a provider connection", () => {
+    expect(pickerRows(undefined, agent, [star], "codex", "")).toMatchObject([
+      { label: "Terra 6.1", detail: "Preset" }, { model: "alpha-1", detail: "Custom", selected: true },
+    ]);
+    expect(pickerRows(undefined, agent, [], "codex", "sonnet 5.5")).toMatchObject([{ label: "Sonnet 5.5" }]);
+    expect(pickerRows(catalog, agent, [star], "favorites", "")).toMatchObject([star]);
+  });
+
+  it("round-trips favourites separately from the selected writer and refuses invalid IDs", () => {
+    const patch = uiPrefsPatch.parse({ settings: { favoriteModels: [star] } });
+    const rows = prefRows(patch).map(([key, value]) => ({ key, json: JSON.stringify(value) }));
+    expect(readPrefs(rows).settings.favoriteModels).toEqual([star]);
+    for (const model of ["--model", "a b", "", "a".repeat(101)]) {
+      expect(uiPrefsPatch.safeParse({ settings: { favoriteModels: [{ ...star, model }] } }).success).toBe(false);
     }
   });
 });

@@ -1,55 +1,49 @@
-import { useRef } from "react";
-import { Input } from "@/components/ui/input";
-import { FieldLabel } from "@/components/ui/label";
-import { Segmented } from "@/components/ui/segmented";
+import { Gauge, ShieldAlert, ShieldCheck } from "lucide-react";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { AgentChoice } from "../../core/types";
 import type { Api } from "../api";
 import { ModelPicker } from "./ModelPicker";
-import { writer } from "./choices";
 
 type Props = {
-  api?: Api;
+  api: Api;
   scope: "plan" | "review";
   agent: AgentChoice;
   ownership: "mine" | "peer";
-  defaults?: AgentChoice;
+  disabled?: boolean;
   choose: (agent: AgentChoice) => void;
 };
 
-export function WriterFields({ api, scope, agent, defaults, ownership, choose }: Props) {
-  const drafts = useRef<Partial<Record<AgentChoice["provider"], string>>>({});
-  function switchProvider(provider: AgentChoice["provider"]) {
-    if (provider === agent.provider) return;
-    drafts.current[agent.provider] = agent.model;
-    const next = writer(provider, defaults);
-    choose({ ...next, model: drafts.current[provider] ?? next.model });
-  }
+const efforts = { low: "Low", medium: "Medium", high: "High" };
+const permissions = { ask: "Ask first", write: "Full access" };
+
+export function WriterFields({ api, scope, agent, disabled, ownership, choose }: Props) {
   const access = ownership === "mine" && agent.access === "write" ? "write" : "ask";
-  return <>
-    <div className="flex flex-wrap gap-3">
-      <div className="grid flex-1 gap-1.5">
-        <FieldLabel>Provider</FieldLabel>
-        <Segmented aria-label="Provider" value={agent.provider} itemData={scope + "-provider"} onValueChange={switchProvider} options={[{ value: "codex", label: "Codex" }, { value: "claudeAgent", label: "Claude" }]} />
+  return (
+    <div className="grid min-w-0 gap-1.5" data-writer-controls>
+      <div className="flex min-w-0 flex-wrap items-center gap-1">
+        <ModelPicker read={api.models} agent={agent} choose={choose} scope={scope} disabled={disabled} />
+        <Select items={efforts} value={agent.effort} disabled={disabled}
+          onValueChange={effort => effort && choose({ ...agent, effort })}>
+          <SelectTrigger quiet aria-label={"Reasoning effort, " + efforts[agent.effort]} {...{ ["data-" + scope + "-effort"]: agent.effort }}>
+            <Gauge aria-hidden /><SelectValue />
+          </SelectTrigger>
+          <SelectContent align="start">
+            {(["low", "medium", "high"] as const).map(value => <SelectItem key={value} value={value}>{efforts[value]} effort</SelectItem>)}
+          </SelectContent>
+        </Select>
+        {ownership === "mine" ? <Select<keyof typeof permissions> items={permissions} value={access} disabled={disabled}
+          onValueChange={next => next && choose({ ...agent, access: next })}>
+          <SelectTrigger quiet aria-label={"Writer permissions, " + permissions[access]} {...{ ["data-" + scope + "-access"]: access }}>
+            {access === "write" ? <ShieldAlert aria-hidden className="text-warning" /> : <ShieldCheck aria-hidden />}
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent align="start">
+            <SelectItem value="ask">Ask before commands and edits</SelectItem>
+            <SelectItem value="write">Full access without asking</SelectItem>
+          </SelectContent>
+        </Select> : <span className="inline-flex items-center gap-1 px-2 text-sm text-fg-muted"><ShieldCheck aria-hidden className="size-3.5" />Ask first</span>}
       </div>
-      <div className="grid gap-1.5">
-        <FieldLabel>Effort</FieldLabel>
-        <Segmented aria-label="Effort" value={agent.effort} itemData={scope + "-effort"} onValueChange={(effort) => choose({ ...agent, effort })} fit="content" options={[{ value: "low", label: "Low" }, { value: "medium", label: "Medium" }, { value: "high", label: "High" }]} />
-      </div>
+      {access === "write" && <p className="px-2 text-xs text-warning">The writer can run commands and edit files without asking.</p>}
     </div>
-    <label className="grid gap-1.5">
-      <FieldLabel>Model</FieldLabel>
-      <Input className="font-mono" spellCheck={false} value={agent.model} onChange={(e) => choose({ ...agent, model: e.target.value })} aria-invalid={!agent.model.trim()} {...{ ["data-" + scope + "-model"]: "" }} />
-    </label>
-    {api?.models && <ModelPicker read={api.models} agent={agent} choose={choose} />}
-    <div className="grid gap-1.5">
-      <FieldLabel>Writer and fixes</FieldLabel>
-      {ownership === "mine" && <Segmented aria-label="Writer access" value={access} itemData={scope + "-access"}
-        onValueChange={(access) => choose({ ...agent, access })} fit="content"
-        options={[{ value: "ask", label: "Ask first" }, { value: "write", label: "Full access" }]} />}
-      <p className="text-xs text-fg-muted">
-        {access === "ask" ? "Answer permission requests in Activity. Questions and Learn always run read-only."
-          : "The writer and fix sessions can run commands and edit files without asking. Use only on trusted projects."}
-      </p>
-    </div>
-  </>;
+  );
 }

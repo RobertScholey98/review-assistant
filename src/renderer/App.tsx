@@ -15,6 +15,7 @@ import { ENDED_TITLE, takeDrafts } from "./diveDrafts";
 import { HomeOverview } from "./Home";
 import { useWiderThan } from "./hooks/use-mobile";
 import { clampWidth, usePaneWidth, type PaneLimits } from "./hooks/use-pane-width";
+import { ModelFavorites } from "./planning/ModelPicker";
 import { NewReviewDialog } from "./NewReview";
 import { failedTitle, privateNotice, worktreeNotice, type Notice } from "./notice";
 import { alertsBetween, raise } from "./notify";
@@ -84,7 +85,11 @@ export function App({ api }: { api: Api }) {
   useLayoutEffect(() => {
     document.documentElement.dataset.textSize = textSize ?? "standard";
   }, [textSize]);
-  return prefs === null ? null : <Window api={api} prefs={prefs} savePrefs={savePrefs} />;
+  return prefs === null ? null : (
+    <ModelFavorites.Provider value={{ favorites: prefs.settings.favoriteModels ?? [], save: (favoriteModels) => savePrefs({ settings: { favoriteModels } }) }}>
+      <Window api={api} prefs={prefs} savePrefs={savePrefs} />
+    </ModelFavorites.Provider>
+  );
 }
 
 function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs: (patch: UiPrefsPatch) => void }) {
@@ -487,6 +492,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
           <SettleDialog privateRuntime={about?.privateRuntime === true} api={api} review={settling} onClose={() => setSettling(null)} onSettled={settled} />
           <DeleteDialog api={api} review={deleting} onClose={() => setDeleting(null)} onDeleted={deleted} />
           <NewReviewDialog
+            reviews={reviews ?? []}
             privateRuntime={about?.privateRuntime === true}
             api={api}
             open={newOpen}

@@ -833,16 +833,16 @@ export class Reviews {
   }
 
 
-  async list(): Promise<Result<ReviewListing[]>> {
+  async list({ includeCheckout = false }: { includeCheckout?: boolean } = {}): Promise<Result<ReviewListing[]>> {
     const listings: ReviewListing[] = [];
     for (const review of this.#store.reviews()) {
-      const listing = await this.#listing(review);
+      const listing = await this.#listing(review, includeCheckout);
       if (listing !== null) listings.push(listing);
     }
     return ok(listings.sort((a, b) => (a.activeAt < b.activeAt ? 1 : a.activeAt > b.activeAt ? -1 : 0)));
   }
 
-  async #listing(review: ReviewSummary): Promise<ReviewListing | null> {
+  async #listing(review: ReviewSummary, includeCheckout: boolean): Promise<ReviewListing | null> {
     const project = this.#store.project(review.projectId);
     if (project === null) return null;
     const live = await this.#liveUnlessSettled(review, project);
@@ -857,6 +857,9 @@ export class Reviews {
       ...review,
       ...(busy && { activity: { active: busy.length, waiting: busy.filter((s) => s.pending || s.status === "unreachable").length } }),
       projectName: project.name,
+      ...(includeCheckout && this.privateRuntime && {
+        checkoutPath: this.#store.local<{ checkout?: string }>(review.id, "settings", "plan")?.checkout ?? project.repoPath,
+      }),
       tally: counts,
       threads: { open: threads.filter(underWay).length, failed: threads.filter((t) => t.phase.kind === "start_failed").length },
       generating: items.length === 0 && (sessions?.some((s) => s.role === "writer")

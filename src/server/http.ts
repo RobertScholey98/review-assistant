@@ -553,7 +553,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         return parsed.ok ? service.finish(id, parsed.data.token) : parsed;
       }),
     },
-    { method: "GET", path: /^\/v1\/ui\/reviews$/, auth: "ui", handle: () => service.list() },
+    { method: "GET", path: /^\/v1\/ui\/reviews$/, auth: "ui", handle: () => service.list({ includeCheckout: true }) },
     {
       method: "POST",
       path: /^\/v1\/ui\/reviews$/,

@@ -2,6 +2,9 @@ import type { Provider } from "./session";
 
 /** The models the providers say they offer. Nothing here needs Node, so the window can check a typed model itself. */
 
+// Passed as its own command-line argument, so a model id cannot start like a flag.
+export const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,99}$/;
+
 export type ModelOption = {
   readonly id: string;
   readonly title: string;

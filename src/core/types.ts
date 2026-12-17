@@ -1147,6 +1147,8 @@ export type Tally = {
 };
 
 export type ReviewListing = ReviewSummary & {
+  /** Local UI only. The checkout last used to plan this review. */
+  readonly checkoutPath?: string;
   /** Sessions still doing work, as distinct from historical thread handles. */
   readonly activity?: { readonly active: number; readonly waiting: number };
   readonly projectName: string;

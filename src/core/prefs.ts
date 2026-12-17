@@ -1,3 +1,4 @@
+import { MODEL } from "./bridge/models";
 import { z } from "zod";
 import { themeColorToHex } from "../renderer/appearance/t3/themeColors";
 import { MOBILE_THEME_IDS, THEME_COLOR_ROLES, type ThemeDefinition } from "../renderer/appearance/t3/themePalettes";
@@ -38,6 +39,7 @@ export type NotifyChoice = "off" | "silent" | "sound";
 export type AppSettings = {
   readonly theme: ThemeChoice;
   readonly textSize?: "standard" | "medium" | "large";
+  readonly favoriteModels?: readonly { provider: "codex" | "claudeAgent"; model: string }[];
   /** Short, read-only suggestions and optional share text use this provider at low effort. */
   readonly textProvider?: "review" | "codex" | "claudeAgent";
   readonly palette: PaletteChoice;
@@ -89,6 +91,7 @@ const customTheme: z.ZodType<ThemeDefinition> = z.strictObject({
 const SETTING = {
   theme: z.enum(["system", "light", "dark"]),
   textSize: z.enum(["standard", "medium", "large"]),
+  favoriteModels: z.array(z.strictObject({ provider: z.enum(["codex", "claudeAgent"]), model: z.string().regex(MODEL) })).max(100),
   textProvider: z.enum(["review", "codex", "claudeAgent"]),
   palette: z.enum(PALETTES),
   customTheme: customTheme.nullable(),

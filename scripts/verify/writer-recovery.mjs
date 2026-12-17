@@ -42,10 +42,19 @@ try {
   await click("[data-change-agent]");
   await wait("[data-review-settings]");
   check("The dialog starts on the rejected model with no option for full access to a peer PR",
-    (await find("[data-review-model]").inputValue()) === request.agent.model && !(await page.locator("[data-review-access]").count()));
+    (await find("[data-review-model]").getAttribute("data-review-model")) === request.agent.model && !(await page.locator("[data-review-access]").count()));
+  await click("[data-review-writer]");
   await click('[data-review-provider="claudeAgent"]');
-  check("Switching to Claude selects Sonnet at Low", await find("[data-review-model]").inputValue() === "claude-sonnet-5-5"
-    && await find('[data-review-effort="low"]').getAttribute("aria-pressed") === "true");
+  check("Browsing another provider never changes the writer", await find("[data-review-model]").getAttribute("data-review-model") === request.agent.model);
+  await click('[data-model-favorite="claude-sonnet-5-5"]');
+  await click('[data-review-provider="codex"]');
+  await find("[data-model-search]").fill("sonnet");
+  await find("[data-model-search]").press("ArrowDown");
+  check("Keyboard search finds a Claude model from the Codex list",
+    await page.locator('[data-model-option="claude-sonnet-5-5"]:focus').count() === 1);
+  await page.keyboard.press("Enter");
+  check("Switching to Claude selects Sonnet at Low", await find("[data-review-model]").getAttribute("data-review-model") === "claude-sonnet-5-5"
+    && await find('[data-review-effort="low"]').isVisible());
   await shot("02", "Switch models before restarting with the same PR and permission prompts.");
   await click("[data-restart-writer]");
   await find("[data-review-settings]").waitFor({ state: "hidden" });
@@ -69,6 +78,18 @@ try {
   check("The new provider and review survive server restart without running again", restored.agent.provider === "claudeAgent"
     && restored.items.length === 1 && !restored.agentSetup.retry && starts.length === 2 && git(path, "rev-parse", "HEAD") === old);
   await page.goto(app.server.url);
+  await click("[data-new-review]");
+  await click("[data-recent-checkout]");
+  await wait("[data-plan-preview]");
+  check("The recent checkout reopens the same repository", await find("[data-repo-path]").inputValue() === path);
+  await click("[data-plan-writer]");
+  await click('[data-plan-provider="favorites"]');
+  await wait('[data-model-option="claude-sonnet-5-5"]');
+  check("The starred model is available in a new review after restart", await page.locator("[data-model-option]").count() === 1);
+  await page.keyboard.press("Escape");
+  await find("[data-model-picker]").waitFor({ state: "hidden" });
+  await page.keyboard.press("Escape");
+  await find("[data-new-review-dialog]").waitFor({ state: "hidden" });
   await click('[data-review-card="' + id + '"] [data-card-open]');
   await wait("[data-chapter-label]");
   await shot("03", "The original review after publishing and restarting the app.");
