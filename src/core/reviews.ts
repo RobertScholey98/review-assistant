@@ -27,7 +27,7 @@ import type { ChangeHistory, HistoryQuery } from "./history/types";
 import { pendingToken } from "./coordination/delivery";
 import type { CoordinationAction, ReplyOutcome } from "./coordination/types";
 import { commitSource, openSource, type Source } from "./decisions/editor";
-import { agentSetup, comparisonKey, retryProblem, sessionBusy } from "./bridge/choices";
+import { agentSetup, comparisonKey, retryProblem, sessionBusy, withCurrentWriters } from "./bridge/choices";
 import { agentOptionsShape } from "./bridge/session";
 import { digest, fileIdentity, metadataFor } from "./decisions/ranges";
 import { draftMessage, localDraft, parseDraft, textAgent } from "./verification/drafts";
@@ -908,7 +908,8 @@ export class Reviews {
     const runState = review.settledAt === null && this.#verification.hasRuns(id)
       ? await this.#verification.view(this.#target(review, live, project)).catch(() => null) : null;
     const { impacts, notes: impactNotes } = await scanImpacts(this.#store, this.#git, project.repoPath, id, live, listings);
-    const coordination = this.#rounds.coordination(id);
+    const sessions = this.privateRuntime ? this.#sessions.list(id) : [];
+    const coordination = withCurrentWriters(this.#rounds.coordination(id), sessions);
     const attention: Array<NonNullable<ReviewView["attention"]>[number]> = [];
     if (this.privateRuntime) for (const chain of chains) {
       if (!chain.facts.entries.some(e => e.kind === "ask")) continue;
@@ -924,7 +925,6 @@ export class Reviews {
         at: reply?.at ?? chain.createdAt,
       });
     }
-    const sessions = this.privateRuntime ? this.#sessions.list(id) : [];
     const setup = this.privateRuntime && !review.settledAt
       ? agentSetup(this.#store, id, live.git, agent.ok ? agent.data : null, sessions, coordination) : undefined;
     const heldSessions = coordination?.leases.filter(l => l.session === id && l.state === "unknown") ?? [];

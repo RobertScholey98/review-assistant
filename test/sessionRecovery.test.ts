@@ -2,9 +2,11 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { ReviewSessions } from "../src/core/bridge/registry";
+import { withCurrentWriters } from "../src/core/bridge/choices";
+import type { AssignmentView } from "../src/core/coordination/types";
 import { readAnswer, type ControlAck, type ControllableActivity, type RunAnswer, type SessionControl, type SessionRun } from "../src/core/bridge/session";
 import { Store } from "../src/core/store";
-import { fail, ok, type AgentChoice, type ProjectId, type Result, type ReviewId, type SendResult, type StartInput, type StartResult, type ThreadId } from "../src/core/types";
+import { fail, ok, type AgentChoice, type ProjectId, type Result, type ReviewId, type SendResult, type StartInput, type StartResult, type ThreadId, type ThreadN } from "../src/core/types";
 import { FakeBridge } from "./fakeBridge";
 import { disposeTemps, git, makeRepo, tempDir, type TestRepo } from "./helpers";
 
@@ -270,10 +272,18 @@ describe("a reply that was lost", () => {
     expect((await app.control(thread, { action: "deny", request: "second" })).ok).toBe(true);
     expect(app.row).toMatchObject({ status: "running", pending: 0 });
     expect(app.lease).not.toBeNull();
+    const slot = 4 as ThreadN;
+    const assignment = (run: string) => ({ id: 1, state: "working", attempts: [{ thread: slot, run }] } as unknown as AssignmentView);
+    const reading = (run: string, row = app.row) => withCurrentWriters(
+      { assignments: [assignment(run)], writers: { 1: "blocked" }, leases: [] }, [{ ...row, thread: slot }])!.writers[1];
+    expect(reading("run-1")).toBe("working");
+    expect(reading("other")).toBe("blocked");
+    expect(reading("run-1", { ...app.row, controls: [] })).toBe("blocked");
     app.runtime.requests = ["third"];
     app.runtime.set(thread, { pending: 1 });
     await app.sessions.activity(R, app.row.key);
     expect(app.row).toMatchObject({ status: "blocked", pending: 1 });
+    expect(reading("run-1")).toBe("blocked");
     expect(app.runtime.controls).toHaveLength(2);
     app.runtime.cut = true;
     expect((await app.control(thread, { action: "deny", request: "third" })).ok).toBe(false);

@@ -12,6 +12,23 @@ export function sessionBusy(session: ReviewSession) {
   return session.pending > 0 || ["starting", "preparing", "running", "unreachable", "blocked"].includes(session.status);
 }
 
+/** The assignment poll can still report the permission the session just answered.
+ * Project the receipt into Activity and attention only for the same attempt.
+ * This cannot change the underlying assignment, retry plan or checkout hold. */
+export function withCurrentWriters(view: CoordinationView | null, sessions: readonly ReviewSession[]): CoordinationView | null {
+  if (!view) return null;
+  const writers = { ...view.writers };
+  for (const a of view.assignments) {
+    if (a.state !== "working" || writers[a.id] !== "blocked") continue;
+    const attempt = a.attempts.at(-1);
+    if (attempt?.thread == null || !attempt.run) continue;
+    const session = sessions.find(s => s.thread === attempt.thread);
+    if (session?.last?.connection !== "connected" || session.pending || session.status !== "running") continue;
+    if (session.controls?.some(c => c.run === attempt.run && c.outcome === "recorded")) writers[a.id] = "working";
+  }
+  return { ...view, writers };
+}
+
 export function retryProblem(store: Store, id: ReviewId, writer: ThreadRow, git: GitState) {
   const previous = store.local<string>(id, "settings", "generationComparison");
   if (git.kind !== "ok") return git.reason;
