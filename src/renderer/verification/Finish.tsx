@@ -161,15 +161,20 @@ function Ready({ api, review, state, finish, busy, suggest, recheck }: FinishPro
   return (
     <section className="grid min-w-0 gap-3" data-completion={state.completedAt ? "finished" : "ready"}>
       <div className="grid gap-1">
-        <h3 className="flex items-center gap-2 text-lg font-semibold">
-          {busy ? <Spinner /> : <Check aria-hidden className="size-5 text-success" />}
-          {busy ? "Checking review…" : state.completedAt ? "Review finished locally" : "Ready to finish"}
+        <h3 className="flex items-center gap-2 text-lg font-semibold" aria-live="polite">
+          {busy && !state.completedAt ? <Spinner /> : <Check aria-hidden className="size-5 text-success" />}
+          {state.completedAt ? "Review finished locally" : busy ? "Checking review…" : "Ready to finish"}
         </h3>
         <p className="text-fg-muted">Items and files approved · Feedback resolved · Required tests passed on <span className="font-mono">{head.slice(0, 8)}</span></p>
       </div>
       <div className="grid gap-1 border-t border-border pt-3">
         <h4 className="font-semibold">{peer ? "Reply to the author" : "Your pull request"} · <span className="font-mono">{head.slice(0, 8)}</span></h4>
-        <p className="text-xs text-fg-muted">Your draft stays local. Finish review records your decision here. Nothing is published and no vote is cast.</p>
+        <p className="text-xs text-fg-muted">
+          {state.completedAt ? <>
+            Decision saved <time dateTime={state.completedAt}>{new Date(state.completedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>.
+            {" "}{peer ? "No reply or vote was submitted." : "No pull request was created."} You can still edit and copy your draft.
+          </> : "Your draft stays local. Finish review records your decision here. Nothing is published and no vote is cast."}
+        </p>
         {state.outdatedDescription && <p className="text-xs text-warning" data-outdated-description>
           The original PR description predates these changes. Check the draft against the final files.
         </p>}

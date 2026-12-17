@@ -700,6 +700,8 @@ async function finishMigration() {
   check("Finish expires the prior shortcut, including in a second window",
     !await find("[data-toast-action]").count() && (await ui.call("POST", "/v1/ui/reviews/" + id + "/verify", { kind: "check" })).completedAt !== null);
   check("Completing the review leaves the clean checkout intact and starts no extra writer", clean.unchanged() && bridge.started.length === 5);
+  await wait("[data-completion=finished] [data-copy-draft]:enabled");
+  await contains("[data-completion=finished] h3", "Review finished locally");
   await shot("finished", "Migration review complete locally, with no publication or push");
   await revisitGroup(ui, clean, id, groups[0]);
 }

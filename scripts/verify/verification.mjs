@@ -1,4 +1,5 @@
 /** Run a real per-review application and tests. The writer and clipboard are local stand-ins. */
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium } from "playwright";
 import { commit, git, initRepo, removeQuietly, tempDir, write } from "../lib/harness.mjs";
@@ -119,6 +120,46 @@ const change = async (n) => {
   await poll(async () => (await state(id)).head === sha, "The comparison did not follow the new commit");
   return sha;
 };
+async function checkFinished(review) {
+  const receipt = "[data-completion=finished]";
+  await wait(receipt + " [data-copy-draft]:enabled");
+  const saved = (await state(review)).completedAt;
+  check("The displayed time matches the saved local decision", !!saved && await find(receipt + " time").getAttribute("datetime") === saved);
+  // Simulate a slow check. The last recorded decision should remain legible
+  // while the actions wait for a fresh reading of this revision.
+  const url = "**/v1/ui/reviews/" + review + "/verify";
+  let delayed;
+  await page.route(url, (request) => { delayed = request; }, { times: 1 });
+  await click("[data-refresh-checks]");
+  await poll(() => delayed, "The recheck never reached the verification service");
+  try {
+    await wait(receipt + " [data-copy-draft]:disabled");
+    check("A slow refresh keeps the receipt on screen without letting the user finish twice",
+      (await find(receipt + " h3").innerText()).includes("Review finished locally") &&
+      !await find("[data-finish-review]").count());
+  } finally {
+    await delayed.continue();
+  }
+  await wait(receipt + " [data-copy-draft]:enabled");
+  check("A passive recheck does not write another decision", (await state(review)).completedAt === saved);
+  await shot("finished", "The saved decision and owner draft after rechecking the same revision");
+
+  // Change the working file after the last check. The copy action must make its
+  // own fresh request, even though the committed head has stayed the same.
+  const before = readFileSync(join(repo, file), "utf8");
+  await page.evaluate(() => { window.__lastCopy = null; });
+  try {
+    write(repo, file, line(91));
+    await click(receipt + " [data-copy-draft]");
+    await wait("[data-completion=blocked]");
+    check("A local edit withdraws completion before copying a previously ready draft",
+      await page.evaluate(() => window.__lastCopy === null) && !(await state(review)).readiness.ready);
+    await shot("edit-after-finish", "The committed revision stayed the same. An uncommitted edit makes the test evidence stale.");
+  } finally {
+    write(repo, file, before);
+  }
+}
+
 let id;
 try {
   await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", {
@@ -351,6 +392,7 @@ try {
   await click("[data-finish-review]");
   await wait("[data-completion=finished]");
   check("Finish records a local decision without moving the branch", !!(await state(id)).completedAt && head() === latest);
+  await checkFinished(id);
   await close();
   await page.goto("about:blank");
   const peer = await fixture("peer", 90);
