@@ -3,6 +3,7 @@ import { resumeSourceDrafts } from "../inspection/draft";
 import { commentDraftsOf } from "../chainDrafts";
 import { draftsOf, openDiveDraft, setOpenDiveDraft } from "../diveDrafts";
 import { itemId, record } from "./state";
+import { PREPARE_CLOSE } from "../../core/types";
 import type { ReviewMemory } from "./storage";
 
 const bound = new WeakSet<ReviewMemory>();
@@ -67,11 +68,13 @@ export function watchComposer(workspace: HTMLElement, memory: ReviewMemory, item
   observer.observe(workspace, { childList: true, subtree: true, attributeFilter: ["data-dive-chat"] });
   workspace.addEventListener("input", input);
   window.addEventListener("pagehide", capture, true);
+  window.addEventListener(PREPARE_CLOSE, capture, true);
   capture();
   return () => {
     observer.disconnect();
     workspace.removeEventListener("input", input);
     window.removeEventListener("pagehide", capture, true);
+    window.removeEventListener(PREPARE_CLOSE, capture, true);
     setOpenDiveDraft(memory.id, item, null, "");
   };
 }

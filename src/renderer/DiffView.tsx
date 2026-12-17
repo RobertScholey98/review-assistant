@@ -69,7 +69,7 @@ function Half({ row, pair, side, tokens }: { tokens?: readonly Token[]; row: Dif
   const fill = pair === undefined ? "bg-card" : side === "old" ? "diff-del" : "diff-add";
   return (
     <>
-      <span className={cn(NUMBER, fill, edge)} data-no-dive>
+      <span className={cn(NUMBER, fill, edge)} data-no-dive data-line-number>
         {side === "old" ? row.old : row.new}
       </span>
       <span className={cn(TEXT, fill)} {...(side === "old" ? lineAttrs(row, row.old, null, "before") : lineAttrs(row, null, row.new, "after"))}>

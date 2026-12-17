@@ -14,7 +14,7 @@ import { agentChainOf, ITEM_GONE, WORDS_USAGE, wordsOf } from "./chains";
 import type { TipReading } from "./dives";
 import { Questions, type PrivateQuestions } from "./learning/questions";
 import type { Starter } from "./learning/session";
-import type { Delivered } from "./learning/types";
+import type { Clarification, Delivered } from "./learning/types";
 import { CLOSED_BEFORE_START, CLOSED_MID_SEND, Lanes, unfinished, type Tells } from "./lanes";
 import { askRevival, asksOwed, askStatus, askTitle, formatAskMessage, formatAskSettledMessage, roundAtRest, roundRetries } from "./machines";
 import { SETTLED_TO_AUTHOR } from "./rounds";
@@ -86,6 +86,12 @@ export type AskView = NonNullable<ChainView["ask"]> & {
   readonly answers?: Readonly<Record<string, readonly number[]>>;
   /** The commits each answer was read at, by the seq of the reply. An answer from before this was kept has none. */
   readonly sources?: Readonly<Record<string, Delivered>>;
+  /** The reply that waits for the user to decide. It is gone once they reply, ask for the change or approve the chain. */
+  readonly clarification?: Clarification;
+  /** The Asks sent to find out what was meant, by seq, settled or not. They label the history and block nothing. */
+  readonly clarifying?: readonly number[];
+  /** Replies that actually asked the reviewer to decide, including settled ones. */
+  readonly clarificationReplies?: readonly number[];
 };
 
 type AskAction = Extract<UserAction, { readonly kind: "ask_chain" | "retry_ask" }>;
@@ -139,7 +145,20 @@ export class Asks {
     const view = { status, link: chain.ask.kind === "started" ? chain.ask.link : null };
     if (this.#private === null) return view;
     const problem = this.#private.problem(review.id, chain.n);
-    return { ...view, answers: this.#private.answers(review.id, chain.n), sources: this.#private.sources(review.id, chain.n), ...(problem === null ? {} : { problem }) };
+    const clarification = this.#private.clarification(chain);
+    return {
+      ...view,
+      answers: this.#private.answers(review.id, chain.n),
+      sources: this.#private.sources(review.id, chain.n),
+      ...(problem === null ? {} : { problem }),
+      ...(clarification === null ? {} : { clarification }),
+      ...this.#private.clarificationHistory(review.id, chain.n),
+    };
+  }
+
+  /** The reply in a chain that waits for the user to decide, which approving its item must not settle for them. */
+  clarification(chain: ChainRow): Clarification | null {
+    return this.#private?.clarification(chain) ?? null;
   }
 
   /** The chain a thread answers Asks in, when it is one of the review's Ask threads. */
@@ -165,6 +184,7 @@ export class Asks {
       const text = wordsOf(action.text);
       if (text === null) return fail("usage", WORDS_USAGE);
       this.#store.transaction(() => {
+        if (row.facts.approvedAt !== null) this.#private?.dismiss(row);
         this.#store.insertChainEntry(id, row.n, { kind: "ask", text }, this.#at());
         this.#store.setChainApproved(id, row.n, null);
         if (clarify) this.#clarify(id, row.n);
@@ -235,6 +255,8 @@ export class Asks {
       keyOf(id, chain),
       () => this.#private?.send(id, chain, SETTLED_FIRST) ?? this.#sendWaiting(id, chain),
       (e: unknown) => {
+        // On shutdown the next open accounts for any undelivered words.
+        if (this.#host.closed()) return;
         this.#host.log(`an Ask in chain ${chain} of review ${id} was not sent: ${reason(e)}`);
         this.#store.failUnansweredAsks({ review: id, n: chain }, unfinished(e), unfinished(e));
         this.#host.changed(id);

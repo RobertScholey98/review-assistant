@@ -126,6 +126,19 @@ try {
   await wait("[data-full-file] [data-row]");
   await click("[data-viewer-pin]");
   await settle();
+  await find("[data-viewer-pin]").focus();
+  await page.keyboard.press("a");
+  await find(reading).focus();
+  await page.keyboard.press("Shift+a");
+  await page.locator("[data-item-page] h1").evaluate(title => {
+    const selection = getSelection();
+    selection.selectAllChildren(title);
+  });
+  await page.keyboard.press("a");
+  await page.evaluate(() => getSelection().removeAllRanges());
+  await settle();
+  check("Source focus, Shift+A and a selected passage cannot approve the item",
+    (await app.ui.view(north)).items[0].approval.state !== "approved" && await find("[data-item-page]").isVisible());
   letter = { prose: await scroll(reading, 178), code: await scroll(panel, 842) };
   check("The fixture has distinct non-zero scroll positions", letter.code > 500 && letter.prose > 40, letter);
   await shot("01", "Two files and an independently scrolled item before changing reviews");
@@ -156,6 +169,9 @@ try {
   await esc();
   await find(details).waitFor({ state: "hidden" });
   await expectWorkspace("After service restart");
+  await click("[data-viewer-maximise]");
+  await wait("[data-viewer]");
+  await find("[data-review-page]").waitFor({ state: "hidden" });
   await go(south);
   await wait(draft);
   check("The second draft survived restart separately", await find(draft).inputValue() === secondDraft);
@@ -173,7 +189,9 @@ try {
   await click(group + " [data-notification-open]");
   await wait('[data-comment-row="' + first.chain + '"]');
   await wait('[data-comment-row="' + next.chain + '"]');
-  await shot("05", "Following the group opens the two waiting conversations");
+  check("The destination is readable even though its file was maximised",
+    await find("[data-review-page]").isVisible() && await find("[data-viewer]").isVisible());
+  await shot("05", "Following the group opens the two waiting conversations beside the pinned file");
   await click("[data-page-back]");
   await wait(draft);
   check("Back after a notification detour restores the second draft", await find(draft).inputValue() === secondDraft);
@@ -182,6 +200,13 @@ try {
   await find(group).waitFor({ state: "hidden" });
   check("Dismissing the group leaves both conversations unresolved", (await facts()).length === 2);
   await esc();
+  await go(north);
+  await wait("[data-viewer-maximise]");
+  await settle();
+  check("Returning from the detour preserves Northern’s maximised file and pin",
+    !await find("[data-review-page]").isVisible() && await find("[data-viewer-pin]").getAttribute("aria-pressed") === "true");
+  await click("[data-viewer-maximise]");
+  await expectWorkspace("After restoring the maximised file");
   await page.goto("about:blank");
   const active = await nav(north);
   // Simulate a long absence by ageing only the last visit. Both questions and the later reply are real service events.
@@ -206,7 +231,18 @@ try {
   await wait("[data-activity-session]");
   check("Activity lists the writer and the three individual question sessions",
     await page.locator("[data-activity-session]").count() === 4 && (await app.ui.view(north)).sessions.filter(s => s.role === "question").length === 3);
-  await shot("08", "Activity after three completed questions");
+  await esc();
+  await click("[data-activity-open]");
+  await wait("[data-activity-session]");
+  const completed = (await app.ui.view(north)).sessions.find(s => s.role === "question" && s.last?.state === "finished");
+  check("A completed question retains its last confirmed result after restart", !!completed, completed?.last);
+  await click('[data-activity-session="' + completed.key + '"]');
+  await wait("[data-session-unavailable]");
+  await wait('[data-session-last="finished"]');
+  const savedResult = await find('[data-session-last="finished"]').innerText();
+  check("Direct Activity distinguishes a recorded result from live control",
+    savedResult.includes("Last confirmed") && !await page.locator("[data-session-interrupt], [data-session-request]").count(), savedResult);
+  await shot("08", "A completed question remains visible when the bridge has no live Activity");
   await esc();
   await page.keyboard.press("Control+,");
   await wait("[data-settings]");
@@ -232,6 +268,21 @@ try {
   await click(release + " button");
   await find(release).waitFor({ state: "hidden" });
   check("Only the confirmed checkout was released", !(await app.ui.view(east)).coordination.leases.length && (await facts()).length === 3);
+  await esc();
+  const scoped = await question(north, "Which clock does the Northern fleet use?");
+  await go(north);
+  await wait('[data-item-page="timing"] h1');
+  await find(reading).getByText("Which clock does the Northern fleet use?", { exact: false }).first().waitFor();
+  await scroll(reading, 0);
+  await answer(scoped, "The Northern fleet uses the vehicle clock.");
+  await wait("[data-toast-action]");
+  check("An incoming answer can be opened in its own review",
+    (await find("[data-slot=toast-stack]").innerText()).includes("Northern fleet"));
+  await go(south);
+  await find("[data-item-page] h1").getByText("Southern reporting interval").waitFor();
+  check("The Northern reply and its action never appear in Southern",
+    !await find("[data-toast-action]").count() && !(await page.locator("body").innerText()).includes("The Northern fleet uses"));
+  check("Switching away does not resolve the new reply", (await facts()).length === 4);
   check("No renderer exceptions", !errors.length, errors);
   report({ simulatedElapsedMinutes: 19 });
 } catch (error) {

@@ -97,7 +97,7 @@ export function openTab(tabs: ViewerTabs, state: ViewerState): ViewerTabs {
     if (existing.kind === "diff" && existing.pinned && state.kind === "diff") {
       // A citation can move the reader inside a pin without changing what it follows.
       next = state.focusLine || state.focusRequest
-        ? { ...existing, focusLine: state.focusLine, focusRequest: state.focusRequest }
+        ? { ...existing, focusLine: state.focusLine, focusRequest: state.focusRequest, focusRevision: state.focusRevision }
         : existing;
     }
     return visit(tabs, { open: tabs.open.map((s, i) => i === at ? next : s), active: at });
@@ -181,10 +181,13 @@ export function readTabs(value: unknown): ViewerTabs {
     } else if (raw.kind === "diff" && typeof raw.path === "string" && raw.path) {
       const thread = parseThreadN(raw.thread);
       if (raw.thread !== null && !thread) continue;
+      const revision = typeof raw.focusRevision === "string" && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(raw.focusRevision)
+        ? raw.focusRevision : undefined;
       entries.push({ state: {
         kind: "diff", item, path: raw.path, thread,
         ...(raw.pinned === true && !thread && { pinned: true }),
-        ...(Number.isSafeInteger(raw.focusLine) && raw.focusLine > 0 && { focusLine: raw.focusLine }),
+        ...(Number.isSafeInteger(raw.focusLine) && raw.focusLine > 0 && (raw.focusRevision === undefined || revision)
+          && { focusLine: raw.focusLine, ...(revision && { focusRevision: revision }) }),
         ...(Number.isSafeInteger(raw.focusRequest) && raw.focusRequest > 0 && { focusRequest: raw.focusRequest }),
       }, shown });
     }

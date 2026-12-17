@@ -26,13 +26,14 @@ export async function locateEvidence(
   content: Pick<ItemContent<StoredImage>, "files" | "excerpts" | "tests">,
   revision: string,
   blobs: ReadonlyMap<string, string>,
-  read: (blob: string) => Promise<string | null>,
+  read: (blob: string, path: string) => Promise<string | null>,
+  allowed?: ReadonlySet<string>,
 ): Promise<Locations> {
   const named = new Set([...content.files, ...content.tests.map((t) => t.file), ...content.excerpts.map((x) => x.file)]);
-  const available = Array.from(named).filter((path) => blobs.has(path));
+  const available = new Set(Array.from(named).filter((path) => blobs.has(path) && (!allowed || allowed.has(path))));
   const quotes = new Map<string, Excerpt[]>();
   for (const excerpt of content.excerpts) {
-    if (excerpt.after && blobs.has(excerpt.file)) {
+    if (excerpt.after && available.has(excerpt.file)) {
       const group = quotes.get(excerpt.file) ?? [];
       group.push(excerpt);
       quotes.set(excerpt.file, group);
@@ -41,12 +42,12 @@ export async function locateEvidence(
   // Only the open item's cited blobs, once each. Avoid unbounded fanout on a large generated item.
   const results = new Map<Excerpt, number>();
   for (const [path, examples] of quotes) {
-    const source = await read(blobs.get(path)!);
+    const source = await read(blobs.get(path)!, path);
     if (source === null) continue;
     for (const example of examples) {
       const match = linesOf(example.after!, source);
       if (match) results.set(example, match.from);
     }
   }
-  return { revision, available, lines: content.excerpts.map((e) => results.get(e) ?? null) };
+  return { revision, available: [...available], lines: content.excerpts.map((e) => results.get(e) ?? null) };
 }

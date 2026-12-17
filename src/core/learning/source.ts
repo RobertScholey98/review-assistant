@@ -22,8 +22,8 @@ import { lstat, mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } 
 import { dirname, join } from "node:path";
 import { parseChanges, SHA } from "../planning/repository";
 import { fail, ok, reason, type Result } from "../types";
-import { actsOnReader, holdsKey, named, ranker, REASON, safeName, secretName, stems, type Reason } from "./sourceRules";
-import type { Source, SourceRequest } from "./types";
+import { actsOnReader, answerLocations, holdsKey, named, ranker, REASON, safeName, secretName, stems, type Reason } from "./sourceRules";
+import type { AnswerCitation, Delivered, Source, SourceRequest } from "./types";
 
 export type SourceLimits = {
   /** The most files a copy starts with, and their bytes together. */
@@ -78,6 +78,7 @@ type Manifest = {
 
 const short = (commit: string): string => commit.slice(0, 12);
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
+const sourceKey = (repo: string, base: string, tip: string) => sha(JSON.stringify([VERSION, repo, base, tip])).slice(0, 32);
 const codeOf = (e: unknown): string => (typeof e === "object" && e !== null && "code" in e ? String(e.code) : "");
 const missing = (e: unknown): null => {
   if (codeOf(e) === "ENOENT" || codeOf(e) === "ENOTDIR") return null;
@@ -122,7 +123,7 @@ export class SourceCache {
   async prepare(request: SourceRequest): Promise<Result<Source>> {
     if (this.#stop.signal.aborted) return fail("unavailable", "Review Assistant is closing.");
     if (![request.base, request.tip].every((commit) => SHA.test(commit))) return fail("usage", "a source is made for two full commit ids");
-    const key = sha(JSON.stringify([VERSION, request.repo, request.base, request.tip])).slice(0, 32);
+    const key = sourceKey(request.repo, request.base, request.tip);
     try {
       return ok(await this.#inTurn(key, () => this.#prepare(key, request)));
     } catch (e) {
@@ -130,6 +131,44 @@ export class SourceCache {
       this.#log(`the committed files of ${short(request.tip)} couldn't be prepared: ${reason(e)}`);
       return fail("unavailable", `The committed files at ${short(request.tip)} couldn't be prepared, so nothing was asked. ${this.#stop.signal.aborted ? "Review Assistant is closing." : e instanceof SourceError ? e.message : "Check the disk and try again."}`);
     }
+  }
+
+  /** Re-read the referenced blobs from Git. Never resolve model text against a path on disk. */
+  async citations(repo: string, { base, tip }: Delivered, answer: string): Promise<AnswerCitation[]> {
+    const refs = answerLocations(answer);
+    if (!refs.length || this.#stop.signal.aborted) return [];
+    const key = sourceKey(repo, base, tip);
+    return this.#inTurn(key, async () => {
+      const manifest = await this.#held(key, join(this.#dir, key));
+      if (!manifest || manifest.tip !== tip || manifest.base !== base) return [];
+      const names = [...new Set(refs.map(r => r.file))].filter(path => !Object.hasOwn(manifest.leftOut, path));
+      if (!names.length) return [];
+      const tree = await this.#tree(repo, tip, names);
+      if (!tree) return [];
+      const regular = names.flatMap(file => {
+        const entry = tree.get(file);
+        return entry?.mode.startsWith("100") ? [{ file, entry }] : [];
+      });
+      const sizes = await this.#sizes(repo, regular.map(r => r.entry));
+      const wanted = regular.flatMap(({ file, entry }) => {
+        const size = sizes.get(entry.blob);
+        return size && size <= this.#limits.file ? [[entry.blob, size, file] as const] : [];
+      });
+      const snippets = new Map<typeof refs[number], string>();
+      await this.#blobs(repo, wanted, async (file, bytes) => {
+        if (!bytes || bytes.includes(0) || holdsKey(bytes)) return;
+        const lines = bytes.toString("utf8").split(/\r?\n/);
+        for (const ref of refs) {
+          if (ref.file !== file || !lines[ref.to - 1]?.trim()) continue;
+          const code = lines.slice(ref.from - 1, ref.to).join("\n");
+          if (code.length <= 512 && !code.includes("\ufffd")) snippets.set(ref, code);
+        }
+      });
+      return refs.flatMap(ref => {
+        const code = snippets.get(ref);
+        return code ? [{ ...ref, code }] : [];
+      });
+    });
   }
 
   async #inTurn<T>(key: string, work: () => Promise<T>): Promise<T> {

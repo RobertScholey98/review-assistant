@@ -1,4 +1,5 @@
 /** Run a real per-review application and tests. The writer and clipboard are local stand-ins. */
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium } from "playwright";
 import { commit, git, initRepo, removeQuietly, tempDir, write } from "../lib/harness.mjs";
@@ -44,7 +45,7 @@ const blockedBy = async (id, label, codes) => {
 const approve = async (id) => {
   const view = await ui.view(id);
   for (const item of view.items) await ui.act(id, { kind: "approve", item: item.id, expected: item.decisionToken, confirmed: item.reviewCheck?.token });
-  for (const f of view.files) await mark(id, { kind: "file", path: f.path, fingerprint: f.fingerprint, value: "all" });
+  for (const f of (await ui.view(id)).files) await mark(id, { kind: "file", path: f.path, fingerprint: f.fingerprint, previous: f.coverage.selection, value: "all" });
 };
 const visit = async (id) => {
   await page.goto(server.url);
@@ -119,6 +120,47 @@ const change = async (n) => {
   await poll(async () => (await state(id)).head === sha, "The comparison did not follow the new commit");
   return sha;
 };
+async function checkFinished(review) {
+  const receipt = "[data-completion=finished]";
+  await wait(receipt + " [data-copy-draft]:enabled");
+  const saved = (await state(review)).completedAt;
+  check("The displayed time matches the saved local decision", !!saved && await find(receipt + " time").getAttribute("datetime") === saved);
+  // Simulate a slow check. The last recorded decision should remain legible
+  // while the actions wait for a fresh reading of this revision.
+  const url = "**/v1/ui/reviews/" + review + "/verify";
+  let delayed;
+  await page.route(url, (request) => { delayed = request; }, { times: 1 });
+  await click("[data-refresh-checks]");
+  await poll(() => delayed, "The recheck never reached the verification service");
+  try {
+    await wait(receipt + " [data-copy-draft]:disabled");
+    check("A completed review leaves no old reply actions in Finish", !await find("[data-verify] [data-toast-action]").count());
+    check("A slow refresh keeps the receipt on screen without letting the user finish twice",
+      (await find(receipt + " h3").innerText()).includes("Review finished locally") &&
+      !await find("[data-finish-review]").count());
+  } finally {
+    await delayed.continue();
+  }
+  await wait(receipt + " [data-copy-draft]:enabled");
+  check("A passive recheck does not write another decision", (await state(review)).completedAt === saved);
+  await shot("finished", "The saved decision and owner draft after rechecking the same revision");
+
+  // Change the working file after the last check. The copy action must make its
+  // own fresh request, even though the committed head has stayed the same.
+  const before = readFileSync(join(repo, file), "utf8");
+  await page.evaluate(() => { window.__lastCopy = null; });
+  try {
+    write(repo, file, line(91));
+    await click(receipt + " [data-copy-draft]");
+    await wait("[data-completion=blocked]");
+    check("A local edit withdraws completion before copying a previously ready draft",
+      await page.evaluate(() => window.__lastCopy === null) && !(await state(review)).readiness.ready);
+    await shot("edit-after-finish", "The committed revision stayed the same. An uncommitted edit makes the test evidence stale.");
+  } finally {
+    write(repo, file, before);
+  }
+}
+
 let id;
 try {
   await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", {
@@ -285,7 +327,7 @@ try {
     afterUnit.token !== firstReady.token && afterUnit.verification.tests.filter(t => t.required && t.run?.revision.head === latest).length === 2);
   await shot("suites", "The selected device checks and default suite passed separately");
   const interval = (await ui.view(id)).files.find(f => f.path === file);
-  await mark(id, { kind: "file", path: file, fingerprint: interval.fingerprint, value: [] });
+  await mark(id, { kind: "file", path: file, fingerprint: interval.fingerprint, previous: interval.coverage.selection, value: [] });
   await blockedBy(id, "One uncovered file alone withholds readiness", ["file_unapproved"]);
   await refusal("Removing coverage invalidates the previous token", afterUnit.token);
   await approve(id);
@@ -310,6 +352,12 @@ try {
   const underway = await statuses(id);
   check("The agent remains outstanding even after its reply is accepted", underway.includes("work_open") && !underway.some(k => k.startsWith("conversation_")), underway);
   await refusal("An active writer blocks completion after resolving the request", afterUnit.token);
+  await tab("tests");
+  await click("[data-refresh-checks]");
+  await wait("[data-test-hold]");
+  check("The Tests tab explains why this checkout cannot run tests yet",
+    await find("[data-run-tests]").isDisabled() && (await find("[data-test-hold]").innerText()).includes("90 seconds"));
+  await shot("waiting-for-writer", "Tests wait for the writer that is still using this checkout");
   await tab("finish");
   await click("[data-refresh-checks]");
   await wait('[data-blocker="work_open"]');
@@ -325,9 +373,19 @@ try {
   bridge.finish(writer.thread);
   await tick();
   check("An idle writer without an end receipt still holds the checkout", (await statuses(id)).includes("work_open"));
+  await click("[data-verification]");
+  await tab("tests");
+  await wait("[data-test-hold]");
+  const runIds = async () => (await state(id)).verification.tests.map(t => t.run?.id).join(",");
+  const beforeRelease = await runIds();
+  check("An idle writer without a receipt cannot enable Run tests", await find("[data-run-tests]").isDisabled());
   answers.set(writer.thread, { kind: "text", text: "Confirmed the existing interval and replied." });
   await tick();
   check("The exact writer receipt restores readiness", (await state(id)).readiness.ready);
+  await wait("[data-run-tests]:enabled");
+  check("Releasing the writer enables Test without launching another command",
+    !await find("[data-test-hold]").count() && beforeRelease === await runIds());
+  await close();
   await mark(id, { kind: "note", item: "interval", value: "Private reminder only" });
   await mark(id, { kind: "park", item: "interval", value: true });
   await approve(id);
@@ -351,10 +409,11 @@ try {
   await click("[data-finish-review]");
   await wait("[data-completion=finished]");
   check("Finish records a local decision without moving the branch", !!(await state(id)).completedAt && head() === latest);
+  await checkFinished(id);
   await close();
   await page.goto("about:blank");
   const peer = await fixture("peer", 90);
-  for (const f of (await ui.view(peer)).files) await mark(peer, { kind: "file", path: f.path, fingerprint: f.fingerprint, value: "all" });
+  for (const f of (await ui.view(peer)).files) await mark(peer, { kind: "file", path: f.path, fingerprint: f.fingerprint, previous: f.coverage.selection, value: "all" });
   await visit(peer);
   await click("[data-verification]");
   await tab("tests");
@@ -376,6 +435,28 @@ try {
   await copy("LGTM 🦉 The tracking interval checks out.");
   await shot("10", "The peer can edit and copy a reply");
   check("Copying a reply leaves the repository alone", head() === latest && !git(repo, "status", "--porcelain"));
+  // Keep the dialog open while work starts in a different review. There is
+  // no event on the current review and the working tree has not moved yet.
+  await tab("tests");
+  await wait("[data-run-tests]:enabled");
+  await wait('[data-refresh-checks]:not(:has([data-slot="spinner"]))');
+  const sibling = await create(repo, "Device rollout");
+  const other = await state(peer);
+  check("A writer in another review prevents signing off on this checkout",
+    !other.readiness.ready && !other.token && other.testHold?.otherReview === sibling.id &&
+    other.testHold.target?.kind === "session");
+  await wait("[data-test-hold] button");
+  check("Already open tests report the other review even before the first edit",
+    await find("[data-run-tests]").isDisabled() && (await find("[data-test-hold]").innerText()).includes("Device rollout"));
+  await shot("shared", "A new writer for another review holds the same checkout");
+  await click("[data-test-hold] button");
+  await wait('[data-review-status] [data-activity-session="' + other.testHold.target.key + '"][aria-pressed="true"]');
+  await shot("shared-writer", "The blocked reviewer can inspect the exact writer in the other review");
+  answers.set(sibling.thread, { kind: "text", text: "Stopped without making changes." });
+  bridge.finish(sibling.thread);
+  await tick();
+  check("The other review released this checkout without invalidating the tests",
+    (await state(peer)).readiness.ready && head() === latest && !git(repo, "status", "--porcelain"));
   check("Renderer exceptions", !errors.length, errors);
 } catch (error) {
   await shot("failure", "Verification stopped").catch(() => {});

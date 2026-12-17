@@ -1,5 +1,5 @@
 import { DIVE_QUOTE_MAX, type ReviewId } from "../../core/types";
-import type { LearnAction, LearnN, LearnQuestion, LearnQuote, LearnView, PassageId } from "../../core/learning/types";
+import type { LearnAction, LearnN, LearnQuestion, LearnQuote, LearnRevision, LearnView, PassageId } from "../../core/learning/types";
 import type { ReviewMemory } from "../navigation/storage";
 import { targetName } from "../feedback/conversation";
 
@@ -92,7 +92,7 @@ export function selectedQuotes(root: HTMLElement, selection: Selection): LearnQu
   if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return [];
   const quotes: LearnQuote[] = [];
   for (const body of root.querySelectorAll<HTMLElement>("[data-quote-body]")) {
-    if (!range.intersectsNode(body)) continue;
+    if (body.closest("details:not([open])") || !range.intersectsNode(body)) continue;
     const clipped = document.createRange();
     clipped.selectNodeContents(body);
     if (body.contains(range.startContainer)) clipped.setStart(range.startContainer, range.startOffset);
@@ -101,4 +101,27 @@ export function selectedQuotes(root: HTMLElement, selection: Selection): LearnQu
     if (quote.trim()) quotes.push({ passage: body.dataset.quoteBody as PassageId, quote, comment: "" });
   }
   return quotes;
+}
+
+/** The parent may be several versions back after a restore. */
+export function revisionSummary(revision: LearnView["revisions"][number]) {
+  if (revision.parent === null) return revision.cause.kind === "dive" ? "Copy of the shared explanation" : "First explanation";
+  const changes = [
+    revision.replaced.length && revision.replaced.length + " updated",
+    revision.added.length && revision.added.length + " new",
+  ].filter(Boolean);
+  return "From revision " + revision.parent + " · " + (changes.join(" · ") || "No new or updated passages");
+}
+
+/** Older servers omit the parent. A saved quote is an excerpt from its own
+ * revision, which can differ from the parent. */
+export function passageDifference(doc: LearnView & { previous?: LearnRevision }, passage: PassageId, observed?: LearnView["current"]) {
+  const current = doc.current;
+  if (!current?.parent || !current.replaced.includes(passage)) return;
+  const previous = doc.previous?.n === current.parent ? doc.previous : observed;
+  const before = previous?.n === current.parent && previous.document.passages.find(p => p.id === passage);
+  if (before) return { revision: current.parent, before, quotes: [] };
+  const question = doc.questions.find(q => q.state.kind === "done" && q.state.revision === current.n);
+  const quotes = question?.quotes.filter(q => q.passage === passage);
+  if (question?.on && quotes?.length) return { revision: question.on, before: undefined, quotes };
 }

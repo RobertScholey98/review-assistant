@@ -7,6 +7,7 @@ import type { AppAbout, SkillHost } from "../core/about";
 import type { AppUpdates } from "../core/appUpdate";
 import { inspectPlan, planChoiceSchema, planInputSchema } from "../core/planning";
 import { agentOptionsShape, sessionControlShape } from "../core/bridge/session";
+import { REPLY_OUTCOMES } from "../core/coordination/types";
 import { handoffMessage } from "../core/handoff";
 import { packageRoot } from "../core/packageRoot";
 import type { OpenEditor } from "./editor";
@@ -129,7 +130,11 @@ const removeBody = z.strictObject({ thread: callingThread, items: z.array(itemId
 const askBody = z.strictObject({ thread: callingThread, question: z.string(), options: z.array(z.string()).default([]) });
 const diveBody = z.strictObject({ thread: callingThread, text: z.string() });
 /** The service checks a reply's length, so its own sentence is the one the agent reads. */
-const replyBody = z.strictObject({ thread: callingThread, chain: chainN, text: z.string() });
+const replyBody = z.strictObject({
+  thread: callingThread, chain: chainN, text: z.string(),
+  assignment: z.number().int().positive().optional(),
+  outcome: z.enum(REPLY_OUTCOMES).optional(),
+});
 const missingBody = z.strictObject({ hashes: z.array(z.string()).max(10_000) });
 const importBody = z.strictObject({
   path: z.string().trim().min(1),
@@ -169,6 +174,7 @@ const chainAnchor: z.ZodType<ChainAnchor> = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("review") }),
 ]);
 const seen = z.strictObject({ tip: historyRevision, base: historyRevision.nullable() }).optional();
+const fileSelection = z.union([z.literal("all"), z.array(z.number().int().nonnegative()).max(50000)]);
 const workspaceMark = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("read"), item: itemId, value: z.boolean() }),
   z.strictObject({ kind: z.literal("park"), item: itemId, value: z.boolean(), reminder: reminder.optional() }),
@@ -179,7 +185,10 @@ const workspaceMark = z.discriminatedUnion("kind", [
       text: z.string().min(1).max(16000), seen,
     })).max(250).optional(),
   }),
-  z.strictObject({ kind: z.literal("file"), path: z.string().min(1).max(4096), fingerprint: z.string().regex(/^[a-f0-9]{64}$/), value: z.union([z.literal("all"), z.array(z.number().int().nonnegative()).max(50000)]) }),
+  z.strictObject({
+    kind: z.literal("file"), path: z.string().min(1).max(4096), fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+    value: fileSelection, previous: fileSelection.optional(), block: z.number().int().nonnegative().optional(),
+  }),
 ]);
 const chainFrom: z.ZodType<ChainFrom> = z.strictObject({ about: chainAnchor, text: z.string(), seen });
 const words = { text: z.string(), access: z.enum(["auto", "read-only", "change"]) };
@@ -203,8 +212,8 @@ const learnAction: z.ZodType<import("../core/learning/types").LearnAction> = z.d
 const clientKey = z.string().min(1).max(100);
 
 const ACTIONS: { readonly [K in UserAction["kind"]]: z.ZodType<Extract<UserAction, { kind: K }>> } = {
-  approve: z.strictObject({ kind: z.literal("approve"), item: itemId, expected: z.string().regex(/^[a-f0-9]{64}$/).optional(), confirmed: z.string().regex(/^[a-f0-9]{64}$/).optional() }),
-  unapprove: z.strictObject({ kind: z.literal("unapprove"), item: itemId, expected: z.string().regex(/^[a-f0-9]{64}$/).optional() }),
+  approve: z.strictObject({ kind: z.literal("approve"), item: itemId, expected: z.string().regex(/^[a-f0-9]{64}$/).optional(), confirmed: z.string().regex(/^[a-f0-9]{64}$/).optional(), advance: z.literal(true).optional() }),
+  unapprove: z.strictObject({ kind: z.literal("unapprove"), item: itemId, expected: z.string().regex(/^[a-f0-9]{64}$/).optional(), restore: z.literal(true).optional() }),
   retry_start: z.strictObject({ kind: z.literal("retry_start"), thread: threadN }),
   close_thread: z.strictObject({ kind: z.literal("close_thread"), thread: threadN }),
   reopen_thread: z.strictObject({ kind: z.literal("reopen_thread"), thread: threadN }),
@@ -508,6 +517,14 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       },
     },
     { method: "GET", path: /^\/v1\/ui\/agent-defaults$/, auth: "ui", handle: async () => service.agentDefaults() },
+    { method: "GET", path: /^\/v1\/ui\/models$/, auth: "ui", handle: async () => service.models() },
+    {
+      method: "POST", path: /^\/v1\/ui\/models$/, auth: "ui",
+      handle: async ({ body }) => {
+        const request = parseBody(z.strictObject({ start: z.literal(true) }), body);
+        return request.ok ? service.models(true) : request;
+      },
+    },
     {
       method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/agent$/, auth: "ui",
       handle: withReview(async (id, { body }) => {
@@ -580,6 +597,13 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       }),
     },
     {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/imports$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(z.strictObject({ path: sourcePath, revision: historyRevision }), body);
+        return parsed.ok ? service.imports(id, parsed.data.path, parsed.data.revision) : parsed;
+      }),
+    },
+    {
       method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/source$/, auth: "ui",
       handle: withReview(async (id, { body }) => {
         const parsed = parseBody(z.strictObject({ path: sourcePath, fingerprint: sourceVersion }), body);
@@ -589,8 +613,10 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
     {
       method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/source\/commit$/, auth: "ui",
       handle: withReview(async (id, { body }) => {
-        const parsed = parseBody(z.strictObject({ path: sourcePath, revision: sourceVersion, text: z.string().max(1024 * 1024) }), body);
-        return parsed.ok ? service.saveSource(id, parsed.data.path, parsed.data.revision, parsed.data.text) : parsed;
+        const parsed = parseBody(z.strictObject({
+          path: sourcePath, revision: sourceVersion, text: z.string().max(1024 * 1024), subject: z.string().trim().min(1).max(72).optional(),
+        }), body);
+        return parsed.ok ? service.saveSource(id, parsed.data.path, parsed.data.revision, parsed.data.text, parsed.data.subject) : parsed;
       }),
     },
     {
@@ -622,7 +648,14 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         return action.ok ? service.control(id, key, action.data) : action;
       }),
     },
-    { method: "GET", path: /^\/v1\/ui\/reviews\/([^/]+)\/journal$/, auth: "ui", handle: withReview(async (id) => service.journal(id)) },
+    { method: "GET", path: /^\/v1\/ui\/reviews\/([^/]+)\/journal$/, auth: "ui", handle: withReview(async (id, { query }) => {
+      if (!query.has("before")) return service.journal(id);
+      const [before, extra] = query.getAll("before");
+      if (!before || extra !== undefined || !/^[1-9]\d*$/.test(before) || !Number.isSafeInteger(Number(before))) {
+        return usage("Provide one valid event number.");
+      }
+      return service.journal(id, Number(before));
+    }) },
     { method: "DELETE", path: /^\/v1\/ui\/reviews\/([^/]+)$/, auth: "ui", handle: withReview((id) => service.deleteReview(id)) },
     {
       method: "GET",

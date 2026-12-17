@@ -1,8 +1,46 @@
+import { useContext } from "react";
+import { ArrowUpRight, Reply } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Hint } from "@/components/ui/tooltip";
+import { AnswerReferences } from "./AnswerReferences";
 import type { Delivered, Origin } from "../../core/learning/types";
-import type { ChainEntry, ChainView, ListedChain, ReviewView } from "../../core/types";
+import type { ChainEntry, ChainView, ListedChain, ReviewSession, ReviewView } from "../../core/types";
 import type { Api } from "../api";
 import { HistoryButton } from "../history/History";
-import { comparisonLabel, replyPatches } from "./evidence";
+import { LearnIntegration } from "../learning/integration";
+import { agentLabel, providerName } from "../progress/labels";
+import { comparisonLabel, replyImpact, replyPatches, replyRequests } from "./evidence";
+
+export function ReplySession({ session }: { session: ReviewSession }) {
+  const { onSession } = useContext(LearnIntegration);
+  if (!session.agent) return null;
+  const provider = providerName(session.agent.provider);
+  if (!onSession) return <span>{provider}</span>;
+  const description = "Open in Activity · " + agentLabel(session.agent);
+  return <Hint label={description} side="top">
+    <button type="button" className="inline-flex min-h-5 items-center gap-0.5 rounded-sm text-xs text-fg-muted hover:text-fg hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+      data-reply-session={session.key} data-reply-provider={session.agent.provider} aria-label={description}
+      onClick={() => onSession(session.key)}>
+      {provider}<ArrowUpRight aria-hidden className="size-3" />
+    </button>
+  </Hint>;
+}
+
+/** Keep the source question one keystroke away without repeating it in the next line. */
+export function DirectQuestion({ question, chain }: { question: ChainEntry; chain?: number }) {
+  const words = question.text.replace(/\s+/g, " ").trim();
+  const label = "Back to “" + (words.length > 100 ? words.slice(0, 99) + "…" : words) + "”";
+  return <Hint label={label} side="top">
+    <Button type="button" variant="ghost" size="icon-xs" aria-label={label} data-answer-to={question.seq} data-question-back
+      onClick={e => {
+        const target = chain === undefined
+          ? e.currentTarget.closest("ol")?.querySelector<HTMLElement>(`[data-message-entry="${question.seq}"]`)
+          : e.currentTarget.closest("[role=log]")?.querySelector<HTMLElement>(`[data-chain-seq="${chain}-${question.seq}"]`);
+        target?.focus({ preventScroll: true });
+        target?.scrollIntoView({ block: "center" });
+      }}><Reply aria-hidden /></Button>
+  </Hint>;
+}
 
 export function OriginLabel({ origin }: { origin?: Origin }) {
   return origin?.tip && <span data-origin={origin.tip}>
@@ -23,17 +61,25 @@ export function ReplyEvidence({ review, chain, entry, api, refresh }: {
 }) {
   if (entry.kind !== "reply" || !(review.privateRuntime || review.ownership === "peer")) return null;
   if (entry.by.kind === "ask") {
-    const source = "ask" in chain && chain.ask?.sources?.[entry.seq];
-    return source ? <AnswerSource source={source} git={review.git} /> :
-      <span className="text-xs text-fg-muted">Answer revision unavailable</span>;
-  }
-  return [...replyPatches(review, chain.n, entry)].map(([sha, paths]) => {
-    // History opens on a path in the comparison and offers every file of this commit.
-    const path = [...paths].find((p) => review.files.some((file) => file.path === p)) ?? [...paths][0];
-    return <div key={sha} data-changed-in={sha} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted">
-      <span>Changed in <span className="font-mono text-fg">{sha.slice(0, 8)}</span></span>
-      {path && api?.history ? <HistoryButton label={"View patch · " + paths.size + (paths.size === 1 ? " file" : " files")}
-        path={path} commit={sha} api={api} review={review.review.id} onSaved={refresh} /> : <span>Patch unavailable</span>}
+    const source = chain.ask?.sources?.[entry.seq];
+    return <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs text-fg-muted">
+      <span data-reply-impact>{chain.ask?.clarification?.reply === entry.seq ? "Read-only · No change requested" : "No code changes"}</span>
+      {source ? <AnswerSource source={source} git={review.git} /> :
+        <span>Answer revision unavailable</span>}
+      {source?.citations?.length ? <AnswerReferences source={source} git={review.git} /> : null}
     </div>;
-  });
+  }
+  const requests = replyRequests(review, chain.n, entry);
+  return <div className="grid min-w-0 gap-1 text-xs text-fg-muted">
+    <span data-reply-impact>{replyImpact(requests)}</span>
+    {[...replyPatches(review, chain.n, entry)].map(([sha, paths]) => {
+      // History opens on a path in the comparison and offers every file of this commit.
+      const path = [...paths].find((p) => review.files.some((file) => file.path === p)) ?? [...paths][0];
+      return <div key={sha} data-changed-in={sha} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted">
+        <span>Changed in <span className="font-mono text-fg">{sha.slice(0, 8)}</span></span>
+        {path && api?.history ? <HistoryButton label={"View patch · " + paths.size + (paths.size === 1 ? " file" : " files")}
+          path={path} commit={sha} api={api} review={review.review.id} onSaved={refresh} /> : <span>Patch unavailable</span>}
+      </div>;
+    })}
+  </div>;
 }

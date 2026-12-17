@@ -20,6 +20,43 @@ function deferred<T>() {
 }
 
 describe("navigation writes", () => {
+  it("holds desktop shutdown for writes from every review and the final edit, even mid-save", async () => {
+    const first = deferred<Result<null>>();
+    const last = deferred<Result<null>>();
+    const saveNavigation = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(last.promise).mockResolvedValue(ok);
+    const store = navigationStore({ saveNavigation } as unknown as Api, vi.fn());
+    const a = await store.load(id);
+    const b = await store.load(other);
+    a.patch({ body: "pending" });
+    a.flush();
+    a.patch({ body: "final" });
+    b.patch({ body: "other" });
+    const settled = vi.fn();
+    const saving = store.drain().then(settled);
+    expect(saveNavigation).toHaveBeenCalledWith(id, expect.objectContaining({ body: "final" }));
+    expect(saveNavigation).toHaveBeenCalledWith(other, expect.objectContaining({ body: "other" }));
+    last.complete(ok);
+    await last.promise;
+    expect(settled).not.toHaveBeenCalled();
+    first.complete(fail);
+    await saving;
+    expect(settled).toHaveBeenCalledWith(true);
+    expect(saveNavigation).toHaveBeenCalledTimes(3);
+    store.close();
+  });
+
+  it("retries a failed close save once, reports persistent loss, and can still save later", async () => {
+    const saveNavigation = vi.fn().mockResolvedValue(fail);
+    const memory = new ReviewMemory({ saveNavigation }, id, {}, vi.fn());
+    memory.patch({ body: "save me" });
+    expect(await memory.drain()).toBe(false);
+    expect(saveNavigation).toHaveBeenCalledTimes(2);
+    saveNavigation.mockResolvedValue(ok);
+    expect(await memory.drain()).toBe(true);
+    expect(saveNavigation.mock.calls[2]).toEqual(saveNavigation.mock.calls[0]);
+    memory.close();
+  });
+
   it("hydrates once before editing, reads other reviews independently, retries failed reads", async () => {
     const slow = deferred<Result<Fields>>();
     const navigation = vi.fn().mockReturnValueOnce(slow.promise).mockResolvedValueOnce(fail).mockResolvedValueOnce({ ok: true, data: { tab: "files" } });

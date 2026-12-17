@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { routeWords } from "../src/core/learning/intent";
+import { asksForChange, routeWords } from "../src/core/learning/intent";
 import type { Access, Route } from "../src/core/learning/types";
 import type { ChainAnchor, ChainN, ItemId, ThreadN } from "../src/core/types";
 import { disposeTemps, git, makeReviewedRepo } from "./helpers";
@@ -89,9 +89,61 @@ describe("what the user's words ask for", () => {
     ["Add a comment to explain why b is 20", "change"],
     ["Add an example to the README", "change"],
     ["Go ahead and rename b", "change"],
+    // An explanation, an example or a condition that a verb of change stands in front of.
+    ["Create a sample input that demonstrates the issue.", "clarify"],
+    ["Use this as an example rather than changing the code.", "clarify"],
+    ["Use the routes as context, no edits.", "investigate"],
+    ["Apply the same reasoning to the other tabs.", "clarify"],
+    ["Make the example concrete.", "clarify"],
+    ["Create a summary I can send to the team.", "clarify"],
+    ["Create a test plan", "clarify"],
+    ["Use German.", "clarify"],
+    ["Rename b to total, for example.", "clarify"],
+    ["Change the timeout to 5 if the product owner agrees.", "clarify"],
+    ["Change it to 30 if our tech lead signs off", "clarify"],
+    ["Set the limit to 30 as soon as we ship", "clarify"],
+    ["Change it, pending Sarah's approval", "clarify"],
+    ["Change the interval to 60 seconds. What happens to battery life?", "clarify"],
+    ["Switch to the other topic", "clarify"],
+    ["Fix the form and tell me how it works", "clarify"],
+    ["Do the tests cover this", "investigate"],
+    // Requests that look like those.
+    ["Fix the form and explain what changed.", "change"],
+    ["Fix the form. Then explain your changes.", "change"],
+    ["Switch from 10 to 12 seconds.", "change"],
+    ["Set the timeout to 30.", "change"],
+    ["Use the hook instead of editing state directly.", "change"],
+    ["Add a warning if the user confirms deletion", "change"],
+    ["Add a banner that explains the limit", "change"],
+    ["Add a sample config file", "change"],
+    ["Add a demo flag to the config file", "change"],
+    ["Make the list sortable", "change"],
+    ["Make the comparison case-insensitive", "change"],
+    ["Use the question id as the key", "change"],
+    ["Use English labels for these buttons", "change"],
+    ["Apply the same check to the other routes", "change"],
+    ["Add a list of recent files to the sidebar", "change"],
   ];
   it.each(cases)("%j goes to %s", (text, kind) => {
     expect(routeWords(text, "auto").kind).toBe(kind);
+  });
+
+  it("takes a pick among the changes a reply offered, and asks which is meant when there was none", () => {
+    const picks = ["Go ahead and do the first one you mentioned.", "Do the first one you mentioned", "Apply the second suggestion", "Do both", "Do the same for the other file"];
+    expect(picks.map((text) => routeWords(text, "auto", true).kind)).toEqual(picks.map(() => "change"));
+    expect(picks.map((text) => routeWords(text, "auto").kind)).not.toContain("change");
+    expect(["Do the first one once Sarah agrees", "Do the first one again but shorter"].map((text) => routeWords(text, "auto", true).kind)).not.toContain("change");
+  });
+
+  it("knows unclear words that ask for a change from those that only ask for an answer", () => {
+    expect(["Change it to 60. What of the battery?", "Can you rename this to total?", "Maybe remove this", "Remove the flag and tell me what breaks", "Change it to 5 if the product owner agrees."].filter((text) => !asksForChange(text))).toEqual([]);
+    expect(["Make a diagram of the calls.", "Can you make a list of the callers?", "Rewrite your answer in English.", "This looks wrong", "> Remove it", "Change nothing. Why 20?", "Change it?"].filter(asksForChange)).toEqual([]);
+  });
+
+  it("reads the longest message at once", () => {
+    const before = performance.now();
+    for (const text of ["set a ".repeat(5000), "and then explain ".repeat(1500), "maybe please just ".repeat(1500), "use as an example ".repeat(1500), "create a a-b ".repeat(2000)]) routeWords(text, "auto", true), asksForChange(text);
+    expect(performance.now() - before).toBeLessThan(2000);
   });
 
   it("lets a go-ahead point at an earlier reply, and lets the control decide over the words", () => {
@@ -323,6 +375,129 @@ describe("a private question", () => {
     expect([r.bridge.started.length, r.bridge.sent.length, r.store.author(r.id)]).toEqual([started, 0, null]);
   });
 
+  describe("that asked what was meant", () => {
+    const BOTH = "Change the interval to 60 seconds. What happens to battery life?";
+    const replies = async (r: Rig, text: string) => {
+      r.provider.say(r.provider.session().thread, text);
+      await r.polls();
+    };
+    const pending = (r: Rig) => [ask(r)?.clarification ?? null, r.asks.clarification(r.store.chain(r.id, 1 as ChainN)!)];
+
+    it("waits for the user, and says so in a view that outlives the app", async () => {
+      const r = await rig();
+      expect((await start(r, BOTH)).route.kind).toBe("clarify");
+      expect(log(r)).toEqual([`ask: ${BOTH}`]);
+      expect([ask(r)?.clarifying, pending(r)]).toEqual([[1], [null, null]]);
+      await replies(r, "It drains faster. Do you want it changed?\n\n**[needs decision]**");
+      expect(log(r).at(-1)).toBe("reply: It drains faster. Do you want it changed?");
+      const waits = { question: 1, reply: 2 };
+      expect([ask(r)?.status, pending(r)]).toEqual([{ kind: "answered" }, [waits, waits]]);
+      expect(shown(r)[0]?.ask).toMatchObject({ clarification: waits, clarifying: [1] });
+      expect(pending(await r.reopened())).toEqual([waits, waits]);
+    });
+
+    it("is no clarification when the answer settled it, unless the user asked for a change", async () => {
+      const r = await rig();
+      await start(r, "This looks wrong");
+      await replies(r, "It is right: `b` was raised.\n[answered]");
+      expect([log(r).at(-1), pending(r), ask(r)?.clarifying]).toEqual(["reply: It is right: `b` was raised.", [null, null], [1]]);
+      expect(ask(r)?.clarificationReplies).toEqual([]);
+      const held = await rig();
+      await start(held, BOTH);
+      await replies(held, "It drains faster.\n[answered]");
+      expect(ask(held)?.clarificationReplies).toEqual([2]);
+      expect(pending(held)[0]).toEqual({ question: 1, reply: 2 });
+    });
+
+    it("waits too when the session doesn't say, or only quotes the line", async () => {
+      const r = await rig();
+      await start(r, "This looks wrong");
+      await replies(r, "[answered] is what I would write.\nWhat looks wrong?");
+      expect([log(r).at(-1), pending(r)[0]]).toEqual(["reply: [answered] is what I would write.\nWhat looks wrong?", { question: 1, reply: 2 }]);
+    });
+
+    it("never marks a question that was clear, whatever its session ends with", async () => {
+      const r = await rig();
+      await start(r, "Why 20?");
+      expect(r.provider.session().message).not.toContain("[needs decision]");
+      await replies(r, "Because. Shall I go on?\n[needs decision]");
+      expect([log(r).at(-1), pending(r)[0], ask(r)]).toEqual(["reply: Because. Shall I go on?", null, expect.not.objectContaining({ clarifying: expect.anything() })]);
+    });
+
+    it("is settled by the user's next words, and waits again only for a clarification of those", async () => {
+      const r = await rig();
+      const { chain } = await start(r, BOTH);
+      await replies(r, "Which interval?");
+      expect((await say(r, chain, "The refresh one, maybe")).route.kind).toBe("clarify");
+      expect([pending(r)[0], ask(r)?.status.kind]).toEqual([null, "working"]);
+      await replies(r, "Change `b` to 60?\n[needs decision]");
+      expect([pending(r)[0], ask(r)?.clarifying]).toEqual([{ question: 3, reply: 4 }, [1, 3]]);
+      expect((await say(r, chain, "Yes, do that")).route.kind).toBe("change");
+      expect(pending(r)[0]).toBeNull();
+      // Taking the request back leaves the user's words in the log, so they are not asked again.
+      good(r.chains.act(r.review(), { kind: "withdraw_chain", chain }));
+      expect(pending(r)[0]).toBeNull();
+    });
+
+    it("stays settled once approved, also when a later question is asked or answered", async () => {
+      const r = await rig();
+      const { chain } = await start(r, BOTH);
+      await replies(r, "Do you want it changed?");
+      good(r.chains.act(r.review(), { kind: "approve_chain", chain }));
+      expect(pending(r)).toEqual([null, null]);
+      await say(r, chain, "Who reads b?");
+      expect([r.store.chain(r.id, chain)!.facts.approvedAt, pending(r)[0]]).toEqual([null, null]);
+      await replies(r, "Nobody.");
+      expect(pending(r)[0]).toBeNull();
+      await say(r, chain, "Maybe remove it");
+      await replies(r, "Remove `b`?");
+      expect(pending(r)[0]).toEqual({ question: 5, reply: 6 });
+    });
+
+    it("keeps an approval given while the session was at work, though its words come after a new question", async () => {
+      const r = await rig();
+      const { chain } = await start(r, BOTH);
+      good(r.chains.act(r.review(), { kind: "approve_chain", chain }));
+      await say(r, chain, "Who reads b?");
+      await replies(r, "Do you want it changed?");
+      expect([log(r).length, pending(r)[0]]).toEqual([3, null]);
+    });
+
+    it("is not settled by a question written before it arrived, but is by a request or by words that rule a change out", async () => {
+      for (const [text, access, settles] of [["Who reads b?", "auto", false], ["Change `b` to 60", "change", true], ["Never mind, don't change anything", "auto", true]] as const) {
+        const r = await rig();
+        const { chain } = await start(r, BOTH);
+        await say(r, chain, text, access);
+        await replies(r, "Do you want it changed?");
+        expect([text, pending(r)[0]]).toEqual([text, settles ? null : { question: 1, reply: 3 }]);
+      }
+    });
+
+    it("waits when its questions were answered before the app kept which replies asked", async () => {
+      const r = await rig();
+      await start(r, BOTH);
+      await replies(r, "Do you want it changed?");
+      const { explained: _explained, dismissed: _dismissed, ...before } = r.store.local<Record<string, unknown>>(r.id, "question", "1")!;
+      r.store.setLocal(r.id, "question", "1", before);
+      expect(pending(r)[0]).toEqual({ question: 1, reply: 2 });
+    });
+
+    it("fails with no words rather than writing an empty reply, and tells a new session what was asked", async () => {
+      const r = await rig();
+      const { chain } = await start(r, BOTH);
+      await replies(r, "[needs decision]");
+      expect([log(r).length, ask(r)?.problem, pending(r)[0]]).toEqual([1, "The session ended without an answer.", null]);
+      good(r.asks.act(r.review(), { kind: "retry_ask", chain }));
+      await r.idle();
+      expect(r.bridge.sent.at(-1)?.message).toContain("[needs decision]");
+      await replies(r, "Do you want it changed?");
+      expect(pending(r)[0]).toEqual({ question: 1, reply: 2 });
+      r.bridge.gone(r.provider.session().thread);
+      await say(r, chain, "Why would it drain?");
+      expect(r.provider.session().message).toMatch(/An earlier reply, which asked the reviewer to decide, from these files:\n\n> Do you want it changed\?/);
+    });
+  });
+
   it("keeps an explicit read-only message out of the round whatever it says", async () => {
     const r = await rig();
     const { chain } = await start(r, "Delete src/app.ts", "read-only");
@@ -397,6 +572,66 @@ describe("a private question", () => {
       await again.polls();
       expect(log(again)).toEqual(["ask: Why?", "ask: And then?", "reply: While you were away."]);
       expect(r.bridge.sent.length).toBe(1);
+    });
+
+    it("can quit as the committed files arrive without touching the closed database or starting a run", async () => {
+      const r = await rig();
+      let opening: Promise<Rig> | undefined;
+      r.provider.prepared = () => { opening = r.reopened(); };
+      await start(r, "Why?");
+      expect(opening).toBeDefined();
+      const again = await opening!;
+      expect(r.logs).toEqual([]);
+      expect(ask(again)?.status.kind).toBe("unsent");
+      expect(log(again)).toEqual(["ask: Why?"]);
+      expect(r.bridge.started).toHaveLength(0);
+    });
+
+    it("rechecks a citation interrupted by shutdown without restarting the session or duplicating the reply", async () => {
+      const r = await rig();
+      await start(r, "Why?");
+      let opening: Promise<Rig> | undefined;
+      r.cache.citations = async () => {
+        opening = r.reopened();
+        return [];
+      };
+      r.provider.say(r.provider.session().thread, "See src/app.ts:2.");
+      await r.asks.poll();
+      expect(opening).toBeDefined();
+      const again = await opening!;
+      await again.polls(2);
+      expect(r.logs).toEqual([]);
+      expect(log(again)).toEqual(["ask: Why?", "reply: See src/app.ts:2."]);
+      expect(ask(again)?.sources?.[2]?.citations).toEqual([
+        { file: "src/app.ts", from: 2, to: 2, code: "export const b = 20;" },
+      ]);
+      expect(again.bridge.started).toHaveLength(1);
+      expect(again.bridge.sent).toHaveLength(0);
+    });
+
+    it("keeps the answer as plain text if Git becomes unavailable during citation validation", async () => {
+      const r = await rig();
+      await start(r, "Why?");
+      r.cache.citations = async () => { throw new Error("missing repository"); };
+      r.provider.say(r.provider.session().thread, "See src/app.ts:2.");
+      await r.polls(2);
+      expect(log(r)).toEqual(["ask: Why?", "reply: See src/app.ts:2."]);
+      expect(ask(r)?.status.kind).toBe("answered");
+      expect(ask(r)?.sources?.[2]?.citations).toBeUndefined();
+      expect(r.bridge.started).toHaveLength(1);
+    });
+
+    it("keeps the follow-up unsent if the app closes while locating its commits", async () => {
+      const r = await rig();
+      await start(r, "Why?");
+      r.provider.say(r.provider.session().thread, "The first explanation.");
+      await r.polls();
+      good(r.talk.say(r.review(), { chain: 1 as ChainN, text: "What else uses it?", access: "read-only" }));
+      const again = await r.reopened();
+      expect(r.logs).toEqual([]);
+      expect(log(again)).toEqual(["ask: Why?", "reply: The first explanation.", "ask: What else uses it?"]);
+      expect(ask(again)?.status.kind).toBe("unsent");
+      expect(r.bridge.sent).toHaveLength(0);
     });
 
     it("never sends again by itself a question whose start went unanswered as the app closed", async () => {

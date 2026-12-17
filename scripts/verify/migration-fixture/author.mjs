@@ -9,6 +9,13 @@ function evidence({ repo, base, tip }) {
   for (const patch of diff.split(/^diff --git /m).slice(1)) {
     const [header, ...hunks] = patch.split(/^@@ .*?@@.*\n/m);
     const file = /^\+\+\+ b\/(.+)$/m.exec(header)[1];
+    // Keep enough surrounding source for the reader to see both the legacy
+    // caller and its one-line edit, even though the import did not change.
+    if (file === OFFLINE || file === MISSED) {
+      const read = revision => git(repo, "show", revision + ":" + file);
+      edits.set(file, [{ file, before: read(base), after: read(tip) }]);
+      continue;
+    }
     edits.set(file, hunks.map((hunk) => {
       const lines = hunk.split("\n");
       const side = (sign) => lines.filter((line) => line.startsWith(sign)).map((line) => line.slice(1)).join("\n") || null;
@@ -22,6 +29,7 @@ const special = {
   [TEST]: {
     title: "Check the label returned by the form",
     summary: "The example throws if passing Fuel to the form returns a different label.",
+    tests: [{ file: TEST, name: "Fuel label", kind: "unit", proves: "The shared form preserves Fuel as the label.", mutation: null }],
   },
   [FORM]: {
     title: "Give every screen a common way to read its label",
@@ -85,7 +93,7 @@ export function author(review, fixture, chapters, message, leaveGap) {
         title: `${name} reads its label from the shared form`,
         summary: "This screen passes its name to `useSettingsForm` and keeps the existing tab setting.",
       };
-      const intent = file !== MISSED ? {} : message.includes(answer)
+      const intent = file === OFFLINE ? { whyCommit: fixture.migration } : file !== MISSED ? {} : message.includes(answer)
         ? { whySource: "reviewer", why: "The reviewer says this screen should have moved too." }
         : { open: ["Should Reports also use the shared form?"] };
       const excerpts = edits.get(file).map((edit, i) => ({
@@ -109,4 +117,44 @@ export function author(review, fixture, chapters, message, leaveGap) {
   const pr = { title: "Move settings screens to one form", body: "Adopt the shared form on 298 screens. Reports and Workshop still use the old store." };
   put("review.json", { format: 1, review, chapters: outline, items, path, guide, pr });
   return files;
+}
+
+// A second editorial treatment for the clean checkout. A chapter can share
+// a single behaviour. Preserve every matching screen's actual Git excerpts.
+export function groupedAuthor(id, fixture, plan, message) {
+  const files = author(id, fixture, plan.chapters, message, false);
+  const manifest = JSON.parse(files["review.json"].text);
+  const groupable = new Set(plan.sameEdits[0].files.map(slug));
+  const owner = new Map();
+  const fileOf = item => "items/" + item + "/item.json";
+  const parse = item => JSON.parse(files[fileOf(item)].text);
+  const groups = [];
+  for (const [index, chapter] of manifest.path.entries()) {
+    const matched = chapter.items.filter(item => groupable.has(item));
+    if (!matched.length) continue;
+    const all = matched.map(parse);
+    const group = "shared-labels-" + (index + 1);
+    const subject = manifest.chapters[index].title;
+    const paths = all.flatMap(entry => entry.files);
+    const merged = {
+      chapter: index + 1,
+      title: "How " + subject + " screens read their labels",
+      summary: "All " + paths.length + " screens pass their existing names to `useSettingsForm`. Each keeps its tab mounted while the user edits another tab.",
+      excerpts: all.flatMap(entry => entry.excerpts),
+      files: paths,
+    };
+    for (const item of matched) {
+      owner.set(item, group);
+      delete files[fileOf(item)];
+    }
+    files[fileOf(group)] = { text: JSON.stringify(merged) };
+    groups.push({ id: group, paths });
+    chapter.items = [...new Set(chapter.items.map(item => owner.get(item) ?? item))];
+  }
+  manifest.items = manifest.path.flatMap(chapter => chapter.items);
+  for (const explainer of manifest.guide.explainers) {
+    explainer.items = [...new Set(explainer.items.map(item => owner.get(item) ?? item))];
+  }
+  files["review.json"] = { text: JSON.stringify(manifest) };
+  return { files, groups, order: manifest.items };
 }

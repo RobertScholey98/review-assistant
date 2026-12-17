@@ -29,7 +29,16 @@ async function renderer() {
     configFile: false,
     plugins: [react(), tailwindcss()],
     resolve: { alias: { "@": `${root}/src/renderer` } },
-    build: { outDir: `${root}/dist/renderer`, emptyOutDir: true, modulePreload: { polyfill: false }, chunkSizeWarningLimit: 1024 },
+    build: {
+      outDir: `${root}/dist/renderer`,
+      emptyOutDir: true,
+      modulePreload: { polyfill: false },
+      chunkSizeWarningLimit: 1024,
+      // Keep the browser dependencies cacheable as the review workspace changes.
+      rolldownOptions: {
+        output: { codeSplitting: { groups: [{ name: "vendor", test: /[\\/]node_modules[\\/]/ }] } },
+      },
+    },
     logLevel: "warn",
   });
 }

@@ -1,11 +1,14 @@
 import { ArrowLeft, Copy, GitCommitHorizontal } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Hint } from "@/components/ui/tooltip";
+import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import type { ReviewId } from "../../core/types";
 import { DIFF_CAP } from "../diff";
 import { Unified } from "../DiffView";
 import { SourceTokens } from "../SourceTokens";
-import { draftsOf, readSource, sameBase, type SourceApi, type SourceDraft } from "./draft";
+import { CodeInput, largeInput } from "./CodeInput";
+import { SUBJECT_LIMIT, cleanSubject, defaultSubject, draftsOf, readSource, sameBase, type SourceApi, type SourceDraft } from "./draft";
 import { RecoverDraft } from "./RecoverDraft";
 import { previewRows } from "./preview";
 import { useWriting, writeOnce } from "./writes";
@@ -13,18 +16,22 @@ import { useWriting, writeOnce } from "./writes";
 export type { SourceApi, SourceDraft } from "./draft";
 export { draftsOf };
 
+const Preview = memo(Unified);
+
 type Mode = "edit" | "preview" | "compare" | "committed" | "recover";
 const version = (tip?: string) => tip ? " · " + tip.slice(0, 8) : "";
 
-export function WorkingCopy({ id, path, api, fingerprint, line, wrap, onClose, onSaved }: {
+export function WorkingCopy({ id, path, api, fingerprint, line, wrap, wrapControl, onClose, onSaved, onConflict }: {
   id: ReviewId;
   path: string;
   api: SourceApi;
   fingerprint: string;
   line: number;
   wrap: boolean;
+  wrapControl?: ReactNode;
   onClose: () => void;
   onSaved: (sha: string) => void;
+  onConflict?: () => void;
 }) {
   const drafts = draftsOf(id);
   const [buffer, setBuffer] = useState(() => drafts.get(path));
@@ -44,8 +51,11 @@ export function WorkingCopy({ id, path, api, fingerprint, line, wrap, onClose, o
   const root = useRef<HTMLDivElement>(null);
   const preview = mode === "preview" || mode === "compare";
   const base = mode === "compare" ? latest : buffer;
-  const rows = useMemo(() => buffer && base && preview ? previewRows(base.original, buffer.value) : [], [buffer, base, preview]);
+  const rows = useMemo(() => buffer && base && preview ? previewRows(base.original, buffer.value) : [], [buffer?.value, base?.original, preview]);
+  const large = useMemo(() => !!buffer && largeInput(buffer.value), [buffer?.value]);
+  const subject = buffer?.subject?.trim() || defaultSubject(path);
   const capped = rows.length > DIFF_CAP && !showAll;
+  const shown = useMemo(() => capped ? rows.slice(0, DIFF_CAP) : rows, [rows, capped]);
 
   useEffect(() => {
     let active = true;
@@ -70,19 +80,6 @@ export function WorkingCopy({ id, path, api, fingerprint, line, wrap, onClose, o
   }, [api, id, path, fingerprint, request, drafts]);
 
   useLayoutEffect(() => {
-    const field = input.current;
-    if (!field) return;
-    let offset = 0;
-    for (let i = 1; i < line; i++) {
-      const end = field.value.indexOf("\n", offset);
-      if (end < 0) { offset = field.value.length; break; }
-      offset = end + 1;
-    }
-    field.setSelectionRange(offset, offset);
-    field.scrollTop = (line - 1) * parseFloat(getComputedStyle(field).lineHeight) - field.clientHeight / 3;
-  }, [line, !!buffer]);
-
-  useLayoutEffect(() => {
     const field = mode === "edit" ? input.current : root.current?.querySelector<HTMLElement>("[data-source-preview], [data-committed-source]");
     if (field && !confirmDiscard) field.focus({ preventScroll: true });
   }, [mode, !!buffer, confirmDiscard]);
@@ -92,13 +89,14 @@ export function WorkingCopy({ id, path, api, fingerprint, line, wrap, onClose, o
     await writeOnce(id, async () => {
       let result;
       try {
-        result = await api.saveSource(id, path, buffer.revision, buffer.value.replaceAll("\n", buffer.ending));
+        result = await api.saveSource(id, path, buffer.revision, buffer.value.replaceAll("\n", buffer.ending), subject);
       } catch {
         setError("Couldn’t confirm the commit. Check the latest source before trying again.");
         return;
       }
       if (!result.ok) {
         setError(result.error.message);
+        if (result.error.code === "invalid_action") onConflict?.();
         return;
       }
       if (drafts.get(path) === buffer) drafts.delete(path);
@@ -145,20 +143,23 @@ export function WorkingCopy({ id, path, api, fingerprint, line, wrap, onClose, o
     >
       <div className="flex flex-wrap items-center gap-1 border-b border-border px-2 py-1.5">
         <Button size="xs" variant="ghost" disabled={busy} onClick={back}>
-          <ArrowLeft aria-hidden />{confirmDiscard ? "Keep draft" : mode === "edit" ? "Back to review" : mode === "recover" ? "Back to comparison" : "Back to edit"}
+          <ArrowLeft aria-hidden />{confirmDiscard ? "Keep draft" : mode === "edit" ? <span>Back<span data-back-label> to review</span></span> : mode === "recover" ? "Back to comparison" : "Back to edit"}
         </Button>
-        <div className="ml-auto flex flex-wrap gap-1">
+        <div className="ml-auto flex flex-wrap items-center gap-1">
           {confirmDiscard ? (
             <Button size="xs" variant="destructive" disabled={busy} onClick={() => { drafts.delete(path); onClose(); }}>Discard draft</Button>
           ) : (
             <>
-              {changed && <Button size="xs" variant="ghost" onClick={() => void copy()} data-copy-draft><Copy aria-hidden />Copy draft</Button>}
+              {mode === "edit" && !large && wrapControl}
+              {changed && <Hint label="Copy draft" side="bottom">
+                <Button size="xs" aria-label="Copy draft" variant="ghost" onClick={() => void copy()} data-copy-draft><Copy aria-hidden /><span>Copy draft</span></Button>
+              </Hint>}
               {changed && mode === "edit" && <Button size="xs" variant="ghost" disabled={busy} onClick={() => setConfirmDiscard(true)}>Discard…</Button>}
               {buffer?.prior && mode !== "recover" && <Button size="xs" variant="ghost" disabled={busy || loading}
                 onClick={() => buffer.prior && newDraft(buffer.prior, "compare")} data-undo-recovery>Restore original draft</Button>}
               {latest && mode === "compare" && !current && !loading && !error && <Button size="xs" onClick={() => setMode("recover")} data-start-recovery>Resolve edits</Button>}
               {latest && mode === "compare" && <Button size="xs" onClick={() => setMode("committed")}>Show committed file</Button>}
-              {buffer && mode === "edit" && <Button size="xs" disabled={!changed || busy} onClick={() => { setShowAll(false); setMode("preview"); }} data-preview-source>Preview changes</Button>}
+              {buffer && mode === "edit" && <Button size="xs" disabled={!changed || busy} onClick={() => { setShowAll(false); setMode("preview"); }} aria-label="Preview changes" data-preview-source><span>Preview<span data-preview-label> changes</span></span></Button>}
             </>
           )}
         </div>
@@ -170,8 +171,9 @@ export function WorkingCopy({ id, path, api, fingerprint, line, wrap, onClose, o
               : mode === "compare" ? <>Latest commit{version(latest?.tip)} → Your draft</>
               : mode === "committed" ? <>Committed source{version(latest?.tip)} · Read only</>
               : mode === "preview" ? <>Original commit{version(buffer.tip)} → Your draft</>
-              : changed ? <>Unsaved draft · Based on committed source{version(buffer.tip)}</>
-              : <>Editing committed source{version(buffer.tip)} · No unsaved changes</>}
+              : changed ? <>Unsaved draft · Based on {buffer.tip?.slice(0, 8) ?? "committed source"}</>
+              : <>Editing committed source{version(buffer.tip)}</>}
+            {large && mode === "edit" && <> · Large file, unwrapped plain text</>}
             {copyStatus && <> · {copyStatus}</>}
           </p>
         )}
@@ -194,14 +196,14 @@ export function WorkingCopy({ id, path, api, fingerprint, line, wrap, onClose, o
       {mode === "recover" && latest && buffer && !loading && (
         <RecoverDraft key={latest.revision} path={path} draft={buffer} latest={latest} onPreview={(value) => {
           const { prior, ...original } = buffer;
-          newDraft({ ...latest, value, prior: original }, "preview");
+          newDraft({ ...latest, value, subject: buffer.subject, prior: original }, "preview");
         }} />
       )}
       {preview && (
         <div key={mode} data-source-preview data-source-comparison={mode === "compare" ? "" : undefined}
           className="tab-2 min-h-shot flex-1 overflow-auto font-mono text-xs/relaxed outline-none focus-visible:inset-ring-2 focus-visible:inset-ring-ring"
           tabIndex={0} aria-label={mode === "compare" ? "Latest commit compared with draft" : "Local commit preview"}>
-          {rows.length ? <Unified path={path} rows={capped ? rows.slice(0, DIFF_CAP) : rows} wrap />
+          {rows.length ? <Preview path={path} rows={shown} wrap />
             : latest && !loading && <p className="p-3 font-sans text-fg-muted">The draft matches the committed text.</p>}
         </div>
       )}
@@ -212,22 +214,30 @@ export function WorkingCopy({ id, path, api, fingerprint, line, wrap, onClose, o
         </pre>
       )}
       {/* Keep the commit action away from Preview, even on a double click. */}
-      {mode === "preview" && (
+      {mode === "preview" && buffer && (
         <div className="flex flex-wrap items-center gap-2 border-t border-border px-3 py-2">
-          <p className="min-w-0 flex-1 basis-menu text-xs text-fg-muted">Commit this file only. Nothing will be pushed.</p>
+          <label className="grid min-w-0 basis-full gap-1 text-xs">
+            Commit subject (optional)
+            <Input data-commit-subject maxLength={SUBJECT_LIMIT} placeholder={defaultSubject(path)}
+              value={buffer.subject ?? defaultSubject(path)} disabled={busy}
+              onChange={event => {
+                const next = { ...buffer, subject: cleanSubject(event.currentTarget.value) };
+                drafts.set(path, next);
+                setBuffer(next);
+              }} />
+          </label>
+          <p className="min-w-0 flex-1 basis-menu text-xs text-fg-muted">Only this file. Nothing will be pushed.</p>
           <Button className="ml-auto" variant="accent" disabled={busy || blocked || capped} onClick={() => void commit()} data-commit-source>
             <GitCommitHorizontal aria-hidden />{busy ? "Committing…" : "Commit locally"}
           </Button>
         </div>
       )}
       {buffer && (
-        <textarea
-          hidden={mode !== "edit"} ref={input} aria-label="Working copy" spellCheck={false} autoCapitalize="off" autoCorrect="off" autoComplete="off"
-          className="tab-2 min-h-shot min-w-0 flex-1 resize-none bg-card p-3 font-mono text-sm/relaxed outline-none focus-visible:inset-ring-2 focus-visible:inset-ring-ring"
-          wrap={wrap ? "soft" : "off"} value={buffer.value} readOnly={busy || confirmDiscard}
-          onChange={(e) => {
+        <CodeInput
+          input={input} large={large} hidden={mode !== "edit"} path={path} line={line} value={buffer.value} wrap={wrap} readOnly={busy || confirmDiscard}
+          onChange={(value) => {
             setCopyStatus("");
-            const next = { ...buffer, value: e.currentTarget.value };
+            const next = { ...buffer, value };
             if (next.value === next.original) drafts.delete(path);
             else drafts.set(path, next);
             setBuffer(next);

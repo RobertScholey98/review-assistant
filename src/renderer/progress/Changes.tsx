@@ -1,16 +1,23 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { FileEffect, JournalEntry } from "../../core/coordination/types";
+import { Segmented } from "@/components/ui/segmented";
+import { Hint } from "@/components/ui/tooltip";
+import { requestKey, type FileEffect } from "../../core/coordination/types";
 import type { LearnN } from "../../core/learning/types";
 import type { ChainN, ItemId, ReviewView } from "../../core/types";
 import type { Api } from "../api";
 import { HistoryButton } from "../history/History";
 import type { Target } from "./model";
-import { FileList } from "./FileList";
-import { progressLabel } from "./labels";
+import { FilteredList } from "./FileList";
+import { matchesRequest, requestOutcome, workSummary, workTitle } from "./work";
+import { agentLabel, progressLabel, providerName } from "./labels";
+import { earlierEvents, eventTitle, refreshEvents, requestHistory, type EventPage, type RequestHistory } from "./journal";
 
-type Journal = { loading?: boolean; effects: FileEffect[]; events: JournalEntry[]; error?: string };
+type Journal = EventPage & {
+  loading?: boolean; effects: FileEffect[]; error?: string;
+  earlier?: () => void; readingEarlier?: boolean; earlierError?: string;
+};
 export type Progress = {
   api?: Api;
   review: ReviewView;
@@ -21,7 +28,7 @@ export type Progress = {
   changeAgent?: () => void;
   item: (item: ItemId) => void;
   file: (path: string) => void;
-  chain: (chain: ChainN) => void;
+  chain: (chain: ChainN, seq?: number) => void;
   activity: (target: Target) => void;
 };
 
@@ -33,14 +40,31 @@ export function useJournal(api: Api | undefined, review: ReviewView, turn: numbe
     const fail = (error: string) => { if (current) setJournal({ effects: [], events: [], error }); };
     void api.journal(review.review.id).then((result) => {
       if (!result.ok) return fail(progressLabel(review, result.error.message));
-      if (current) setJournal({
+      if (current) setJournal(saved => ({
+        ...refreshEvents(saved, { events: result.data.events.toSorted((a, b) => b.seq - a.seq), older: result.data.older }),
         effects: result.data.effects.toSorted((a, b) => b.id - a.id),
-        events: result.data.events.toSorted((a, b) => b.seq - a.seq),
-      });
+      }));
     }).catch(() => fail("Couldn’t read the change journal."));
     return () => { current = false; };
   }, [api, review, turn]);
-  return journal;
+  const [readingEarlier, pending] = useState(false);
+  const [earlierError, report] = useState("");
+  const before = journal.older;
+  async function earlier() {
+    if (!before || readingEarlier || !api?.journal) return;
+    pending(true);
+    report("");
+    try {
+      const page = await api.journal(review.review.id, before);
+      if (!page.ok) return report(progressLabel(review, page.error.message));
+      setJournal(saved => ({ ...saved, ...earlierEvents(saved, before, page.data) }));
+    } catch {
+      report("Couldn’t read earlier events. Try again.");
+    } finally {
+      pending(false);
+    }
+  }
+  return { ...journal, earlier, readingEarlier, earlierError };
 }
 
 export function FileHistory({ progress: p, path, commit }: { progress: Progress; path: string; commit?: string }) {
@@ -48,9 +72,12 @@ export function FileHistory({ progress: p, path, commit }: { progress: Progress;
     label={commit ? "View diff" : "History"} onSaved={p.refresh} onChain={p.chain} />;
 }
 
-export function Effects({ progress: p, effects }: { progress: Progress; effects: FileEffect[] }) {
+export function Effects({ progress: p, effects, preview = false, inWork = false }: { progress: Progress; effects: FileEffect[]; preview?: boolean; inWork?: boolean }) {
   const work = new Map(p.review.coordination?.assignments.map((a) => [a.id, a]));
-  return <FileList name="file changes" rows={effects}>{(effect) => {
+  const requests = new Map([...work.values()].flatMap(a => a.requests.map(r => [requestKey(r), r] as const)));
+  return <FilteredList name="file changes" rows={effects} label="path, commit or request" threshold={preview ? 3 : 1}
+    match={(e, filter) => e.path.toLowerCase().includes(filter) || !!e.commit?.toLowerCase().includes(filter)
+      || e.requests.some(r => requests.get(requestKey(r))?.text.toLowerCase().includes(filter))}>{(effect) => {
     const { path, commit, source } = effect;
     const current = p.review.files.some((f) => f.path === path);
     const task = source.kind === "assignment" ? work.get(source.id) : undefined;
@@ -59,16 +86,16 @@ export function Effects({ progress: p, effects }: { progress: Progress; effects:
         <div className="min-w-0 grow basis-picker">
           <code className="wrap-anywhere">{path}</code>
           <p className="text-xs text-fg-muted">
-            {effect.change} · {commit ? <code>{commit.slice(0, 8)}</code> : "Uncommitted"} · {new Date(effect.at).toLocaleString()}
+            {task && "Round " + task.round + " · "}{effect.attempt !== null && "Attempt " + effect.attempt + " · "}{effect.change} · {commit ? <code>{commit.slice(0, 8)}</code> : "Uncommitted"} · {new Date(effect.at).toLocaleString()}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-1">
-          {task && <Button size="xs" variant="ghost"
+          {task && !inWork && <Button size="xs" variant="ghost"
             onClick={() => p.activity({ kind: "assignment", id: task.id })}>View work</Button>}
           {effect.requests.filter((r) => r.review === p.review.review.id).map((r) => {
-            const request = task?.requests.find((req) => req.review === r.review && req.chain === r.chain && req.seq === r.seq);
-            return <Button key={r.chain + "/" + r.seq} size="choice" variant="ghost" onClick={() => p.chain(r.chain)} data-request-ref={r.chain + "." + r.seq}>
-              <span className="line-clamp-2 min-w-0 wrap-anywhere">{request ? progressLabel(p.review, request.text) : "Open request"}</span>
+            const request = requests.get(requestKey(r));
+            return <Button key={r.chain + "/" + r.seq} size="choice" variant="ghost" onClick={() => p.chain(r.chain, r.seq)} data-request-ref={r.chain + "." + r.seq}>
+              <span className="line-clamp-2 min-w-0 wrap-anywhere">{request ? request.text + " · " + requestOutcome(request) : "Open request"}</span>
               <ArrowRight aria-hidden />
             </Button>;
           })}
@@ -79,29 +106,111 @@ export function Effects({ progress: p, effects }: { progress: Progress; effects:
         </div>
       </div>
     );
-  }}</FileList>;
+  }}</FilteredList>;
+}
+
+function When({ at }: { at: string }) {
+  const date = new Date(at);
+  return <time dateTime={at} className="tabular-nums" aria-label={date.toLocaleString()}>
+    {date.toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" })}
+  </time>;
+}
+
+function ChangeLink({ commit, progress: p }: { commit: RequestHistory["commits"][number]; progress: Progress }) {
+  const { sha, paths, writer } = commit;
+  const path = paths[0];
+  return <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs" data-journal-commit={sha}>
+    <Hint side="top" label={sha}><code>{sha.slice(0, 8)}</code></Hint>
+    {writer && <Hint side="top" label={writer.agent ? agentLabel(writer.agent) : "View session"}><button className="rounded-sm text-fg underline decoration-dotted underline-offset-2 hover:decoration-solid focus-visible:outline-2 focus-visible:outline-ring"
+      onClick={() => p.activity({ kind: "session", key: writer.key })}
+      data-journal-writer={writer.key}>
+      {writer.agent ? providerName(writer.agent.provider) + " · " + writer.agent.model : "View writer"}
+    </button></Hint>}
+    {path && <span className="min-w-0 font-mono wrap-anywhere">{path}{paths.length > 1 && " +" + (paths.length - 1)}</span>}
+    {path && <FileHistory progress={p} path={path} commit={sha} />}
+  </div>;
+}
+
+function RequestRow({ row, progress: p }: { row: RequestHistory; progress: Progress }) {
+  const { assignment, request: r, reply, commits, responder } = row;
+  const status = r.outcome || r.replySeq != null ? requestOutcome(r) : workTitle(p.review, assignment);
+  return <article className="grid min-w-0 gap-1 border-t border-border py-2" data-journal-request={r.chain + "." + r.seq}>
+    <div className="flex flex-wrap items-baseline justify-between gap-x-2 text-xs text-fg-muted">
+      <span>Round {assignment.round} · <When at={r.requestedAt} />
+        {r.basis && <> · {r.basis.exact ? "Requested on " : "Likely requested on "}<Hint side="top" label={r.basis.head}><code>{r.basis.head.slice(0, 8)}</code></Hint></>}
+      </span>
+      <Button size="xs" variant="ghost" onClick={() => p.activity({ kind: "assignment", id: assignment.id })}>View work</Button>
+    </div>
+    <button className="min-w-0 justify-self-start rounded-sm text-left font-medium wrap-anywhere hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+      onClick={() => p.chain(r.chain, r.seq)} data-request-ref={r.chain + "." + r.seq}>
+      <span className="line-clamp-2">{r.text} <ArrowRight aria-hidden className="inline size-3" /></span>
+    </button>
+    <p className="text-xs text-fg-muted" data-request-outcome={r.outcome ?? "pending"}>
+      {r.duplicateOf && "Repeated request · "}{status}
+    </p>
+    {commits[0] && <ChangeLink commit={commits[0]} progress={p} />}
+    {commits.length > 1 && <details>
+      <summary className="cursor-pointer text-xs">Other commits · {commits.length - 1}</summary>
+      {commits.slice(1).map(c => <ChangeLink key={c.sha} commit={c} progress={p} />)}
+    </details>}
+    {reply && <button className="min-w-0 justify-self-start rounded-sm text-left text-xs text-fg-muted hover:text-fg focus-visible:outline-2 focus-visible:outline-ring"
+      onClick={() => p.chain(r.chain, reply.seq)} data-journal-reply={reply.seq}>
+      <span className="line-clamp-2 min-w-0 wrap-anywhere">
+        {r.recovered ? "Recovered" : responder?.agent ? providerName(responder.agent.provider) + " replied" : "Reply"} · <When at={reply.at} />
+        {!r.recovered && <> · {progressLabel(p.review, reply.text)}</>} <ArrowRight aria-hidden className="inline size-3" />
+      </span>
+    </button>}
+  </article>;
+}
+
+function Events({ progress: p }: { progress: Progress }) {
+  const { events, older, earlier, readingEarlier, earlierError } = p.journal;
+  const work = new Map(p.review.coordination?.assignments.map(a => [a.id, a]));
+  return <>
+    <FilteredList rows={events} name="events" label="event or request" match={(event, filter) => {
+      const group = event.assignment === null ? undefined : work.get(event.assignment);
+      return eventTitle(event).toLowerCase().includes(filter) || !!group?.requests.some(r => matchesRequest(r, filter));
+    }}>{(event) => {
+      const assignment = event.assignment === null ? undefined : work.get(event.assignment);
+      return <details key={event.seq} className="min-w-0 border-t border-border py-2 text-xs" data-journal-event={event.seq}>
+        <summary className="cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-ring">
+          <span className="font-medium">{eventTitle(event)}</span>
+          <span className="text-fg-muted"> · <When at={event.at} />{event.attempt !== null && " · Attempt " + event.attempt}</span>
+          {assignment && <span className="line-clamp-1 pt-1 text-fg-muted">Round {assignment.round} · {workSummary(p.review, assignment)}</span>}
+        </summary>
+        {assignment && <Button size="xs" variant="ghost" onClick={() => p.activity({ kind: "assignment", id: assignment.id })}>View work</Button>}
+        <pre className="pt-2 whitespace-pre-wrap">{"Event " + event.seq + " · " + event.kind + "\n" + JSON.stringify(event.detail, null, 2)}</pre>
+      </details>;
+    }}</FilteredList>
+    {!events.length && <p className="text-fg-muted">No events recorded yet.</p>}
+    {older && <div className="flex flex-wrap items-center gap-2">
+      <span className="text-xs text-fg-muted">Showing the latest {events.length} events</span>
+      <Button size="xs" onClick={earlier} disabled={readingEarlier} data-older-events>{readingEarlier ? "Loading…" : "Load earlier events"}</Button>
+      {earlierError && <span className="text-danger" role="alert">{earlierError}</span>}
+    </div>}
+  </>;
 }
 
 export function JournalView({ progress: p }: { progress: Progress }) {
-  const { events, effects, error, loading } = p.journal;
-  return <section className="grid min-w-0 gap-4 wrap-anywhere" data-journal>
-    <h3 className="text-lg font-semibold">Change journal</h3>
-    {loading ? <p role="status">Reading changes…</p> : error ? <p role="alert" className="text-danger">{error}</p> :
-      !effects.length && !events.length && <p className="text-fg-muted">No changes recorded yet.</p>}
-    <Effects progress={p} effects={effects} />
-    {events.length > 0 && <section className="grid min-w-0 gap-2">
-      <h4 className="font-semibold">Coordinator events · {events.length}</h4>
-      {events.map((event) => (
-        <details key={event.seq} className="min-w-0 border-t border-border pt-2 text-xs">
-          <summary className="cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-ring">
-            {event.kind.replaceAll("_", " ")}{event.attempt !== null && " · Attempt " + event.attempt}
-            <span className="text-fg-muted"> · {new Date(event.at).toLocaleString()}</span>
-          </summary>
-          {event.assignment !== null && <p>Assignment {event.assignment}</p>}
-          {event.operation !== null && <p>Operation {event.operation}</p>}
-          <pre className="pt-2 whitespace-pre-wrap">{JSON.stringify(event.detail, null, 2)}</pre>
-        </details>
-      ))}
-    </section>}
+  const { effects, error, loading } = p.journal;
+  const requests = useMemo(() => requestHistory(p.review, effects), [p.review, effects]);
+  const [section, choose] = useState<"requests" | "files" | "events">(requests.length ? "requests" : "files");
+  return <section className="grid min-w-0 gap-2 wrap-anywhere" data-journal>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h3 className="text-lg font-semibold">Change journal</h3>
+      <Segmented aria-label="Change journal" fit="content" value={section} onValueChange={choose} itemData="journal-group"
+        options={[{ value: "requests", label: "Requests" }, { value: "files", label: "Files" }, { value: "events", label: "Events" }]} />
+    </div>
+    {loading ? <p role="status">Reading changes…</p> : error && <p role="alert" className="text-danger">{error}</p>}
+    {section === "requests" && (requests.length
+      ? <FilteredList name="requests" rows={requests} label="request, file, reply or commit" match={({ request, reply, commits }, filter) =>
+          matchesRequest(request, filter) || !!reply?.text.toLowerCase().includes(filter) ||
+          commits.some(c => c.paths.some(path => path.toLowerCase().includes(filter)))}>
+        {row => <RequestRow key={row.key} row={row} progress={p} />}
+      </FilteredList>
+      : <p className="text-fg-muted">No requests have been sent yet.</p>)}
+    {section === "files" && <Effects progress={p} effects={effects} />}
+    {section === "files" && !loading && !error && !effects.length && <p className="text-fg-muted">No file changes recorded yet.</p>}
+    {section === "events" && !loading && !error && <Events progress={p} />}
   </section>;
 }

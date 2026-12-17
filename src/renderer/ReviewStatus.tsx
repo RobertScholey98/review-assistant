@@ -4,6 +4,8 @@ import type { ChainN, ItemId, ReviewView } from "../core/types";
 import type { Api } from "./api";
 import type { ChainFilter } from "./commentsPage";
 import type { ContentsGroup } from "./contents";
+import type { NoteHost } from "./feedback/Promotion";
+import type { Note } from "./feedback/notes";
 import type { Verify } from "./progress/Status";
 import type { Target } from "./progress/model";
 
@@ -16,6 +18,9 @@ export type StatusProps = {
   next: ContentsGroup | null;
   onClose: () => void;
   onItem: (id: ItemId) => void;
+  noteHost?: NoteHost;
+  onOrigin?: (note: Note) => void;
+  revisit?: boolean;
   onFile: (path: string) => void;
   onComments: (filter: ChainFilter, at?: ChainN) => void;
   onOverview: () => void;
@@ -26,7 +31,7 @@ export type StatusProps = {
   onRefresh?: () => void;
   onVerify?: Verify;
   onLearn?: (n: LearnN) => void;
-  onChain?: (item: ItemId | null, chain: ChainN) => void;
+  onChain?: (item: ItemId | null, chain: ChainN, seq?: number) => void;
 };
 
 export function ReviewStatus(props: StatusProps) {

@@ -17,11 +17,12 @@ import type { ReviewView } from "../../src/core/types";
 import { startServer, type RunningServer } from "../../src/server/index";
 import { commit, git, initRepo, removeQuietly, tempDir, uiClient, write } from "../lib/harness.mjs";
 import { startMockModel, MODEL } from "./provider-fixture/model";
+import { addFixFixture, exerciseFixes, publishColours } from "./provider-fixture/coordination";
 
 const output = process.argv[2];
 if (output) mkdirSync(output, { recursive: true });
 const checks: { name: string; observed: unknown; expected?: unknown; passed: boolean }[] = [];
-const files: { file: string; label: string; width: number; height: number; theme: string; reduced: boolean }[] = [];
+const files: { file: string; label: string; width: number; height: number; theme: string; reduced: boolean; masked: { ranges: number; fields: number } }[] = [];
 const errors: string[] = [];
 const viewport = { width: 1440, height: 920 };
 const sensitive = /[\w.+-]+@[\w.-]+|[\w-]{43,}|(?:\/(?:Users|home|private|var|tmp)\/|\b[A-Z]:[\\/])[^\n"']+|sk-ant-\w+|#ui=\S+/i;
@@ -100,12 +101,15 @@ async function run(provider: Provider) {
     process.env.GIT_CONFIG_NOSYSTEM = "1";
     const repo = initRepo(join(root, "palette"));
     write(repo, "palette.ts", 'export const colour = "red";\n');
+    addFixFixture(repo, home);
     commit(repo, "Original colour");
     git(repo, "checkout", "-qb", "feature");
     write(repo, "palette.ts", 'export const colour = "blue";\n');
-    const tip = commit(repo, "Change the default colour");
+    write(repo, "contrast.ts", "export const contrast = 4;\n");
+    const tip = commit(repo, "Change the default colour and contrast");
     // Codex can continue streaming during an asynchronous question. The answer replaces that stream.
-    mock = await startMockModel({ script: ["MOCK shell mkdir approved", "MOCK shell mkdir denied", "MOCK ask", "MOCK hang", "MOCK hang"] });
+    const script = ["MOCK shell mkdir approved", "MOCK shell mkdir denied", "MOCK ask", "MOCK hang", "MOCK hang"];
+    mock = await startMockModel({ script });
     const { requests, hung, lastResult } = mock;
     const env = environment(root, repo, provider, mock);
     runtime = createPrivateRuntime({ home, env });
@@ -113,6 +117,47 @@ async function run(provider: Provider) {
     const { service } = server;
     const origin = new URL(server.url).origin;
     const ui = uiClient({ ...server, origin });
+    browser = await chromium.launch({ env });
+    const window = await browser.newPage({ viewport, reducedMotion: "reduce", colorScheme: "light" });
+    page = window;
+    window.setDefaultTimeout(12_000);
+    window.on("pageerror", e => errors.push(clean(e.message)));
+    const controls: Request[] = [];
+    window.on("request", request => {
+      if (request.method() === "POST" && request.url().endsWith("/control")) controls.push(request);
+    });
+    await window.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    await window.goto(server.url);
+    const find = (selector: string) => window.locator(selector);
+
+    step = "Choose a writer without starting a model turn";
+    await find("[data-new-review]").first().click();
+    const modelRequest = (method: string) => window.waitForResponse(
+      response => response.url().endsWith("/v1/ui/models") && response.request().method() === method,
+      { timeout: 30_000 },
+    );
+    const [saved] = await Promise.all([modelRequest("GET"), find("[data-plan-writer]").click()]);
+    verify("Reading saved choices leaves the private runtime closed", {
+      status: saved.status(), runtime: existsSync(join(home, "runtime", "userdata", "server-runtime.json")), turns: requests.length,
+    }, { status: 200, runtime: false, turns: 0 });
+    await find('[data-plan-provider="' + provider + '"]').click();
+    await find('[data-plan-effort="low"]').click();
+    await find("[data-plan-model]").fill(agent.model + "x");
+    const [catalog] = await Promise.all([modelRequest("POST"), find("[data-check-models]").click()]);
+    await find("[data-model-list]").waitFor();
+    await find("[data-model-status]").filter({ hasText: "Did you mean " + agent.model + "?" }).waitFor();
+    verify("Checking installed models preserves the typo and offers the intended ID without a turn", {
+      status: catalog.status(), typed: await find("[data-plan-model]").inputValue(), turns: requests.length,
+    }, { status: 200, typed: agent.model + "x", turns: 0 });
+    await shot(window, label.toLowerCase() + "-suggestion", label + " · an unlisted ID remains editable");
+    await find("[data-model-list]").selectOption(agent.model);
+    verify("Choosing the offered ID updates the writer field", await find("[data-plan-model]").inputValue(), agent.model);
+    await shot(window, label.toLowerCase() + "-choice", label + " · confirmed writer and effort without starting a turn");
+    await window.keyboard.press("Escape");
+    await find("[data-plan-model]").waitFor({ state: "hidden" });
+    await window.keyboard.press("Escape");
+    await find("[data-repo-path]").waitFor({ state: "hidden" });
+    step = "Start the offline review";
     const input = { path: repo, base: "main", tip: "feature" };
     const plan = await ui.call("POST", "/v1/ui/plans", input);
     const { review } = await ui.call("POST", "/v1/ui/plans/create", {
@@ -145,18 +190,7 @@ async function run(provider: Provider) {
     const run = first.activeRun;
     if (!run) throw Error("No active run for the command");
     await service.pollAsks();
-    browser = await chromium.launch({ env });
-    const window = await browser.newPage({ viewport, reducedMotion: "reduce", colorScheme: "light" });
-    page = window;
-    window.setDefaultTimeout(12_000);
-    window.on("pageerror", e => errors.push(clean(e.message)));
-    const controls: Request[] = [];
-    window.on("request", request => {
-      if (request.method() === "POST" && request.url().endsWith("/control")) controls.push(request);
-    });
-    await window.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
     await window.goto(server.url);
-    const find = (selector: string) => window.locator(selector);
     await find(`[data-review-card="${review}"] [data-card-open]`).click();
     await find("[data-status-open]").click();
     await find('[data-progress-tab="activity"]').click();
@@ -200,6 +234,7 @@ async function run(provider: Provider) {
       const request = current.requests[0]!;
       if (name === "denied") await refresh();
       await pending.getByText("mkdir " + name, { exact: false }).waitFor();
+      await pending.getByText("Approval covers this command only.", { exact: false }).waitFor();
       await pending.locator("[data-session-deny]:enabled").waitFor();
       verify("mkdir " + name + " waits for a separate decision", {
         kind: request.kind, sameRun: request.run === run, sameRequest: request.id === await pending.getAttribute("data-session-request"),
@@ -248,6 +283,18 @@ async function run(provider: Provider) {
     step = "Interrupt the pending model stream";
     await refresh();
     await pending.waitFor({ state: "hidden" });
+    const latest = panel.locator("[data-recent-event]");
+    await latest.waitFor({ timeout: 15_000 });
+    const seen = requests.length;
+    const readback = await window.waitForResponse(r =>
+      new URL(r.url()).pathname === `/v1/ui/reviews/${review}/threads/${thread}/activity`, { timeout: 15_000 });
+    verify("The open active session follows progress without a control or model turn", {
+      sameRun: (await readback.json()).data.session.activeRun === run,
+      event: !!(await latest.textContent()), turns: requests.length - seen, actions: controls.length,
+    }, { sameRun: true, event: true, turns: 0, actions: 3 });
+    const author = view.threads.find(t => t.n === writer.thread)?.thread;
+    if (!author) throw Error("Missing author for the simulated review");
+    await publishColours(server, review, author);
     await control("interrupt", { action: "interrupt", run }, "Run stopped.");
     const stopped = await state(s => !s.activeRun && s.runs[0]?.id === run);
     await panel.locator("[data-session-interrupt]").waitFor({ state: "hidden" });
@@ -255,6 +302,20 @@ async function run(provider: Provider) {
     await refresh();
     await row.getByText("Writer · interrupted", { exact: true }).waitFor();
     await shot(window, label.toLowerCase() + "-stopped", label + " confirms interruption of the selected run");
+    const responses = panel.locator("[data-session-responses]");
+    await responses.locator(":scope > summary").click();
+    await responses.locator("[data-control-outcome]").nth(3).waitFor();
+    const local = (await ui.view(review) as ReviewView).sessions?.find(s => s.key === key)?.controls;
+    const history = await responses.innerText();
+    const references = responses.locator("code");
+    verify("The writer's four responses survive a fresh reading, separately from provider results", {
+      outcomes: local?.map(r => [r.action, r.outcome, r.run === run]),
+      decisions: ["Run stopped", "Answer recorded", "Approved once", "Permission denied"].every(word => history.includes(word)),
+      singleRun: await references.count() === 1 && await references.first().textContent() === run,
+      privateText: /mkdir|Blue|Which colour/.test(history),
+    }, { outcomes: [["interrupt", "stopped", true], ["answer", "recorded", true], ["deny", "recorded", true],
+      ["approve_once", "recorded", true]], decisions: true, singleRun: true, privateText: false });
+    await shot(window, label.toLowerCase() + "-responses", label + " · the answers, grants, denials and interruption all refer to this run");
     verify("The provider stopped without an answer or a denied write", {
       status: stopped.runs[0]?.status, answer: stopped.runs[0]?.answer, openStreams: hung.size,
       denied: existsSync(join(repo, "denied")), sameHead: git(repo, "rev-parse", "HEAD") === tip,
@@ -269,6 +330,13 @@ async function run(provider: Provider) {
         return provider === "codex" ? body.reasoning?.effort : body.output_config?.effort;
       }))],
     }, { calls: beforeReply + 1, endpoints: [endpoint], models: [agent.model], efforts: ["low"] });
+    step = "Coordinate two fixes through the installed client";
+    await exerciseFixes({ server, page: window, id: review, repo, tip, script, mock, verify,
+      capture: (name, title) => shot(window, label.toLowerCase() + "-" + name, label + " · " + title) });
+    verify("Fixes use only the selected model and effort", requests.slice(beforeReply + 1).map(r => {
+      const body = JSON.parse(r.body);
+      return [r.model, provider === "codex" ? body.reasoning?.effort : body.output_config?.effort];
+    }), Array(4).fill([agent.model, "low"]));
     verify("Renderer exceptions", errors.slice(errorCount), []);
   } catch (error) {
     const message = clean(error instanceof Error ? error.message : String(error));

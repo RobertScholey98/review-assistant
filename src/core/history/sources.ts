@@ -48,7 +48,7 @@ export class Sources {
   #queue = new Map<string, Wait>();
   constructor(repo: string) { this.#repo = repo; }
 
-  #text(sha: string): Promise<string | null> {
+  text(sha: string): Promise<string | null> {
     const hit = this.#texts.get(sha);
     if (hit) return hit;
     if (!/^[0-9a-f]{40,64}$/.test(sha)) return Promise.resolve(null);
@@ -108,7 +108,7 @@ export class Sources {
     if (kept !== undefined) return Promise.resolve(kept);
     const running = this.#parsing.get(key);
     if (running) return running;
-    const made = this.#text(sha).then(async (text) => {
+    const made = this.text(sha).then(async (text) => {
       // Parsing holds the thread that also serves the window, so each file takes its own turn.
       await new Promise((next) => setImmediate(next));
       const parsed = text === null ? null : parseModule(path, text);
@@ -123,7 +123,7 @@ export class Sources {
   async json(sha: string): Promise<unknown> {
     const kept = documents.get(sha);
     if (kept !== undefined) return kept;
-    const text = await this.#text(sha);
+    const text = await this.text(sha);
     let value: unknown = null;
     if (text !== null) try {
       const plain = text.replace(/^\uFEFF/, "").replace(/("(?:\\.|[^"\\])*")|\/\/[^\n]*|\/\*[^]*?\*\//g, "$1");

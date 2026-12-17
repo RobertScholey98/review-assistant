@@ -1,8 +1,8 @@
 import { homedir } from "node:os";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
-import { fingerprint } from "../src/core/git";
+import { afterAll, describe, expect, it, vi } from "vitest";
+import { fingerprint, Git } from "../src/core/git";
 import { nearQuotes } from "../src/core/learning/document";
 import type { LearnAction, LearnDocument, LearnN, LearnStart, PassageId } from "../src/core/learning/types";
 import type { ChainAnchor, DiveN, ReviewId, ThreadId } from "../src/core/types";
@@ -88,6 +88,33 @@ describe("opening Learn on a selection", () => {
     await act(r, n, { kind: "ask", text: "More?" });
     for (const secret of [NOTE, r.repo.root, homedir(), "secret-project", r.id, "/private/", "review context"]) expect(r.provider.words()).not.toContain(secret);
     expect(r.bridge.started.length).toBe(3);
+  });
+});
+
+describe("an answer that can't be checked yet", () => {
+  it("is kept and checked again when git answers, and is given up only after it has had time to", async () => {
+    const r = await rig();
+    const blobs = Git.prototype.blobs;
+    const n = await open(r);
+    await act(r, n, { kind: "ask", text: "" });
+    const broken = vi.spyOn(Git.prototype, "blobs").mockRejectedValue(new Error("index.lock"));
+    try {
+      r.provider.say(r.provider.session().thread, JSON.stringify(FIRST));
+      await r.polls(2);
+      expect(r.learn.view(r.review(), n, null)?.questions[0]?.state.kind).toBe("working");
+      broken.mockImplementation(blobs);
+      await r.polls();
+      expect((await view(r, n)).questions[0]?.state).toEqual({ kind: "done", revision: 1 });
+      const started = r.bridge.started.length;
+      await act(r, n, { kind: "ask", text: "More?" });
+      broken.mockRejectedValue(new Error("gone"));
+      r.provider.say(r.provider.session().thread, JSON.stringify({ edits: [{ op: "append", with: { text: "More." } }] }));
+      await r.polls(12);
+      expect(r.learn.view(r.review(), n, null)).toMatchObject({ questions: [{}, { state: { kind: "failed" } }], current: { n: 1 } });
+      expect(r.bridge.started.length).toBe(started + 1);
+    } finally {
+      broken.mockRestore();
+    }
   });
 });
 
@@ -380,6 +407,33 @@ describe("an answer that can't be used", () => {
 });
 
 describe("across a restart and a settle", () => {
+  it("keeps the last version and the question when closing during the revision lookup", async () => {
+    const r = await rig();
+    const n = await explained(r);
+    const sessions = r.bridge.started.length;
+    good(r.learn.act(r.review(), n, { kind: "ask", text: "How does it change?" }));
+    // Let the lane begin its Git read. The provider has not received the question.
+    await Promise.resolve();
+    const again = await r.reopened();
+    const saved = await view(again, n);
+    expect(saved.current?.n).toBe(1);
+    expect(saved.questions.at(-1)).toMatchObject({ text: "How does it change?", state: { kind: "failed", error: expect.stringContaining("closed before") } });
+    expect(r.bridge.started).toHaveLength(sessions);
+    expect(r.logs).toEqual([]);
+  });
+
+  it("never starts suggestions from a source copy that completed after shutdown", async () => {
+    const r = await rig();
+    let reopening: Promise<Rig> | undefined;
+    r.provider.prepared = () => { reopening = r.reopened(); };
+    const n = await open(r);
+    expect(reopening).toBeDefined();
+    const saved = await view(await reopening!, n);
+    expect(saved.suggestions.kind).toBe("failed");
+    expect(r.bridge.started).toHaveLength(0);
+    expect(r.logs).toEqual([]);
+  });
+
   it("lands what a session said while the app was closed, and fails a start nobody heard back from", async () => {
     const r = await rig();
     const n = await explained(r);

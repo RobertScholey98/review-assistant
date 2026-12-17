@@ -8,7 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import type { ChainN, ItemView, Reminder, ReviewView } from "../core/types";
 import { plainProse } from "../core/voice";
 import { useReading } from "./readingState";
-import { replyText } from "./feedback/conversation";
+import { replyText, targetName } from "./feedback/conversation";
 import { reasons, reminderLink, reminderOptions, reminderStatus, type LinkedReminder } from "./feedback/reminders";
 import { privateLabel } from "./navigation/copy";
 
@@ -46,7 +46,7 @@ export function ReminderBar({ review, item, onConversation }: {
       <span className="font-medium text-warning">Parked</span>
       {current && <Truncate className="min-w-menu flex-1 text-fg-muted">{reminderStatus(current, review) + (current.text && " · " + current.text)}</Truncate>}
       {linked && onConversation && <Button size="xs" variant="ghost" onClick={() => onConversation(linked.chain.n)} data-reminder-link>
-        {linked.reply ? "Open reply" : "Open message"} <ArrowUpRight aria-hidden />
+        {linked.chain.ask?.clarification?.question === linked.question.seq ? "Reply" : linked.reply ? "Open reply" : "Open message"} <ArrowUpRight aria-hidden />
       </Button>}
       <Button size="xs" variant="ghost" data-reminder-open
         onClick={() => { setFailed(false); setDraft(current ?? { reason: "later", text: "" }); }}>
@@ -87,8 +87,9 @@ export function ReminderBar({ review, item, onConversation }: {
             </Select> : <p className="text-xs text-fg-muted">No matching messages yet. You can add a link later.</p>}
             {selected && <div className="grid max-h-shot min-w-0 gap-1 overflow-auto border-l-2 border-border-strong pl-3 text-xs wrap-anywhere" data-reminder-context>
               <span className="font-medium">{selected.status}</span>
+              <span className="text-fg-muted" data-reminder-origin>{targetName(selected.chain.anchor, review)}{selected.chain.origin?.tip && " · " + selected.chain.origin.tip.slice(0, 8)}</span>
               <span>{selected.question.text}</span>
-              {selected.reply && <span className="text-fg-muted">{privateLabel(replyText(selected.reply.text))}</span>}
+              {selected.reply && <span className="text-fg-muted">{privateLabel(replyText(selected.reply.text, selected.recovered))}</span>}
             </div>}
           </div>}
           <label className="grid gap-2 text-sm">{prompts[draft.reason]}
@@ -97,7 +98,7 @@ export function ReminderBar({ review, item, onConversation }: {
           {draft.reason === "ask" && !draft.text && <Button className="justify-self-start" size="xs" variant="ghost" onClick={() =>
             setDraft({ ...draft, text: ("What should I check about “" + plainProse(item.content.title) + "” before approving?").slice(0, 2000) })}>Start with a question</Button>}
           {failed && <p role="alert" className="text-danger">Couldn’t save. Your reminder is still here. Try again.</p>}
-          <p className="text-xs text-fg-muted">Only you can see this. Saving a reminder won’t send a message.</p>
+          <p className="text-xs text-fg-muted">This reminder stays private. Saving sends nothing.</p>
         </DialogBody>}
         <DialogFooter>
           <div className="flex w-full min-w-0 flex-wrap justify-end gap-1.5">

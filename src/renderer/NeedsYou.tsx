@@ -122,6 +122,7 @@ export function NeedsYou({
   bar,
   needs,
   onChain,
+  changes,
 }: {
   review: ReviewView;
   item: ItemView;
@@ -132,6 +133,8 @@ export function NeedsYou({
   needs: Ref<NeedsHandle>;
   /** Opens a chain of this item, as a row of the dropdown does. */
   onChain: (n: ChainN) => void;
+  /** Keep the comparison reachable when resuming below the evidence warning. */
+  changes?: ReactNode;
 }) {
   const reviewId = review.review.id;
   const settled = review.review.settledAt !== null;
@@ -276,9 +279,10 @@ export function NeedsYou({
           <Truncate className="text-xs font-semibold text-accent">{chapterName}</Truncate>
         </Hint>
         <span className="shrink-0 text-xs text-fg-muted">{`·  Item ${position + 1} of ${review.items.length}`}</span>
-        {item.status !== "none" && <Tag tone={status.tone} data-status={item.status}>
+        {item.status !== "none" && !(changes && item.status === "stale") && <Tag tone={status.tone} data-status={item.status}>
           {STATUS_LABEL[item.status]}
         </Tag>}
+        {changes}
       </p>
       {back !== null && (
         <Hint label="Back to where you were reading" side="bottom" align="end">

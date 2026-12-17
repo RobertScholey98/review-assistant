@@ -63,8 +63,18 @@ export type Source = {
   readonly earlier: readonly { readonly commit: string; readonly known: boolean; readonly folder: string | null }[];
 };
 
+/** An address found in a reply and the actual lines at that revision. This verifies the address only. */
+export type AnswerCitation = { readonly file: string; readonly from: number; readonly to: number; readonly code: string };
+
 /** The commits a session was given, kept with what it answered, however far the code moves after. */
-export type Delivered = { readonly tip: string; readonly base: string; readonly partial: boolean };
+export type Delivered = {
+  readonly tip: string;
+  readonly base: string;
+  readonly partial: boolean;
+  readonly citations?: readonly AnswerCitation[];
+  /** Review-scoped Activity handle. Older answers have no durable link to their session. */
+  readonly session?: string;
+};
 
 /** How a run that ended did: its last assistant message, or why there is none. */
 export type FinalAnswer = { readonly kind: "text"; readonly text: string } | { readonly kind: "failed"; readonly error: string };
@@ -73,6 +83,8 @@ export type FinalAnswer = { readonly kind: "text"; readonly text: string } | { r
 export type PrivateSessions = {
   /** The model configured for a role in a review, or why none can run. Access is set here to read-only, whatever this answers. */
   readonly agent: (role: PrivateRole, review: ReviewId) => Result<StartAgent>;
+  /** A private question may reuse its reader only while the model and effort still match. */
+  readonly questionSession?: (review: ReviewId, thread: ThreadId) => { readonly key: string; readonly current: boolean } | null;
   /**
    * What the acknowledged run ended with. It is asked only once that run is over. Null means the runtime has not written
    * it down yet, and it is asked again at the next poll.
@@ -85,7 +97,11 @@ export type PrivateSessions = {
    * session is ever started in a checkout instead.
    */
   readonly source?: (request: SourceRequest) => Promise<Result<Source>>;
+  readonly citations?: (review: ReviewId, source: Delivered, answer: string) => Promise<readonly AnswerCitation[]>;
 };
+
+/** A reply that asks the reviewer to decide, and waits for them. `question` is the Ask it came from and `reply` its own seq. */
+export type Clarification = { readonly question: number; readonly reply: number };
 
 // ---- where words were selected ----
 
@@ -201,6 +217,8 @@ export type LearnView = {
   readonly questions: readonly LearnQuestion[];
   /** The version shown now, kept through every failure. Null before the first is written. */
   readonly current: LearnRevision | null;
+  /** The current revision's parent, only when opening a specific document. */
+  readonly previous?: LearnRevision;
   /** Every version, oldest first, without its words. */
   readonly revisions: readonly Omit<LearnRevision, "document" | "blobs">[];
   readonly canUndo: boolean;

@@ -1,6 +1,8 @@
 /** Rehearse the failure between a writer's commit and its reply. Only the provider is simulated.
  * Uses the real private service, SQLite file, Git checkout, IPC actions and built renderer. */
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { chromium } from "playwright";
 import { commit, git, initRepo, removeQuietly, tempDir, write } from "../lib/harness.mjs";
 import { diagnostics, privateFixture } from "../lib/privateFixture.mjs";
@@ -67,6 +69,15 @@ const page = await browser.newPage({ colorScheme: "light", reducedMotion: "reduc
 page.setDefaultTimeout(9000);
 const { find, check, click, wait, shot, report, errors } = diagnostics(page, process.argv[2], "orchestration");
 const current = () => bridge.started.at(-1).thread;
+const runCLI = promisify(execFile);
+async function invokeWriter(thread, ...args) {
+  const result = await runCLI(process.execPath, [resolve("dist/cli/main.js"), args[0], "--json", ...args.slice(1).map(String)], {
+    env: { ...process.env, REVIEW_HOME: join(temp, "review"), T3CODE_THREAD_ID: thread },
+    cwd: repo, timeout: 10000,
+  }).catch(error => error);
+  if (!result.stdout) throw Error("No response from review " + args[0] + ": " + result.stderr);
+  return JSON.parse(result.stdout);
+}
 const head = () => git(repo, "rev-parse", "HEAD");
 const interval = n => "export const interval = " + n + ";";
 const file = "interval.ts";
@@ -254,7 +265,18 @@ try {
   const second = current();
   const prompt = bridge.started.at(-1).message;
   check("Only the selected instruction reaches the next session", second !== first && prompt.includes("The user chose chain " + keep) && !prompt.includes("Remove the constant"));
-  await reply(second, keep, "Not changed. The constant remains exported.");
+  const context = await invokeWriter(second, "context", id);
+  const assigned = context.data?.rounds?.assignment;
+  check("Writer prompt and context both give the exact reply number", assigned === blocked.id &&
+    prompt.includes("--assignment " + assigned + " --outcome") && context.data.next.some(command => command.includes("--assignment " + assigned)), context.error);
+  const respond = (n, answer) => invokeWriter(second, "reply", id, keep, "--assignment", n, "--outcome", answer, "--", "The constant remains exported.");
+  check("The CLI refuses a fractional assignment", (await respond(assigned + 0.5, "unchanged")).error?.code === "usage");
+  check("The CLI refuses unknown outcomes", (await respond(assigned, "maybe")).error?.code === "usage");
+  const wrong = await respond(running.id, "unchanged");
+  check("A stale assignment number never saves a reply", wrong.error?.code === "invalid_action" &&
+    (await assignments()).find(a => a.id === assigned).requests.find(r => r.chain === keep).replySeq == null, wrong.error);
+  const correct = await respond(assigned, "unchanged");
+  check("Explicit unchanged outcome works without a phrase prefix", correct.ok, correct.error);
   bridge.finish(second);
   await tick();
   await record("After conflict resolution");
@@ -267,7 +289,9 @@ try {
   check("A second batch has one new writer on the current revision", [first, second].every(w => w !== third) && (await view()).coordination.leases.length === 1 && head() === firstSha);
   save(45);
   const nextSha = commitFor("Tighten report timing", follow);
-  await reply(third, follow, "The reporting interval is now 45 seconds.");
+  const thirdJob = (await assignments()).find(a => a.state === "working");
+  const changed = await invokeWriter(third, "reply", id, follow, "--outcome", "changed", "--assignment", thirdJob.id, "--", "The reporting interval is now 45 seconds.");
+  check("The CLI associates the commit with its assignment", changed.ok, changed.error);
   await tick();
   check("The writer keeps its lease until the run ends", (await view()).coordination.leases.length === 1);
   bridge.finish(third);
@@ -280,13 +304,58 @@ try {
   check("The original behaviour requires review again", last.items.find(i => i.id === "frequency").approval.state === "stale");
   await activity();
   await click("[data-open-journal]");
+  const row = chain => find('[data-journal-request="' + chain + '.1"]');
+  await row(follow).waitFor();
+  check("Each submitted request is accounted for, including an unchanged decision and the rejected alternative",
+    await page.locator("[data-journal-request]").count() === 5 &&
+    await row(keep).locator('[data-request-outcome="unchanged"]').count() === 1 &&
+    await row(remove).locator('[data-request-outcome="superseded"]').count() === 1 &&
+    await row(remove).locator("[data-journal-commit],[data-journal-reply]").count() === 0);
+  check("Only the original requests show the recovered reply",
+    (await row(one).innerText()).includes("Reply recovered by Review Assistant") &&
+    (await row(duplicate).innerText()).includes("Repeated request") &&
+    (await row(follow).innerText()).includes("The reporting interval is now 45 seconds.") &&
+    !(await row(follow).innerText()).includes("Recovered"));
+  const sessionKey = job => last.sessions.find(s => s.thread === job.attempts[0].thread)?.key;
+  const writerKey = chain => row(chain).locator("[data-journal-writer]").getAttribute("data-journal-writer");
+  check("The first commit and the follow-up identify their own writers and exact patches",
+    !!sessionKey(done) && !!sessionKey(thirdJob) && sessionKey(done) !== sessionKey(thirdJob) &&
+    await writerKey(one) === sessionKey(done) && await writerKey(follow) === sessionKey(thirdJob) &&
+    await row(one).locator('[data-journal-commit="' + firstSha + '"]').count() === 1 &&
+    await row(follow).locator('[data-journal-commit="' + nextSha + '"]').count() === 1, [sessionKey(done), sessionKey(thirdJob)]);
+  await shot("04b", "The requests behind each commit, with separate writer and recovered replies");
+  const search = page.locator("[data-journal] input[type=search]");
+  await search.fill(firstSha.slice(0, 12));
+  check("Searching by commit includes only its two linked requests",
+    await page.locator("[data-journal-request]").count() === 2 && await row(one).isVisible() && await row(duplicate).isVisible());
+  await search.fill("");
+  await row(follow).locator("[data-journal-writer]").click();
+  await wait('[data-session-panel="' + thirdJob.attempts[0].thread + '"]');
+  check("Opening the writer selects the exact session responsible for that commit",
+    await find('[data-activity-session="' + sessionKey(thirdJob) + '"]').getAttribute("aria-pressed") === "true");
+  await click("[data-open-journal]");
+  await click('[data-journal-group="events"]');
+  await wait("[data-journal-event]");
+  const newest = await find("[data-journal-event] summary").innerText();
+  check("The latest event uses the request subject and its result", newest.includes("45 second interval") && newest.includes("Work complete"), newest);
+  await shot("04c", "Detailed activity names the request and writer step behind each event");
+  await click('[data-journal-group="files"]');
   await wait("[data-file-effect]");
   const journal = await find("[data-journal]").innerText();
   const references = await page.locator("[data-journal] [data-request-ref]").evaluateAll(nodes => nodes.map(node => node.dataset.requestRef));
   check("Journal has both commits and references to the corresponding requests", journal.includes(firstSha.slice(0, 8)) &&
     journal.includes(nextSha.slice(0, 8)) && [one, duplicate, follow].every(n => references.includes(n + ".1")), { journal: journal.slice(0, 500), references });
   await shot("05", "File effects link both changes to their assignments and each originating conversation");
-  await close();
+  await click('[data-journal-group="requests"]');
+  await row(duplicate).locator("[data-journal-reply]").click();
+  await find("[data-review-status]").waitFor({ state: "hidden" });
+  await wait('[data-chain-seq="' + duplicate + '-2"]:focus');
+  const recoveredEntry = find("[data-chain-seq]:focus");
+  check("A recovered reply opens at the exact entry in the right conversation",
+    (await recoveredEntry.locator("[data-chain-head]").innerText()).includes("Recovered by Review Assistant") &&
+    (await recoveredEntry.locator("[data-reply-impact]").innerText()).includes("Recovered commit") &&
+    await recoveredEntry.locator('[data-changed-in="' + firstSha + '"]').count() === 1);
+  await shot("05b", "Revisit the exact recovered reply, even for a repeated request");
   await wait("[data-chapter-label]");
   if (await find("[data-chapter-label]").getAttribute("aria-expanded") !== "true") await click("[data-chapter-label]");
   await click('[data-item-row="frequency"]');
@@ -310,6 +379,20 @@ try {
   check("The dependent edit prevents a destructive revert", reason.trim() && !await page.locator("[data-history-revert]").count() &&
     head() === nextSha && git(repo, "rev-list", "--count", initial + "..HEAD") === "2" && git(repo, "status", "--porcelain") === "", reason);
   await shot("08", "The original fix cannot safely be reversed over the later edit");
+  const startsBeforeFollowUp = bridge.started.length;
+  const sentBeforeFollowUp = bridge.sent.length;
+  await click("[data-history-subsequent] > summary");
+  const later = await find("[data-history-subsequent]").innerText();
+  check("History identifies the later request's edit on this exact file",
+    later.includes("Tighten report timing") && await find("[data-history-overlap]").getAttribute("data-history-overlap") === file, later);
+  await click('[data-history-follow-up="' + one + '"]');
+  const conversation = '[data-chain-card="' + one + '"]';
+  await wait(conversation);
+  const threadText = await find(conversation).innerText();
+  check("A follow-up on a blocked revert opens the original request without sending work",
+    threadText.includes("Report every 60 seconds") && !await page.locator("[data-history]").count() &&
+      bridge.started.length === startsBeforeFollowUp && bridge.sent.length === sentBeforeFollowUp && head() === nextSha, threadText);
+  await shot("08b", "Further changes can be discussed at the original request without a new assignment");
   // A reply and a clean tree are insufficient proof of a stopped writer. Keep another
   // review of the same checkout queued until this precise attempt is accounted for.
   await page.goto("about:blank");

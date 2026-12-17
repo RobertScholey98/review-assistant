@@ -23,3 +23,16 @@ it("reads a blob once per file and keeps every result aligned with the cited exc
   expect(reads).toEqual(["a", "b"]);
   expect(locations).toEqual({ revision: "tip", lines: [3, null, null, 1, null], available: ["empty", "f", "bin"] });
 });
+
+it("does not read unavailable source when the bridge supports only changed files", async () => {
+  const reads: string[] = [];
+  const locations = await locateEvidence({ files: ["caller", "library"], tests: [], excerpts: [
+    { file: "library", caption: "Shared", before: null, after: "work()" },
+    { file: "caller", caption: "Changed", before: null, after: "call()" },
+  ] }, "tip", new Map([["caller", "one"], ["library", "two"]]), async (id) => {
+    reads.push(id);
+    return "work()\ncall()\n";
+  }, new Set(["caller"]));
+  expect(reads).toEqual(["one"]);
+  expect(locations).toEqual({ revision: "tip", lines: [null, 2], available: ["caller"] });
+});

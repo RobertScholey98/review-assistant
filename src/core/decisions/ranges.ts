@@ -36,8 +36,18 @@ export function fileIdentity(file: FileChange, live: Comparison): string {
   return digest([before, live.baseBlobs.get(before), file.path, live.tipBlobs?.get(file.path), file.status, ...(mode ? [mode] : [])]);
 }
 
+// Git returns an immutable change list per comparison. Keep exact paths ahead of old names
+// when an old path has been reused by another file.
+const byPath = new WeakMap<Comparison["files"], Map<string, FileChange>>();
 export function changeFor(live: Comparison, path: string): FileChange | undefined {
-  return live.files.find((f) => f.path === path) ?? live.files.find((f) => f.from === path);
+  let index = byPath.get(live.files);
+  if (!index) {
+    index = new Map();
+    for (const file of live.files) if (file.from) index.set(file.from, file);
+    for (const file of live.files) index.set(file.path, file);
+    byPath.set(live.files, index);
+  }
+  return index.get(path);
 }
 
 /** Recognise a renamed path or an unchanged dependency too. */
@@ -124,7 +134,7 @@ export function relatedBlock(map: ChangeMap, excerpt: Excerpt): number | null {
 }
 
 /** Even if an upstream diff has duplicated a path, never choose between two candidate anchors. */
-export function retainedBlocks(map: ChangeMap, keys: readonly string[]): number[] {
+export function retainedBlocks(map: Pick<ChangeMap, "blocks">, keys: readonly string[]): number[] {
   const unique = new Map<string, number | null>();
   map.blocks.forEach(({ key }, index) => unique.set(key, unique.has(key) ? null : index));
   const indexes = new Set<number>();

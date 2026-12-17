@@ -24,11 +24,11 @@ import { watchComposer } from "./navigation/drafts";
 import { CatchUp } from "./navigation/Controls";
 import type { Target } from "./navigation/notifications";
 import type { Target as ActivityTarget } from "./progress/model";
-import { useFilePositions, usePassages } from "./navigation/positions";
+import { useAnswerPosition, useFilePositions, usePassages } from "./navigation/positions";
 import { reconcile, reviewPrefs, visit, type Route } from "./navigation/state";
 import type { ReviewMemory } from "./navigation/storage";
 import { useCatchUp, type Notifications } from "./navigation/useNotifications";
-import { failedTitle, type Notice } from "./notice";
+import { approvalDetail, failedTitle, type Notice } from "./notice";
 import { WriterSettings } from "./planning/WriterSettings";
 import { Overview } from "./Overview";
 import { ReadingContext, useReviewReading } from "./readingState";
@@ -47,6 +47,7 @@ import { Verify, VerifyTrigger, type RunTab } from "./verification/Verify";
 import type { TreeFilter } from "./tree";
 import { VerdictBar, VerdictBarSkeleton } from "./VerdictBar";
 import { sourceLink } from "./sourceLink";
+import { useNotePassage } from "./feedback/notePassage";
 import { stepViewer, Viewer, type ViewerState } from "./Viewer";
 import { availableTabs, closeTab, followItem, itemDiffs, NO_TABS, openTab, replaceTab, shownTab, type ViewerTabs } from "./viewerTabs";
 
@@ -128,8 +129,9 @@ export function ReviewWorkspace({
   onSettle,
   onDelete,
   prefs: defaults,
-  showNotice,
+  showNotice: presentNotice,
   clearNotice,
+  clearReceipt,
   toast,
 }: {
   api: Api;
@@ -158,8 +160,14 @@ export function ReviewWorkspace({
   prefs: UiPrefs;
   showNotice: (notice: Notice) => void;
   clearNotice: () => void;
+  clearReceipt: (id: ReviewId) => void;
   toast: ReactNode;
 }) {
+  // Show, Reply and Undo all close over this review's navigation and actions.
+  // Leave them with their workspace when a dialog or another review opens.
+  const showNotice = useCallback((notice: Notice) => {
+    presentNotice(notice.action ? { ...notice, review: reviewId } : notice);
+  }, [presentNotice, reviewId]);
   const [view, setView] = useState<ReviewView | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [item, setItem] = useState<ItemView | null>(null);
@@ -191,14 +199,19 @@ export function ReviewWorkspace({
   }), [onRoute]);
   const viewer = shownTab(tabs);
   const [sourceOnly, setSourceOnly] = useState(() => memory.fields.sourceOnly === true);
-  const maximised = sourceOnly && !!viewer;
+  // A notification can briefly reveal a passage beside a maximised file. Back
+  // restores the file's layout unless the reviewer explicitly changes it here.
+  const [layoutChoice, setLayoutChoice] = useState<Target | undefined>();
+  const revealPassage = jump && jump !== layoutChoice && (jump.chain || jump.page.kind !== "overview");
+  const maximised = sourceOnly && !!viewer && !revealPassage;
   const maximise = useCallback((value: boolean) => {
     setSourceOnly(value);
+    setLayoutChoice(jump);
     memory.patch({ sourceOnly: value });
-  }, [memory]);
+  }, [memory, jump]);
   useEffect(() => {
-    if (!viewer && sourceOnly) maximise(false);
-  }, [viewer, sourceOnly, maximise]);
+    if (view && !viewer && sourceOnly && !route.tabs.open.length) maximise(false);
+  }, [view, viewer, sourceOnly, maximise, route.tabs.open.length]);
   /** A page opens a view in a tab, or shuts the tab it shows with null. */
   const showView = useCallback((state: ViewerState | null) => setTabs((t) => (state === null ? closeTab(t, t.active) : openTab(t, state))), [setTabs]);
   const [treeFilter, changeTreeFilter] = useState<TreeFilter>(() => {
@@ -219,10 +232,10 @@ export function ReviewWorkspace({
   const loaded = useRef(false);
   const scroller = useRef<HTMLDivElement>(null);
   const onPage = useCallback((page: Page, replace = false) => {
-    if (maximised) maximise(false);
+    if (sourceOnly) maximise(false);
     const top = scroller.current?.scrollTop;
     onRoute((at) => visit(at, page, replace, top), true);
-  }, [onRoute, maximised, maximise]);
+  }, [onRoute, sourceOnly, maximise]);
   const dives = useRef<DiveHandle>(null);
   const needs = useRef<NeedsHandle>(null);
   /** The element over the page scroller that holds an item's bar, while an item is on the page. */
@@ -311,6 +324,10 @@ export function ReviewWorkspace({
       const result = await api.act(reviewId, request);
       if (!mounted.current) return result.ok ? result.data : null;
       if (!result.ok) {
+        if (result.error.code === "invalid_action" && (request.kind === "approve" || request.kind === "unapprove")) {
+          setViewTurn(n => n + 1);
+          setItemTurn(n => n + 1);
+        }
         showNotice({ title: failedTitle(action), detail: result.error.message });
         return null;
       }
@@ -358,6 +375,8 @@ export function ReviewWorkspace({
 
   // Wait for the actual content, not the loading skeleton, before restoring either pane.
   usePassages(memory, scroller, page, shown?.revision.n ?? 0, !!viewer, !!view && (!itemId || !!shown), route.restored);
+  const keepAnswer = useAnswerPosition(scroller, !!viewer, chainAsked !== null);
+  const openPassage = useNotePassage(scroller, itemId, shown?.id, showNotice);
 
   // An item rewritten while the user is on it says so, since its words change under them without a click.
   const seen = useRef<{ readonly id: ItemId; readonly n: number } | null>(null);
@@ -381,7 +400,7 @@ export function ReviewWorkspace({
   const items = useMemo(() => (view === null ? [] : walkOrder(view.items, view.path, prefs.inOrder)), [view, prefs.inOrder]);
   const [writerSettings, setWriterSettings] = useState(false);
   const [verifying, setVerifying] = useState<RunTab | null>(null);
-  const [status, setStatus] = useState<"review" | "checkpoint" | "activity" | ActivityTarget | null>(null);
+  const [status, setStatus] = useState<"review" | "checkpoint" | "revisit" | "activity" | ActivityTarget | null>(null);
   const [learn, setLearn] = useState<Target["learn"]>();
   const windowControls = useContext(WindowControls);
   const groups = useMemo(() => view ? contentsGroups(view, prefs.inOrder).filter((g) => g.items.length > 0) : [], [view, prefs.inOrder]);
@@ -399,8 +418,10 @@ export function ReviewWorkspace({
   const nextOpen = useMemo(() => nextUnreviewed(items, itemId), [items, itemId]);
   const goNext = nextOpen === null ? null : () => go(nextOpen.id);
   // A step to the page already shown would only put the review's panel back in the sidebar's place.
+  const entryToShow = useRef<string | null>(null);
   const openChain = useCallback(
-    (target: ItemId | null, n: ChainN) => {
+    (target: ItemId | null, n: ChainN, seq?: number) => {
+      entryToShow.current = seq === undefined ? null : n + "-" + seq;
       if (target === null && page.kind !== "overview") onPage({ kind: "overview" });
       else if (target !== null && itemId !== target) go(target);
       setChainAsked({ item: target, n });
@@ -408,6 +429,19 @@ export function ReviewWorkspace({
     [go, itemId, onPage, page.kind],
   );
   const chainAskedDone = useCallback(() => setChainAsked(null), []);
+  // A journal link addresses one specific request or reply. The relevant card
+  // is mounted by the chain layer, which acknowledges it before the next paint.
+  useLayoutEffect(() => {
+    const key = entryToShow.current;
+    if (chainAsked || !key) return;
+    const frame = requestAnimationFrame(() => {
+      entryToShow.current = null;
+      const entry = scroller.current?.querySelector<HTMLElement>(`[data-chain-seq="${key}"]`);
+      entry?.focus({ preventScroll: true });
+      entry?.scrollIntoView({ block: "center", behavior: "instant" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [chainAsked]);
   // An ask whose page the user left before it showed is dropped with it.
   useEffect(() => {
     setChainAsked((asked) => (asked !== null && asked.item !== itemId ? null : asked));
@@ -416,12 +450,22 @@ export function ReviewWorkspace({
   useEffect(() => {
     if (!view || !jump || jump === handled.current) return;
     handled.current = jump;
-    if (jump.status) setStatus("review");
-    if (jump.learn) setLearn(jump.learn);
-    if (jump.chain && [...view.chains, ...view.itemChains].some((chain) => chain.n === jump.chain)) {
-      setChainAsked({ item: itemId, n: jump.chain });
-    }
-  }, [view, jump, itemId]);
+    if (jump.chain) {
+      const chain = [...view.chains, ...view.itemChains].find(c => c.n === jump.chain);
+      if (!chain) setStatus("review");
+      else if ("gone" in chain && chain.gone) onPage({ kind: "comments", filter: "all", at: jump.chain }, true);
+      else openChain(chain.anchor.kind === "review" ? null : chain.anchor.item, chain.n);
+    } else if (jump.work?.kind === "agent") {
+      if (view.agentSetup) setWriterSettings(true);
+      else setStatus("activity");
+    } else if (jump.work) setStatus(jump.work);
+    else if (jump.verify) setVerifying(jump.verify);
+    else if (jump.file) {
+      if (view.files.some(file => file.path === jump.file)) showView({ kind: "diff", path: jump.file, item: null, thread: null });
+      else setStatus("review");
+    } else if (jump.learn) setLearn(jump.learn);
+    else if (jump.status) setStatus("review");
+  }, [view, jump, onPage, openChain, showView]);
   const approving = useRef(false);
   const pageTurn = useRef(0);
   useLayoutEffect(() => { pageTurn.current++; }, [page]);
@@ -429,12 +473,25 @@ export function ReviewWorkspace({
     if (shown === null || approving.current) return;
     const turn = pageTurn.current;
     approving.current = true;
-    const after = shown.approval.state === "approved" ? view : await send({ kind: "approve", item: shown.id });
+    const already = shown.approval.state === "approved";
+    const after = already ? view : await send({ kind: "approve", item: shown.id, ...(view?.privateRuntime && { advance: true }) });
     approving.current = false;
-    if (after === null || turn !== pageTurn.current || displayed.current?.id !== shown.id) return;
+    if (!mounted.current || after === null || turn !== pageTurn.current || displayed.current?.id !== shown.id) return;
+    const receipt = after.justApproved;
+    if (!already && receipt && receipt.item === shown.id) {
+      const undo = async () => {
+        if (!mounted.current) return;
+        const restored = await send({ kind: "unapprove", ...receipt, restore: true });
+        if (mounted.current && restored) onPage({ kind: "item", item: receipt.item });
+      };
+      showNotice({
+        review: reviewId, title: "Approved · " + plainProse(shown.content.title), tone: "success",
+        detail: approvalDetail(after, receipt.item), ms: 8000, action: { label: "Undo", run: () => void undo() },
+      });
+    }
     const next = nextUnreviewed(walkOrder(after.items, after.path, prefs.inOrder), shown.id);
     onPage(next === null ? { kind: "overview" } : { kind: "item", item: next.id });
-  }, [shown, view, send, onPage, prefs.inOrder]);
+  }, [shown, view, send, onPage, prefs.inOrder, showNotice, reviewId]);
   const setInOrder = useCallback((inOrder: boolean) => savePrefs({ inOrder }), [savePrefs]);
   const setFold = useCallback((fold: FoldId, open: boolean) => savePrefs({ folds: FOLD_SECTIONS.filter((id) => (id === fold ? open : prefs.folds.includes(id))) }), [savePrefs, prefs.folds]);
 
@@ -481,7 +538,10 @@ export function ReviewWorkspace({
       if (e.defaultPrevented || e.isComposing || e.repeat || e.ctrlKey || e.metaKey || e.altKey || busyElsewhere(e.target)) return;
       const key = e.key.toLowerCase();
       if (viewer !== null && view !== null) {
-        if (key === "escape") return maximised ? maximise(false) : setTabs(NO_TABS);
+        if (key === "escape") {
+          e.preventDefault();
+          return maximised ? maximise(false) : setTabs(NO_TABS);
+        }
         if (key === "[" || key === "]") {
           const next = stepViewer(viewer, key === "[" ? -1 : 1, view, shown);
           if (next !== null) setTabs((t) => replaceTab(t, next));
@@ -502,7 +562,14 @@ export function ReviewWorkspace({
       // Q goes to the item's questions, on a settled review too, since it only moves the page.
       else if (key === "q" && shown !== null && needs.current?.jump() === true) e.preventDefault();
       else if (settled) return;
-      else if (key === "a" && shown !== null) void approveNext();
+      else if (key === "a" && shown !== null) {
+        const target = e.target;
+        const inDocument = target === document.body || (target instanceof HTMLElement &&
+          (scroller.current?.contains(target) || target.closest("[data-verdict-bar]")));
+        if (!inDocument || e.shiftKey || window.getSelection()?.isCollapsed === false) return;
+        e.preventDefault();
+        void approveNext();
+      }
       else if (key === "d" && dives.current?.start() === true) e.preventDefault();
       else if (key === "c" && (shown !== null || page.kind === "overview")) {
         // With no selection, C points the box at the foot of Comments at a new comment on the whole item, or on the
@@ -512,8 +579,17 @@ export function ReviewWorkspace({
         if (commentOnWhole(scroller.current)) e.preventDefault();
       }
     };
+    // Unpinning moves focus to the visible guide toggle. Its hint can consume
+    // Escape before the document hears it, even before the hint has painted.
+    const fromGuide = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && e.target instanceof Element && e.target.closest("[data-topbar] [data-sidebar=trigger]")) onKey(e);
+    };
+    window.addEventListener("keydown", fromGuide, true);
     document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", fromGuide, true);
+      document.removeEventListener("keydown", onKey);
+    };
   }, [viewer, view, shown, items, position, nextOpen, go, approveNext, settled, page.kind, advance, setTabs, maximised, maximise]);
 
   // The panel never takes more than leaves the page readable, however wide the user left it in a wider window.
@@ -557,6 +633,7 @@ export function ReviewWorkspace({
       onHome={onHome}
       onOverview={() => onPage({ kind: "overview" })}
       onComments={() => onPage({ kind: "comments", filter: "all" })}
+      onRevisit={() => setStatus("revisit")}
       onItem={go}
       onSync={() => act({ kind: "send_sync" })}
     />
@@ -656,6 +733,20 @@ export function ReviewWorkspace({
         showNotice={showNotice}
       />,
     );
+  } else if (!known) {
+    // Keep a restored deep link while a writer publishes the guide in stages.
+    content = (
+      <Empty data-item-pending>
+        <EmptyHeader>
+          <EmptyTitle>Waiting for this item</EmptyTitle>
+          <EmptyDescription role="status">Your saved place will open when the guide includes this item.</EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent>
+          <Button onClick={() => onPage({ kind: "overview" })}>View overview</Button>
+          <Button variant="ghost" onClick={refreshView}>Check again</Button>
+        </EmptyContent>
+      </Empty>
+    );
   } else if (shown === null && itemError !== null) {
     content = (
       <Empty tone="danger" data-item-error>
@@ -689,8 +780,8 @@ export function ReviewWorkspace({
     content = (
       <>
         {scroll(
-          <ItemPage api={api} memory={memory} demo={shown.content.route
-            ? <RouteLink key={shown.id} service={view.service} route={shown.content.route} onRun={() => setVerifying("application")} />
+          <ItemPage api={api} memory={memory} onTests={() => setVerifying("tests")} demo={shown.content.route
+            ? <RouteLink key={shown.id} service={view.service} head={view.git.kind === "ok" ? view.git.tipSha : null} route={shown.content.route} onRun={() => setVerifying("application")} />
             : undefined} review={view} item={shown} now={now} act={act} tell={tell} refresh={refreshItem} showNotice={showNotice} dives={dives} viewer={viewer} onViewer={showView} onAllDiffs={() => setTabs({ open: itemDiffs(shown), active: 0 })} chainAsked={chainAsked?.item === shown.id ? chainAsked.n : null} onChainAsked={chainAskedDone} onChain={openChain} onItem={go} onShift={setShift} openFolds={prefs.folds} onFold={setFold} position={position} bar={bar} needs={needs} />,
           true,
         )}
@@ -711,7 +802,7 @@ export function ReviewWorkspace({
           nextTitle={after === undefined ? null : plainProse(after.title)}
           onComment={() => { if (!dives.current?.comment()) commentOnWhole(scroller.current); }}
           onLearn={() => {
-            if (dives.current?.start()) return;
+            if (dives.current?.start(true)) return;
             const summary = scroller.current?.querySelector("[data-item-summary]");
             if (summary) {
               summary.scrollIntoView({ block: "nearest" });
@@ -729,22 +820,30 @@ export function ReviewWorkspace({
     );
   }
 
-  function citeSource(path: string, line?: number, revision?: string, origin?: ItemId | null) {
+  function citeSource(path: string, line?: number, revision?: string, origin?: ItemId | null, context = "Learn") {
     const stale = revision && (view?.git.kind !== "ok" || view.git.tipSha !== revision);
-    showView(sourceLink(path, view?.files.some((file) => file.path === path) ? origin ?? null : null, stale ? undefined : line));
-    if (stale) showNotice({ title: "Showing the current file", detail: "The citation is from " + revision.slice(0, 8) + ". Check the original excerpt in Learn." });
+    showView(sourceLink(path, view?.files.some((file) => file.path === path) ? origin ?? null : null, stale ? undefined : line, revision));
+    if (stale) showNotice({ title: "Showing the current file", detail: "The citation is from " + revision.slice(0, 8) + ". Check the original excerpt in " + context + "." });
   }
   return (
     <LearnIntegration.Provider value={{
       memory,
       related: windowControls?.reviews?.filter(r => r.id !== reviewId).map(({ id, title }) => ({ id, title })),
+      onSession: key => setStatus({ kind: "session", key }),
       onRelated: (id, learn) => windowControls?.onReview(id, { page: { kind: "overview" }, learn }),
       onSource: ({ about, origin }) => {
         if (about.kind === "review") return onPage({ kind: "overview" });
         go(about.item);
-        if (about.kind === "diff") citeSource(about.diff.file, about.diff.lines?.from, origin.tip ?? undefined, about.item);
+        if (about.kind === "diff") citeSource(about.diff.file, about.diff.lines?.side === "after" ? about.diff.lines.from : undefined, origin.tip ?? undefined, about.item);
       },
-      onFile: (path, line, revision) => citeSource(path, line, revision, itemId),
+      onFile: (path, line, revision, from) => {
+        if (from) {
+          const margin = keepAnswer(from);
+          const chain = margin && shown?.chains.find(c => String(c.n) === margin);
+          if (chain) openChain(itemId, chain.n);
+        }
+        citeSource(path, line, revision, itemId, from ? "Messages" : "Learn");
+      },
     }}>
     <ReadingContext.Provider value={reading}>
       {sidebar(panel)}
@@ -763,7 +862,7 @@ export function ReviewWorkspace({
               verify={view && <VerifyTrigger review={view} onOpen={setVerifying} />}
               onBack={onBack}
               onNext={goNext}
-              rounds={view === null ? null : <RoundsControls review={view} act={act} onChain={openChain} api={api} onRefresh={refreshView} />}
+              rounds={view === null ? null : <RoundsControls review={view} act={act} onChain={openChain} onActivity={(target) => setStatus(target ?? "activity")} api={api} onRefresh={refreshView} />}
             />
           </TopBar>
         }
@@ -792,13 +891,17 @@ export function ReviewWorkspace({
               onDiffPrefs={(diff) => savePrefs({ diff })}
               onItem={go}
               onChain={(item, n) => { if (maximised) maximise(false); openChain(item, n); }}
-              onApproveItem={(item, expected) => act({ kind: "approve", item, expected })}
+              onApproveItem={async (item, expected) => {
+                // send shows a specific error on refusal. Cancelling the question dialog is a normal exit.
+                await send({ kind: "approve", item, expected });
+              }}
+              onConflict={() => { refreshView(); refreshItem(); }}
               onSaved={() => { setViewTurn((v) => v + 1); setItemTurn((i) => i + 1); }}
             />
           )}
         </div>
       </SidebarInset>
-      <DecisionCheck {...decision} inspect={(item, path) => {
+      <DecisionCheck {...decision} conversation={(item, n) => { if (maximised) maximise(false); openChain(item, n); }} inspect={(item, path) => {
         if (item !== itemId) go(item);
         if (path) {
           const file = view?.files.find((f) => f.path === path || f.from === path);
@@ -808,8 +911,9 @@ export function ReviewWorkspace({
       {writerSettings && view?.agentSetup && <WriterSettings key={reviewId} api={api} view={view} setup={view.agentSetup}
         close={() => setWriterSettings(false)} refresh={refreshView} />}
       {view && verifying && <Verify api={api} review={view} initial={verifying} route={shown?.content.route}
-        onClose={() => setVerifying(null)} onRefresh={refreshView} onVisit={(b) => {
-          if (b.chain) openChain(b.item ?? null, b.chain);
+        onClose={() => setVerifying(null)} onRefresh={refreshView} onFinished={clearReceipt} onVisit={(b) => {
+          if (b.chain && view.itemChains.find(c => c.n === b.chain)?.gone) onPage({ kind: "comments", filter: "all", at: b.chain });
+          else if (b.chain) openChain(b.item ?? null, b.chain);
           else if (b.target?.kind === "agent") setWriterSettings(true);
           else if (b.target) setStatus(b.target);
           else if (b.code === "thread_open" || b.code === "work_open" || b.code === "round_open") {
@@ -825,11 +929,24 @@ export function ReviewWorkspace({
       {!!learn && view && <ResumeLearning key={learn} n={learn} api={api} review={view} refresh={refreshView} onItem={go} dismiss={() => setLearn(undefined)} />}
       {status && view && <ReviewStatus
         api={api}
+        revisit={status === "revisit"}
+        noteHost={view.privateRuntime || view.ownership === "peer" ? { review: view, api, tell, refresh: refreshItem, showNotice } : undefined}
+        onOrigin={({ about, seen }) => {
+          go(about.item);
+          if (about.kind === "diff") {
+            const after = about.diff.lines?.side === "after" && seen?.tip ? about.diff.lines.from : undefined;
+            citeSource(about.diff.file, after, seen?.tip, about.item, "your note");
+          } else if (about.kind === "section") {
+            const fold = FOLD_SECTIONS.find(id => id === about.section);
+            if (fold && !prefs.folds.includes(fold)) setFold(fold, true);
+            openPassage(about);
+          }
+        }}
         onChangeAgent={view.agentSetup ? () => setWriterSettings(true) : undefined}
         initialTab={status === "activity" || typeof status === "object" ? "activity" : "status"}
         initialTarget={typeof status === "object" ? status : undefined}
         onRefresh={refreshView}
-        onChain={openChain}
+        onChain={(item, n, seq) => { if (maximised) maximise(false); openChain(item, n, seq); }}
         onLearn={setLearn}
         onVerify={setVerifying}
         review={view}

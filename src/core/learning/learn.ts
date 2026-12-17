@@ -13,7 +13,7 @@
 import { SETTLED_REFUSAL, WORDS_MAX, type TipReading } from "../dives";
 import { fingerprint, type Git } from "../git";
 import { CLOSED_BEFORE_START, Lanes, unfinished } from "../lanes";
-import { roundAtRest } from "../machines";
+import { QUIET_POLLS, roundAtRest } from "../machines";
 import type { ProjectRow, Store } from "../store";
 import {
   DIVE_QUOTE_MAX,
@@ -179,7 +179,7 @@ export class Learn {
   /** A document as its dialog draws it, or null when the review has none by that number. `tip` null leaves `stale` unknown. */
   view(review: ReviewSummary, n: LearnN, tip: TipReading | null): LearnView | null {
     const row = this.#row(review.id, n);
-    return row === null ? null : this.#viewOf(review, row, tip);
+    return row === null ? null : this.#viewOf(review, row, tip, true);
   }
 
   /** Every document of a review, by number, to reopen or to link from the words it began with. */
@@ -187,9 +187,10 @@ export class Learn {
     return this.#rows(review.id).map((row) => this.#viewOf(review, row, tip));
   }
 
-  #viewOf(review: ReviewSummary, row: Row, tip: TipReading | null): LearnView {
+  #viewOf(review: ReviewSummary, row: Row, tip: TipReading | null, includePrevious = false): LearnView {
     const revisions = this.#revisions(review.id, row.n);
     const current = revisions.find((revision) => revision.n === row.current) ?? null;
+    const previous = includePrevious && current?.parent != null ? revisions.find(r => r.n === current.parent) : undefined;
     const blobs = tip?.tipBlobs ?? null;
     return {
       n: row.n,
@@ -202,6 +203,7 @@ export class Learn {
         return blocked ? { ...question, state: { kind: "blocked", thread: state.thread } } : question;
       }),
       current,
+      ...(previous && { previous }),
       revisions: revisions.map(({ document: _document, blobs: _blobs, ...revision }) => revision),
       canUndo: current !== null && current.parent !== null,
       // Words copied from a dive whose code had already moved name no commit, so they are behind until they are rebuilt.
@@ -236,6 +238,7 @@ export class Learn {
     const tip = await this.#host.tip(review, project).catch(() => null);
     const at = this.#atTip(project, tip);
     const seeded = landed === null ? null : await fromDive(landed.content, at);
+    if (this.#host.closed()) return fail("unavailable", "Review Assistant is closing.");
     const gone = noItem();
     if (gone !== null) return gone;
     // A dive written against other code than the tip's can't say it was read at this commit.
@@ -339,10 +342,11 @@ export class Learn {
   }
 
   #found(id: ReviewId, n: LearnN): { readonly review: ReviewSummary; readonly project: ProjectRow; readonly row: Row } | null {
+    if (this.#host.closed()) return null;
     const review = this.#store.review(id);
     const project = review === null ? null : this.#store.project(review.projectId);
     const row = this.#row(id, n);
-    return review === null || project === null || row === null || this.#host.closed() ? null : { review, project, row };
+    return review === null || project === null || row === null ? null : { review, project, row };
   }
 
   #subject(id: ReviewId, { source: { about, origin } }: Row, source: Source): Subject {
@@ -372,11 +376,14 @@ export class Learn {
       const found = this.#found(id, n);
       if (found === null) return;
       const { review, project, row } = found;
-      const source = await this.#source(id, project, row, await this.#host.tip(review, project), null, null);
+      const tip = await this.#host.tip(review, project);
+      if (this.#host.closed()) return;
+      const source = await this.#source(id, project, row, tip, null, null);
       if (!source.ok) return set({ kind: "failed", error: source.error.message });
       if (this.#found(id, n)?.row.suggestions.kind !== "working") return;
       const message = suggestPrompt(this.#subject(id, row, source.data));
       const started = await startReadOnly(this.#host.sessions, this.#host.start, review, project, "suggest", source.data, { title: titled("suggested questions"), message, learn: n });
+      if (this.#host.closed()) return;
       if (started.kind === "failed") return set({ kind: "failed", error: started.error });
       set({ kind: "working", thread: started.thread });
       this.#reads({ review: id, n, question: SUGGESTING, thread: started.thread });
@@ -416,6 +423,7 @@ export class Learn {
       this.#setQuestion(id, n, question.n, { state: { kind: "working", thread: null, since }, base: row.current });
       this.#host.changed(id);
       const tip = await this.#host.tip(review, project);
+      if (this.#host.closed()) return;
       const revision = this.#revision(id, n, row.current);
       const source = await this.#source(id, project, row, tip, revision, question);
       if (this.#host.closed()) return;
@@ -563,7 +571,12 @@ export class Learn {
     const at = commit === undefined
       ? this.#atTip(project, await this.#host.tip(found.review, project))
       : await this.#host.git.blobs(project.repoPath, commit).then((blobs) => this.#codeAt(project, commit, blobs), () => null);
-    if (at === null) return this.#fail(job, NOT_CHECKED);
+    if (this.#host.closed()) return;
+    if (at === null) {
+      // Git may be busy for a moment. The answer is paid for, so it is read again at the next polls before it is given up.
+      const reading = this.#watch.reading(this.#watched(job).key);
+      return reading?.kind === "ok" && reading.idlePolls < QUIET_POLLS ? undefined : this.#fail(job, NOT_CHECKED);
+    }
 
     const revising = base !== null && question.kind === "ask";
     const parsed = revising ? readEdits(output) : readWritten(output);
@@ -571,11 +584,10 @@ export class Learn {
     const drafts: { readonly draft: Draft; readonly pointer: string }[] =
       "edits" in parsed.data ? parsed.data.edits.map((edit, i) => ({ draft: edit.with, pointer: `/edits/${i}/with` })) : parsed.data.passages.map((draft, i) => ({ draft, pointer: `/passages/${i}` }));
     const cited = await Promise.all(drafts.map(({ draft, pointer }) => cite(draft, at, pointer)));
+    if (this.#host.closed()) return;
     const issues = cited.flatMap((one) => one.issues);
     if (issues.length > 0) return this.#refuse(job, question, { output, issues });
     const words = drafts.map(({ draft }, i) => ({ heading: draft.heading, text: draft.text, aside: draft.aside, citations: cited[i]!.citations }));
-    if (this.#host.closed()) return;
-
     const { data } = parsed;
     const error = this.#store.transaction((): string | null => {
       const row = this.#row(id, n);

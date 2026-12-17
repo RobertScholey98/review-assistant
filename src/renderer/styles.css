@@ -350,6 +350,7 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
 /* The words a dive was started from stay painted while its chat is open, a comment's while its box is, and a chain's while its card has the focus, in the tint a selected row has. */
 ::highlight(dive),
 ::highlight(comment),
+::highlight(note),
 ::highlight(chain) {
   background-color: var(--selected);
 }

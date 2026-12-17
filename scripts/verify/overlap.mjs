@@ -147,9 +147,89 @@ try {
   if (!(await page.locator('[data-item-row="stalled-jobs"]').isVisible()))
     await click("[data-chapter-label],[data-path-group-label]");
   await click('[data-item-row="stalled-jobs"]');
+  await wait('[data-item-page="stalled-jobs"] h1');
+  await wait("[data-item-coverage]");
+  check("Before deciding, the reader sees exactly which part of the shared file this item covers",
+    (await page.locator("[data-item-coverage]").innerText()).trim(), "This item covers 1 of 2 changes.");
+  await page.locator("[data-page-scroll]").focus();
+  await page.keyboard.press("a");
+  await wait('[data-item-page="attempt-window"] h1');
+  await wait("[data-toast-action]");
+  check("The keyboard approval names the affected coverage and offers undo",
+    [await approvals(), (await coverage(target)).selection, (await page.locator("[data-toast-action]").innerText()),
+      await page.getByText("1 of 2 changes approved in the linked file.", { exact: true }).isVisible()],
+    [["approved", "none"], [0], "Undo", true]);
+  await shot("keyboard", "After advancing, Undo identifies the previous item and the single credited change");
+  await click("[data-toast-action]");
+  await wait('[data-item-page="stalled-jobs"] h1');
+  check("Undo returns to the item and withdraws only its new coverage",
+    [await approvals(), (await coverage(target)).selection], [["none", "none"], []]);
   await click("[data-guide-pin]");
   await click("[data-diff-open]");
   await wait('[data-approve-block="1"]');
+  // Open a second window at the exact same revision. Delay only its outbound click,
+  // leaving all reads, invalidations and writes on the real server.
+  const button = (block, pressed) => '[data-approve-block="' + block + '"][aria-pressed="' + pressed + '"]';
+  await click(button(0, false));
+  await wait(button(0, true));
+  const second = await browser.newPage({ viewport: { width: 1440, height: 920 }, reducedMotion: "reduce", colorScheme: "light" });
+  second.setDefaultTimeout(7000);
+  second.on("pageerror", e => errors.push(e.name));
+  await second.goto(app.url);
+  await second.locator('[data-review-card="' + id + '"] [data-card-open]').click();
+  await second.locator("[data-review-panel-head]").first().waitFor();
+  if (!await second.locator(button(0, true)).isVisible()) {
+    await second.locator("[data-sidebar-tab=files]").click();
+    await second.locator('[data-tree-file="queue.ts"]').click();
+  }
+  const workspace = "/v1/ui/reviews/" + id + "/workspace";
+  async function concurrent(selector, advance) {
+    let started;
+    const unlock = Promise.withResolvers();
+    const route = async request => {
+      const write = request.request();
+      if (write.method() === "POST" && write.postDataJSON()?.kind === "file") {
+        started = write.postDataJSON();
+        await unlock.promise;
+      }
+      await request.continue();
+    };
+    await second.route("**" + workspace, route);
+    const response = second.waitForResponse(r => new URL(r.url()).pathname === workspace &&
+      r.request().method() === "POST" && r.request().postDataJSON()?.kind === "file");
+    try {
+      await second.locator(selector).first().click();
+      await eventually(() => started !== undefined);
+      await advance(started);
+    } finally {
+      unlock.resolve();
+    }
+    const result = await response;
+    await second.unroute("**" + workspace, route);
+    return result;
+  }
+  const undo = await concurrent(button(0, true), async sent => {
+    check("An undo names the observed block and prior checks", [sent.block, sent.previous, sent.value], [0, [0], []]);
+    await click(button(1, false));
+    await wait(button(1, true));
+    await eventually(async () => (await coverage(target)).approved);
+  });
+  check("An independent block change can finish after another window approves the file", undo.ok(), true);
+  await second.locator(button(1, true)).waitFor();
+  await second.locator(button(0, false)).waitFor();
+  await wait(button(0, false));
+  check("Undo preserves the other window's decision", (await coverage(target)).selection, [1]);
+  await shot("windows", "An undo in a second window left the independently reviewed block approved");
+  const staleFile = await concurrent("[data-approve-file][aria-pressed=false]", async sent => {
+    check("The file action names its observed selection", [sent.previous, sent.value], [[1], "all"]);
+    await click(button(1, true));
+    await wait(button(1, false));
+    await eventually(async () => !(await coverage(target)).covered);
+  });
+  check("An out-of-date whole-file click is refused", (await staleFile.json()).error?.code, "invalid_action");
+  await second.locator(button(1, false)).waitFor();
+  check("The stale approval changes neither the file nor either behaviour", [(await coverage(target)).selection, await approvals()], [[], ["none", "none"]]);
+  await second.close();
   const expand = async () => {
     if (!(await page.locator('[data-block-item="attempt-window"]').isVisible()))
       await click('[data-block="0"] button[aria-expanded=false]');
@@ -171,11 +251,38 @@ try {
   await wait("[data-decision-check]");
   check("The open question is shown before approval", (await page.locator("[data-decision-check]").innerText()).includes("Should notifications"), true);
   await shot("question", "Approval from a shared change still brings the writer’s question to the reviewer");
+  await page.keyboard.press("Escape");
+  await page.locator("[data-decision-check]").waitFor({ state: "hidden" });
+  check("Deferring a writer question leaves the file and item alone without a save error",
+    [await approvals(), (await coverage(target)).selection, await page.getByText(/save that decision/i).count()],
+    [["none", "none"], [], 0]);
+  await click('[data-approve-item="attempt-window"]');
   await click("[data-confirm-approval]");
   await eventually(async () => (await approvals())[1] === "approved");
   await wait('[data-approve-block="0"][aria-pressed=true]');
   check("Approval through the annotation leaves its neighbour open", await approvals(), ["none", "approved"]);
   check("Only the shared block is covered", (await coverage(target)).selection, [0]);
+  const oneClick = async () => {
+    const first = (await view()).items[0];
+    const result = await client.act(id, { kind: "approve", item: first.id, expected: first.decisionToken, advance: true });
+    assert.equal(result.justApproved?.item, first.id);
+    return { kind: "unapprove", ...result.justApproved, restore: true };
+  };
+  await client.act(id, await oneClick());
+  check("Undo keeps coverage credited to the neighbouring item",
+    [await approvals(), (await coverage(target)).selection], [["none", "approved"], [0]]);
+  const delayed = await oneClick();
+  await wait(button(1, false));
+  await click(button(1, false));
+  await wait(button(1, true));
+  await assert.rejects(() => client.act(id, delayed), /invalid_action/);
+  check("Quick undo will not overwrite a later decision on the file",
+    [await approvals(), (await coverage(target)).approved], [["approved", "approved"], true]);
+  const both = await view();
+  await client.act(id, { kind: "unapprove", item: both.items[0].id, expected: both.items[0].decisionToken });
+  await click(button(1, true));
+  await wait(button(1, false));
+  await eventually(async () => (await coverage(target)).covered === 1);
   await expand();
   await shot("second", "The second behaviour was approved at the shared change. The first remains open.");
   await click('[data-approve-item="stalled-jobs"]');
@@ -209,6 +316,13 @@ try {
     await idle();
     const summary = await page.locator("[data-viewer-body]").innerText();
     check(name + " has inspectable code or a reason", summary.trim().length > 0, true);
+    if (binary || kind === "renamed") {
+      const oid = git(repo, "rev-parse", "HEAD:" + name).trim();
+      const after = await page.locator('[data-file-object="after"]').innerText();
+      check(name + " shows the exact committed object and size", after.includes(oid) && after.includes(binary ? "6 bytes" : "bytes"), true);
+      const from = await page.locator('[data-file-object="before"]').innerText();
+      check(name + " shows the right old path or missing side", binary ? from.includes("New file") : from.includes("old.md") && from.includes(oid), true);
+    }
     await shot(key, "An explicit file decision is available for " + name + " (" + key + ")");
     await click("[data-approve-file]");
     await wait("[data-approve-file][aria-pressed=true]");

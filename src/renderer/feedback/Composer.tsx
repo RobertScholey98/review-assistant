@@ -1,8 +1,8 @@
-import { LockKeyhole } from "lucide-react";
 import { useContext, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/segmented";
 import { LearnIntegration } from "../learning/integration";
+import { providerName } from "../progress/labels";
 import { routeWords } from "../../core/learning/intent";
 import type { Access } from "../../core/learning/types";
 import type { ChainView, ReviewView } from "../../core/types";
@@ -30,27 +30,32 @@ export function CommentActions({ review, access, select, text, conversation, sen
   const change = route.kind === "change";
   const pending = review.rounds.open.length > 0;
   const disabled = sending || !text.trim();
-  const hint = peer ? "Private investigation only. You can preview feedback before copying it."
-    : access === "read-only" ? "Read-only. No changes will be requested."
-    : change ? (conversation
-      ? "The agent making the fix will see this request, its source and all earlier messages here, including private answers. Notes and Learn stay private."
-      : pending ? "Add this change to the pending requests." : "Send now starts work. Add to pending saves the request for later.") +
-      (pending ? " Use Send changes to send all pending requests." : "")
-    : !text.trim() ? "Questions stay read-only. Unclear requests get a clarification."
-    : route.kind === "clarify" ? "The assistant will ask what you mean before any change is requested." : "Read-only answer · No code changes";
+  const writer = review.agent?.access === "write" ? "Full access" : review.agent?.access === "read-only" ? "Read-only" : review.agent ? "Ask first" : "Access unknown";
+  const provider = review.agent ? providerName(review.agent.provider) : "";
+  const hint = change ? "Change request · " + writer
+    : peer ? "Private · Read-only"
+    : access === "read-only" ? "Read-only · No code changes"
+    : !text.trim() ? ""
+    : route.kind === "clarify" ? "Read-only · Clarify before requesting changes" : "Read-only · Answer only";
+  const history = conversation && text.trim() && (change
+    ? "The writer can read earlier messages and private answers."
+    : "Includes earlier messages in this conversation.");
   return (
-    <div className="grid min-w-0 gap-2" data-private-comment={peer ? "read-only" : access} data-route={route.kind}>
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        {peer ? <span className="flex items-center gap-1.5 text-xs text-fg-muted"><LockKeyhole className="size-3.5" />Read-only</span> :
-          <div inert={sending} className="min-w-0 max-w-full"><Segmented<Access> fit="content" aria-label="Comment access" itemData="comment-access" options={choices} value={access} onValueChange={select} /></div>}
-        <div className="ml-auto flex flex-wrap justify-end gap-1.5">
-          {change && <Button size="xs" aria-describedby={id} aria-keyshortcuts="Control+Enter Meta+Enter" disabled={disabled} onClick={() => send({ access, now: false })} data-add-pending>Add to pending</Button>}
-          <Button size="xs" variant="accent" aria-describedby={id} aria-keyshortcuts={change ? undefined : "Control+Enter Meta+Enter"} disabled={disabled || (change && pending)} onClick={() => send({ access, now: change })} data-send-now>
-            {sending ? "Sending…" : "Send now"}
+    <div className="grid min-w-0 gap-1.5" data-private-comment={peer ? "read-only" : access} data-route={route.kind}>
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+        {!peer && <div inert={sending} className="min-w-0 max-w-full overflow-x-auto">
+          <Segmented<Access> fit="content" aria-label="Comment access" itemData="comment-access" options={choices} value={access} onValueChange={select} />
+        </div>}
+        <div className="ml-auto flex flex-wrap justify-end gap-1">
+          {change && <Button size="xs" variant={pending ? "accent" : "outline"} aria-describedby={id} aria-keyshortcuts="Control+Enter Meta+Enter" disabled={disabled} onClick={() => send({ access, now: false })} data-add-pending>Add to pending</Button>}
+          <Button size="xs" variant={change && pending ? "ghost" : "accent"} aria-describedby={id} aria-keyshortcuts={change ? undefined : "Control+Enter Meta+Enter"} disabled={disabled || (change && pending)} onClick={() => send({ access, now: change })} data-send-now>
+            {sending ? "Sending…" : route.kind === "clarify" && text.trim() ? "Clarify" : "Send now"}
           </Button>
         </div>
       </div>
-      <p id={id} role="status" className="text-xs text-fg-muted wrap-anywhere" data-comment-hint>{hint}</p>
+      <p id={id} role="status" className="text-xs text-fg-muted wrap-anywhere empty:hidden" data-comment-hint>
+        {hint && [provider, hint, history].filter(Boolean).join(" · ")}
+      </p>
     </div>
   );
 }

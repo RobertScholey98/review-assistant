@@ -9,14 +9,18 @@ import type { ChainN, ItemView, ReviewView } from "../core/types";
 import { plainLabel } from "./navigation/copy";
 import { NoteDialog } from "./feedback/Promotion";
 import type { Context as NoteHost } from "./feedback/conversation";
+import { useBusy } from "./hooks";
 import { ReminderBar } from "./Reminder";
 import { useReading } from "./readingState";
 import type { Act } from "./Threads";
 
-function Action({ label, text, shortcut, onClick, pressed, children }: { label: string; text: string; shortcut?: string; onClick: () => void; pressed?: boolean; children: ReactNode }) {
+function Action({ label, text, shortcut, onClick, pressed, children, ...attrs }: {
+  label: string; text: string; shortcut?: string; onClick: () => void; pressed?: boolean; children: ReactNode;
+  disabled?: boolean; "data-item-note"?: boolean; "data-learn-new"?: boolean;
+}) {
   return (
     <Hint label={label} shortcut={shortcut} side="top">
-      <Button variant="ghost" size="xs" onClick={onClick} aria-label={label} aria-keyshortcuts={shortcut} aria-pressed={pressed} data-reading-action>
+      <Button variant="ghost" size="xs" onClick={onClick} aria-label={label} aria-keyshortcuts={shortcut} aria-pressed={pressed} data-reading-action {...attrs}>
         {children}<span>{text}</span>
       </Button>
     </Hint>
@@ -38,9 +42,13 @@ export function VerdictBar({ review, noteHost, item, act, onPrevious, onNext, ch
   column: Pick<ComponentProps<"div">, "className" | "style">;
 }) {
   const approved = item.approval.state === "approved";
+  const revisit = review.privateRuntime && item.approval.state === "stale";
+  const approveLabel = revisit ? "Approve again" : "Approve item";
   const settled = review.review.settledAt !== null;
   const ApprovalHint = settled ? BlockedHint : Hint;
-  const { notes, parked, save } = useReading();
+  const { notes, parked, ready, save } = useReading();
+  const privateTools = review.privateRuntime || review.ownership === "peer";
+  const [deciding, decide] = useBusy();
   const [draft, setDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const held = parked.has(item.id);
@@ -66,25 +74,29 @@ export function VerdictBar({ review, noteHost, item, act, onPrevious, onNext, ch
             <Action text={held ? "Unpark" : "Park"} label={held ? "Unpark" : "Park for later"} onClick={() => void save({ kind: "park", item: item.id, value: !held })} pressed={held}>
               {held ? <BookmarkCheck className="text-warning" /> : <Bookmark />}
             </Action>
-            <Action text="Note" label="Private note" onClick={() => setDraft(note ?? "")} pressed={!!note}><StickyNote /></Action>
+            <Action text="Note" label="Private note" disabled={!ready} data-item-note onClick={() => setDraft(note ?? "")} pressed={!!note}><StickyNote /></Action>
             {!settled && <>
-              <Action text="Learn" label="Learn from a selection" shortcut="D" onClick={onLearn}><GraduationCap /></Action>
+              <Action text="Learn" label={privateTools ? "Learn about this item or a selection" : "Learn from a selection"} shortcut="D" onClick={onLearn} data-learn-new><GraduationCap /></Action>
               <Action text="Comment" label="Comment" shortcut="C" onClick={onComment}><MessageSquare /></Action>
             </>}
           </div>
           <div className="ml-auto flex min-w-0 items-center gap-2" data-verdict-decisions>
-            <ApprovalHint side="top" label={settled ? "This review is settled. Bring it back to change your verdict." : approved ? "Take back approval" : "Approve this item and stay here"} data-verdict-settled={settled || undefined}>
-              <Button variant="outline" aria-label={approved ? "Undo approval" : "Approve item"} aria-pressed={approved} disabled={settled}
-                onClick={() => void act({ kind: approved ? "unapprove" : "approve", item: item.id, expected: item.decisionToken })}
+            <ApprovalHint side="top" label={settled ? "This review is settled. Bring it back to change your verdict." : approved ? "Reopen this item and keep the code decisions" : revisit ? "Review the current revision before approving" : "Approve this item and stay here"} data-verdict-settled={settled || undefined}>
+              <Button variant="outline" aria-label={approved ? "Undo approval" : approveLabel} data-approve-again={revisit || undefined} aria-pressed={approved} disabled={settled} aria-busy={deciding || undefined}
+                onKeyDown={event => { if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault(); }}
+                onClick={event => {
+                  if (deciding || event.detail > 1) return;
+                  void decide(() => act({ kind: approved ? "unapprove" : "approve", item: item.id, expected: item.decisionToken }));
+                }}
                 {...(approved ? { "data-approved": "" } : { "data-approve": "" })}>
                 <Check aria-hidden />
-                {approved ? "Approved" : "Approve item"}
+                {approved ? "Approved" : approveLabel}
               </Button>
             </ApprovalHint>
             <Hint label={nextHint} side="top" shortcut="J">
-              <Button className="min-w-0 shrink" variant="accent" onClick={onNext} aria-keyshortcuts="J" data-next>
+              <Button className="min-w-0 shrink" variant="accent" onClick={onNext} aria-keyshortcuts="J" aria-description="Continue without approving" data-next>
                 <span className="line-clamp-2 min-w-0 wrap-anywhere" data-next-title>
-                  {checkpoint ? checkpointLabel : "Next"}{destination && " · " + destination}
+                  <span className="font-semibold">{checkpoint ? checkpointLabel : "Next"}</span>{destination && " · " + destination}
                 </span>
                 <ArrowRight aria-hidden />
               </Button>

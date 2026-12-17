@@ -38,7 +38,7 @@ function literal(value: unknown): string | null {
   return (nodes(value.quasis)[0]?.value as { cooked?: string } | undefined)?.cooked ?? null;
 }
 
-function plugins(path: string): ParserPlugin[] {
+export function sourcePlugins(path: string): ParserPlugin[] {
   if (/\.(?:tsx|vue|svelte)$/.test(path)) return ["typescript", "jsx", "decorators"];
   if (/ts$/.test(path)) return ["typescript", "decorators"];
   return ["flow", "jsx", "decorators"];
@@ -69,7 +69,7 @@ export function parseModule(path: string, source: string): Module | null {
   let body: Node[];
   try {
     const parsed = parse(/\.(?:vue|svelte)$/.test(path) ? scripts(source) : source, {
-      sourceType: "unambiguous", plugins: plugins(path), errorRecovery: true, attachComment: false,
+      sourceType: "unambiguous", plugins: sourcePlugins(path), errorRecovery: true, attachComment: false,
       allowReturnOutsideFunction: true, allowAwaitOutsideFunction: true, allowUndeclaredExports: true,
     });
     body = nodes(parsed.program.body);

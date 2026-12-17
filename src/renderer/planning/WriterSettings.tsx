@@ -50,9 +50,9 @@ export function WriterSettings({ api, view, setup, close, refresh }: Props) {
           </Callout>}
           <DialogDescription>
             {retry && !retry.blocked ? "Restart with the original instructions and comparison. " : ""}
-            These settings apply to new sessions in this review. Previous sessions stay in Activity.
+            New questions and fixes use this choice. When you send a follow-up, the selected provider receives earlier messages in that conversation. Previous sessions stay in Activity.
           </DialogDescription>
-          <WriterFields scope="review" agent={agent} ownership={ownership} defaults={opened.agent}
+          <WriterFields api={api} scope="review" agent={agent} ownership={ownership} defaults={opened.agent}
             choose={next => { setError(""); choose(next); }} />
           {invalid && <p role="alert" className="text-sm text-danger">Enter a model name, such as {writer(agent.provider).model}.</p>}
           {(stale || setup.blocked || error) && <Callout tone="danger" role="alert" heading="Check before saving">

@@ -1,5 +1,18 @@
 import type { ChainN, FileChange, FileDiff, ItemId } from "../types";
 
+/** Revisit the exact evidence in an item decision, independently of later file decisions. */
+export type ItemChanges = {
+  since: string;
+  head: string;
+  baseChanged: boolean;
+  /** The recorded path identifies the decision, even if Git now knows the file by another name. */
+  files: readonly { path: string; change: FileChange }[];
+  /** The item itself may have been rewritten to cover different files. */
+  introduced: readonly string[];
+  excluded: readonly string[];
+  unavailable?: true;
+};
+
 export type HistoryQuery = {
   path: string;
   /** Older checkpoint to compare from. Only a recorded decision or the comparison base is accepted. */
@@ -38,6 +51,9 @@ export type ChangeHistory = {
   from: string;
   to: string;
   selected?: string;
+  /** Commits on the tip outside the selected commit's history, newest first.
+   * Only paths shared with that commit are included. Dependency checks can also refuse disjoint changes. */
+  subsequent?: readonly { sha: string; subject: string; overlap: readonly string[] }[];
   reverse: boolean;
   files: readonly FileChange[];
   diff: FileDiff | null;
@@ -74,4 +90,15 @@ export type ImpactScan = {
   impacts: readonly Impact[];
   /** Also says why nothing was found when part of the scan couldn't be done. Empty for a complete scan. */
   notes: readonly string[];
+};
+
+/** A symbol imported by the open file, with a checked local definition when one is available. */
+export type ImportName = { local: string; imported: string; from: string; line: number };
+export type ImportLocation = { path: string; line: number; via: string[] };
+type LocatedImport = { target: ImportLocation; reason?: never } | { target?: never; reason: string };
+export type ImportIndex = {
+  path: string;
+  revision: string;
+  imports: (ImportName & LocatedImport)[];
+  limited: boolean;
 };

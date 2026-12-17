@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { Tabs } from "@/components/ui/tabs";
 import { progressLabel } from "./labels";
+import { testLabel } from "../verification/status";
 import { Prose } from "../page";
 import { useReading } from "../readingState";
 import { useJournal, type Progress } from "./Changes";
@@ -14,7 +15,7 @@ import { Activity } from "./Activity";
 import type { StatusProps, Tab } from "../ReviewStatus";
 
 export default function ReviewProgress({ review, checkpoint, next, onClose, onItem, onFile, onComments, onOverview,
-  api, initialTab, initialTarget, onRefresh, onVerify, onChain, onLearn, onChangeAgent }: StatusProps) {
+  api, initialTab, initialTarget, onRefresh, onVerify, onChain, onLearn, onChangeAgent, noteHost, onOrigin, revisit }: StatusProps) {
   const [tab, setTab] = useState<Tab>(initialTab ?? "status");
   const [target, setTarget] = useState<Target | undefined>(initialTarget);
   const [turn, reload] = useState(0);
@@ -35,16 +36,16 @@ export default function ReviewProgress({ review, checkpoint, next, onClose, onIt
     changeAgent: onChangeAgent && (() => visit(onChangeAgent)),
     item: (id) => visit(() => onItem(id)),
     file: (path) => visit(() => onFile(path)),
-    chain: (n) => visit(() => {
+    chain: (n, seq) => visit(() => {
       const origin = review.itemChains.find((chain) => chain.n === n);
       if (!onChain || origin?.gone) return onComments("all", n);
-      if (origin && origin.anchor.kind !== "review") return onChain(origin.anchor.item, n);
-      if (review.chains.some((chain) => chain.n === n)) return onChain(null, n);
+      if (origin && origin.anchor.kind !== "review") return onChain(origin.anchor.item, n, seq);
+      if (review.chains.some((chain) => chain.n === n)) return onChain(null, n, seq);
       onComments("all", n);
     }),
     activity: (nextTarget) => { setTarget(nextTarget); setTab("activity"); },
   };
-  const tests = review.tests?.filter((t) => t.offered) ?? [];
+  const tests = review.tests?.filter((t) => t.offered || t.required || t.failure) ?? [];
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent className="@container" size={compact ? "form" : "page"} data-review-status data-status-tab={tab} data-no-dive>
@@ -55,7 +56,7 @@ export default function ReviewProgress({ review, checkpoint, next, onClose, onIt
         </DialogHeader>
         {tab === "activity" ? <>
           <DialogDescription className="sr-only">Sessions, requests and changes for {progressLabel(review, review.review.title)}</DialogDescription>
-          <Activity progress={p} selected={target} turn={turn} />
+          <Activity progress={p} selected={target} turn={turn} refreshView={onRefresh} />
         </> : <DialogBody className="min-w-0 flex-1 content-start">
           <div className="mx-auto grid w-full max-w-sheet min-w-0 gap-4 wrap-anywhere">
             <div className="grid min-w-0 gap-1">
@@ -78,7 +79,8 @@ export default function ReviewProgress({ review, checkpoint, next, onClose, onIt
               <ReviewWork progress={p} />
               <FileStatus progress={p} />
             </>}
-            <ReadingList progress={p} items={items} />
+            <ReadingList progress={p} items={items} noteHost={noteHost} revisit={revisit}
+              onOrigin={onOrigin && (note => visit(() => onOrigin(note)))} />
             {!compact && verify && <section className="grid gap-1 border-t border-border pt-3">
               <h3 className="font-semibold">Verification</h3>
               <Button variant="ghost" size="choice" onClick={() => verify("application")}>
@@ -87,8 +89,9 @@ export default function ReviewProgress({ review, checkpoint, next, onClose, onIt
               <Button variant="ghost" size="choice" onClick={() => verify("tests")}>
                 <span className="min-w-0 flex-1 wrap-anywhere">
                   {!tests.length && "Tests · Check available commands"}
-                  {tests.map((t) => <span className="block" key={t.plan}>{t.plan}{t.required && " · Required"} · {t.run?.outcome.replaceAll("_", " ") ?? "Not run"}
-                    {!!t.stale.length && " · Out of date"}</span>)}
+                  {tests.map((t) => <span className="block" key={t.plan}>{t.plan}{t.required && " · Required"} · {testLabel(t)}
+                    {t.run && <> · <code>{t.run.revision.head.slice(0, 8)}</code></>}
+                    {t.failure && t.failure.run !== t.run?.id && " · Earlier failure unresolved"}</span>)}
                 </span><ArrowRight aria-hidden />
               </Button>
             </section>}

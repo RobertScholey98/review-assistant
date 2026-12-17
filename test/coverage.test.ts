@@ -3,6 +3,7 @@ import { chmodSync, symlinkSync, unlinkSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, onTestFinished } from "vitest";
 import { Coverage, decisionToken } from "../src/core/coverage";
+import { locateEvidence } from "../src/core/evidence";
 import { DECISION_SCHEMA, DecisionHistory } from "../src/core/decisions/history";
 import { openSource, commitSource } from "../src/core/decisions/editor";
 import { fileIdentity, mapChanges, verifiedBlocks, type Comparison } from "../src/core/decisions/ranges";
@@ -47,6 +48,87 @@ function fixture() {
 }
 
 describe("evidence-backed coverage", () => {
+  it("uses the full comparison for citations only when the reconstructed Git blob matches exactly", async () => {
+    const { repo, history, text } = fixture();
+    const noEnd = "no-ending.ts";
+    const dos = "dos.ts";
+    const bodies = [text, "\n// λ\nvalue()\n\nend()", "// λ\r\ndos()\r\n"];
+    repo.write(noEnd, bodies[1]!);
+    repo.write(dos, bodies[2]!);
+    repo.commit("additional callers");
+    const live = await read(repo);
+    const files = [path, noEnd, dos];
+    const excerpts = files.map((file, index) => ({
+      file, before: null, after: ["changed 3", "value()", "dos()"][index]!, caption: "",
+    }));
+    const git = new Git();
+    const fallback: string[] = [];
+    git.text = (repo, blob) => {
+      fallback.push(blob);
+      return reader.text(repo, blob);
+    };
+    const coverage = new Coverage(git, history);
+    const locations = () => locateEvidence({ files, tests: [], excerpts }, live.git.tipSha, live.tipBlobs,
+      (blob, path) => coverage.citedSource(repo.root, live, path, blob));
+    const cold = await locations();
+    expect(cold.lines).toEqual([7, 3, 2]);
+    expect(fallback.splice(0)).toHaveLength(3);
+    for (const file of live.files) await coverage.proof(repo.root, live, file);
+    expect(await locations()).toEqual(cold);
+    // Normalised diff rows cannot restore CRLF exactly.
+    expect(fallback.splice(0)).toEqual([live.tipBlobs.get(dos)]);
+    const earlier = live.baseBlobs.get(path)!;
+    expect(await coverage.citedSource(repo.root, live, path, earlier)).toBe(text.replaceAll("changed", "field"));
+    expect(fallback.splice(0)).toEqual([earlier]);
+    // A truncated diff can make a repeated quote look unique. Always return
+    // the committed text even if the incomplete hunk looks plausible.
+    const partial = new Coverage(git, history);
+    git.diff = async () => "@@ -1 +1 @@\n-field 3\n+changed 3\n";
+    await partial.proof(repo.root, live, live.files.find(f => f.path === path)!);
+    expect(await partial.citedSource(repo.root, live, path, live.tipBlobs.get(path)!)).toBe(text);
+    expect(fallback).toEqual([live.tipBlobs.get(path)]);
+  });
+
+  it("reuses evidence across a large migration while decisions, documents and individual blobs change", async () => {
+    const { history } = fixture();
+    const files = Array.from({ length: 1204 }, (_, i) => ({ ...file, path: "src/screen-" + i + ".ts" }));
+    const items = files.map(({ path }) => ({
+      row: { id: path as ItemId, revision: 1, hash: path },
+      content: { title: path, summary: "", files: [path], excerpts: [{ file: path, before: "old", after: "new", caption: path }] },
+    }));
+    const git = { kind: "ok", baseSha: "from", mergeBase: "from", tipSha: "to" } as const;
+    const tipBlobs = new Map(files.map(f => [f.path, "b" + f.path]));
+    const live = { git, files, baseBlobs: new Map(files.map(f => [f.path, "a" + f.path])), tipBlobs };
+    const reads: string[] = [];
+    const reader = new Git();
+    reader.diffBatch = async () => new Map();
+    reader.diff = async (_root, _from, _to, path) => {
+      reads.push(path);
+      if (tipBlobs.get(path) === "unavailable") throw Error("read failed");
+      return "@@ -1 +1 @@\n-old\n+" + (tipBlobs.get(path) === "changed" ? "moved" : "new") + "\n";
+    };
+    const coverage = new Coverage(reader, history);
+    const readAll = () => coverage.files("demo", review, live, items, []);
+    const first = files[0]!;
+    expect([...(await readAll()).values()].every(f => f.total === 1 && !f.unmapped)).toBe(true);
+    expect(reads.splice(0)).toHaveLength(files.length);
+    expect((await readAll()).get(first.path)?.gaps).toEqual([]);
+    expect(reads).toHaveLength(0);
+    const proof = await coverage.proof("demo", live, first);
+    history.record(review, git, "now", coverage.manual(proof, "all")!);
+    items[0]!.row.hash = "different";
+    items[0]!.content.excerpts[0]!.after = "unrelated";
+    expect((await readAll()).get(first.path)).toMatchObject({ approved: true, unmapped: true, gaps: [0] });
+    tipBlobs.set(first.path, "changed");
+    expect((await readAll()).get(first.path)).toMatchObject({ approved: false, changed: true, covered: 0 });
+    const other = files[1]!.path;
+    tipBlobs.set(other, "unavailable");
+    expect((await readAll()).get(other)?.total).toBeNull();
+    expect((await readAll()).get(other)?.total).toBeNull();
+    expect(reads.filter(p => p === other)).toHaveLength(2);
+    expect(reads.every(p => p === other || p === first.path)).toBe(true);
+  });
+
   it("unions overlapping excerpts once, preserves a gap and keeps behaviour decisions independent of file undo", async () => {
     const { repo, history, coverage } = fixture();
     const live = await read(repo);
@@ -65,6 +147,10 @@ describe("evidence-backed coverage", () => {
       for (const f of files) history.record(review, live.git, entry.row.id, f);
     }
     expect(await check()).toMatchObject({ gaps: [4], covered: 4, total: 5, selection: [0, 1, 2, 3], approved: false });
+    expect((await check())?.matches).toEqual([{ item: "first", blocks: [0, 1] }, { item: "second", blocks: [1, 2, 3] }]);
+    const relabelled = items.map(entry => ({ ...entry, row: { ...entry.row, id: (entry.row.id + "-new") as ItemId } }));
+    expect((await coverage.files(repo.root, review, live, relabelled, [])).get(path)?.matches?.map(m => m.item))
+      .toEqual(["first-new", "second-new"]);
     const annotations = coverage.annotations(proof, live, items, new Map());
     expect(annotations.filter((a) => a.block === 1).map((a) => a.item)).toEqual(["first", "second"]);
     history.record(review, live.git, "whole", coverage.manual(proof, "all")!);

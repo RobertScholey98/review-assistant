@@ -6,7 +6,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { basename, dirname, resolve } from "node:path";
-import { COMMENT_TRAILER, REF_PATTERN, type FileChange, type FileStatus, type GitState, type RepoInfo, type TrailedCommit } from "./types";
+import { COMMENT_TRAILER, REF_PATTERN, type FileChange, type FileObject, type FileStatus, type GitState, type RepoInfo, type TrailedCommit } from "./types";
 
 const TIMEOUT_MS = 30_000;
 const MAX_BUFFER = 256 * 1024 * 1024;
@@ -14,14 +14,25 @@ const CACHE_MAX = 96;
 /** The largest file a snippet is checked against. */
 const TEXT_MAX_BYTES = 1024 * 1024;
 
+/** Fast path for a citation when we have already loaded a full diff. Diff rows
+ * lose line endings, so verify the candidate against the Git object itself. */
+export function exactBlobText(blob: string, candidate: string): string | null {
+  if ((blob.length !== 40 && blob.length !== 64) || candidate.includes("\0")) return null;
+  const bytes = Buffer.byteLength(candidate);
+  if (bytes > TEXT_MAX_BYTES) return null;
+  const oid = createHash(blob.length === 64 ? "sha256" : "sha1")
+    .update("blob " + bytes + "\0").update(candidate).digest("hex");
+  return oid === blob ? candidate : null;
+}
+
 type Run = { readonly code: number | null; readonly stdout: string; readonly stderr: string };
 
-function run(cwd: string, args: readonly string[]): Promise<Run> {
+function run(cwd: string, args: readonly string[], maxBuffer = MAX_BUFFER): Promise<Run> {
   return new Promise((done) => {
     execFile(
       "git",
       ["-c", "core.quotepath=off", ...args],
-      { cwd, timeout: TIMEOUT_MS, maxBuffer: MAX_BUFFER, windowsHide: true, encoding: "utf8", env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" } },
+      { cwd, timeout: TIMEOUT_MS, maxBuffer, windowsHide: true, encoding: "utf8", env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" } },
       (error, stdout, stderr) => {
         if (error === null) return done({ code: 0, stdout, stderr });
         const code = typeof (error as { code?: unknown }).code === "number" ? ((error as { code: number }).code) : null;
@@ -145,10 +156,37 @@ export class Git {
   readonly #mergeBases = new Cache<Promise<string | null>>();
   readonly #trailed = new Cache<Promise<readonly TrailedCommit[]>>();
   readonly #changes = new Cache<Promise<readonly FileChange[]>>();
-  readonly #blobs = new Cache<Promise<ReadonlyMap<string, string>>>();
+  readonly #trees = new Cache<Promise<{ blobs: ReadonlyMap<string, string>; special: ReadonlySet<string> }>>();
   readonly #ahead = new Cache<Promise<number>>();
   readonly #diffs = new Cache<Promise<string | null>>();
   readonly #texts = new Cache<Promise<string | null>>();
+  readonly #comparisonCommits = new Cache<Promise<ReadonlySet<string>>>();
+  readonly #messages = new Cache<Promise<string>>();
+
+  /** Match all the writer's citations against one comparison, including commits before the tip. */
+  comparisonCommits(repo: string, from: string, to: string): Promise<ReadonlySet<string>> {
+    return memo(this.#comparisonCommits, JSON.stringify([repo, from, to]), async () => {
+      const out = await run(repo, ["rev-list", `${from}..${to}`, "--"], 4 * 1024 * 1024);
+      if (out.code !== 0) throw new Error("Could not read the commits in this comparison.");
+      return new Set(out.stdout.split(/\r?\n/).filter(Boolean));
+    });
+  }
+
+  /** Never resolve a writer's reference as a Git expression or let it read outside this comparison. */
+  async reasonSource(repo: string, git: GitState, sha: string) {
+    if (git.kind !== "ok") return null;
+    try {
+      if (!(await this.comparisonCommits(repo, git.mergeBase, git.tipSha)).has(sha)) return null;
+      const message = await memo(this.#messages, JSON.stringify([repo, sha]), async () => {
+        const out = await run(repo, ["log", "-1", "--no-show-signature", "--no-notes", "--format=%B", sha, "--"], 1024 * 1024);
+        if (out.code !== 0) throw new Error("Could not read the commit message.");
+        return out.stdout.trim().slice(0, 4097);
+      });
+      return { sha, message: message.slice(0, 4096), truncated: message.length > 4096 };
+    } catch {
+      return null;
+    }
+  }
 
   /** The repo a folder is in, or null when it isn't in one. A worktree's folder answers with its repo's main checkout. */
   async repoOf(path: string): Promise<Repo | null> {
@@ -263,20 +301,67 @@ export class Git {
     });
   }
 
+  /** Prime a group of ordinary text comparisons. Fall back to the individual reader for
+   * quoted paths, renames, mode changes, large responses and anything Git can't confirm.
+   * A line of source always has a context/add/delete prefix, even if it looks like a header. */
+  async diffBatch(
+    repo: string, from: string, to: string, files: readonly FileChange[],
+    before: ReadonlyMap<string, string>, after: ReadonlyMap<string, string>,
+  ): Promise<Map<string, string>> {
+    const texts = new Map<string, string>();
+    const paths = files.filter(f => !f.from && !f.binary && f.oldMode === undefined && f.newMode === undefined
+      && !/[\x00-\x1f\x7f"\\]/.test(f.path)).map(f => f.path);
+    if (paths.length < 2) return texts;
+    const out = await run(repo, ["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv",
+      "--no-renames", "--full-index", "--src-prefix=a/", "--dst-prefix=b/", "--unified=" + MAX_BUFFER,
+      from, to, "--", ...paths], 8 * 1024 * 1024);
+    if (out.code !== 0) return texts;
+    const headers = new Map(paths.map(p => ["diff --git a/" + p + " b/" + p, p]));
+    const same = (raw: string, oid: string | undefined) => oid === undefined ? /^0+$/.test(raw) : raw === oid;
+    for (const patch of out.stdout.split(/(?<=\n)(?=diff --git )/)) {
+      const header = patch.slice(0, patch.indexOf("\n"));
+      const path = headers.get(header);
+      if (path === undefined) continue;
+      const index = /\nindex ([a-f0-9]+)\.\.([a-f0-9]+)(?: \d+)?\n/.exec(patch);
+      if (!index || !same(index[1]!, before.get(path)) || !same(index[2]!, after.get(path))) continue;
+      if (patch.includes("\n@@ ")) texts.set(path, patch);
+    }
+    return texts;
+  }
+
+  /** Inspect a committed file without materialising a binary, following a symlink or reading the checkout. */
+  async fileObject(repo: string, commit: string, path: string): Promise<FileObject | null> {
+    const out = await run(repo, ["--literal-pathspecs", "ls-tree", "-z", "--long", commit, "--", path]);
+    if (out.code !== 0) throw new Error(firstLine(out.stderr) || "git ls-tree failed");
+    const row = /^([0-7]+) (blob|tree|commit) ([0-9a-f]+) +(-|\d+)\t([\s\S]*)\0$/.exec(out.stdout);
+    if (!out.stdout || row?.[2] === "tree") return null;
+    if (!row || row[5] !== path) throw new Error("Couldn't verify the committed file.");
+    return { mode: row[1]!, oid: row[3]!, bytes: row[4] === "-" ? null : Number(row[4]) };
+  }
+
   /** Every file at a commit and its blob, which is what a fingerprint is made from. */
-  blobs(repo: string, commit: string): Promise<ReadonlyMap<string, string>> {
+  async blobs(repo: string, commit: string): Promise<ReadonlyMap<string, string>> {
+    return (await this.tree(repo, commit)).blobs;
+  }
+
+  /** Preserve links and submodules for coverage, but never treat their values as source files. */
+  tree(repo: string, commit: string) {
     const key = `${repo}\0${commit}`;
-    return memo(this.#blobs, key, async () => {
+    return memo(this.#trees, key, async () => {
       const out = await run(repo, ["ls-tree", "-r", "-z", commit]);
       if (out.code !== 0) throw new Error(firstLine(out.stderr) || "git ls-tree failed");
-      const map = new Map<string, string>();
+      const blobs = new Map<string, string>();
+      const special = new Set<string>();
       for (const record of out.stdout.split("\0")) {
         const tab = record.indexOf("\t");
         if (tab < 0) continue;
-        const sha = record.slice(0, tab).split(" ")[2];
-        if (sha !== undefined) map.set(record.slice(tab + 1), sha);
+        const [mode, , sha] = record.slice(0, tab).split(" ");
+        if (sha === undefined) continue;
+        const path = record.slice(tab + 1);
+        blobs.set(path, sha);
+        if (mode !== "100644" && mode !== "100755") special.add(path);
       }
-      return map;
+      return { blobs, special };
     });
   }
 

@@ -1,5 +1,5 @@
-import { ChevronRight, FileDiff, GitCommitHorizontal, List } from "lucide-react";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { ArrowUpRight, ChevronRight, FileDiff, GitCommitHorizontal, List } from "lucide-react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -15,12 +15,14 @@ import type { Api } from "./api";
 import { aboutWhole, chainSection, type PageShift } from "./chainPage";
 import { ChainLayer, CommentsFoot, type ChainHandle } from "./Chains";
 import { DiveLayer, SectionDives, type DiveHandle } from "./Dives";
+import { LibraryButton, SourceLinks } from "./learning/Learning";
 import { Evidence } from "./Evidence";
+import { suiteEvidence } from "./document/verification";
 import { rationale } from "./document/content";
 import type { Notice } from "./notice";
 import type { ReviewMemory } from "./navigation/storage";
 import { Explainers, Revision } from "./planning/Guide";
-import { HistoryButton } from "./history/History";
+import { HistoryButton, HistoryDialog } from "./history/History";
 import "./planning/evidence.css";
 import { AddedSections, Diagram, History, Ruling } from "./AddedSections";
 import { NeedsYou, type NeedsHandle } from "./NeedsYou";
@@ -86,6 +88,25 @@ function ItemTools({ api, review, item, showNotice, onAllDiffs }: { api: Api; re
       )}
     </span>
   );
+}
+
+function CommitReason({ item }: { item: ItemView }) {
+  const sha = item.content.whyCommit;
+  if (!sha) return null;
+  const source = item.reasonSource;
+  if (source?.sha !== sha) return <p className="mt-1 text-sm text-fg-muted" data-no-dive data-reason-unavailable>
+    Commit <bdi className="font-mono">{sha.slice(0, 12)}</bdi> couldn’t be verified in the current comparison.
+  </p>;
+  return <details className="mt-1 max-w-measure text-sm text-fg-muted" data-no-dive data-reason-commit={sha}>
+    <summary className="w-fit cursor-pointer rounded-sm py-1 hover:underline focus-visible:outline-2 focus-visible:outline-ring">
+      Commit message · <bdi className="font-mono">{sha.slice(0, 12)}</bdi>
+    </summary>
+    <blockquote className="my-1 grid gap-2 border-l-2 border-border pl-3">
+      <p className="text-fg whitespace-pre-wrap wrap-anywhere">{source.message || "Empty commit message"}</p>
+      {source.truncated && <p>Only the start of this message is shown.</p>}
+      <bdi className="font-mono text-xs wrap-anywhere">{sha}</bdi>
+    </blockquote>
+  </details>;
 }
 
 function rulingTags(content: ItemContent<StoredImage>): { readonly label: string; readonly tone: Tone | "plain" }[] {
@@ -282,11 +303,13 @@ export function ItemPage({
   needs,
   memory,
   demo,
+  onTests,
   chatControls,
 }: {
   memory?: ReviewMemory;
   /** The host resolves routes against its running checkout and owns the live revision warning. */
   demo?: ReactNode;
+  onTests?: () => void;
   chatControls?: ReactNode;
   api: Api;
   review: ReviewView;
@@ -324,12 +347,15 @@ export function ItemPage({
   const c = item.content;
   const { base, tip } = review.review;
   const settled = review.review.settledAt !== null;
-  const page = pageOf(item, settled);
+  const page = useMemo(() => pageOf(item, settled), [item, settled]);
   const anchored = (id: string) => item.dives.some((d) => d.section === id) || item.chains.some((chain) => !aboutWhole(chain.anchor) && chainSection(chain.anchor) === id);
-  const why = rationale("whySource" in c ? c.whySource : undefined);
+  const why = rationale(c.whySource);
   const hasWhy = (!!page.why && page.why !== c.summary) || anchored("why");
   const summarySource = !hasWhy && page.why ? why.source : undefined;
-  const hasEvidence = page.evidence.parts.length > 0 || !!c.noEvidence || ["evidence", "files", "tests", "excerpts"].some(anchored);
+  const hasEvidence = review.privateRuntime || page.evidence.parts.length > 0 || !!c.noEvidence || ["evidence", "files", "tests", "excerpts"].some(anchored);
+  const missingEvidence = review.privateRuntime ? "No example, test or manual check was supplied for this item." : null;
+  const evidence = page.evidence.none && !c.noEvidence && (review.privateRuntime || page.evidence.files.length)
+    ? { ...page.evidence, none: missingEvidence } : page.evidence;
   const outline = page.outline.filter(({ target }) => {
     if (target === '[data-section="why"]') return hasWhy;
     if (target === '[data-section="evidence"]') return hasEvidence;
@@ -342,7 +368,6 @@ export function ItemPage({
     const evidence = outline.findIndex(e => e.target === '[data-section="evidence"]');
     if (question > evidence && evidence >= 0) outline.splice(evidence, 0, ...outline.splice(question, 1));
   }
-  const questions = <NeedsYou review={review} item={item} position={position} bar={bar} needs={needs} onChain={(n) => onChain(item.id, n)} />;
   const locations = review.git.kind === "ok" && item.locations?.revision === review.git.tipSha ? item.locations : null;
   const open = item.threads.filter((t) => isOpen(t.phase.kind));
   const closed = item.threads.filter((t) => !isOpen(t.phase.kind));
@@ -350,7 +375,23 @@ export function ItemPage({
   const changes = new Map(item.files.map((f) => [f.path, f.change]));
   const behind = item.freshness === "behind";
   const stale = item.approval.state === "stale";
-  const leadFile = review.files.find((f) => changes.get(f.path) && f.coverage?.changed)?.path
+  const scope = stale ? item.sinceApproval : undefined;
+  const affected = scope?.files[0];
+  const check = stale ? review.items.find(i => i.id === item.id)?.reviewCheck : undefined;
+  const [comparing, setComparing] = useState<string | null>(null);
+  const comparisonKey = scope && affected ? JSON.stringify([item.id, scope.since]) : null;
+  const compare = scope && affected ? (
+    <Hint label="See the changes since you approved this item" side="bottom">
+      <Button size="xs" variant="caution" data-warn data-status="stale" data-compare-item
+        onClick={() => setComparing(comparisonKey)}>
+        <FileDiff aria-hidden />Compare {scope.files.length === 1 ? "change" : scope.files.length + " changed files"}
+      </Button>
+    </Hint>
+  ) : null;
+  const questions = <NeedsYou review={review} item={item} position={position} bar={bar} needs={needs}
+    onChain={(n) => onChain(item.id, n)} changes={review.privateRuntime ? compare : null} />;
+  const leadFile = (affected && review.files.find(f => f.path === affected.change.path)?.path)
+    ?? review.files.find((f) => changes.get(f.path) && f.coverage?.changed)?.path
     ?? (page.evidence.open && changes.get(page.evidence.open) ? page.evidence.open : page.evidence.files.find((file) => file.change)?.path);
   const diffOn = (path: string) => viewer?.kind === "diff" && viewer.thread === null && viewer.path === path;
   const press = useKeepPressed(viewer !== null);
@@ -410,6 +451,12 @@ export function ItemPage({
       onComment={(from) => chains.current?.comment(from)}
     >
       <ChainLayer ref={chains} api={api} review={review} item={item} act={act} tell={tell} refresh={refresh} showNotice={showNotice} asked={chainAsked} onAsked={onChainAsked} onShow={(n) => onChain(item.id, n)} onShowWhole={(n) => onChain(null, n)} onItem={onItem} onShift={onShift} gone={page.gone}>
+        {scope && affected && comparing === comparisonKey && <HistoryDialog path={affected.path} scope={scope} api={api}
+          review={review.review.id} onClose={() => setComparing(null)} onSaved={refresh} onChain={n => {
+            const anchor = review.itemChains.find(c => c.n === n)?.anchor;
+            onChain(anchor && anchor.kind !== "review" ? anchor.item : null, n);
+          }} onReview={check?.tip === scope.head
+            ? () => void act({ kind: "approve", item: item.id }) : undefined} />}
         <div className="grid min-w-0">
           <div className="grid min-w-0 gap-6" data-item-blocks>
             <header className="grid min-w-0 gap-2" data-item-head>
@@ -431,32 +478,56 @@ export function ItemPage({
               <p className="max-w-measure text-what wrap-anywhere" data-item-summary>
                 <Prose text={c.summary} />
               </p>
+              {summarySource === "commit" && <CommitReason item={item} />}
+              {review.privateRuntime && page.why && !hasWhy && !summarySource && (
+                <p className="mt-1 text-xs text-fg-muted" data-no-dive data-no-why>
+                  Source of the explanation unknown
+                </p>
+              )}
               <SectionDives section="summary" />
+              <SourceLinks />
             </section>
 
             {(stale || behind) && (
               <Callout
                 tone="warning"
-                heading={stale ? "Changed since your approval" : "The code has changed"}
+                heading={scope && affected ? <span data-since-approval={scope.since}>
+                  {scope.files.length === 1 ? "1 file changed" : scope.files.length + " files changed"} since your approval at{" "}
+                  <span className="font-mono">{scope.since.slice(0, 9)}</span>
+                </span> : stale ? "Changed since your approval" : "The code has changed"}
                 data-banner={stale ? "stale" : "behind"}
                 actions={
                   <>
+                    {scope && affected && <Button size="xs" variant="accent" data-file-history onClick={() => setComparing(comparisonKey)}>
+                      <FileDiff aria-hidden />Changes since approval
+                    </Button>}
                     {leadFile && (
                       <Button onClick={(e) => {
                         press(e.currentTarget);
-                        onViewer({ kind: "diff", path: leadFile, thread: null, item: item.id });
+                        onViewer({ kind: "diff", path: leadFile, thread: null, item: changes.has(leadFile) ? item.id : null });
                       }} data-live-file={leadFile}>Open current file</Button>
                     )}
-                    {stale && leadFile && <HistoryButton label="Changes since approval" path={leadFile} api={api}
+                    {stale && !scope && leadFile && <HistoryButton label="File history" path={leadFile} api={api}
                       review={review.review.id} onSaved={refresh} />}
-                    {stale && <Button variant="ghost" size="xs" onClick={() => void act({ kind: "approve", item: item.id })} data-approve-again>
+                    {stale && !review.privateRuntime && <Button variant="ghost" size="xs" onClick={() => void act({ kind: "approve", item: item.id })} data-approve-again>
                       Approve again
                     </Button>}
                   </>
                 }
               >
+                {scope && (!affected || scope.baseChanged || scope.introduced.length > 0 || scope.excluded.length > 0) &&
+                <div className="grid gap-1 wrap-anywhere">
+                  {scope.unavailable ? <p>Git couldn’t read the revision you approved. Check the current files before deciding.</p>
+                    : !affected && <p>No code changes in the original files since <span className="font-mono">{scope.since.slice(0, 9)}</span>.</p>}
+                  {scope.baseChanged && <p>The comparison base also changed. Check the current comparison before deciding.</p>}
+                  {!!(scope.introduced.length || scope.excluded.length) && <details>
+                    <summary className="cursor-pointer">This item now covers different files</summary>
+                    {scope.introduced.map(path => <p key={path}>Now included · <bdi className="font-mono">{path}</bdi></p>)}
+                    {scope.excluded.map(path => <p key={path}>Previously included · <bdi className="font-mono">{path}</bdi></p>)}
+                  </details>}
+                </div>}
                 <p className="wrap-anywhere" data-banner={stale && behind ? "behind" : undefined}>
-                  {behind ? "This summary and its examples describe an earlier revision." : "Review the updated code before approving it again."}
+                  {behind ? "This summary and its examples describe an earlier revision." : "Check the current evidence before approving again."}
                 </p>
               </Callout>
             )}
@@ -489,8 +560,11 @@ export function ItemPage({
                 <h2 tabIndex={-1} data-section-heading className="flex items-center gap-1.5 rounded-sm text-sm font-semibold text-fg-muted outline-none focus-visible:ring-2 focus-visible:ring-ring">
                   {why.source === "commit" && <GitCommitHorizontal className="size-4" aria-hidden />}
                   {why.label}
+                  {review.privateRuntime && !why.source && page.why && <span data-no-dive className="font-normal">· Source unknown</span>}
                 </h2>
                 {page.why && <p className="max-w-measure text-lg/relaxed wrap-anywhere" data-item-why><Prose text={page.why} /></p>}
+                {why.source === "commit" && <CommitReason item={item} />}
+                {!page.why && <p data-no-dive data-no-why className="text-sm text-fg-muted">No rationale in this version.</p>}
                 <SectionDives section="why" />
               </section>
             )}
@@ -510,19 +584,29 @@ export function ItemPage({
                   memory={memory}
                   item={item.id}
                   introductoryText={anchored("excerpts") ? [] : [c.title, c.summary]}
+                  decisionToken={item.decisionToken}
                   revision={<>
-                    {review.privateRuntime && c.tests.length > 0 && <span>See Run for test results.</span>}
+                    {review.privateRuntime && item.freshness === "unknown" && <span>Item revision unknown</span>}
                     <Revision review={review} />
+                    {review.privateRuntime && c.tests.length > 0 && (
+                      <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 wrap-anywhere">
+                        <span data-suite-evidence>{suiteEvidence(review)}</span>
+                        {!settled && onTests && <button type="button" data-evidence-tests onClick={onTests}
+                          className="inline-flex items-center gap-1 rounded-sm font-medium text-accent outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+                          Tests <ArrowUpRight aria-hidden className="size-3" />
+                        </button>}
+                      </span>
+                    )}
                   </>}
                   links={locations ? {
                     available: locations.available,
                     line: (excerpt) => locations.lines[c.excerpts.indexOf(excerpt)] ?? null,
                     open: (path, from, line) => {
                       press(from);
-                      onViewer(sourceLink(path, changes.get(path) ? item.id : null, line));
+                      onViewer(sourceLink(path, changes.get(path) ? item.id : null, line, locations.revision));
                     },
                   } : undefined}
-                  evidence={c.noEvidence || !page.evidence.files.length ? page.evidence : { ...page.evidence, none: null }}
+                  evidence={evidence}
                   shotViewing={(index) => (viewer?.kind === "shot" && viewer.item === item.id && viewer.index === index ? viewer.side : null)}
                   onShot={openShot}
                   diffOn={diffOn}
@@ -561,11 +645,14 @@ export function ItemPage({
                     </Tag>
                   ))}
                 </div>}
-                <p className="text-xs text-fg-muted" data-item-written>
-                  {written}
-                  {item.revision.note !== null && item.revision.thread !== null ? ` · ${plainProse(item.revision.note)}` : ""}
-                  {earlier === null ? "" : ` · ${earlier}`}
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                  <p className="text-xs text-fg-muted" data-item-written>
+                    {written}
+                    {item.revision.note !== null && item.revision.thread !== null ? ` · ${plainProse(item.revision.note)}` : ""}
+                    {earlier === null ? "" : ` · ${earlier}`}
+                  </p>
+                  <LibraryButton />
+                </div>
               </div>
             </section>
 

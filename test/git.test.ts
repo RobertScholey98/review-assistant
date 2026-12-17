@@ -91,6 +91,28 @@ describe("Git", () => {
     expect(await git.diff(repo.root, from, to, "src/new-name.ts", "src/old-name.ts")).toBeNull();
   });
 
+  it("matches batched file evidence to exact paths and object ids, never to output order", async () => {
+    const repo = makeReviewedRepo();
+    const from = repo.sha("main");
+    repo.write("src/with space.ts", "diff --git a/src/app.ts b/src/app.ts\n@@ -1 +1 @@\n\n");
+    repo.write("src/with[1].ts", "a\r\ndiff --git a/legacy.txt b/legacy.txt");
+    repo.write("src/x", "literal\n");
+    const to = repo.commit("more changes");
+    const before = await git.blobs(repo.root, from);
+    const after = await git.blobs(repo.root, to);
+    const files = [...await git.changes(repo.root, from, to)].reverse();
+    const texts = await git.diffBatch(repo.root, from, to, files, before, after);
+    expect([...texts.keys()].sort()).toEqual(["legacy.txt", "src/added.ts", "src/app.ts", "src/with space.ts", "src/with[1].ts", "src/x"]);
+    for (const [path, text] of texts) {
+      const single = await git.diff(repo.root, from, to, path, null, true);
+      expect(text.slice(text.indexOf("@@ "))).toBe(single?.slice(single.indexOf("@@ ")));
+    }
+    const wrong = new Map(after).set("src/app.ts", "wrong");
+    const partial = await git.diffBatch(repo.root, from, to, files, before, wrong);
+    expect(partial.has("src/app.ts")).toBe(false);
+    expect(partial.size).toEqual(texts.size - 1);
+  });
+
   it("fingerprints an item's files by content, whatever order they are listed in", async () => {
     const [base, tip] = await Promise.all([git.blobs(repo.root, repo.sha("main")), git.blobs(repo.root, repo.sha("feature"))]);
     expect(tip.has("src/added.ts")).toBe(true);

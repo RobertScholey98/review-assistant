@@ -58,7 +58,9 @@ export function usePassages(memory: ReviewMemory, scroller: RefObject<HTMLDivEle
     // keyboard users a place to continue without taking focus from a draft,
     // a sidebar row, a restored comment or an open inspection.
     if (!pane.hasAttribute("tabindex")) pane.tabIndex = -1;
-    if (was !== key && document.activeElement === document.body && !document.querySelector("[role=dialog]")) {
+    // Letter navigation can leave focus on the old row, now off screen.
+    const oldRow = document.activeElement?.matches("[data-item-row]:not([aria-current])");
+    if (was !== key && (document.activeElement === document.body || oldRow) && !document.querySelector("[role=dialog]")) {
       pane.focus({ preventScroll: true });
     }
     const back = restored && restored !== used.current ? restored.top : undefined;
@@ -100,4 +102,37 @@ export function usePassages(memory: ReviewMemory, scroller: RefObject<HTMLDivEle
       stop();
     };
   }, [memory, scroller, key, location, ready, revision, restored, places]);
+}
+
+/** Opening the source pane can replace a margin conversation with a compact card.
+ * Restore the cited reply once the card is drawn, after the split page's saved scroll. */
+export function useAnswerPosition(scroller: RefObject<HTMLDivElement | null>, inspecting: boolean, opening: boolean) {
+  const pending = useRef<{ button: HTMLElement; reply?: string } | null>(null);
+  useLayoutEffect(() => {
+    const at = pending.current;
+    if (!at || !inspecting || opening) return;
+    const frame = requestAnimationFrame(() => {
+      pending.current = null;
+      let button: HTMLElement | undefined = at.button;
+      if (!button.isConnected) {
+        // Match by conversation, reply and address, even when several answers cite the same line.
+        const reply = Array.from(scroller.current?.querySelectorAll<HTMLElement>("[data-chain-seq]") ?? [])
+          .find(el => el.dataset.chainSeq === at.reply);
+        if (!reply) return;
+        const { answerLink, answerFile } = button.dataset;
+        button = Array.from(reply.querySelectorAll<HTMLElement>("[data-answer-link], [data-answer-file]"))
+          .find(el => el.dataset.answerLink === answerLink && el.dataset.answerFile === answerFile);
+        const details = button?.closest("details");
+        if (details) details.open = true;
+      }
+      button?.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [inspecting, opening, scroller]);
+
+  return (button: HTMLElement) => {
+    if (inspecting || !scroller.current?.contains(button)) return;
+    pending.current = { button, reply: button.closest<HTMLElement>("[data-chain-seq]")?.dataset.chainSeq };
+    if (button.closest("[data-chain-margin]")) return button.closest<HTMLElement>("[data-chain-card]")?.dataset.chainCard;
+  };
 }

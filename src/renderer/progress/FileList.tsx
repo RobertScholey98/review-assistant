@@ -8,16 +8,22 @@ const PAGE_SIZE = 20;
 export function FileList<T extends { readonly path: string }>({ rows, name, children }: {
   rows: readonly T[]; name: string; children: (row: T) => ReactNode;
 }) {
+  return <FilteredList rows={rows} name={name} label="path" threshold={PAGE_SIZE} match={(r, filter) => r.path.toLowerCase().includes(filter)}>{children}</FilteredList>;
+}
+
+export function FilteredList<T>({ rows, name, label, match, children, threshold = 1 }: {
+  rows: readonly T[]; name: string; label: string; threshold?: number; match: (row: T, filter: string) => boolean; children: (row: T) => ReactNode;
+}) {
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(0);
   const filter = query.trim().toLowerCase();
-  const results = filter ? rows.filter((r) => r.path.toLowerCase().includes(filter)) : rows;
+  const results = filter ? rows.filter((r) => match(r, filter)) : rows;
   const last = Math.max(0, Math.ceil(results.length / PAGE_SIZE) - 1);
   const current = Math.min(page, last);
   const start = current * PAGE_SIZE;
   return <div className="grid min-w-0 gap-1">
-    {(rows.length > PAGE_SIZE || query) && <div className="flex min-w-0 flex-wrap items-center gap-2 py-1">
-      <Input className="grow basis-path" type="search" placeholder="Filter by path" aria-label={"Filter " + name + " by path"} value={query}
+    {(rows.length > threshold || query) && <div className="flex min-w-0 flex-wrap items-center gap-2 py-1">
+      <Input className="grow basis-path" type="search" placeholder={"Filter by " + label} aria-label={"Filter " + name + " by " + label} value={query}
         onChange={(e) => { setQuery(e.target.value); setPage(0); }} />
       <span role="status" className="text-xs text-fg-muted tabular-nums">
         {results.length === 0 ? "No matches" : (start + 1) + "–" + Math.min(start + PAGE_SIZE, results.length) + " of " + results.length}

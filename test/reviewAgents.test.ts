@@ -10,6 +10,8 @@ const terra: AgentChoice = { provider: "codex", model: "gpt-6.1-terra", effort: 
 const sonnet: AgentChoice = { provider: "claudeAgent", model: "claude-sonnet-5-5", effort: "low", access: "ask" };
 class Bridge extends FakeBridge {
   readonly registersCheckout = true;
+  response = "The quantity changed from one to two.";
+  async final() { return { kind: "text" as const, text: this.response }; }
   attempts: StartInput[] = [];
   override async start(input: StartInput): Promise<StartResult> {
     this.attempts.push(input);
@@ -56,6 +58,59 @@ async function writer(ownership: "mine" | "peer" = "mine", agent = { ...terra, m
 }
 
 describe("review-specific provider recovery", () => {
+  it.each([
+    ["provider", sonnet],
+    ["model", { ...terra, model: "different-model" }],
+    ["effort", { ...terra, effort: "medium" as const }],
+  ] as const)("routes a follow-up after a %s change to a new reader and preserves each answer's session", async (_, next) => {
+    const { service, id, bridge, open } = await writer("mine", terra);
+    bridge.finish(bridge.started[0]!.thread);
+    const update = async () => {
+      await service.idle();
+      await service.pollAsks();
+      await service.pollRounds();
+      await service.idle();
+      return read(service.view(id));
+    };
+    await update();
+    const { chain } = await read(service.converse(id, { about: { kind: "review" }, text: "What changed?", access: "read-only" }));
+    await service.idle();
+    const first = bridge.started.at(-1)!;
+    bridge.finish(first.thread);
+    const answered = await update();
+    expect(answered.chains[0]?.entries.at(-1)?.text).toBe(bridge.response);
+    const prior = answered.sessions?.find(s => s.role === "question")!;
+    await read(service.changeAgent(id, { agent: next, token: answered.agentSetup!.token, retry: false }));
+    await service.idle();
+    expect([bridge.started.length, bridge.sent.length]).toEqual([2, 0]);
+    await read(service.converse(id, { chain, text: "Where is that set?", access: "read-only" }));
+    await service.idle();
+    expect([bridge.started.length, bridge.sent.length]).toEqual([3, 0]);
+    const second = bridge.started.at(-1)!;
+    expect(second.thread).not.toBe(first.thread);
+    expect(second.cwd).toBe(first.cwd);
+    expect(second.message).toContain(bridge.response);
+    expect(second.message).toContain("Where is that set?");
+    expect(bridge.attempts.at(-1)?.agent).toEqual({ ...next, access: "read-only" });
+    bridge.response = "In item.ts on line one.";
+    bridge.finish(second.thread);
+    const result = await update();
+    const current = result.sessions?.find(s => s.role === "question" && s.key !== prior.key)!;
+    expect(current.agent).toEqual({ ...next, access: "read-only" });
+    await service.close();
+    const reopened = open();
+    const saved = await read(reopened.view(id));
+    expect(saved.chains[0]?.ask?.sources).toMatchObject({ 2: { session: prior.key }, 4: { session: current.key } });
+    expect(saved.chains[0]?.entries.at(-1)?.text).toBe(bridge.response);
+    // Changing writer access alone must neither replace nor elevate a read-only session.
+    await read(reopened.changeAgent(id, { agent: { ...next, access: "write" }, token: saved.agentSetup!.token, retry: false }));
+    await read(reopened.converse(id, { chain, text: "What was the old value?", access: "read-only" }));
+    await reopened.idle();
+    expect(bridge.started).toHaveLength(3);
+    expect(bridge.sent[0]?.thread).toBe(second.thread);
+    expect((await read(reopened.view(id))).sessions?.find(s => s.key === current.key)?.agent?.access).toBe("read-only");
+  });
+
   it("surfaces a rejected writer and retries the exact request only once with a chosen replacement", async () => {
     const { service, id, bridge, view, token } = await writer();
     expect(view.attention?.some(a => a.id.startsWith("writer/"))).toBe(true);

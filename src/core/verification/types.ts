@@ -277,6 +277,9 @@ export type OpenWork = {
   readonly round?: RoundN;
 };
 
+/** A writer can hold this particular checkout for a different review. */
+export type CheckoutHold = OpenWork & { readonly otherReview?: ReviewId };
+
 export type Readiness = { readonly ready: boolean; readonly blockers: readonly Blocker[] };
 
 // ---- links into the running application ----
@@ -295,6 +298,7 @@ export type DraftSuggestion =
 /** A current decision and a private clipboard draft, never an instruction to publish or merge. */
 export type Completion = {
   readonly readiness: Readiness;
+  readonly testHold?: CheckoutHold;
   readonly verification: VerificationView | null;
   readonly head: string | null;
   readonly ownership: "mine" | "peer";

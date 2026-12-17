@@ -50,6 +50,14 @@ try {
   await click("[data-diff-open]");
   await find("[data-full-file] [data-row]").waitFor();
   await find('[data-sidebar-state="collapsed"]').waitFor();
+  // Escape dismisses an overlay first, leaving the open file and its decisions alone.
+  for (const [button, panel] of [["[data-notifications]", "[data-notification-list]"], ["[data-status-open]", "[data-review-status]"]]) {
+    await click(button);
+    await find(panel).waitFor();
+    await page.keyboard.press("Escape");
+    await find(panel).waitFor({state: "hidden"});
+    assert.ok(await find("[data-full-file]").isVisible());
+  }
   assert.match(await find("[data-block-purpose]").innerText(), /Light: five tokens/);
   await shot("split");
   await click("[data-approve-block]");
@@ -78,8 +86,13 @@ try {
   await find('[data-full-file]').waitFor();
   await click("[data-guide-pin]");
   await find('[data-sidebar-state="collapsed"]').waitFor();
+  const toggle = find("[data-topbar] [data-sidebar=trigger]");
+  assert.ok(await toggle.evaluate((node) => document.activeElement === node));
+  await toggle.hover();
+  await find("[data-topbar] [data-sidebar=trigger][data-popup-open]").waitFor();
   await page.keyboard.press("Escape");
   await find('[data-sidebar-state="expanded"]').waitFor();
+  assert.equal(await find("[data-viewer]").count(), 0);
   await open();
   await find('[aria-label="Unpark"]').waitFor();
   await click('button[aria-label="Private note"]');

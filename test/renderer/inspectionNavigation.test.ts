@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ItemId, ReviewView, ThreadN } from "../../src/core/types";
+import { sourceLink } from "../../src/renderer/sourceLink";
 import { DIFF_CAP } from "../../src/renderer/diff";
 import { comparison, initialLocation, inspectionWindow } from "../../src/renderer/inspection/model";
 import { findLine, sourceLines } from "../../src/renderer/inspection/source";
@@ -42,6 +43,17 @@ describe("source tab history", () => {
     const again = openTab(cited, { ...file("a"), focusLine: 43, focusRequest: 2 });
     expect(shownTab(again)).toEqual({ ...a, focusLine: 43, focusRequest: 2 });
     expect(again.codeBack).toEqual(cited.codeBack);
+  });
+
+  it("keeps a citation tied to the reviewed commit through pinning, resuming and retargeting", () => {
+    const head = "a".repeat(40);
+    const cited = sourceLink("a", null, 4, head);
+    const restored = readTabs(JSON.parse(JSON.stringify(openTab(open, cited))));
+    expect(shownTab(restored)).toMatchObject({ ...a, focusLine: 4, focusRevision: head });
+    const next = openTab(restored, sourceLink("a", null, 23, "b".repeat(64)));
+    expect(shownTab(readTabs(next))).toMatchObject({ ...a, focusLine: 23, focusRevision: "b".repeat(64) });
+    expect(shownTab(openTab(next, sourceLink("a", null)))).not.toHaveProperty("focusRevision", head);
+    expect(shownTab(readTabs({ open: [{ ...cited, focusRevision: "HEAD" }], active: 0 }))).not.toHaveProperty("focusLine");
   });
 
   it("retains explicitly requested shared files through resumption, but prunes missing ordinary diffs", () => {

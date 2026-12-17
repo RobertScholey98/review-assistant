@@ -53,7 +53,7 @@ it("finishes a review only with the suites it requires now, and ties the receipt
     await run("test");
     const view = read(await service.view(review));
     for (const { id, decisionToken } of view.items) read(await service.act(review, { kind: "approve", item: id, expected: decisionToken }));
-    for (const file of view.files) read(await service.mark(review, { kind: "file", path: file.path, fingerprint: file.fingerprint!, value: "all" }));
+    for (const file of read(await service.view(review)).files) read(await service.mark(review, { kind: "file", path: file.path, fingerprint: file.fingerprint!, previous: file.coverage!.selection, value: "all" }));
     expect((await verify()).readiness).toEqual({ ready: true, blockers: [] });
 
     await verify({ kind: "require_tests", plan: "test:unit", required: true });
@@ -62,6 +62,28 @@ it("finishes a review only with the suites it requires now, and ties the receipt
     expect(await tests()).toEqual([]);
 
     const both = (await verify()).token!;
+    // Even without a first edit, another review's writer owns this checkout.
+    // It must be impossible to certify it or start a test in the gap before the edit.
+    const other = read(await service.createReview({
+      path: repo.root, title: "Another look", base: "main", tip: "feature", instructions: "Inspect the constant.",
+    }));
+    await service.idle();
+    expect(bridge.started).toHaveLength(2);
+    const held = await verify();
+    expect(held.readiness).toMatchObject({ ready: false, blockers: [{ code: "work_open" }] });
+    expect(held.token).toBeNull();
+    expect(held).toMatchObject({ testHold: { title: expect.stringContaining("Another review") } });
+    expect((await service.finish(review, both)).ok).toBe(false);
+    const primary = held.verification!.plans.find(p => p.id === "test")!;
+    expect(await service.verify(review, { kind: "run_tests", plan: "test", token: primary.token! })).toMatchObject({ ok: false });
+    const own = read(await service.verify(other.review));
+    expect(own).toMatchObject({ testHold: { target: { kind: "session" } } });
+    const writer = bridge.started.at(-1)!.thread;
+    bridge.finish(writer);
+    await service.pollAsks();
+    await service.idle();
+    expect((await verify()).token).toEqual(both);
+
     const one = (await verify({ kind: "require_tests", plan: "test:unit", required: false })).token!;
     expect(one).not.toBe(both);
     expect(await service.finish(review, both)).toMatchObject({ ok: false });

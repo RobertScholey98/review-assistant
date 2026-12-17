@@ -7,6 +7,8 @@ declare const brand: unique symbol;
 export type Brand<T, B extends string> = T & { readonly [brand]: B };
 
 export type ReviewId = Brand<string, "ReviewId">;
+/** Desktop close request. The renderer can register local writes to finish before closing. */
+export const PREPARE_CLOSE = "review:prepare-close";
 /** Review Assistant's own id for a repo, `p_` and 12 hex digits of the hash of its main `.git` path. */
 export type ProjectId = Brand<string, "ProjectId">;
 export type ThreadId = Brand<string, "ThreadId">;
@@ -257,6 +259,8 @@ export type ItemContent<I> = {
   readonly why: string | null;
   /** Origin of the reason given in why. Do not infer this from a routing flag or ruling. */
   readonly whySource?: "commit" | "reviewer" | "handoff" | "pull-request" | "linked-work" | "inference" | "unknown";
+  /** Optional full id of the commit whose message supplies the reason. */
+  readonly whyCommit?: string;
   /** How the item got to where it is, when that isn't obvious from the change. */
   readonly history: string | null;
   readonly quotes: readonly Quote[];
@@ -475,6 +479,10 @@ export type StatusResult = { readonly kind: "ok"; readonly status: ThreadStatus 
  */
 /** Bounded, read-only snapshot of a private session. The renderer never receives server credentials. */
 export type ReviewSession = {
+  /** Recent local responses, newest first. These records cannot be used as controls. */
+  readonly controls?: readonly import("./bridge/session").ControlReceipt[];
+  /** Last confirmed state, independent of whether this process can reach the runtime. */
+  readonly last?: import("./bridge/record").SessionLast;
   /** Opaque handle, scoped to this review. */
   key: string;
   title: string;
@@ -497,6 +505,7 @@ export type SessionActivity = {
 };
 
 export interface AgentBridge {
+  models?(options?: { start?: boolean }): Promise<import("./bridge/models").ModelCatalog>;
   defaultAgent?(): AgentChoice;
   /** The last assistant response for precisely the idle run read from this thread. */
   final?: import("./learning/types").PrivateSessions["final"];
@@ -569,7 +578,12 @@ export type WorkspaceMark =
   | { kind: "read"; item: ItemId; value: boolean }
   | { kind: "park"; item: ItemId; value: boolean; reminder?: Reminder }
   | { kind: "note"; item: ItemId; value: string; notes?: readonly PrivateNote[]; previous?: string }
-  | { kind: "file"; path: string; fingerprint: string; value: "all" | number[] };
+  | {
+      kind: "file"; path: string; fingerprint: string; value: "all" | number[];
+      /** On writes, compare the selection actually displayed. A block write only owns that block. */
+      previous?: "all" | readonly number[];
+      block?: number;
+    };
 
 export type ChangeAnnotation = {
   /** A prior explanation matched the original side but the replacement has changed. */
@@ -587,6 +601,8 @@ export type ChangeAnnotation = {
 
 /** Gaps are unmapped changes, independent of the user's own block and file decisions. */
 export type FileCoverage = {
+  /** The exact blocks each behaviour can credit. Different behaviours may share a block. */
+  readonly matches?: readonly { readonly item: ItemId; readonly blocks: readonly number[] }[];
   /** A separate decision for path and permission changes, made by approving the file. */
   readonly metadata?: readonly string[];
   readonly total: number | null;
@@ -600,7 +616,12 @@ export type FileCoverage = {
   readonly reviewedAt?: string;
   readonly selection: "all" | readonly number[];
 };
+export type FileObject = { readonly oid: string; readonly bytes: number | null; readonly mode: string };
 export type FileDiff = {
+  /** Exact tip used to render the review diff. Branch labels can move during a fetch. */
+  readonly revision?: string;
+  /** Committed tree entries for a non-text comparison. A missing side is an addition or deletion. */
+  readonly objects?: { readonly before: FileObject | null; readonly after: FileObject | null };
   readonly metadata?: readonly string[];
   /** An unchanged source from this revision. There is no approval or editing authority. */
   readonly plain?: { text: string; revision: string };
@@ -955,6 +976,10 @@ export type ChainView = {
     readonly link: string | null;
     readonly problem?: string;
     readonly answers?: Readonly<Record<string, readonly number[]>>;
+    readonly clarification?: { readonly question: number; readonly reply: number };
+    readonly clarifying?: readonly number[];
+    /** Replies that actually asked the reviewer to decide, including settled ones. */
+    readonly clarificationReplies?: readonly number[];
     readonly sources?: Readonly<Record<string, import("./learning/types").Delivered>>;
   } | null;
   readonly origin?: import("./learning/types").Origin;
@@ -1139,6 +1164,8 @@ export type ReviewListing = ReviewSummary & {
 };
 
 export type ReviewView = {
+  /** Returned to the window that approved and advanced. Never restored into a different workspace. */
+  readonly justApproved?: { readonly item: ItemId; readonly expected: string };
   readonly guide?: import("./planning/types").ReviewGuide;
   readonly privateRuntime?: boolean;
   readonly sessions?: readonly ReviewSession[];
@@ -1156,7 +1183,7 @@ export type ReviewView = {
   readonly agentSetup?: AgentSetup;
   readonly coordination?: import("./coordination/types").CoordinationView;
   readonly attention?: readonly {
-    id: string; title: string; detail: string; item?: ItemId; at: string;
+    id: string; title: string; detail: string; item?: ItemId; chain?: ChainN; at: string;
     target?: import("./verification/types").WorkTarget;
     kind: "request" | "fix" | "question" | "test" | "changed" | "assignment";
   }[];
@@ -1207,6 +1234,10 @@ export type ItemRevision = {
 };
 
 export type ItemView = {
+  /** Computed only for a stale item with a recorded decision and a known tip. */
+  readonly sinceApproval?: import("./history/types").ItemChanges;
+  /** Only when a commit is cited. The text comes from Git, never from the writer. */
+  readonly reasonSource?: { readonly sha: string; readonly message: string; readonly truncated: boolean } | null;
   /** Navigation targets for an excerpt at the displayed tip. */
   readonly locations?: import("./evidence").Locations;
   readonly decisionToken?: string;
@@ -1238,8 +1269,8 @@ export type ItemView = {
 // ---- what the user does ----
 
 export type UserAction =
-  | { readonly kind: "approve"; readonly item: ItemId; readonly expected?: string; readonly confirmed?: string }
-  | { readonly kind: "unapprove"; readonly item: ItemId; readonly expected?: string }
+  | { readonly kind: "approve"; readonly item: ItemId; readonly expected?: string; readonly confirmed?: string; readonly advance?: true }
+  | { readonly kind: "unapprove"; readonly item: ItemId; readonly expected?: string; readonly restore?: true }
   /** Tries a start that failed again, with the same message. */
   | { readonly kind: "retry_start"; readonly thread: ThreadN }
   | { readonly kind: "close_thread"; readonly thread: ThreadN }
@@ -1404,6 +1435,8 @@ export type AgentAsk = AgentDiscuss & {
  * ask about, and the sync and tighten rounds that are not over with what they ask for.
  */
 export type AgentRounds = {
+  /** Identifies the work being answered, even when this writer subsequently receives more work on the same chain. */
+  readonly assignment?: number;
   /** The changes rounds that owe a reply, oldest first. */
   readonly rounds: readonly RoundN[];
   /** By number. */
@@ -1492,7 +1525,7 @@ export type DiveResult = {
  * none is owed, the items whose words read behind the code, or nothing, when they are finished.
  */
 export type RoundLeft =
-  | { readonly kind: "owed"; readonly chains: readonly ChainN[] }
+  | { readonly kind: "owed"; readonly chains: readonly ChainN[]; readonly assignment?: number }
   | { readonly kind: "behind"; readonly items: readonly ItemId[] }
   | { readonly kind: "finished" };
 

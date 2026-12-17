@@ -112,9 +112,13 @@ Use [the length and voice rules](voice.md) for the fields you need. A small item
 
 **`whySource`.** When you give a reason, mark where it came from. Use `commit` for a recorded reason, `reviewer` for a direct answer, `handoff` for the originating agent’s account, `pull-request` for a PR description or comment, `linked-work` for a linked issue or work item, `inference` for an explanation suggested by the code, or `unknown` when the available evidence leaves intent open. A handoff cannot speak for the reviewer.
 
+**`whyCommit`** lets the reader check the original message beside your explanation. If you use `whySource` of `commit`, give the full commit id from the comparison. Check that the message actually states the reason. Label a motive you deduced from the change as `inference`.
+
 **`why`.** Explain the purpose, the constraint or the decision this follows. Name the source of recorded intent. Label an explanation inferred from the implementation as an inference. If intent is unknown, say what the code establishes and what remains unknown. Treat an author handoff as a claim to check. Do not say again what it does. Omit `why` when the summary already makes the purpose clear. Stay within [the limit](voice.md#limits).
 
 **Evidence.** For each thing the summary claims, point at something that shows it: an excerpt, a test, a screenshot pair or `steps`. Pick the one that shows it best in `evidenceLead`: `"shots"`, `"code"`, `"tests"` or `"steps"`. If nothing shows the item, say so in one sentence in `noEvidence`, and leave `steps` null. A new item with no evidence and no `noEvidence` is refused.
+
+When files in one chapter repeat a change, check how the edit affects each caller. They can share one item only if the behaviour and purpose match. Preserve an exact excerpt for each file, following [the exception for repeated edits](voice.md#limits).
 
 **Exact excerpts.** The app matches an excerpt to the lines it shows, and only a match ties the user's approval to that code. For a match:
 

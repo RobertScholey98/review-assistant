@@ -64,7 +64,8 @@ function conversation(chain: ChainView | ListedChain): Blocker[] {
   const { n, state, anchor } = chain;
   if (state === "approved") return [];
   const shown = "item" in anchor && !("gone" in chain && chain.gone);
-  return [{ key: `chain:${n}`, code: CONVERSATION[state], chain: n, message: `Conversation ${n} ${CONVERSATION_WORDS[state]}.`, ...(shown ? { item: anchor.item } : {}) }];
+  const message = chain.ask?.clarification ? "Reply to the clarification or resolve this conversation." : `Conversation ${n} ${CONVERSATION_WORDS[state]}.`;
+  return [{ key: `chain:${n}`, code: CONVERSATION[state], chain: n, message, ...(shown ? { item: anchor.item } : {}) }];
 }
 
 function openWork({ review, work = [] }: ReadinessFacts): Blocker[] {
@@ -94,7 +95,7 @@ function openWork({ review, work = [] }: ReadinessFacts): Blocker[] {
       return why === null ? [] : [{ key: `thread:${n}`, code: "thread_open", thread: n, message: `Thread "${title}" ${why}.`, ...(scope.kind === "item" ? { item: scope.item } : {}) }];
     }),
     // Entries about changed code and tests restate what approvals and results say themselves.
-    ...(review.attention ?? []).filter((a) => a.kind !== "changed" && a.kind !== "test" && !(a.target && sameAction(a.target)))
+    ...(review.attention ?? []).filter((a) => a.kind !== "changed" && a.kind !== "test" && !a.chain && !(a.target && sameAction(a.target)))
       .map((a): Blocker => ({ key: `attention:${a.id}`, code: "attention", message: a.title, item: a.item, target: a.target })),
     ...work.map((w): Blocker => ({ key: `work:${w.id}`, code: "work_open", message: w.title, item: w.item, target: w.target })),
   ];

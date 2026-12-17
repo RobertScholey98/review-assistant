@@ -1,12 +1,11 @@
 import { CheckoutStatus } from "./Checkout";
-import { ArrowRight, Bookmark, StickyNote } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { ItemListing } from "../../core/types";
-import { progressLabel } from "./labels";
+import { progressLabel, roles, sessionStatus, sessionTitle } from "./labels";
 import { attentionRows } from "./attention";
 import { workSummary, workTitle } from "./work";
 import { FileList } from "./FileList";
-import { reminderStatus } from "../Reminder";
+import { Revisit, type RevisitProps } from "./Revisit";
 import { useReading } from "../readingState";
 import { ImpactButton, ScanLimits } from "../history/Impacts";
 import { Effects, FileHistory, type Progress } from "./Changes";
@@ -21,20 +20,31 @@ export function Attention({ progress: p, verify }: { progress: Progress; verify?
       case "agent": return (p.changeAgent ?? p.overview)();
       case "application":
       case "tests": return verify ? verify(to.kind) : p.overview();
+      case "chain": return p.chain(to.chain);
       case "file": return p.file(to.path);
       case "item": return p.item(to.id);
       case "overview": return p.overview();
       default: return p.activity(to);
     }
   }
-  if (!rows.length) return null;
-  return <section className="grid min-w-0 gap-1 border-l-2 border-warning pl-3" data-status-attention>
-    <h3 className="font-semibold text-warning">Needs your attention · {rows.length}</h3>
-    {rows.map((row) => <Button key={row.key} variant="ghost" size="choice" onClick={() => open(row.to)} data-repair-agent={row.to.kind === "agent" || undefined}>
-      <span className="min-w-0 flex-1 wrap-anywhere">{row.title}<span className="line-clamp-2 font-normal text-fg-muted">{row.detail}</span></span>
-      <ArrowRight aria-hidden />
-    </Button>)}
-  </section>;
+  const latest = p.review.sessions?.[0];
+  return <>
+    {rows.length > 0 && <section className="grid min-w-0 gap-1 border-l-2 border-warning pl-3" data-status-attention>
+      <h3 className="font-semibold text-warning">Needs your attention · {rows.length}</h3>
+      {rows.map((row) => <Button key={row.key} variant="ghost" size="choice" onClick={() => open(row.to)} data-attention-chain={row.to.kind === "chain" ? row.to.chain : undefined} data-repair-agent={row.to.kind === "agent" || undefined}>
+        <span className="min-w-0 flex-1 wrap-anywhere">{row.title}<span className="line-clamp-2 font-normal text-fg-muted">{row.detail}</span></span>
+        <ArrowRight aria-hidden />
+      </Button>)}
+    </section>}
+    {latest?.last && !rows.some(row => row.to.kind === "session" && row.to.key === latest.key) &&
+      <Button size="choice" variant="ghost" onClick={() => p.activity({ kind: "session", key: latest.key })} data-status-latest>
+        <span className="min-w-0 flex-1 wrap-anywhere">
+          Latest session · {roles[latest.role]} · {sessionStatus(latest)}
+          <span className="line-clamp-1 text-xs font-normal text-fg-muted">{sessionTitle(p.review, latest)} · {new Date(latest.last.at).toLocaleString()}</span>
+        </span>
+        <ArrowRight aria-hidden />
+      </Button>}
+  </>;
 }
 
 export function ReviewWork({ progress: p }: { progress: Progress }) {
@@ -56,29 +66,11 @@ export function ReviewWork({ progress: p }: { progress: Progress }) {
   </section>;
 }
 
-export function ReadingList({ progress: p, items }: { progress: Progress; items: readonly ItemListing[] }) {
-  const { read, parked, reminders, notes } = useReading();
+export function ReadingList({ progress: p, items, ...rest }: RevisitProps) {
+  const { read } = useReading();
   const remaining = items.filter((i) => i.approval.state !== "approved");
-  const flagged = items.filter((i) => parked.has(i.id) || notes.has(i.id) || i.approval.state === "stale");
   return <>
-    {flagged.length > 0 && <section className="grid min-w-0 gap-1 border-t border-border pt-3">
-      <h3 className="font-semibold">Revisit · {flagged.length}</h3>
-      {flagged.map((i) => <Button variant="ghost" size="choice" key={i.id} onClick={() => p.item(i.id)}>
-        <span className="min-w-0 flex-1 wrap-anywhere">
-          <span className="flex flex-wrap items-center gap-1 text-xs">
-            {parked.has(i.id) && <><Bookmark aria-hidden className="text-warning" />Parked</>}
-            {notes.has(i.id) && <><StickyNote aria-hidden className="text-fg-muted" />Private note</>}
-            {i.approval.state === "stale" && <span className="text-warning">Changed since approval</span>}
-          </span>
-          {progressLabel(p.review, i.title)}
-          {reminders.has(i.id) && <span className="block font-normal whitespace-pre-wrap text-fg-muted" data-status-reminder>
-            {reminderStatus(reminders.get(i.id)!, p.review)}{reminders.get(i.id)!.text && " · " + reminders.get(i.id)!.text}
-          </span>}
-          {notes.has(i.id) && <span className="block font-normal whitespace-pre-wrap text-fg-muted">{notes.get(i.id)}</span>}
-        </span>
-        <ArrowRight aria-hidden />
-      </Button>)}
-    </section>}
+    <Revisit progress={p} items={items} {...rest} />
     {remaining.length > 0 && <details className="border-t border-border pt-3">
       <summary className="cursor-pointer rounded-sm font-medium focus-visible:outline-2 focus-visible:outline-ring">Still to approve · {remaining.length}</summary>
       {remaining.map((i) => <Button variant="ghost" size="choice" key={i.id} onClick={() => p.item(i.id)}>
@@ -122,7 +114,7 @@ export function FileStatus({ progress: p }: { progress: Progress }) {
         <Button size="xs" variant="ghost" onClick={() => p.activity({ kind: "journal" })}>Change journal <ArrowRight aria-hidden /></Button>
       </div>
       {p.journal.error && <p className="text-warning">{p.journal.error}</p>}
-      <Effects effects={p.journal.effects.slice(0, 3)} progress={p} />
+      <Effects effects={p.journal.effects.slice(0, 3)} progress={p} preview />
     </section>}
     {other.length > 0 && <details className="border-t border-border pt-3">
       <summary className="cursor-pointer rounded-sm font-medium focus-visible:outline-2 focus-visible:outline-ring">Files still to check · {other.length}</summary>

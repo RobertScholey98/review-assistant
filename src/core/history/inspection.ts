@@ -1,14 +1,15 @@
 import { lstat, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { commitsBetween, readCheckout } from "../coordination/checkout";
+import { commitsBetween, readCheckout, type Commit } from "../coordination/checkout";
 import { advanceCheckout, checkoutGit } from "../decisions/checkout";
-import { digest, type Comparison } from "../decisions/ranges";
+import type { ItemDecision, Recorded } from "../decisions/history";
+import { digest, metadataFor, type Comparison } from "../decisions/ranges";
 import type { Git } from "../git";
 import type { Store } from "../store";
 import type { ChainN, FileChange, ReviewSummary } from "../types";
 import { treeWithout, undoUnder, type Later } from "./inverse";
-import type { ChangeHistory, HistoryCommit, HistoryPoint, HistoryQuery } from "./types";
+import type { ChangeHistory, HistoryCommit, HistoryPoint, HistoryQuery, ItemChanges } from "./types";
 
 export type Inspection = {
   db: Store;
@@ -23,6 +24,34 @@ const short = (sha: string) => sha.slice(0, 9);
 
 function samePath(change: FileChange, path: string) {
   return change.path === path || change.from === path;
+}
+
+/** The file log normally starts from the most recent approval of any kind.
+ * A stale item's starting point is always the approval of that particular item. */
+export async function changesSinceApproval(git: Pick<Git, "changes">, repo: string, live: Comparison,
+  decision: Recorded<ItemDecision> | undefined, current: readonly string[]): Promise<ItemChanges | undefined> {
+  if (!decision?.approved || live.git.kind !== "ok") return;
+  const { tipSha: head, mergeBase } = live.git;
+  const since = decision.comparison.tipSha;
+  const approved = new Set(decision.bindings.map(b => b.path));
+  const listed = new Set(current);
+  const result = {
+    head, since, baseChanged: mergeBase !== decision.comparison.mergeBase,
+    introduced: [...listed].filter(path => !approved.has(path)),
+    excluded: [...approved].filter(path => !listed.has(path)),
+  };
+  if (head === since) return { ...result, files: [] };
+  try {
+    const changes = await git.changes(repo, since, head);
+    const files = changes.flatMap(change => {
+      const path = change.from && approved.has(change.from) ? change.from : change.path;
+      return approved.has(path) ? [{ path, change }] : [];
+    });
+    return { ...result, files };
+  } catch {
+    // A rewritten branch can outlive its old commit. Keep the stale decision visible.
+    return { ...result, files: [], unavailable: true };
+  }
 }
 
 /** Trailers help people navigate. Only a locally recorded operation can confer a right to undo. */
@@ -53,11 +82,11 @@ function describe({ db, review }: Inspection, commits: Awaited<ReturnType<typeof
 }
 
 /** Why the selected commit can't be undone here, or the later commits that undoing it keeps. */
-async function eligible(ctx: Inspection, selected: HistoryCommit, parents: string[], affected: readonly FileChange[]): Promise<{ reason: string } | { later: Later }> {
+async function eligible(ctx: Inspection, selected: HistoryCommit, parents: string[], affected: readonly FileChange[], later: readonly Commit[]): Promise<{ reason: string } | { later: Later }> {
   const reason = await blocked(ctx, selected, parents, affected);
   if (reason) return { reason };
   if (ctx.live.git.kind !== "ok" || selected.sha === ctx.live.git.tipSha) return { later: [] };
-  return undoUnder(ctx.git, ctx.repo, selected.sha, parents[0]!, ctx.live.git.tipSha)
+  return undoUnder(ctx.git, ctx.repo, selected.sha, parents[0]!, ctx.live.git.tipSha, later)
     .catch(() => ({ reason: "Git couldn’t check the later commits. Try again, or request a follow-up fix." }));
 }
 
@@ -125,14 +154,28 @@ export async function inspectHistory(ctx: Inspection, query: HistoryQuery): Prom
     ? files.find((f) => names.has(f.path) || (f.from && names.has(f.from))) ?? files[0]
     : files.find((f) => samePath(f, query.file!));
   if (query.file && !file) throw new Error("The selected file isn’t part of this change.");
+  const text = file && !file.binary ? await git.diff(repo, from, to, file.path, file.from, query.full) : null;
+  const objects = file && (text === null || file.oldMode === "160000" || file.newMode === "160000")
+    ? await Promise.all([git.fileObject(repo, from, file.from ?? file.path), git.fileObject(repo, to, file.path)])
+    : null;
+  const metadata = file && metadataFor(file);
   const diff = file ? {
-    path: file.path, from: short(from), to: short(to),
-    text: file.binary ? null : await git.diff(repo, from, to, file.path, file.from, query.full),
+    path: file.path, from: short(from), to: short(to), text,
+    ...(objects && { objects: { before: objects[0], after: objects[1] } }),
+    ...(metadata && { metadata }),
   } : null;
+  // Read this range independently. Commits from a side branch can be adjacent
+  // in the file log even though neither was an ancestor of the other.
+  let subsequent: ChangeHistory["subsequent"];
   let revert: ChangeHistory["revert"];
   if (selected) {
+    const later = (await commitsBetween(repo, selected.sha, head)).reverse();
+    const original = new Set(selected.paths);
+    subsequent = later.map(commit => ({
+      sha: commit.sha, subject: commit.subject, overlap: commit.files.flatMap(f => original.has(f.path) ? [f.path] : []),
+    }));
     if (reverse) {
-      const answer = await eligible(ctx, selected, parents, files);
+      const answer = await eligible(ctx, selected, parents, files, later);
       revert = "reason" in answer ? answer : {
         token: digest(["revert", review.id, review.tip, live.git, selected.sha, parents[0], path, files]),
         ...(answer.later.length ? { later: answer.later } : {}),
@@ -141,7 +184,7 @@ export async function inspectHistory(ctx: Inspection, query: HistoryQuery): Prom
       revert = { reason: "Only changes recorded by Review Assistant can be reverted here." };
     }
   }
-  return { path, head, base, points, commits, from, to, selected: selected?.sha, reverse, files, diff, revert };
+  return { path, head, base, points, commits, from, to, selected: selected?.sha, ...(subsequent && { subsequent }), reverse, files, diff, revert };
 }
 
 /** Caller holds the checkout lease. Every file of the commit returns to its parent's version in a new, auditable commit. */

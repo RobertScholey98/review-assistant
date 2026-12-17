@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { AssignmentView, Hold, Lease, Recovery, RequestRef, WriterReading } from "../../src/core/coordination/types";
+import { requestKey, type AssignmentView, type Hold, type Lease, type Recovery, type RequestRef, type WriterReading } from "../../src/core/coordination/types";
 import type { ReviewSession, ReviewView } from "../../src/core/types";
 import { attentionRows } from "../../src/renderer/progress/attention";
 import { agentLabel, progressLabel, sessionStatus, sessionTitle } from "../../src/renderer/progress/labels";
-import { conflictChoices, recoveredResponse, retryAction, retryDescription, retryPlan, workSummary, workTitle } from "../../src/renderer/progress/work";
+import { conflictChoices, conflictImpact, matchesWork, requestOutcome, requestReply, retryStep, recoveredResponse, retryAction, retryDescription, retryPlan, workSummary, workTitle } from "../../src/renderer/progress/work";
 
 const ref = { review: "r_abc123", chain: 7, seq: 1 } as RequestRef;
 const other = { ...ref, seq: 3 };
@@ -148,5 +148,83 @@ describe("reviewer-facing work and attention", () => {
     expect(progressLabel(current, "Assignment 65 on chain 9")).not.toMatch(/65|9/);
     expect(progressLabel({}, "Thread 3")).toBe("Thread 3");
     expect(agentLabel({ provider: "claudeAgent", model: "example", effort: "high", access: "read-only" })).toContain("Read-only");
+  });
+});
+
+describe("individual decisions and linked conversations", () => {
+  it("sets aside only direct contradictions and leaves independent pairs held", () => {
+    const fourth = { ...ref, seq: 8 };
+    const foreign = { ...other, review: "r_abc321" as typeof ref.review };
+    const pairs = [
+      { a: ref, b: other, why: "opposites" }, { a: foreign, b: ref, why: "opposites" },
+      { a: other, b: past, why: "different values" }, { a: past, b: fourth, why: "different values" },
+    ];
+    const hold = { detail: { requests: [ref, other, foreign, past, fourth], pairs } } as unknown as Hold;
+    const impact = conflictImpact(hold, ref);
+    expect([...impact.against]).toEqual([requestKey(other), requestKey(foreign)]);
+    expect(impact.remaining).toEqual([pairs[3]]);
+    const legacy = { ...hold, detail: { requests: hold.detail.requests } };
+    expect([...conflictImpact(legacy, ref).against]).toEqual([requestKey(foreign)]);
+  });
+
+  it("identifies separate work, recovered replies, and completed requests on one chain", () => {
+    const mixed = { ...recovery, retry: "reply_and_send", work: [other] } as const;
+    expect([ref, other, past].map(r => retryStep(mixed, r))).toEqual(["Rebuild reply from commit", "Send to writer", undefined]);
+    const request = { ...task.requests[0]!, outcome: "changed", claim: "question", replySeq: 2, commits: ["cafe1234"], commitFiles: { cafe1234: ["report.ts"] } } as const;
+    expect(requestOutcome(request)).toMatch(/Committed locally.*asked a question/);
+    expect(requestOutcome({ ...request, claim: "none" })).toMatch(/reported no change/);
+    expect(requestOutcome({ ...request, claim: null, recovered: true })).toContain("Review Assistant");
+    const assignment = { ...task, head: "start", requests: [request] };
+    expect(matchesWork(view(), assignment, "report.ts")).toBe(true);
+    expect(matchesWork(view(), assignment, "cafe")).toBe(true);
+    expect(matchesWork(view(), assignment, "unrelated")).toBe(false);
+  });
+
+  it("names the surviving request after a same-conversation conflict", () => {
+    const assignment = { ...task, state: "done", requests: [
+      { ...task.requests[0]!, outcome: "superseded" }, { ...task.requests[1]!, outcome: "changed" },
+    ] } as const;
+    const current = view({ ...recovery, retry: "none", replies: [] }, undefined, assignment);
+    expect(sessionTitle(current, session)).toBe("Fix the tests");
+    expect(workSummary(current, assignment)).toBe("Fix the tests");
+  });
+
+  it("blocks confirmation when the linked session still reports input", () => {
+    const unknown = { ...task, state: "unknown" } as const;
+    const plan = { ...recovery, retry: "confirm_first", writer: "unconfirmed" } as const;
+    const current = { ...view(plan, "gone", unknown), sessions: [session] };
+    expect(retryAction(retryPlan(current, unknown), "retry", true)).toBeNull();
+  });
+
+  it("routes a clarification directly, once, even with a later pending request", () => {
+    const current = { ...view(), coordination: undefined, itemChains: [{ n: ref.chain, state: "open",
+      ask: { clarification: { question: 1, reply: 2 } }, entries: [
+        { kind: "reply", by: { kind: "ask" }, seq: 2, text: "Which threshold?" },
+        { kind: "request", seq: 3, round: null, text: "Fix tests" },
+      ] }] } as unknown as ReviewView;
+    const event = { id: "clarify/7/2", kind: "question", title: "Reply", detail: "Which threshold?", at: "now", chain: ref.chain } as const;
+    for (const review of [current, { ...current, attention: [event] }]) {
+      expect(attentionRows(review)).toMatchObject([{ to: { kind: "chain", chain: ref.chain }, detail: event.detail }]);
+    }
+  });
+
+  it("keeps the original writer question in history after the conversation moves on", () => {
+    const request = { ...task.requests[0]!, outcome: "asked", replySeq: 2 } as const;
+    const assignment = { ...task, state: "done", requests: [request] } as const;
+    const current = { ...view(recovery, undefined, assignment), chains: [{ n: ref.chain, state: "waiting",
+      entries: [{ kind: "reply", seq: 2, by: { kind: "author" }, text: "Which timer?" }] }] } as unknown as ReviewView;
+    expect(attentionRows(current)).toMatchObject([{ to: { kind: "chain", chain: ref.chain }, detail: "Which timer?" }]);
+    const chain = current.chains[0]!;
+    const later = { ...current, chains: [{ ...chain, entries: [...chain.entries, { kind: "comment", seq: 3, text: "The main one", at: "later" }] }] } as const;
+    expect(attentionRows(later)).toEqual([]);
+    expect(requestReply(later, request)).toBe("Which timer?");
+  });
+
+  it("routes application recovery to the application once, even with a separate failure event", () => {
+    const current = { ...view(), coordination: undefined,
+      service: { problems: [{ message: "Startup failed", fix: "start" }] },
+      attention: [{ kind: "test", id: "service/3", title: "Failed", detail: "Error" }],
+    } as unknown as ReviewView;
+    expect(attentionRows(current)).toMatchObject([{ to: { kind: "application" }, detail: "Startup failed" }]);
   });
 });

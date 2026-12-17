@@ -12,6 +12,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import type { ReviewId, ReviewListing } from "../core/types";
+import type { Target } from "./navigation/notifications";
 import { plainLabel } from "./navigation/copy";
 import { Meter, tallyCounts } from "./Meter";
 import { groupByProject } from "./Sidebar";
@@ -31,6 +32,7 @@ function ReviewCard({
   review: r,
   now,
   onOpen,
+  onStatus,
   onSettle,
   onBringBack,
   onDelete,
@@ -38,6 +40,7 @@ function ReviewCard({
   review: ReviewListing;
   now: number;
   onOpen: () => void;
+  onStatus: () => void;
   /** Asks first. */
   onSettle: () => void;
   onBringBack: () => void;
@@ -47,6 +50,7 @@ function ReviewCard({
   const settled = r.settledAt !== null;
   const t = r.tally;
   const privateReview = r.activity !== undefined;
+  const waiting = !settled && r.activity?.waiting;
   const title = plainLabel(r.title);
   const archive = privateReview ? "Archive" : "Settle";
   return (
@@ -67,7 +71,7 @@ function ReviewCard({
       </span>
       {r.generating ? (
         <span className="text-sm text-fg-muted" data-card-writing>
-          {privateReview ? r.activity?.waiting ? "The writer needs your input" : "Writing the review…" : "A thread was started to write it"}
+          {privateReview ? waiting ? "Waiting for input" : "Writing the review…" : "A thread was started to write it"}
         </span>
       ) : t.total === 0 ? (
         <span className="text-sm text-fg-muted">No items yet</span>
@@ -97,9 +101,12 @@ function ReviewCard({
             {r.threads.failed} couldn't start
           </span>
         )}
-        {!settled && !r.generating && r.activity && r.activity.active > 0 && (
-          <span data-card-sessions>{r.activity.waiting > 0
-            ? r.activity.waiting + (r.activity.waiting === 1 ? " needs attention" : " need attention") : r.activity.active + (r.activity.active === 1 ? " session running" : " sessions running")}</span>
+        {waiting ? (
+          <button type="button" className="relative font-medium text-warning hover:underline" data-card-sessions onClick={onStatus}>
+            {waiting} {waiting === 1 ? "needs" : "need"} attention · Open Status
+          </button>
+        ) : !settled && !r.generating && r.activity && r.activity.active > 0 && (
+          <span data-card-sessions>{r.activity.active} {r.activity.active === 1 ? "session" : "sessions"} running</span>
         )}
         {!settled && !privateReview && r.threads.open > 0 && (
           <span data-card-threads>
@@ -156,7 +163,7 @@ export function HomeOverview({
   reviews: readonly ReviewListing[] | null;
   error: string | null;
   onRetry: () => void;
-  onReview: (id: ReviewId) => void;
+  onReview: (id: ReviewId, target?: Target) => void;
   onNew: () => void;
   onSettle: (review: ReviewListing) => void;
   onBringBack: (review: ReviewListing) => void;
@@ -170,7 +177,7 @@ export function HomeOverview({
   const empty = reviews !== null && reviews.length === 0;
   const card = (r: ReviewListing) => (
     <li key={r.id} className="grid min-w-0">
-      <ReviewCard review={r} now={now} onOpen={() => onReview(r.id)} onSettle={() => onSettle(r)} onBringBack={() => onBringBack(r)} onDelete={() => onDelete(r)} />
+      <ReviewCard review={r} now={now} onOpen={() => onReview(r.id)} onStatus={() => onReview(r.id, { page: { kind: "overview" }, status: true })} onSettle={() => onSettle(r)} onBringBack={() => onBringBack(r)} onDelete={() => onDelete(r)} />
     </li>
   );
   return (
@@ -222,12 +229,6 @@ export function HomeOverview({
                 <EmptyDescription>{privateMode ? <>Start here or hand over a branch from your coding agent with <Code>/start-review</Code>.</> :
                   "Pick a repository and two branches, and an agent writes the review of what is on one and not the other."}</EmptyDescription>
               </EmptyHeader>
-              <EmptyContent>
-                <Button onClick={onNew}>
-                  <Plus data-icon="inline-start" aria-hidden />
-                  New review
-                </Button>
-              </EmptyContent>
             </Empty>
           ) : reviews === null ? (
             <ul className="grid-cards grid gap-3" aria-busy data-home-loading>
@@ -249,8 +250,8 @@ export function HomeOverview({
               )}
               {groups.map((group) => (
                 <section key={group.projectId} className="grid gap-3" aria-label={group.label} data-home-project={group.projectId}>
-                  <h2 className="flex items-center gap-2 text-sm font-medium text-fg-muted">
-                    {group.label}
+                  <h2 className="flex min-w-0 items-center gap-2 text-sm font-medium text-fg-muted">
+                    <Truncate>{group.label}</Truncate>
                     <Count>{group.reviews.length}</Count>
                   </h2>
                   <ul className="grid-cards grid gap-3">{group.reviews.map(card)}</ul>

@@ -28,9 +28,10 @@ import {
   type ThreadId,
 } from "../types";
 import { T3Watch, type Watched } from "../watch";
-import { questionPrompt } from "./prompt";
-import { answerOf, deliveredOf, runStand, sourceFor, startReadOnly, type Starter } from "./session";
-import type { Delivered, Origin, PrivateSessions } from "./types";
+import { asksForChange, forbidsChange } from "./intent";
+import { closing, questionPrompt } from "./prompt";
+import { answerOf, deliveredOf, NO_ANSWER, runStand, sourceFor, startReadOnly, type Starter } from "./session";
+import type { Clarification, Delivered, Origin, PrivateSessions } from "./types";
 
 /** The private provider and the reading of git, which a question names its commits from. */
 export type PrivateQuestions = PrivateSessions & { readonly tip: (review: ReviewSummary, project: ProjectRow) => Promise<TipReading> };
@@ -61,6 +62,13 @@ type Asked = {
   readonly problem: string | null;
   /** The questions that were sent to find out what was meant. */
   readonly clarify: readonly number[];
+  /**
+   * The replies to such questions that turned out to be plain answers. Any other reply to one waits for the user, and so
+   * does one from before this was kept.
+   */
+  readonly explained: readonly number[];
+  /** The newest entry the user approved the chain at, by seq, kept once new words clear the approval. */
+  readonly dismissed: number;
   /** Each answer's questions, by the seq of the reply. */
   readonly answers: Readonly<Record<string, readonly number[]>>;
   /** The folder the session reads, and the commits it holds. Null for a session from before it had one. */
@@ -68,7 +76,7 @@ type Asked = {
   /** What each answer was read at, by the seq of the reply. One from before this was kept has none. */
   readonly sources: Readonly<Record<string, Delivered>>;
 };
-const NOTHING: Asked = { answered: 0, lastRun: null, problem: null, clarify: [], answers: {}, reads: null, sources: {} };
+const NOTHING: Asked = { answered: 0, lastRun: null, problem: null, clarify: [], explained: [], dismissed: 0, answers: {}, reads: null, sources: {} };
 const ASKED = "question";
 export const ORIGIN = "origin";
 
@@ -78,6 +86,15 @@ const CUT = "\n\n_Cut here, as the answer was too long. The session has the whol
 type AskEntry = Extract<ChainEntry, { readonly kind: "ask" }>;
 const keyOf = (review: ReviewId, chain: ChainN): string => `${review}:${chain}`;
 const threadOf = (chain: ChainRow): ThreadId | null => (chain.ask.kind === "started" ? chain.ask.thread : null);
+
+/** Every reply that asked the user to decide, oldest first, with the newest question it came from. */
+const clarifications = ({ answers, clarify, explained }: Asked): Clarification[] =>
+  Object.entries(answers)
+    .flatMap(([seq, questions]): Clarification[] => {
+      const question = questions.findLast((one) => clarify.includes(one));
+      return question === undefined || explained.includes(Number(seq)) ? [] : [{ question, reply: Number(seq) }];
+    })
+    .sort((a, b) => a.reply - b.reply);
 
 export class Questions {
   readonly #host: QuestionsHost;
@@ -152,6 +169,34 @@ export class Questions {
     return this.#asked(review, chain).sources;
   }
 
+  /** An ambiguous question may turn out to have a straightforward answer. */
+  clarificationHistory(review: ReviewId, chain: ChainN) {
+    const asked = this.#asked(review, chain);
+    return asked.clarify.length ? {
+      clarifying: asked.clarify,
+      clarificationReplies: clarifications(asked).map(pair => pair.reply),
+    } : {};
+  }
+
+  /** The newest reply that asked the user to decide and that nothing has settled since, or null. */
+  clarification(chain: ChainRow): Clarification | null {
+    if (chain.facts.approvedAt !== null) return null;
+    const asked = this.#asked(chain.review, chain.n);
+    const { entries } = chain.facts;
+    for (const { question, reply } of clarifications(asked).reverse()) {
+      // Words written after the reply settle it. Those written while it was on its way do only if they ask for a change,
+      // or say to make none: a further question says nothing of a choice its writer hadn't been given.
+      const settled = question <= asked.dismissed || entries.some((entry) => entry.kind !== "reply" && (entry.seq > reply || (entry.seq > question && (entry.kind !== "ask" || forbidsChange(entry.text)))));
+      if (!settled) return { question, reply };
+    }
+    return null;
+  }
+
+  /** The user approved the chain as it is, and writes in it again. What they approved stays settled. */
+  dismiss(chain: ChainRow): void {
+    this.#save(chain.review, chain.n, { dismissed: chain.facts.entries.at(-1)?.seq ?? 0 });
+  }
+
   /** Marks a question as one to clarify. */
   clarify(id: ReviewId, n: ChainN, seq: number): void {
     this.#save(id, n, { clarify: [...this.#asked(id, n).clarify, seq] });
@@ -181,15 +226,16 @@ export class Questions {
    * chain's lane. `settled` is what a question on a settled review is refused with.
    */
   async send(id: ReviewId, n: ChainN, settled: string): Promise<void> {
-    for (;;) {
+    while (!this.#host.closed()) {
       const review = this.#store.review(id);
       const project = review === null ? null : this.#store.project(review.projectId);
-      if (this.#host.closed() || review === null || project === null) return;
+      if (review === null || project === null) return;
       const waiting = this.#ready(id, n);
       if (waiting === null) return;
       const { entries: said } = waiting.facts;
       const known = this.#asked(id, n).sources;
       const tip = await this.#host.private.tip(review, project);
+      if (this.#host.closed()) return;
       const source = await sourceFor(this.#host.private, project, tip.git, {
         about: waiting.anchor,
         origin: this.#store.local<Origin>(id, ORIGIN, String(n)),
@@ -200,9 +246,10 @@ export class Questions {
         commits: Object.keys(known).map(Number).sort((a, b) => b - a).map((seq) => known[seq]?.tip ?? null),
       });
       // The rows are read again once the files are there. From here to the send nothing waits, so what is sent is what is marked.
+      if (this.#host.closed()) return;
       const now = this.#store.review(id);
       const row = this.#ready(id, n);
-      if (this.#host.closed() || now === null || row === null) return;
+      if (now === null || row === null) return;
       const asks = this.#owed(row);
       // A question asked meanwhile may name files of its own.
       if (asks.at(-1)?.seq !== this.#owed(waiting).at(-1)?.seq) continue;
@@ -221,12 +268,14 @@ export class Questions {
       const { entries } = row.facts;
       const asked = this.#asked(id, n);
       const reads = { ...deliveredOf(source.data), cwd: source.data.cwd };
-      // A session can't leave its folder, so one that reads other commits is let go. The next is told all that was said.
-      if (had !== null && asked.reads?.cwd !== reads.cwd) {
+      // The discussion survives a revision or model switch. Its old session cannot change
+      // the files it sees or the provider it sends to, so only continue a matching reader.
+      const inspect = this.#host.private.questionSession;
+      const thread = had !== null && asked.reads?.cwd === reads.cwd && (!inspect || inspect(id, had)?.current) ? had : null;
+      if (had !== null && thread === null) {
         if (!this.#store.dropAskThread(id, n, had)) return;
         this.forget(id, n);
       }
-      const thread = asked.reads?.cwd === reads.cwd ? had : null;
       // Written down before anything is sent, so an answer found after a crash is never put down to another commit.
       this.#save(id, n, { reads });
       const answeredAt = entries.findLastIndex((entry) => entry.kind === "reply" && entry.by.kind === "ask");
@@ -236,6 +285,7 @@ export class Questions {
         subject: { about: anchor, origin: this.#store.local<Origin>(id, ORIGIN, String(n)), item: this.#itemOf(id, row), source: source.data },
         fresh: thread === null,
         conversation: entries.filter((entry, i) => !owed.has(entry.seq) && (thread === null || i > answeredAt)),
+        clarifying: new Set(clarifications(asked).map((one) => one.reply)),
         commits: new Map(Object.entries(asked.sources).map(([seq, at]) => [Number(seq), at.tip])),
         questions: asks.map((ask) => ({ text: ask.text, clarify: asked.clarify.includes(ask.seq) })),
       });
@@ -326,7 +376,10 @@ export class Questions {
       });
     await this.#watch.poll(() => due().map(({ review, n, thread }) => this.#watched(review, n, thread)));
     if (this.#host.closed()) return;
-    for (const { review, n, thread } of due()) await this.#collect(review, n, thread);
+    for (const { review, n, thread } of due()) {
+      if (this.#host.closed()) return;
+      await this.#collect(review, n, thread);
+    }
   }
 
   /** Writes an ended run's last message into the chain as the answer to the questions it was sent, once. */
@@ -336,22 +389,37 @@ export class Questions {
     const answer = await answerOf(this.#host.private, thread, reading, id);
     if (answer === null || this.#host.closed()) return;
     const run = reading?.kind === "ok" ? reading.status.latestRunId : null;
+    const { text, answered } = closing(answer.kind === "failed" ? "" : answer.text);
+    const body = text.length > REPLY_MAX ? text.slice(0, REPLY_MAX) + CUT : text;
+    const sent = this.#asked(id, n);
+    const cite = this.#host.private.citations;
+    const citations = body && sent.reads && cite ? await cite(id, sent.reads, body).catch(() => []) : [];
+    if (this.#host.closed()) return;
     const wrote = this.#store.transaction((): boolean => {
       const review = this.#store.review(id);
       const row = this.#store.chain(id, n);
       const asks = row === null || threadOf(row) !== thread ? [] : this.#inFlight(row);
       const last = asks.at(-1);
       if (review === null || review.settledAt !== null || last === undefined) return false;
-      if (answer.kind === "failed") {
-        this.#save(id, n, { problem: answer.error, lastRun: run });
+      const asked = this.#asked(id, n);
+      if (asked.lastRun !== sent.lastRun || asked.answered !== sent.answered) return false;
+      if (answer.kind === "failed" || text === "") {
+        this.#save(id, n, { problem: answer.kind === "failed" ? answer.error : NO_ANSWER, lastRun: run });
         return true;
       }
-      const text = answer.text.trim();
-      this.#store.insertChainEntry(id, n, { kind: "reply", text: text.length > REPLY_MAX ? text.slice(0, REPLY_MAX) + CUT : text, by: { kind: "ask" } }, this.#host.now().toISOString());
+      this.#store.insertChainEntry(id, n, { kind: "reply", text: body, by: { kind: "ask" } }, this.#host.now().toISOString());
       const reply = this.#store.chain(id, n)?.facts.entries.at(-1)?.seq ?? 0;
-      const asked = this.#asked(id, n);
-      const read = asked.reads === null ? {} : { [reply]: { tip: asked.reads.tip, base: asked.reads.base, partial: asked.reads.partial } };
-      this.#save(id, n, { answered: last.seq, lastRun: run, problem: null, answers: { ...asked.answers, [reply]: asks.map((ask) => ask.seq) }, sources: { ...asked.sources, ...read } });
+      const session = this.#host.private.questionSession?.(id, thread);
+      const read = asked.reads === null ? {} : { [reply]: {
+        tip: asked.reads.tip, base: asked.reads.base, partial: asked.reads.partial,
+        ...(session && { session: session.key }),
+        ...(citations.length && { citations }),
+      } };
+      // A session can call its work done and leave the change it was asked for undecided, so the user's words come first.
+      const change = asks.findLast((ask) => asked.clarify.includes(ask.seq) && asksForChange(ask.text));
+      const undecided = change !== undefined && !asks.some((ask) => ask.seq > change.seq && forbidsChange(ask.text));
+      const explained = answered && !undecided ? [...asked.explained, reply] : asked.explained;
+      this.#save(id, n, { answered: last.seq, explained, lastRun: run, problem: null, answers: { ...asked.answers, [reply]: asks.map((ask) => ask.seq) }, sources: { ...asked.sources, ...read } });
       return true;
     });
     if (!wrote) return;

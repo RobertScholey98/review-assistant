@@ -1,4 +1,5 @@
 import { ArrowDownToLine, RefreshCw, RotateCw, Settings } from "lucide-react";
+import { settingsShortcut } from "./navigation/keys";
 import { Button } from "@/components/ui/button";
 import { SidebarFooter, SidebarMenuButton } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
@@ -82,10 +83,12 @@ export function SidebarFoot({
         </>
       )}
       <div className="flex items-center gap-1">
-        <SidebarMenuButton tone="quiet" className="min-w-0 flex-1" onClick={onSettings} data-settings-open>
-          <Settings aria-hidden />
-          <span>Settings</span>
-        </SidebarMenuButton>
+        <Hint side="top" label="Settings" shortcut={settingsShortcut}>
+          <SidebarMenuButton tone="quiet" className="min-w-0 flex-1" onClick={onSettings} data-settings-open aria-keyshortcuts="Meta+, Control+,">
+            <Settings aria-hidden />
+            <span>Settings</span>
+          </SidebarMenuButton>
+        </Hint>
         <UpdateButton state={state} onCheck={onCheck} onDownload={onDownload} onInstall={onInstall} />
       </div>
     </SidebarFooter>

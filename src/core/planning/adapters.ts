@@ -4,61 +4,11 @@
  * `pr show`, asked again for less when gh refuses a field. `context` is at most one further question to GitHub and three
  * to Azure, and loses only its own part when one of them fails.
  */
-import { execFile } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
-import { delimiter, isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { fail, ok, type Result } from "../types";
-import { inside } from "./repository";
 import type { HostTool, PullRequestDetails, PullRequestLocator, RunHostTool, SourceAdapter, SourceCheck, SourceComment, SourceVerdict, ThreadState } from "./types";
 
-// ---- the host's tools ----
-
-const TOOL_TIMEOUT_MS = 45_000;
-
-/**
- * Runs `gh` or `az` from where the user installed it. A copy inside a repository is never run, nor is one a relative
- * PATH entry would find, and the same folders are hidden from whatever the tool starts itself. It runs in the home
- * folder, so no file of the repository's configures it. An Azure CLI on Windows is a script, which needs a shell, so it
- * reads as missing there.
- */
-export function hostToolRunner(repositories: readonly string[]): RunHostTool {
-  const real = (path: string): string => {
-    try {
-      return realpathSync.native(path);
-    } catch {
-      return path;
-    }
-  };
-  const avoid = repositories.map(real);
-  const trusted = (path: string): boolean => isAbsolute(path) && !avoid.some((root) => inside(root, real(path)));
-  return (tool, args) =>
-    new Promise((done) => {
-      const folders = (process.env.PATH ?? "").split(delimiter).filter((folder) => folder !== "" && trusted(folder));
-      const file = folders.map((folder) => join(folder, process.platform === "win32" ? `${tool}.exe` : tool)).find((path) => existsSync(path) && trusted(path));
-      if (file === undefined) return done({ kind: "missing" });
-      // GH_REPO, GH_HOST and GH_DEBUG would change what is asked, where, or what is printed.
-      const { GH_REPO: _repo, GH_HOST: _host, GH_DEBUG: _debug, ...inherited } = process.env;
-      const env = {
-        ...inherited,
-        PATH: folders.join(delimiter),
-        NO_COLOR: "1",
-        GH_PROMPT_DISABLED: "1",
-        GH_NO_UPDATE_NOTIFIER: "1",
-        GH_NO_EXTENSION_UPDATE_NOTIFIER: "1",
-        AZURE_CORE_COLLECT_TELEMETRY: "no",
-        AZURE_CORE_NO_COLOR: "yes",
-        AZURE_EXTENSION_USE_DYNAMIC_INSTALL: "no",
-      };
-      const child = execFile(file, [...args], { cwd: homedir(), env, timeout: TOOL_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024, windowsHide: true, encoding: "utf8" }, (error, stdout) => {
-        if (error === null) return done({ kind: "ran", code: 0, stdout });
-        if (error.killed === true) return done({ kind: "timeout" });
-        done(error.code === "ENOENT" ? { kind: "missing" } : { kind: "ran", code: typeof error.code === "number" ? error.code : null, stdout: "" });
-      });
-      child.stdin?.end();
-    });
-}
+// ---- asking a tool ----
 
 type Help = { readonly name: string; readonly install: string; readonly signIn: string; /** What an exit code of this tool's own means. */ readonly codes: Readonly<Record<number, string>> };
 type Unanswered = { readonly kind: "missing" } | { readonly kind: "timeout" } | { readonly kind: "not-json" } | { readonly kind: "refused"; readonly code: number | null };
@@ -78,7 +28,7 @@ async function ask(run: RunHostTool, tool: HostTool, args: readonly string[]): P
 
 function explain(asked: Unanswered, pr: PullRequestLocator, help: Help) {
   const local = "or check out the branch and compare it with its base instead";
-  if (asked.kind === "missing") return fail("unavailable", `Reading this pull request needs ${help.name}, which isn't installed. ${help.install}, ${local}.`);
+  if (asked.kind === "missing") return fail("unavailable", `Reading this pull request needs ${help.name}, which isn't installed, or isn't on the PATH Review Assistant was started with. ${help.install}, ${local}.`);
   if (asked.kind === "timeout") return fail("unavailable", `${help.name} didn't answer in time. Try again, ${local}.`);
   if (asked.kind === "not-json") return fail("unavailable", `${help.name} gave an answer that isn't JSON for pull request ${pr.number}. Update it and try again, ${local}.`);
   const known = asked.code === null ? undefined : help.codes[asked.code];

@@ -40,14 +40,18 @@ export function reminderLink(value: LinkedReminder, review: ReviewView) {
   const assignment = review.coordination?.assignments.find(a =>
     a.requests.some(r => r.review === review.review.id && r.chain === chain.n && r.seq === question.seq));
   const request = assignment?.requests.find(r => r.review === review.review.id && r.chain === chain.n && r.seq === question.seq);
+  const pending = chain.ask?.clarification;
+  const needsReply = pending?.question === question.seq;
   const reply = chain.entries.find((e) => {
     if (e.kind !== "reply" || e.seq <= question.seq) return false;
     if (question.kind === "request") return question.round !== null && e.by.kind === "author" && (!request || request.replySeq === e.seq);
     if (e.by.kind !== "ask") return false;
+    if (needsReply) return pending.reply === e.seq;
     const answers = chain.ask?.answers;
     return !answers || answers[e.seq]?.includes(question.seq);
   });
   const status = chain.state === "approved" ? "Conversation resolved"
+    : needsReply ? "Reply to the clarification"
     : request?.outcome === "asked" ? "Answer the follow-up"
     : reply ? question.kind === "ask" ? "Read the answer" : request?.outcome === "changed" ? "Check the fix" : "Review the reply"
     : question.kind === "request" && question.round === null ? "Send the pending request"
@@ -56,13 +60,13 @@ export function reminderLink(value: LinkedReminder, review: ReviewView) {
     : assignment && ["held", "unsent", "unknown", "attention"].includes(assignment.state) ? "Check the request in Activity"
     : question.kind === "ask" && question.delivery?.state === "sent" ? reasons.waiting
     : chain.state === "open" ? "Check the conversation" : reasons[value.reason];
-  return { status, question, reply, chain };
+  return { status, question, reply, chain, recovered: !!request?.recovered };
 }
 
 export function reminderStatus(value: LinkedReminder, review: ReviewView) {
   if (value.chain === undefined) return reasons[value.reason];
   const linked = reminderLink(value, review);
   if (!linked) return "Linked conversation unavailable";
-  const snippet = privateLabel(linked.reply ? replyText(linked.reply.text) : linked.question.text).replace(/\s+/g, " ");
+  const snippet = privateLabel(linked.reply ? replyText(linked.reply.text, linked.recovered) : linked.question.text).replace(/\s+/g, " ");
   return linked.status + " · " + (snippet.length > 80 ? snippet.slice(0, 79) + "…" : snippet);
 }

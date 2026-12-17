@@ -11,7 +11,7 @@ import { Markdown } from "../Markdown";
 import { CodeBox } from "../page";
 import { privateProblem, targetName } from "../feedback/conversation";
 import { LearnIntegration } from "./integration";
-import { activeQuestion, addQuotes, askAction, learnMemory, questionTitle, readDraft, selectedQuotes, withSuggestion, type Draft, type Position } from "./model";
+import { activeQuestion, addQuotes, askAction, learnMemory, passageDifference, questionTitle, readDraft, revisionSummary, selectedQuotes, withSuggestion, type Draft, type Position } from "./model";
 
 type Props = {
   api: Api;
@@ -33,6 +33,9 @@ export function Document({ api, review, refresh, target, start, item, onItem, on
   const [error, fail] = useState("");
   const [busy, setBusy] = useState(false);
   const [history, toggle] = useState(false);
+  const lastChange = useRef<HTMLElement | undefined>(undefined);
+  const expanded = useRef<string[]>([]);
+  const [previous, setPrevious] = useState<LearnView["current"]>(null);
   const [selection, select] = useState<LearnQuote[]>([]);
   const { load, save } = learnMemory(id, memory);
   const [draft, setDraft] = useState(() => readDraft(n ? load("draft", n) : null));
@@ -83,6 +86,7 @@ export function Document({ api, review, refresh, target, start, item, onItem, on
       const result = await api.learn(id, n, action);
       if (ticket !== seq.current) return;
       if (!result.ok) return fail(privateProblem(result.error.message));
+      if (current && current.n === result.data.current?.parent) setPrevious(current);
       update(result.data);
       // Closing, reopening and editing another draft while the request travels must not clear it.
       if (action?.kind === "ask" && load("draft", n) === sent) edit({ text: "", quotes: [] });
@@ -107,11 +111,17 @@ export function Document({ api, review, refresh, target, start, item, onItem, on
     const root = page.current;
     if (!root || !n || !current) return;
     if (history) { root.scrollTop = 0; return; }
+    // Reopen the same passages before measuring the reading position after history.
+    for (const details of root.querySelectorAll<HTMLDetailsElement>("details[data-learn-aside], details[data-learn-difference]")) {
+      const passage = details.closest<HTMLElement>("[data-passage]")?.dataset.passage;
+      if (expanded.current.includes(passage + "/" + (details.dataset.learnDifference ?? "aside"))) details.open = true;
+    }
+    expanded.current = [];
     const pos = load("position", n) as Position | undefined;
-    if (pos && Number.isFinite(pos.top)) {
+    if (pos && Number.isFinite(pos.top) && pos.top > 0) {
       const block = [...root.querySelectorAll<HTMLElement>("[data-passage]")].find((el) => el.dataset.passage === pos.passage);
       root.scrollTop = block && Number.isFinite(pos.offset) ? block.offsetTop + pos.offset : pos.top;
-    }
+    } else root.scrollTop = 0;
     select([]);
     const remember = () => {
       const block = [...root.querySelectorAll<HTMLElement>("[data-passage]")].find((el) => el.offsetTop + el.offsetHeight > root.scrollTop);
@@ -160,16 +170,42 @@ export function Document({ api, review, refresh, target, start, item, onItem, on
       void request(action);
     }
   };
+  const showHistory = () => {
+    if (!history && page.current) {
+      expanded.current = [...page.current.querySelectorAll<HTMLDetailsElement>("details[open]")].map(el =>
+        el.closest<HTMLElement>("[data-passage]")?.dataset.passage + "/" + (el.dataset.learnDifference ?? "aside"));
+    }
+    select([]);
+    toggle(!history);
+  };
+  const showChanges = () => {
+    const root = page.current;
+    if (!root) return;
+    const changed = [...root.querySelectorAll<HTMLElement>("[data-passage][data-change]")];
+    const prior = lastChange.current;
+    const next = prior && changed.includes(prior) && prior.offsetTop + prior.offsetHeight > root.scrollTop && prior.offsetTop < root.scrollTop + root.clientHeight
+      ? changed[changed.indexOf(prior) + 1] ?? changed[0] : changed.find(el => el.offsetTop >= root.scrollTop) ?? changed[0];
+    lastChange.current = next;
+    if (!next) return;
+    const aside = next.querySelector<HTMLDetailsElement>(":scope > details[data-learn-aside]");
+    if (aside) aside.open = true;
+    next.focus({ preventScroll: true });
+    root.scrollTop = next.offsetTop;
+  };
   const restore = (revision: number) => void request({ kind: "restore", revision });
-  const read = current && doc?.questions.find((q) => q.state.kind === "done" && q.state.revision === current.n)?.read;
+  const question = current && doc?.questions.find((q) => q.state.kind === "done" && q.state.revision === current.n);
+  const count = changed ? current.added.length + current.replaced.length : 0;
   return (
     <>
-      {about && <div className="flex min-w-0 shrink-0 items-center gap-2 border-b border-border px-4 py-2 text-xs text-fg-muted" data-learn-origin>
+      {about && <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-1.5 border-b border-border px-4 py-1.5 text-xs text-fg-muted" data-learn-origin>
         <Truncate className="min-w-0 flex-1">{targetName(about, review) + ("quote" in about ? " · “" + about.quote + "”" : "")}</Truncate>
         {source?.origin.tip && <span className="font-mono">{source.origin.tip.slice(0, 8)}</span>}
         {source && (onSource || (about.kind !== "review" && (item === about.item || onItem))) &&
           <Button size="xs" variant="ghost" onClick={() => jump(source)} data-learn-jump>Source</Button>}
-        {current && <Button size="xs" variant="ghost" aria-pressed={history} onClick={() => { select([]); toggle(!history); }} data-learn-history>{history ? "Back to explanation" : "History · " + current.n}</Button>}
+        {count > 0 && !history && <Button size="xs" variant="ghost" data-learn-changes onClick={showChanges}>
+          {count === 1 ? "Show change" : "Next change · " + count}
+        </Button>}
+        {current && <Button size="xs" variant="ghost" aria-pressed={history} onClick={showHistory} data-learn-history>{history ? "Back to explanation" : "Revision history"}</Button>}
       </div>}
       {error && <div role="alert" className="flex max-h-shot shrink-0 items-center gap-2 overflow-auto px-4 py-2 text-sm text-danger wrap-anywhere">{error}
         {n && <Button size="xs" onClick={() => void request()}>Reload</Button>}
@@ -178,14 +214,18 @@ export function Document({ api, review, refresh, target, start, item, onItem, on
         <div className="mx-auto grid max-w-measure min-w-0 gap-5" data-learn={n}>
           {history && doc ? (
             <div className="grid min-w-0 gap-3">
-              <h2 className="text-lg font-semibold">Revision history</h2>
+              <div className="grid gap-1">
+                <h2 className="text-lg font-semibold">Revision history</h2>
+                <p className="text-sm text-fg-muted">Showing revision {current?.n} of {doc.revisions.length}. Restoring keeps every revision and your draft.</p>
+              </div>
               {[...doc.revisions].reverse().map((r) => {
                 const cause = r.cause;
                 const question = cause.kind !== "dive" && doc.questions.find((q) => q.n === cause.question);
-                return <div key={r.n} className="flex min-w-0 items-center gap-3 text-sm">
-                  <div className="min-w-0 flex-1 wrap-anywhere">
+                return <div key={r.n} data-learn-revision={r.n} className="flex min-w-0 items-start gap-3 border-t border-border pt-3 text-sm">
+                  <div className="grid min-w-0 flex-1 gap-1 wrap-anywhere">
                     <p className="text-xs text-fg-muted">Revision {r.n} · {new Date(r.at).toLocaleString()}</p>
-                    {question ? questionTitle(question) : "Personal copy"}
+                    <span className="font-medium">{question ? questionTitle(question) : "Personal copy"}</span>
+                    <span className="text-xs text-fg-muted">{revisionSummary(r)}</span>
                     {question && question.quotes.length > 0 && <details className="mt-1 text-xs text-fg-muted">
                       <summary className="cursor-pointer rounded-sm focus-visible:ring-2 focus-visible:ring-ring">Quoted passages{question.on && " · Revision " + question.on}</summary>
                       {question.quotes.map((q, i) => <div key={i} className="mt-1 border-l-2 border-border pl-2 whitespace-pre-wrap">
@@ -196,7 +236,7 @@ export function Document({ api, review, refresh, target, start, item, onItem, on
                     {question && question.read && <AnswerSource source={question.read} git={review.git} />}
                   </div>
                   {current?.n === r.n ? <span className="text-xs text-fg-muted">Current</span> :
-                    <Button size="xs" disabled={busy || active} data-learn-restore={r.n} onClick={() => restore(r.n)}>Restore</Button>}
+                    <Button size="xs" disabled={busy || active} aria-label={"Restore revision " + r.n} data-learn-restore={r.n} onClick={() => restore(r.n)}>Restore</Button>}
                 </div>;
               })}
             </div>
@@ -205,11 +245,14 @@ export function Document({ api, review, refresh, target, start, item, onItem, on
               <div className="grid min-w-0 gap-2">
                 <h2 className="text-lg font-semibold wrap-anywhere">{current.document.title}</h2>
                 <div className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
-                  <span>Personal explanation · Revision {current.n}</span>
-                  {doc?.canUndo && <Button size="xs" variant="ghost" disabled={busy || active} onClick={() => void request({ kind: "undo" })} data-learn-undo><Undo2 />Undo</Button>}
+                  <span>Revision {current.n} of {doc?.revisions.length}</span>
+                  {doc?.canUndo && <Button size="xs" variant="ghost" disabled={busy || active} onClick={() => void request({ kind: "undo" })} data-learn-undo><Undo2 />Undo to revision {current.parent}</Button>}
                   {!settled && <Button size="xs" variant="ghost" disabled={busy || active} onClick={() => void request({ kind: "rebuild" })} data-learn-rebuild><RotateCcw />Rebuild</Button>}
                 </div>
-                {read && <AnswerSource source={read} git={review.git} />}
+                {changed && question && <p className="line-clamp-2 text-sm text-fg-muted wrap-anywhere" data-learn-cause>
+                  {questionTitle(question)}
+                </p>}
+                {question?.read && <AnswerSource source={question.read} git={review.git} />}
                 {doc?.stale && <p className="text-sm text-warning" data-learn-stale>The code has changed. Rebuild to check the whole explanation against the latest code.</p>}
                 {doc?.stale === null && <p className="text-xs text-fg-muted">Couldn’t check whether the code has changed.</p>}
                 {about && "quote" in about && <details className="text-xs text-fg-muted">
@@ -220,6 +263,7 @@ export function Document({ api, review, refresh, target, start, item, onItem, on
               {current.document.passages.map((passage) => (
                 <PassageBlock key={passage.id} passage={passage} openFile={file && ((path, line, revision) => { close(); file(path, line, revision); })} canOpen={(path) => !!onFile || review.files.some((f) => f.path === path)}
                   change={changed && current.added.includes(passage.id) ? "New" : changed && current.replaced.includes(passage.id) ? "Updated" : undefined}
+                  difference={doc && passageDifference(doc, passage.id, previous)}
                   behind={current.behind?.includes(passage.id)} tip={tip}
                   quote={settled || busy || quotedElsewhere ? undefined : () => add([{ passage: passage.id, quote: passage.text, comment: "" }])} />
               ))}
@@ -228,8 +272,8 @@ export function Document({ api, review, refresh, target, start, item, onItem, on
             <div className="grid min-w-0 gap-3">
               <h2 className="text-lg font-semibold">{active ? "Writing your explanation…" : "What would you like to understand?"}</h2>
               {about && "quote" in about && <blockquote className="max-h-shot overflow-y-auto border-l-2 border-border pl-3 text-sm whitespace-pre-wrap text-fg-muted wrap-anywhere">{about.quote}</blockquote>}
-              {!active && !settled && <p className="text-sm text-fg-muted">Ask a question or leave the box blank for a general explanation.</p>}
-              {!active && doc?.suggestions.kind === "working" && <p role="status" className="text-xs text-fg-muted">Finding suggestions… You can ask now.</p>}
+              {!active && !settled && <p className="text-sm text-fg-muted">Leave the question blank for a general explanation.</p>}
+              {!active && doc?.suggestions.kind === "working" && <p role="status" className="text-xs text-fg-muted">Finding suggestions…</p>}
               {!active && doc?.suggestions.kind === "ready" && !settled && <div className="grid gap-1">
                 {doc.suggestions.questions.map((q, i) => <Button key={i} size="choice" variant="ghost" data-learn-suggestion={i} disabled={busy} onClick={() => { edit(withSuggestion(draft, q)); box.current?.focus(); }}>{q}</Button>)}
               </div>}
@@ -242,7 +286,7 @@ export function Document({ api, review, refresh, target, start, item, onItem, on
         {doc.questions.filter((q) => q.state.kind !== "done").map((q) =>
           <div key={q.n} className="flex min-w-0 items-center gap-2 px-4 py-1.5 text-xs" data-learn-question={q.state.kind}>
             <span className="min-w-0 flex-1 wrap-anywhere">{questionTitle(q)} · {q.state.kind === "failed" ? <span className="text-danger">{privateProblem(q.state.error)}</span> :
-              q.state.kind === "blocked" ? "Needs input · Check Activity" : q.state.kind === "waiting" ? "Queued" : activeQuestion(q) ? "Writing in the background" : "Stopped"}</span>
+              q.state.kind === "blocked" ? "Needs input · Check Activity" : q.state.kind === "waiting" ? "Queued" : activeQuestion(q) ? "Writing · You can close Learn" : "Stopped"}</span>
             {(activeQuestion(q) || !settled) && <Button size="xs" variant="ghost" disabled={busy} onClick={() => void request({ kind: activeQuestion(q) ? "stop" : "retry", question: q.n })} data-learn-recovery={q.n}>{activeQuestion(q) ? "Stop" : "Retry"}</Button>}
           </div>)}
       </div>}
@@ -251,7 +295,8 @@ export function Document({ api, review, refresh, target, start, item, onItem, on
   );
 }
 
-function PassageBlock({ passage, change, quote, openFile, canOpen, behind, tip }: {
+function PassageBlock({ passage, change, difference, quote, openFile, canOpen, behind, tip }: {
+  difference?: ReturnType<typeof passageDifference>;
   behind?: boolean;
   tip?: string;
   canOpen: (path: string) => boolean;
@@ -262,11 +307,26 @@ function PassageBlock({ passage, change, quote, openFile, canOpen, behind, tip }
 }) {
   const content = (
     <>
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
         {!passage.aside && passage.heading && <h3 className="text-base font-semibold wrap-anywhere">{passage.heading}</h3>}
         {change && !passage.aside && <span className="text-xs font-medium text-accent">{change}</span>}
         {quote && <Button className="ml-auto" variant="ghost" size="icon-xs" aria-label={passage.heading ? "Quote passage · " + passage.heading : "Quote passage"} onClick={quote} data-quote-passage={passage.id}><Quote /></Button>}
       </div>
+      {difference && <details className="min-w-0 text-sm text-fg-muted" data-learn-difference={difference.revision}>
+        <summary className="cursor-pointer rounded-sm text-xs focus-visible:ring-2 focus-visible:ring-ring">
+          {difference.before ? "Before" : "Quoted in"} · Revision {difference.revision}
+        </summary>
+        <div className="mt-1 grid min-w-0 gap-1 border-l-2 border-border pl-2 wrap-anywhere">
+          {difference.before ? <>
+            {difference.before.heading && difference.before.heading !== passage.heading && <span>{difference.before.heading}</span>}
+            <Markdown source={difference.before.text} />
+            {difference.before.citations.map((c, i) => <div key={i} className="grid min-w-0 gap-1">
+              <span className="font-mono">{c.file}{c.lines && " · " + c.lines.from}</span>
+              <CodeBox text={c.code} label={c.caption} />
+            </div>)}
+          </> : difference.quotes.map((q, i) => <blockquote key={i} className="whitespace-pre-wrap">{q.quote}</blockquote>)}
+        </div>
+      </details>}
       {behind && <p className="text-xs text-warning" data-learn-behind>This passage still describes earlier code.</p>}
       <div data-quote-body={passage.id}><Markdown source={passage.text} className="text-base/relaxed" /></div>
       {passage.citations.map((c, i) =>
@@ -281,8 +341,8 @@ function PassageBlock({ passage, change, quote, openFile, canOpen, behind, tip }
     </>
   );
   return (
-    <section className="grid min-w-0 gap-2 data-change:border-l-2 data-change:border-accent data-change:pl-3" data-change={change} data-passage={passage.id}>
-      {passage.aside ? <details>
+    <section tabIndex={-1} className="grid min-w-0 gap-2 focus-visible:outline-2 focus-visible:outline-ring data-change:border-l-2 data-change:border-accent data-change:pl-3" data-change={change} data-passage={passage.id}>
+      {passage.aside ? <details data-learn-aside>
         <summary className="cursor-pointer rounded-sm text-sm font-medium wrap-anywhere focus-visible:ring-2 focus-visible:ring-ring">{passage.heading || "More detail"}{change && " · " + change}</summary>
         <div className="grid min-w-0 gap-2 pt-2">{content}</div>
       </details> : content}

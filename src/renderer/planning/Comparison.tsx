@@ -16,6 +16,7 @@ function Checkout({ checkout, label }: { checkout: PlanCheckout; label: string }
       {work.clean ? <p className="text-fg-muted">No uncommitted changes</p> : (
         <div className="grid gap-1 border-l-2 border-warning pl-3" data-plan-excluded>
           <p className="font-medium text-warning">Excluded from review</p>
+          <p>The comparison uses commits. Agents may still see local edits in this checkout.</p>
           <p>{work.staged} staged · {work.unstaged} unstaged · {work.untracked} untracked{work.conflicted > 0 && ` · ${work.conflicted} conflicted`}</p>
           {work.overlapping.length > 0 && <p>The copies on disk differ from the reviewed files below.</p>}
           {work.overlapping.map((path) => <p key={path} className="font-mono">{path}</p>)}
@@ -73,6 +74,22 @@ function Preview({ plan }: { plan: Plan }) {
         {plan.notes.filter((note) => note.code !== "uncommitted" && (note.code !== "tip_not_checked_out" || tipCheckout)).map((note, i) => <p key={i} className="text-xs text-warning">{note.text}</p>)}
       </div>
       <div className="grid min-w-0 gap-1 border-t border-border pt-3">
+        {plan.sameEdits?.length ? (
+          <details data-plan-repeats>
+            <summary className={disclosure}>Repeated edits · {plan.sameEdits.reduce((n, group) => n + group.files.length, 0)} files</summary>
+            <p className="text-xs text-fg-muted">The changed lines match after accounting for names taken from each path. Each file still needs its own evidence. Check for differences in how callers use it.</p>
+            {plan.sameEdits.map(group => (
+              <details key={group.typical} className="ml-3 py-1" data-repeat-example={group.typical}>
+                <summary className={disclosure}>
+                  {group.files.length} files like <bdi className="font-mono text-xs wrap-anywhere">{group.typical}</bdi>
+                </summary>
+                <ul tabIndex={0} aria-label="Files with matching edits" className="grid max-h-picker min-w-0 gap-1 overflow-auto rounded-sm py-1 font-mono text-xs wrap-anywhere focus-visible:outline-2 focus-visible:outline-ring">
+                  {group.files.map(path => <li key={path}><bdi>{path}</bdi></li>)}
+                </ul>
+              </details>
+            ))}
+          </details>
+        ) : null}
         <details data-plan-facts>
           <summary className={disclosure}>Git facts and revisions</summary>
           <div className="grid min-w-0 gap-2 py-2">
@@ -89,8 +106,9 @@ function Preview({ plan }: { plan: Plan }) {
           <details data-plan-checks>
             <summary className={disclosure}>PR checks and linked work</summary>
             <div className="grid gap-1 py-2">
-              <p>Reported at <span className="font-mono">{tip.sha.slice(0, 8)}</span></p>
+              <p>Provider checks at <span className="font-mono select-text">{tip.sha}</span></p>
               {pr.checks === null ? "Checks unavailable" : pr.checks.length === 0 ? "No checks reported" : pr.checks.map((c, i) => <p key={i}>{c.name} · {c.state}</p>)}
+              <p className="text-xs text-fg-muted">Local test runs are tracked separately.</p>
               {pr.linkedWork.map((w) => <p key={w.id}>Linked work · {w.id}{w.title && ` · ${w.title}`}</p>)}
               <p>{pr.conversations === null ? "Conversations unavailable" : `Conversations · ${pr.conversations}`}</p>
               {!!pr.verdicts?.length && (
@@ -111,12 +129,14 @@ function Preview({ plan }: { plan: Plan }) {
             {plan.claims.map((claim, i) => (
               <blockquote className="grid gap-1 py-2" key={i}>
                 <p className="text-xs font-medium text-fg-muted">
-                  {claim.from.replace("-", " ")}{claim.who && ` · ${claim.who}`}{claim.byAuthor && " · PR author"}
+                  {{ description: "PR description", conversation: "PR comment", "linked-work": "Linked work", commit: "Commit message" }[claim.from]}
+                  {claim.sha && <bdi className="font-mono" data-claim-commit={claim.sha}> · {claim.sha.slice(0, 12)}</bdi>}
+                  {claim.who ? " · " + claim.who : " · Author unknown"}{claim.byAuthor && " · PR author"}
                   {claim.thread && " · " + (claim.thread === "wont-fix" ? "won’t fix" : claim.thread.replace("-", " "))}
                   {claim.truncated && " · excerpt"}
                 </p>
                 {claim.at && <p className="text-xs text-fg-muted" data-claim-location>
-                  <span className="font-mono">{claim.at.path}{claim.at.line != null && "#" + claim.at.line}</span> · at time of comment
+                  <span className="font-mono">{claim.at.path}{claim.at.line != null && "#" + claim.at.line}</span> · at time of comment · revision unknown
                 </p>}
                 <p className="whitespace-pre-wrap">{claim.text}</p>
               </blockquote>

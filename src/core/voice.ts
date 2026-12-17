@@ -4,6 +4,7 @@
  * `skills/use-review/references/voice.md` teaches the same rules.
  */
 import { sectionWords } from "./addedSections";
+import { repeatedExamples } from "./decisions/repeated";
 import { toPointer } from "./parse";
 import { issue, type Chapter, type DiveContent, type Issue, type ItemContent, type PrDescription, type PrStanding } from "./types";
 
@@ -239,7 +240,7 @@ export function voiceIssues(content: ItemContent<unknown>, file: string): Issue[
   if (content.open.length > LIMITS.open) {
     issues.push(warn("over_limit", `the item asks ${content.open.length} open questions, over the limit of ${LIMITS.open}; keep the ones the user must answer, or split the item`, "/open"));
   }
-  if (content.excerpts.length > LIMITS.excerpts) {
+  if (content.excerpts.length > LIMITS.excerpts && !repeatedExamples(content.files, content.excerpts, LIMITS.excerpts)) {
     issues.push(warn("over_limit", `the item has ${content.excerpts.length} excerpts, over the limit of ${LIMITS.excerpts}; keep the ones that carry the change, or split the item`, "/excerpts"));
   }
 

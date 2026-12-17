@@ -5,7 +5,8 @@ import { PageHeader } from "@/components/ui/page-header";
 import type { ChainN, ItemId, ReviewView } from "../core/types";
 import { CHAIN_FILTERS, chainCounts, commentGroups, copiedLine, copyText, EMPTY_LINE, FILTER_LABEL, filterLine, GONE_LINE, type ChainFilter, type CommentGroup, type CommentRow } from "./commentsPage";
 import type { Api } from "./api";
-import { targetName } from "./feedback/conversation";
+import { DismissClarification } from "./feedback/Clarification";
+import { clarificationPair, targetName } from "./feedback/conversation";
 import { Message } from "./feedback/Message";
 import { LearnTools, Learning } from "./learning/Learning";
 import { FilterChips } from "./FilterChips";
@@ -24,7 +25,7 @@ const MESSAGE_FILTERS = { all: "All", open: "Open", working: "In progress", wait
  * many entries it has, as plain words the user can select and copy. Open takes the user to the chain. A chain whose item
  * was removed opens nowhere and says so, and while the user hasn't approved it, Approve is the one place it can be.
  */
-function Row({ row, gone, onOpen, onApprove, children }: { children?: ReactNode; row: CommentRow; gone: boolean; onOpen: () => void; onApprove: (() => Promise<void>) | null }) {
+function Row({ row, gone, onOpen, onApprove, children, clarification }: { children?: ReactNode; clarification?: number; row: CommentRow; gone: boolean; onOpen: () => void; onApprove: (() => Promise<void>) | null }) {
   const [busy, run] = useBusy();
   return (
     <li tabIndex={-1} className="grid min-w-0 gap-1.5 rounded-md p-3 ring-1 ring-border outline-none focus-visible:ring-2 focus-visible:ring-ring" data-comment-row={row.n} data-chain-state={row.state}>
@@ -38,8 +39,8 @@ function Row({ row, gone, onOpen, onApprove, children }: { children?: ReactNode;
             {row.entries}
           </span>
           {!gone && (
-            <Button variant="ghost" size="xs" aria-label={`Open ${row.name}`} onClick={onOpen} data-comment-open>
-              Open
+            <Button variant={clarification ? "accent" : "ghost"} size="xs" aria-label={`${clarification ? "Reply to" : "Open"} ${row.name}`} onClick={onOpen} data-comment-open data-clarification-reply={clarification}>
+              {clarification ? "Reply" : "Open"}
               <ArrowRight aria-hidden />
             </Button>
           )}
@@ -115,7 +116,14 @@ export function CommentsPage({
   const privateMode = review.privateRuntime || review.ownership === "peer";
   const chains = useMemo(() => new Map([...review.chains, ...review.itemChains].map((chain) => [chain.n, chain])), [review]);
   const counts = chainCounts(review);
-  const groups: readonly CommentGroup[] = useMemo(() => commentGroups(review, filter), [review, filter]);
+  const groups: readonly CommentGroup[] = useMemo(() => {
+    const groups = commentGroups(review, filter);
+    if (!privateMode) return groups;
+    const needsReply = (row: CommentRow) => !!chains.get(row.n)?.ask?.clarification;
+    return groups.map(group => ({
+      ...group, rows: [...group.rows].sort((a, b) => Number(needsReply(b)) - Number(needsReply(a))),
+    })).sort((a, b) => Number(b.rows.some(needsReply)) - Number(a.rows.some(needsReply)));
+  }, [review, filter, privateMode, chains]);
   const showing = groups.reduce((sum, group) => sum + group.rows.length, 0);
 
   // The page arrives with the focus on the row it was left by, or with the focus lost, as when the overview's count that
@@ -164,7 +172,7 @@ export function CommentsPage({
     <div ref={page} className="grid min-w-0 gap-4" data-comments-page={filter}>
       <header className="flex min-w-0 items-start gap-4">
         <div className="min-w-0 flex-1">
-          {privateMode ? <PageHeader heading="Messages" description={review.ownership === "peer" ? "Private conversations. Preview a message to copy feedback for the author." : "Review private answers and track change requests. Open a conversation at its source to reply."} /> :
+          {privateMode ? <PageHeader heading="Messages" description={review.ownership === "peer" ? "Private conversations. Preview a message to copy feedback for the author." : "Private answers and change requests, grouped by source."} /> :
           <PageHeader heading="Comments" description="Every comment on this review, with what came back. Open takes you to a comment where you made it." />}
         </div>
         {!privateMode && <Button variant="ghost" size="xs" disabled={showing === 0} onClick={copy} data-comments-copy={copied ? "copied" : "ready"}>
@@ -187,8 +195,14 @@ export function CommentsPage({
               {group.rows.map((row) => {
                 const chain = chains.get(row.n);
                 const message = privateMode && chain?.anchor.kind === "diff" ? { ...row, about: targetName(chain.anchor) } : row;
-                return <Row key={row.n} row={message} gone={group.gone} onOpen={() => onOpen(group.item, row.n)} onApprove={group.gone && !settled && row.state !== "approved" ? approve(row.n) : null}>
-                  {privateMode && chain ? <Message review={review} chain={chain} api={api} refresh={refresh} /> : null}
+                const pending = privateMode && !settled && chain ? clarificationPair(chain) : undefined;
+                return <Row key={row.n} row={message} clarification={pending?.seq} gone={group.gone} onOpen={() => onOpen(group.item, row.n)} onApprove={group.gone && !pending && !settled && row.state !== "approved" ? approve(row.n) : null}>
+                  {privateMode && chain ? <>
+                    <Message review={review} chain={chain} api={api} refresh={refresh} />
+                    {pending && <div className="flex min-w-0 justify-end">
+                      <DismissClarification key={pending.seq} chain={chain} resolve={approve(row.n)} />
+                    </div>}
+                  </> : null}
                 </Row>;
               })}
             </ul>

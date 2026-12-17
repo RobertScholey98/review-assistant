@@ -3,14 +3,14 @@
 import { capturePrivate } from "../lib/privateCapture.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { build } from "esbuild";
 import { chromium } from "playwright";
-import { reads, removeQuietly, root, tempDir, uiClient } from "../lib/harness.mjs";
-import { answer, author, purpose, revised, slug } from "./migration-fixture/author.mjs";
+import { commit, reads, removeQuietly, root, tempDir, uiClient, write } from "../lib/harness.mjs";
+import { answer, author, groupedAuthor, purpose, revised, slug } from "./migration-fixture/author.mjs";
 import { AZURE, BRANCH, FORM, GAP, GITHUB, LAYOUT, MISSED, OFFLINE, TEST, UNCERTAIN, dirty, prepare, providers } from "./migration-fixture/repo.mjs";
 
 const output = process.argv[2];
@@ -78,6 +78,7 @@ async function setup() {
   mkdirSync(bin);
   const git = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
   symlinkSync(git, join(bin, "git"));
+  symlinkSync(process.execPath, join(bin, "node"));
   // Neither the host tool runner nor Git gets the caller's CLI configuration, credentials or repos.
   for (const key of Object.keys(process.env)) delete process.env[key];
   Object.assign(process.env, {
@@ -112,14 +113,14 @@ async function open() {
   return uiClient({ origin, uiToken: server.uiToken });
 }
 
-async function inspect(action, url) {
+async function inspect(action, url, comparison = fixture) {
   const [response] = await Promise.all([
     page.waitForResponse((r) => r.url().endsWith("/v1/ui/plans") && r.request().postDataJSON().url === url),
     action(),
   ]);
   const plan = data(await response.json());
   await wait('[data-inspection="ready"]');
-  check("Preview uses the exact local base, merge base and tip", plan.base.sha === fixture.base && plan.mergeBase === fixture.base && plan.tip.sha === fixture.tip);
+  check("Preview uses the exact local base, merge base and tip", plan.base.sha === comparison.base && plan.mergeBase === comparison.base && plan.tip.sha === comparison.tip);
   return plan;
 }
 
@@ -161,6 +162,8 @@ async function startPR(provider, url, sequence) {
   await server.service.idle();
   check(provider + " writer submitted the 304-file review", result.created.length, 304);
   await contains("[data-guide-purpose]", purpose);
+  await contains('[data-section="progress"]', "0 of 304 files approved");
+  check(provider + " shows the published guide and independent decisions", await find("[data-chapter-card]").count(), plan.chapters.length);
   await shot(provider === "GitHub" ? "github-start" : "azure-start", "Synthetic " + provider + " pull request after its independent writer submitted the migration review");
   await click("[data-back]");
 }
@@ -183,6 +186,8 @@ async function previewPR(provider, url, state, checks) {
   await contains("[data-plan-claims]", "PR author");
   await contains("[data-claim-location]", OFFLINE + "#2");
   await contains("[data-plan-claims]", "Allow offline edits.");
+  check(provider + " identifies the earlier migration commit among PR claims",
+    (await find('[data-claim-commit="' + fixture.migration + '"]').innerText()).includes(fixture.migration.slice(0, 12)));
   const claim = plan.claims.find(c => c.at?.path === OFFLINE);
   check(provider + " keeps precise context for comments and earlier reviews", {
     author: claim?.byAuthor, thread: claim?.thread, line: claim?.at?.line, current: plan.source.verdicts?.[0].current,
@@ -195,6 +200,13 @@ async function planDialog(skip) {
   stage = "Inspect the linked worktree in the private New review dialog";
   await find("[data-new-review]").first().click();
   const plan = await inspect(() => find("[data-repo-path]").fill(fixture.repo));
+  await click("[data-plan-repeats] > summary");
+  await click("[data-repeat-example] > summary");
+  const repeated = await find("[data-repeat-example] ul").locator("li").allTextContents();
+  check("The repeated edit list includes each matching screen and excludes the three exceptions",
+    [repeated.length, new Set(repeated).size, [MISSED, OFFLINE, UNCERTAIN].filter(f => repeated.includes(f))], [297, 297, []]);
+  await shot("repeats", "Matching edits in the plan, with each individual file available");
+  await click("[data-plan-repeats] > summary");
   check("The selected linked checkout holds the migration branch", plan.project.path === fixture.repo && plan.project.root !== fixture.repo
     && plan.tipCheckout.path === fixture.repo && plan.checkout.holdsTip && await find("[data-tip]").innerText() === BRANCH && await find("[data-base]").innerText() === "main");
   await contains("[data-checkout]", "Selected worktree");
@@ -300,6 +312,8 @@ try {
   await startPR("Azure DevOps", AZURE + "/pullrequest/34", 4);
   check("The original refs, staged, unstaged and untracked work survive", fixture.unchanged());
   check("Two local and two pull request writers started", bridge.started.length, 4);
+  await finishMigration();
+  check("The clean comparison never disturbed the other checkout", fixture.unchanged());
   check("Renderer errors and external requests", [report.rendererErrors, report.externalRequests], [0, 0]);
   report.status = "passed";
 } catch (error) {
@@ -364,6 +378,13 @@ async function readReview(ui, id) {
   await click(`[data-guide-start="${slug(TEST)}"]`);
   await item(TEST);
   await wait('[data-current=true][data-progress-state=read]');
+  await contains("[data-suite-evidence]", "Suite results unknown");
+  await click("[data-evidence-tests]");
+  await wait('[data-verify-page="tests"]');
+  check("Evidence links to suite status without claiming an unrun test passed", await find('[data-verify-page="tests"]').isVisible());
+  await shot("suite", "The test example has no command configured and no result");
+  await page.keyboard.press("Escape");
+  await find("[data-verify]").waitFor({ state: "hidden" });
   check("Opening an item leaves it unapproved", (await ui.view(id)).tally.approved, 0);
   await click("[data-approve]");
   await wait("[data-approved]");
@@ -431,6 +452,35 @@ async function readReview(ui, id) {
     check("Rationale source is explicit for " + (file === OFFLINE ? "Workshop" : "Telematics"),
       await find('[data-section="why"]').getAttribute("data-why-source"), file === OFFLINE ? "commit" : "inference");
     if (file === UNCERTAIN) await contains("[data-question]", "Should tracking keep unsaved edits");
+    if (file === OFFLINE) {
+      await click("[data-reason-commit] summary");
+      const reason = await find("[data-reason-commit]").innerText();
+      check("The original Git message for the offline exception opens beside the rationale",
+        reason.includes(fixture.migration) && reason.includes("WorkshopScreen03 stays on the old store until its offline drafts are moved."));
+      await shot("reason", "Workshop’s rationale with the cited message from the migration commit");
+      await click("[data-reason-commit] summary");
+      const sample = find("[data-unified-sample]");
+      await sample.waitFor();
+      const lines = await sample.innerText();
+      check("One caller surrounds the two clearly labelled versions", lines.split("function WorkshopScreen03()").length === 2 &&
+        lines.includes("formStore") && await sample.locator('[data-label="Before"]').count() === 1 &&
+        await sample.locator('[data-label="After"]').count() === 1);
+      await click('[data-excerpt-location="6"]');
+      await wait('[data-full-file] [data-new="6"][aria-current="location"]');
+      check("The citation opens the changed return line, not the context above it",
+        (await find('[data-new="6"][aria-current="location"]').innerText()).includes(".trim()"));
+      await shot("citation", "The cited change in the full source, including the existing form store");
+      await click("[data-viewer-imports]");
+      await wait('[data-follow-import="formStore"]');
+      await click('[data-follow-import="formStore"]');
+      await contains('[data-viewer-body][aria-label="src/legacy/formStore.ts"] [data-source-line="1"][aria-current="location"]', "export const formStore");
+      check("An unchanged implementation opens read-only and keeps Workshop on screen",
+        await find('[data-item-page="' + entry.id + '"]').count() === 1 && !await find("[data-edit-source]").count());
+      await shot("legacy-import", "Workshop still imports the original form store, unchanged in the diff.");
+      await click("[data-viewer-back]");
+      await contains('[data-viewer-body][aria-label="' + OFFLINE + '"] [data-full-file]', ".trim()");
+      await click("[data-viewer-close]");
+    }
     const { content } = await ui.item(id, entry.id);
     check(file === OFFLINE ? "Workshop records the stated reason" : "Telematics leaves intent open", content.open.length, file === OFFLINE ? 0 : 1);
     await shot(file === OFFLINE ? "intentional" : "uncertain", file === OFFLINE ? "Commit attribution for the offline deviation" : "Uncertain tab behaviour with an open question");
@@ -448,6 +498,31 @@ async function readReview(ui, id) {
   check("The screen reference opens both sides and both annotated edits", source.includes("formStore") && source.includes("useSettingsForm")
     && await find("[data-block-purpose]").count() === 2);
   await click("[data-viewer-pin]");
+  stage = "Follow an imported symbol from a pinned caller with the keyboard";
+  const positions = () => page.evaluate(() => ["[data-page-scroll]", "[data-viewer-body]"].map(s => {
+    const el = document.querySelector(s);
+    return [el.scrollTop, el.scrollLeft];
+  }));
+  await find("[data-viewer-body]").focus();
+  const initial = await positions();
+  await page.keyboard.press("Control+Shift+o");
+  await wait("[data-import-filter]:focus");
+  await wait('[data-follow-import="useSettingsForm"]');
+  check("Both imported symbols link to their committed definitions", await find("[data-follow-import]").count(), 2);
+  await find("[data-import-filter]").fill("settings");
+  await page.keyboard.press("ArrowDown");
+  await wait('[data-follow-import="useSettingsForm"]:focus');
+  await shot("symbol", "Choose a definition from the pinned Alerts screen without leaving its review item.");
+  await page.keyboard.press("Enter");
+  await wait('[data-viewer-body][aria-label="' + FORM + '"] [data-new="1"][aria-current="location"]');
+  check("Import lookup reads the committed hook and keeps the original item",
+    !dirty.test(await find("[data-full-file]").innerText()) && await find('[data-item-page="' + slug(first) + '"]').count() === 1);
+  await shot("symbol-source", "The exact definition of useSettingsForm at the reviewed commit, with the original reader beside it.");
+  await find("[data-viewer-body]").press("Alt+ArrowLeft");
+  await pinned(first);
+  await reads(positions, initial, "The reader and the original source return to both saved positions");
+  check("Back in code preserves both reading positions and the pin", await positions(), initial);
+  stage = "Keep the caller pinned while continuing the chapter";
   await click("[data-next]");
   await item(second);
   await pinned(first);
@@ -496,4 +571,225 @@ async function pinned(file) {
   await wait('[data-guide-pin][aria-pressed=true]');
   await wait('[data-viewer-pin][aria-pressed=true]');
   await find(`[data-viewer-body][aria-label="${file}"] [data-full-file] [data-row]`).first().waitFor();
+}
+
+// Keep the original dirty migration, both PR fixtures, and their gap tests intact.
+// This comparison can run the actual Node test and finish without discarding edits.
+async function finishMigration() {
+  stage = "Plan the clean 304-file checkout for an end-to-end decision";
+  const clean = prepare(join(temp, "complete"), { clean: true });
+  const ui = uiClient({ origin: new URL(server.url).origin, uiToken: server.uiToken });
+  await find("[data-new-review]").first().click();
+  if (await find('[data-plan-source="local"]').getAttribute("aria-pressed") !== "true") await click('[data-plan-source="local"]');
+  const plan = await inspect(() => find("[data-repo-path]").fill(clean.repo), undefined, clean);
+  check("The second migration checkout is clean and its comparable set is unchanged", [plan.checkout.uncommitted.clean, plan.sameEdits[0].files.length], [true, 297]);
+  await find("[data-review-title-field]").fill("Fleet settings · Review by behaviour");
+  const [response] = await Promise.all([
+    page.waitForResponse(r => r.url().endsWith("/v1/ui/plans/create")),
+    click("[data-new-review-start]"),
+  ]);
+  const id = data(await response.json()).review;
+  await reads(async () => bridge.started.length, 5, "the independent migration writer");
+  const { message, cwd, thread } = bridge.started.at(-1);
+  check("The independent writer gets the clean checkout and a per-file evidence requirement",
+    cwd === clean.repo && message.includes("every file's own edit") && message.includes(clean.tip));
+  const { files, groups, order } = groupedAuthor(id, clean, plan, message);
+  const result = data(await server.service.commit(id, { thread, files, note: null }));
+  bridge.finish(thread);
+  await server.service.pollAsks();
+  await server.service.idle();
+  const ready = await ui.view(id);
+  check("Ten repeated behaviours keep 297 files and seven exceptions or shared decisions separate",
+    [groups.length, new Set(groups.flatMap(g => g.paths)).size, order.length, result.created.length, result.warnings.length], [10, 297, 17, 17, 0]);
+  check("Every file has exact evidence and no decisions yet", ready.files.length === 304 && ready.files.every(f =>
+    !f.coverage.unmapped && !f.coverage.gaps.length && f.coverage.matches?.length === 1 && !f.coverage.approved));
+  const comparisons = [OFFLINE, MISSED, UNCERTAIN, GAP];
+  check("Workshop, Reports, Telematics and billing each have an independent decision", comparisons.every(path =>
+    ready.files.find(file => file.path === path)?.items.join() === slug(path)));
+  await contains('[data-section="progress"]', "0 of 304 files approved");
+  await shot("grouped", "A clean 304-file migration, with a shared behaviour for the repeated edit in each chapter");
+  await click('[data-guide-start="' + order[0] + '"]');
+  const walked = [];
+  const times = [];
+  const confirmations = [];
+  for (const [index, key] of order.entries()) {
+    stage = "Review behaviour " + (index + 1) + " of " + order.length;
+    await wait('[data-item-page="' + key + '"] h1');
+    const group = groups.find(g => g.id === key);
+    if (group) {
+      await wait("[data-matching-examples]");
+      const count = group.paths.length;
+      await contains("[data-item-coverage]", (count * 2) + " changes across " + count + " files");
+      await click("[data-expand-evidence]");
+      await wait('[data-expand-evidence][aria-expanded="true"]');
+      const rendered = await find("[data-file-row]").evaluateAll(rows => rows.map(row => ({
+        path: row.dataset.file,
+        lines: Array.from(row.querySelectorAll("[data-excerpt]"), x => x.textContent),
+        file: row.querySelector("[data-diff-open]")?.dataset.diffOpen,
+      })));
+      const proves = row => {
+        const name = row.path.split("/").at(-1).split(".")[0];
+        return row.file === row.path && row.lines.length === 2 && row.lines.every(line => line.includes("formStore") && line.includes("useSettingsForm"))
+          && row.lines[1].includes(name);
+      };
+      assert.equal(rendered.length, count);
+      assert.ok(rendered.every(proves));
+      walked.push(...rendered.map(row => row.path));
+      if (group === groups[0]) {
+        await shot("matching", "All implementations can be inspected together. Each one links to its own source and contributes two verified changes.");
+        const last = group.paths.at(-1);
+        await click('[data-diff-open="' + last + '"]');
+        await contains("[data-full-file]", last.split("/").at(-1).split(".")[0]);
+        await shot("last-file", "The final implementation in the group opens at its actual path in the code pane");
+        await click("[data-viewer-close]");
+      }
+    }
+    const current = ready.items.find(row => row.id === key);
+    const next = order[index + 1];
+    await find("[data-page-scroll]").focus();
+    const started = performance.now();
+    await page.keyboard.press("a");
+    if (current.reviewCheck) {
+      await wait("[data-decision-check]");
+      confirmations.push(key);
+      await click("[data-confirm-approval]");
+    }
+    if (next) await wait('[data-item-page="' + next + '"] h1');
+    else await contains('[data-section="progress"]', "304 of 304 files approved");
+    times.push(Math.round(performance.now() - started));
+    if (group === groups[0]) {
+      const after = await ui.view(id);
+      check("One decision covers each file in the first matching set without deciding any exception",
+        after.files.filter(f => group.paths.includes(f.path)).every(f => f.coverage.approved && f.coverage.covered === 2)
+        && after.files.filter(f => comparisons.includes(f.path)).every(f => !f.coverage.approved));
+      await shot("approved-group", "The keyboard receipt identifies the credited changes while reading continues");
+    }
+  }
+  report.keyboardDecisionMs = times;
+  check("All 297 repeated implementations rendered both hunks and their own source targets",
+    walked.length === 297 && isDeepStrictEqual([...walked].sort(), [...plan.sameEdits[0].files].sort()));
+  check("The three unresolved questions required explicit confirmation", confirmations.sort(), [MISSED, UNCERTAIN, GAP].map(slug).sort());
+  const final = await ui.view(id);
+  check("All 17 behaviours and all 304 files have decisions on the tip", final.items.length === 17 && final.git.tipSha === clean.tip &&
+    final.items.every(i => i.approval.state === "approved") && final.files.every(f => f.coverage.approved));
+  stage = "Check the suite blocker and run the committed test before Finish";
+  await click("[data-verification]");
+  await click('[data-verify-tab="finish"]');
+  await wait('[data-blocker="tests_not_run"]');
+  check("The previous approval action stays out of Finish", await find("[data-verify] [data-toast-action]").count(), 0);
+  await shot("last-check", "The only outstanding decision is running the required test on this checkout");
+  await click('[data-verify-tab="tests"]');
+  await click("[data-run-tests]");
+  await wait('[data-test-state="Passed"]');
+  const state = await ui.call("POST", "/v1/ui/reviews/" + id + "/verify", { kind: "check" });
+  const suite = state.verification.tests[0].run;
+  check("The required Node test passed at the exact migration tip", suite.revision.head === clean.tip && suite.outcome === "passed");
+  await shot("tested", "The real label test passed on the review commit");
+  await click('[data-verify-tab="finish"]');
+  await contains("[data-completion=ready] h3", "Ready to finish");
+  await wait("[data-finish-review]:enabled");
+  await wait("[data-pr-body]");
+  check("A local PR draft is available before Finish", !!(await find("[data-pr-body]").inputValue()).trim());
+  await shot("ready", "All behaviours, files and tests accounted for on the migration comparison");
+  await click("[data-finish-review]");
+  await contains("[data-completion=finished] h3", "Review finished locally");
+  const last = final.items.find(i => i.id === order.at(-1));
+  assert.ok(last?.decisionToken);
+  await assert.rejects(ui.act(id, { kind: "unapprove", item: last.id, expected: last.decisionToken, restore: true }),
+    /invalid_action: The quick undo is no longer available/);
+  check("Finish expires the prior shortcut, including in a second window",
+    !await find("[data-toast-action]").count() && (await ui.call("POST", "/v1/ui/reviews/" + id + "/verify", { kind: "check" })).completedAt !== null);
+  check("Completing the review leaves the clean checkout intact and starts no extra writer", clean.unchanged() && bridge.started.length === 5);
+  await wait("[data-completion=finished] [data-copy-draft]:enabled");
+  await contains("[data-completion=finished] h3", "Review finished locally");
+  await shot("finished", "Migration review complete locally, with no publication or push");
+  await revisitGroup(ui, clean, id, groups[0]);
+}
+
+async function revisitGroup(ui, clean, id, group) {
+  stage = "Revisit a completed item after two commits and an intermediate file approval";
+  const post = (path, body) => ui.call("POST", "/v1/ui/reviews/" + id + path, body);
+  const refresh = async () => {
+    await server.service.tick();
+    return ui.act(id, { kind: "check" });
+  };
+  await page.keyboard.press("Escape");
+  await find("[data-verify]").waitFor({ state: "hidden" });
+  const [first, second] = [...group.paths].sort();
+  const name = path => path.split("/").at(-1).split(".")[0];
+  const changeLabel = (path, label) => {
+    const original = readFileSync(join(clean.repo, path), "utf8");
+    const next = original.replace(/useSettingsForm\("[^"]+"\)/, 'useSettingsForm("' + label + '")');
+    assert.notEqual(next, original);
+    write(clean.repo, path, next);
+  };
+  changeLabel(first, "First draft");
+  const middle = commit(clean.repo, "Try a new label on the first screen");
+  const file = (await refresh()).files.find(f => f.path === first);
+  await post("/workspace", { kind: "file", path: first, value: "all", previous: file.coverage.selection, fingerprint: file.fingerprint });
+  check("A separate decision covers the first version of the first screen",
+    (await ui.view(id)).files.find(f => f.path === first).coverage.approved);
+  changeLabel(first, "Fleet summary");
+  changeLabel(second, "Fleet details");
+  const head = commit(clean.repo, "Use separate titles for the two fleet screens");
+  const changed = await refresh();
+  const stale = await ui.item(id, group.id);
+  const changes = stale.sinceApproval;
+  check("The item still compares with its own original approval", [stale.approval.state, changes?.since, changes?.head,
+    changes?.files.map(f => f.path)], ["stale", clean.tip, head, [first, second]]);
+  const untouched = changed.files.filter(f => group.paths.includes(f.path) && f.path !== first && f.path !== second);
+  check("Other screens in the same group retain their decisions", untouched.length === group.paths.length - 2 && untouched.every(f => f.coverage.approved));
+  const verification = await post("/verify", { kind: "check" });
+  check("New commits retire the earlier completion and test result",
+    verification.completedAt === null && !verification.readiness.ready &&
+    verification.readiness.blockers.some(b => b.code === "tests_stale"));
+  await contains('[data-section="progress"]', "1 changed since approval");
+  await click("[data-continue]");
+  await wait('[data-item-page="' + group.id + '"] h1');
+  check("Continue goes straight to the one stale item", await find('[data-item-page="' + group.id + '"] h1').isVisible());
+  await contains("[data-since-approval]", "2 files changed");
+  await contains("[data-compare-item]", "Compare 2 changed files");
+  const before = await find("[data-page-scroll]").evaluate(el => el.scrollTop);
+  await shot("returned-group", "The comparison stays accessible when returning to an example below the original warning");
+  await click("[data-compare-item]");
+  await wait("[data-revisit-files]");
+  await page.keyboard.press("Escape");
+  await find("[data-history]").waitFor({ state: "hidden" });
+  check("Checking the change from the sticky item bar keeps the original reading position",
+    Math.abs(before - await find("[data-page-scroll]").evaluate(el => el.scrollTop)) < 3);
+  await find('[data-banner="stale"]').evaluate(el => el.scrollIntoView({ block: "center" }));
+  await shot("reopened-group", "Two edited screens need review inside the previously approved group");
+  await click('[data-banner="stale"] [data-file-history]');
+  await wait("[data-history-body]");
+  const revisions = async () => Promise.all(["from", "to", "head"].map(attr =>
+    find("[data-history-" + attr + "]").getAttribute("data-history-" + attr)));
+  const labels = () => find("[data-history-body]").innerText();
+  check("The comparison spans both commits", await revisions(), [clean.tip, head, head]);
+  check("The first file compares the original title with the final one", (await labels()).includes(name(first)) &&
+    (await labels()).includes("Fleet summary") && !(await labels()).includes("First draft"));
+  await contains("[data-revisit-files]", "File 1 of 2");
+  await shot("since-item", "Item comparison across two commits despite a more recent approval of this file");
+  await click('[data-history-commit="' + middle + '"]');
+  await contains("[data-history-body]", "First draft");
+  check("The intermediate decision is available separately", await revisions(), [clean.tip, middle, head]);
+  await click("[data-history-total]");
+  await contains("[data-history-body]", "Fleet summary");
+  await click("[data-history-next]");
+  await contains("[data-history-body]", "Fleet details");
+  await contains("[data-revisit-files]", "File 2 of 2");
+  check("Stepping to the second screen retains the same approval and head", await revisions(), [clean.tip, head, head]);
+  await shot("since-second", "The second affected screen, ready to return to the decision");
+  await click("[data-history-previous]");
+  await contains("[data-history-body]", "Fleet summary");
+  await click("[data-history-next]");
+  await wait("[data-history-decision]");
+  await click("[data-history-decision]");
+  await wait("[data-decision-check]");
+  await contains("[data-decision-check]", head.slice(0, 8));
+  await page.keyboard.press("Escape");
+  await find("[data-decision-check]").waitFor({ state: "hidden" });
+  const after = await ui.view(id);
+  check("Browsing and leaving the decision open changed no item, file or block approval",
+    after.items.find(i => i.id === group.id).approval.state === "stale" && isDeepStrictEqual(
+      after.files.map(f => f.coverage.selection), changed.files.map(f => f.coverage.selection)));
 }

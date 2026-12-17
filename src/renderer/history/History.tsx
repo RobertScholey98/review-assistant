@@ -1,24 +1,29 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowRight, FileClock, RotateCcw, Undo2 } from "lucide-react";
+import { FileClock, MessageSquareReply, RotateCcw, Undo2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader } from "@/components/ui/dialog";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Segmented } from "@/components/ui/segmented";
 import { Hint } from "@/components/ui/tooltip";
-import type { ChangeHistory, HistoryCommit, HistoryQuery } from "../../core/history/types";
+import type { ChangeHistory, HistoryCommit, HistoryQuery, ItemChanges } from "../../core/history/types";
 import type { ChainN, ReviewId } from "../../core/types";
 import type { Api } from "../api";
 import { FullFile } from "../FullFile";
 import type { Layout } from "../inspection/model";
+import { approval, comparison, short, switchDirection } from "./comparison";
+import { ChangedFiles, CompareFrom, Revisions, RevisitFiles, Subsequent } from "./Revisions";
 
 type Props = {
   api: Pick<Api, "history" | "revert">;
   review: ReviewId;
   path: string;
   commit?: string;
+  scope?: ItemChanges;
+  /** Return to the item's explicit decision dialog, never approve in a historical view. */
+  onReview?: () => void;
   layout?: Layout;
   onSaved?: (sha: string) => void;
   onChain?: (n: ChainN) => void;
+  onFollowUp?: (n: ChainN, sha: string) => void;
 };
 
 export function HistoryButton({ label, ...props }: Props & { label?: string }) {
@@ -35,53 +40,83 @@ export function HistoryButton({ label, ...props }: Props & { label?: string }) {
   );
 }
 
-const origins: Record<HistoryCommit["origin"], string> = { fix: "Requested change", editor: "Local edit", revert: "Revert", other: "Commit" };
-const short = (sha: string) => sha.slice(0, 8);
+const origins: Record<HistoryCommit["origin"], string> = { fix: "Fix", editor: "Local edit", revert: "Revert", other: "Commit" };
 
-export function HistoryDialog({ api, review, path, commit, onClose, onSaved, onChain, layout: initial = "unified" }: Props & { onClose: () => void }) {
+function HistoryNav({ result, query, saving, select, since }: {
+  result?: ChangeHistory; query: HistoryQuery; since?: string; saving: boolean; select: (query: HistoryQuery) => void;
+}) {
+  const current = useRef<HTMLButtonElement>(null);
+  useEffect(() => { current.current?.scrollIntoView({ block: "nearest" }); }, [query.commit, result]);
+  const approvals = new Map(result?.points.map(p => [p.sha, p]));
+  return <nav aria-label="Changes to this file" className="flex min-h-0 w-1/4 shrink-0 flex-col gap-1 overflow-auto border-r border-border bg-app p-2 text-sm">
+    <Button size="choice" variant="ghost" aria-pressed={!query.commit} onClick={() => select({ path: query.path, since })} disabled={saving} data-history-total>
+      Total change
+    </Button>
+    {!!result?.commits.length && <p className="px-2 pt-3 pb-1 text-xs font-medium text-fg-muted">Individual commits</p>}
+    {result?.commits.map(c => {
+      const point = approvals.get(c.sha);
+      return <button ref={query.commit === c.sha ? current : undefined} key={c.sha} type="button" data-history-commit={c.sha} disabled={saving}
+        aria-current={query.commit === c.sha ? "true" : undefined} onClick={() => select({ path: query.path, commit: c.sha })}
+        className="grid gap-1 rounded-md px-2 py-2 text-left wrap-anywhere hover:bg-hover focus-visible:outline-2 focus-visible:outline-ring aria-current:bg-selected">
+        <bdi className="font-medium">{c.subject || short(c.sha)}</bdi>
+        <span className="text-xs text-fg-muted"><span className="font-mono">{short(c.sha)}</span> · {origins[c.origin]}
+          {!!c.chains.length && " " + c.chains.map(n => "#" + n).join(", ")}
+        </span>
+        {point && <span className="text-xs">{approval(point)}{point.item && <> · <bdi className="font-mono">{point.item}</bdi></>}</span>}
+      </button>;
+    })}
+  </nav>;
+}
+
+export function HistoryDialog(props: Props & { onClose: () => void }) {
+  return <HistoryView key={JSON.stringify([props.review, props.scope ? props.scope.since : props.path, props.commit])} {...props} />;
+}
+
+function HistoryView({ api, review, path: first, commit, onClose, onSaved, onChain, onFollowUp, scope: current, onReview, layout: initial = "unified" }: Props & { onClose: () => void }) {
+  const [scope] = useState(current);
   const [layout, setLayout] = useState(initial);
-  const [query, choose] = useState<HistoryQuery>({ path, commit });
-  const [result, setResult] = useState<ChangeHistory>();
+  const [since, setSince] = useState(scope?.since);
+  const [query, choose] = useState<HistoryQuery>({ path: first, commit, since, full: initial === "file" });
+  const path = query.path;
+  const [loaded, setLoaded] = useState<{ query: HistoryQuery; data: ChangeHistory }>();
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const writing = useRef(false);
   const positions = useRef(new Map<string, [number, number]>());
-  const full = layout === "file";
+  // Keep the file log available during navigation, but invalidate the displayed patch and token together.
+  const result = loaded?.query === query && !error ? loaded.data : undefined;
+  const view = result && comparison(result, query);
+  const selected = view?.commit;
+  const diff = result?.diff;
+  const moved = !!scope && (scope.head !== current?.head || (result && result.head !== scope.head));
+  const original = !!scope && !query.commit && query.since === scope.since;
+  const key = JSON.stringify([path, result?.from, result?.to, diff?.path, layout]);
   useEffect(() => {
     let active = true;
-    setLoading(true);
     setError("");
-    void api.history(review, { ...query, full }).then((response) => {
+    void api.history(review, query).then((response) => {
       if (!active) return;
-      setLoading(false);
-      if (response.ok) setResult(response.data);
+      if (response.ok) setLoaded({ query, data: response.data });
       else setError(response.error.message);
     }).catch(() => {
-      if (!active) return;
-      setLoading(false);
-      setError("Couldn’t read the history. Check the project and try again.");
+      if (active) setError("Couldn’t read the history. Check the project and try again.");
     });
     return () => { active = false; };
-  }, [api, review, query, full]);
-  const selected = result?.commits.find((c) => c.sha === result.selected);
-  const preview = result?.reverse;
-  const proposed = result?.revert;
-  const preserved = proposed && "later" in proposed ? proposed.later : undefined;
-  const reason = proposed && "reason" in proposed ? proposed.reason : null;
-  const diff = result?.diff;
-  const key = JSON.stringify([path, result?.from, result?.to, diff?.path, layout]);
-  const select = (next: Omit<HistoryQuery, "path">) => {
+  }, [api, review, query]);
+  const panel = useRef<HTMLDivElement>(null);
+  const select = (next: HistoryQuery) => {
     if (writing.current) return;
-    setLoading(true);
-    choose({ path, ...next });
+    // Preserve a keyboard user's place when the preview or file picker that had focus disappears.
+    if (panel.current?.contains(document.activeElement)) panel.current.focus();
+    if (!next.commit) setSince(next.since);
+    choose({ ...next, full: layout === "file" });
   };
   const apply = async () => {
-    if (writing.current || loading || !selected || !preview || !proposed || !("token" in proposed)) return;
+    if (writing.current || !view?.confirmation) return;
     writing.current = true;
     setSaving(true);
     try {
-      const response = await api.revert(review, { path, commit: selected.sha, token: proposed.token });
+      const response = await api.revert(review, view.confirmation);
       if (!response.ok) return setError(response.error.message);
       onSaved?.(response.data.sha);
       onClose();
@@ -92,103 +127,101 @@ export function HistoryDialog({ api, review, path, commit, onClose, onSaved, onC
       setSaving(false);
     }
   };
-  const choices: Record<string, string> = {};
-  if (result) {
-    for (const point of result.points) {
-      const what = point.kind === "item" ? "Item" : point.kind === "block" ? "Block" : "File";
-      choices[point.sha] = what + " approved · " + short(point.sha) + " · " + new Date(point.at).toLocaleString();
-    }
-    choices[result.base] = "Comparison base · " + short(result.base);
-  }
+  const followUp = (chain: ChainN) => {
+    if (writing.current || !selected) return;
+    onClose();
+    if (onFollowUp) onFollowUp(chain, selected.sha);
+    else onChain?.(chain);
+  };
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !writing.current) onClose(); }}>
-      <DialogContent size="page" data-history data-no-dive>
-        <DialogHeader heading={preview ? "Preview revert" : "File history"} />
-        <DialogDescription className="shrink-0 wrap-anywhere border-b border-border px-4 py-2 font-mono text-sm">{path}</DialogDescription>
+      <DialogContent size="page" data-history data-history-mode={view?.mode} data-no-dive>
+        <DialogHeader heading={view?.mode === "blocked" ? "Revert blocked" : result?.reverse ? "Preview revert" : "File history"}>
+          <DialogDescription className="max-h-10 min-w-0 flex-1 overflow-auto px-2 font-mono text-sm wrap-anywhere text-fg-muted">
+            <bdi>{path}</bdi>
+          </DialogDescription>
+          <Segmented value={layout} aria-label="History layout" fit="content" options={[
+            { value: "file", label: "Full file" }, { value: "unified", label: "Diff" }, { value: "split", label: "Side by side" },
+          ]} onValueChange={v => {
+            if (writing.current) return;
+            setLayout(v);
+            if ((v === "file") !== query.full) choose({ ...query, full: v === "file" });
+          }} />
+        </DialogHeader>
+        {moved && <p className="border-b border-border px-4 py-2 text-sm text-warning" role="alert" data-history-moved>
+          The branch moved during this comparison. Close and reopen it to check which files changed.
+        </p>}
         <div className="flex min-h-0 flex-1">
-          <nav aria-label="Changes to this file" className="flex min-h-0 w-1/4 shrink-0 flex-col gap-1 overflow-auto border-r border-border bg-app p-2 text-sm">
-            <Button size="choice" variant="ghost" aria-pressed={!query.commit} onClick={() => select({})} disabled={saving} data-history-total>
-              {result?.points.length ? "Since approval" : "Whole comparison"}
-            </Button>
-            {!!result?.commits.length && <p className="px-2 pt-3 pb-1 text-xs font-medium text-fg-muted">Individual commits</p>}
-            {result?.commits.map((c) => (
-              <button key={c.sha} type="button" data-history-commit={c.sha} disabled={saving}
-                aria-current={query.commit === c.sha ? "true" : undefined} onClick={() => select({ commit: c.sha })}
-                className="grid gap-1 rounded-md px-2 py-2 text-left hover:bg-hover focus-visible:outline-2 focus-visible:outline-ring aria-current:bg-selected">
-                <span className="font-medium wrap-anywhere">{c.subject || short(c.sha)}</span>
-                <span className="text-xs text-fg-muted">{origins[c.origin]} · <span className="font-mono">{short(c.sha)}</span></span>
-              </button>
-            ))}
-          </nav>
-          <div className="flex min-w-0 flex-1 flex-col" aria-busy={loading || saving}>
+          <HistoryNav result={loaded?.data.path === path ? loaded.data : undefined} since={since} query={query} saving={saving} select={select} />
+          <div ref={panel} tabIndex={-1} role="region" aria-label="Comparison" className="flex min-w-0 flex-1 flex-col focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+            aria-busy={(!error && !result) || saving}>
             {error ? (
-              <div className="grid justify-items-start gap-3 p-4 text-sm"><p role="alert" className="text-danger">{error}</p>
-                <Button variant="outline" onClick={() => select({})}>Reload comparison</Button>
+              <div className="grid justify-items-start gap-3 overflow-auto p-4 text-sm"><p role="alert" className="wrap-anywhere text-danger">{error}</p>
+                <Button variant="outline" onClick={() => select({ path, since })}>Reload comparison</Button>
               </div>
-            ) : loading || !result ? <p className="p-4 text-sm text-fg-muted" role="status">Reading changes…</p> : (
+            ) : !result || !view ? <p className="p-4 text-sm text-fg-muted" role="status">Reading changes…</p> : (
               <>
-                <div className="grid shrink-0 gap-2 border-b border-border px-3 py-2 text-sm">
+                <p role="status" className="sr-only">
+                  {view.mode === "blocked" ? "Revert blocked" : result.reverse ? "Preview revert" : selected ? "Single commit" : "Total change"} · {short(result.from)} to {short(result.to)} · {diff?.path}
+                </p>
+                <div className="grid max-h-1/2 shrink-0 gap-2 overflow-auto px-3 py-2 text-sm wrap-anywhere">
                   {selected ? (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="min-w-0 wrap-anywhere">{selected.author}</span>
-                      {selected.chains.map((n) => onChain ?
-                        <Button variant="ghost" size="xs" key={n} onClick={() => { onClose(); onChain(n); }}>Comment {n}</Button> :
-                        <span className="text-fg-muted" key={n}>Comment {n}</span>)}
-                      {!preview && !reason && <Button size="xs" variant="outline" className="ml-auto" onClick={() => select({ commit: selected.sha, reverse: true })} data-history-preview>
-                        <Undo2 aria-hidden />Preview revert
-                      </Button>}
-                    </div>
+                    <>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="font-semibold">{view.mode === "blocked" ? "Original change in reverse" : result.reverse ? "Proposed revert" : "Single commit"}</h3>
+                        <span className="text-fg-muted">{result.reverse ? "Original author" : "by"} <bdi>{selected.author}</bdi></span>
+                        {!result.reverse && !view.reason && <Button size="xs" variant="outline" className="ml-auto"
+                          onClick={() => select(switchDirection(result))} data-history-preview>
+                          <Undo2 aria-hidden />Preview revert
+                        </Button>}
+                      </div>
+                      {view.reason && <p className="text-warning" role="status" data-revert-reason>{view.reason}</p>}
+                    </>
                   ) : (
-                    <Select value={result.from} items={choices} onValueChange={(v) => { if (v) select({ since: v }); }}>
-                      <SelectTrigger aria-label="Compare from"><SelectValue /></SelectTrigger>
-                      <SelectContent>{Object.entries(choices).map(([sha, label]) => <SelectItem value={sha} key={sha}>{label}</SelectItem>)}</SelectContent>
-                    </Select>
+                    <div className="flex items-center gap-2">
+                      <h3 className="shrink-0 font-semibold">{result.points.length ? "Total change since" : "Total change"}</h3>
+                      <CompareFrom history={result} onChange={since => select({ path, since })} />
+                    </div>
                   )}
-                  {result.files.length > 1 && (
-                    <Select value={diff?.path ?? null} items={result.files.map((file) => ({ value: file.path, label: file.path }))}
-                      onValueChange={(v) => { if (v) select({ commit: result.selected, reverse: preview, file: v }); }}>
-                      <SelectTrigger aria-label="Files changed by this commit"><SelectValue /></SelectTrigger>
-                      <SelectContent>{result.files.map((f) => <SelectItem key={f.path} value={f.path}>{f.path}</SelectItem>)}</SelectContent>
-                    </Select>
-                  )}
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 font-mono text-xs text-fg-muted">
-                      {preview && selected && !reason
-                        ? <>Undo {short(selected.sha)} on {short(result.head)}</>
-                        : <>{short(result.from)} <ArrowRight className="size-3" aria-label="compared to" /> {short(result.to)}</>}
-                    </span>
-                    <Segmented value={layout} aria-label="History layout" fit="content" options={[
-                      { value: "file", label: "Full file" }, { value: "unified", label: "Diff" }, { value: "split", label: "Side by side" },
-                    ]} onValueChange={setLayout} />
-                  </div>
-                  {preview && !!preserved?.length && <details className="max-h-thumb overflow-y-auto text-xs" data-revert-keeps>
-                    <summary className="cursor-pointer font-medium">Keeps {preserved.length} later {preserved.length === 1 ? "commit" : "commits"}</summary>
-                    <ul className="mt-1 grid gap-1">
-                      {preserved.map(c => <li key={c.sha} className="wrap-anywhere"><span className="mr-1 font-mono text-fg-muted">{short(c.sha)}</span>{c.subject}</li>)}
-                    </ul>
-                    <p className="mt-1 text-fg-muted">The files and their imports are separate. Check for behaviour they might still share.</p>
-                  </details>}
-                  {reason && <p className="text-xs text-fg-muted" role="status" data-revert-reason>{reason}</p>}
+                  <Revisions history={result} onCompare={since => select({ path, since })} disabled={saving} />
+                  {selected && <Subsequent history={result} onSelect={commit => select({ path, commit })} disabled={saving} />}
+                  {!!selected?.chains.length && <div className="flex flex-wrap items-center gap-1">
+                    {selected.chains.map(n => onFollowUp || onChain ?
+                      <Hint key={n} side="bottom" label={onFollowUp ? "Draft a further change for this commit" : "Open the conversation to request a further change"}>
+                        <Button size="xs" variant="outline" disabled={saving} onClick={() => followUp(n)} data-history-follow-up={n}>
+                          <MessageSquareReply aria-hidden />Follow up on #{n}
+                        </Button>
+                      </Hint> : <span key={n} className="text-xs text-fg-muted">Linked comment #{n}</span>)}
+                  </div>}
+                  {view.mode === "blocked" && !(selected?.chains.length && (onChain || onFollowUp)) &&
+                    <p className="text-xs text-fg-muted">To request a different fix, comment on the current file and mention <span className="font-mono">{short(result.from)}</span>.</p>}
                 </div>
+                {result.files.length > 1 && <ChangedFiles history={result} disabled={saving} onChange={file => select({ ...query, file })} />}
                 {diff ? (
-                  <div key={key} className="min-h-0 flex-1 overflow-auto bg-canvas focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
-                    data-viewer-body data-history-body aria-label="Historical comparison" tabIndex={0}>
-                    <FullFile {...diff} item={null} layout={layout} positions={positions} positionKey={key} wrap change={result.files.find((f) => f.path === diff.path)} />
+                  <div key={key} className="min-h-0 flex-1 overflow-auto border-t border-border bg-canvas focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+                    data-viewer-body data-history-body role="region" aria-label={view.mode === "blocked" ? "Original change in reverse" : "Historical comparison"} tabIndex={0}>
+                    <FullFile path={diff.path} text={diff.text} objects={diff.objects} metadata={diff.metadata} from={short(result.from)} to={short(result.to)}
+                      item={null} layout={layout} positions={positions} positionKey={key} wrap change={view.change} />
                   </div>
-                ) : <p className="p-4 text-sm text-fg-muted">No differences between these versions.</p>}
-                {preview && selected && (
-                  <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border p-3 text-sm">
-                    {!reason && <p className="mr-auto text-fg-muted">A new local commit will undo {result.files.length === 1 ? "this file" : "all " + result.files.length + " files"} in this fix.</p>}
-                    <Button variant="outline" disabled={saving} onClick={() => select({ commit: selected.sha })}>Back to commit</Button>
-                    {!reason && <Button variant="destructive" disabled={saving} onClick={() => void apply()} data-history-revert>
+                ) : <p className="p-4 text-sm text-fg-muted" role="status">No differences between these versions.</p>}
+                {result.reverse && selected && (
+                  <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border p-3 text-sm">
+                    {view.confirmation ? <p className="mr-auto text-fg-muted">Undo {result.files.length === 1 ? "this file" : "all " + result.files.length + " files"} in a new local commit on <span className="font-mono">{short(result.head)}</span>.</p>
+                      : <p className="mr-auto text-warning">Read only · No changes will be applied.</p>}
+                    <Button variant="outline" disabled={saving} onClick={() => select(switchDirection(result))}>Back to commit</Button>
+                    {view.confirmation ? <Button variant="destructive" disabled={saving} onClick={() => void apply()} data-history-revert>
                       <RotateCcw aria-hidden />{saving ? "Reverting…" : "Commit revert"}
-                    </Button>}
+                    </Button> : <Button variant="ghost" onClick={() => select({ ...query })}>Check again</Button>}
                   </div>
                 )}
               </>
             )}
           </div>
         </div>
+        {scope && !query.reverse && <RevisitFiles scope={scope} path={path} disabled={saving} original={original}
+          onChange={path => select({ path, since: scope.since })}
+          onReview={!moved && onReview && result && result.from === scope.since && result.to === scope.head
+            ? () => { onClose(); onReview(); } : undefined} />}
       </DialogContent>
     </Dialog>
   );

@@ -10,6 +10,7 @@ import type { Api } from "./api";
 import { applyReviewTheme } from "./appearance/applyReviewTheme";
 import { chosenTheme } from "./appearance/themeChoice";
 import { SETTLED_TITLE, takeCommentDrafts } from "./chainDrafts";
+import { onDesktopClose } from "./closing";
 import { ENDED_TITLE, takeDrafts } from "./diveDrafts";
 import { HomeOverview } from "./Home";
 import { useWiderThan } from "./hooks/use-mobile";
@@ -106,6 +107,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   // A failure stays until the user closes it or the next call they make succeeds; a success says what it did and goes, and so
   // does any notice that says how long it shows.
   const clearNotice = useCallback(() => setNotice(null), []);
+  const clearReceipt = useCallback((id: ReviewId) => setNotice(n => n?.review === id ? null : n), []);
   const showNotice = useCallback((next: Notice) => setNotice(next), []);
   useEffect(() => {
     const ms = rawNotice?.ms ?? (rawNotice?.tone === "success" ? 5000 : null);
@@ -115,6 +117,9 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   }, [rawNotice]);
 
   const reviewId = nav.kind === "review" ? nav.id : null;
+  useEffect(() => {
+    setNotice(current => current?.review && current.review !== reviewId ? null : current);
+  }, [reviewId]);
   const current = useRef<ReviewId | null>(null);
   current.current = reviewId;
   const loaded = useRef(false);
@@ -199,12 +204,14 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
     });
   }, [nav]);
   useEffect(() => {
+    const detach = onDesktopClose(() => store.drain());
     const flush = () => store.flush(true);
     const visibility = () => { if (document.hidden) flush(); };
     window.addEventListener("beforeunload", flush);
     window.addEventListener("pagehide", flush);
     document.addEventListener("visibilitychange", visibility);
     return () => {
+      detach();
       window.removeEventListener("beforeunload", flush);
       window.removeEventListener("pagehide", flush);
       document.removeEventListener("visibilitychange", visibility);
@@ -232,7 +239,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
     if (list.ok) {
       loaded.current = true;
       if (lastList.current !== null) {
-        raise(alertsBetween(lastList.current, list.data), notify.current, (id) => openReview(id, { page: { kind: "overview" } }));
+        raise(alertsBetween(lastList.current, list.data), notify.current, (id) => openReview(id, { page: { kind: "overview" }, status: list.data.some(r => r.id === id && r.activity !== undefined) }));
         const remaining = new Set(list.data.map((r) => r.id));
         for (const row of lastList.current) {
           if (remaining.has(row.id)) continue;
@@ -383,7 +390,8 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   );
   // A notice's action is taken once, and the notice goes with it.
   const privateMode = about?.privateRuntime ?? reviews?.some((r) => r.activity !== undefined);
-  const notice = rawNotice && privateMode ? privateNotice(rawNotice) : rawNotice;
+  const localNotice = rawNotice?.review && rawNotice.review !== reviewId ? null : rawNotice;
+  const notice = localNotice && privateMode ? privateNotice(localNotice) : localNotice;
   const action = notice?.action;
   const noticeAction =
     action === undefined
@@ -396,7 +404,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
           },
         };
   const toast = (standing.length > 0 || notice !== null) && (
-    <ToastStack>
+    <ToastStack workspaceOnly={!!notice?.review && !standing.length}>
       {standing.map((n) => {
         const copy = privateMode ? privateNotice(n) : n;
         return <Toast key={n.title} heading={copy.title} message={copy.detail} tone={copy.tone} onClose={() => setStanding((all) => all.filter((at) => at !== n))} />;
@@ -408,7 +416,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
 
   return (
     <TooltipProvider>
-      <WindowControls.Provider value={{ current: reviewId, backLabel, reviews, onHome: home, onSettings: footUpdate.onSettings, onReview: openReview, news }}>
+      <WindowControls.Provider value={{ current: reviewId, privateRuntime: privateMode, backLabel, reviews, onHome: home, onSettings: footUpdate.onSettings, onReview: openReview, news }}>
         <SidebarProvider
           open={sidebarVisible}
           onOpenChange={(open) => {
@@ -460,6 +468,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
               prefs={prefs}
               showNotice={showNotice}
               clearNotice={clearNotice}
+              clearReceipt={clearReceipt}
               toast={toast}
             />
           )}

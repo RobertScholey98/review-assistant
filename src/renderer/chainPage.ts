@@ -73,10 +73,11 @@ export function indexWords(texts: readonly string[]): WordIndex {
  * short with an ellipsis matches on the words before it, and one that occurs twice is found where it occurs first. Null
  * when the quote does not occur, which is the case for words a rewrite took away and for words in a fold that is shut.
  */
-export function findQuote(index: WordIndex, quote: string): { readonly start: TextPoint; readonly end: TextPoint } | null {
+export function findQuote(index: WordIndex, quote: string, unique = false): { readonly start: TextPoint; readonly end: TextPoint } | null {
   const wanted = quote.replace(/…$/, "").replace(/\s+/g, "");
   if (wanted === "") return null;
   const from = index.words.indexOf(wanted);
+  if (unique && index.words.indexOf(wanted, from + 1) !== -1) return null;
   const [start, end] = [index.at[from], index.at[from + wanted.length - 1]];
   return from === -1 || start === undefined || end === undefined ? null : { start, end };
 }

@@ -118,7 +118,10 @@ export async function rig(options: { readonly repo?: TestRepo; readonly dbPath?:
       return row === null ? null : store.content(review, item, row.revision);
     },
   };
-  const asks = new Asks({ ...host, tells: new Tells(host), private: { agent: provider.agent, final: provider.final, source: (request) => provider.source!(request), tip } });
+  const asks = new Asks({ ...host, tells: new Tells(host), private: {
+    agent: provider.agent, final: provider.final, source: (request) => provider.source!(request), tip,
+    citations: (_review, delivered, body) => cache.citations(repo.root, delivered, body),
+  } });
   const chains = new Chains(host);
   const learn = new Learn({ ...host, sessions: provider });
   const talk = new Conversations({ asks, chains, chain: (review, n) => store.chain(review, n) });
@@ -142,9 +145,11 @@ export async function rig(options: { readonly repo?: TestRepo; readonly dbPath?:
     /** The app closes with whatever is in flight, and opens again on the same database. */
     reopened: async () => {
       closed = true;
+      // The real service closes SQLite immediately. Do not let a late read or
+      // failed send sneak a write in during the test's cleanup.
+      store.close();
       provider.bridge.release();
       await idle();
-      store.close();
       await cache.close();
       return rig({ repo, dbPath, provider, sourceDir, limits: options.limits });
     },

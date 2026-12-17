@@ -1,3 +1,4 @@
+import { onDesktopClose } from "./closing";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { ItemId, PrivateNote, Reminder, ReviewId, ReviewView, WorkspaceMark } from "../core/types";
 import type { Api } from "./api";
@@ -29,6 +30,7 @@ export function markKey(mark: WorkspaceMark): string {
 export function useReviewReading(api: Api, id: ReviewId, item: ItemId | undefined, notify: (n: Notice) => void, view?: ReviewView | null): Reading {
   const [marks, setMarks] = useState<Map<string, WorkspaceMark> | null>(null);
   const writes = useRef(Promise.resolve());
+  useEffect(() => onDesktopClose(() => writes.current), []);
   useEffect(() => {
     let current = true;
     void api.workspace(id).then((r) => {
@@ -66,7 +68,7 @@ export function useReviewReading(api: Api, id: ReviewId, item: ItemId | undefine
       }
       setMarks((old) => {
         const next = new Map(old).set(markKey(mark), r.data);
-        if (mark.kind === "file" && !mark.value.length) next.delete(markKey(mark));
+        if (r.data.kind === "file" && !r.data.value.length) next.delete(markKey(mark));
         return next;
       });
       return true;

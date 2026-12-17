@@ -127,3 +127,20 @@ describe("file metadata and older evidence", () => {
     expect(purposes(comparison(expanded), [historical, current], [])[0]?.links).toEqual([current, historical]);
   });
 });
+
+describe("decision preconditions", () => {
+  it("sends the exact selection and identifies only an individual block", () => {
+    const marks = coverage(3, "current", mark([2, 0]), false, true);
+    expect(marks.decision(1)).toEqual({ previous: [2, 0], block: 1, value: [0, 1, 2] });
+    expect(marks.decision()).toStrictEqual({ previous: [2, 0], value: "all" });
+    expect(coverage(3, "current", mark("all"), false, true).decision(0))
+      .toEqual({ previous: "all", block: 0, value: [1, 2] });
+    expect(coverage(0, "current", mark("all")).decision()).toStrictEqual({ previous: "all", value: [] });
+  });
+
+  it("starts from an empty selection for an older revision or a first decision", () => {
+    for (const prior of [undefined, mark("all", "old")]) {
+      expect(coverage(2, "current", prior).decision(0)).toStrictEqual({ previous: [], block: 0, value: [0] });
+    }
+  });
+});
