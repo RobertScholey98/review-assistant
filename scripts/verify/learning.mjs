@@ -224,11 +224,17 @@ async function noteAndPark() {
 const cited = [{ file, from: 1, to: 1, code }];
 async function verifiedSource(label, scope, { session, ...source }) {
   const reader = (await review.view()).sessions.find(s => s.key === session);
-  const opensReader = await scope.locator("[data-reply-session]").evaluateAll((buttons, key) =>
-    buttons.some(button => button.dataset.replySession === key), session);
+  // A fast answer can reach the item before the matching Activity update reaches the review.
+  assert.equal(typeof session, "string");
+  assert.match(session, /^[a-z0-9_-]+$/i);
+  const target = scope.locator(`[data-reply-session="${session}"]`);
+  const start = Date.now();
+  const painted = await target.isVisible();
+  await target.waitFor({ state: "visible", timeout: 4_000 });
+  if (!painted) console.log("  Activity details arrived after the answer (" + (Date.now() - start) + " ms)");
   check(label + " links to the recorded read-only session", [
-    typeof session, reader?.role, reader?.agent?.access, opensReader,
-  ], ["string", "question", "read-only", true]);
+    reader?.role, reader?.agent?.access, await target.getAttribute("data-reply-provider"),
+  ], ["question", "read-only", reader?.agent?.provider]);
   return source;
 }
 async function questionEvidence(label, scope, source, latest, citations) {
