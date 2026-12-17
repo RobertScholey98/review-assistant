@@ -538,7 +538,10 @@ export function ReviewWorkspace({
       if (e.defaultPrevented || e.isComposing || e.repeat || e.ctrlKey || e.metaKey || e.altKey || busyElsewhere(e.target)) return;
       const key = e.key.toLowerCase();
       if (viewer !== null && view !== null) {
-        if (key === "escape") return maximised ? maximise(false) : setTabs(NO_TABS);
+        if (key === "escape") {
+          e.preventDefault();
+          return maximised ? maximise(false) : setTabs(NO_TABS);
+        }
         if (key === "[" || key === "]") {
           const next = stepViewer(viewer, key === "[" ? -1 : 1, view, shown);
           if (next !== null) setTabs((t) => replaceTab(t, next));
@@ -576,8 +579,17 @@ export function ReviewWorkspace({
         if (commentOnWhole(scroller.current)) e.preventDefault();
       }
     };
+    // Unpinning moves focus to the visible guide toggle. Its hint can consume
+    // Escape before the document hears it, even before the hint has painted.
+    const fromGuide = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && e.target instanceof Element && e.target.closest("[data-topbar] [data-sidebar=trigger]")) onKey(e);
+    };
+    window.addEventListener("keydown", fromGuide, true);
     document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", fromGuide, true);
+      document.removeEventListener("keydown", onKey);
+    };
   }, [viewer, view, shown, items, position, nextOpen, go, approveNext, settled, page.kind, advance, setTabs, maximised, maximise]);
 
   // The panel never takes more than leaves the page readable, however wide the user left it in a wider window.
