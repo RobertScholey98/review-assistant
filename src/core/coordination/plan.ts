@@ -3,7 +3,7 @@
  * it reads anchors, files and a few opposite words, and holds only what it can show the user a reason for. The writer is
  * told to look for the conflicts this misses.
  */
-import { addsUp, clash } from "./intent";
+import { addsUp, clash, compatibleQuantities } from "./intent";
 import { requestKey, type Conflict, type PlannedRequest, type RequestRef } from "./types";
 import { alike, isPunctuation, isValue, meant, partsIn, tokensIn, wordsIn, type Token } from "./words";
 
@@ -79,6 +79,7 @@ function differentValues(a: string, b: string): { readonly about: string[] } | n
   const [x, y] = [partsIn(a), partsIn(b)];
   const [from, to] = [valueAt(x), valueAt(y)];
   const sets = from !== null && from === to && x.slice(0, from).every((part, i) => alike(part, y[i]!));
+  if (sets && compatibleQuantities(a, b)) return null;
   const about = sets ? x.slice(0, from).flatMap((part) => (part.literal ? [meant(part)] : wordsIn(part.text).filter((word) => word.length > 2 && !SETTERS.has(word) && !GIVES.has(word) && !FILLER.has(word)))) : [];
   // Two values differ, however either sentence goes on. "Change the loop to skip rows" gives it no value.
   if (sets && meant(x[from]!) !== meant(y[from]!) && (isValue(x[from]!) || isValue(y[from]!) || Math.min(x.length, y.length) === from + 1)) return { about };

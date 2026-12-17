@@ -28,7 +28,7 @@ const lower = (part: Token | undefined): string => (part === undefined || part.l
 const IRREGULAR: Readonly<Record<string, string>> = { kept: "keep", hidden: "hide", shown: "show", has: "have", done: "do" };
 /** One key for a word's forms, so that "retries", "retried" and "retrying" read as "retry". It only has to agree with itself. */
 function stem(word: string): string {
-  const known = IRREGULAR[word] ?? word;
+  const known = Object.hasOwn(IRREGULAR, word) ? IRREGULAR[word]! : word;
   if (!/^\p{L}+$/u.test(known)) return known;
   const cut = (from: string, end: RegExp, to = ""): string => {
     const rest = from.replace(end, to);
@@ -85,6 +85,8 @@ function thingOf(parts: readonly Token[]): Thing {
       else points = true;
     } else words.push(named(part, here));
   }
+  // "Retry count" and "retries" refer to one setting. Keep identifiers and other counts distinct.
+  if (words.length === 2 && words[0]?.key === "retry" && words[1]?.key === "count" && words.every(w => !w.literal)) words.pop();
   const telling = words.filter((word) => word.literal || !KINDS.has(word.key));
   return { words: telling.length > 0 ? telling : words, points: points && words.length === 0 };
 }
@@ -113,12 +115,21 @@ function factOf(parts: readonly Token[], yes: boolean, who: Thing | null, passiv
   const inCase = (scope: Scope): Scope => (scope === NOTHING ? subject : scope);
 
   if (who === null && SETTERS.has(verb)) {
-    const flip = rest.findIndex((part, i) => lower(part) in SWITCH && (i === 0 || i === rest.length - 1 || SCOPES.has(lower(rest[i + 1]))));
+    const flip = rest.findIndex((part, i) => Object.hasOwn(SWITCH, lower(part)) && (i === 0 || i === rest.length - 1 || SCOPES.has(lower(rest[i + 1]))));
     if ((verb === "turn" || verb === "switch") && flip >= 0) {
       const { head, scope } = cut([...rest.slice(0, flip), ...rest.slice(flip + 1)]);
       return { kind: "state", of: "presence", keeps: false, goes: false, about: thingOf(head), scope, yes: SWITCH[lower(rest[flip])] === yes };
     }
-    let gives = rest.findIndex((part) => GIVES.has(lower(part)) || (verb === "set" && lower(part) === "at"));
+    let gives = rest.findIndex((part) => GIVES.has(lower(part)));
+    // "Set the timeout below 15s" and "set the timeout at most 15s" keep the bound.
+    if (gives < 0 && verb === "set") {
+      const bound = rest.findIndex((part, i) => i > 0 && BOUNDS.test(lower(part)));
+      if (bound > 0) {
+        const value = cut(rest.slice(bound), 1);
+        if (quantityOf(value.head)) return { kind: "value", act: "give", about: thingOf(rest.slice(0, bound)), scope: value.scope, yes, value: value.head };
+        if (lower(rest[bound]) === "at") gives = bound;
+      }
+    }
     // "Set refresh 90" needs no "to".
     if (gives < 0 && (verb === "set" || verb === "make") && rest.length > 1 && /\d/.test(rest.at(-1)!.text)) gives = rest.length - 2;
     const given = rest.slice(gives + 1);
@@ -155,6 +166,10 @@ function factOf(parts: readonly Token[], yes: boolean, who: Thing | null, passiv
   const { head, scope } = cut(rest);
   const about = passive && who !== null ? who : thingOf(head);
   const where = passive ? scope : inCase(scope);
+  const count = frequency(head);
+  if (count && verb && !passive) {
+    return { kind: "value", act: "give", about: thingOf([first]), scope: where, yes, value: count };
+  }
   for (const { of, yes: more, no: less } of STATES) {
     if (!more.has(key) && !less.has(key)) continue;
     return { kind: "state", of, about, scope: where, yes: more.has(key) === yes, keeps: KEEPS.has(key) || (GOES.has(key) && !yes), goes: GOES.has(key) && yes };
@@ -210,7 +225,8 @@ const ASKS_TO_DO = /^\W*((please|and|also|then|now|so|ok|okay),?\s+)*(can|could|
 /** A request's sentences, without its questions, which ask for nothing. A sign inside code or quotes ends none. */
 function sentencesIn(text: string): string[] {
   const literals: string[] = [];
-  const masked = text.replace(LITERAL, (found) => `${literals.push(found) - 1}`).replace(/(\d),(?=\d{3}\b)/g, "$1");
+  const masked = text.replace(LITERAL, (found) => `${literals.push(found) - 1}`)
+    .replace(/(\d),(?=\d{3}(?:\b|(?:ms|msecs?|milliseconds?|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|days?)\b))/gi, "$1");
   return [...masked.matchAll(/([^\n]+?)(?:(?<=[^\s.])([.!?;]+)(?=\s|$)|(?=\n|$))/gu)]
     .filter(([, part = "", end = ""]) => !end.includes("?") || ASKS_TO_DO.test(part))
     .map(([, part = ""]) => part.replace(/(\d+)/gu, (_, n: string) => literals[Number(n)] ?? "").trim())
@@ -261,20 +277,56 @@ const BOUNDS = /^(at|no|under|below|over|above|up|less|more|<=|>=|<|>|≤|≥)$/
 const NUMBERS = "zero one two three four five six seven eight nine ten".split(" ");
 const LEAST = "at least|no less than|no fewer than|over|above|more than|>=|>|≥";
 const MOST = "at most|no more than|up to|under|below|less than|<=|<|≤";
-const QUANTITY = new RegExp(`^(?:(${LEAST})|(${MOST})|exactly)?\\s*(minus |negative |[-−+])?\\s*(\\d+(?:\\.\\d+)?|\\.\\d+|${NUMBERS.join("|")})\\s*([a-zA-Z%]*)$`, "i");
+const QUANTITY = new RegExp(`^(?:(${LEAST})|(${MOST})|exactly)?\\s*(minus |negative |[-−+])?\\s*(\\d+(?:\\.\\d+)?|\\.\\d+|(?:${NUMBERS.join("|")})\\b)\\s*([a-zA-Z%]*)$`, "i");
 const TIME: Readonly<Record<string, number>> = { ms: 1, msec: 1, millisecond: 1, s: 1000, sec: 1000, second: 1000, m: 60_000, min: 60_000, minute: 60_000, h: 3_600_000, hr: 3_600_000, hour: 3_600_000, day: 86_400_000 };
 
-type Quantity = { readonly n: number; readonly unit: string | null; readonly bound: "least" | "most" | null };
+type Quantity = { readonly n: number; readonly unit: string | null; readonly bound: "least" | "most" | null; readonly strict: boolean };
 function quantityOf(value: readonly Token[]): Quantity | null {
+  // Quoted labels and code are literal even when they look like quantities.
+  if (value.some(part => part.literal)) return null;
   const found = QUANTITY.exec(value.map(meant).join(" ").trim());
   if (found === null) return null;
   const [, least, most, sign, digits = "", said = ""] = found;
   const word = NUMBERS.indexOf(digits.toLowerCase());
-  const size = (word >= 0 ? word : Number(digits)) * (sign === undefined || sign === "+" ? 1 : -1);
   // One letter's case tells "5m" from "5M".
   const unit = said.length <= 2 ? said : said.toLowerCase().replace(/(?<=.{2})s$/, "");
-  const time = TIME[unit];
-  return { n: time === undefined ? size : size * time, unit: unit === "" ? null : time === undefined ? unit : "time", bound: least !== undefined ? "least" : most !== undefined ? "most" : null };
+  const time = Object.hasOwn(TIME, unit) ? TIME[unit] : undefined;
+  // Scale whole digits before dividing so 1.001s is exactly 1001ms. Leave identifiers
+  // and values too large for an exact conversion to the literal comparison.
+  const places = digits.split(".")[1]?.length ?? 0;
+  const scaled = (word >= 0 ? word : Number(digits.replace(".", ""))) * (time ?? 1);
+  if (!Number.isSafeInteger(scaled) || places > 15) return null;
+  const n = scaled / 10 ** places * (sign === undefined || sign === "+" ? 1 : -1);
+  const strict = /^(over|above|more than|>|under|below|less than|<)$/i.test(least ?? most ?? "");
+  return { n, unit: unit === "" ? null : time === undefined ? unit : "time",
+    bound: least !== undefined ? "least" : most !== undefined ? "most" : null, strict };
+}
+
+/** A frequency with no other object: "retry twice", "retry at least three times". */
+function frequency(parts: readonly Token[]): Token[] | null {
+  const last = lower(parts.at(-1));
+  if (!["once", "twice", "time", "times"].includes(last)) return null;
+  const value = parts.slice(0, -1);
+  if (last === "once" || last === "twice") value.push({ text: last === "once" ? "1" : "2", literal: false });
+  const q = quantityOf(value);
+  return q && q.unit === null && Number.isSafeInteger(q.n) && q.n >= 0 ? value : null;
+}
+
+/** A different spelling alone is insufficient to hold two settings, e.g. one minute and 60s. */
+export function compatibleQuantities(first: string, second: string): boolean {
+  const [a, extraA] = factsIn(first);
+  const [b, extraB] = factsIn(second);
+  if (extraA || extraB || a?.kind !== "value" || b?.kind !== "value" || !a.yes || !b.yes ||
+      a.act !== "give" || b.act !== "give" || !sameThing(a.about, b.about, false)) return false;
+  const x = quantityOf(a.value), y = quantityOf(b.value);
+  return !!x && !!y && (casesOf(a.scope, b.scope) === "apart" || !quantitiesDiffer(x, y));
+}
+
+function quantitiesDiffer(a: Quantity, b: Quantity): boolean {
+  if (a.unit !== b.unit) return true;
+  if (a.bound === b.bound) return a.n !== b.n || a.strict !== b.strict;
+  const [low, high] = a.bound === "least" || b.bound === "most" ? [a, b] : [b, a];
+  return low.n > high.n || (low.n === high.n && (low.strict || high.strict));
 }
 
 /** Whether a thing can't have both values. `later` may spell out the unit of `earlier` when one conversation has both. */
@@ -282,10 +334,7 @@ function differ(earlier: readonly Token[], later: readonly Token[], talk: boolea
   const [a, b] = [quantityOf(earlier), quantityOf(later)];
   if (a !== null && b !== null) {
     if (a.unit === null && b.unit !== null && talk && quantityOf(later.map((part) => ({ ...part, text: meant(part).replace(/[a-zA-Z%]+$/, "") })).filter((part) => part.text !== ""))?.n === a.n) return false;
-    if (a.unit !== b.unit) return true;
-    if (a.bound === b.bound) return a.n !== b.n;
-    const [low, high] = a.bound === "least" || b.bound === "most" ? [a, b] : [b, a];
-    return low.n > high.n;
+    return quantitiesDiffer(a, b);
   }
   const [x, y] = [earlier.map(meant), later.map(meant)];
   if (x.join(" ") === y.join(" ")) return false;
@@ -325,6 +374,11 @@ function between(a: Fact, b: Fact, talk: boolean): Clash | null {
   if (a.kind === "does" || b.kind === "does") {
     const [act, other] = a.kind === "does" ? [a, b] : [b as Extract<Fact, { kind: "does" }>, a];
     if (act.yes === other.yes || !meets(casesOf(a.scope, b.scope))) return null;
+    if (other.kind === "value" && !act.yes && act.about.words.length === 0 && sameThing({ words: [act.verb], points: false }, other.about, false)) {
+      // Never doing this is incompatible with a positive count, but allows an upper bound alone.
+      const q = quantityOf(other.value);
+      return q && q.unit === null && q.bound !== "most" && (q.n > 0 || (q.strict && q.n === 0)) ? { why: "opposite", about } : null;
+    }
     if (other.kind === "does") return sameWord(act.verb, other.verb) && meets(casesOf({ lead: null, words: a.about.words }, { lead: null, words: b.about.words })) ? { why: "opposite", about: [act.verb] } : null;
     // "Remove the retry" and "this must always retry" name one behaviour as a thing and as a verb.
     if (other.kind !== "state" || other.of !== "presence" || !sameThing({ words: [act.verb], points: false }, other.about, false)) return null;

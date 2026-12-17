@@ -227,6 +227,73 @@ describe("two requests of one conversation", () => {
   });
 });
 
+describe("counts and limits for the same implementation", () => {
+  const target = lines("poll", "settings.ts", 8, 8);
+  it("still holds contradictory bare values on a whole item", () => {
+    expect(shape([ask(1, "Set this to 1", item("a"), ["a.ts"]), ask(2, "Set this to 2", item("a"), ["a.ts"])]).held).toEqual([true]);
+  });
+  const outcome = (first: string, second: string) => {
+    const held = [];
+    for (const [a, b] of [[first, second], [second, first]] as const) {
+      for (const chain of [1, 2]) {
+        const before = ask(1, a, target, ["settings.ts"]);
+        const next = ask(chain, b, target, ["settings.ts"], { seq: 2 });
+        held.push(shape([before, next]).held.includes(true), shape([next], [before]).held.includes(true));
+      }
+    }
+    return new Set(held);
+  };
+
+  it.each([
+    ["Retry twice", "Retry 3 times"],
+    ["Retry three times", "Set retries to 2"],
+    ["Do not retry", "Retry more than zero times"],
+    ["Set position to oneShift", "Set position to 1Shift"],
+    ["Change the retry count to two", "Set retries to 3"],
+    ["Never retry", "Retry twice"],
+    ["Retry once", "Retry twice"],
+    ["Retry once on timeout", "Retry 3 times on timeout"],
+    ["Retry no more than twice", "Retry 3 times"],
+    ["Retry at least 3 times", "Retry twice"],
+    ["Set timeout to less than 15 seconds", "Set timeout to 15 seconds"],
+    ["Set timeout below 15 seconds", "Change timeout to 15s"],
+    ["Set refresh to over 30 seconds", "Set refresh to 30000ms"],
+    ["Set timeout to < 1m", "Set timeout to >= 60s"],
+    ["Set timeout to > 1h", "Set timeout to at most 60 minutes"],
+    ["Set timeout to < 10s", "Set timeout to <= 10s"],
+    ["Set it to 1", "Set it to 2"],
+    ["Set this to 1", "Set this to 2"],
+    ["Set ID to 123456789012345678", "Set ID to 123456789012345679"],
+    ["Set timeout to 60s", "Set timeout to 60ms"],
+    ["Set label to `1`", "Set label to `one`"],
+  ])("holds incompatible requirements in either order, including during a run: %s / %s", (a, b) => {
+    expect(outcome(a, b)).toEqual(new Set([true]));
+  });
+
+  it.each([
+    ["Retry twice", "Retry 2 times"],
+    ["Retry at most 3 times", "Retry twice"],
+    ["Retry once on timeout", "Retry 3 times on disconnect"],
+    ["Retry 2 times", "Poll three times"],
+    ["Set retries to one", "Set retries to 1"],
+    ["Set timeout to 1 minute", "Set timeout to 60s"],
+    ["Set timeout to 0.5s", "Set timeout to 500ms"],
+    ["Set timeout to 1.001s", "Set timeout to 1001 ms"],
+    ["Set timeout to 60,000 ms", "Set timeout to 1m"],
+    ["Set timeout to 60,000ms", "Set timeout to 1m"],
+    ["Set retries to 2", "Retry twice"],
+    ["Set timeout to 15s", "Set timeout to at least 15s"],
+    ["Set timeout to at most 30s", "Set timeout to 19s"],
+    ["Set refresh to 60 on desktop", "Set refresh to 30 on mobile"],
+    ["Set timeout to < 1m", "Set timeout to 59 seconds"],
+  ])("allows compatible requests without dropping either: %s / %s", (a, b) => {
+    expect(outcome(a, b)).toEqual(new Set([false]));
+    expect(shape([ask(1, a, target, ["settings.ts"]), ask(2, b, target, ["settings.ts"])])).toEqual({
+      groups: [[1, 2]], held: [false], duplicates: [],
+    });
+  });
+});
+
 describe("one change asked for in different words", () => {
   const pairs = [["Set refresh to 90", "Change refresh to 60"], ["Remove the retry on this failure", "This failure must always retry"], ["Set delay to 5s", "Update delay to 5ms"], ["Set label to ABC", "Change label to abc"], ["Set offset to -5", "Change offset to 5"]] as const;
 
