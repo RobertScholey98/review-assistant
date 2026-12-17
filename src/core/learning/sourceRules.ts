@@ -3,6 +3,8 @@
  * rules read names and bytes alone. `source.ts` applies them.
  */
 
+import { locationSpans } from "./locations";
+
 /** Why a file is not in the copy. `gap` is one whose absence could make an answer wrong without anyone noticing. */
 export type LeaveOut = { readonly why: string; readonly gap: boolean };
 export const REASON = {
@@ -128,11 +130,7 @@ export function named(words: readonly string[], paths: Iterable<string>): Set<st
 export function answerLocations(text: string) {
   const addresses: { file: string; from: number; to: number }[] = [];
   const seen = new Set<string>();
-  const location = /(?:^|[\s(`"'\[])(?:\.\/)?([\p{L}\p{M}\p{N}@_+.$/-]{1,400})(?::|#L)([1-9]\d{0,6})(?:-L?([1-9]\d{0,6}))?(?=$|[\s,;!?`"'\])]|[.:](?!\d))/gu;
-  for (const match of text.matchAll(location)) {
-    const file = match[1]!;
-    const from = Number(match[2]);
-    const to = Number(match[3] ?? match[2]);
+  for (const { file, from, to } of locationSpans(text)) {
     const key = file + ":" + from + "-" + to;
     if (seen.has(key) || to < from || to - from >= 8) continue;
     if (!/[./]/.test(file) || !safeName(file) || secretName(file) || actsOnReader(file)) continue;

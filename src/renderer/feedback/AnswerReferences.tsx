@@ -1,15 +1,15 @@
-import { useContext } from "react";
+import { useContext, type ReactNode } from "react";
 import { ArrowUpRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { locationSpans } from "../../core/learning/locations";
 import type { AnswerCitation, Delivered } from "../../core/learning/types";
 import type { GitState } from "../../core/types";
 import { LearnIntegration } from "../learning/integration";
 import { Markdown } from "../Markdown";
 import { SourceTokens } from "../SourceTokens";
 
-function address(ref: AnswerCitation, hash = false) {
-  return ref.file + (hash ? "#L" : ":") + ref.from +
-    (ref.from === ref.to ? "" : (hash ? "-L" : "-") + ref.to);
+function address(ref: AnswerCitation) {
+  return ref.file + ":" + ref.from + (ref.from === ref.to ? "" : "-" + ref.to);
 }
 
 /** Make only exact references from the question's committed source interactive. */
@@ -18,14 +18,26 @@ export function AnswerMarkdown({ source, read, git, className }: {
 }) {
   const { onFile } = useContext(LearnIntegration);
   const current = git?.kind === "ok" && read?.tip === git.tipSha;
-  return <Markdown source={source} className={className} code={value => {
-    if (!current || !read?.citations || !onFile) return null;
-    const line = value.replace(/^\.\//, "");
-    const ref = read.citations.find(c => address(c) === line || address(c, true) === line);
-    if (!ref) return null;
-    return <button type="button" className="rounded-sm text-left font-mono text-accent underline decoration-dotted underline-offset-2 wrap-anywhere hover:decoration-solid focus-visible:outline-2 focus-visible:outline-ring"
-      aria-label={"Open " + value + " in source"} data-answer-link={address(ref)}
-      onClick={e => onFile(ref.file, ref.from, read.tip, e.currentTarget)}>{value}</button>;
+  return <Markdown source={source} className={className} renderInline={(value, kind) => {
+    if (!current || !read?.citations?.length || !onFile) return null;
+    const parts: ReactNode[] = [];
+    let after = 0;
+    for (const { file, from, to, start, end } of locationSpans(value)) {
+      // Keep a command or code fragment intact, even if it contains a reference.
+      if (kind === "code" && (start !== 0 || end !== value.length)) return null;
+      const ref = read.citations.find(c => c.file === file && c.from === from && c.to === to);
+      if (!ref) continue;
+      if (start > after) parts.push(value.slice(after, start));
+      const label = value.slice(start, end);
+      parts.push(<button type="button" key={start}
+        className="rounded-sm text-left font-mono text-accent underline decoration-dotted underline-offset-2 wrap-anywhere hover:decoration-solid focus-visible:outline-2 focus-visible:outline-ring"
+        aria-label={"Open " + label + " in source"} data-answer-link={address(ref)}
+        onClick={e => onFile(ref.file, ref.from, read.tip, e.currentTarget)}>{label}</button>);
+      after = end;
+    }
+    if (!after) return null;
+    if (after < value.length) parts.push(value.slice(after));
+    return parts;
   }} />;
 }
 

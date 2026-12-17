@@ -357,6 +357,8 @@ describe("file and line references in a private answer", () => {
       { file: "src/basket.mjs", from: 2, to: 2, code: "export const pay = (basket) => total(basket.items);" },
       { file: "src/basket.mjs", from: 1, to: 2, code: read(original, "src/basket.mjs").trimEnd() },
     ]);
+    const prose = "See src/price.mjs:1. On **src/basket.mjs:2**, compare (./src/basket.mjs#L1-L2).";
+    expect(await source.citations(repo.root, original, prose)).toEqual(citations);
   });
 
   it("refuses absent, out of range, private, linked, traversal and fabricated file references", async () => {
