@@ -129,7 +129,7 @@ export function ReviewWorkspace({
   onSettle,
   onDelete,
   prefs: defaults,
-  showNotice,
+  showNotice: presentNotice,
   clearNotice,
   clearReceipt,
   toast,
@@ -163,6 +163,11 @@ export function ReviewWorkspace({
   clearReceipt: (id: ReviewId) => void;
   toast: ReactNode;
 }) {
+  // Show, Reply and Undo all close over this review's navigation and actions.
+  // Leave them with their workspace when a dialog or another review opens.
+  const showNotice = useCallback((notice: Notice) => {
+    presentNotice(notice.action ? { ...notice, review: reviewId } : notice);
+  }, [presentNotice, reviewId]);
   const [view, setView] = useState<ReviewView | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [item, setItem] = useState<ItemView | null>(null);

@@ -268,6 +268,21 @@ try {
   await click(release + " button");
   await find(release).waitFor({ state: "hidden" });
   check("Only the confirmed checkout was released", !(await app.ui.view(east)).coordination.leases.length && (await facts()).length === 3);
+  await esc();
+  const scoped = await question(north, "Which clock does the Northern fleet use?");
+  await go(north);
+  await wait('[data-item-page="timing"] h1');
+  await find(reading).getByText("Which clock does the Northern fleet use?", { exact: false }).first().waitFor();
+  await scroll(reading, 0);
+  await answer(scoped, "The Northern fleet uses the vehicle clock.");
+  await wait("[data-toast-action]");
+  check("An incoming answer can be opened in its own review",
+    (await find("[data-slot=toast-stack]").innerText()).includes("Northern fleet"));
+  await go(south);
+  await find("[data-item-page] h1").getByText("Southern reporting interval").waitFor();
+  check("The Northern reply and its action never appear in Southern",
+    !await find("[data-toast-action]").count() && !(await page.locator("body").innerText()).includes("The Northern fleet uses"));
+  check("Switching away does not resolve the new reply", (await facts()).length === 4);
   check("No renderer exceptions", !errors.length, errors);
   report({ simulatedElapsedMinutes: 19 });
 } catch (error) {

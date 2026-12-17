@@ -134,6 +134,7 @@ async function checkFinished(review) {
   await poll(() => delayed, "The recheck never reached the verification service");
   try {
     await wait(receipt + " [data-copy-draft]:disabled");
+    check("A completed review leaves no old reply actions in Finish", !await find("[data-verify] [data-toast-action]").count());
     check("A slow refresh keeps the receipt on screen without letting the user finish twice",
       (await find(receipt + " h3").innerText()).includes("Review finished locally") &&
       !await find("[data-finish-review]").count());
