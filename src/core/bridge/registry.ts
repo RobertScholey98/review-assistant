@@ -498,12 +498,29 @@ export class ReviewSessions {
     const read = await bridge.activity(saved.thread);
     if (read.ok) {
       this.#connection.set(saved.thread, "connected");
-      if (read.data.session) this.#controls.observe(key, read.data.session.requests);
+      if (read.data.session) {
+        this.#controls.observe(key, read.data.session.requests);
+        // An open Activity panel can see a new question before the next poll.
+        const { activeRun, runs } = read.data.session;
+        if (saved.run && (activeRun ?? runs[0]?.id) === saved.run)
+          this.#pendingCount(id, saved, read.data.thread.pendingRequestCount);
+      }
       this.#note(id, saved, at, (previous) => fromActivity(previous, read.data, saved.run, at));
     } else if (neverSent(read.error.message)) this.#connection.set(saved.thread, "offline");
     // A runtime that answers for the session and not for its activity has none to give. One that answers for neither is offline.
     else if ((await this.#status(saved.thread)).kind === "ok") this.#note(id, saved, at, (previous) => ({ ...previous, activity: "unsupported" }));
     return read;
+  }
+
+  /** A receipt retires just its request. A crossed reading must not subtract
+   * it again or bring an old prompt back. Only the poll can finish the run. */
+  #pendingCount(id: ReviewId, before: Saved, pending: number) {
+    if (before.view.pending === pending || before.unnamed) return;
+    const row = this.#read(id, before.view.key);
+    if (!row || row.run !== before.run || row.unnamed || row.view.at !== before.view.at ||
+        row.view.pending !== before.view.pending) return;
+    const status = pending > 0 ? "blocked" : row.view.status === "blocked" ? "running" : row.view.status;
+    this.#save(id, { ...row, watching: true, view: { ...row.view, status, pending, at: this.#host.at() } });
   }
 
   async control(id: ReviewId, key: string, action: SessionControl): Promise<Result<ControlAck>> {
@@ -534,8 +551,10 @@ export class ReviewSessions {
     if (this.#host.closed()) return result;
     // A refusal says that the session has moved on from what the person saw, so it is read again too.
     this.#watching.set(key, id);
-    if (result.ok) this.#host.changed(id);
-    else if (result.error.code === "unavailable" && !neverSent(result.error.message)) return this.#checked(row.thread, action, result);
+    if (result.ok) {
+      if (result.data.status === "recorded" && row.view.pending > 0) this.#pendingCount(id, row, row.view.pending - 1);
+      this.#host.changed(id);
+    } else if (result.error.code === "unavailable" && !neverSent(result.error.message)) return this.#checked(row.thread, action, result);
     return result;
   }
 
@@ -618,7 +637,7 @@ export class ReviewSessions {
         const asks = !lease && row.run && result.kind === "ok" && ended(result.status) && result.status.status !== "completed";
         const outcome = asks ? await this.#outcome(row.thread, row.run, result.status) : "over";
         const latest = this.#read(id, key);
-        if (!latest || latest.run !== row.run || latest.view.at !== row.view.at) return;
+        if (!latest || latest.run !== row.run || latest.view.at !== row.view.at || latest.view.pending !== row.view.pending) return;
         row.checkout = latest.checkout;
         const held = leased();
         const lost = held ? held.state === "unknown" : !lease && this.#givenUp(row.thread, row.run, outcome);

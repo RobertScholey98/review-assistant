@@ -88,8 +88,8 @@ class Runtime extends FakeBridge {
       return this.#reply<Result<ControlAck>>(ok({ action: "interrupt", run: input.run, status: "stopped" }), lost);
     }
     if (!this.requests.includes(input.request)) return fail("invalid_action", "That request was already decided.");
-    this.requests = [];
-    this.set(thread, { pending: 0 });
+    this.requests = this.requests.filter(request => request !== input.request);
+    this.set(thread, { pending: this.requests.length });
     if (this.answerRun) this.begin(thread, this.answerRun);
     return this.#reply<Result<ControlAck>>(ok({ action: input.action, request: input.request, status: "recorded" }), lost);
   }
@@ -246,6 +246,39 @@ describe("a reply that was lost", () => {
     expect(await second).toMatchObject({ kind: "failed" });
     expect(app.row.last?.run?.id).toBe("run-1");
     expect(await app.sessions.send(R, thread, "Third")).toEqual({ kind: "sent", run: "run-3" });
+  });
+
+  it("retires the answered permission immediately and keeps a simultaneous request and the checkout", async () => {
+    const app = new App();
+    const thread = await app.started("ask");
+    app.runtime.requests = ["first", "second"];
+    app.runtime.set(thread, { pending: 2 });
+    await app.poll();
+    await app.sessions.activity(R, app.row.key);
+    expect(app.row).toMatchObject({ status: "blocked", pending: 2 });
+    app.runtime.statusHangs = true;
+    const previous = app.poll();
+    expect(app.runtime.held).toBe(1);
+    expect((await app.control(thread, { action: "approve_once", request: "first" })).ok).toBe(true);
+    expect(app.row).toMatchObject({ status: "blocked", pending: 1 });
+    app.runtime.statusHangs = false;
+    app.runtime.release();
+    await previous;
+    expect(app.row).toMatchObject({ status: "blocked", pending: 1 });
+    expect((await app.control(thread, { action: "deny", request: "first" })).ok).toBe(false);
+    expect(app.row.pending).toBe(1);
+    expect((await app.control(thread, { action: "deny", request: "second" })).ok).toBe(true);
+    expect(app.row).toMatchObject({ status: "running", pending: 0 });
+    expect(app.lease).not.toBeNull();
+    app.runtime.requests = ["third"];
+    app.runtime.set(thread, { pending: 1 });
+    await app.sessions.activity(R, app.row.key);
+    expect(app.row).toMatchObject({ status: "blocked", pending: 1 });
+    expect(app.runtime.controls).toHaveLength(2);
+    app.runtime.cut = true;
+    expect((await app.control(thread, { action: "deny", request: "third" })).ok).toBe(false);
+    expect(app.row.pending).toBe(1);
+    expect(app.lease).not.toBeNull();
   });
 
   it("reads a stop as done, and a decision as perhaps made, without sending either again", async () => {
