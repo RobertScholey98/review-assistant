@@ -28,7 +28,7 @@ export function agentSetup(store: Store, id: ReviewId, git: GitState, agent: Age
   const knownStop = run && ["idle", "failed", "error", "interrupted", "cancelled", "stopped"].includes(run.status) && !run.pending;
   const held = coordination?.leases.some(l => l.session === id);
   const blocked = held || threads.some(t => t.state === "starting") || sessions.some(sessionBusy)
-    ? "A session is still active or needs checking. Open Activity before changing its settings."
+    ? "Wait for the active session to finish or confirm it has stopped before changing agents."
     : coordination?.assignments.some(a => ["queued", "preparing", "dispatching", "working", "unknown"].includes(a.state))
     ? "Finish or stop the queued work before changing provider settings." : undefined;
   const retry = writer && (writer.state === "start_failed" || knownStop) && !store.items(id).length

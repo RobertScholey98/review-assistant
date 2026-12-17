@@ -479,6 +479,8 @@ export type StatusResult = { readonly kind: "ok"; readonly status: ThreadStatus 
  */
 /** Bounded, read-only snapshot of a private session. The renderer never receives server credentials. */
 export type ReviewSession = {
+  /** Recent local responses, newest first. These records cannot be used as controls. */
+  readonly controls?: readonly import("./bridge/session").ControlReceipt[];
   /** Last confirmed state, independent of whether this process can reach the runtime. */
   readonly last?: import("./bridge/record").SessionLast;
   /** Opaque handle, scoped to this review. */

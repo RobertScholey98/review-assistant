@@ -305,3 +305,75 @@ it("stops the run that carries on when the restart hasn't started it yet", async
   await app.sessions.stop(R, thread);
   expect(app.runtime.controls).toEqual([{ action: "interrupt", run: "run-2" }]);
 });
+
+describe("session decisions", () => {
+  it("keeps a response with the run that asked, even after an answer starts another run", async () => {
+    let app = new App();
+    const thread = await app.started("ask");
+    app.runtime.requests = ["private-grant"];
+    await app.sessions.activity(R, app.row.key);
+    expect((await app.control(thread, { action: "approve_once", request: "private-grant" })).ok).toBe(true);
+    app.runtime.requests = ["private-denial"];
+    await app.sessions.activity(R, app.row.key);
+    expect((await app.control(thread, { action: "deny", request: "private-denial" })).ok).toBe(true);
+    app.runtime.requests = ["private-question"];
+    await app.sessions.activity(R, app.row.key);
+    app.runtime.answerRun = "run-2";
+    expect((await app.control(thread, { action: "answer", request: "private-question", answers: { colour: "private-value" } })).ok).toBe(true);
+    expect((await app.control(thread, { action: "interrupt", run: "run-2" })).ok).toBe(true);
+    app = app.restart();
+    expect(app.row.controls).toMatchObject([
+      { action: "interrupt", run: "run-2", outcome: "stopped" },
+      { action: "answer", run: "run-1", outcome: "recorded" },
+      { action: "deny", kind: "command", run: "run-1", outcome: "recorded" },
+      { action: "approve_once", kind: "command", run: "run-1", outcome: "recorded" },
+    ]);
+    expect(JSON.stringify(app.row.controls)).not.toContain("private");
+    expect(JSON.stringify(app.store.local(R, "session_controls", app.row.key))).not.toContain("private");
+    expect(app.runtime.controls).toHaveLength(4);
+    // A second review can't read the record, and other sessions in the same review start empty.
+    expect(app.sessions.list("other" as ReviewId)).toEqual([]);
+    const other = await app.started();
+    expect(app.sessions.list(R).find(row => row.key === app.sessions.key(R, other))?.controls).toBeUndefined();
+  });
+
+  it("sends at most one response from two windows and refuses a replay after restart", async () => {
+    let app = new App();
+    const thread = await app.started("ask");
+    app.runtime.requests = ["which"];
+    const input = { action: "answer" as const, request: "which", answers: { a: "mine" } };
+    const [one, two] = await Promise.all([app.control(thread, input), app.control(thread, input)]);
+    expect(one.ok).toBe(true);
+    expect(two).toMatchObject({ ok: false, error: { code: "invalid_action" } });
+    app = app.restart();
+    expect((await app.control(thread, input)).ok).toBe(false);
+    expect(app.runtime.controls).toHaveLength(1);
+    expect(app.row.controls).toMatchObject([{ outcome: "recorded", run: null }]);
+  });
+
+  it("distinguishes a lost acknowledgement from a refusal and never invents the run", async () => {
+    let app = new App();
+    const thread = await app.started("ask");
+    app.runtime.requests = ["lost"];
+    app.runtime.loses = true;
+    await app.control(thread, { action: "deny", request: "lost" });
+    await app.control(thread, { action: "approve_once", request: "old" });
+    app = app.restart();
+    expect(app.row.controls).toMatchObject([
+      { action: "approve_once", outcome: "refused", run: null },
+      { action: "deny", outcome: "unconfirmed", run: null },
+    ]);
+  });
+
+  it("keeps only an unconfirmed attempt across shutdown mid-response, with no resend", async () => {
+    let app = new App();
+    const thread = await app.started("ask");
+    app.runtime.requests = ["awaiting"];
+    const response = app.control(thread, { action: "deny", request: "awaiting" });
+    app = app.restart();
+    await response;
+    await app.poll();
+    expect(app.row.controls).toMatchObject([{ action: "deny", outcome: "unconfirmed" }]);
+    expect(app.runtime.controls).toHaveLength(1);
+  });
+});

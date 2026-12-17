@@ -278,6 +278,15 @@ async function run(provider: Provider) {
     step = "Interrupt the pending model stream";
     await refresh();
     await pending.waitFor({ state: "hidden" });
+    const latest = panel.locator("[data-recent-event]");
+    await latest.waitFor({ timeout: 15_000 });
+    const seen = requests.length;
+    const readback = await window.waitForResponse(r =>
+      new URL(r.url()).pathname === `/v1/ui/reviews/${review}/threads/${thread}/activity`, { timeout: 15_000 });
+    verify("The open active session follows progress without a control or model turn", {
+      sameRun: (await readback.json()).data.session.activeRun === run,
+      event: !!(await latest.textContent()), turns: requests.length - seen, actions: controls.length,
+    }, { sameRun: true, event: true, turns: 0, actions: 3 });
     await control("interrupt", { action: "interrupt", run }, "Run stopped.");
     const stopped = await state(s => !s.activeRun && s.runs[0]?.id === run);
     await panel.locator("[data-session-interrupt]").waitFor({ state: "hidden" });
@@ -285,6 +294,20 @@ async function run(provider: Provider) {
     await refresh();
     await row.getByText("Writer · interrupted", { exact: true }).waitFor();
     await shot(window, label.toLowerCase() + "-stopped", label + " confirms interruption of the selected run");
+    const responses = panel.locator("[data-session-responses]");
+    await responses.locator(":scope > summary").click();
+    await responses.locator("[data-control-outcome]").nth(3).waitFor();
+    const local = (await ui.view(review) as ReviewView).sessions?.find(s => s.key === key)?.controls;
+    const history = await responses.innerText();
+    const references = responses.locator("code");
+    verify("The writer's four responses survive a fresh reading, separately from provider results", {
+      outcomes: local?.map(r => [r.action, r.outcome, r.run === run]),
+      decisions: ["Run stopped", "Answer recorded", "Approved once", "Permission denied"].every(word => history.includes(word)),
+      singleRun: await references.count() === 1 && await references.first().textContent() === run,
+      privateText: /mkdir|Blue|Which colour/.test(history),
+    }, { outcomes: [["interrupt", "stopped", true], ["answer", "recorded", true], ["deny", "recorded", true],
+      ["approve_once", "recorded", true]], decisions: true, singleRun: true, privateText: false });
+    await shot(window, label.toLowerCase() + "-responses", label + " · the answers, grants, denials and interruption all refer to this run");
     verify("The provider stopped without an answer or a denied write", {
       status: stopped.runs[0]?.status, answer: stopped.runs[0]?.answer, openStreams: hung.size,
       denied: existsSync(join(repo, "denied")), sameHead: git(repo, "rev-parse", "HEAD") === tip,

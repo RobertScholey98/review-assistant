@@ -4,7 +4,7 @@ import type { SessionRequest } from "../../src/core/bridge/session";
 import type { ReviewSession, ReviewView, SessionActivity } from "../../src/core/types";
 import { attentionRows } from "../../src/renderer/progress/attention";
 import { sessionsOf } from "../../src/renderer/progress/model";
-import { appearsActive, liveControls, pendingNow, sessionStatus } from "../../src/renderer/progress/session";
+import { appearsActive, liveControls, pendingNow, recentEvent, receiptText, sessionStatus } from "../../src/renderer/progress/session";
 
 const at = "2026-12-10T15:00:00Z";
 const saved: SessionLast = {
@@ -79,5 +79,28 @@ describe("live controls", () => {
   it("allows a current asynchronous question when the provider explicitly accepts an answer after the run ends", () => {
     const session = { ...activity.session!, activeRun: null, runs: [{ ...activity.session!.runs[0]!, status: "completed" }] };
     expect(liveControls({ ...activity, session }, new Set(), null)).toEqual({ run: undefined, requests: [request] });
+  });
+});
+
+describe("progress and responses", () => {
+  it("follows only the active run and gives pending controls precedence over events", () => {
+    const session = { ...activity.session!, events: [
+      { at, id: "four", run: "latest", kind: "file_change" as const, status: "in_progress" },
+      { at, id: "five", run: "older", kind: "command" as const, status: "completed" },
+    ] };
+    expect(recentEvent({ ...activity, session })).toBeNull();
+    const reading = { ...activity, thread: { ...activity.thread, pendingRequestCount: 0 } };
+    expect(recentEvent({ ...reading, session })).toEqual({ at, label: "File change · in progress" });
+    expect(recentEvent({ ...reading, session: { ...session, activeRun: "newer" } })).toBeNull();
+    expect(recentEvent({ ...reading, session: { ...session, activeRun: null } })).toBeNull();
+    expect(recentEvent(undefined)).toBeNull();
+  });
+
+  it("never presents an attempted grant or interruption as a confirmed one", () => {
+    const decision = { at, run: "r1", kind: "command", action: "approve_once" } as const;
+    expect(receiptText({ ...decision, outcome: "recorded" })).toBe("Approved once");
+    expect(receiptText({ ...decision, outcome: "unconfirmed" })).toBe("Approval unconfirmed");
+    expect(receiptText({ ...decision, outcome: "refused" })).toContain("refused");
+    expect(receiptText({ ...decision, action: "interrupt", outcome: "stopping" })).toBe("Stop requested");
   });
 });

@@ -51,3 +51,29 @@ export function liveControls(data: SessionActivity | undefined, recorded: Readon
     : [];
   return { run, requests };
 }
+
+type Receipt = NonNullable<ReviewSession["controls"]>[number];
+
+export function receiptText({ action, outcome }: Receipt) {
+  if (outcome === "stopped") return "Run stopped";
+  if (outcome === "stopping") return "Stop requested";
+  if (outcome === "recorded") return action === "approve_once" ? "Approved once" :
+    action === "deny" ? "Permission denied" : "Answer recorded";
+  const request = { approve_once: "Approval", deny: "Denial", answer: "Answer", interrupt: "Stop request" };
+  return request[action] + (outcome === "unconfirmed" ? " unconfirmed" : " refused by the runtime");
+}
+
+const eventNames = {
+  user: "Request", agent: "Response", reasoning: "Reasoning", command: "Command", file_change: "File change",
+  search: "Search", tool: "Tool", plan: "Plan", approval: "Permission request", question: "Question",
+  subagent: "Subagent", stopped: "Stop request", error: "Error", other: "Activity",
+};
+
+/** A compact account of work on this exact run. An earlier run's events cannot speak for it. */
+export function recentEvent(data: SessionActivity | undefined) {
+  const session = data?.session;
+  const id = session?.activeRun;
+  if (!id || data?.thread.pendingRequestCount) return null;
+  const latest = session.events.findLast(e => e.run === id);
+  return latest ? { label: eventNames[latest.kind] + " · " + latest.status.replaceAll("_", " "), at: latest.at } : null;
+}

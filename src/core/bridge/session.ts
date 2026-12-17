@@ -50,6 +50,15 @@ export type ControlAck =
   /** `stopped` once the run has ended; `stopping` when the provider has not confirmed it yet. */
   | { readonly action: "interrupt"; readonly run: string; readonly status: "stopped" | "stopping" };
 
+/** A reviewer action and its receipt, separate from what the provider subsequently did. */
+export type ControlReceipt = {
+  readonly at: string;
+  readonly run: string | null;
+  readonly kind: SessionRequest["kind"] | null;
+  readonly action: SessionControl["action"];
+  readonly outcome: ControlAck["status"] | "refused" | "unconfirmed";
+};
+
 export type SessionQuestion = {
   readonly id: string;
   readonly header: string;

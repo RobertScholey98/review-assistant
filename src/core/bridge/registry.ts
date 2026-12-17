@@ -1,3 +1,4 @@
+import { ControlHistory } from "./controls";
 import { checkoutOf, checkoutWith } from "../coordination/checkout";
 import { neverSent, type SessionLease } from "../coordination/types";
 import { digest } from "../decisions/ranges";
@@ -55,6 +56,7 @@ const CHECK = "Check that nothing is still writing in its checkout, then release
  */
 export class ReviewSessions {
   readonly #host: Host;
+  readonly #controls = new ControlHistory();
   /** The leases whose start, send or release is under way in this process, which no reading may end. */
   readonly #busy = new Set<number>();
   readonly #unknownPolls = new Map<number, number>();
@@ -107,6 +109,7 @@ export class ReviewSessions {
     const unknown = new Map(this.#book.sessions().flatMap((s) => (s.state === "unknown" && s.thread !== null ? [[s.thread, s] as const] : [])));
     const numbers = new Map(this.#host.store.threads(id).flatMap(r => r.threadId ? [[r.threadId, r.n] as const] : []));
     const kept = this.#host.store.locals(id, records);
+    const controls = this.#controls.list(this.#host.store, id);
     return Array.from(this.#host.store.locals<Saved>(id, space).values(), ({ thread, view, run }) => {
       const record = this.#recorded(kept.get(view.key), run);
       const last: SessionLast | null = record && { ...record, connection: this.#connection.get(thread) ?? "unread" };
@@ -114,6 +117,7 @@ export class ReviewSessions {
       const stale = view.pending > 0 && this.#host.bridge.registersCheckout && !this.#connection.has(thread);
       return {
         ...view, ...(stale ? { pending: 0 } : {}), ...this.#unconfirmed(view, unknown.get(thread)),
+        ...(controls.has(view.key) ? { controls: controls.get(view.key) } : {}),
         ...(last ? { last } : {}), ...(numbers.has(thread) ? { thread: numbers.get(thread)! } : {}),
       };
     }).sort((a, b) => b.at.localeCompare(a.at));
@@ -494,6 +498,7 @@ export class ReviewSessions {
     const read = await bridge.activity(saved.thread);
     if (read.ok) {
       this.#connection.set(saved.thread, "connected");
+      if (read.data.session) this.#controls.observe(key, read.data.session.requests);
       this.#note(id, saved, at, (previous) => fromActivity(previous, read.data, saved.run, at));
     } else if (neverSent(read.error.message)) this.#connection.set(saved.thread, "offline");
     // A runtime that answers for the session and not for its activity has none to give. One that answers for neither is offline.
@@ -506,14 +511,18 @@ export class ReviewSessions {
     if (!saved) return fail("not_found", "No such session in this review.");
     const { bridge } = this.#host;
     if (!bridge.control) return fail("unavailable", "This provider cannot control a session.");
-    const answers = action.action === "answer";
-    if (!answers) return this.#controlled(id, key, saved, action, await bridge.control(saved.thread, action));
+    const send = () => bridge.control!(saved.thread, action);
+    return this.#controls.send(this.#host, id, key, action, () => this.#deliver(id, key, saved, action, send));
+  }
+
+  async #deliver(id: ReviewId, key: string, saved: Saved, action: SessionControl, send: () => Promise<Result<ControlAck>>) {
+    if (action.action !== "answer") return this.#controlled(id, key, saved, action, await send());
     // An answer to a question its run ended on starts another run, which the session then owes its result to. That is
     // written down first, so neither a lost reply nor a restart takes the result of the run that asked for it.
     this.#save(id, { ...saved, unnamed: { known: null }, watching: true });
     this.#answering.add(key);
     try {
-      const result = await bridge.control(saved.thread, action);
+      const result = await send();
       if (!this.#host.closed() && (result.ok || result.error.code === "unavailable")) await this.#name(id, key, saved.run);
       return await this.#controlled(id, key, saved, action, result);
     } finally {

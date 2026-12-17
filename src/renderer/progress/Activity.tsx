@@ -121,7 +121,7 @@ export function Activity({ progress: p, selected, turn, refreshView }: { progres
           {review.agentSetup?.retry && <p className="line-clamp-2 text-warning">{progressLabel(review, review.agentSetup.retry.blocked ?? review.agentSetup.retry.reason)}</p>}
           {review.agentSetup?.blocked && <p className="line-clamp-1 text-fg-muted">{progressLabel(review, review.agentSetup.blocked)}</p>}
         </div>
-        <Button onClick={p.changeAgent} data-change-agent><SlidersHorizontal aria-hidden />{review.agentSetup?.retry ? "Review agent settings" : "Change agent"}</Button>
+        <Button onClick={p.changeAgent} data-change-agent><SlidersHorizontal aria-hidden />{review.agentSetup?.blocked ? "View settings" : review.agentSetup?.retry ? "Review agent settings" : "Change agent"}</Button>
       </div>}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col @pair:flex-row">
         <nav ref={nav} aria-label="Review activity" onKeyDown={(e) => {
@@ -191,7 +191,7 @@ export function Activity({ progress: p, selected, turn, refreshView }: { progres
             <Assignment progress={p} assignment={assignment} sessions={sessions} busy={busy} submit={submit} /> :
             session && api ? <>
               {session.error && !session.last && <p className="mb-2 text-warning wrap-anywhere">{progressLabel(review, session.error)}</p>}
-              <SessionPanel last={session.last} requested={session.agent} title={sessionTitle(review, session)} roleName={roles[session.role]} privateRuntime={review.privateRuntime} api={api} review={review.review.id} target={session.thread ?? session.key}
+              <SessionPanel last={session.last} controls={session.controls} requested={session.agent} title={sessionTitle(review, session)} roleName={roles[session.role]} privateRuntime={review.privateRuntime} api={api} review={review.review.id} target={session.thread ?? session.key}
                 stamp={JSON.stringify([turn, session.at, session.status, session.pending, session.last?.connection, session.last?.activity, session.last?.state, session.last?.run?.id, session.last?.run?.status, session.last?.pending])}
                 onRead={(ok) => {
                   setUnavailable(ok ? undefined : session.key);
