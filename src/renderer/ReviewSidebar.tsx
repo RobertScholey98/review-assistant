@@ -105,7 +105,7 @@ function SyncRow({ review, onSync }: { review: ReviewView; onSync: () => Promise
   useLayoutEffect(() => {
     if (shown || !held.current) return;
     held.current = false;
-    document.querySelector<HTMLElement>("[data-review-panel-head] [data-overview]")?.focus();
+    document.querySelector<HTMLElement>("[data-review-panel-head] [data-overview-entry]")?.focus();
   }, [shown]);
   if (sync === null) return null;
   const off = sync.off !== null || sending;
@@ -333,7 +333,14 @@ export function ReviewPanel({
           </SidebarMenuItem>
           {review !== null && <SyncRow review={review} onSync={onSync} />}
           <SidebarMenuItem>
-            <SidebarMenuButton isActive={overview} aria-current={overview ? "page" : undefined} onClick={onOverview} data-overview>
+            {/* The legacy window also identifies the navigation button by the page marker. */}
+            <SidebarMenuButton
+              isActive={overview}
+              aria-current={overview ? "page" : undefined}
+              onClick={onOverview}
+              data-overview-entry
+              data-overview={review && !review.privateRuntime ? true : undefined}
+            >
               <LayoutDashboard aria-hidden />
               <span>Overview</span>
             </SidebarMenuButton>

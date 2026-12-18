@@ -14,7 +14,7 @@ const panes = [
     "[data-slot=sidebar][data-state=expanded]",
     "[data-item-row][aria-current]", "[data-comments-entry][aria-current]", "[data-review-row][data-active]",
     "[data-tree-file][aria-pressed=true]", "[data-sidebar-tab=files][aria-pressed=true]",
-    "[data-current-group] button", "[data-overview]", "[data-home-row]",
+    "[data-current-group] button", "[data-overview-entry]", "[data-home-row]",
   ],
   ["[data-home]", "[data-card-open]", "[data-home-retry]", "[data-new-review]"],
   ["[data-review-page]", "[data-page-scroll]", "[data-review-retry]", "[data-item-error] button"],
