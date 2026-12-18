@@ -1,9 +1,11 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import type { ChainView, ListedChain, ReviewView } from "../../core/types";
 import type { Api } from "../api";
 import { commentLabel } from "../progress/work";
 import { Prose } from "../page";
+import { ChatSender, incomingMessage, outgoingMessage } from "./ChatSender";
 import { AnswerMarkdown } from "./AnswerReferences";
 import { DirectQuestion, OriginLabel, ReplyEvidence, ReplySession } from "./EvidenceLabel";
 import { entryDetails } from "./evidence";
@@ -79,9 +81,13 @@ export function Message({ review, chain, api, refresh }: { review: ReviewView; c
           {!details && !gone && api && !error && <li role="status" className="text-xs text-fg-muted">Reading answer details…</li>}
           {entries.map((entry) => {
             const info = entryDetails(review, details ?? chain, entry);
-            return <li key={entry.seq} tabIndex={-1} data-message-entry={entry.seq} className="grid min-w-0 max-w-full justify-self-start justify-items-start gap-1 rounded-md focus-visible:ring-2 focus-visible:ring-ring">
+            const incoming = entry.kind === "reply";
+            return <li key={entry.seq} tabIndex={-1} data-message-entry={entry.seq} data-chat-bubble={incoming ? "agent" : "user"}
+              className={cn("grid min-w-0 justify-items-start gap-1 focus-visible:ring-2 focus-visible:ring-ring",
+                incoming ? incomingMessage : [outgoingMessage, "max-w-bubble justify-self-end"])}>
               <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs font-medium text-fg-muted">
-                <span className="text-fg">{info.label}</span>
+                {incoming && !info.recovered && <ChatSender writer={entry.by.kind === "author"} provider={info.session?.agent?.provider} />}
+                {(!incoming || entry.by.kind !== "author" || info.recovered) && <span>{info.label}</span>}
                 {info.requestLabel && <span>{info.requestLabel}</span>}
                 {info.session && <ReplySession session={info.session} />}
                 {info.direct && <DirectQuestion question={info.direct} />}

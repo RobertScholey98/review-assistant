@@ -78,6 +78,7 @@ import { quoteLine, type PhaseLine } from "./divePage";
 import { chainsOnQuestion, opensQuestion, questionAnchor } from "./needsPage";
 import { useSay } from "./hooks";
 import { LearnIntegration } from "./learning/integration";
+import { ChatSender, incomingMessage, outgoingMessage } from "./feedback/ChatSender";
 import { AnswerMarkdown } from "./feedback/AnswerReferences";
 import { failedTitle, NEWS_MS, type Notice } from "./notice";
 import { PageSection, Prose, Section } from "./page";
@@ -896,6 +897,7 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
   const peer = chains?.host.review.ownership === "peer";
   const privateMode = peer || chains?.host.review.privateRuntime;
   const mine = entry.kind !== "reply";
+  const incoming = privateMode && !mine;
   const details = privateMode && chains ? entryDetails(chains.host.review, chain, entry) : undefined;
   const inline = privateMode && !aboutWhole(chain.anchor);
   // In the main transcript a single adjacent request is already in view.
@@ -916,7 +918,9 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
   return (
     <div className={cn("flex min-w-0 items-start gap-3 rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring", privateMode && mine && ["ml-auto w-fit", aboutWhole(chain.anchor) ? "max-w-bubble" : "max-w-full"], mine && "flex-row-reverse")} data-chain-entry={entry.kind} tabIndex={-1} data-chain-seq={chain.n + "-" + entry.seq}>
       {entry.kind === "reply" && !privateMode && <Face by={entry.by.kind} />}
-      <div className={cn("grid min-w-0 gap-1", privateMode && (mine || !aboutWhole(chain.anchor)) ? "max-w-full" : "max-w-bubble", privateMode && !mine && "w-full", mine ? "justify-items-end" : "justify-items-start")}>
+      <div data-chat-bubble={incoming ? "agent" : undefined} className={cn("grid min-w-0 gap-1",
+        incoming ? incomingMessage : privateMode ? "max-w-full" : "max-w-bubble",
+        mine ? "justify-items-end" : "justify-items-start")}>
         <p className="sr-only">
           <span data-chain-who>
             {privateMode ? name : entryWho(entry)}
@@ -928,11 +932,12 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
         </p>
         <div className={cn("flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs text-fg-muted", simple && "sr-only",
           privateMode && !mine && "w-full")}>
-          <div aria-hidden data-chain-head className={cn("flex min-h-5 min-w-0 flex-wrap items-center gap-x-2", mine && "flex-row-reverse", privateMode && !mine && "mr-auto")}>
+          {incoming && !details?.recovered && <ChatSender writer={entry.by.kind === "author"} provider={details?.session?.agent?.provider} />}
+          <div aria-hidden data-chain-head className={cn("flex min-h-5 min-w-0 flex-wrap items-center gap-x-2", mine && "flex-row-reverse", incoming && "mr-auto")}>
             {details?.recovered && <History className="size-3.5" />}
-            <span className={privateMode && !details?.recovered && name !== "Clarification" ? "font-medium" : "font-semibold text-fg"}>
-              {privateMode && entry.kind === "reply" && entry.by.kind === "author" && !details?.recovered && !aboutWhole(chain.anchor) ? "Writer" : name}
-            </span>
+            {(!incoming || entry.by.kind !== "author" || details?.recovered) && (
+              <span className={privateMode && !details?.recovered && name !== "Clarification" ? "font-medium" : "font-semibold text-fg"}>{name}</span>
+            )}
             {details?.requestLabel && !linkedWriter && <span className="font-medium text-fg tabular-nums">
               {inline && entry.kind === "request" ? "Entry " + entry.seq : details.requestLabel}
             </span>}
@@ -948,7 +953,8 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
               label={name} requestLabel={details?.requestLabel} quote={details?.text ?? entry.text} refresh={chains.host.refresh} />
           )}
         </div>
-        <div className={cn("grid max-w-full min-w-0 gap-2 text-base/relaxed", mine ? "mine-wash rounded-xl rounded-tr-sm px-3 py-2" : !privateMode && "rounded-xl rounded-tl-sm bg-muted px-3 py-2")}>
+        <div data-chat-bubble={privateMode && mine ? "user" : undefined}
+          className={cn("grid max-w-full min-w-0 gap-2 text-base/relaxed", mine ? outgoingMessage : !privateMode && "rounded-xl rounded-tl-sm bg-muted px-3 py-2")}>
           {questions.map((question) => (
             <button key={question.seq} type="button" data-answer-to={question.seq}
               aria-label={inline && "chain" in question ? "Back to " + commentLabel(question) + " · " + question.text : undefined}
@@ -1020,9 +1026,9 @@ function ChainWords({ chain, question }: { chain?: ChainView; question?: string 
   return (
     <>
       <ol role="log" aria-label="The comment so far" className="grid min-w-0 gap-3" data-chain-log>
-        {question && <li className="grid min-w-0 gap-1" data-opening-question>
-          <span className="text-xs font-medium text-fg-muted">Review writer</span>
-          <p className="text-base/relaxed font-medium wrap-anywhere"><Prose text={question} /></p>
+        {question && <li className={cn("grid min-w-0 gap-1", incomingMessage)} data-chat-bubble="agent" data-opening-question>
+          <ChatSender writer />
+          <p className="text-base/relaxed wrap-anywhere"><Prose text={question} /></p>
         </li>}
         {chain?.entries.map((entry, i) => (
           <li key={entry.seq} className="min-w-0">

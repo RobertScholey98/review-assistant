@@ -227,6 +227,21 @@ async function noteAndPark() {
 }
 
 const cited = [{ file, from: 1, to: 1, code }];
+async function checkChat(label, scope) {
+  check(label + " distinguishes the agent’s answer from the reader’s question", await scope.evaluate((el) => {
+    const answer = el.querySelector('[data-chat-bubble="agent"]');
+    const question = el.querySelector('[data-chat-bubble="user"]');
+    const sender = answer.querySelector("[data-chat-sender]");
+    const provider = answer.querySelector("[data-reply-provider]").dataset.replyProvider;
+    const fill = getComputedStyle(answer).backgroundColor;
+    return [
+      sender.checkVisibility() && sender.innerText.trim() === (provider === "codex" ? "Codex" : "Claude"),
+      fill !== "rgba(0, 0, 0, 0)" && fill !== getComputedStyle(question).backgroundColor,
+      answer.getBoundingClientRect().left <= question.getBoundingClientRect().left,
+    ];
+  }), [true, true, true]);
+}
+
 async function verifiedSource(label, scope, { session, ...source }) {
   const reader = (await review.view()).sessions.find(s => s.key === session);
   // A fast answer can reach the item before the matching Activity update reaches the review.
@@ -647,6 +662,7 @@ async function citedQuestion(diff) {
     await inline.locator("[data-answer-to]").getAttribute("data-answer-to"),
   ], [quote, review.tip, String(entries[0].seq)]);
   await questionEvidence(label + " inline", inline, chain.ask.sources[entries[1].seq], review.tip, diff ? cited : undefined);
+  await checkChat(label + " inline", inline);
   await dismissNotice();
   await inline.evaluate((el) => el.scrollIntoView({ block: "center" }));
   await shot(diff ? "code-answer" : "text-answer", label + " with the private answer at its source");
@@ -696,6 +712,7 @@ async function messages(text, diff) {
     const chain = await details(n);
     await questionEvidence("Messages for “" + quote + "”", message, chain.ask.sources[chain.entries[1].seq], review.tip,
       n === diff.n ? cited : undefined);
+    await checkChat("Messages for “" + quote + "”", message);
     if (n === diff.n) check("The same checked citation is available in Messages",
       await message.locator('[data-answer-link="src/polling.ts:1"]').isVisible(), true);
     check("Messages matches the inline transcript for “" + quote + "”", await message.locator("[data-message-entry] p").allInnerTexts(),

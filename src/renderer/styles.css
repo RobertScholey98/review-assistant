@@ -576,11 +576,14 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
 
 /* Let the reply's focus surface occupy the surrounding gutter, preserving
    the text width and baseline before, during and after keyboard jumps. */
-[data-chain-entry="reply"], [data-message-entry] {
+[data-chain-entry="reply"]:not(:has(> [data-chat-bubble])) {
   padding: var(--spacing-1) var(--spacing-2);
   margin: calc(-1 * var(--spacing-1)) calc(-1 * var(--spacing-2));
 }
-[data-message-entry] { max-width: calc(100% + 2 * var(--spacing-2)); }
+/* Leave a little room on the right to distinguish incoming messages.
+   In the narrow margin give long code and its controls the full measure. */
+[data-chat-bubble="agent"] { max-width: min(100%, clamp(24rem, 92%, 72ch)); }
+[data-question-log] [data-chain-entry]:not([data-chain-entry="reply"]) { max-width: 82%; }
 
 /* Indicate focus on the pane using the same fixed seam under
    the reading controls and the filename. Unheaded panes keep a full ring. */
@@ -602,7 +605,12 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
     outline: 2px solid var(--ring);
     outline-offset: -2px;
   }
-  :is([data-chain-entry], [data-message-entry]):focus { background-color: var(--hover); }
+  [data-chain-entry]:not(:has(> [data-chat-bubble])):focus { background-color: var(--hover); }
+  [data-message-entry]:focus, [data-chain-entry]:focus > [data-chat-bubble] {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  [data-chain-entry]:focus:has(> [data-chat-bubble]) { outline: none; }
 }
 
 /* Native summaries keep their own open state and keyboard handling. A
