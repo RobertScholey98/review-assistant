@@ -1,3 +1,37 @@
+/* ChainLayer measures this track even before the first private reply.
+   A full card also uses the 32px strip vacated by compact markers. */
+[data-private-reading] {
+  container: reading / inline-size;
+  --wide-reply: var(--spacing-margin);
+  & [data-chain-layer] {
+    --spacing-margin: 224px;
+    & [data-chain-margin] {
+      margin-inline-start: calc(-1 * var(--spacing-8));
+      width: calc(var(--spacing-margin) + var(--spacing-8));
+      /* 720px of reading, two 304px gutters and 48px pane padding. */
+      @container reading (min-width: 1376px) { width: var(--wide-reply); }
+    }
+  }
+}
+
+/* After J/K/N show keyboard focus by the article number, in the same
+   place as the current marker, without outlining a screenful of prose. */
+[data-chapter-item]:focus-visible {
+  outline: none;
+  & [data-chapter-number] {
+    outline: 2px solid var(--ring);
+    outline-offset: var(--spacing-1);
+    border-radius: var(--radius-sm);
+  }
+}
+
+/* The item counter takes over from the guide while reading beside code. */
+[data-reading-split] [data-item-place] > span:first-child + span {
+  color: var(--fg);
+  font-weight: var(--font-weight-medium);
+  font-variant-numeric: tabular-nums;
+}
+
 /* Reserve the same track as the portaled dialog. Wait for lazy Activity
    to mount, and release the track in the commit that closes it. The dialog
    retains its backdrop, focus scope, notices and dismissal behaviour. */

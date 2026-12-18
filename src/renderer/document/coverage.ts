@@ -24,9 +24,9 @@ function rowSummary(item: string, coverage: FileCoverage): RowSummary {
   };
 }
 
-function changeCount(matched: number, total: number | null) {
+function changeCount(matched: number, total: number | null, code = false) {
   const count = total === null ? matched + " verified" : matched === total ? String(matched) : matched + " of " + total;
-  return count + ((total ?? matched) === 1 ? " change" : " changes");
+  return count + (code ? " code" : "") + ((total ?? matched) === 1 ? " change" : " changes");
 }
 
 /** File approval can come from a different item. Report only this item's
@@ -63,8 +63,8 @@ function bindings(item: ItemId, linked: readonly FileView[]) {
   return { rows, total, matched, unknown };
 }
 
-function scopeLabel(changes: string, files?: string) {
-  return { changes, files, label: changes + (files ? " · " + files : "") };
+function scopeLabel(changes: string, files?: string, detail = changes) {
+  return { changes, files, detail, label: changes + (files ? " · " + files : "") };
 }
 
 function decisionScope(review: Pick<ReviewView, "items" | "files" | "git">, item: Pick<ItemView, "id" | "decisionToken">) {
@@ -75,7 +75,10 @@ function decisionScope(review: Pick<ReviewView, "items" | "files" | "git">, item
   if (!counts) return scopeLabel("Code scope unavailable");
   const { matched, total, unknown } = counts;
   if (!matched) return null;
-  return scopeLabel(changeCount(matched, unknown ? null : total), linked.length > 1 ? linked.length + " files" : undefined);
+  const denominator = unknown ? null : total;
+  const files = linked.length > 1 ? linked.length + " files" : undefined;
+  const changes = changeCount(matched, denominator);
+  return scopeLabel(changes, files, files ? changes : changeCount(matched, denominator, true));
 }
 
 export function approvalScope(...args: Parameters<typeof decisionScope>) {

@@ -1,12 +1,12 @@
 import { ChartNoAxesColumn, ArrowRightToLine, ChevronRight, GitCompareArrows } from "lucide-react";
-import type { ReactNode } from "react";
+import { useContext, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Count } from "@/components/ui/count";
 import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { BlockedHint, Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import type { Tally } from "../core/types";
-import { GlobalActions, HeaderHints, PageBack, ReviewSwitcher } from "./navigation/Controls";
+import { GlobalActions, HeaderHints, PageBack, ReviewSwitcher, WindowControls } from "./navigation/Controls";
 import { plainLabel } from "./navigation/copy";
 import { Mark } from "./Mark";
 import { Meter, tallyText } from "./Meter";
@@ -77,6 +77,11 @@ export function ReviewBar({
   rounds: ReactNode;
 }) {
   const nextLabel = <><ArrowRightToLine aria-hidden /><span><span>Next </span>unreviewed</span></>;
+  const reviewName = plainLabel(title);
+  const location = page === null ? null : plainLabel(page);
+  // A pending private batch grows to the left of all panel triggers.
+  // The external workflow always keeps Send changes last.
+  const privateRuntime = useContext(WindowControls)?.privateRuntime;
   return (
     <>
       <PageBack onBack={onBack} />
@@ -89,24 +94,30 @@ export function ReviewBar({
             <ChevronRight aria-hidden className="size-3.5 shrink-0 text-fg-muted" />
           </>
         )}
-        <button
-          type="button"
-          onClick={onOverview}
-          aria-current={page === null ? "page" : undefined}
-          className="flex min-w-0 rounded-sm font-semibold outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-          data-review-title
-        >
-          <Truncate>{plainLabel(title)}</Truncate>
-        </button>
-        <ReviewSwitcher />
-        {page !== null && (
-          <>
-            <ChevronRight aria-hidden className="size-3.5 shrink-0 text-fg-muted" />
-            <span className="flex min-w-0 flex-1 font-medium" aria-current="page">
-              <Truncate>{plainLabel(page)}</Truncate>
-            </span>
-          </>
-        )}
+        <HeaderHints>
+          <Hint label={`Overview · ${project ? project + " · " : ""}${reviewName}`} side="right">
+            <button
+              type="button"
+              onClick={onOverview}
+              aria-current={page === null ? "page" : undefined}
+              className="flex min-w-0 rounded-sm font-semibold outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+              data-review-title
+            >
+              <Truncate>{reviewName}</Truncate>
+            </button>
+          </Hint>
+          <ReviewSwitcher />
+          {location !== null && (
+            <>
+              <ChevronRight aria-hidden className="size-3.5 shrink-0 text-fg-muted" />
+              <Hint label={location} side="right">
+                <span className="flex min-w-0 font-medium" aria-current="page" tabIndex={0}>
+                  <Truncate>{location}</Truncate>
+                </span>
+              </Hint>
+            </>
+          )}
+        </HeaderHints>
       </nav>
       <div className="ml-auto flex shrink-0 items-center gap-1" data-header-actions>
         <HeaderHints>
@@ -139,11 +150,14 @@ export function ReviewBar({
               </Button>
             </Hint>
           )}
-          {verify}
-          <Hint label="Review status and progress" side="left">
-            <Button variant="ghost" onClick={onStatus} aria-label="Status" aria-haspopup="dialog" data-status-open><ChartNoAxesColumn aria-hidden /><span>Status</span></Button>
-          </Hint>
-          {rounds}
+          <div role="group" aria-label="Review tools" data-work-panels className="flex shrink-0 items-center rounded-lg">
+            {privateRuntime && rounds}
+            {verify}
+            <Hint label="Review status and progress" side="left">
+              <Button variant="ghost" onClick={onStatus} aria-label="Status" aria-haspopup="dialog" data-status-open><ChartNoAxesColumn aria-hidden /><span>Status</span></Button>
+            </Hint>
+            {!privateRuntime && rounds}
+          </div>
         </HeaderHints>
       </div>
     </>

@@ -172,10 +172,7 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
         }}
       >
         <DialogHeader heading={revising ? "Plan with me" : "New review"}>
-          {revising && <>
-            <PlanIdentity plan={plan} />
-            <Button variant="ghost" disabled={starting} onClick={() => setEditing(false)}><ArrowLeft aria-hidden />Back to setup</Button>
-          </>}
+          {revising && <PlanIdentity plan={plan} />}
           {privateRuntime && !revising && (
             <Segmented aria-label="Comparison source" itemData="plan-source" fit="content" value={source}
               onValueChange={value => { if (starting) return; setSource(value); setOwnership(value === "local" ? "mine" : "peer"); setError(null); }}
@@ -265,7 +262,7 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
                   {!revising && <textarea aria-label="Review instructions" rows={2} value={instructions}
                     onChange={event => setInstructions(event.target.value)} data-review-instructions
                     className="max-h-meter min-h-12 w-full resize-y bg-transparent px-2 py-1.5 text-sm outline-none placeholder:text-fg-muted"
-                    placeholder="What should the reviewer focus on? (optional)" />}
+                    placeholder="What should the writer focus on? (optional)" />}
                   <WriterFields api={api} scope="plan" agent={agent} choose={choose} disabled={loading || starting} ownership={ownership} />
                 </div>
               </div>
@@ -314,12 +311,15 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
         )}
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-fg/10 px-4 py-3">
           {revising ? (
-            <div className="flex items-center gap-2">
-              <Button variant="ghost" aria-describedby="skip-plan-hint" disabled={!ready} onClick={() => void start(true)} data-plan-skip>Skip plan and start</Button>
-              <span className="border-l border-border-strong pl-3 text-xs text-fg-muted" id="skip-plan-hint">Discards {outlineOnly ? "chapter edits" : "answers and chapter edits"}.</span>
-            </div>
+            <Button variant="ghost" disabled={starting} onClick={() => setEditing(false)}><ArrowLeft aria-hidden />Back to setup</Button>
           ) : <Button variant="ghost" disabled={starting} onClick={close}>Cancel</Button>}
-          <span className="ml-auto flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
+          <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-4 gap-y-2">
+            {revising && (
+              <div className="flex items-center gap-2 border-r border-border-strong pr-4">
+                <span className="text-xs text-fg-muted" id="skip-plan-hint">Skipping discards {outlineOnly ? "chapter edits" : "answers and chapter edits"}.</span>
+                <Button aria-describedby="skip-plan-hint" disabled={!ready} onClick={() => void start(true)} data-plan-skip>Skip plan and start</Button>
+              </div>
+            )}
             {!valid && <span role="alert" className="text-xs text-danger">Name each chapter</span>}
             <SubmitKey shortcut={privateRuntime ? confirmShortcut : undefined} disabled={!ready || !valid}>
               <Button variant="accent" disabled={!ready || !valid} aria-keyshortcuts="Control+Enter Meta+Enter" onClick={() => void start()} data-new-review-start>
@@ -327,7 +327,7 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
                 {planned ? "Start with this plan" : "Start the review"}
               </Button>
             </SubmitKey>
-          </span>
+          </div>
         </div>
       </DialogContent>
     </Dialog>

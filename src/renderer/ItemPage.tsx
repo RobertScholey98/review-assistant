@@ -1,11 +1,12 @@
 import { withSuggestion } from "../core/adaptation/overlay";
-import { ChevronRight, FileDiff, GitCommitHorizontal, List } from "lucide-react";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { ChevronRight, FileDiff, GitCommitHorizontal, Library, List } from "lucide-react";
+import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Count } from "@/components/ui/count";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { PageHeader } from "@/components/ui/page-header";
 import { BlockedHint, Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
@@ -17,7 +18,7 @@ import { commentDraftsOf } from "./chainDrafts";
 import { aboutWhole, chainSection, draftKey, type PageShift } from "./chainPage";
 import { ChainLayer, CommentsFoot, type ChainHandle } from "./Chains";
 import { DiveLayer, SectionDives, type DiveHandle } from "./Dives";
-import { LibraryButton, SourceLinks } from "./learning/Learning";
+import { LearnContext, LibraryButton, SourceLinks } from "./learning/Learning";
 import { Evidence } from "./Evidence";
 import { Passage, StoryBlocks, ReadingExtras } from "./document/Story";
 import { excerptSources } from "./document/excerpt";
@@ -159,17 +160,25 @@ function FoldRow({ fold, open, onOpen, children }: { fold: Fold; open: boolean; 
 /** How far below the scroller's top a block's heading counts as in view, and where a press on the outline puts it. */
 const OUTLINE_LINE = 16;
 
-/**
- * The outline: the page's blocks by name, sticky beside them, with the one in view marked. A press scrolls to a block and
- * gives its heading the focus. It shows only while the page's column is wide enough to keep it beside the blocks.
- */
+function LibraryTool() {
+  const tools = useContext(LearnContext);
+  return tools && <Hint label="Learning library" side="bottom">
+    <Button size="icon" variant="ghost" aria-label="Library" onClick={() => tools.open("library")} data-learn-library>
+      <Library aria-hidden />
+    </Button>
+  </Hint>;
+}
+
+/** The current section follows the reading position, even in the portaled menu. */
 function Outline({ entries, children, continuous }: { entries: readonly OutlineEntry[]; children?: ReactNode; continuous: boolean }) {
+  const trigger = useRef<HTMLButtonElement>(null);
   const nav = useRef<HTMLElement>(null);
+  const [shown, show] = useState(false);
   const [here, setHere] = useState(0);
   const targets = entries.map((entry) => entry.target).join(",");
   const places = () => {
-    const scroller = nav.current?.closest<HTMLElement>("[data-page-scroll]") ?? null;
-    const page = nav.current?.closest<HTMLElement>("[data-item-page]") ?? null;
+    const scroller = trigger.current?.closest<HTMLElement>("[data-page-scroll]") ?? null;
+    const page = trigger.current?.closest<HTMLElement>("[data-item-page]") ?? null;
     return scroller === null || page === null ? null : { scroller, page };
   };
   useEffect(() => {
@@ -197,22 +206,18 @@ function Outline({ entries, children, continuous }: { entries: readonly OutlineE
     const at = places();
     const block = at?.page.querySelector<HTMLElement>(entry.target) ?? null;
     if (at === null || block === null) return;
-    nav.current?.hidePopover();
+    if (children) show(false);
+    else nav.current?.hidePopover();
     const top = block.getBoundingClientRect().top - at.scroller.getBoundingClientRect().top + at.scroller.scrollTop - OUTLINE_LINE;
     at.scroller.scrollTo({ top, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
-    block.querySelector<HTMLElement>("[data-section-heading]")?.focus({ preventScroll: true });
+    const focus = block.querySelector<HTMLElement>("[data-section-heading], summary, [aria-pressed=true]") ?? block;
+    if (focus === block) block.tabIndex = -1;
+    focus.focus({ preventScroll: true });
   };
   const id = useId();
   const label = continuous ? "Item details and sections" : "Jump to a section";
-  return (
+  const body = (
     <>
-    <Hint label={children ? "Item details and sections" : label} side="bottom">
-      <Button size="icon" variant="ghost" aria-label={label} popoverTarget={id} data-item-outline><List aria-hidden /></Button>
-    </Hint>
-    <nav ref={nav} id={id} popover="auto" aria-label="On this item" className="m-auto max-h-thumb max-w-sm overflow-y-auto overscroll-contain rounded-lg border border-border bg-card p-3 text-fg" data-no-dive data-outline
-      onClick={event => {
-        if (event.target instanceof Element && event.target.closest("[data-open-diffs], [data-learn-library]")) event.currentTarget.hidePopover();
-      }}>
       {children}
       <ul className="grid gap-0.5">
         {entries.map((entry, i) => (
@@ -229,9 +234,30 @@ function Outline({ entries, children, continuous }: { entries: readonly OutlineE
           </li>
         ))}
       </ul>
-    </nav>
     </>
   );
+  if (children) return (
+    <Popover open={shown} onOpenChange={show}>
+      <Hint label="Item details and sections" side="bottom">
+        <PopoverTrigger ref={trigger} render={<Button size="icon" variant="ghost" aria-label={label} data-item-outline />}>
+          <List aria-hidden />
+        </PopoverTrigger>
+      </Hint>
+      <PopoverContent size="md" align="end" initialFocus={() => nav.current?.querySelector<HTMLElement>("[aria-current=location]") ?? true} aria-label="Item details and sections" data-no-dive>
+        <nav ref={nav} aria-label="On this item" data-outline onClick={event => {
+          if (event.target instanceof Element && event.target.closest("[data-open-diffs], [data-learn-library]")) show(false);
+        }}>{body}</nav>
+      </PopoverContent>
+    </Popover>
+  );
+  return <>
+    <Hint label={label} side="bottom">
+      <Button ref={trigger} size="icon" variant="ghost" aria-label={label} popoverTarget={id} data-item-outline><List aria-hidden /></Button>
+    </Hint>
+    <nav ref={nav} id={id} popover="auto" aria-label="On this item" className="m-auto max-h-thumb max-w-sm overflow-y-auto overscroll-contain rounded-lg border border-border bg-card p-3 text-fg" data-no-dive data-outline>
+      {body}
+    </nav>
+  </>;
 }
 
 /**
@@ -373,7 +399,9 @@ export function ItemPage({
   const evidence = page.evidence.none && !c.noEvidence && (review.privateRuntime || page.evidence.files.length)
     ? { ...page.evidence, none: missingEvidence } : page.evidence;
   const tags = rulingTags(c);
-  const context = !continuous || !!page.onFile.length || !!tags.length;
+  const compact = review.privateRuntime && item.files.length <= 1;
+  const showProvenance = !continuous && !review.privateRuntime;
+  const context = showProvenance || !!page.onFile.length || !!tags.length;
   const discussion = !!(page.gone.length || page.goneDives.length || item.chains.length);
   const draft = commentDraftsOf(review.review.id).has(draftKey({ kind: "item", item: item.id }));
   const comments = page.comments && (!continuous || active || discussion || draft);
@@ -448,10 +476,11 @@ export function ItemPage({
     {earlier === null ? "" : ` · ${earlier}`}
   </p>);
   const editor = <EditorTool api={api} review={review} item={item} showNotice={showNotice} />;
+  const head = useRef<HTMLElement>(null);
   const tools = <span className="flex shrink-0 items-center gap-1" data-item-tools>
     {(continuous || !review.privateRuntime) && editor}
     <DiffTool review={review} item={item} onAllDiffs={from => onAllDiffs(continuous
-      ? from.closest("[data-item-head]")?.querySelector<HTMLElement>("[data-item-outline]") ?? from : from)} />
+      ? head.current?.querySelector<HTMLElement>("[data-item-outline]") ?? from : from)} />
   </span>;
   const flagged = review.guide?.attentionItems?.includes(item.id);
   const concern = c.story?.blocks?.some(b => b.kind === "concern");
@@ -501,7 +530,7 @@ export function ItemPage({
             ? () => void act({ kind: "approve", item: item.id }) : undefined} />}
         <div className="grid min-w-0">
           <div className="grid min-w-0 gap-5" data-item-blocks data-quiet-comments={review.privateRuntime && !discussion || undefined}>
-            <header className="grid min-w-0 gap-2" data-item-head>
+            <header ref={head} className="grid min-w-0 gap-2" data-item-head data-reading-head={review.privateRuntime || undefined}>
               <div className="flex min-w-0 items-start gap-4">
                 {continuous && <span className="text-sm font-medium tabular-nums" data-chapter-number data-no-dive>{position + 1}</span>}
                 <div className="min-w-0 flex-1">
@@ -512,10 +541,12 @@ export function ItemPage({
                     {(continuous || review.privateRuntime) && <div className="mb-2 grid gap-2 border-b border-border pb-2">
                       {provenance}
                       <div className="flex flex-wrap items-center gap-2">
-                        {continuous ? <>{tools}<LibraryButton /><Revision review={review} /></> : editor}
+                        {continuous ? <>{tools}<LibraryButton /></> : editor}
+                        {(compact || continuous) && <Revision review={review} />}
                       </div>
                     </div>}
                   </Outline>
+                  {!continuous && compact && <LibraryTool />}
                   {!continuous && tools}
                 </div>
               </div>
@@ -676,7 +707,7 @@ export function ItemPage({
             <AddedSections added={page.added} at={{ api, item, base, tip, costs: page.costs.shown }} />
 
             {context && <section className="grid min-w-0 gap-3" data-on-file>
-              <h2 tabIndex={-1} data-section-heading className={page.onFile.length ? "text-sm font-medium text-fg-muted" : "sr-only"}>Further context</h2>
+              <h2 tabIndex={-1} data-section-heading className={page.onFile.length > (review.privateRuntime ? 1 : 0) ? "text-sm font-medium text-fg-muted" : "sr-only"}>Further context</h2>
               {page.onFile.length > 0 && (
                 <div className="grid min-w-0">
                   {page.onFile.map((fold) => (
@@ -693,7 +724,7 @@ export function ItemPage({
                   ))}
                 </div>
               )}
-              {(!continuous || tags.length > 0) && <div className={cn("grid min-w-0 gap-2", page.onFile.length > 0 && "border-t border-border pt-3")}>
+              {(showProvenance || tags.length > 0) && <div className={cn("grid min-w-0 gap-2", page.onFile.length > 0 && "border-t border-border pt-3")}>
                 {tags.length > 0 && <div className="flex flex-wrap gap-1.5" data-item-tags>
                   {tags.map((t) => (
                     <Tag key={t.label} tone={t.tone}>
@@ -701,14 +732,18 @@ export function ItemPage({
                     </Tag>
                   ))}
                 </div>}
-                {!continuous && <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                  {review.privateRuntime ? <Revision review={review} /> : provenance}
+                {showProvenance && <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                  {provenance}
                   <LibraryButton />
                 </div>}
               </div>}
             </section>}
 
-            <ReadingExtras key={item.id} host={host} onTests={onTests} open={links.open} />
+            <ReadingExtras key={item.id} host={host} onTests={onTests} open={links.open}
+              tools={!continuous && review.privateRuntime && !compact ? <>
+                <Revision review={review} />
+                <LibraryButton />
+              </> : null} />
             {chatControls}
             <CommentsFoot item={item} shown={comments} goneDives={page.goneDives} />
 

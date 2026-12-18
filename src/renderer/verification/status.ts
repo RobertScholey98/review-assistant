@@ -148,11 +148,14 @@ export function verifySummary(review: ReviewView, marks: readonly WorkspaceMark[
   else if (pending && !running) concerns.push("Tests needed");
   if (!tests.length || !head) concerns.push("Tests unknown");
   else if (!required.length) concerns.push("Missing required suite");
-  else if (!running && !pending && !unresolved) concerns.push("Required tests passed on " + revisionName(head));
+  else if (!running && !pending && !unresolved) concerns.push("Required tests passed");
   if (unhealthy) concerns.push("Check application");
   const checkTests = failed || unresolved || pending || (tests.length > 0 && !required.length);
   const tab = running || checkTests ? "tests" : unhealthy || (!tests.length && groups.size) ? "application" : "finish";
-  return { tab, label: "Verify", hint: ["Tests, Application and Finish", ...concerns].join(" · "),
+  const hint = tab === "finish" && head && required.length && review.completedAt && !groups.size
+    ? "View decision in Finish · Rechecks this revision"
+    : ["Tests, Application and Finish", ...concerns].join(" · ");
+  return { tab, label: "Verify", hint,
     running: !!running, warning: !!(failed || unresolved || unhealthy) } as const;
 }
 

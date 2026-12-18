@@ -29,6 +29,7 @@ function DialogContent({ className, children, size = "page", ...props }: DialogP
     <DialogPrimitive.Portal>
       <DialogPrimitive.Backdrop
         data-slot="dialog-overlay"
+        data-sheet={sheet || undefined}
         className={cn(
           "fixed inset-0 z-popover motion-safe:transition-opacity motion-safe:duration-150 motion-safe:data-ending-style:opacity-0 motion-safe:data-starting-style:opacity-0",
           sheet ? "bg-shade" : "bg-app/80"

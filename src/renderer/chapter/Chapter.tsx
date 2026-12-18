@@ -115,9 +115,15 @@ export function ChapterCheckpoint({ review, current, next, onItem, onChain, onFi
           <h2 className="text-lg font-semibold">{plainProse(next.title)}</h2>
           {chapter?.blurb && <p className="text-base/relaxed"><Prose text={chapter.blurb} /></p>}
         </>}
+        {!first && !review.review.settledAt && <p className="text-sm text-fg-muted">
+          {review.completedAt ? "Finish rechecks the current changes before showing your saved decision."
+            : "Finish checks for outstanding work. You choose when to save a decision."}
+        </p>}
         <div className="flex flex-wrap gap-2">
           {first ? <Button variant="accent" onClick={() => onItem(first.id)}>{chapter ? "Begin chapter" : "Continue"} <ArrowRight aria-hidden /></Button>
-            : !review.review.settledAt && <Button variant="accent" onClick={onFinish}>Check readiness <ArrowRight aria-hidden /></Button>}
+            : !review.review.settledAt && <Button variant="accent" onClick={onFinish}>
+              {review.completedAt ? "View decision" : "Go to Finish"} <ArrowRight aria-hidden />
+            </Button>}
           <Button variant="ghost" onClick={onOverview}>Overview</Button>
         </div>
       </footer>

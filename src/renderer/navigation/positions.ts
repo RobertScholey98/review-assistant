@@ -46,17 +46,51 @@ function capture(pane: HTMLElement, revision: number): Passage {
   return el ? { top, revision, width: pane.clientWidth, anchor: anchorKey(el), within: start - el.getBoundingClientRect().top } : { top };
 }
 
-/** Keep the button on its original line on screen, or just inside the
- * reading viewport if a stacked inspector has taken the bottom half. */
-export function alignCitation(pane: HTMLElement, button: HTMLElement, y: number) {
+type Bounds = Pick<DOMRect, "top" | "bottom">;
+type Title = { heading: Element; inset: number };
+type Citation = { button: HTMLElement; y: number; title?: Title };
+
+function visibleTitle(root: Element, frame: Bounds): Title | undefined {
+  const heading = root.querySelector("[data-item-head] h1");
+  const box = heading?.getBoundingClientRect();
+  if (heading && box?.height && box.top >= frame.top && box.bottom <= frame.bottom) {
+    return { heading, inset: box.top - frame.top };
+  }
+}
+
+/** Preserve a visible title through reflow when the passage fits below it.
+ * Further down, keep the passage on its line, adjusting only if that would
+ * slice through a heading at the top of the pane. */
+export function passageOffset(frame: Bounds, passage: Bounds, by: number, headings: Bounds[], title?: Bounds, inset = 12) {
+  const min = passage.bottom - frame.bottom;
+  const max = passage.top - frame.top;
+  if (min > max) return by;
+  if (title && title.top - frame.top >= min) return Math.max(min, Math.min(max, title.top - frame.top - inset));
+  const edge = frame.top + by;
+  const cut = headings.find(h => h.top < edge && h.bottom > edge);
+  if (!cut) return by;
+  if (cut.top - frame.top >= min) return Math.max(min, cut.top - frame.top - 12);
+  return Math.min(max, cut.bottom - frame.top + 8);
+}
+
+function alignPassage(pane: HTMLElement, target: HTMLElement, by: number, title?: Title) {
+  const root = activeArticle(pane) ?? pane;
+  const headings = [...root.querySelectorAll("h1, h2, h3")].map(el => el.getBoundingClientRect()).filter(box => box.height > 1);
+  const heading = title && root.contains(title.heading) ? title.heading.getBoundingClientRect() : undefined;
+  const offset = Math.min(by, pane.scrollHeight - pane.clientHeight - pane.scrollTop);
+  pane.scrollTop += passageOffset(pane.getBoundingClientRect(), target.getBoundingClientRect(), offset, headings, heading, title?.inset);
+}
+
+/** Closing returns to the original citation position, including an
+ * intentional partial scroll. Only opening can tidy up the heading. */
+export function alignCitation(pane: HTMLElement, button: HTMLElement, y: number, opening?: { title?: Title }) {
   const frame = pane.getBoundingClientRect();
   const box = button.getBoundingClientRect();
   if (!box.height || !pane.contains(button)) return;
   const target = Math.max(frame.top, Math.min(y, frame.bottom - box.height));
-  pane.scrollTop += box.top - target;
+  if (opening) alignPassage(pane, button, box.top - target, opening.title);
+  else pane.scrollTop += box.top - target;
 }
-
-type Bounds = Pick<DOMRect, "top" | "bottom">;
 
 /** Centre the addressed exchange, including intervening messages. A reply
  * too tall to fit starts at its heading, with the link back in view. */
@@ -72,6 +106,19 @@ export function conversationOffset(frame: Bounds, reply: Bounds, originals: Boun
   return Math.min(first, heading.bottom + 8) - frame.top;
 }
 
+/** On a jump to a reply, the stale-code warning can be the first thing
+ * left in view. Keep its explanation and actions together when they fit. */
+export function alignConversation(pane: HTMLElement, comments: Element | null, reply: Bounds, originals: Bounds[], includeHeading = false) {
+  const frame = pane.getBoundingClientRect();
+  const heading = comments?.querySelector("[data-section-title], h2")?.getBoundingClientRect();
+  const remaining = pane.scrollHeight - pane.clientHeight - pane.scrollTop;
+  const context = includeHeading && heading ? [...originals, heading] : originals;
+  const by = conversationOffset(frame, reply, context, heading, remaining);
+  const warning = comments?.closest("[data-item-page]")?.querySelector('[data-slot="callout"][data-banner]')?.getBoundingClientRect();
+  pane.scrollTop += warning && warning.top < reply.top && reply.bottom - warning.top <= frame.height
+    ? passageOffset(frame, reply, by, [warning]) : by;
+}
+
 export function revealEntry(pane: HTMLElement, entry: HTMLElement) {
   entry.focus({ preventScroll: true });
   const comments = entry.closest("[data-comments]");
@@ -81,9 +128,7 @@ export function revealEntry(pane: HTMLElement, entry: HTMLElement) {
     const original = log?.querySelector<HTMLElement>(`[data-chain-seq="${chain}-${link.dataset.answerTo}"]`);
     return original?.offsetHeight ? [original.getBoundingClientRect()] : [];
   });
-  const heading = comments?.querySelector("[data-section-title], h2")?.getBoundingClientRect();
-  const remaining = pane.scrollHeight - pane.clientHeight - pane.scrollTop;
-  pane.scrollTop += conversationOffset(pane.getBoundingClientRect(), entry.getBoundingClientRect(), originals, heading, remaining);
+  alignConversation(pane, comments, entry.getBoundingClientRect(), originals);
 }
 
 /** Neighbours can wrap to very different heights in the temporary column.
@@ -93,6 +138,7 @@ function readingAnchor(pane: HTMLElement | null) {
   const frame = pane.getBoundingClientRect();
   const middle = frame.top + frame.height / 2;
   const article = activeArticle(pane);
+  const title = visibleTitle(article ?? pane, frame);
   const blocks = (article ?? pane).querySelectorAll<HTMLElement>("[data-section], [data-comment-row], [data-chain-seq], figure");
   const target = [...blocks].findLast(el => {
     const box = el.getBoundingClientRect();
@@ -105,7 +151,7 @@ function readingAnchor(pane: HTMLElement | null) {
     const box = target.getBoundingClientRect();
     const space = pane.clientHeight - box.height;
     const top = space < 0 ? offset : Math.max(0, Math.min(offset, space));
-    pane.scrollTop += box.top - pane.getBoundingClientRect().top - top;
+    alignPassage(pane, target, box.top - pane.getBoundingClientRect().top - top, title);
   };
 }
 
@@ -119,7 +165,7 @@ function usePassages(memory: ReviewMemory, scroller: RefObject<HTMLDivElement | 
     const pane = scroller.current;
     if (ready && pane?.isConnected && pane.clientHeight) places.set(location, capture(pane, revision));
   }, [ready, scroller, places, location, revision]);
-  const citation = useRef<{ button: HTMLElement; y: number } | null>(null);
+  const citation = useRef<Citation | null>(null);
   const previous = useRef<string | null>(null);
   const used = useRef<Route["restored"]>(undefined);
   useLayoutEffect(() => {
@@ -231,12 +277,13 @@ export function useReadingPosition({
   useLayoutEffect(() => {
     const pane = scroller.current;
     if (!suspended || !pane || !held.align || page !== held.page) return;
+    held.align();
     const resize = new ResizeObserver(held.align);
     resize.observe(pane);
     return () => resize.disconnect();
   }, [suspended, held, scroller, page]);
   const viewerOrigin = useRef<HTMLElement | null>(null);
-  const flowReturn = useRef<{ button: HTMLElement; y: number; top: number } | null>(null);
+  const flowReturn = useRef<Citation & { top: number } | null>(null);
   const rememberOrigin = useCallback((from?: HTMLElement) => {
     const button = from ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     viewerOrigin.current = button;
@@ -246,7 +293,8 @@ export function useReadingPosition({
     rememberPassage();
     const pane = scroller.current;
     if (pane && button && pane.contains(button) && !button.closest("[data-chain-card]")) {
-      citation.current = { button, y: button.getBoundingClientRect().top };
+      citation.current = { button, y: button.getBoundingClientRect().top,
+        title: visibleTitle(activeArticle(pane) ?? pane, pane.getBoundingClientRect()) };
     }
   }, [inspecting, rememberPassage, citation, scroller]);
   // Align once at the settled width, before paint. Continuous mode has
@@ -261,7 +309,7 @@ export function useReadingPosition({
     if (!pane || !pane.clientHeight || !pane.contains(at.button)) return;
     const article = activeArticle(pane);
     if (article && !article.contains(at.button)) return;
-    alignCitation(pane, at.button, at.y);
+    alignCitation(pane, at.button, at.y, inspecting ? at : undefined);
     if (article && flowId) {
       selectArticle(article, flowId);
       if (inspecting) flowReturn.current = { ...at, top: pane.scrollTop };

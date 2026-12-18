@@ -190,9 +190,10 @@ export type ReviewsOptions = {
   readonly log?: (line: string) => void;
 };
 
-/** What git says about a review right now. Everything in it is read, never stored. */
 type ShareAttempt = { token: string; thread: ThreadId; model: string; result?: DraftSuggestion };
+type SavedDecision = { at: string; token: string; head?: string; ownership?: Completion["ownership"] };
 
+/** What git says about a review right now. Everything in it is read, never stored. */
 type Live = {
   readonly git: GitState;
   readonly files: readonly FileChange[];
@@ -1023,7 +1024,7 @@ export class Reviews {
     }
     // The overview's chains list the items their commits touched, which git is asked for only when the review has one.
     const whole = chains.some((chain) => chain.anchor.kind === "review") ? (await this.#touched(id, project.repoPath, live, items, chains)).touched : new Map<ChainN, readonly ItemId[]>();
-    return ok({
+    const view: ReviewView = {
       review,
       project: { id: project.id, name: project.name, repoPath: project.repoPath },
       ...(this.privateRuntime ? {
@@ -1062,7 +1063,15 @@ export class Reviews {
       itemChains: this.#chains.listed(chains, statuses, (chain) => this.#asks.view(review, chain), contentsOf(items)).map((c) => this.#origin(id, c)),
       sync: { behind: toSync.behind.length, uncovered: toSync.uncovered.length, round: this.#rounds.chore(review, "sync") },
       tighten: this.#rounds.chore(review, "tighten"),
-    });
+    };
+    // Reuse the snapshot already read for the overview. Only the dedicated
+    // Finish path rechecks Git and issues a token or returns private text.
+    if (this.privateRuntime && runState && live.git.kind === "ok") {
+      const saved = this.#store.local<SavedDecision>(id, "settings", "completed");
+      if (saved?.token && saved.token === this.#decisionState(view, runState, live.git).token)
+        return ok({ ...view, completedAt: saved.at });
+    }
+    return ok(view);
   }
 
   item(id: ReviewId, itemId: ItemId): Promise<Result<ItemView>> {
@@ -1475,6 +1484,18 @@ export class Reviews {
     return this.#consistent(id, () => this.#readCompletion(id));
   }
 
+  #decisionState(view: ReviewView, verification: VerificationView | null, git: GitState) {
+    const id = view.review.id;
+    const work = outstandingWork(view);
+    const testHold = checkoutHold(verification, work, this.#store.coordination, (owner, thread) => this.#sessions.key(owner, thread));
+    if (testHold && !work.some(w => w.id === testHold.id)) work.push(testHold);
+    const check = readiness({ review: view, marks: this.#store.workspace(id), verification, work });
+    const ownership = view.ownership ?? "mine";
+    const token = check.ready ? digest([id, git, ownership, view.items.map((item) => [item.id, item.decisionToken, item.approval]),
+      view.files.map((f) => f.fingerprint), verification?.tests.filter((t) => t.required).map((t) => t.run?.id), view.pr]) : null;
+    return { check, testHold, ownership, token };
+  }
+
   async #readCompletion(id: ReviewId): Promise<Result<Completion>> {
     const found = this.#found(id);
     if (!found) return this.#missing(id);
@@ -1487,23 +1508,17 @@ export class Reviews {
     const head = live.git.kind === "ok" ? live.git.tipSha : null;
     const verification: VerificationView | null = live.tipCheckout || live.pinnedCheckout || this.#verification.hasRuns(id)
       ? await this.#verification.view(this.#target(review, live, project)) : null;
-    const work = outstandingWork(view);
-    const testHold = checkoutHold(verification, work, this.#store.coordination, (owner, thread) => this.#sessions.key(owner, thread));
-    if (testHold && !work.some(w => w.id === testHold.id)) work.push(testHold);
-    const marks = this.#store.workspace(id);
-    const check = readiness({ review: view, marks, verification, work });
-    const ownership = view.ownership ?? "mine";
+    const { check, testHold, ownership, token } = this.#decisionState(view, verification, live.git);
     if (check.ready && (view.git.kind !== "ok" || live.git.kind !== "ok" || view.git.tipSha !== live.git.tipSha ||
         view.git.baseSha !== live.git.baseSha || !await this.#stillCurrent(review, project, live))) {
       return fail("invalid_action", "The comparison moved while checking readiness. Check the latest version.");
     }
-    const token = check.ready ? digest([id, live.git, ownership, view.items.map((item) => [item.id, item.decisionToken, item.approval]),
-      view.files.map((f) => f.fingerprint), verification?.tests.filter((t) => t.required).map((t) => t.run?.id), view.pr]) : null;
-    const record = this.#store.local<{ at: string; token: string; head?: string; ownership?: Completion["ownership"] }>(id, "settings", "completed");
+    const record = this.#store.local<SavedDecision>(id, "settings", "completed");
     const completedAt = record?.token === token ? record.at : null;
     // Older receipts only identify the decision by token. Don't guess their
     // owner or revision when the current checks no longer match.
-    const history = !token && record?.head && record.ownership === ownership
+    // A fresh passing run can leave us ready again with a new token.
+    const history = record?.head && record.ownership === ownership && record.token !== token
       ? { earlierDecision: { at: record.at, head: record.head } } : {};
     const writtenFor = this.#store.local<string>(id, "settings", "prComparison");
     const current = writtenFor === digest(view.git) && view.items.every(i => i.freshness === "current");
@@ -1593,7 +1608,8 @@ export class Reviews {
       // before the last approval's shortcut has disappeared in another window.
       this.#recentApprovals.delete(id);
       this.#changed(id);
-      return ok({ ...state, completedAt });
+      const { earlierDecision: _previous, ...current } = state;
+      return ok({ ...current, completedAt });
     });
   }
 

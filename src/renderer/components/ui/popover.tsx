@@ -67,7 +67,7 @@ function PopoverContent({
 }
 
 const TITLE = "text-base font-semibold tracking-tight wrap-anywhere"
-const DESCRIPTION = "text-xs/relaxed text-fg-muted wrap-anywhere"
+const DESCRIPTION = "text-sm text-fg-muted wrap-anywhere"
 
 /**
  * A popover's title over its description. An `icon`, such as a state's spinner or check, hangs before the title as

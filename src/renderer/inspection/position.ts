@@ -39,6 +39,23 @@ export function visibleLine(body: HTMLElement | null) {
   }
 }
 
+/** Remember the passage before changing Wrap. A citation or search hit takes
+ * precedence while visible. A visual continuation is still one source row. */
+export function wrapAnchor(body: HTMLElement | null) {
+  if (!body || !body.scrollTop) return;
+  const bounds = body.getBoundingClientRect();
+  const top = body.querySelector("[data-inspection-controls]")?.getBoundingClientRect().bottom ?? bounds.top;
+  const location = body.querySelector('[aria-current="location"]');
+  const rect = location?.getBoundingClientRect();
+  const target = rect && rect.top >= top && rect.top < bounds.bottom ? location :
+    document.elementFromPoint(bounds.left + body.clientWidth / 2, top + 1)?.closest("[data-row], [data-source-line], [data-block]");
+  if (!target || !body.contains(target)) return;
+  const offset = Math.max(top, target.getBoundingClientRect().top) - bounds.top;
+  return () => {
+    if (body.contains(target)) body.scrollTop += target.getBoundingClientRect().top - body.getBoundingClientRect().top - offset;
+  };
+}
+
 /** Container units can include the scrollbar track. Keep the sticky strip and markers
  * inside the actual scrollport, and reserve the measured strip height for Tab focus. */
 export function useInspectionViewport(root: RefObject<HTMLElement | null>) {
@@ -49,14 +66,17 @@ export function useInspectionViewport(root: RefObject<HTMLElement | null>) {
     if (!view || !body || !controls) return;
     const measure = () => {
       view.style.setProperty("--inspection-width", body.clientWidth + "px");
+      body.toggleAttribute("data-code-overflow", body.scrollWidth > body.clientWidth);
       body.style.scrollPaddingTop = controls.offsetHeight + 6 + "px";
     };
     const observer = new ResizeObserver(measure);
+    observer.observe(view);
     observer.observe(body);
     observer.observe(controls);
     measure();
     return () => {
       observer.disconnect();
+      body.removeAttribute("data-code-overflow");
       body.style.removeProperty("scroll-padding-top");
     };
   }, [root]);

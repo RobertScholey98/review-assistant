@@ -162,8 +162,9 @@
 /* tw-animate-css reads this at runtime for its slide offsets. It is not a theme key, so it opens no spacing utilities. */
 :root {
   --spacing: 4px;
-  /* Muted ink needs a little more contrast on a raised or tinted surface.
-     Resolve this against the root palette, including a custom theme. */
+  /* Resolve both steps against the root palette, including custom themes.
+     Small labels need a little extra contrast, especially on tinted rows. */
+  --label-ink: color-mix(in oklab, var(--fg-muted) 84%, var(--fg));
   --secondary-ink: color-mix(in oklab, var(--fg-muted) 70%, var(--fg));
 }
 
@@ -181,6 +182,7 @@
   }
   body {
     @apply bg-app font-sans text-sm text-fg antialiased;
+    --fg-muted: var(--label-ink);
     margin: 0;
     overflow: hidden;
   }
@@ -499,6 +501,11 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
   [data-header-actions] { gap: 6px; }
 }
 
+/* The header anchors both a centred dialog and a docked panel. */
+[data-slot="dialog-header"] {
+  background-color: color-mix(in oklab, var(--canvas) 60%, var(--card));
+}
+
 /* Keep Status and Activity at the same width, above Activity's two-column
    breakpoint. A single-column check leaves more of the document visible. */
 .review-sheet {
@@ -507,16 +514,35 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
   /* A docked sheet has one shared edge with the document. */
   box-shadow: -1px 0 var(--border-strong);
   & > [data-slot="dialog-header"] {
-    background-color: color-mix(in oklab, var(--canvas) 60%, var(--card));
-    /* The tab underline sits just below its button inside a scrolling list. */
     padding-block: var(--spacing-1);
     /* Leave the native window buttons clear on platforms with an overlay. */
     padding-right: max(8px, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 8px));
+    /* Keep the underline in the scrolling strip. Hover fills an unselected
+       tab, keyboard focus rings the target, selection survives both. */
+    & [role="tab"][aria-selected="true"] {
+      color: var(--accent);
+      background-color: transparent;
+      &::after { height: 2px; bottom: -4px; }
+    }
   }
   & > [data-slot="dialog-body"] {
     scrollbar-gutter: stable;
     scroll-padding-block: var(--spacing-4);
   }
+}
+
+/* The sheet's modal backdrop still intercepts input. Suppress the colour
+   of inactive commands while keeping the evidence readable beside it. */
+[data-slot="dialog-overlay"][data-sheet] {
+  backdrop-filter: saturate(45%);
+  @media (prefers-color-scheme: dark) {
+    background-color: color-mix(in srgb, var(--shade) 45%, transparent);
+  }
+}
+[data-sheet-context][inert] button[data-variant="accent"] {
+  color: var(--fg-muted);
+  background-color: var(--muted);
+  border-color: var(--border-strong);
 }
 
 /* Keep the backing solid from the very first frame. A small movement from
@@ -542,6 +568,8 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
 }
 @media (prefers-reduced-motion: reduce) {
   [data-slot="sheet-content"] { translate: none; }
+  [data-slot="spinner"], [data-slot="skeleton"] { animation: none; }
+  [data-slot="resize-handle"]::after, [data-slot="slider-thumb"], [data-sidebar],
   [data-slot="sidebar-gap"], [data-slot="sidebar-container"],
   [data-slot="switch-thumb"], [data-slot="switch"], [data-slot="checkbox"],
   summary svg, [data-slot="collapsible-trigger"] svg, [data-sidebar] svg {
@@ -561,6 +589,13 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
     box-shadow: inset 0 -1px var(--ring);
   }
   [data-viewer] > [data-viewer-body]:focus-visible { outline: none; }
+  /* A file editor can fill the entire pane. Continue the scroll-pane
+     focus mark down the line number gutter, clear of the first glyph. */
+  [data-viewer] [data-code-input]:has(textarea:focus-visible)::after,
+  [data-viewer] :is([data-source-preview], [data-committed-source]):focus-visible {
+    outline: none;
+    box-shadow: inset 2px 0 var(--ring);
+  }
   /* Focus after a jump belongs to the passage. Keep the mark clear of the
      first character, even when a reply already sits flush with its edge. */
   :is([data-chapter-checkpoint], [data-chain-entry], [data-message-entry]):focus {
@@ -621,11 +656,17 @@ a[href]:not([data-variant]) {
   opacity: .8;
   cursor: not-allowed;
   scale: none;
-  &[data-variant="ghost"] { background-color: transparent; border-color: transparent; opacity: .6; }
+  &[data-variant="ghost"] { background-color: transparent; border-color: transparent; opacity: .72; }
   &:focus-visible { opacity: 1; }
 }
 :is([data-topbar], [data-slot="dialog-header"]) [data-variant="ghost"]:is([data-size="icon"], [data-size="icon-xs"]):where(:not(:hover, :focus-visible, [aria-expanded="true"], [aria-pressed="true"])) {
   color: var(--fg-muted);
+}
+/* A menu trigger stays joined visually to its open list as focus moves
+   inside. Disclosures keep their own expanded state. */
+:is([data-variant="ghost"], [data-slot="select-trigger"])[aria-haspopup][aria-expanded="true"] {
+  background-color: var(--selected);
+  color: var(--fg);
 }
 /* The focus ring of a primary action needs the surrounding neutral surface
    for contrast, even inside toolbars that inset their other controls. */
@@ -648,6 +689,7 @@ button[data-variant="accent"]:focus-visible { outline-offset: 1px; }
 /* Preserve the hierarchy of secondary labels even over a menu highlight,
    a selected item, or a tinted reply. Leave ordinary prose unchanged. */
 :is([data-slot="popover-content"], [data-slot="select-content"], [data-slot="overlay-panel"],
+    [data-slot="dialog-content"], [data-sheet-context], [data-slot="kbd"], .bg-muted,
     [data-slot="field-label"], [data-slot="segmented"], .mine-wash,
     [data-sidebar="menu-button"][data-active], button[aria-pressed="true"]) {
   --fg-muted: var(--secondary-ink);

@@ -1,5 +1,5 @@
 import { ArrowLeft, Copy, GitCommitHorizontal } from "lucide-react";
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Hint } from "@/components/ui/tooltip";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -130,6 +130,26 @@ export function WorkingCopy({ id, path, api, fingerprint, line, wrap, wrapContro
     else onClose();
   };
 
+  // The same refusal and recovery action follow the draft into the commit footer.
+  const statusId = useId();
+  const inFooter = mode === "preview" && buffer && (blocked || capped);
+  const status = (
+    <div id={statusId} className="contents">
+      {loading ? <p role="status">Checking the working copy…</p> : error ? (
+        <p role="alert" className="basis-full px-1 wrap-anywhere text-danger">{error}{changed && " Your draft is still here."}</p>
+      ) : buffer && !current && mode !== "recover" && (
+        <p role="alert" className="px-1 text-warning">The checkout changed. {mode === "compare" ? "Resolve edits to prepare a new draft." : "Compare before saving."}</p>
+      )}
+      {!buffer && error && <Button className="justify-self-start" size="xs" onClick={() => setRequest({ compare: false })}>Try again</Button>}
+      {changed && !confirmDiscard && mode !== "compare" && mode !== "recover" && (blocked || mode === "committed") && (
+        <Button className="justify-self-start" size="xs" disabled={loading || busy} onClick={() => setRequest({ compare: true })} data-compare-source>
+          Compare with latest commit
+        </Button>
+      )}
+      {capped && <Button className="justify-self-start" size="xs" onClick={() => setShowAll(true)}>Show all {rows.length} preview lines</Button>}
+    </div>
+  );
+
   return (
     <div
       ref={root} data-working-copy data-no-dive className="flex h-full min-w-0 flex-col bg-card"
@@ -179,21 +199,10 @@ export function WorkingCopy({ id, path, api, fingerprint, line, wrap, wrapContro
             {copyStatus && <> · {copyStatus}</>}
           </div>
         )}
-        {loading ? <p role="status">Checking the working copy…</p> : error ? (
-          <p role="alert" className="basis-full px-1 wrap-anywhere text-danger">{error}{changed && " Your draft is still here."}</p>
-        ) : buffer && !current && mode !== "recover" && (
-          <p role="alert" className="px-1 text-warning">The checkout changed. {mode === "compare" ? "Resolve edits to prepare a new draft." : "Compare before saving."}</p>
-        )}
-        {!buffer && error && <Button className="justify-self-start" size="xs" onClick={() => setRequest({ compare: false })}>Try again</Button>}
-        {changed && !confirmDiscard && mode !== "compare" && mode !== "recover" && (blocked || mode === "committed") && (
-          <Button className="justify-self-start" size="xs" disabled={loading || busy} onClick={() => setRequest({ compare: true })} data-compare-source>
-            Compare with latest commit
-          </Button>
-        )}
+        {!inFooter && status}
         {mode === "compare" && latest && buffer && latest.ending !== buffer.ending && (
           <p>Line endings changed from {buffer.ending === "\n" ? "LF" : "CRLF"} to {latest.ending === "\n" ? "LF" : "CRLF"}.</p>
         )}
-        {capped && <Button className="justify-self-start" size="xs" onClick={() => setShowAll(true)}>Show all {rows.length} preview lines</Button>}
       </div>
       {mode === "recover" && latest && buffer && !loading && (
         <RecoverDraft key={latest.revision} path={path} draft={buffer} latest={latest} onPreview={(value) => {
@@ -217,7 +226,7 @@ export function WorkingCopy({ id, path, api, fingerprint, line, wrap, wrapContro
       )}
       {/* Keep the commit action away from Preview, even on a double click. */}
       {mode === "preview" && buffer && (
-        <div className="flex flex-wrap items-center gap-2 border-t border-border px-3 py-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border px-3 py-2" data-commit-footer>
           <label className="grid min-w-0 basis-full gap-1 text-xs">
             Commit subject (optional)
             <Input data-commit-subject maxLength={SUBJECT_LIMIT} placeholder={defaultSubject(path)}
@@ -228,8 +237,10 @@ export function WorkingCopy({ id, path, api, fingerprint, line, wrap, wrapContro
                 setBuffer(next);
               }} />
           </label>
-          <p className="min-w-0 flex-1 basis-menu text-xs text-fg-muted">Only this file. Nothing will be pushed.</p>
-          <Button className="ml-auto" variant="accent" disabled={busy || blocked || capped} onClick={() => void commit()} data-commit-source>
+          <div className="flex min-w-0 flex-1 basis-menu flex-wrap items-center gap-1 text-xs text-fg-muted">
+            {inFooter ? status : <p>Only this file. Nothing will be pushed.</p>}
+          </div>
+          <Button className="ml-auto" variant="accent" aria-describedby={inFooter ? statusId : undefined} disabled={busy || blocked || capped} onClick={() => void commit()} data-commit-source>
             <GitCommitHorizontal aria-hidden />{busy ? "Committing…" : "Commit locally"}
           </Button>
         </div>

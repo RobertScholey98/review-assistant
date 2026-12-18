@@ -6,15 +6,15 @@ import { cva } from "class-variance-authority"
  * fails a raised fill or a floating shadow anywhere else.
  */
 export const overlaySurface = cva(
-  "overlay-surface origin-(--transform-origin) rounded-lg shadow-md outline-hidden",
+  "overlay-surface origin-(--transform-origin) rounded-lg outline-hidden",
   {
     variants: {
       tone: {
         // A modal has the reading surface of the card. Its own menus rise one level above it.
-        dialog: "rounded-xl bg-card text-fg ring-1 ring-fg/10",
-        raised: "bg-raised text-fg ring-1 ring-fg/10",
+        dialog: "rounded-xl bg-card text-fg shadow-lg ring-1 ring-fg/10",
+        raised: "bg-raised text-fg shadow-md ring-1 ring-fg/10",
         // In dark an inverse fill is a near-white slab, so a tooltip there takes the raised panel instead.
-        inverse: "bg-inverse text-inverse-fg dark:bg-raised dark:text-fg dark:ring-1 dark:ring-fg/10",
+        inverse: "bg-inverse text-inverse-fg shadow-md dark:bg-raised dark:text-fg dark:ring-1 dark:ring-fg/10",
       },
     },
     defaultVariants: { tone: "raised" },

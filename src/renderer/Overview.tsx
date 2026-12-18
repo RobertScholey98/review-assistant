@@ -8,6 +8,7 @@ import { Count } from "@/components/ui/count";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Code, Kbd } from "@/components/ui/kbd";
 import { Spinner } from "@/components/ui/spinner";
+import { Hint } from "@/components/ui/tooltip";
 import { PageHeader } from "@/components/ui/page-header";
 import { isOpen, tally as tallyOf, unreviewed } from "../core/machines";
 import type { ChainN, ItemId, ReviewView, ThreadPurpose, ThreadView, UserAction } from "../core/types";
@@ -29,6 +30,7 @@ import type { Notice } from "./notice";
 import { Prose, Section } from "./page";
 import { Explainers, GuideIntro, Revision } from "./planning/Guide";
 import { ProviderIcon } from "./planning/ProviderIcon";
+import { displayModel } from "./planning/modelCatalog";
 import { providerName } from "./progress/labels";
 import type { ReviewMemory } from "./navigation/storage";
 import { ReadingContext } from "./readingState";
@@ -248,6 +250,7 @@ export function Overview({
   const writing = writer && ["starting", "running", "preparing"].includes(writer.status);
   // The defaults for new sessions may have changed since this writer started.
   const agent = writer?.agent;
+  const model = agent && displayModel(agent.model);
   const fileCount = review.files.filter((f) => f.coverage?.approved).length;
   const gaps = review.files.filter(fileHasGaps);
   const recovery = review.agentSetup?.retry;
@@ -288,7 +291,9 @@ export function Overview({
       <span className="inline-flex items-center gap-1.5 font-medium text-fg">
         <ProviderIcon provider={agent.provider} />{providerName(agent.provider)}
       </span>
-      <span>{agent.model} · {agent.effort} effort</span>
+      <Hint side="right" label={agent.model} disabled={model === agent.model}>
+        <span tabIndex={model === agent.model ? undefined : 0}>{model} · {agent.effort} effort</span>
+      </Hint>
       <span aria-hidden>·</span>
       <span className={agent.access === "write" ? "text-warning" : undefined}>
         {agent.access === "ask" ? "Ask first" : agent.access === "read-only" ? "Read-only" :
@@ -305,7 +310,8 @@ export function Overview({
       keepTighten.current = true;
     });
   const titles = new Map(review.items.map((i) => [i.id, plainProse(i.title)]));
-  const suggested = guided && path && first && titles.has(first) ? { id: first, why: path.why, title: titles.get(first) } : null;
+  const finish = review.privateRuntime && t.approved === t.total && onFinish;
+  const suggested = !finish && guided && path && first && titles.has(first) ? { id: first, why: path.why, title: titles.get(first) } : null;
   const openBranch: OpenBranchDiff = (path, thread) =>
     onViewer(viewer?.kind === "diff" && viewer.thread === thread && viewer.path === path ? null : { kind: "diff", path, thread, item: null });
   const line = (th: ThreadView) => {
@@ -503,8 +509,10 @@ export function Overview({
             </div>
           ) : (
             <div className="flex flex-wrap items-center gap-2">
-              {review.privateRuntime && t.approved === t.total && onFinish ? (
-                <Button variant="accent" onClick={onFinish} data-check-readiness>Check readiness<ArrowRight data-icon="inline-end" aria-hidden /></Button>
+              {finish ? (
+                <Button variant="accent" onClick={finish} data-check-readiness>
+                  {review.completedAt ? "View decision" : "Go to Finish"}<ArrowRight data-icon="inline-end" aria-hidden />
+                </Button>
               ) : onNext === null ? (
                 <span className="text-sm text-fg-muted" data-all-reviewed>
                   {NEXT_UNREVIEWED.none}.

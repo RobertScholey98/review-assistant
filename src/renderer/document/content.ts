@@ -1,3 +1,19 @@
+import type { StoryBlock } from "../../core/reading";
+
+/** Only a complete comparison can single out an exception. A partial
+ * walkthrough needs its opening context, as do explicitly ordered steps. */
+export function exampleIndex(cases: Extract<StoryBlock, { kind: "example" }>["cases"], saved: unknown) {
+  if (typeof saved === "number" && Number.isInteger(saved) && cases[saved]) return saved;
+  let changed: number | undefined;
+  for (const [index, entry] of cases.entries()) {
+    if (entry.before === undefined || /^(?:step\b|first\b|\d+[.)]\s|\d{1,2}:\d\d\b)/i.test(entry.label.trim())) return 0;
+    if (entry.before === entry.after) continue;
+    if (changed !== undefined) return 0;
+    changed = index;
+  }
+  return changed ?? 0;
+}
+
 /** A ruling, an open question and an author's wording are all independent of the source of a reason. */
 export function rationale(source: unknown) {
   switch (source) {

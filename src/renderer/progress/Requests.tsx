@@ -49,8 +49,9 @@ export function Request({ actor, request, visible, disabled, control }: {
         </p>}
         {!question && <p className="text-xs">
           {request.kind === "command"
-            ? "Approval covers this command only. File permissions may still block writes. Check Activity for the result."
-            : "Your decision applies only to this action. Session access stays the same."}
+            ? "Approval covers this command only. File permissions may still block writes."
+            : "Approval applies once to this action. Session access stays the same."}
+          {" "}If you deny this request, the agent can ask again.
         </p>}
       </div>
       {question && <>
@@ -93,7 +94,7 @@ export function Request({ actor, request, visible, disabled, control }: {
           {localTimestamp(request.at, "second")} · <code>{request.id}</code>{request.run && <> · Run <code>{request.run}</code></>}
         </details>
         <div className="ml-auto flex flex-wrap justify-end gap-1.5">
-          {question ? <Button variant={answers ? "accent" : "outline"} disabled={disabled || !answers}
+          {question ? <Button aria-describedby={description} variant={answers ? "accent" : "outline"} disabled={disabled || !answers}
             onClick={() => answers && control({ action: "answer", request: request.id, answers })} data-session-answer>Send answer</Button> : <>
             <Button aria-describedby={description} disabled={disabled} onClick={() => control({ action: "deny", request: request.id })} data-session-deny>Deny</Button>
             <Button variant="accent" aria-describedby={description} disabled={disabled} onClick={() => control({ action: "approve_once", request: request.id })} data-session-approve>Approve once</Button>

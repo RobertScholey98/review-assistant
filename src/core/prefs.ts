@@ -12,7 +12,7 @@ import { FOLD_SECTIONS, type FoldId } from "./types";
 export type UiPrefs = {
   /** Pane widths in px; null is the pane's own default. */
   readonly panes: { readonly sidebar: number | null; readonly viewer: number | null };
-  /** How a file's diff is laid out, and whether a unified diff wraps. */
+  /** Layout and line wrapping for the code viewer and its editor. */
   readonly diff: DiffPrefs;
   /** The rows of Also on file the user has open, in page order. A row they open on one item is open on every item. */
   readonly folds: readonly FoldId[];
@@ -22,7 +22,7 @@ export type UiPrefs = {
 };
 
 export type DiffPrefs = { readonly layout: "file" | "split" | "unified"; readonly wrap: boolean };
-export const DEFAULT_DIFF: DiffPrefs = { layout: "file", wrap: false };
+export const DEFAULT_DIFF: DiffPrefs = { layout: "file", wrap: true };
 
 /** `system` follows the OS. */
 export type ThemeChoice = "system" | "light" | "dark";

@@ -1,9 +1,8 @@
-import { ThumbsUp, ThumbsDown } from "lucide-react";
 import { Feedback, type Reaction } from "./document/Preferences";
-import { Check, ChevronDown, ChevronRight, CircleAlert, ExternalLink, MessageCircleQuestionMark, MessagesSquare, RotateCcw, Trash2, TriangleAlert, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, CircleAlert, ExternalLink, GraduationCap, MessageCircleQuestionMark, MessageSquare, MessagesSquare, RotateCcw, StickyNote, ThumbsDown, ThumbsUp, Trash2, TriangleAlert, X } from "lucide-react";
 import { createContext, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type Ref, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { besideSelection } from "@/components/ui/selection-position";
+import { besideSelection, clearOfControls } from "@/components/ui/selection-position";
 import { placeInDocument } from "./document/selectionPlace";
 import { noteShortcut, noteSpeech } from "./navigation/keys";
 import { cn } from "cn";
@@ -248,6 +247,18 @@ export function useLeft(x: number, pad: number) {
 /** A press on the pill keeps the selection painted, so the button takes neither the focus nor the selection. */
 const keepSelection = { onPointerDown: (e: { preventDefault(): void }) => e.preventDefault(), onMouseDown: (e: { preventDefault(): void }) => e.preventDefault() };
 
+// In a narrow split use the verdict bar's icons and keep the shortcuts visible.
+function SelectionAction({ icon: Icon, label, shortcut, ...props }: ComponentProps<typeof TooltipAction> & {
+  icon: typeof MessageSquare; label: string; shortcut: string;
+}) {
+  return (
+    <TooltipAction className="@max-sm:gap-1 @max-sm:px-1" tabIndex={-1} {...props} {...keepSelection}>
+      <Icon aria-hidden className="size-3.5 @sm:hidden" />
+      <span className="@max-sm:sr-only">{label}</span> <Kbd tone="inverse">{shortcut}</Kbd>
+    </TooltipAction>
+  );
+}
+
 /**
  * Selection actions use the tooltip surface. Private reviews also offer a note.
  * They take no focus, so the selection stays painted while the user reaches for them.
@@ -296,20 +307,23 @@ function SelectionPill({ picked, onStart, onComment, onNote, onRate, suggests }:
       // occupy two rows, and a panned diff may be wider than the viewport.
       el.style.maxWidth = `${bounds.right - bounds.left}px`;
       // The compact legacy pair stays centred directly under the selection.
-      // For the wider toolbar also try the far side of a short adjacent paragraph.
-      let clear = avoidText ? placeInDocument(el, picked.range, GAP, EDGE) : null;
-      if (!clear && avoidText) {
+      // In prose, also keep the adjacent rows available as click targets.
+      const width = el.offsetWidth, height = el.offsetHeight;
+      let spot;
+      if (avoidText) {
         const parent = elementOf(picked.range.startContainer);
-        const line = parent && parseFloat(getComputedStyle(parent).lineHeight);
-        if (line) clear = placeInDocument(el, picked.range, GAP + line, EDGE)
-          ?? placeInDocument(el, picked.range, GAP + 2 * line, EDGE);
+        const line = (parent && parseFloat(getComputedStyle(parent).lineHeight)) || words.height;
+        const controls = Array.from(frame.querySelectorAll("button, summary, input, textarea, select, a[href]"))
+          .filter(control => !el.contains(control))
+          .flatMap(control => Array.from(control.getClientRects()));
+        spot = clearOfControls(words, width, height, GAP, line, controls, gap => {
+          const clear = placeInDocument(el, picked.range, gap, EDGE);
+          return clear && { left: clear.left + area.left, top: clear.top + area.top };
+        });
       }
-      if (!clear) {
-        const spot = besideSelection(bounds, words, el.offsetWidth, el.offsetHeight, GAP);
-        clear = { left: spot.left - area.left, top: spot.top - area.top };
-      }
-      const { left, top } = clear;
-      const above = top + area.top < words.top;
+      spot ??= besideSelection(bounds, words, width, height, GAP);
+      const left = spot.left - area.left, top = spot.top - area.top;
+      const above = spot.top < words.top;
       setPosition(prev => prev?.left === left && prev.top === top && prev.above === above ? prev : { left, top, above });
     };
     measure();
@@ -332,6 +346,7 @@ function SelectionPill({ picked, onStart, onComment, onNote, onRate, suggests }:
       return new DOMRect(pill.left, top, pill.width, Math.max(pill.bottom, words.bottom) - top);
     } }),
   }), [picked]);
+  const side = position?.above ? "top" : "bottom";
   return (
     <div
       ref={ref}
@@ -343,21 +358,25 @@ function SelectionPill({ picked, onStart, onComment, onNote, onRate, suggests }:
       data-pill-parent={target.parent ?? undefined}
     >
       {onNote ? (
-        <TooltipLabel>
-          <TooltipAction first tabIndex={-1} aria-keyshortcuts="C" {...keepSelection} onClick={onComment} data-pill-comment>Comment <Kbd tone="inverse">C</Kbd></TooltipAction>
-          <HintAnchor.Provider value={hint}>
-            <Hint label={learnHint} disabled={!suggests} side={position?.above ? "top" : "bottom"}>
-              <TooltipAction tabIndex={-1} aria-keyshortcuts="D" aria-description={suggests ? learnHint : undefined} {...keepSelection} onClick={onStart} data-pill-dive>Learn <Kbd tone="inverse">D</Kbd></TooltipAction>
+        <HintAnchor.Provider value={hint}>
+          <TooltipLabel>
+            <Hint label="Comment on this selection" side={side}>
+              <SelectionAction first icon={MessageSquare} label="Comment" shortcut="C" aria-keyshortcuts="C" onClick={onComment} data-pill-comment />
             </Hint>
-          </HintAnchor.Provider>
-          <span className="flex gap-0.5">
-            <TooltipAction tabIndex={-1} aria-keyshortcuts="Alt+N" {...keepSelection} onClick={onNote} data-pill-note>Note <Kbd tone="inverse">{noteShortcut}</Kbd></TooltipAction>
-            {onRate && <>
-              <TooltipAction aria-label="Helpful explanation" tabIndex={-1} {...keepSelection} onClick={() => onRate("up")} data-pill-up><ThumbsUp className="size-3.5" /></TooltipAction>
-              <TooltipAction first aria-label="Improve explanation" tabIndex={-1} {...keepSelection} onClick={() => onRate("down")} data-pill-down><ThumbsDown className="size-3.5" /></TooltipAction>
-            </>}
-          </span>
-        </TooltipLabel>
+            <Hint label={learnHint} disabled={!suggests} side={side}>
+              <SelectionAction icon={GraduationCap} label="Learn" shortcut="D" aria-keyshortcuts="D" aria-description={suggests ? learnHint : undefined} onClick={onStart} data-pill-dive />
+            </Hint>
+            <span className="flex gap-0.5">
+              <Hint label="Add a private note" side={side}>
+                <SelectionAction icon={StickyNote} label="Note" shortcut={noteShortcut} aria-keyshortcuts="Alt+N" onClick={onNote} data-pill-note />
+              </Hint>
+              {onRate && <>
+                <TooltipAction aria-label="Helpful explanation" tabIndex={-1} {...keepSelection} onClick={() => onRate("up")} data-pill-up><ThumbsUp className="size-3.5" /></TooltipAction>
+                <TooltipAction first aria-label="Improve explanation" tabIndex={-1} {...keepSelection} onClick={() => onRate("down")} data-pill-down><ThumbsDown className="size-3.5" /></TooltipAction>
+              </>}
+            </span>
+          </TooltipLabel>
+        </HintAnchor.Provider>
       ) : <TooltipLabel>
         <TooltipAction first tabIndex={-1} aria-keyshortcuts="D" {...keepSelection} onClick={onStart} data-pill-dive>
           Learn

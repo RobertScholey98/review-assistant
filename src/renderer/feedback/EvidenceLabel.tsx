@@ -1,5 +1,5 @@
-import { useContext } from "react";
-import { ArrowUpRight, Reply } from "lucide-react";
+import { useContext, type ReactNode } from "react";
+import { History, Reply } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Hint } from "@/components/ui/tooltip";
 import { AnswerReferences } from "./AnswerReferences";
@@ -7,11 +7,12 @@ import type { CoordinatedRequest } from "../../core/coordination/types";
 import type { Delivered, Origin } from "../../core/learning/types";
 import type { ChainEntry, ChainView, ListedChain, ReviewSession, ReviewView } from "../../core/types";
 import type { Api } from "../api";
+import { localTimestamp } from "../time";
 import { HistoryButton } from "../history/History";
 import { LearnIntegration } from "../learning/integration";
 import { agentLabel, providerName } from "../progress/labels";
 import { commentLabel } from "../progress/work";
-import { comparisonLabel, replyImpact, replyPatches, replyRequests } from "./evidence";
+import { comparisonLabel, replyImpact, replyPatches, replyRequests, sharedRequests } from "./evidence";
 
 export function ReplySession({ session }: { session: ReviewSession }) {
   const { onSession } = useContext(LearnIntegration);
@@ -20,11 +21,11 @@ export function ReplySession({ session }: { session: ReviewSession }) {
   if (!onSession) return <span>{provider}</span>;
   const description = "Open in Activity · " + agentLabel(session.agent);
   return <Hint label={description} side="top">
-    <button type="button" className="inline-flex min-h-5 items-center gap-0.5 rounded-sm text-xs text-fg-muted hover:text-fg hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+    <Button type="button" size="icon-xs" variant="ghost"
       data-reply-session={session.key} data-reply-provider={session.agent.provider} aria-label={description}
       onClick={() => onSession(session.key)}>
-      {provider}<ArrowUpRight aria-hidden className="size-3" />
-    </button>
+      <History aria-hidden />
+    </Button>
   </Hint>;
 }
 
@@ -44,24 +45,35 @@ export function DirectQuestion({ question, chain }: { question: ChainEntry; chai
   </Hint>;
 }
 
-export function OriginLabel({ origin }: { origin?: Origin }) {
-  if (!origin?.tip) return null;
-  const label = origin.exact ? "Started on " : "Recorded on ";
-  return <details className="min-w-0 wrap-anywhere" data-origin={origin.tip}>
-    <summary className="cursor-pointer rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-ring">Origin</summary>
-    {label}<span className="font-mono">{origin.tip}</span>
+export function OriginLabel({ origin, chain }: { origin?: Origin; chain?: ListedChain | ChainView }) {
+  if (!origin?.tip && !chain) return null;
+  return <details className="min-w-0 wrap-anywhere" data-origin={origin?.tip}>
+    <summary className="cursor-pointer rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+      {chain ? "Details" : "Origin"}
+    </summary>
+    <div className="grid min-w-0 gap-1 py-1">
+      {chain && <span className="font-medium text-fg">Comment {chain.n}</span>}
+      {origin?.tip && <span>{origin.exact ? "Started on " : "Recorded on "}<span className="font-mono">{origin.tip}</span></span>}
+      {origin?.base && <span>Base <span className="font-mono">{origin.base}</span></span>}
+      {chain?.entries.map(entry => <div key={entry.seq}>
+        Entry {entry.seq}{entry.kind === "request" && entry.round !== null && " · Round " + entry.round}
+        {" · "}<time dateTime={entry.at}>{localTimestamp(entry.at, "second")}</time>
+      </div>)}
+    </div>
   </details>;
 }
 
-export function AnswerSource({ source, git }: { source: Delivered; git: ReviewView["git"] }) {
+export function AnswerSource({ source, git, impact }: { source: Delivered; git: ReviewView["git"]; impact?: ReactNode }) {
   const comparison = comparisonLabel(source, git);
+  const summary = comparison.split(" · ")[0];
   return <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 text-xs text-fg-muted wrap-anywhere" data-answer-on={source.tip}>
     <details className="min-w-0" data-answer-revision>
       <summary className="cursor-pointer rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-ring">
-        {comparison.split(" · ")[0]}
+        {impact ?? summary}
+        {impact && comparison !== "Latest revision" && " · " + summary}
       </summary>
       <span>Answered on <span className="font-mono text-fg">{source.tip}</span> · Base <span className="font-mono">{source.base}</span></span>
-      {comparison.includes(" · ") && <span className="block">{comparison}</span>}
+      {(impact || comparison.includes(" · ")) && <span className="block">{comparison}</span>}
     </details>
     {source.partial && <span className="text-warning" data-answer-partial>Partial context · Some code was unavailable</span>}
   </div>;
@@ -80,10 +92,10 @@ export function ReplyEvidence({ review, chain, entry, api, refresh }: {
   if (entry.kind !== "reply" || !(review.privateRuntime || review.ownership === "peer")) return null;
   if (entry.by.kind === "ask") {
     const source = chain.ask?.sources?.[entry.seq];
+    const impact = <span data-reply-impact>{chain.ask?.clarification?.reply === entry.seq ? "Read-only · No change requested" : "No code changes"}</span>;
     return <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs text-fg-muted">
-      <span data-reply-impact>{chain.ask?.clarification?.reply === entry.seq ? "Read-only · No change requested" : "No code changes"}</span>
-      {source ? <AnswerSource source={source} git={review.git} /> :
-        <span>Answer revision unavailable</span>}
+      {source ? <AnswerSource source={source} git={review.git} impact={impact} /> :
+        <>{impact}<span>Answer revision unavailable</span></>}
       {source?.citations?.length ? <AnswerReferences source={source} git={review.git} /> : null}
     </div>;
   }
@@ -98,7 +110,9 @@ export function ReplyEvidence({ review, chain, entry, api, refresh }: {
     {[...replyPatches(review, chain.n, entry)].map(([sha, paths]) => {
       // History opens on a path in the comparison and offers every file of this commit.
       const path = [...paths].find((p) => review.files.some((file) => file.path === p)) ?? [...paths][0];
-      return <div key={sha} data-changed-in={sha} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted">
+      const shared = sharedRequests(review, sha, requests);
+      return <div key={sha} data-changed-in={sha} className="flex min-w-0 scroll-mb-10 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted">
+        {shared.length > 0 && <span data-shared-fix>Same commit as {shared.join(", ")}</span>}
         <details className="min-w-0 wrap-anywhere">
           <summary className="cursor-pointer rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-ring">
             {path ?? "Commit"}{paths.size > 1 && " +" + (paths.size - 1)}

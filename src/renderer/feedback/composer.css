@@ -1,0 +1,31 @@
+/* Make room for three lines on focus, before the first keystroke. The
+   chapter's empty, unfocused field stays a single line. */
+[data-comments="item"] [data-comments-new]:is(:has(textarea:focus), [data-writing]):has([data-private-comment]) textarea {
+  min-height: calc(3lh + var(--spacing-2));
+}
+
+:is([data-comments-new], [data-comment-composer]):not(:has(textarea:focus), [data-writing]) [data-comment-hint][data-idle] {
+  display: none;
+}
+
+/* Fit the first draft against the reading column without shortening the
+   three-line writing area or changing the height when the field blurs. */
+[data-item-page]:not([data-chapter-item] *) [data-quiet-comments] [data-comments="item"] {
+  margin-top: calc(-1 * var(--spacing-2));
+  gap: var(--spacing-1\.5);
+  & [data-comments-new] {
+    padding-block: var(--spacing-1\.5);
+    gap: var(--spacing-1);
+  }
+  & [data-private-comment] { gap: var(--spacing-1); }
+}
+
+[data-chapter-item] [data-quiet-comments] [data-comments-new]:not(:focus-within) textarea:placeholder-shown {
+  min-height: var(--spacing-8);
+}
+
+/* Keep code in messages and quoted questions at the same size as other
+   inline code chips, independent of the surrounding chapter's prose scale. */
+[data-comments] :is([data-comments-list], [data-comments-new]) [data-slot="code"] {
+  font-size: var(--text-xs);
+}

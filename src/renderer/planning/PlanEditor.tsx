@@ -80,7 +80,9 @@ export function PlanEditor({ plan, draft, change }: { plan: Plan; draft: Draft; 
   return (
     <section className="min-w-0 flex-1 overflow-y-auto px-5 pt-5 pb-2" aria-label="Chapter order">
       <h3 ref={heading} tabIndex={-1} className="w-fit rounded-sm text-base font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring">Reading order</h3>
-      <p className="mt-1 text-xs text-fg-muted">Rename or reorder chapters, or move files between them.</p>
+      <p className="mt-1 text-xs text-fg-muted">{chapters.length === 1
+        ? "Rename this chapter or add another to move files between them."
+        : "Rename or reorder chapters, or move files between them."}</p>
       <ol className="grid min-w-0 divide-y divide-border">
         {chapters.map((chapter, i) => {
           const original = plan.chapters.find((c) => c.key === chapter.key);
@@ -90,8 +92,10 @@ export function PlanEditor({ plan, draft, change }: { plan: Plan; draft: Draft; 
               <div className="flex items-center gap-1">
                 <span className="w-5 shrink-0 text-sm text-fg-muted tabular-nums">{number}</span>
                 <Input autoFocus={chapter.key === null && !chapter.title} aria-label={`Chapter ${number} title`} value={chapter.title} onChange={(e) => edit(i, { title: e.target.value })} placeholder="Name this chapter" aria-invalid={!chapter.title.trim()} />
-                <Button size="icon-xs" variant="ghost" aria-label={`Move chapter ${number} up`} disabled={i === 0} onClick={() => swap(i, -1)}><ArrowUp /></Button>
-                <Button size="icon-xs" variant="ghost" aria-label={`Move chapter ${number} down`} disabled={number === chapters.length} onClick={() => swap(i, 1)}><ArrowDown /></Button>
+                {chapters.length > 1 && <>
+                  <Button size="icon-xs" variant="ghost" aria-label={`Move chapter ${number} up`} disabled={i === 0} onClick={() => swap(i, -1)}><ArrowUp /></Button>
+                  <Button size="icon-xs" variant="ghost" aria-label={`Move chapter ${number} down`} disabled={number === chapters.length} onClick={() => swap(i, 1)}><ArrowDown /></Button>
+                </>}
                 {!chapter.files.length && chapters.length > 1 && <Button size="icon-xs" variant="ghost" aria-label={`Remove chapter ${number}`} onClick={() => set(chapters.filter((c) => c !== chapter))}><X /></Button>}
               </div>
               <div className="grid min-w-0 gap-1 pl-6">
@@ -109,7 +113,7 @@ export function PlanEditor({ plan, draft, change }: { plan: Plan; draft: Draft; 
                   <div className="grid min-w-0 gap-3 pt-2">
                     <label className="grid gap-1">
                       <FieldLabel aside="optional">Focus for chapter {number}</FieldLabel>
-                      <Textarea value={chapter.note} onChange={(e) => edit(i, { note: e.target.value })} />
+                      <Textarea placeholder="What should the writer check here?" value={chapter.note} onChange={(e) => edit(i, { note: e.target.value })} />
                     </label>
                     {expanded.has(chapter.id) && chapter.files.map((path) => (
                       <div className="flex min-w-0 items-center gap-2" key={path}>

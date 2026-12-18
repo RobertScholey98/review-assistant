@@ -1,3 +1,4 @@
+import { displayModel } from "../planning/modelCatalog";
 import { localTimestamp } from "../time";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, FileClock } from "lucide-react";
@@ -126,10 +127,10 @@ function ChangeLink({ commit, progress: p }: { commit: RequestHistory["commits"]
   const path = paths[0];
   return <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs" data-journal-commit={sha}>
     {!path && <code>{sha.slice(0, 8)}</code>}
-    {writer && <Hint side="top" label={writer.agent ? agentLabel(writer.agent) : "View session"}><button className="min-w-0 rounded-sm text-left wrap-anywhere text-fg underline decoration-dotted underline-offset-2 hover:decoration-solid focus-visible:outline-2 focus-visible:outline-ring"
+    {writer && <Hint side="top" label={writer.agent ? agentLabel(writer.agent) + " · " + writer.agent.model : "View session"}><button className="min-w-0 rounded-sm text-left wrap-anywhere text-fg underline decoration-dotted underline-offset-2 hover:decoration-solid focus-visible:outline-2 focus-visible:outline-ring"
       onClick={() => p.activity({ kind: "session", key: writer.key })}
       data-journal-writer={writer.key}>
-      {writer.agent ? providerName(writer.agent.provider) + " · " + writer.agent.model : "View writer"}
+      {writer.agent ? providerName(writer.agent.provider) + " · " + displayModel(writer.agent.model) : "View writer"}
     </button></Hint>}
     {path && <span className="min-w-0 font-mono wrap-anywhere">{path}{paths.length > 1 && " +" + (paths.length - 1)}</span>}
     {path && <FileHistory progress={p} path={path} commit={sha} />}
@@ -244,7 +245,8 @@ export function JournalView({ progress: p, standalone }: { progress: Progress; s
     </div>}
     {section === "requests" && requests.length > 0 && <FilteredList name="requests" rows={requests} label="request, file, reply or commit" match={({ request, reply, commits }, filter) =>
       matchesRequest(request, filter) || !!reply?.text.toLowerCase().includes(filter) ||
-      commits.some(c => c.paths.some(path => path.toLowerCase().includes(filter)))}>
+      commits.some(c => c.paths.some(path => path.toLowerCase().includes(filter)) ||
+        (c.writer?.agent && [agentLabel(c.writer.agent), c.writer.agent.model].some(text => text.toLowerCase().includes(filter))))}>
       {row => <RequestRow key={row.key} row={row} progress={p} />}
     </FilteredList>}
     {section === "files" && !!effects.length && <Effects progress={p} effects={effects} />}

@@ -4,6 +4,7 @@ import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { Button } from "@/components/ui/button";
 import { FollowUp } from "./FollowUp";
 import { AnswerSource, OriginLabel } from "../feedback/EvidenceLabel";
+import { Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import type { LearnAction, LearnN, LearnQuote, LearnSource, LearnStart, LearnView, Passage } from "../../core/learning/types";
 import type { ItemId, ReviewView } from "../../core/types";
@@ -199,6 +200,7 @@ export function Document({ api, review, refresh, target, initialQuestion, start,
   };
   const restore = (revision: number) => void request({ kind: "restore", revision });
   const question = current && doc?.questions.find((q) => q.state.kind === "done" && q.state.revision === current.n);
+  const multiple = doc && doc.revisions.length > 1;
   const count = changed ? current.added.length + current.replaced.length : 0;
   return (
     <>
@@ -210,12 +212,15 @@ export function Document({ api, review, refresh, target, initialQuestion, start,
         {count > 0 && !history && <Button size="xs" variant="ghost" data-learn-changes onClick={showChanges}>
           {count === 1 ? "Show change" : "Next change · " + count}
         </Button>}
-        {current && <Button size="xs" variant="ghost" aria-pressed={history} onClick={showHistory} data-learn-history>{history ? "Back to explanation" : "Revision history"}</Button>}
+        {current && <Button size="xs" variant="ghost" aria-pressed={history} onClick={showHistory} data-learn-history>
+          {history ? "Back to explanation" : "Revision history"}
+          {!history && multiple && <span className="text-fg-muted tabular-nums">{current.n} of {doc.revisions.length}</span>}
+        </Button>}
       </div>}
       {error && <div role="alert" className="flex max-h-shot shrink-0 items-center gap-2 overflow-auto px-4 py-2 text-sm text-danger wrap-anywhere">{error}
         {n && <Button size="xs" onClick={() => void request()}>Reload</Button>}
       </div>}
-      <div ref={page} tabIndex={0} aria-label={history ? "Revision history" : "Explanation"} className="relative min-h-0 flex-auto overflow-y-auto px-5 py-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring" data-learn-scroll data-learn-intro={!current || undefined}>
+      <div ref={page} tabIndex={0} aria-label={history ? "Revision history" : "Explanation"} className="scroll-gutter relative min-h-0 flex-auto overflow-y-auto px-5 py-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring" data-learn-scroll data-learn-intro={!current || undefined}>
         <div className={current ? "mx-auto grid max-w-measure min-w-0 gap-5" : "grid min-w-0"} data-learn={n}>
           {history && doc ? (
             <div className="grid min-w-0 gap-3">
@@ -248,22 +253,25 @@ export function Document({ api, review, refresh, target, initialQuestion, start,
           ) : current ? (
             <>
               <div className="grid min-w-0 gap-2">
-                <h2 className="text-lg font-semibold wrap-anywhere">{current.document.title}</h2>
-                <div className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
-                  <span>Revision {current.n} of {doc?.revisions.length}</span>
+                <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted">
+                  <h2 className="mr-auto min-w-0 text-lg font-semibold text-fg wrap-anywhere">{current.document.title}</h2>
                   {doc?.canUndo && <Button size="xs" variant="ghost" disabled={busy || active} onClick={() => void request({ kind: "undo" })} data-learn-undo><Undo2 />Undo to revision {current.parent}</Button>}
-                  {!settled && <Button size="xs" variant="ghost" disabled={busy || active} onClick={() => void request({ kind: "rebuild" })} data-learn-rebuild><RotateCcw />Rebuild</Button>}
+                  {!settled && <Hint side="top" label="Ask for a new explanation using the latest code">
+                    <Button size="xs" variant="ghost" disabled={busy || active} onClick={() => void request({ kind: "rebuild" })} data-learn-rebuild><RotateCcw />Rebuild</Button>
+                  </Hint>}
                 </div>
-                {changed && question && <p className="line-clamp-2 text-sm text-fg-muted wrap-anywhere" data-learn-cause>
+                {question && <p className="line-clamp-2 text-sm text-fg-muted wrap-anywhere" data-learn-cause>
                   {questionTitle(question)}
                 </p>}
-                {question?.read && <AnswerSource source={question.read} git={review.git} />}
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-fg-muted empty:hidden">
+                  {question?.read && <AnswerSource source={question.read} git={review.git} />}
+                  {about && "quote" in about && <details className="min-w-0">
+                    <summary className="cursor-pointer rounded-sm focus-visible:ring-2 focus-visible:ring-ring">Original selection</summary>
+                    <blockquote className="mt-1 border-l-2 border-border pl-3 whitespace-pre-wrap wrap-anywhere">{about.quote}</blockquote>
+                  </details>}
+                </div>
                 {doc?.stale && <p className="text-sm text-warning" data-learn-stale>The code has changed. Rebuild to check the whole explanation against the latest code.</p>}
                 {doc?.stale === null && <p className="text-xs text-fg-muted">Couldn’t check whether the code has changed.</p>}
-                {about && "quote" in about && <details className="text-xs text-fg-muted">
-                  <summary className="cursor-pointer rounded-sm focus-visible:ring-2 focus-visible:ring-ring">Original selection</summary>
-                  <blockquote className="mt-1 border-l-2 border-border pl-3 whitespace-pre-wrap wrap-anywhere">{about.quote}</blockquote>
-                </details>}
               </div>
               {current.document.passages.map((passage) => (
                 <PassageBlock key={passage.id} passage={passage} openFile={file && ((path, line, revision) => { close(); file(path, line, revision); })} canOpen={(path) => !!onFile || review.files.some((f) => f.path === path)}
@@ -318,7 +326,7 @@ function PassageBlock({ passage, change, difference, quote, openFile, canOpen, b
 }) {
   const content = (
     <>
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <div className="flex min-h-6 min-w-0 flex-wrap items-center gap-2">
         {!passage.aside && passage.heading && <h3 className="text-base font-semibold wrap-anywhere">{passage.heading}</h3>}
         {change && !passage.aside && <span className="text-xs font-medium text-accent">{change}</span>}
         {quote && <Button className="ml-auto" variant="ghost" size="icon-xs" aria-label={passage.heading ? "Quote passage · " + passage.heading : "Quote passage"} onClick={quote} data-quote-passage={passage.id}><Quote /></Button>}
@@ -344,15 +352,20 @@ function PassageBlock({ passage, change, difference, quote, openFile, canOpen, b
         <div key={i} className="grid min-w-0 gap-1.5 text-sm wrap-anywhere" data-learn-citation={c.file}>
           <div className="flex min-w-0 items-center gap-2 text-xs text-fg-muted">
             <span className="min-w-0 flex-1 font-mono">{c.file}{c.lines ? " · " + c.lines.from + (c.lines.to === c.lines.from ? "" : "–" + c.lines.to) : ""}</span>
+            {c.revision && <details className="min-w-0">
+              <summary className="cursor-pointer rounded-sm focus-visible:ring-2 focus-visible:ring-ring">Commit</summary>
+              <span className="font-mono wrap-anywhere">{c.revision}</span>
+            </details>}
             {c.revision && openFile && canOpen(c.file) && <Button size="xs" variant="ghost" onClick={() => openFile(c.file, c.lines?.from, c.revision ?? undefined)}>{c.revision === tip ? "Open file" : "Open latest file"}</Button>}
           </div>
           <p>{c.caption}</p>
-          <CodeBox text={c.code} label={c.revision ? (c.revision === tip ? "Latest · " : tip ? "Earlier code · " : "At ") + c.revision.slice(0, 8) : "Earlier code"} />
+          <CodeBox text={c.code} label={c.revision && c.revision === tip ? "Latest code" : !tip && c.revision ? "Quoted code" : "Earlier code"} />
         </div>)}
     </>
   );
   return (
-    <section tabIndex={-1} className="grid min-w-0 gap-2 focus-visible:outline-2 focus-visible:outline-ring data-change:border-l-2 data-change:border-accent data-change:pl-3" data-change={change} data-passage={passage.id}>
+    <section tabIndex={-1} className="relative grid min-w-0 gap-2 focus-visible:outline-2 focus-visible:outline-ring" data-change={change} data-passage={passage.id}>
+      {change && <span aria-hidden className="absolute inset-y-0 -left-3 border-l-2 border-accent" />}
       {passage.aside ? <details data-learn-aside>
         <summary className="cursor-pointer rounded-sm text-sm font-medium wrap-anywhere focus-visible:ring-2 focus-visible:ring-ring">{passage.heading || "More detail"}{change && " · " + change}</summary>
         <div className="grid min-w-0 gap-2 pt-2">{content}</div>

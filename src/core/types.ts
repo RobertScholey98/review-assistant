@@ -1184,6 +1184,7 @@ export type ReviewView = {
   /** Available once a command has run. Use the on-demand completion endpoint for fresh plans and logs. */
   readonly service?: import("./verification/types").ServiceView;
   readonly tests?: readonly import("./verification/types").TestStanding[];
+  /** The saved decision matches this snapshot. Open Finish to recheck the checkout before using it. */
   readonly completedAt?: string;
   readonly ownership?: "mine" | "peer";
   readonly agent?: AgentChoice;

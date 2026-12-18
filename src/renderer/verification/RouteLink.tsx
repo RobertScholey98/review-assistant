@@ -23,40 +23,43 @@ function PageTarget({ service, route, busy, execute, onRun }: Pick<CheckProps, "
   const result = resolved.kind === "ok" ? service.checks.find((c) => c.url === resolved.url) : undefined;
   const stale = !!result?.stale.length;
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm" data-no-dive data-route>
-      {pattern.kind === "needs" && pattern.params.map((name) => (
+    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm" data-no-dive data-route>
+      {pattern.kind === "needs" && <div className="flex w-full min-w-0 flex-wrap gap-2">{pattern.params.map((name) => (
         <label className="grid min-w-0 basis-meter grow gap-1 text-xs text-fg-muted wrap-anywhere" key={name}>
           {name}
           <Input data-route-param={name} maxLength={4096} disabled={busy} value={Object.hasOwn(params, name) ? params[name] : ""}
             onChange={(e) => set({ ...params, [name]: e.currentTarget.value })} />
         </label>
-      ))}
+      ))}</div>}
       {resolved.kind === "ok" ? (
-        <a className="inline-flex min-h-7 min-w-0 items-center gap-1 rounded-sm text-accent underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+        <a className="inline-flex min-h-7 min-w-0 flex-1 basis-meter items-center gap-1 rounded-sm text-accent underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring"
           aria-label={"Open application in browser at " + resolved.url} data-service-link href={resolved.url} target="_blank" rel="noopener noreferrer">
           <ArrowUpRight className="size-4 shrink-0" aria-hidden />
-          <span className="font-mono text-xs wrap-anywhere">{resolved.url.slice("http://".length)}</span>
+          <span className="min-w-0 font-mono text-xs wrap-anywhere">{resolved.url.slice("http://".length)}</span>
         </a>
       ) : <span className="text-xs text-fg-muted wrap-anywhere">{execute ? "Enter a value for " + resolved.params.join(", ") + "." : route}</span>}
-      {execute ? <Button data-check-route className="ml-auto" disabled={busy || resolved.kind !== "ok"}
+      {execute && <Button data-check-route className="ml-auto" disabled={busy || resolved.kind !== "ok"}
         onClick={() => execute({ kind: "check_route", run: service.run, route, params })}>
         {result ? "Recheck page" : "Check page"}
-      </Button> : <span className="text-xs text-fg-muted">Local · {service.revision.head.slice(0, 8)}{!!service.revision.uncommitted && " + edits"}</span>}
+      </Button>}
       {execute && route.includes("#") && <p className="w-full text-xs text-fg-muted">The browser handles the fragment after #. The check only requests the page.</p>}
-      {resolved.kind === "ok" && <div className={execute ? "grid w-full gap-1" : "text-xs"} role="status"
-        data-route-outcome={result?.outcome ?? "unchecked"}>
-        <span className={stale || (result && result.outcome !== "working") ? "text-warning" : "text-fg-muted"}>
-          {result ? routeLabel(result, service) : "Page not checked"}
-          {execute && result && <time dateTime={result.checkedAt} className="text-xs text-fg-muted"> · {localTimestamp(result.checkedAt)}</time>}
-        </span>
-        {stale ? <p className="text-warning">This response is out of date. Recheck the page.</p>
-          : result?.outcome === "working" ? <p className="text-xs text-fg-muted">
-            {execute ? "A single-page app can return its shell even for an unknown path. Open the link and test the behaviour in your browser." : "HTTP only. Test the behaviour in your browser."}
-          </p>
-          : result?.outcome === "redirected" ? <p className="wrap-anywhere">{execute && result.detail} Redirect not followed.</p>
-          : execute && result && <p className="wrap-anywhere">{result.detail}</p>}
-      </div>}
-      {onRun && <Button onClick={onRun} variant="ghost" size="xs" data-item-run>Check page…</Button>}
+      <div className={execute ? "contents" : "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"}>
+        {resolved.kind === "ok" && <div className={execute ? "grid w-full gap-1" : "text-xs"} role="status"
+          data-route-outcome={result?.outcome ?? "unchecked"}>
+          {!execute && <span className="text-fg-muted">Local{!!service.revision.uncommitted && " + edits"} · </span>}
+          <span className={stale || (result && result.outcome !== "working") ? "text-warning" : "text-fg-muted"}>
+            {result ? routeLabel(result, service) : "Page not checked"}
+            {execute && result && <time dateTime={result.checkedAt} className="text-xs text-fg-muted"> · {localTimestamp(result.checkedAt)}</time>}
+          </span>
+          {stale ? <p className="text-warning">This response is out of date. Recheck the page.</p>
+            : result?.outcome === "working" ? <p className="text-xs text-fg-muted">
+              {execute ? "A single-page app can return its shell even for an unknown path. Open the link and test the behaviour in your browser." : "HTTP only. Test the behaviour in your browser."}
+            </p>
+            : result?.outcome === "redirected" ? <p className="wrap-anywhere">{execute && result.detail} Redirect not followed.</p>
+            : execute && result && <p className="wrap-anywhere">{result.detail}</p>}
+        </div>}
+        {onRun && <Button onClick={onRun} size="xs" data-item-run>Check page…</Button>}
+      </div>
     </div>
   );
 }

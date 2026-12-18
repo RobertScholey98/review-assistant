@@ -59,7 +59,7 @@ export function AnswerReferences({ source, git }: { source: Delivered; git: GitS
             {current ? "Open line" : "Open current file"} <ArrowUpRight aria-hidden />
           </Button>}
         </div>
-        <pre className="max-w-full overflow-auto rounded-md bg-muted p-2 font-mono text-fg" data-answer-excerpt={address(ref)}>
+        <pre className="max-w-full overflow-auto rounded-md bg-muted p-2 font-mono whitespace-pre-wrap text-fg wrap-anywhere" data-answer-excerpt={address(ref)}>
           <SourceTokens path={ref.file} text={ref.code} />
         </pre>
       </div>)}

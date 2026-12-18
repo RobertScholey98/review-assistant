@@ -24,9 +24,9 @@ import type { ItemId, ItemListing, ItemStatus, ReviewView } from "../core/types"
 import { plainLabel } from "./navigation/copy";
 import { changeVisits, nextVisit } from "./navigation/handback";
 import { statusFacts, type Target } from "./navigation/notifications";
-import { Meter } from "./Meter";
+import { GuideTrack } from "./navigation/GuideTrack";
 import { GuideFind } from "./navigation/GuideFind";
-import { guideCautions, guideProgress, guideSelection, progressBands } from "./navigation/progress";
+import { guideCautions, guideProgress, guideSelection } from "./navigation/progress";
 import { guideReminder, repeatedTitles } from "./navigation/guideRows";
 import { syncRow } from "./chainPage";
 import { waitingCount, waitingItems, waitingWords } from "./commentsPage";
@@ -115,8 +115,8 @@ function SyncRow({ review, onSync }: { review: ReviewView; onSync: () => Promise
   }, [shown]);
   if (sync === null) return null;
   const { behind, uncovered } = review.sync;
-  const scope = behind && uncovered ? "items & files" : behind
-    ? behind === 1 ? "item behind" : "items behind"
+  const scope = behind && uncovered ? "items & files to update" : behind
+    ? behind === 1 ? "item behind the code" : "items behind the code"
     : uncovered === 1 ? "file to cover" : "files to cover";
   const off = sync.off !== null || sending;
   const press = () =>
@@ -266,18 +266,8 @@ export function ReviewPanel({
   const { currentGroup, activeItem, checkpointLabel } = guideSelection(groups, current, checkpoint);
   const next = nextVisit(changes, order, current, visited);
   const progress = useMemo(() => guideProgress(order, read, parked, activeItem), [order, read, parked, activeItem]);
-  const bands = useMemo(() => progressBands(progress, groups), [progress, groups]);
   const cautions = useMemo(() => guideCautions(order, review?.guide?.attentionItems), [order, review?.guide?.attentionItems]);
   const noteCount = ready ? order.reduce((n, item) => n + (notes.has(item.id) ? noteSources.get(item.id)?.length || 1 : 0), 0) : 0;
-  const mark = (step: (typeof progress.steps)[number]) =>
-    <span key={step.id} className="guide-step" data-current={step.id === activeItem} data-progress-state={step.state} />;
-  const marks = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const box = marks.current;
-    if (!box || !progress.columns) return;
-    const active = box.querySelector<HTMLElement>('[data-current="true"]');
-    box.scrollTop = active ? Math.max(0, active.offsetTop - box.clientHeight / 2) : 0;
-  }, [progress.columns, progress.position, progress.total]);
   const followed = followedPath(review?.path ?? null, inOrder) !== null;
   const position = progress.position ? `Item ${progress.position} of ${progress.total}` : `${progress.total} ${progress.total === 1 ? "item" : "items"}`;
   const replies = useMemo(() => (review === null ? new Set<ItemId>() : waitingItems(review)), [review]);
@@ -452,36 +442,38 @@ export function ReviewPanel({
                     <Collapsible key={group.key} open={expanded} onOpenChange={(next) => setOpen(next ? group.key : null)} render={<SidebarMenuItem {...hook(group)} />}>
                       {/* The open group's row stays at the top while its items scroll under it, so the group the user is in is always named. */}
                       <div data-current-group={currentGroup === group.key || undefined} className={cn(expanded && "sticky top-0 z-sticky bg-app")} {...hook(group, "-head")}>
-                        <SidebarMenuButton render={<CollapsibleTrigger />} isActive={atCheckpoint}
-                          aria-current={atCheckpoint ? "page" : undefined} {...hook(group, "-label")}>
-                          {atCheckpoint && <span className="sr-only">Reading checkpoint</span>}
-                          <span className="min-w-4 shrink-0 text-right text-xs text-fg-muted tabular-nums" data-group-number>{group.n}</span>
-                          <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
-                            <span className="line-clamp-2 min-w-0 font-medium wrap-anywhere" data-group-title>
-                              {plainLabel(group.title)}
-                            </span>
-                            {flagged > 0 && (
-                              <span className="ml-auto flex min-w-0 items-center gap-1 text-xs text-warning wrap-anywhere" data-group-cautions={flagged}>
-                                <TriangleAlert aria-hidden />
-                                <span aria-hidden>{flag}</span>
-                                <span className="sr-only">{flagged} worth checking{flagged === 1 && flags[0] !== "Worth checking" && " · " + flags[0]}</span>
+                        <Hint side="right" label={<span data-scope-hint>{plainLabel(group.title)} · {approved} of {all.length} approved{flagged > 0 && " · " + flagged + " worth checking"}</span>}>
+                          <SidebarMenuButton render={<CollapsibleTrigger />} isActive={atCheckpoint}
+                            aria-current={atCheckpoint ? "page" : undefined} {...hook(group, "-label")}>
+                            {atCheckpoint && <span className="sr-only">Reading checkpoint</span>}
+                            <span className="min-w-4 shrink-0 text-right text-xs text-fg-muted tabular-nums" data-group-number>{group.n}</span>
+                            <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
+                              <span className="line-clamp-2 min-w-0 font-medium wrap-anywhere" data-group-title>
+                                {plainLabel(group.title)}
                               </span>
-                            )}
-                          </span>
-                          <span className="ml-auto flex shrink-0 items-center gap-1.5">
-                            {threads !== null && (
-                              <>
-                                <StatusMark status={threads} />
-                                <span className="sr-only">{STATUS_LABEL[threads]}</span>
-                              </>
-                            )}
-                            {diving !== null && <DiveMark mark={diving} />}
-                            {replied && <ReplyMark />}
-                            <Count className={cn("text-xs", approved === all.length && "text-success")}>{`${approved}/${all.length}`}</Count>
-                            <span className="sr-only">approved</span>
-                          </span>
-                          <ChevronRight aria-hidden className="text-fg-muted transition-transform group-data-[panel-open]/menu-button:rotate-90" />
-                        </SidebarMenuButton>
+                              {flagged > 0 && (
+                                <span className="ml-auto flex min-w-0 items-center gap-1 text-xs text-warning wrap-anywhere" data-group-cautions={flagged}>
+                                  <TriangleAlert aria-hidden />
+                                  <span aria-hidden>{flag}</span>
+                                  <span className="sr-only">{flagged} worth checking{flagged === 1 && flags[0] !== "Worth checking" && " · " + flags[0]}</span>
+                                </span>
+                              )}
+                            </span>
+                            <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                              {threads !== null && (
+                                <>
+                                  <StatusMark status={threads} />
+                                  <span className="sr-only">{STATUS_LABEL[threads]}</span>
+                                </>
+                              )}
+                              {diving !== null && <DiveMark mark={diving} />}
+                              {replied && <ReplyMark />}
+                              <Count className={cn("text-xs", approved === all.length && "text-success")}>{`${approved}/${all.length}`}</Count>
+                              <span className="sr-only">approved</span>
+                            </span>
+                            <ChevronRight aria-hidden className="text-fg-muted transition-transform group-data-[panel-open]/menu-button:rotate-90" />
+                          </SidebarMenuButton>
+                        </Hint>
                       </div>
                       <CollapsibleContent>
                         <SidebarMenuSub className="mr-0 pr-0" {...hook(group, "-items")}>
@@ -490,9 +482,16 @@ export function ReviewPanel({
                             const caution = cautions.get(item.id);
                             const identity = !caution && short?.get(item.id);
                             const reminder = parked.has(item.id) && reminders.get(item.id);
+                            const state = [
+                              ready && (read.has(item.id) ? "Seen" : "Unseen"),
+                              item.status !== "none" && item.status !== "stale" && item.status !== "behind" && STATUS_LABEL[item.status],
+                              parked.has(item.id) && "Parked",
+                              replies.has(item.id) && "Reply waiting",
+                              caution ?? (item.status === "behind" && STATUS_LABEL.behind),
+                            ].filter(Boolean).join(" · ");
                             return (
                               <SidebarMenuSubItem key={item.id}>
-                                <Hint label={title} side="right" disabled={!identity && title.length < 28}>
+                                <Hint label={<span data-scope-hint>{title}{state && <span className="block font-medium">{state}</span>}</span>} side="right">
                                   <SidebarMenuSubButton
                                     render={<button type="button" />}
                                     size="tall"
@@ -547,34 +546,15 @@ export function ReviewPanel({
       </SidebarContent>
       {review && progress.total > 0 && (
         <div className="grid min-w-0 shrink-0 gap-1 px-3 py-1 text-xs tabular-nums" data-guide-progress>
-          {next && onChangeVisit && <Hint label={next.title} side="right">
+          {next && onChangeVisit && <Hint label={<span data-scope-hint>{next.title}</span>} side="right">
             <button type="button" className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-md py-1 font-medium text-accent hover:underline focus-visible:outline-2 focus-visible:outline-ring"
               data-next-change onClick={() => { setVisited(next.key); onChangeVisit(next.target); }}>
-              Next change <Count>{changes.length}</Count><ArrowRight aria-hidden className="ml-auto size-3.5" />
+              {changes.every(change => change.target.chain) ? "Review fixes" : "Revisit changes"} <Count>{changes.length}</Count><ArrowRight aria-hidden className="ml-auto size-3.5" />
             </button>
           </Hint>}
-          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
-            <span className="font-medium">{checkpointLabel ?? position}</span>
-            {ready && <span className="text-fg-muted">{progress.seen} seen</span>}
-          </div>
-          <div ref={marks} className={progress.columns ? "guide-grid" : "flex h-3 items-center"} aria-hidden>
-            {bands.length ? bands.map(band => (
-              <span key={band.steps[0]!.id} data-guide-band
-                style={{
-                  flexGrow: band.columns,
-                  gridTemplateRows: `repeat(${band.rows}, minmax(3px, 1fr))`,
-                  // Give up the gap before a mark drops below two pixels.
-                  columnGap: `clamp(0px, 100% / ${band.columns} - 2px, 1px)`,
-                }}>
-                {band.steps.map(mark)}
-              </span>
-            )) : progress.steps.map(mark)}
-          </div>
+          <GuideTrack groups={groups} progress={progress} position={checkpointLabel ?? position} ready={ready} onItem={onItem} />
           <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 text-fg-muted">
-            <span className="flex flex-auto items-center gap-2 whitespace-nowrap">
-              {review.tally.approved} approved
-              {progress.columns && <Meter tally={review.tally} className="min-w-8 flex-1" />}
-            </span>
+            <span>{review.tally.approved} approved</span>
             {ready && (progress.parked > 0 || noteCount > 0) && (
               <button type="button" data-guide-revisit className="ml-auto flex flex-wrap items-center gap-x-1 rounded-sm hover:text-fg hover:underline focus-visible:outline-2 focus-visible:outline-ring"
                 onClick={onRevisit} aria-haspopup="dialog">

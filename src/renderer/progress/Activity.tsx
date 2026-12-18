@@ -1,17 +1,18 @@
-import { useLayoutEffect, useRef, useState } from "react";
-import { ArrowRight, CircleAlert, FileClock, SlidersHorizontal } from "lucide-react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowDown, ArrowRight, ArrowUp, CircleAlert, FileClock, SlidersHorizontal } from "lucide-react";
+import { Hint } from "@/components/ui/tooltip";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import type { CoordinationAction } from "../../core/coordination/types";
+import type { AssignmentView, CoordinationAction } from "../../core/coordination/types";
 import type { ReviewSession, ReviewView } from "../../core/types";
 import { SessionPanel } from "../SessionActivity";
 import { JournalView, type Progress } from "./Changes";
 import { Assignment } from "./Assignment";
 import { CheckoutStatus } from "./Checkout";
 import { activityGroups, mayRelease, needsInput, sessionsOf, type Target } from "./model";
-import { agentLabel, progressLabel, roles, sessionHeading, sessionStatus, sessionTitle } from "./labels";
+import { agentLabel, progressLabel, roles, matchesSession, sessionHeading, sessionTitle } from "./labels";
 import { pendingNow, sessionSummary } from "./session";
-import { matchesWork, workSummary, workTitle } from "./work";
+import { commentLabel, matchesWork, workSummary, workTitle } from "./work";
 
 function firstTarget(review: ReviewView): Target {
   const first = sessionsOf(review)[0];
@@ -24,6 +25,10 @@ function firstTarget(review: ReviewView): Target {
   if (first) return { kind: "session", key: first.key };
   const last = assignments.at(-1);
   return last ? { kind: "assignment", id: last.id } : { kind: "journal" };
+}
+
+function requestTargets({ requests }: AssignmentView) {
+  return requests.length > 2 ? requests.length + " requests" : requests.map(commentLabel).join(" and ");
 }
 
 function Origin({ progress: p, session }: { progress: Progress; session: ReviewSession }) {
@@ -40,12 +45,13 @@ function Origin({ progress: p, session }: { progress: Progress; session: ReviewS
     {lease?.kind === "release" && <Button size="choice" onClick={() => p.activity({ kind: "release", operation: lease.operation })}>
       Check whether this checkout can be released
     </Button>}
-    {session.chain !== undefined && <Button onClick={() => p.chain(session.chain!)}>Open conversation<ArrowRight aria-hidden /></Button>}
+    {session.chain !== undefined && <Button onClick={() => p.chain(session.chain!)}>Open conversation · Comment {session.chain}<ArrowRight aria-hidden /></Button>}
     {doc && p.learn && <Button variant="ghost" size="xs" onClick={() => p.learn?.(doc.n)}>Open Learn document</Button>}
     {anchor?.kind === "review" && <Button variant="ghost" size="xs" onClick={p.overview}>Open overview</Button>}
     {item && <Button variant="ghost" size="xs" onClick={() => p.item(item)}>Open item</Button>}
     {assignment && <Button variant="ghost" size="choice" onClick={() => p.activity({ kind: "assignment", id: assignment.id })} data-session-work>
       <span className="min-w-0 wrap-anywhere">{pendingNow(session) ? "Open requested work" : workTitle(p.review, assignment)}
+        <span className="font-normal text-fg-muted"> · Round {assignment.round} · {requestTargets(assignment)}</span>
         {assignment.state === "working" && !pendingNow(session) && <span className="block text-xs font-normal text-fg-muted">
           Open work to check commits and replies before the checkout is released.
         </span>}
@@ -58,21 +64,23 @@ function AgentSettings({ progress: p, standalone = false }: { progress: Progress
   const { review } = p;
   if (!review.privateRuntime) return null;
   if (!p.changeAgent || review.review.settledAt !== null) return standalone && <p className="p-4 text-xs text-fg-muted">No sessions yet.</p>;
-  return <div className="grid max-h-meter min-w-0 shrink-0 gap-1 overflow-auto border-t border-border bg-canvas px-3 py-2 text-xs wrap-anywhere @pair:max-h-1/3">
-    <div className="flex flex-wrap items-center justify-between gap-1">
-      <div className={standalone ? "grid min-w-0 flex-1 basis-path gap-0.5" : "min-w-0"}>
-        <p className="font-medium">{standalone ? "No sessions yet." : "New sessions"}</p>
-        {standalone && <p className="text-fg-muted">{review.agent ? "New sessions · " + agentLabel(review.agent) : "Check agent settings"}</p>}
-      </div>
-      <Button size="xs" onClick={p.changeAgent} data-change-agent><SlidersHorizontal aria-hidden />{review.agentSetup?.blocked ? "View settings" : review.agentSetup?.retry ? "Review agent settings" : "Change agent"}</Button>
-    </div>
-    {!standalone && <p className="text-fg-muted">{review.agent ? agentLabel(review.agent) : "Check agent settings"}</p>}
-    {review.agentSetup?.retry && <p className="text-warning">{progressLabel(review, review.agentSetup.retry.blocked ?? review.agentSetup.retry.reason)}</p>}
-    {review.agentSetup?.blocked && <p className="text-fg-muted">{progressLabel(review, review.agentSetup.blocked)}</p>}
+  const { agent, agentSetup } = review;
+  const problem = agentSetup?.retry?.blocked ?? agentSetup?.blocked ?? agentSetup?.retry?.reason;
+  const action = agentSetup?.blocked ? "View settings" : agentSetup?.retry ? "Review agent settings" : "Change agent";
+  const label = agent ? agentLabel(agent) : "Check agent settings";
+  return <div className="flex min-w-0 flex-wrap items-center gap-1 text-xs wrap-anywhere">
+    {standalone && <p className="min-w-0 grow basis-path text-fg-muted">No sessions yet. {agent && label}</p>}
+    <Hint side="top" label={["For new sessions", label, agent?.model, problem && progressLabel(review, problem)].filter(Boolean).join(" · ")}>
+      <Button variant="ghost" onClick={p.changeAgent} data-change-agent aria-description="For new sessions">
+        <SlidersHorizontal aria-hidden />{action}
+      </Button>
+    </Hint>
   </div>;
 }
 
-export function Activity({ progress: p, selected, turn, refreshView }: { progress: Progress; selected?: Target; turn: number; refreshView?: () => void }) {
+export function Activity({ progress: p, selected, turn, refreshView, children }: {
+  progress: Progress; selected?: Target; turn: number; refreshView?: () => void; children?: ReactNode;
+}) {
   const { review, api } = p;
   const [initial] = useState(() => firstTarget(review));
   const target = selected ?? initial;
@@ -88,12 +96,15 @@ export function Activity({ progress: p, selected, turn, refreshView }: { progres
   const [unavailable, setUnavailable] = useState<string>();
   const [query, setQuery] = useState("");
   const [workOnly, setWorkOnly] = useState(false);
+  const [browsing, setBrowsing] = useState(false);
   const filter = query.trim().toLowerCase();
-  const visibleSessions = workOnly ? [] : sessions.filter(s => !filter ||
-    [sessionHeading(review, s), sessionSummary(s), sessionStatus(s), roles[s.role], s.agent?.model, s.last?.run?.id].some(v => v?.toLowerCase().includes(filter)));
+  const visibleSessions = workOnly ? [] : sessions.filter(s => matchesSession(review, s, filter));
   const visibleWork = assignments.filter(a => matchesWork(review, a, filter));
   const groups = activityGroups(review, visibleSessions, visibleWork);
   const urgent = groups.waiting.length + releases.length + groups.urgent.length;
+  const all = filter || workOnly ? activityGroups(review, sessions, assignments) : groups;
+  const waiting = all.waiting.length + all.urgent.length + releases.length;
+  const viewport = useRef<HTMLDivElement>(null);
   const nav = useRef<HTMLElement>(null);
   const details = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
@@ -102,32 +113,35 @@ export function Activity({ progress: p, selected, turn, refreshView }: { progres
   const pending = useRef(false);
   const key = JSON.stringify(target);
   const activeKey = useRef(key);
+
+  function showDetails() {
+    setBrowsing(false);
+    viewport.current?.scrollTo(0, 0);
+    details.current?.focus({ preventScroll: true });
+  }
+
+  // Give the list a full viewport when explicitly browsing. Narrowing a search
+  // then leaves the input in place, even with only one matching session.
+  useLayoutEffect(() => {
+    if (!browsing) return;
+    nav.current?.querySelector<HTMLInputElement>("[data-activity-filter]")?.focus({ preventScroll: true });
+    nav.current?.scrollIntoView({ block: "start" });
+  }, [browsing]);
+
   useLayoutEffect(() => {
     activeKey.current = key;
-    const current = nav.current?.querySelector<HTMLElement>('[data-activity-list] [aria-pressed="true"]');
+    setBrowsing(false);
+    const current = nav.current?.querySelector('[data-activity-list] [aria-pressed="true"]');
     if (!current) {
       setQuery("");
       setWorkOnly(false);
     }
-    current?.scrollIntoView({ block: "nearest" });
-    if (document.activeElement === document.body || nav.current?.contains(document.activeElement)) details.current?.focus();
+    viewport.current?.scrollTo(0, 0);
+    if (nav.current?.contains(document.activeElement) || (selected && document.activeElement === document.body))
+      details.current?.focus({ preventScroll: true });
     setError("");
     setNotice("");
   }, [key]);
-
-  // The list moves above the details when space is tight. Keep the current row in view
-  // without pulling a keyboard user away from the row they are browsing.
-  useLayoutEffect(() => {
-    const list = nav.current?.querySelector<HTMLElement>("[data-activity-list]");
-    if (!list) return;
-    const observer = new ResizeObserver(() => {
-      if (!nav.current?.contains(document.activeElement)) {
-        list.querySelector<HTMLElement>('[aria-pressed="true"]')?.scrollIntoView({ block: "nearest" });
-      }
-    });
-    observer.observe(list);
-    return () => observer.disconnect();
-  }, [journalOnly]);
 
   async function submit(action: CoordinationAction) {
     if (!api || pending.current) return;
@@ -150,35 +164,73 @@ export function Activity({ progress: p, selected, turn, refreshView }: { progres
     }
   }
 
+  function choose(next: Target) {
+    if (JSON.stringify(next) === key) showDetails();
+    else p.activity(next);
+  }
+
   function sessionRow(s: ReviewSession) {
     const warning = s.last ? s.last.state === "unconfirmed" : s.error || s.status === "unknown" || s.status === "unreachable";
     return <Button key={s.key} variant="ghost" size="choice" aria-pressed={session?.key === s.key}
-      onClick={() => p.activity({ kind: "session", key: s.key })} data-activity-session={s.key}>
-      <span className="grid min-w-0 gap-0.5 wrap-anywhere">
-        <span className="line-clamp-2">{sessionTitle(review, s)}</span>
-        <span className={warning ? "text-xs text-warning group-aria-pressed/button:text-fg" : "text-xs font-normal text-fg-muted group-aria-pressed/button:text-fg"}>
-          {roles[s.role]} · {unavailable === s.key && pendingNow(s) ? "Input unconfirmed" : sessionSummary(s)}
-        </span>
+      onClick={() => choose({ kind: "session", key: s.key })} data-activity-session={s.key}>
+      <span className="line-clamp-2 min-w-0 flex-1 wrap-anywhere">{s.chain && "Comment " + s.chain + " · "}{sessionTitle(review, s)}</span>
+      <span className={warning ? "max-w-1/2 text-right text-xs text-warning" : "max-w-1/2 text-right text-xs font-normal text-fg-muted"}>
+        {roles[s.role]} · {unavailable === s.key && pendingNow(s) ? "Input unconfirmed" : sessionSummary(s)}
       </span>
     </Button>;
   }
 
   function workRow(a: typeof assignments[number]) {
+    const conflict = a.hold?.kind === "conflict";
     return <Button key={a.id} variant="ghost" size="choice" aria-pressed={assignment?.id === a.id}
-      onClick={() => p.activity({ kind: "assignment", id: a.id })} data-activity-assignment={a.id}>
-      <span className="grid min-w-0 gap-0.5 wrap-anywhere">
-        <span>{workTitle(review, a)}</span>
-        <span className="line-clamp-2 text-xs font-normal text-fg-muted group-aria-pressed/button:text-fg">Round {a.round} · {workSummary(review, a)}</span>
+      onClick={() => choose({ kind: "assignment", id: a.id })} data-activity-assignment={a.id}>
+      <span className="line-clamp-2 min-w-0 flex-1 wrap-anywhere">{conflict ? workTitle(review, a) : workSummary(review, a)}</span>
+      <span className="max-w-1/2 text-right text-xs font-normal text-fg-muted">
+        Round {a.round} · {conflict ? requestTargets(a) : workTitle(review, a)}
       </span>
     </Button>;
   }
 
   return (
-    <div className={journalOnly ? "flex min-h-0 min-w-0 flex-1 flex-col text-sm" : "flex min-h-0 min-w-0 flex-1 flex-col text-sm @pair:flex-row"} data-review-activity>
-      {!journalOnly && <div className="flex min-h-0 min-w-0 shrink-0 flex-col border-b border-border bg-canvas @pair:w-1/3 @pair:max-w-inspector @pair:border-r @pair:border-b-0">
-        <nav ref={nav} aria-label="Review activity" onKeyDown={(e) => {
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col text-sm" data-review-activity>
+      <div ref={viewport} className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain bg-canvas/50">
+        <div ref={details} key={key} role="region" className="min-w-0 bg-card p-4 only:h-full focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring" tabIndex={0} aria-label="Activity details">
+          {error && <p role="alert" className="mb-3 text-danger wrap-anywhere">{error}</p>}
+          {(busy || notice) && <p role="status" className="mb-3 text-fg-muted">{busy ? "Updating work…" : notice}</p>}
+          {target.kind === "journal" ? <JournalView progress={p} standalone={journalOnly} /> : target.kind === "release" ? (
+            <div className="grid min-w-0 gap-3 wrap-anywhere">
+              <h3 className="text-lg font-semibold tracking-tight">Check the session holding the checkout</h3>
+              {release ? <CheckoutStatus key={release.since} lease={release} progress={p} />
+                : <p role="status">This session no longer needs confirmation. Check Status for current work.</p>}
+            </div>
+          ) : assignment ?
+            <Assignment progress={p} assignment={assignment} sessions={sessions} busy={busy} submit={submit} /> :
+            session && api ? <>
+              {session.error && !session.last && <p className="mb-2 text-warning wrap-anywhere">{progressLabel(review, session.error)}</p>}
+              <SessionPanel last={session.last} controls={session.controls} requested={session.agent} title={sessionHeading(review, session)} roleName={roles[session.role]} privateRuntime={review.privateRuntime} api={api} review={review.review.id} target={session.thread ?? session.key}
+                stamp={JSON.stringify([turn, session.at, session.status, session.pending, session.last?.connection, session.last?.activity, session.last?.state, session.last?.run?.id, session.last?.run?.status, session.last?.pending])}
+                onRead={(ok) => {
+                  setUnavailable(ok ? undefined : session.key);
+                  // Connection-only changes need a view read, not another activity refresh.
+                  if (session.last && (!ok || session.last.connection !== "connected")) refreshView?.();
+                }}
+                onRefresh={p.refresh} origin={<Origin progress={p} session={session} />} />
+            </> : <p role="status">This activity is unavailable. Refresh to check again.</p>}
+        </div>
+        {!journalOnly && <nav ref={nav} data-browsing={browsing || undefined} aria-label="Review activity" onKeyDown={(e) => {
           const rows = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>("[data-activity-list] button"));
-          const index = rows.indexOf(e.target as HTMLButtonElement);
+          const target = e.target as HTMLElement;
+          if (target.matches("[data-activity-filter], [data-open-journal]") && e.key === "ArrowDown" && rows[0]) {
+            e.preventDefault();
+            rows[0].focus();
+            return;
+          }
+          if (target.matches("[data-open-journal]") && e.key === "ArrowRight") {
+            e.preventDefault();
+            showDetails();
+            return;
+          }
+          const index = rows.indexOf(target as HTMLButtonElement);
           if (index < 0) return;
           const next = e.key === "Home" ? 0 : e.key === "End" ? rows.length - 1 :
             e.key === "ArrowDown" ? index + 1 : e.key === "ArrowUp" ? index - 1 : undefined;
@@ -187,64 +239,48 @@ export function Activity({ progress: p, selected, turn, refreshView }: { progres
             rows[next]?.focus();
           } else if (e.key === "ArrowRight" || (e.key === "Enter" && rows[index]?.getAttribute("aria-pressed") === "true")) {
             e.preventDefault();
-            details.current?.focus();
+            showDetails();
           }
-        }} className="flex min-h-0 max-h-meter min-w-0 grow flex-col @pair:max-h-none">
-          {(assignments.length > 0 || sessions.length > 5) && <div className="flex min-w-0 items-center gap-1 p-2 pb-1">
-            <Input type="search" placeholder={workOnly ? "Filter work" : "Filter activity"} aria-label="Filter sessions and work" value={query}
-              onChange={e => setQuery(e.target.value)} data-activity-filter />
-            {!!assignments.length && <Button size="xs" aria-label="Show requested work only" aria-pressed={workOnly} onClick={() => setWorkOnly(!workOnly)}>Work</Button>}
-          </div>}
-          <div className="flex min-h-0 flex-col gap-0.5 overflow-auto overscroll-contain scroll-py-1 p-2" data-activity-list>
+        }} className="flex min-w-0 flex-col gap-2 border-t border-border p-4 focus-within:min-h-full data-browsing:min-h-full">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-fg-muted">
+            <Input className="min-w-0 grow basis-path text-fg" type="search" placeholder={workOnly ? "Filter work" : "Filter activity or model"}
+              aria-label="Filter sessions and work" value={query} onChange={e => setQuery(e.target.value)} data-activity-filter />
+            {!!assignments.length && <Button aria-label="Show requested work only" aria-pressed={workOnly} onClick={() => setWorkOnly(!workOnly)}>Work</Button>}
+            <Button variant="ghost" data-open-journal aria-pressed={target.kind === "journal"}
+              onClick={() => choose({ kind: "journal" })}><FileClock aria-hidden />Change journal</Button>
+            <AgentSettings progress={p} />
+          </div>
+          <div className="flex min-w-0 flex-col gap-0.5" data-activity-list>
             {urgent > 0 && <h3 className="flex items-center gap-1 px-1.5 pb-1 text-xs font-semibold text-warning">
               <CircleAlert aria-hidden className="size-3.5 shrink-0" />
               <span className="min-w-0">Needs your attention</span><span className="ml-auto tabular-nums">{urgent}</span>
             </h3>}
             {groups.waiting.map(sessionRow)}
             {releases.map((lease) => <Button key={lease.holder.id} variant="ghost" size="choice" aria-pressed={release === lease}
-              data-activity-release={lease.holder.id} onClick={() => p.activity({ kind: "release", operation: lease.holder.id })}>
+              data-activity-release={lease.holder.id} onClick={() => choose({ kind: "release", operation: lease.holder.id })}>
               <span className="min-w-0 wrap-anywhere">Check session
                 <code className="line-clamp-2 text-xs text-fg-muted group-aria-pressed/button:text-fg">{lease.checkout}</code>
               </span>
             </Button>)}
             {groups.urgent.map(workRow)}
-            {urgent > 0 && <hr className="my-1.5 border-border" />}
-            <Button variant="ghost" size="choice" aria-pressed={target.kind === "journal"} data-open-journal
-              onClick={() => p.activity({ kind: "journal" })}><FileClock aria-hidden />Change journal</Button>
             {!visibleSessions.length && !visibleWork.length && filter && <p role="status" className="px-2 text-xs text-fg-muted">No matches</p>}
-            {!!groups.sessions.length && <h3 className="px-2 pt-3 text-xs font-semibold text-fg-muted">Sessions · {groups.sessions.length}</h3>}
+            {!!groups.sessions.length && <h3 className="px-2 pt-1 text-xs font-semibold text-fg-muted">Sessions · {groups.sessions.length}</h3>}
             {groups.sessions.map(sessionRow)}
             {!sessions.length && !workOnly && review.privateRuntime && <p className="px-2 py-1 text-xs text-fg-muted">No sessions yet.</p>}
-            {!!groups.work.length && <h3 className="px-2 pt-3 text-xs font-semibold text-fg-muted">Requested work · {groups.work.length}</h3>}
+            {!!groups.work.length && <h3 className="px-2 pt-1 text-xs font-semibold text-fg-muted">Requested work · {groups.work.length}</h3>}
             {groups.work.map(workRow)}
           </div>
-        </nav>
-        <AgentSettings progress={p} />
-      </div>}
-      <div ref={details} key={key} role="region" className="min-h-0 min-w-0 flex-1 overflow-auto p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring" tabIndex={0} aria-label="Activity details">
-        {error && <p role="alert" className="mb-3 text-danger wrap-anywhere">{error}</p>}
-        {(busy || notice) && <p role="status" className="mb-3 text-fg-muted">{busy ? "Updating work…" : notice}</p>}
-        {target.kind === "journal" ? <JournalView progress={p} standalone={journalOnly} /> : target.kind === "release" ? (
-          <div className="grid min-w-0 gap-3 wrap-anywhere">
-            <h3 className="text-lg font-semibold tracking-tight">Check the session holding the checkout</h3>
-            {release ? <CheckoutStatus key={release.since} lease={release} progress={p} />
-              : <p role="status">This session no longer needs confirmation. Check Status for current work.</p>}
-          </div>
-        ) : assignment ?
-          <Assignment progress={p} assignment={assignment} sessions={sessions} busy={busy} submit={submit} /> :
-          session && api ? <>
-            {session.error && !session.last && <p className="mb-2 text-warning wrap-anywhere">{progressLabel(review, session.error)}</p>}
-            <SessionPanel last={session.last} controls={session.controls} requested={session.agent} title={sessionHeading(review, session)} roleName={roles[session.role]} privateRuntime={review.privateRuntime} api={api} review={review.review.id} target={session.thread ?? session.key}
-              stamp={JSON.stringify([turn, session.at, session.status, session.pending, session.last?.connection, session.last?.activity, session.last?.state, session.last?.run?.id, session.last?.run?.status, session.last?.pending])}
-              onRead={(ok) => {
-                setUnavailable(ok ? undefined : session.key);
-                // Connection-only changes need a view read, not another activity refresh.
-                if (session.last && (!ok || session.last.connection !== "connected")) refreshView?.();
-              }}
-              onRefresh={p.refresh} origin={<Origin progress={p} session={session} />} />
-          </> : <p role="status">This activity is unavailable. Refresh to check again.</p>}
+        </nav>}
       </div>
-      {journalOnly && <AgentSettings progress={p} standalone />}
+      {journalOnly && <div className="px-4 pb-3"><AgentSettings progress={p} standalone /></div>}
+      <div data-slot="dialog-footer" className="flex shrink-0 flex-wrap items-center gap-1 border-t border-border px-3 py-1.5 text-fg-muted">
+        {!journalOnly && <Button variant="ghost" onClick={browsing ? showDetails : () => setBrowsing(true)}>
+          {browsing ? <><ArrowUp aria-hidden />Back to details</> : <>
+            Sessions &amp; work {waiting > 0 && <span className="text-warning">· {waiting} waiting</span>} <ArrowDown aria-hidden />
+          </>}
+        </Button>}
+        <div className="ml-auto min-w-0">{children}</div>
+      </div>
     </div>
   );
 }

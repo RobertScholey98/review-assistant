@@ -91,7 +91,7 @@ function Log({ text, active, diagnostic, steps, plan, report }: {
 
 type CommandProps = { data: VerificationView; busy: boolean; execute: Execute };
 type TestsProps = CommandProps & {
-  selected?: string; fromBlocker: boolean; select: (plan: string) => void; blockers: readonly Blocker[]; held?: boolean;
+  selected?: string; fromBlocker: boolean; select: (plan: string) => void; blockers: readonly Blocker[]; held?: boolean; decision: boolean;
   refresh: () => void; finish: () => void;
 };
 
@@ -103,7 +103,7 @@ function SuiteIcon({ state }: { state: string }) {
   return <CircleAlert className="size-3.5 text-warning" aria-hidden />;
 }
 
-export function TestCommands({ data, busy, execute, selected, fromBlocker, select, blockers, held, refresh, finish }: TestsProps) {
+export function TestCommands({ data, busy, execute, selected, fromBlocker, select, blockers, held, refresh, finish, decision }: TestsProps) {
   const test = selectedTest(data.tests, selected, data);
   const chosen = useRef<HTMLButtonElement>(null);
   const focusSuite = useRef(fromBlocker);
@@ -160,7 +160,7 @@ export function TestCommands({ data, busy, execute, selected, fromBlocker, selec
             Required · {passed}/{required.length} passed
           </span>}
         </div>
-        <p className="text-xs text-fg-muted">Select a suite to inspect its command. Checked suites must pass to finish.</p>
+        <p className="text-xs text-fg-muted">Checked suites must pass to finish. Select a name to see the command.</p>
         {unavailable && <p className="text-warning">{unavailable.message}</p>}
         <ul aria-label="Test suites" className="grid max-h-menu gap-1 overflow-y-auto">
           {data.tests.map((t) => {
@@ -241,7 +241,7 @@ export function TestCommands({ data, busy, execute, selected, fromBlocker, selec
               {held || another || !plan.token ? <LockKeyhole aria-hidden /> : <Play aria-hidden />}{run ? "Rerun tests" : "Run tests"}
             </Button>
           )}
-          {continueToFinish && <Button variant="accent" onClick={finish}>Continue to Finish <ArrowRight aria-hidden /></Button>}
+          {continueToFinish && <Button variant="accent" onClick={finish}>{decision ? "View decision" : "Go to Finish"} <ArrowRight aria-hidden /></Button>}
         </div>
       </section>
       {run && <Log key={run.id} text={run.log} active={running} diagnostic={diagnostic} steps={run.steps} plan={plan}
@@ -292,7 +292,7 @@ export function ServiceCommands({ data, busy, execute, route }: CommandProps & {
     <>
       <section className="grid min-w-0 gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="font-semibold">{active ? "Restart command" : "Run application"}</h3>
+          <h3 className="font-semibold">{active ? "Restart command" : "Start command"}</h3>
           {plans.length > 1 && plan && (
             <Select value={plan.id} disabled={!!active || busy} items={plans.map((p) => ({ value: p.id, label: p.id }))} onValueChange={(p) => set(p ?? undefined)}>
               <SelectTrigger className="max-w-full" aria-label="Service command"><SelectValue /></SelectTrigger>

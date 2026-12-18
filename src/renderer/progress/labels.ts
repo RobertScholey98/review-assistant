@@ -1,6 +1,8 @@
 import { closedByUser, type AssignmentView } from "../../core/coordination/types";
 import { roundWords } from "../../core/machines";
 import type { AgentChoice, ReviewSession, ReviewView } from "../../core/types";
+import { sessionStatus, sessionSummary } from "./session";
+import { displayModel } from "../planning/modelCatalog";
 import { plainLabel, privateLabel } from "../navigation/copy";
 
 export const roles: Record<ReviewSession["role"], string> = {
@@ -13,7 +15,7 @@ export function providerName(provider: string) {
 
 export function agentLabel(agent: AgentChoice) {
   const access = { ask: "Ask first", write: "Full access", "read-only": "Read-only" };
-  return [providerName(agent.provider), agent.model, agent.effort + " effort", access[agent.access ?? "ask"]].join(" · ");
+  return [providerName(agent.provider), displayModel(agent.model), agent.effort + " effort", agent.access ? access[agent.access] : "Default access"].join(" · ");
 }
 
 /** Routing handles stay on controls and in diagnostics. Never change a command, path or outgoing message. */
@@ -30,7 +32,7 @@ export function progressLabel(review: Pick<ReviewView, "privateRuntime">, text: 
     .trim();
 }
 
-export { sessionStatus } from "./session";
+export { sessionStatus };
 
 /** A group can survive a conflict with its first request set aside. */
 export function workSubject(task: AssignmentView) {
@@ -46,4 +48,12 @@ export function sessionHeading(review: ReviewView, session: ReviewSession) {
 
 export function sessionTitle(review: ReviewView, session: ReviewSession) {
   return roundWords(sessionHeading(review, session));
+}
+
+export function matchesSession(review: ReviewView, session: ReviewSession, filter: string) {
+  if (!filter) return true;
+  const { agent } = session;
+  return [sessionHeading(review, session), sessionSummary(session), sessionStatus(session), roles[session.role],
+    agent && agentLabel(agent), agent?.model, session.last?.run?.id, session.chain && "Comment " + session.chain]
+    .some(value => typeof value === "string" && value.toLowerCase().includes(filter));
 }

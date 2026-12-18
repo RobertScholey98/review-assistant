@@ -1,4 +1,4 @@
-import { useContext, useRef, useState, type ReactNode } from "react";
+import { useContext, useId, useRef, useState, type ReactNode } from "react";
 import { FlaskConical, ArrowUpRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Code } from "@/components/ui/kbd";
@@ -18,6 +18,7 @@ import { CommentActions, composerField, composerSurface } from "../feedback/Comp
 import { converse, seenIn, type CommentIntent, type Context } from "../feedback/conversation";
 import { sectionAttr } from "../sections";
 import { Feedback, ReadingPreferences } from "./Preferences";
+import { exampleIndex } from "./content";
 import { excerptRows, type Sources } from "./excerpt";
 import { suiteEvidence } from "./verification";
 
@@ -38,6 +39,7 @@ function editable({review}:Host) {
 }
 function Proposal({ host, label, words, about }: {host: Host; label:string; words:string; about?:ChainAnchor}) {
   const editor = useRef<HTMLTextAreaElement>(null);
+  const hint = useId();
   const [draft, set] = useState<{text:string; seen:ReturnType<typeof seenIn>; revision:number}>();
   const [access, select] = useState<CommentIntent["access"]>("change");
   const [error, fail] = useState("");
@@ -55,9 +57,12 @@ function Proposal({ host, label, words, about }: {host: Host; label:string; word
     } finally { pending(false); }
   };
   return <>
-    <Button variant="outline" size="xs" data-propose={label} data-no-dive onClick={() => {
-      fail(""); select("change"); set({text:words,seen:seenIn(host.review),revision:host.item.revision.n});
-    }}>{label}</Button>
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1" data-no-dive>
+      <Button variant="outline" size="xs" data-propose={label} aria-haspopup="dialog" aria-describedby={hint} onClick={() => {
+        fail(""); select("change"); set({text:words,seen:seenIn(host.review),revision:host.item.revision.n});
+      }}>{label}</Button>
+      <span id={hint} className={label === "Apply fix" ? "text-sm text-fg-muted" : "sr-only"}>Opens a draft comment</span>
+    </div>
     {draft && <Dialog open onOpenChange={open => {if (!open && !busy) set(undefined);}}>
       <DialogContent size="form" initialFocus={editor} data-no-dive data-proposal>
         <DialogHeader heading="Comment on this item" />
@@ -82,14 +87,11 @@ function Proposal({ host, label, words, about }: {host: Host; label:string; word
 function Example({ block, host, memory, field }: {
   block: Extract<Block, { kind: "example" }>; host: Host; memory?: ReviewMemory; field: string;
 }) {
-  const [index, pick] = useState(() => {
-    const saved = memory?.fields[field];
-    return typeof saved === "number" && Number.isInteger(saved) && block.cases[saved] ? saved : 0;
-  });
+  const [index, pick] = useState(() => exampleIndex(block.cases, memory?.fields[field]));
   const selected = block.cases[index]!;
-  return <figure className="grid min-w-0 gap-3 rounded-lg bg-muted p-4" data-story-example>
-    <figcaption className="flex flex-wrap items-center justify-between gap-2 text-sm font-medium">
-      <span><Passage text={block.title} /></span><span className="text-xs font-normal text-fg-muted" data-no-dive>Illustration</span>
+  return <figure className="grid min-w-0 gap-2 rounded-lg bg-muted p-3" data-story-example>
+    <figcaption className="flex min-w-0 items-baseline justify-between gap-2 text-base font-medium">
+      <span className="min-w-0"><Passage text={block.title} /></span><span className="shrink-0 text-xs font-normal text-fg-muted" data-no-dive>Illustration</span>
     </figcaption>
     <div className="flex flex-wrap gap-1" data-no-dive role="group" aria-label={block.title}>
       {block.cases.map((c, i) => {
@@ -102,9 +104,10 @@ function Example({ block, host, memory, field }: {
         </Button>;
       })}
     </div>
-    <div aria-live="polite" className="grid min-w-0 gap-2 text-base wrap-anywhere">
-      <div className="font-mono text-sm whitespace-pre-wrap">{selected.input}</div>
+    <div aria-live="polite" aria-atomic="true" className="grid min-w-0 gap-2 text-base wrap-anywhere">
       <div className="grid gap-x-3 gap-y-1" data-example-output>
+        <span className="text-xs text-fg-muted" data-no-dive>Input</span>
+        <div className="font-mono text-sm whitespace-pre-wrap">{selected.input}</div>
         {selected.before && <p className="contents text-fg-muted"><span className="text-xs">Before</span><span>{selected.before}</span></p>}
         <p className="contents"><span className="text-xs text-fg-muted">Now</span><span className="font-medium">{selected.after}</span></p>
       </div>
@@ -112,6 +115,25 @@ function Example({ block, host, memory, field }: {
     </div>
     {editable(host) && <div><Proposal host={host} label="Request test" words={"Please check existing coverage for “"+block.title+"” ("+selected.label+"). With "+selected.input+", the example shows "+selected.after+" Check the intended behaviour against the code before writing the test. Flag any disagreement."} /></div>}
   </figure>;
+}
+
+/** Reveal newly opened text at the fold without moving a restored passage.
+ * For long explanations leave the summary in reach above the first lines. */
+function revealDetail(node: HTMLDetailsElement) {
+  if (!node.open || node.firstElementChild !== document.activeElement) return;
+  const pane = node.closest<HTMLElement>("[data-page-scroll]");
+  if (!pane) return;
+  const frame = pane.getBoundingClientRect();
+  const box = node.getBoundingClientRect();
+  if (box.bottom <= frame.bottom) return;
+  const inset = 8;
+  const needed = box.bottom - frame.bottom + inset;
+  // Prefer the start of a nearby block to a sliver of code at the top.
+  const blocks = node.closest("[data-story]")?.children ?? [];
+  const edge = frame.top + needed + inset;
+  const next = Array.from(blocks, block => block.getBoundingClientRect().top).find(top => top >= edge);
+  const shift = next !== undefined && next - edge < frame.height / 10 ? next - edge : 0;
+  pane.scrollTop += Math.max(0, Math.min(needed + shift, box.top - frame.top - inset));
 }
 
 export function StoryBlocks({ host, links, wording, memory }: { wording?: Story; host: Host; links: Sources; memory?: ReviewMemory }) {
@@ -141,7 +163,10 @@ export function StoryBlocks({ host, links, wording, memory }: { wording?: Story;
               if (node.open !== (memory.fields[field] === true)) memory.patch({ [field]: node.open });
             };
           }}
-          onToggle={event => memory?.patch({ [field]: event.currentTarget.open })}>
+          onToggle={event => {
+            revealDetail(event.currentTarget);
+            memory?.patch({ [field]: event.currentTarget.open });
+          }}>
           <summary className="cursor-pointer rounded-sm py-1 text-base font-medium text-fg-muted hover:text-fg"><Passage text={block.title} /></summary>
           <p className="mt-1 pl-5">{words}</p>
         </details>; break;
@@ -183,7 +208,9 @@ export function StoryBlocks({ host, links, wording, memory }: { wording?: Story;
   </div>;
 }
 
-export function ReadingExtras({host,onTests,open}:{host:Host;onTests?:()=>void;open:(file:string, from:HTMLElement)=>void}) {
+export function ReadingExtras({ host, onTests, open, tools }: {
+  host: Host; onTests?: () => void; open: (file: string, from: HTMLElement) => void; tools?: ReactNode;
+}) {
   const { review,item } = host;
   const prefs = useContext(ReadingPreferences);
   const learn = useContext(LearnContext);
@@ -193,18 +220,29 @@ export function ReadingExtras({host,onTests,open}:{host:Host;onTests?:()=>void;o
   const facts = story?.knowledge?.filter(text=>!prefs?.settings.insights?.some(e=>e.project===review.project.id && e.text===text)) ?? [];
   const coverage = prefs?.settings.coverageSection !== false && (!!tests.length || !!story?.cases?.length);
   return <>
-    {coverage && <details className="min-w-0 border-y border-border py-3" data-reading-coverage>
-      <summary className="cursor-pointer text-sm font-medium text-fg-muted hover:text-fg">Tests and coverage{item.freshness === "behind" && " · Earlier revision"}</summary>
-      <div className="grid min-w-0 gap-4 pt-4">
-        {!!tests.length && <div className="grid min-w-0 gap-4" {...sectionAttr("tests")}>{tests.map((t,i)=>
-          <div key={i} className="grid gap-1"><button className="w-fit text-left font-mono text-xs text-fg-muted wrap-anywhere hover:underline" data-no-dive onClick={event=>open(t.file, event.currentTarget)}>{t.file}</button><TestBlock test={t} index={i}/></div>)}</div>}
-        {story?.cases?.map((c,i)=><div key={i} className="grid justify-items-start gap-2 text-base"><p><span className="text-fg-muted">Suggested case · </span><Passage text={c} story={story} /></p><Proposal label="Request test" words={"Check existing tests and add a regression test if missing. "+c} host={host} /></div>)}
-        <div className="flex flex-wrap items-center gap-3 text-xs text-fg-muted" data-no-dive>
-          <span data-suite-evidence>{suiteEvidence(review)}</span>
-          {!review.review.settledAt && onTests && <Button variant="ghost" size="xs" data-evidence-tests onClick={onTests}><FlaskConical />Tests</Button>}
+    <div className="flex min-w-0 flex-wrap items-baseline gap-x-5 gap-y-2 empty:hidden" data-reading-resources>
+      {coverage && <details className="min-w-0" data-reading-coverage onToggle={e => revealDetail(e.currentTarget)}>
+        <summary className="cursor-pointer text-sm font-medium text-fg-muted hover:text-fg">Tests and coverage{item.freshness === "behind" && " · Earlier revision"}</summary>
+        <div className="grid min-w-0 gap-4 pt-4">
+          {!!tests.length && <div className="grid min-w-0 gap-4" {...sectionAttr("tests")}>{tests.map((t,i)=>
+            <div key={i} className="grid gap-1"><button className="w-fit text-left font-mono text-xs text-fg-muted wrap-anywhere hover:underline" data-no-dive onClick={event=>open(t.file, event.currentTarget)}>{t.file}</button><TestBlock test={t} index={i}/></div>)}</div>}
+          {story?.cases?.map((c,i)=><div key={i} className="grid justify-items-start gap-2 text-base"><p><span className="text-fg-muted">Suggested case · </span><Passage text={c} story={story} /></p><Proposal label="Request test" words={"Check existing tests and add a regression test if missing. "+c} host={host} /></div>)}
+          <div className="flex flex-wrap items-center gap-3 text-xs text-fg-muted" data-no-dive>
+            <span data-suite-evidence>{suiteEvidence(review)}</span>
+            {!review.review.settledAt && onTests && <Button variant="ghost" size="xs" data-evidence-tests onClick={onTests}><FlaskConical />Tests</Button>}
+          </div>
         </div>
-      </div>
-    </details>}
+      </details>}
+      {!!facts.length && prefs && <details className="text-sm" data-no-dive onToggle={e => revealDetail(e.currentTarget)}>
+        <summary className="cursor-pointer font-medium text-fg-muted hover:text-fg">Project knowledge</summary>
+        {facts.map((fact,i)=><div key={i} className="mt-3 grid justify-items-start gap-1"><p data-project-fact><Passage text={fact} /></p>
+          <Button variant="outline" size="xs" onClick={()=>set(fact)}>Remember for this project</Button></div>)}
+        {remember && <Feedback api={host.api} review={review} item={item} reaction={{knowledge:remember,quote:""}} close={()=>set(undefined)} onSave={()=>{}} />}
+      </details>}
+      {tools && <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-fg-muted" data-no-dive data-reading-tools>
+        {tools}
+      </div>}
+    </div>
     {!!topics.length && prefs?.settings.furtherLearning !== false && learn && !review.review.settledAt &&
       <section className="grid justify-items-start gap-2" data-no-dive data-further-learning>
         <h3 className="text-sm font-medium text-fg-muted">Further learning</h3>
@@ -214,11 +252,5 @@ export function ReadingExtras({host,onTests,open}:{host:Host;onTests?:()=>void;o
             onClick={() => learn.open({about:{kind:"item",item:item.id},seen:seenIn(review)},topic)}>{plainProse(topic)}</button>
         </Hint>)}
       </section>}
-    {!!facts.length && prefs && <details className="text-sm" data-no-dive>
-      <summary className="cursor-pointer text-fg-muted">Project knowledge</summary>
-      {facts.map((fact,i)=><div key={i} className="mt-3 grid justify-items-start gap-1"><p data-project-fact><Passage text={fact} /></p>
-        <Button variant="outline" size="xs" onClick={()=>set(fact)}>Remember for this project</Button></div>)}
-      {remember && <Feedback api={host.api} review={review} item={item} reaction={{knowledge:remember,quote:""}} close={()=>set(undefined)} onSave={()=>{}} />}
-    </details>}
   </>;
 }

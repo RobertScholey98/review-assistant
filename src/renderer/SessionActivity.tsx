@@ -1,3 +1,4 @@
+import { displayModel } from "./planning/modelCatalog";
 import { localTimestamp } from "./time";
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronUp, RefreshCw, Square, Unplug } from "lucide-react";
@@ -27,7 +28,7 @@ function Responses({ controls, current }: { controls: NonNullable<ReviewSession[
   const latest = controls[0];
   if (!latest) return null;
   const uncertain = controls.filter(r => r.outcome === "unconfirmed").length;
-  return <details className="grid min-w-0 gap-2 text-xs" data-session-responses>
+  return <details className="grid min-w-0 gap-2 text-xs text-fg-muted" data-session-responses>
     <summary className="cursor-pointer rounded-sm font-medium focus-visible:outline-2 focus-visible:outline-ring">
       Your responses · {controls.length}
       {uncertain > 0 && <span className="text-warning"> · {uncertain} unconfirmed</span>}
@@ -54,7 +55,7 @@ function Responses({ controls, current }: { controls: NonNullable<ReviewSession[
 
 function Events({ session }: { session: SessionState }) {
   return (
-    <details className="border-t border-border pt-3" data-session-events>
+    <details className="text-xs text-fg-muted" data-session-events>
       <summary className="cursor-pointer rounded-sm font-medium focus-visible:outline-2 focus-visible:outline-ring">
         Run and event details · {session.runs.length} {session.runs.length === 1 ? "run" : "runs"} · {session.events.length} {session.events.length === 1 ? "event" : "events"}
       </summary>
@@ -175,6 +176,7 @@ export function SessionPanel({ api, review, target, title, requested, stamp, onR
   const session = data?.session;
   const agent = session?.agent;
   const actor = agent ? providerName(agent.provider) : "The agent";
+  const model = agent?.model ?? data?.thread.model;
   const live = loading || failure ? undefined : data;
   const { run, requests } = liveControls(live, recorded.current, stopped.current);
   const latest = live?.session?.activeRun ? live.session.runs.find(r => r.id === live.session?.activeRun) : live?.session?.runs[0];
@@ -183,6 +185,11 @@ export function SessionPanel({ api, review, target, title, requested, stamp, onR
   const showSaved = last && (!latest || last.run?.id !== latest.id || last.state === "unconfirmed");
   const disabled = busy || loading || !!failure;
   const refreshAll = () => { reload((n) => n + 1); onRefresh?.(); };
+
+  const refreshButton = <Button variant="ghost" size="xs" disabled={busy || loading} onClick={refreshAll}>
+    <RefreshCw aria-hidden />{loading ? "Reading…" : "Refresh"}
+  </Button>;
+  const singleReply = live?.messages.length === 1 && live.messages[0]?.role === "assistant";
 
   async function control(action: SessionControl) {
     if (locked.current || disabled) return;
@@ -220,27 +227,36 @@ export function SessionPanel({ api, review, target, title, requested, stamp, onR
           <h3 ref={heading} tabIndex={-1} className="min-w-0 grow basis-path rounded-sm text-lg font-semibold tracking-tight focus-visible:outline-2 focus-visible:outline-ring">
             <SessionTitle key={title} title={title} />
           </h3>
-          <div className="ml-auto flex flex-wrap justify-end gap-1">
-            <Button variant="ghost" size="xs" disabled={busy || loading} onClick={refreshAll}>
-              <RefreshCw aria-hidden />{loading ? "Reading…" : "Refresh"}
-            </Button>
+          <div className="ml-auto flex flex-wrap justify-end gap-1 empty:hidden">
+            {(!origin || !data || failure) && refreshButton}
             {run && <Hint side="bottom" label="Ask the provider to stop this run. Existing edits and commits remain.">
-              <Button size="xs" disabled={disabled} onClick={() => void control({ action: "interrupt", run })} data-session-interrupt={run}>
+              <Button variant="ghost" size="xs" disabled={disabled} onClick={() => void control({ action: "interrupt", run })} data-session-interrupt={run}>
                 <Square aria-hidden className="size-3 fill-current text-danger" />Interrupt run
               </Button>
             </Hint>}
           </div>
         </div>
         {showSaved && !live && <SavedRun last={last} />}
-        {live && <p className="text-xs text-fg-muted" data-session-state>
-          Connected · {requests.length ? "Waiting for your response" : latest ? "Latest run · " + latest.status :
+        {data && <details className="group/agent min-w-0 text-xs text-fg-muted" data-session-agent>
+          <summary className="cursor-pointer rounded-sm hover:text-fg focus-visible:outline-2 focus-visible:outline-ring">
+            {!live && "Previously · "}{roleName && roleName + " · "}{providerName(agent?.provider ?? data.thread.providerInstanceId)}
+            {model && <> · {displayModel(model)}</>}{agent?.effort && " · " + agent.effort + " effort"}
+            {" · "}{agent ? limits[agent.access] : "Access unknown"}
+            {model && displayModel(model) !== model && <span className="sr-only group-open/agent:hidden"> · Model ID {model}</span>}
+          </summary>
+          {model && <p className="mt-1">Model ID <code className="select-text text-fg">{model}</code></p>}
+          {agent && <p>{accessNotes[agent.access]}</p>}
+          {requested && requested.model !== model && <p>Requested model <code>{requested.model}</code></p>}
+        </details>}
+        {live && <p className={requests.length === 1 && !latest?.answer?.trim() ? "sr-only" : "text-xs text-fg-muted"} data-session-state>
+          {requests.length ? "Waiting for your response" : latest ? "Latest run · " + latest.status :
             run ? "Run in progress" : session ? "No recent runs" : live.thread.status}
           {latest?.answer?.trim() && " · Final answer recorded"}
         </p>}
         {recent && <p className="text-xs text-fg-muted" data-recent-event>
           {recent.label} · <time dateTime={recent.at}>{localTimestamp(recent.at)}</time>
         </p>}
-        {latest?.reroutedTo && <p className="text-warning">Run rerouted · See run and event details</p>}
+        {latest?.reroutedTo && <p className="text-warning">Run rerouted to {displayModel(latest.reroutedTo)} · See run and event details</p>}
         {live && !session && <p className="text-fg-muted">Messages only. Run details and controls aren’t available for this session.</p>}
         {loading && <p role="status" className="text-fg-muted">Checking live activity…</p>}
         {!loading && failure && <div className="mt-2 flex min-w-0 items-start gap-2 rounded-lg bg-canvas p-3" data-session-unavailable>
@@ -254,10 +270,6 @@ export function SessionPanel({ api, review, target, title, requested, stamp, onR
           </div>
         </div>}
         {!live && !loading && !last && <p>No confirmed run on file.</p>}
-        {data && <p className="text-xs text-fg-muted">{!live && "Previously · "}{roleName && roleName + " · "}{providerName(agent?.provider ?? data.thread.providerInstanceId)} · {agent?.model ?? data.thread.model}
-          {agent?.effort && " · " + agent.effort + " effort"} · {agent ? limits[agent.access] : "Access unknown"}
-        </p>}
-        {live && agent && <p className="text-xs text-fg-muted">{accessNotes[agent.access]}</p>}
       </div>
       {!showSaved && !live?.error && last?.error && <p className="text-warning">{label(last.error)}</p>}
       {live?.error && (!showSaved || live.error !== last?.error) && <p role="alert" className="text-danger">{label(live.error)}</p>}
@@ -269,23 +281,31 @@ export function SessionPanel({ api, review, target, title, requested, stamp, onR
       {notice && <p role="status" className="text-xs text-fg-muted">{requests.length > 0 && "Previous request · "}<span>{notice}</span></p>}
       {showSaved && live && <SavedRun last={last} />}
       {origin}
-      {requested && !agent && <p className="text-xs text-fg-muted">Requested · {providerName(requested.provider)} · {requested.model} · {requested.effort} effort{requested.access && " · " + limits[requested.access]}</p>}
+      {requested && !agent && <details className="text-xs text-fg-muted">
+        <summary className="cursor-pointer rounded-sm hover:text-fg focus-visible:outline-2 focus-visible:outline-ring">
+          Requested · {providerName(requested.provider)} · {displayModel(requested.model)} · {requested.effort} effort{requested.access && " · " + limits[requested.access]}
+        </summary>
+        <p className="mt-1">Model ID <code className="select-text text-fg">{requested.model}</code></p>
+      </details>}
       {controls?.length ? <Responses controls={controls} current={latest?.id ?? last?.run?.id} /> : null}
       {live?.session && <Events session={live.session} />}
       {data && <section className="grid min-w-0 gap-3 border-t border-border pt-3" data-session-transcript>
-        <h4 className="font-medium">{live ? "Recent messages" : "Previously loaded messages"}{data.messages.length === 20 && " · Latest 20"}</h4>
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <h4 className="font-medium">{singleReply ? "Latest message from " + (agent ? actor : "the agent") : live ? "Recent messages" : "Previously loaded messages"}{data.messages.length === 20 && " · Latest 20"}</h4>
+          {origin && !failure && refreshButton}
+        </div>
         {!data.messages.length && <p className="text-fg-muted">No messages yet.</p>}
         {data.messages.toReversed().map((message, i) => {
           const from = message.role === "assistant" ? "Assistant" : message.role === "system" ? "System" : "Request";
           const preview = message.role === "assistant" ? label(message.text) : "";
           if (!privateRuntime || preview === message.text) return (
             <div key={i} className="grid min-w-0 gap-1">
-              <h5 className="text-xs font-medium text-fg-muted">{from}</h5>
+              {!singleReply && <h5 className="text-xs font-medium text-fg-muted">{from}</h5>}
               <p className="whitespace-pre-wrap">{message.text}</p>
             </div>
           );
           return <div key={i} className="grid min-w-0 gap-1">
-            {preview && <><h5 className="text-xs font-medium text-fg-muted">{from}</h5><p className="whitespace-pre-wrap">{preview}</p></>}
+            {preview && <>{!singleReply && <h5 className="text-xs font-medium text-fg-muted">{from}</h5>}<p className="whitespace-pre-wrap">{preview}</p></>}
             <details className="min-w-0 text-xs text-fg-muted">
               <summary className="cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-ring">{preview ? "Original message" : from + " details"}</summary>
               <p className="mt-1 whitespace-pre-wrap">{message.text}</p>

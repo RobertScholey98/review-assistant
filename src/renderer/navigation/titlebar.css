@@ -6,7 +6,7 @@
   height: var(--spacing-6);
   width: 1px;
 }
-[data-window-start] > [data-header-hints] { left: 0; }
+:is([data-window-start], [data-breadcrumb]) > [data-header-hints] { left: 0; }
 [data-header-actions] > [data-header-hints] { right: 0; }
 
 /* Fit the space left by the resizable guide and the native window controls. */
@@ -18,18 +18,27 @@
   font-weight: var(--font-weight-normal);
 }
 [data-breadcrumb]:not([data-has-page]) [data-review-title] { max-width: calc(100% - 36px); }
-[data-topbar] [data-header-actions] { gap: var(--spacing-1); }
-[data-topbar] [data-refs] { max-width: min(18cqi, 18rem); }
+/* Keep the location separate from the comparison, even at maximum truncation. */
+[data-breadcrumb] { margin-inline-end: var(--spacing-3); }
+[data-topbar] [data-header-actions] { gap: var(--spacing-2); }
+[data-topbar] [data-refs] { max-width: min(15cqi, 15rem); margin-inline-end: var(--spacing-2); }
+[data-header-actions] [data-progress] [data-meter] { max-width: 4rem; }
 /* Settings remains at the foot of an open sidebar. */
 [data-topbar][data-sidebar-state=expanded] :is([data-progress], [data-title-settings]) { display: none; }
-[data-topbar] [data-rounds] {
-  border-inline-start: 1px solid var(--separator);
-  padding-inline-start: var(--spacing-1);
+
+/* One quiet surface for the panel triggers. Requests keeps its own joined
+   action when there's a batch to send. Leave all four destinations direct. */
+[data-work-panels] {
+  background: color-mix(in oklab, var(--card) 68%, var(--app));
+  box-shadow: inset 0 0 0 1px var(--border);
+  padding: var(--spacing-0\.5);
 }
-[data-header-actions] + [data-global-actions] {
-  border-left: 1px solid var(--separator);
-  padding-left: var(--spacing-1);
+[data-work-panels] [data-rounds] { gap: 0; }
+[data-work-panels] [data-request-controls] { margin-inline-end: var(--spacing-1); }
+[data-work-panels] :is([data-status-open], [data-activity-open], [data-rounds-menu="none"]):not(:hover, :focus-visible, [aria-expanded=true]) {
+  color: var(--fg-muted);
 }
+[data-header-actions] + [data-global-actions] { padding-inline-start: var(--spacing-1); }
 [data-topbar] [data-rounds-menu="none"]:not(:hover, [aria-expanded=true]) { background: transparent; border-color: transparent; }
 [data-rounds] [data-send-changes]:disabled {
   background: transparent;
@@ -39,7 +48,7 @@
 }
 [data-send-changes]:disabled [data-send-count] { color: inherit; }
 [data-page-back][data-return] {
-  max-width: min(16cqi, 14rem);
+  max-width: min(19cqi, 15rem);
   color: var(--accent);
   font-weight: var(--font-weight-medium);
 }
@@ -51,8 +60,11 @@
 }
 @container review-bar (max-width: 76rem) {
   [data-header-actions] [data-progress] { display: none; }
+  [data-work-panels] [data-status-open] span { display: none; }
+  [data-work-panels] [data-status-open] { width: var(--spacing-7); }
+  [data-send-detail] { display: none; }
 }
-@container review-bar (max-width: 57rem) {
+@container review-bar (max-width: 60rem) {
   [data-header-actions] button {
     padding-inline: var(--spacing-1\.5);
     gap: var(--spacing-1);
@@ -60,17 +72,18 @@
   }
   [data-next-unreviewed] span span { display: none; }
   [data-next-unreviewed] > span::first-letter { text-transform: uppercase; }
-  [data-send-detail] { display: none; }
+  [data-work-panels] [data-activity-open] span { display: none; }
+  [data-work-panels] [data-activity-open] { width: var(--spacing-7); }
 }
 @container review-bar (max-width: 48rem) {
-  :is([data-next-unreviewed], [data-status-open]) > span { display: none; }
-  [data-header-actions] :is([data-next-unreviewed], [data-status-open]) { width: var(--spacing-7); }
+  [data-next-unreviewed] > span { display: none; }
+  [data-header-actions] [data-next-unreviewed] { width: var(--spacing-7); }
   [data-send-changes] > svg { display: none; }
 }
 @container review-bar (max-width: 37rem) {
-  [data-window-start] [data-mark], [data-page-back] > span { display: none; }
-  :is([data-activity-open], [data-rounds-menu]) > span { display: none; }
-  [data-header-actions] :is([data-rounds-menu], [data-activity-open]) { width: var(--spacing-7); }
+  [data-window-start] [data-mark], [data-page-back]:not([data-return]) > span { display: none; }
+  [data-rounds-menu] > span { display: none; }
+  [data-header-actions] [data-rounds-menu] { width: var(--spacing-7); }
 }
 @container review-bar (max-width: 29rem) {
   [data-header-actions] [data-verification] { font-size: 0; gap: 0; }
@@ -156,17 +169,21 @@
   flex-wrap: wrap;
   row-gap: 0;
 }
+@container guide-head (max-width: 17rem) {
+  [data-review-panel-head]:has([data-guide-find]) [data-back] span { display: none; }
+}
 @container guide-head (max-width: 15.5rem) {
   [data-back] span { display: none; }
   [data-sync-label] + span { display: none; }
   [data-guide-tabs] label { font-size: var(--text-xs); gap: var(--spacing-1); }
 }
 @container guide-head (max-width: 12rem) {
+  [data-guide-find] span { display: none; }
   [data-sidebar-tab] { padding-inline: var(--spacing-1); }
   [data-guide-tabs] { gap: var(--spacing-1); }
 }
 @container guide-head (max-width: 10.5rem) {
-  [data-guide-find] span, [data-guide-tabs] label > svg { display: none; }
+  [data-guide-find] kbd, [data-guide-tabs] label > svg { display: none; }
   [data-sidebar-tab] { padding-inline: var(--spacing-0\.5); font-size: var(--text-xs); }
 }
 [data-review-panel-head] > [data-slot=sidebar-menu] {
@@ -194,7 +211,7 @@
   gap: var(--spacing-0\.5);
 }
 [data-sidebar-panel=review] [data-item-row] { gap: var(--spacing-1\.5); }
-[data-item-row]:not([aria-current], :focus-visible) [data-repeat-tail] {
+[data-item-row]:not([aria-current]) [data-repeat-tail] {
   position: absolute;
   clip-path: inset(50%);
   width: 1px;
@@ -202,8 +219,7 @@
   overflow: hidden;
 }
 [data-sidebar-panel=review] :is([data-item-row], [data-chapter-label], [data-path-group-label])[aria-current] { box-shadow: inset 2px 0 var(--accent); }
-[data-sidebar-panel=review] [data-item-row]:focus-visible [data-item-row-title],
-[data-sidebar-panel=review] button:focus-visible [data-group-title] { -webkit-line-clamp: 4; }
+
 /* Consecutive untouched items form a quiet track. Preserve each individual
    mark and the high contrast fills for reading, approval and parking. */
 [data-guide-progress] .guide-grid {
@@ -213,21 +229,36 @@
 }
 [data-guide-progress] [data-guide-band] {
   display: grid;
-  row-gap: 1px;
+  gap: 0;
+  background: color-mix(in oklab, var(--fg-muted) 21%, var(--app));
+  border-radius: var(--spacing-0\.5);
+  overflow: hidden;
   grid-auto-flow: column;
   grid-auto-columns: 1fr;
   min-width: 0;
   flex-basis: 0;
 }
 [data-guide-progress] .guide-grid .guide-step[data-progress-state=todo] {
-  background: color-mix(in oklab, var(--fg-muted) 24%, var(--app));
+  background: transparent;
 }
-[data-guide-progress] .guide-grid .guide-step { height: auto; min-height: 4px; }
+[data-guide-progress] .guide-grid .guide-step { height: auto; min-width: 0; min-height: 3px; }
+[data-guide-progress] [data-guide-band][data-active] {
+  outline: 1px solid var(--accent);
+}
+[data-guide-track] { min-height: var(--spacing-6); cursor: pointer; }
+[data-guide-track]:is(:hover, [aria-expanded=true]) { background: var(--hover); }
+[data-guide-track]:focus-visible { outline-offset: 1px; }
+[data-guide-detail] > [data-progress-list] {
+  max-height: min(52vh, 26rem);
+  scroll-padding-block: 3.5rem var(--spacing-2);
+}
+[data-guide-detail] [data-progress-group] { background: var(--raised); }
+[data-guide-detail] [data-progress-item][aria-current] { box-shadow: inset 2px 0 var(--accent); }
 [data-guide-progress] .guide-grid .guide-step[data-current=true] {
   outline-width: 1px;
-  outline-offset: 0;
+  outline-offset: -1px;
 }
-[data-guide-progress] [data-meter] { background: color-mix(in oklab, var(--fg-muted) 28%, var(--app)); }
+
 [data-sidebar-panel=review] [data-item-row][aria-current] [data-row-caution] { color: var(--fg); }
 [data-sidebar-panel=review] [data-item-row][aria-current] [data-row-caution] svg { color: var(--warning); }
 [data-sidebar-panel=review] [data-item-row]:has([data-row-caution]) [data-item-row-title] { font-weight: var(--font-weight-medium); }
@@ -245,7 +276,7 @@
   [data-sidebar-panel=review] [data-group-cautions] { margin-inline-start: 0; }
 }
 [data-sidebar-panel=review] [data-current-group] [data-group-title] { font-weight: var(--font-weight-semibold); }
-[data-sidebar-panel=review] [data-item-row][aria-current]:not(:focus-visible) [data-item-row-title] { -webkit-line-clamp: 3; }
+[data-sidebar-panel=review] [data-item-row][aria-current] [data-item-row-title] { -webkit-line-clamp: 3; }
 
 /* Hold the frame still between pages. The longer pages scroll independently. */
 [data-settings] {
@@ -263,3 +294,12 @@
 [data-guide-search] [data-reference-search] { flex-basis: 100%; }
 [data-guide-search] [data-reference-results] { max-height: min(45vh, 22rem); overscroll-behavior: contain; }
 [data-guide-search] [data-reference-list] select { max-width: min(100%, 9rem); }
+
+/* Keep the complete scope readable without reflowing the row under focus. */
+[data-slot=tooltip-content]:has([data-scope-hint]) {
+  height: auto;
+  max-width: min(28rem, 55vw);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding-block: var(--spacing-1\.5);
+}

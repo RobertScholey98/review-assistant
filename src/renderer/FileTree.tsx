@@ -4,6 +4,7 @@ import { cn } from "cn";
 import { Count } from "@/components/ui/count";
 import { Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
+import { STATUS_LABEL } from "../core/machines";
 import type { ItemId, ItemListing, ReviewView } from "../core/types";
 import { plainProse } from "../core/voice";
 import { useReading } from "./readingState";
@@ -30,9 +31,22 @@ function FileRow({
   onItem: (item: ItemId) => void;
 }) {
   const { file } = entry;
+  const decision = file.coverage ? {
+    approved: "File approved", partial: "Partly approved", stale: "Changed since approval",
+    none: "File not approved", uncovered: "File not approved",
+    thread: FILE_STATE.thread.label, commented: FILE_STATE.commented.label,
+  }[entry.state] : FILE_STATE[entry.state].label;
+  const summary = [
+    decision,
+    file.coverage && !file.items.length && "No linked item",
+    fileHasGaps(file) && "Evidence gaps",
+  ].filter(Boolean).join(" · ");
   return (
     <li>
-      <Hint label={file.from === null ? file.path : `${file.path}, renamed from ${file.from}`} side="right">
+      <Hint side="right" label={<span data-scope-hint>
+        {file.path}{file.from && " · renamed from " + file.from}
+        <span className="block font-medium">{summary}</span>
+      </span>}>
         <button type="button" className={cn(ROW, "aria-pressed:bg-selected aria-pressed:font-medium")} aria-pressed={selected} onClick={() => onFile(selected ? null : file.path)} data-tree-file={file.path} data-state={entry.state}>
           <FileMark state={entry.state} />
           <span className="sr-only">{FILE_STATE[entry.state].label}:</span>
@@ -52,15 +66,17 @@ function FileRow({
               const item = items.get(id);
               return (
                 <li key={id}>
-                  <button
-                    type="button"
-                    onClick={() => onItem(id)}
-                    className="flex w-full min-w-0 items-start gap-1.5 rounded-sm py-1 pr-1 text-left text-xs outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-                    data-file-item={id}
-                  >
-                    <StatusMark status={item?.status ?? "none"} className="mt-px" />
-                    <span className="line-clamp-2 min-w-0 wrap-anywhere">{item === undefined ? id : plainProse(item.title)}</span>
-                  </button>
+                  <Hint side="right" label={<span data-scope-hint>{item ? plainProse(item.title) + " · " + STATUS_LABEL[item.status] : id}</span>}>
+                    <button
+                      type="button"
+                      onClick={() => onItem(id)}
+                      className="flex w-full min-w-0 items-start gap-1.5 rounded-sm py-1 pr-1 text-left text-xs outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                      data-file-item={id}
+                    >
+                      <StatusMark status={item?.status ?? "none"} className="mt-px" />
+                      <span className="line-clamp-2 min-w-0 wrap-anywhere">{item === undefined ? id : plainProse(item.title)}</span>
+                    </button>
+                  </Hint>
                 </li>
               );
             })
@@ -94,12 +110,14 @@ function DirRows({
         const open = isOpen(d.path);
         return (
           <li key={d.path}>
-            <button type="button" className={ROW} aria-expanded={open} onClick={() => onToggle(d.path)} data-tree-dir={d.path} data-state={d.state}>
-              <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-fg-muted transition-transform", open && "rotate-90")} />
-              <Truncate className="flex-1 font-mono text-xs font-medium">{d.name}</Truncate>
-              <FileMark state={d.state} />
-              <Count className="text-xs">{`${d.approved}/${d.total}`}</Count>
-            </button>
+            <Hint side="right" label={<span data-scope-hint>{d.path} · {d.approved} of {d.total} files approved{d.uncovered > 0 && " · " + d.uncovered + " with evidence gaps"}</span>}>
+              <button type="button" className={ROW} aria-expanded={open} onClick={() => onToggle(d.path)} data-tree-dir={d.path} data-state={d.state}>
+                <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-fg-muted transition-transform", open && "rotate-90")} />
+                <Truncate className="flex-1 font-mono text-xs font-medium">{d.name}</Truncate>
+                <FileMark state={d.state} />
+                <Count className="text-xs">{`${d.approved}/${d.total}`}</Count>
+              </button>
+            </Hint>
             {/* Rendered only while open, so a tree of hundreds of files costs what the user has opened. */}
             {open && (
               <ul className="ml-3 grid gap-0.5 border-l border-border pl-1">

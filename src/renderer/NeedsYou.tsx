@@ -274,7 +274,7 @@ export function NeedsYou({
   const chapterName = chapter ? plainProse(chapter.title) : `Chapter ${c.chapter}`;
   const chip = needsChip(questions, dismissed);
   const itemBar = (
-    <div role="region" aria-label="This item" className="@container flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 py-2" data-item-bar>
+    <div role="region" aria-label="This item" className="@container flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 py-2" data-item-bar data-reading-place={review.privateRuntime || undefined}>
       <p className="contents" data-item-place>
         <Hint label={chapterName} side="bottom" align="start">
           <Truncate className="text-xs font-semibold text-accent">{chapterName}</Truncate>

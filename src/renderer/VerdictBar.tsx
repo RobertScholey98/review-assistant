@@ -46,7 +46,7 @@ export function VerdictBar({ review, noteHost, item, act, onPrevious, onNext, ch
   column: Pick<ComponentProps<"div">, "className" | "style">;
 }) {
   const scopeId = useId();
-  const { changes, files } = approvalLabel(review, item);
+  const { detail, files } = approvalLabel(review, item);
   const approved = item.approval.state === "approved";
   const revisit = review.privateRuntime && item.approval.state === "stale";
   const approveLabel = revisit ? "Approve again" : "Approve item";
@@ -62,7 +62,7 @@ export function VerdictBar({ review, noteHost, item, act, onPrevious, onNext, ch
   const destination = nextTitle && plainLabel(nextTitle);
   const checkpointLabel = destination ? "Checkpoint" : "Final checkpoint";
   const nextHint = checkpoint
-    ? destination ? "Check progress before " + destination : "Check progress at the end of the review"
+    ? destination ? "Check progress before " + destination : "Review progress at the final checkpoint"
     : "Continue without approving · " + (destination ?? "Overview");
   return (
     <div className="shrink-0 border-t border-border bg-card px-3 py-2" data-verdict-bar>
@@ -96,16 +96,16 @@ export function VerdictBar({ review, noteHost, item, act, onPrevious, onNext, ch
                   void decide(() => act({ kind: approved ? "unapprove" : "approve", item: item.id, expected: item.decisionToken }));
                 }}
                 {...(approved ? { "data-approved": "" } : { "data-approve": "" })}>
-                <span className="flex items-center gap-1">
+                <span className="flex items-center gap-1 whitespace-nowrap">
                   <Check aria-hidden />
-                  {approved ? "Approved" : approveLabel}
-                  {position !== undefined && <span className="tabular-nums" data-verdict-item={item.id}>
-                    {approved || revisit ? "· Item " : ""}{position + 1}
-                  </span>}
+                  <span className="tabular-nums" data-verdict-item={position !== undefined ? item.id : undefined}>
+                    {approved ? "Approved" : approveLabel}
+                    {position !== undefined && (approved || revisit ? " · Item " : " ") + (position + 1)}
+                  </span>
                 </span>
                 <span id={scopeId} className="text-xs font-normal whitespace-normal tabular-nums" data-approval-scope>
                   {position !== undefined && <span className="sr-only">Item {position + 1} · {plainLabel(item.content.title)}. </span>}
-                  {changes}{files && <span className="whitespace-nowrap"> · {files}</span>}
+                  {detail}{files && <span className="whitespace-nowrap"> · {files}</span>}
                 </span>
               </Button>
             </ApprovalHint>

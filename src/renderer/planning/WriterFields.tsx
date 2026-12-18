@@ -39,7 +39,7 @@ export function WriterFields({ api, scope, agent, disabled, ownership, choose }:
         <ModelPicker read={api.models} agent={agent} choose={choose} scope={scope} disabled={disabled}>
           <Select items={efforts} value={agent.effort} disabled={disabled}
             onValueChange={effort => effort && choose({ ...agent, effort })}>
-            <SelectTrigger className="shrink-0" quiet aria-label={"Reasoning effort, " + efforts[agent.effort]} {...{ ["data-" + scope + "-effort"]: agent.effort }}>
+            <SelectTrigger className="w-meter shrink-0 px-1.5" quiet aria-label={"Reasoning effort, " + efforts[agent.effort]} {...{ ["data-" + scope + "-effort"]: agent.effort }}>
               <Gauge aria-hidden /><SelectValue />
             </SelectTrigger>
             <SelectContent align="start">
@@ -48,7 +48,7 @@ export function WriterFields({ api, scope, agent, disabled, ownership, choose }:
           </Select>
           {ownership === "mine" ? <Select<keyof typeof permissions> items={permissions} value={access} disabled={disabled}
             onValueChange={next => next && choose({ ...agent, access: next })}>
-            <SelectTrigger quiet className="shrink-0" aria-label={"Writer permissions, " + permissions[access]}
+            <SelectTrigger quiet className="w-menu shrink-0 px-1.5" aria-label={"Writer permissions, " + permissions[access]}
               aria-describedby={permissionHint} {...{ ["data-" + scope + "-access"]: access }}>
               {access === "write" ? <ShieldAlert aria-hidden className="text-warning" /> : <ShieldCheck aria-hidden />}
               <SelectValue />

@@ -43,7 +43,8 @@ export function HeaderHints({ children }: { children: ReactNode }) {
 export function PageBack({ onBack }: { onBack: (() => void) | null }) {
   const controls = useContext(WindowControls);
   const back = controls?.backLabel;
-  const label = back ? "Back to " + (controls.privateRuntime ? privateLabel(back) : plainLabel(back)) : "Back";
+  const target = back && (controls.privateRuntime ? privateLabel(back) : plainLabel(back));
+  const label = target ? "Back to " + target : "Back";
   if (!onBack) return (
     <BlockedHint label="There is no page to go back to" side="bottom" className="flex shrink-0" data-page-back-blocked>
       <Button variant="ghost" size="xs" aria-label="Back" disabled data-page-back>
@@ -54,7 +55,7 @@ export function PageBack({ onBack }: { onBack: (() => void) | null }) {
   return (
     <Hint label={label} shortcut={backShortcut} side="bottom" align="start">
       <Button variant="ghost" size="xs" aria-label="Back" data-return={!!back || undefined} aria-description={label} aria-keyshortcuts="Alt+ArrowLeft" onClick={onBack} data-page-back>
-        <ArrowLeft aria-hidden /><Truncate>{label}</Truncate>
+        <ArrowLeft aria-hidden /><Truncate>{target || label}</Truncate>
       </Button>
     </Hint>
   );
@@ -121,6 +122,14 @@ function nextUpdate(button: HTMLElement) {
 
 type UpdateProps = { onVisit: (target: Target) => void; onDismiss: (group: Group) => void };
 
+function FixSummary({ fix }: { fix: Pick<Group, "comment" | "title" | "detail" | "origin"> }) {
+  return <>
+    <span className="font-semibold">{fix.comment} <span className="font-normal text-fg-muted">· {fix.title}</span></span>
+    <span className="line-clamp-3">{fix.detail}</span>
+    {fix.origin && <Truncate className="text-xs text-fg-muted">{fix.origin}</Truncate>}
+  </>;
+}
+
 function UpdateRow({ group, onVisit, onDismiss }: UpdateProps & { group: Group }) {
   const [expanded, setExpanded] = useState(false);
   const { choices } = group;
@@ -132,9 +141,11 @@ function UpdateRow({ group, onVisit, onDismiss }: UpdateProps & { group: Group }
           aria-expanded={choices && expanded}
           onClick={() => choices ? setExpanded(!expanded) : onVisit(group.target)} data-notification-open>
           <span className="grid min-w-0 flex-1 gap-0.5 wrap-anywhere">
-            <span className={urgent ? "font-semibold text-warning" : "font-medium"}>{group.title}</span>
-            {group.origin && <Truncate className="text-xs">{group.origin}</Truncate>}
-            {(!choices || !expanded) && <span className="line-clamp-2 text-xs text-fg-muted">{group.detail}</span>}
+            {group.comment ? <FixSummary fix={group} /> : <>
+              <span className={urgent ? "font-semibold text-warning" : "font-medium"}>{group.title}</span>
+              {group.origin && <Truncate className="text-xs">{group.origin}</Truncate>}
+              {(!choices || !expanded) && <span className="line-clamp-2 text-xs text-fg-muted">{group.detail}</span>}
+            </>}
           </span>
           {choices ? <ChevronDown aria-hidden className={expanded ? "size-3.5 shrink-0 rotate-180" : "size-3.5 shrink-0"} />
             : <ArrowRight aria-hidden className="size-3.5 shrink-0 text-fg-muted" />}
@@ -153,8 +164,10 @@ function UpdateRow({ group, onVisit, onDismiss }: UpdateProps & { group: Group }
         {choices.map(fact => (
           <button key={fact.key} type="button" data-notification-choice onClick={() => onVisit(fact.target)}
             className="grid min-w-0 gap-0.5 rounded-md p-2 text-left wrap-anywhere hover:bg-hover">
-            <span className="line-clamp-2 font-medium">{fact.origin ?? fact.title}</span>
-            <span className="line-clamp-2 text-xs text-fg-muted">{fact.detail}</span>
+            {fact.comment ? <FixSummary fix={fact} /> : <>
+              <span className="line-clamp-2 font-medium">{fact.origin ?? fact.title}</span>
+              <span className="line-clamp-2 text-xs text-fg-muted">{fact.detail}</span>
+            </>}
           </button>
         ))}
       </div>}

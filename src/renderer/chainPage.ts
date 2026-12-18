@@ -97,12 +97,18 @@ export function chainLayout({ column, page, card, gap, chains, reserve = false }
 }): ChainPlace {
   const spare = column - page;
   const margin = card + gap;
-  if (spare < margin) {
-    // Ease into the reserved margin as the window widens. At the breakpoint
-    // both layouts place the page half a card and gap left of centre.
-    return { layout: "markers", shift: reserve ? Math.max(0, Math.floor(spare - margin / 2)) : 0 };
+  if (reserve) {
+    // Keep at least half a card on the left before showing full replies
+    // on the right. Both layouts meet at a quarter-card shift, independent
+    // of whether the first reply has arrived.
+    const gutter = spare / 2;
+    if (gutter < margin * 0.75) {
+      return { layout: "markers", shift: Math.max(0, Math.round(gutter - margin * 0.5)) };
+    }
+    return { layout: "margin", shift: Math.max(0, Math.ceil(margin - gutter)) };
   }
-  return { layout: "margin", shift: reserve || chains ? Math.max(0, Math.ceil(margin - spare / 2)) : 0 };
+  if (spare < margin) return { layout: "markers", shift: 0 };
+  return { layout: "margin", shift: chains ? Math.max(0, Math.ceil(margin - spare / 2)) : 0 };
 }
 
 /** What changed the shift the layer measured: the column's or the page's width, or whether the item has a chain the margin places. */

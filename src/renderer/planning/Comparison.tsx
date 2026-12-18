@@ -1,8 +1,9 @@
-import type { ReactNode } from "react";
-import { ChevronRight, CircleCheck, GitCompareArrows, RefreshCw } from "lucide-react";
+import { useRef, type ReactNode, type ToggleEvent } from "react";
+import { ChevronDown, ChevronRight, CircleCheck, GitCompareArrows, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Truncate } from "@/components/ui/truncate";
+import { ScrollPane } from "@/components/ui/scroll-pane";
 import { Spinner } from "@/components/ui/spinner";
 import type { Plan, PlanCheckout } from "../../core/planning/types";
 import { Lines } from "../page";
@@ -72,25 +73,21 @@ export function PlanIdentity({ plan }: { plan: Plan }) {
 
 // Keep the comparison above the scroller. Bring a newly opened section to the
 // top only when there isn't room to read it where the reviewer opened it.
-function revealDetails(panel: HTMLDivElement | null) {
-  if (!panel) return;
-  const reveal = ({ target }: Event) => {
-    if (!(target instanceof HTMLDetailsElement)) return;
-    if (!target.open) {
-      if (!panel.querySelector(":scope > details[open], [data-plan-facts][open], [data-plan-claims][open]")) panel.scrollTop = 0;
-      return;
-    }
-    const bounds = panel.getBoundingClientRect();
-    const rect = target.getBoundingClientRect();
-    if (rect.bottom > bounds.bottom && rect.top > bounds.top) {
-      panel.scrollTop += rect.top - bounds.top;
-    }
-  };
-  panel.addEventListener("toggle", reveal, true);
-  return () => panel.removeEventListener("toggle", reveal, true);
+function revealDetails({ target, currentTarget: panel }: ToggleEvent<HTMLDivElement>) {
+  if (!(target instanceof HTMLDetailsElement)) return;
+  if (!target.open) {
+    if (!panel.querySelector(":scope > details[open], [data-plan-facts][open], [data-plan-claims][open]")) panel.scrollTop = 0;
+    return;
+  }
+  const bounds = panel.getBoundingClientRect();
+  const rect = target.getBoundingClientRect();
+  if (rect.bottom > bounds.bottom && rect.top > bounds.top) {
+    panel.scrollTop += rect.top - bounds.top;
+  }
 }
 
 function Preview({ plan }: { plan: Plan }) {
+  const panel = useRef<HTMLDivElement>(null);
   const { source, tip, base, totals, checkout, tipCheckout } = plan;
   const pr = source.kind === "pull-request" ? source : null;
   const sameBranches = pr && tip.kind === "branch" && tip.ref === pr.tipBranch && base.kind === "branch" && base.ref === pr.baseBranch;
@@ -114,7 +111,8 @@ function Preview({ plan }: { plan: Plan }) {
         </p>
         {plan.notes.filter((note) => note.code !== "uncommitted" && (note.code !== "tip_not_checked_out" || tipCheckout)).map((note, i) => <p key={i} className="text-warning">{note.text}</p>)}
       </div>
-      <div ref={revealDetails} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-3 has-[>details[open]:not([data-plan-files]),[data-plan-facts][open],[data-plan-claims][open]]:after:block after:h-meter">
+      <ScrollPane ref={panel} tabIndex={-1} role="region" aria-label="Comparison details" onToggle={revealDetails} inset="none"
+        className="peer mb-0 overscroll-contain px-3 pb-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
         <details data-plan-files open={showFiles}>
           <PlanSummary>
             {totals.files} changed {totals.files === 1 ? "file" : "files"}<span className="ml-3 text-success">+{totals.added}</span> <span className="text-danger">−{totals.removed}</span>
@@ -205,6 +203,14 @@ function Preview({ plan }: { plan: Plan }) {
             </details>
           )}
         </div>
+      </ScrollPane>
+      <div className="hidden shrink-0 justify-center py-1 peer-data-more:flex">
+        <Button size="xs" variant="ghost" onClick={() => {
+          const el = panel.current;
+          if (!el) return;
+          el.focus({ preventScroll: true });
+          el.scrollTop += Math.max(1, el.clientHeight - 32);
+        }}>More comparison details<ChevronDown aria-hidden /></Button>
       </div>
     </div>
   );

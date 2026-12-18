@@ -46,7 +46,7 @@ function NoText({ change }: { change?: FileChange | null }) {
 /** The comparison owns its decisions and position. Only the rows below the controls vary by layout. */
 export function FullFile({
   text, path, objects, fingerprint, annotations, changedSinceApproval, focusBlock, focusLine, retained, item, wrap, positions, positionKey,
-  layout = "file", from = "", to = "", change, metadata = metadataFor(change), reviewId, onItem, onApproveItem, onEdit, onCompare, onConflict, draft,
+  layout = "file", from = "", to = "", change, metadata = metadataFor(change), reviewId, onItem, describeItem, onApproveItem, onEdit, onCompare, onConflict, draft,
 }: Props) {
   const reading = useReading();
   const scope = reviewId ?? positionKey;
@@ -156,7 +156,7 @@ export function FullFile({
         index={i} current={i === index} added={block.added} removed={block.removed} {...labels[i]!}
         verified={annotations !== undefined} approved={marks.checked(i)} busy={busy || block.end > end}
         onSelect={() => setIndex(i)} onToggle={fingerprint ? () => toggle(i) : undefined}
-        onItem={onItem} onApproveItem={fingerprint && onApproveItem ? (id, token) => decide(() => onApproveItem(id, token)) : undefined}
+        describeItem={describeItem} onItem={onItem} onApproveItem={fingerprint && onApproveItem ? (id, token) => decide(() => onApproveItem(id, token)) : undefined}
       />
     );
   };

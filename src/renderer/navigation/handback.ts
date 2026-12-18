@@ -64,7 +64,7 @@ export type ChangeVisit = { key: string; title: string; item: ItemId; target: Ta
  * files in one item belong together. Two conversations retain distinct stops. */
 export function changeVisits(facts: readonly Fact[], order: readonly ItemListing[]): ChangeVisit[] {
   const byItem = new Map<ItemId, ChangeVisit[]>();
-  for (const { kind, key, detail, target } of facts) {
+  for (const { kind, key, comment, detail, target } of facts) {
     if ((kind !== "fix" && kind !== "changed") || target.page.kind !== "item") continue;
     const item = target.page.item;
     let rows = byItem.get(item);
@@ -73,10 +73,10 @@ export function changeVisits(facts: readonly Fact[], order: readonly ItemListing
       byItem.set(item, rows);
     }
     if ((rows.length && !target.chain) || rows.some(row => row.target.chain === target.chain)) continue;
-    rows.push({ key, item, title: target.chain ? detail : "", target });
+    rows.push({ key, item, title: target.chain ? [comment, detail].filter(Boolean).join(" · ") : "", target });
   }
   return order.flatMap(({ id, title }) => (byItem.get(id) ?? []).map(row => ({
-    ...row, title: privateLabel(title) + (row.title ? " · " + row.title : ""),
+    ...row, title: [row.title, privateLabel(title)].filter(Boolean).join(" · "),
   })));
 }
 

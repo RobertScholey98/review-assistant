@@ -1,13 +1,15 @@
-import { ArrowRight, Check, CircleAlert, Copy, House, RefreshCw, RotateCcw } from "lucide-react";
+import { ArrowRight, Check, CircleAlert, Copy, House, LockKeyhole, RefreshCw, RotateCcw } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
+import { Hint } from "@/components/ui/tooltip";
 import type { PrDescription, ReviewId } from "../../core/types";
 import type { Blocker, Completion, VerificationView } from "../../core/verification/types";
 import type { Api } from "../api";
 import { localTimestamp } from "../time";
+import { displayModel } from "../planning/modelCatalog";
 import { onDesktopClose } from "../closing";
 import type { ReviewMemory } from "../navigation/storage";
 import { canCopy, destination, groupOf, readyDraft, testLabel, type DraftSource } from "./status";
@@ -46,7 +48,7 @@ function Remaining({ blockers, visit, verification, interrupted }: {
     );
   };
   return (
-    <section className="grid min-w-0 gap-3" data-completion={interrupted ? undefined : "blocked"}>
+    <section className="grid min-w-0 gap-2" data-completion={interrupted ? undefined : "blocked"}>
       <h3 className="flex items-center gap-2 text-lg font-semibold">
         <CircleAlert aria-hidden className="size-5 text-warning" />
         {interrupted ? "Current checks" : "Before you finish"}
@@ -54,7 +56,9 @@ function Remaining({ blockers, visit, verification, interrupted }: {
           {blockers.length} {blockers.length === 1 ? "check left" : "checks left"}
         </span>
       </h3>
-      {Array.from(groups, ([name, group]) => (
+      {blockers.length < 8 ? (
+        <ul className="grid gap-1 divide-y divide-border">{blockers.map(row)}</ul>
+      ) : Array.from(groups, ([name, group]) => (
         <details key={name} className="min-w-0 border-t border-border pt-2" open={group.length < 8}>
           <summary className="cursor-pointer py-1 text-xs font-medium text-fg-muted">
             {name}{group.length > 1 && " · " + group.length}
@@ -72,37 +76,52 @@ type FinishProps = {
   visit: (blocker: Blocker) => void;
 };
 
-function EarlierDecision({ api, review, state }: Pick<FinishProps, "api" | "review" | "state">) {
+function EarlierDecision({ api, review, state, editing }: Pick<FinishProps, "api" | "review" | "state"> & { editing?: boolean }) {
   const [open, setOpen] = useState(false);
   const [saved, setSaved] = useState<Awaited<ReturnType<typeof decisionDraft>>>();
   const { earlierDecision, ownership } = state;
   const head = earlierDecision?.head;
   useEffect(() => {
-    if (!open || !head) return;
+    if (!open || !head || editing) return;
     let active = true;
     void decisionDraft(api, review, head, ownership).then(
       result => { if (active) setSaved(result); },
       () => { if (active) setSaved({ error: "Couldn’t read your saved draft." }); },
     );
     return () => { active = false; };
-  }, [api, review, head, ownership, open]);
+  }, [api, review, head, ownership, open, editing]);
   if (!earlierDecision) return null;
   return (
-    <details data-earlier-decision className="min-w-0 border-t border-border pt-2 text-sm" onToggle={event => {
+    <details data-earlier-decision className="min-w-0 text-sm" onToggle={event => {
       setOpen(event.currentTarget.open);
       if (!event.currentTarget.open) setSaved(undefined);
     }}>
       <summary className="cursor-pointer py-1 text-fg-muted">
-        Earlier decision · <time dateTime={earlierDecision.at}>{localTimestamp(earlierDecision.at)}</time>
+        Earlier decision · <time dateTime={earlierDecision.at}>{localTimestamp(earlierDecision.at, "second")}</time>
       </summary>
-      <p className="my-2">This decision no longer covers the current checks. <Commit head={earlierDecision.head} label="Earlier commit" /></p>
-      {!saved ? <p role="status">Looking for a local draft…</p> : "error" in saved ? <p role="alert">{saved.error}</p> :
+      <p className="my-2">This local decision doesn’t cover the current checks. <Commit head={earlierDecision.head} label="Earlier commit" /></p>
+      {editing ? <p className="text-fg-muted">{head === state.head
+        ? "The checks changed on this commit. Your private draft keeps your latest edits."
+        : "You’re reviewing a different commit."}</p> :
+        !saved ? <p role="status">Looking for a local draft…</p> : "error" in saved ? <p role="alert">{saved.error}</p> :
         saved.text ? <div className="max-h-picker overflow-auto whitespace-pre-wrap wrap-anywhere" role="region" tabIndex={0} aria-label="Private draft for this commit">
-          <p className="mb-2 text-xs text-fg-muted">Private draft for this commit</p>
+          <p className="mb-2 text-xs text-fg-muted">Latest private draft for this commit · Read-only</p>
           {saved.text.title && ownership === "mine" && <p className="font-medium">{saved.text.title}</p>}
           <p>{saved.text.body}</p>
         </div> : <p className="text-fg-muted">No edited draft saved for this commit.</p>}
     </details>
+  );
+}
+
+function ModelName({ id }: { id: string }) {
+  const name = displayModel(id);
+  if (name === id) return <span className="select-all wrap-anywhere">{id}</span>;
+  return (
+    <Hint side="top" label={id}>
+      <span tabIndex={0} className="cursor-help rounded-sm underline decoration-dotted underline-offset-2 focus-visible:outline-2 focus-visible:outline-ring">
+        {name}<span className="sr-only"> · Model ID {id}</span>
+      </span>
+    </Hint>
   );
 }
 
@@ -230,18 +249,46 @@ function Editor({ api, review, state, finish, busy, suggest, recheck, refresh, h
     <Preview text={text} label={label} disabled={disabled || sameText(text, draft)} use={() => update(text, true)} suggestion={generated} />;
   return (
     <section className="grid min-w-0 gap-3" data-completion={completedAt ? "finished" : blocked ? undefined : "ready"}>
-      <div className="grid gap-1">
-        <h3 className="flex items-center gap-2 text-lg font-semibold" aria-live="polite">
-          {blocked ? <CircleAlert aria-hidden className="size-5 text-warning" /> :
-            busy ? <Spinner /> : <Check aria-hidden className="size-5 text-success" />}
-          {blocked ? reason : completedAt ? "Review finished locally" : busy ? "Checking review…" : "Ready to finish"}
-        </h3>
-        {completedAt ?
-          <p className="text-fg-muted">{blocked ? "Earlier decision" : "Decision saved"} <time className="tabular-nums" dateTime={completedAt}>{localTimestamp(completedAt)}</time>. {peer ? "No reply or vote was submitted." : "No pull request was created."}</p> :
-          !blocked && !busy && <p className="text-fg-muted">Items and files approved · Feedback resolved · Required tests passed</p>}
+      <div className="flex min-w-0 flex-wrap items-start gap-3">
+        <div className="grid min-w-0 flex-1 basis-menu gap-1">
+          <h3 className="flex items-center gap-2 text-lg font-semibold" aria-live="polite">
+            {blocked ? <CircleAlert aria-hidden className="size-5 text-warning" /> :
+              busy ? <Spinner /> : <Check aria-hidden className="size-5 text-success" />}
+            {blocked ? reason : completedAt ? "Review finished locally" : busy ? "Checking review…" : "Ready to finish"}
+          </h3>
+          {blocked ? <p className="text-fg-muted">Keep editing privately. All checks must pass again before you can copy.</p> :
+            completedAt ? <p className="text-fg-muted">
+              Decision saved <time className="tabular-nums" dateTime={completedAt}>{localTimestamp(completedAt, "second")}</time>.{" "}
+              {peer ? "No reply or vote was submitted." : "No pull request was created."}
+            </p> : <>
+              <p className="text-fg-muted">{busy ? "Checking approvals, feedback and required tests…" : "Items and files approved · Feedback resolved · Required tests passed"}</p>
+              <p>{peer ? "Finish saves your decision locally. No reply or vote is sent." : "Finish saves your decision locally. No pull request is created."}</p>
+            </>}
+          {state.earlierDecision ?
+            <EarlierDecision key={state.earlierDecision.head} api={api} review={review} state={state} editing /> :
+            blocked && completedAt && <p className="text-fg-muted">
+              Earlier decision · <time dateTime={completedAt}>{localTimestamp(completedAt, "second")}</time>
+            </p>}
+        </div>
+        <div className="grid justify-items-end gap-2">
+          {blocked && <Button disabled={disabled} focusableWhenDisabled onClick={refresh}>
+            <RefreshCw aria-hidden />Check again
+          </Button>}
+          {completedAt ? home &&
+            <Button variant={blocked ? "ghost" : "outline"} onClick={() => void afterSave(home)} disabled={checking} focusableWhenDisabled data-finish-home>
+              <House aria-hidden />Back to all reviews
+            </Button> :
+            <Button variant="accent" onClick={() => void afterSave(finish, true)} disabled={blocked || disabled} focusableWhenDisabled data-finish-review>
+              <Check aria-hidden />Finish review
+            </Button>}
+        </div>
       </div>
       <div className="grid gap-1 border-t border-border pt-3">
-        <h4 className="font-semibold">{peer ? "Private reply draft" : "Private pull request draft"}</h4>
+        <h4 className="flex flex-wrap items-center gap-1.5 font-semibold">
+          <LockKeyhole aria-hidden className="size-3.5 text-fg-muted" />
+          {peer ? "Private reply draft" : "Private pull request draft"}
+          <span className="ml-auto text-xs font-normal text-fg-muted">Copy rechecks this revision</span>
+        </h4>
         {source.outdatedDescription && <p className="text-xs text-warning" data-outdated-description>
           The original PR description predates these changes. Check the draft against the final files.
         </p>}
@@ -274,23 +321,6 @@ function Editor({ api, review, state, finish, busy, suggest, recheck, refresh, h
           {copied && !blocked && <span className="text-xs text-success" role="status">{copied}</span>}
         </div>
         {copyError && <p role="alert" className="text-danger">{copyError}</p>}
-        <div className="mt-1 flex flex-wrap items-center gap-3 rounded-md bg-canvas p-3">
-          <p className="min-w-0 flex-1 basis-meter text-xs text-fg-muted">
-            {blocked ? "Keep editing privately. Copying requires all checks to pass again."
-              : completedAt ? "Your draft stays local. You can still edit and copy it."
-              : "Finish review saves your decision locally. Your draft stays private. Nothing is published and no vote is cast."}
-          </p>
-          {blocked && <Button size="xs" disabled={disabled} focusableWhenDisabled onClick={refresh}>
-            <RefreshCw aria-hidden />Check again
-          </Button>}
-          {completedAt ? home &&
-            <Button variant={blocked ? "outline" : "accent"} onClick={() => void afterSave(home)} disabled={checking} focusableWhenDisabled data-finish-home>
-              <House aria-hidden />Back to all reviews
-            </Button> :
-            <Button variant="accent" onClick={() => void afterSave(finish, true)} disabled={blocked || disabled} focusableWhenDisabled data-finish-review>
-              <Check aria-hidden />Finish review
-            </Button>}
-        </div>
         {blocked && !!blockers.length &&
           <Remaining interrupted blockers={blockers} verification={state.verification} visit={visit} />}
         {undo && <div className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
@@ -316,7 +346,9 @@ function Editor({ api, review, state, finish, busy, suggest, recheck, refresh, h
           <Button size="xs" data-suggest-text focusableWhenDisabled disabled={disabled || suggestion?.kind === "writing"} onClick={() => void afterSave(suggest, true)}>
             {suggestion?.kind === "writing" ? "Writing…" : suggestion ? "Suggest again" : peer ? "Suggest a reply" : "Suggest PR text"}
           </Button>
-          <span className="text-xs text-fg-muted">{suggestion?.kind === "writing" ? suggestion.model : state.textAgent.model} · Low effort · Read-only</span>
+          <span className="min-w-0 text-xs text-fg-muted">
+            <ModelName id={suggestion?.kind === "writing" ? suggestion.model : state.textAgent.model} /> · Low effort · Read-only
+          </span>
         </div>
         <p className="text-xs text-fg-muted">
           {peer ? "The model receives the revision, item titles, changed paths and passed suites." :
@@ -324,7 +356,9 @@ function Editor({ api, review, state, finish, busy, suggest, recheck, refresh, h
         </p>
         {suggestion?.kind === "failed" && <p role="alert" className="text-sm text-danger">{suggestion.error}</p>}
         {suggestion?.kind === "ready" && <>
-          <h5 className="text-xs font-medium" role="status">Suggested text · {suggestion.model}</h5>
+          <h5 className="text-xs font-medium" role="status">
+            Suggested text{suggestion.model !== state.textAgent.model && <> · <ModelName id={suggestion.model} /></>}
+          </h5>
           {preview(suggestion.text, "Use this text", true)}
         </>}
       </div>}

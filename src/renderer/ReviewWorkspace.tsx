@@ -464,17 +464,17 @@ export function ReviewWorkspace({
   const windowControls = useContext(WindowControls);
   const position = itemId === null ? -1 : items.findIndex((i) => i.id === itemId);
   const go = useCallback((target: ItemId) => onPage({ kind: "item", item: target }), [onPage]);
-  const advance = useCallback(() => {
+  const advance = useCallback((open = go) => {
     if (itemId !== null && !shown) return;
     const after = items[position + 1];
     if (checkpoint) {
-      if (after) go(after.id);
+      if (after) open(after.id);
       else if (!settled) setVerifying("finish");
       else onPage({ kind: "overview" });
     } else if (shown && (boundary || !after)) {
       if (view?.privateRuntime && current) onPage({ kind: "item", item: shown.id, checkpoint: true });
       else setStatus("checkpoint");
-    } else if (after) go(after.id);
+    } else if (after) open(after.id);
   }, [itemId, shown, boundary, items, position, go, onPage, checkpoint, settled, view, current]);
   const nextOpen = useMemo(() => nextUnreviewed(items, itemId), [items, itemId]);
   const goNext = nextOpen === null ? null : () => go(nextOpen.id);
@@ -603,6 +603,22 @@ export function ReviewWorkspace({
     };
   }, [onBack]);
 
+  // Tab after a reading shortcut should start at this article, even when
+  // earlier items are still mounted. Never follow a scroll or steal a new
+  // focus while the destination is loading.
+  const keyboardStep = useRef<{ item: ItemId; from: Element } | null>(null);
+  useLayoutEffect(() => {
+    const step = keyboardStep.current;
+    if (!step) return;
+    if (step.item === itemId && !shown && !itemError) return;
+    keyboardStep.current = null;
+    const pane = scroller.current;
+    const focus = document.activeElement;
+    if (!pane || step.item !== shown?.id || checkpoint || maximised || layerOpen()) return;
+    if (focus !== step.from && focus !== document.body && focus !== pane) return;
+    (activeArticle(pane) ?? pane).focus({ preventScroll: true });
+  }, [itemId, shown, itemError, checkpoint, maximised]);
+
   // The page's own keys. A text box, a dialog and a menu keep theirs.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -626,15 +642,22 @@ export function ReviewWorkspace({
       }
       // The document's decision shortcuts must not approve an item that is hidden behind code.
       if (maximised) return;
+      const step = (item: ItemId) => {
+        const from = document.activeElement;
+        if (from && (from === document.body || from.closest("[data-review-page], [data-item-row]"))) {
+          keyboardStep.current = { item, from };
+        }
+        go(item);
+      };
       if (checkpoint) {
-        if (key === "j") advance();
-        else if ((key === "k" || key === "escape") && shown) go(shown.id);
+        if (key === "j") advance(step);
+        else if ((key === "k" || key === "escape") && shown) step(shown.id);
         return;
       }
       const before = items[position - 1];
-      if (key === "j") advance();
-      else if (key === "k" && position > 0 && before !== undefined) go(before.id);
-      else if (key === "n" && nextOpen !== null) go(nextOpen.id);
+      if (key === "j") advance(step);
+      else if (key === "k" && position > 0 && before !== undefined) step(before.id);
+      else if (key === "n" && nextOpen !== null) step(nextOpen.id);
       // Q goes to the item's questions, on a settled review too, since it only moves the page.
       else if (key === "q" && shown !== null && needs.current?.jump() === true) e.preventDefault();
       else if (settled) return;
@@ -865,6 +888,7 @@ export function ReviewWorkspace({
           const data = details.get(row.id);
           const entry = active ? shown : data?.item;
           return <article key={row.id} data-chapter-item={row.id} data-chapter-active={active}
+            tabIndex={-1} aria-label={plainProse(row.title)}
             className="flow-root border-b border-border py-4 first:pt-0 last:border-0"
             onPointerDownCapture={e => { if (!active && entry && e.currentTarget.contains(e.target as Node)) selectArticle(e.currentTarget, row.id); }}
             onFocusCapture={e => { if (!active && entry && e.currentTarget.contains(e.target)) selectArticle(e.currentTarget, row.id); }}>
@@ -873,7 +897,7 @@ export function ReviewWorkspace({
           </article>;
         }) : renderItem(shown, true), true)}
         <VerdictBar
-          position={continuous ? position : undefined}
+          position={(continuous || view.privateRuntime) && position >= 0 ? position : undefined}
           noteHost={{ review: view, api, tell, refresh: refreshItem, showNotice }}
           review={view}
           item={shown}
@@ -895,7 +919,7 @@ export function ReviewWorkspace({
             if (chain?.gone) onPage({ kind: "comments", filter: "all", at: n });
             else openChain(chain && chain.anchor.kind !== "review" ? chain.anchor.item : null, n);
           }}
-          onNext={advance}
+          onNext={() => advance()}
           checkpoint={boundary}
           nextTitle={after === undefined ? null : plainProse(after.title)}
           onComment={() => { if (!dives.current?.comment()) commentOnWhole(readingRoot()); }}
@@ -967,7 +991,9 @@ export function ReviewWorkspace({
       >
         <div ref={row} className={cn("flex min-h-0 min-w-0 flex-1", stacked && "flex-col")} data-workspace-layout={stacked ? "stacked" : "columns"}
           inert={suspended} data-sheet-context={suspended ? maximised ? "source" : "document" : undefined}>
-          <section hidden={maximised} className={cn("relative min-h-0 min-w-0 flex-1 flex-col", !maximised && "flex", page.kind === "item" ? "bg-card" : "bg-canvas")} aria-label={view?.review.title ?? title} data-review-page={page.kind}>
+          <section hidden={maximised} className={cn("relative min-h-0 min-w-0 flex-1 flex-col", !maximised && "flex", page.kind === "item" ? "bg-card" : "bg-canvas")} aria-label={view?.review.title ?? title} data-review-page={page.kind}
+            data-private-reading={view?.privateRuntime && page.kind === "item" || undefined}
+            data-reading-split={inspecting && !guideOpen && !suspended || undefined}>
             {content}
             {/* A page that scrolls holds the notice itself, clear of the verdict bar; any other state shows it here. */}
             {!scrolls && toast}
@@ -976,6 +1002,7 @@ export function ReviewWorkspace({
             <Viewer
               api={api}
               review={view}
+              orderedItems={items}
               item={shown}
               positions={filePositions}
               maximised={maximised}

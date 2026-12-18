@@ -15,7 +15,7 @@ import { Finish } from "./Finish";
 import { ReadingContext } from "../readingState";
 import { WindowControls } from "../navigation/Controls";
 import { plainLabel } from "../navigation/copy";
-import { selectedTest, verificationInputs, verifySummary } from "./status";
+import { readyDraft, selectedTest, verificationInputs, verifySummary } from "./status";
 
 export type RunTab = "application" | "tests" | "finish";
 
@@ -198,31 +198,27 @@ function ReviewChecks({ review, checkoutCheck, api, initial, route, onClose, onV
   const refresh = () => { setError(undefined); if (changed) onRefresh(); void load("refresh"); };
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent ref={dialog} onFocusCapture={e => { focused.current = e.target; }} initialFocus={activeTab} size="page" className="max-w-sheet" data-verify data-no-dive>
-        <DialogHeader heading="Run and verify">
-          <Hint side="left" label="Check the latest revision">
-            <Button aria-label="Refresh checks" size="icon" variant="ghost" disabled={busy} data-refresh-checks
+      <DialogContent ref={dialog} onFocusCapture={e => { focused.current = e.target; }} initialFocus={activeTab} size="page" className="@container max-w-sheet" data-verify data-no-dive>
+        <DialogHeader heading={<span className="@max-md:sr-only">Run and verify</span>}>
+          <div className="flex min-w-0 flex-1 items-center gap-1 pl-1">
+            <DialogDescription className="flex min-w-0 items-center gap-1.5 text-xs text-fg-muted">
+              <Truncate className="font-medium text-fg @max-pair:sr-only">{review.project.name}</Truncate>
+              <span className="@max-pair:hidden" aria-hidden>·</span>
+              <Truncate className="font-mono">{review.review.tip}</Truncate>
+            </DialogDescription>
+            {state?.head && !changed && <Commit head={state.head} label="Reviewed commit" project={review.project.name} branch={review.review.tip} />}
+          </div>
+          <Tabs<RunTab> value={tab} onValueChange={(next) => {
+            setFromBlocker(false);
+            setTab(next);
+            void load("refresh");
+          }} itemData="verify-tab" aria-label="Run and verify"
+            tabs={[{ value: "application", label: "Application" }, { value: "tests", label: "Tests" }, { value: "finish", label: "Finish" }]} />
+          <Hint side="left" label="Check the latest revision" hoverOnly>
+            <Button aria-label="Refresh checks" aria-description="Check the latest revision" size="icon" variant="ghost" disabled={busy} data-refresh-checks
               onClick={refresh}>{checking ? <Spinner /> : <RefreshCw aria-hidden />}</Button>
           </Hint>
         </DialogHeader>
-        <div className="flex h-10 shrink-0 items-center justify-between gap-3 border-b border-border px-3">
-          <div className="flex shrink-0 self-stretch">
-            <Tabs<RunTab> value={tab} onValueChange={(next) => {
-              setFromBlocker(false);
-              setTab(next);
-              void load("refresh");
-            }} itemData="verify-tab" aria-label="Run and verify"
-              tabs={[{ value: "application", label: "Application" }, { value: "tests", label: "Tests" }, { value: "finish", label: "Finish" }]} />
-          </div>
-          <div className="flex min-w-0 items-center gap-1">
-            <DialogDescription className="flex min-w-0 items-center gap-1.5 text-xs text-fg-muted">
-              <Truncate className="font-medium text-fg">{review.project.name}</Truncate>
-              <span aria-hidden>·</span>
-              <Truncate className="font-mono">{review.review.tip}</Truncate>
-            </DialogDescription>
-            {state?.head && !changed && <Commit head={state.head} label="Reviewed commit" />}
-          </div>
-        </div>
         <DialogBody key={tab} data-verify-page={tab} className="min-w-0 content-start gap-3 wrap-anywhere">
           {error && <p role="alert" className="text-danger wrap-anywhere">{error.message}</p>}
           {changed && <p role="status" className="text-warning">The comparison changed. Use Refresh checks to load the new revision.</p>}
@@ -247,10 +243,10 @@ function ReviewChecks({ review, checkoutCheck, api, initial, route, onClose, onV
                   <div role="status" data-test-hold className="flex flex-wrap items-center gap-3 rounded-md bg-canvas px-3 py-3">
                     <LockKeyhole aria-hidden className="mt-0.5 size-4 shrink-0 self-start text-warning" />
                     <div className="min-w-0 flex-1">
-                      <p className="font-semibold">Tests can run when the checkout is free</p>
-                      <p className="text-fg-muted wrap-anywhere">{held.title}{other && " · " + plainLabel(other.title)}</p>
+                      <p className="font-semibold">Checkout in use{other && " · " + plainLabel(other.title)}</p>
+                      <p className="text-fg-muted wrap-anywhere">{held.title}</p>
                       {suite && blocker && (other || (!held.otherReview && held.target)) &&
-                        <p className="mt-1 text-xs text-fg-muted">Back to Tests in Activity returns to <span className="font-mono">{suite.plan}</span> without running it.</p>}
+                        <p className="mt-1 text-xs text-fg-muted">Use Back to Tests in Activity to return to <span className="font-mono">{suite.plan}</span> without running it.</p>}
                     </div>
                     {blocker && (held.otherReview ? other : held.target) && (
                       <Button onClick={() => inspect(blocker)}>{other ? "Open review" : "View activity"}</Button>
@@ -259,7 +255,7 @@ function ReviewChecks({ review, checkoutCheck, api, initial, route, onClose, onV
                 )}
                 {tab === "tests" ? <TestCommands held={!!held} selected={plan} select={select} fromBlocker={fromBlocker}
                     refresh={refresh} finish={() => dialog.current?.querySelector<HTMLButtonElement>('[data-verify-tab="finish"]')?.focus()}
-                    blockers={state.readiness.blockers} data={data} execute={execute} busy={busy} />
+                    decision={!!readyDraft(state)?.completedAt} blockers={state.readiness.blockers} data={data} execute={execute} busy={busy} />
                   : <ServiceCommands data={data} route={route} execute={execute} busy={busy} />}
               </>
             )}

@@ -1,5 +1,31 @@
 type Box = Pick<DOMRect, "left" | "right" | "top" | "bottom">
 
+/** The gap between a row's label and its trailing metadata can look empty,
+ * but it still belongs to the button. Try just beyond the whole row. Keep
+ * the original text-safe spot if the pane has no room there. */
+export function clearOfControls(
+  words: Box, width: number, height: number, gap: number, line: number,
+  controls: readonly Box[], find: (gap: number) => { left: number; top: number } | null,
+) {
+  let fallback = null
+  let distance = gap
+  for (let attempt = 0; attempt < 4 && distance <= gap + 3 * line; attempt++) {
+    const spot = find(distance)
+    if (!spot) {
+      distance += line
+      continue
+    }
+    fallback ??= spot
+    const touching = controls.filter(row =>
+      row.left < spot.left + width && row.right > spot.left &&
+      row.top < spot.top + height && row.bottom > spot.top)
+    if (!touching.length) return spot
+    distance = gap + Math.max(...touching.map(row =>
+      spot.top < words.top ? words.top - row.top : row.bottom - words.bottom))
+  }
+  return fallback
+}
+
 /** When neither adjacent line is empty, keep the selected passage in view.
  * A tall selection can still leave space beside it in a split diff. */
 export function besideSelection(bounds: Box, words: Box, width: number, height: number, gap: number) {

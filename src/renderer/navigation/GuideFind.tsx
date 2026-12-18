@@ -1,6 +1,7 @@
 import { Search } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Kbd } from "@/components/ui/kbd";
 import { Popover, PopoverContent, PopoverHeader, PopoverTrigger } from "@/components/ui/popover";
 import { SidebarMenuItem } from "@/components/ui/sidebar";
 import { Hint } from "@/components/ui/tooltip";
@@ -37,9 +38,9 @@ export function GuideFind({ review, tab, cautions, memory, onFile, onItem }: {
   return (
     <SidebarMenuItem>
       <Popover open={open} onOpenChange={setOpen}>
-        <Hint label={name} side="right">
-          <PopoverTrigger render={<Button variant="ghost" size="xs" aria-label={name} data-guide-find>
-            <Search aria-hidden /><span>Find</span>
+        <Hint label={name} shortcut="/" side="right">
+          <PopoverTrigger render={<Button variant="ghost" size="xs" aria-label={name} aria-keyshortcuts="/" data-guide-find>
+            <Search aria-hidden /><span>Find</span><Kbd>/</Kbd>
           </Button>} />
         </Hint>
         <PopoverContent size="lg" side="right" align="start" data-guide-search

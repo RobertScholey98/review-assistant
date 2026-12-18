@@ -1,4 +1,4 @@
-import { Check, ChevronDown, GitCommitHorizontal, History, PenLine, Reply, Sparkles, X } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, GitCommitHorizontal, History, PenLine, Reply, Sparkles, X } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore, type ComponentProps, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactElement, type ReactNode, type Ref } from "react";
 import { Button } from "@/components/ui/button";
 import { SubmitKey } from "@/components/ui/kbd";
@@ -12,6 +12,7 @@ import { CHAIN_STATE_LABEL } from "../core/machines";
 import { type AddedSection, type ChainAnchor, type ChainEntry, type ChainN, type ChainView, type DisposableThread, type ItemId, type ItemView, type ReviewId, type ReviewView, type RoundN, type SectionId, type UserAction } from "../core/types";
 import { plainProse } from "../core/voice";
 import { CommentActions, ComposerActions, composerField, composerSurface, useAccess } from "./feedback/Composer";
+import { revealConversation, useComposerPosition } from "./feedback/position";
 import { DismissClarification } from "./feedback/Clarification";
 import { commentLabel } from "./progress/work";
 import { entryDetails, replyContext } from "./feedback/evidence";
@@ -337,6 +338,7 @@ function WordsBox({
   const line = useId();
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const words = useRef<HTMLTextAreaElement | null>(null);
+  useComposerPosition(words, key);
   const [inside, setInside] = useState(false);
   const [access, select] = useAccess(chains?.drafts, key);
   const [seen] = useState(() => chains ? seenIn(chains.host.review) : undefined);
@@ -412,7 +414,7 @@ function WordsBox({
         "ask",
         "Ask",
         <Button variant="outline" size={buttonSize} disabled={!can.ask} aria-keyshortcuts={CONFIRM.ask.keys} onClick={() => void send("ask")} data-chain-ask>
-          Ask
+          {conversation && <ArrowUp aria-hidden />}Ask
         </Button>,
       )}
       {keyed(
@@ -478,7 +480,7 @@ function WordsBox({
       )}
     </>
   );
-  if (!reveal) return conversation ? body : <div className={composerSurface}>{body}</div>;
+  if (!reveal) return conversation ? body : <div className={composerSurface} data-comment-composer>{body}</div>;
   return (
     <div
       className={composerSurface}
@@ -492,6 +494,7 @@ function WordsBox({
         e.preventDefault();
         onEscape();
       }}
+      data-comment-composer
       data-box-open={shown || undefined}
     >
       {body}
@@ -753,9 +756,8 @@ function StatusLine({ of, status, line, name, link, retry }: { of: "ask" | "disc
   );
 }
 
-/** A recovery is an app event. Keep its history icon distinct from a writer or a read-only answer. */
-function Face({ by, flush = false }: { by: "author" | "ask" | "recovered"; flush?: boolean }) {
-  const Icon = by === "recovered" ? History : by === "author" ? PenLine : Sparkles;
+function Face({ by, flush = false }: { by: "author" | "ask"; flush?: boolean }) {
+  const Icon = by === "author" ? PenLine : Sparkles;
   return (
     <span aria-hidden className={cn("grid size-7 shrink-0 place-items-center rounded-full bg-muted text-fg-muted", !flush && "mt-6")}>
       <Icon className="size-3.5" />
@@ -799,7 +801,7 @@ function FixDecision({ chains, chain }: { chains: Chains; chain: ChainView }) {
     {error && <p role="alert" className="text-danger">{error}</p>}
     {preview && !current && <p role="status" className="text-warning">The comparison changed. Check the latest fix before accepting.</p>}
     {current && <>
-      <p className="font-medium">Changes for this conversation</p>
+      <p className="font-medium">Changes for Comment {chain.n}</p>
       <ul className="grid min-w-0 gap-1">
         {preview.commits.map(commit => {
           const path = commit.files.find(p => review.files.some(file => file.path === p)) ?? commit.files[0];
@@ -849,10 +851,11 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
   const name = details?.label ?? entryName(entry);
   const identity = chains && opinionKey(chains.host.review.review.id, chain.n, entry.seq, entry.at);
   const tag = privateMode ? null : entryTag(entry);
+  const simple = privateMode && mine && entry.kind !== "request" && !note;
   const clock = clockOf(entry.at);
   return (
     <div className={cn("flex min-w-0 items-start gap-3 rounded-md focus:outline-2 focus:outline-offset-2 focus:outline-ring", privateMode && mine && ["ml-auto w-fit", aboutWhole(chain.anchor) ? "max-w-bubble" : "max-w-full"], mine && "flex-row-reverse")} data-chain-entry={entry.kind} tabIndex={-1} data-chain-seq={chain.n + "-" + entry.seq}>
-      {entry.kind === "reply" && (!privateMode || aboutWhole(chain.anchor)) && <Face by={details?.recovered ? "recovered" : entry.by.kind} />}
+      {entry.kind === "reply" && !privateMode && <Face by={entry.by.kind} />}
       <div className={cn("grid min-w-0 gap-1", privateMode && (mine || !aboutWhole(chain.anchor)) ? "max-w-full" : "max-w-bubble", mine ? "justify-items-end" : "justify-items-start")}>
         <p className="sr-only">
           <span data-chain-who>
@@ -863,12 +866,13 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
           {privateMode && entry.kind === "request" && entry.round !== null && " · Round " + entry.round}
           , {clock}
         </p>
-        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs text-fg-muted">
+        <div className={cn("flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs text-fg-muted", simple && "sr-only")}>
           <div aria-hidden data-chain-head className={cn("flex min-h-5 min-w-0 flex-wrap items-center gap-x-2", mine && "flex-row-reverse")}>
-            <span className="font-semibold text-fg">{name}</span>
-            {details?.requestLabel && <span className="tabular-nums">
-              {details.requestLabel}{entry.kind === "request" && entry.round !== null && " · Round " + entry.round}
-            </span>}
+            {details?.recovered && <History className="size-3.5" />}
+            <span className={privateMode && !details?.recovered && name !== "Clarification" ? "font-medium" : "font-semibold text-fg"}>
+              {privateMode && entry.kind === "reply" && entry.by.kind === "author" && !details?.recovered && !aboutWhole(chain.anchor) ? "Writer" : name}
+            </span>
+            {details?.requestLabel && <span className="font-medium text-fg tabular-nums">{details.requestLabel}</span>}
             {tag !== null && <Tag>{tag}</Tag>}
             {!privateMode && round !== null && <span>round {round}</span>}
             {!privateMode && <time dateTime={entry.at} className="tabular-nums">{clock}</time>}
@@ -881,9 +885,9 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
               label={name} requestLabel={details?.requestLabel} quote={details?.text ?? entry.text} refresh={chains.host.refresh} />
           )}
         </div>
-        <div className={cn("grid max-w-full min-w-0 gap-2 px-3 py-2 text-base/relaxed", mine ? "mine-wash rounded-xl rounded-tr-sm" : "rounded-xl rounded-tl-sm bg-muted")}>
+        <div className={cn("grid max-w-full min-w-0 gap-2 text-base/relaxed", mine ? "mine-wash rounded-xl rounded-tr-sm px-3 py-2" : !privateMode && "rounded-xl rounded-tl-sm bg-muted px-3 py-2")}>
           {questions.map((question) => (
-            <button key={question.seq} type="button" data-answer-to={question.seq} className="flex min-w-0 items-center gap-1.5 rounded-sm text-left text-xs text-fg-muted hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+            <button key={question.seq} type="button" data-answer-to={question.seq} className="flex min-w-0 items-center gap-1.5 rounded-sm border-l-2 border-border-strong pl-2 text-left text-xs text-fg-muted hover:underline focus-visible:ring-2 focus-visible:ring-ring"
               onClick={(e) => {
                 const target = e.currentTarget.closest("[role=log]")?.querySelector<HTMLElement>(`[data-chain-seq="${chain.n}-${question.seq}"]`);
                 target?.focus({ preventScroll: true });
@@ -965,7 +969,7 @@ function PrivateStatus({ chain, compact }: { chain: ChainView; compact?: boolean
   return (
     <div className="mr-auto flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs text-fg-muted">
       <span className={compact ? "sr-only" : chain.ask?.clarification ? "font-semibold text-warning" : "font-medium text-fg"} data-message-outcome>{outcome(chain)}</span>
-      <OriginLabel origin={chain.origin} />
+      <OriginLabel origin={chain.origin} chain={chain} />
     </div>
   );
 }
@@ -1139,10 +1143,11 @@ const WHOLE = {
 function ChainFoot({ chain, mine, replying, onReply }: { chain: ChainView; mine: boolean; replying: boolean; onReply: (() => void) | null }) {
   const chains = useContext(ChainContext);
   const answering = chain.ask?.status.kind === "working";
+  const privateMode = chains?.host.review.privateRuntime || chains?.host.review.ownership === "peer";
   const pending = clarificationPair(chain);
   return (
     <>
-      <div className={cn("grid min-w-0 gap-1.5", mine ? "justify-items-end" : "justify-items-start pl-10")}>
+      <div className={cn("grid min-w-0 gap-1.5", mine ? "justify-items-end" : "justify-items-start", !mine && !privateMode && "pl-10")}>
         {!replying && pending?.reply && chain.entries.at(-1)?.seq !== pending.seq && (
           <blockquote className="line-clamp-3 border-l-2 border-warning pl-2 text-sm wrap-anywhere">Clarification · <Prose text={pending.reply.text} /></blockquote>
         )}
@@ -1154,7 +1159,7 @@ function ChainFoot({ chain, mine, replying, onReply }: { chain: ChainView; mine:
             </Button>
           )}
         </ChainHead>
-        {inOpenRound(chain) && !chains?.host.review.privateRuntime && chains?.host.review.ownership !== "peer" && (
+        {inOpenRound(chain) && !privateMode && (
           <p className="text-xs text-fg-muted" data-chain-open-round>
             {IN_OPEN_ROUND}
           </p>
@@ -1205,6 +1210,9 @@ const QUIET = { "aria-live": "off" } as const;
 function WholeComments({ about, chains: all, shown, goneDives = [] }: { about: Extract<ChainAnchor, { readonly kind: "item" | "review" }>; chains: readonly ChainView[]; shown?: boolean; goneDives?: readonly SectionId[] }) {
   const chains = useContext(ChainContext);
   const [pointed, setPointed] = useState<Pointed>({ to: null, focus: null });
+  // Keep an opened composer at its writing height. Otherwise a pointer down on
+  // Reply blurs the field and moves that same button before the click lands.
+  const [opened, setOpened] = useState(false);
   /** Where the box points now, for a send that lands after the user pointed it elsewhere. */
   const pointedNow = useRef(pointed);
   pointedNow.current = pointed;
@@ -1215,8 +1223,9 @@ function WholeComments({ about, chains: all, shown, goneDives = [] }: { about: E
   // The box is drawn anew for what it points at, so the focus it held goes on to the new one. Each press makes a new
   // object, so a press that points the box where it points already still moves the focus.
   useLayoutEffect(() => {
-    if (pointed.focus !== null) box.current?.focus({ preventScroll: pointed.focus === "keep" });
-    if (pointed.focus === "show" && pointed.to !== null) box.current?.closest("[data-comments-new]")?.scrollIntoView({ block: "center" });
+    if (pointed.focus === null) return;
+    box.current?.focus({ preventScroll: true });
+    if (pointed.focus === "show") box.current?.closest("[data-comments-new]")?.scrollIntoView({ block: "nearest" });
   }, [pointed]);
   // An entry that lands can move or redraw what sits under its chain's last entry, and the element there that held the
   // focus goes with it. The focus goes on to the chain's Reply, or to the chain on a settled review, which has none.
@@ -1264,7 +1273,7 @@ function WholeComments({ about, chains: all, shown, goneDives = [] }: { about: E
     if (chain === undefined) return [];
     const day = days[i] ?? "";
     return [
-      ...(i > 0 && days[i - 1] === day
+      ...((privateMode && days[0] === days.at(-1)) || (i > 0 && days[i - 1] === day)
         ? []
         : [
             <li key={`day ${day}`} {...QUIET} className="flex min-w-0 items-center gap-3 text-xs text-fg-muted before:h-px before:flex-1 before:bg-border after:h-px after:flex-1 after:bg-border" data-comments-day>
@@ -1330,6 +1339,8 @@ function WholeComments({ about, chains: all, shown, goneDives = [] }: { about: E
           className={composerSurface}
           onKeyDown={replying === null ? undefined : onEscape(() => point(null, "keep"))}
           data-comments-new
+          data-writing={opened || undefined}
+          onFocus={e => { if (e.target instanceof HTMLTextAreaElement) setOpened(true); }}
           data-comments-to={replying?.n}
         >
           {replying !== null && (
@@ -1453,7 +1464,7 @@ export function ReviewComments({
     if (focusClarification(card)) return;
     card.focus({ preventScroll: true });
     // The workspace puts a page it changes to at its top after this, so the card comes into view a frame later.
-    requestAnimationFrame(() => card.scrollIntoView({ block: "center" }));
+    requestAnimationFrame(() => { if (document.activeElement === card) revealConversation(card); });
   }, [asked]);
   return (
     <div ref={frame} className="grid min-w-0">
@@ -1920,7 +1931,7 @@ export function ChainLayer({
     target.focus({ preventScroll: true });
     // A card is drawn out of sight until it is placed, and takes no focus until then.
     if (!target.contains(document.activeElement)) return;
-    if (!focusClarification(target)) target.scrollIntoView({ block: "center" });
+    if (!focusClarification(target)) revealConversation(target);
     setShowing(null);
   });
   /** Each chain in the margin is watched while it is drawn. */

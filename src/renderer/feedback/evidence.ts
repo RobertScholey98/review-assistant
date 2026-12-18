@@ -87,3 +87,17 @@ export function replyPatches(review: ReviewView, chain: ChainN, entry: ChainEntr
   }
   return patches;
 }
+
+/** Shared file names or matching words do not prove a shared change. Only
+ * mention requests attributed to this exact commit in the same review. */
+export function sharedRequests(review: ReviewView, sha: string, addressed: readonly CoordinatedRequest[]) {
+  const labels = new Set<string>();
+  for (const assignment of review.coordination?.assignments ?? []) {
+    for (const other of assignment.requests) {
+      if (other.review !== review.review.id || !other.commits.includes(sha)) continue;
+      if (addressed.some(r => r.chain === other.chain && r.seq === other.seq)) continue;
+      labels.add(commentLabel(other));
+    }
+  }
+  return [...labels];
+}

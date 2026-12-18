@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { ChainView, ListedChain, ReviewView } from "../../core/types";
 import type { Api } from "../api";
-import { localTimestamp } from "../time";
 import { commentLabel } from "../progress/work";
 import { Prose } from "../page";
 import { AnswerMarkdown } from "./AnswerReferences";
@@ -45,7 +44,7 @@ export function Message({ review, chain, api, refresh }: { review: ReviewView; c
       <div className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
         <span className={pending ? "font-semibold text-warning" : "font-medium text-fg"} data-message-outcome>{outcome(details ?? chain)}</span>
         {!expanded && latest?.kind === "request" && <span>{commentLabel({ chain: n, seq: latest.seq })}</span>}
-        <OriginLabel origin={origin} />
+        <OriginLabel origin={origin} chain={chain} />
         {summary?.session && <ReplySession session={summary.session} />}
         {peer && latest && <FeedbackButton review={review} about={anchor} tip={origin?.tip} text={latest.text} />}
       </div>
@@ -71,7 +70,6 @@ export function Message({ review, chain, api, refresh }: { review: ReviewView; c
               <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs font-medium text-fg-muted">
                 <span className="text-fg">{info.label}</span>
                 {info.requestLabel && <span>{info.requestLabel}</span>}
-                <time dateTime={entry.at} className="font-normal tabular-nums">{localTimestamp(entry.at, "second")}</time>
                 {info.session && <ReplySession session={info.session} />}
                 {info.direct && <DirectQuestion question={info.direct} />}
               </div>

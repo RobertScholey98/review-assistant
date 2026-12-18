@@ -8,13 +8,14 @@ import { Prose } from "../page";
 import type { Annotation } from "./model";
 
 export type ItemActions = {
+  describeItem?: (link: Annotation) => { number?: number; scope: string };
   onItem?: (item: ItemId) => void;
   /** The parent validates this specific item revision and refreshes both review and reading state. */
   onApproveItem?: (item: ItemId, decisionToken: string) => Promise<unknown>;
 };
 
 export function Block({
-  index, current, added, removed, links, captions, verified, approved, busy, onSelect, onToggle, onItem, onApproveItem,
+  index, current, added, removed, links, captions, verified, approved, busy, onSelect, onToggle, onItem, onApproveItem, describeItem,
 }: ItemActions & {
   index: number;
   current: boolean;
@@ -69,25 +70,38 @@ export function Block({
           </Hint>
         )}
       </div>
-      {expanded && links.map((link, i) => (
-        <section key={`${link.item}:${i}`} className="mx-1 grid gap-1 border-t border-border py-2 text-sm wrap-anywhere text-fg" data-block-item={link.item}>
-          <h3 className="font-medium"><Prose text={link.title} /></h3>
-          {i > 0 && link.caption && <p data-block-purpose><Prose text={link.caption} /></p>}
-          {link.summary && <p className="leading-relaxed text-fg-muted"><Prose text={link.summary} /></p>}
-          {link.historical && <p className="text-xs text-warning">This item covered an earlier version. Check the current change separately.</p>}
-          {!link.historical && link.partial && <p className="text-xs text-warning">The excerpt covers part of this change. Review the block separately.</p>}
-          <div className="flex flex-wrap items-center gap-2">
-            {onItem && <Button variant="ghost" size="xs" onClick={() => onItem(link.item)}>Open item <ArrowUpRight aria-hidden /></Button>}
-            {link.historical ? null : link.approved ? (
-              <span className="flex items-center gap-1 text-xs text-success"><Check className="size-3.5" aria-hidden />Item approved</span>
-            ) : onApproveItem && link.decisionToken && (
-              <Button size="xs" disabled={busy} data-approve-item={link.item} onClick={() => void onApproveItem(link.item, link.decisionToken)}>
-                <Check aria-hidden />Approve item
-              </Button>
-            )}
-          </div>
-        </section>
-      ))}
+      {expanded && links.map((link, i) => {
+        const identity = describeItem?.(link);
+        const item = identity?.number ? "Item " + identity.number : "Item";
+        const title = plainProse(link.title);
+        return (
+          <section key={`${link.item}:${i}`} className="mx-1 grid gap-1 border-t border-border py-2 text-sm wrap-anywhere text-fg" data-block-item={link.item}>
+            <h3 className="font-semibold">
+              {identity?.number && <span className="font-medium text-fg-muted">{item} · </span>}
+              <Prose text={link.title} />
+            </h3>
+            {i > 0 && link.caption && <p data-block-purpose><Prose text={link.caption} /></p>}
+            {link.summary && <p className="leading-relaxed text-fg-muted"><Prose text={link.summary} /></p>}
+            {link.historical && <p className="text-xs text-warning">This item covered an earlier version. Check the current change separately.</p>}
+            {!link.historical && link.partial && <p className="text-xs text-warning">The excerpt covers part of this change. Review the block separately.</p>}
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              {onItem && <Button variant="ghost" size="xs" aria-label={`Open ${item.toLowerCase()} · ${title}`} onClick={() => onItem(link.item)}>Open item <ArrowUpRight aria-hidden /></Button>}
+              <span className="ml-auto text-xs text-fg-muted" data-item-scope>
+                {!link.historical && link.decisionToken && identity?.scope}
+              </span>
+              {link.historical ? null : link.approved ? (
+                <span className="flex items-center gap-1 text-xs text-success"><Check className="size-3.5" aria-hidden />{item} approved</span>
+              ) : onApproveItem && link.decisionToken && (
+                <Button size="xs" disabled={busy} data-approve-item={link.item}
+                  aria-label={`Approve ${item.toLowerCase()} · ${title}`} aria-description={identity?.scope}
+                  onClick={() => void onApproveItem(link.item, link.decisionToken)}>
+                  <Check aria-hidden />Approve {item.toLowerCase()}
+                </Button>
+              )}
+            </div>
+          </section>
+        );
+      })}
     </div>
   );
 }

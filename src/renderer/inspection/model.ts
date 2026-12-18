@@ -1,4 +1,5 @@
-import type { Excerpt, FileChange, FileCoverage, FileDiff, ChangeAnnotation, ItemListing, WorkspaceMark } from "../../core/types";
+import type { Excerpt, FileChange, FileCoverage, FileDiff, ChangeAnnotation, ItemListing, ReviewView, WorkspaceMark } from "../../core/types";
+import { approvalLabel } from "../document/coverage";
 import { blockCaptions, changeBlocks, DIFF_CAP, diffRows } from "../diff";
 
 export type Layout = "file" | "unified" | "split";
@@ -9,6 +10,18 @@ export type InspectionDiff = FileDiff & {
   readonly metadata?: readonly string[];
   readonly plain?: { readonly text: string; readonly revision: string };
 };
+
+/** An annotation can be the second link on a block but the first item
+ * in the reading order. Use its own revision for the code credit. */
+export function linkedDecision(
+  review: Pick<ReviewView, "items" | "files" | "git">,
+  order: readonly Pick<ItemListing, "id">[] | undefined,
+  link: Pick<Annotation, "item" | "decisionToken">,
+) {
+  const index = order?.findIndex(i => i.id === link.item) ?? -1;
+  const { detail, files } = approvalLabel(review, { id: link.item, decisionToken: link.decisionToken });
+  return { number: index < 0 ? undefined : index + 1, scope: files ? detail + " · " + files : detail };
+}
 
 /** Only for the same comparison and unchanged item text. Keep open annotations
  * mounted while fetching decisions, without carrying over permission to approve. */

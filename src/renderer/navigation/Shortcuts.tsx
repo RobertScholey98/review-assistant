@@ -49,6 +49,7 @@ const windowKeys = [
 const reviewKeys = [
   ...windowKeys,
   [backShortcut, "Go back in the review or code"],
+  ["/", "Find in a long list in the open guide"],
   ["J", "Next item or checkpoint"],
   ["K", "Previous item"],
   ["N", "Next unreviewed item"],
@@ -73,14 +74,17 @@ export function Shortcuts({ review, privateRuntime }: { review: boolean; private
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.repeat || event.altKey || event.ctrlKey || event.metaKey) return;
-      if (event.key !== "F6" && event.key !== "?") return;
+      if (event.key !== "F6" && event.key !== "?" && event.key !== "/") return;
       if (document.querySelector(":popover-open, [role=dialog], [role=menu], [data-slot=select-content], [data-slot=popover-content]")) return;
       if (event.key === "F6") {
         event.preventDefault();
         cyclePanes(event.shiftKey);
-      } else if (!document.activeElement?.closest("input, textarea, select, [contenteditable=true]")) {
-        event.preventDefault();
-        help.current?.click();
+      } else if (!document.activeElement?.closest("input, textarea, select, [role=textbox], [contenteditable]:not([contenteditable=false])")) {
+        const trigger = event.key === "/" ? document.querySelector<HTMLButtonElement>("[data-guide-find]") : help.current;
+        if (trigger?.getClientRects().length && !trigger.closest("[inert], [hidden]")) {
+          event.preventDefault();
+          trigger.click();
+        }
       }
     };
     document.addEventListener("keydown", key);

@@ -2,6 +2,7 @@ import type { LearnN } from "../../core/learning/types";
 import type { ChainN, ItemId, ReviewView } from "../../core/types";
 import type { WorkTarget } from "../../core/verification/types";
 import type { Page } from "../ReviewWorkspace";
+import { commentLabel } from "../progress/work";
 import { plainLabel, privateLabel } from "./copy";
 import { returnedWork } from "./handback";
 import { overview, record, strings } from "./state";
@@ -20,7 +21,7 @@ export type Target = {
   /** Back from inspecting another review's writer reopens the interrupted test suite. */
   returnToTests?: boolean;
 };
-export type Fact = { key: string; kind: Kind; title: string; detail: string; target: Target; origin?: string };
+export type Fact = { key: string; kind: Kind; title: string; detail: string; target: Target; origin?: string; comment?: string };
 export type Group = Omit<Fact, "key"> & { keys: string[]; choices?: Fact[] };
 
 const labels: Record<Kind, string> = {
@@ -113,6 +114,8 @@ export function statusFacts(review: ReviewView): Fact[] {
       key: JSON.stringify([kind, chain.n, clarification?.reply ?? entry?.seq, entry?.at]), kind,
       title: clarification ? "A clarification needs your reply" : kind === "question" ? "The writer has a question"
         : kind === "fix" ? (returned?.request.recovered ? "Recovered fix to check" : "Fix ready to review") : "Reply waiting",
+      // Name the original request. The destination still points at its reply.
+      ...(returned?.kind === "fix" && { comment: commentLabel(returned.request) }),
       ...(preview && { origin: context }), detail: preview || context,
       target: conversation(chain.n, seq),
     });

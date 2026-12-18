@@ -373,7 +373,7 @@ export function Evidence({
     // support a claim of an identical pattern across files.
     return coveragePreview(item, review.files, current.freshness === "current" ? e.files : []);
   }, [review, item, decisionToken, e.files]);
-  const simple = continuous && e.parts.length === 1 && e.parts[0] === "files" && e.files.length === 1;
+  const simple = (continuous || review.privateRuntime) && e.parts.length === 1 && e.parts[0] === "files" && e.files.length === 1;
   const directory = preview?.pattern && e.files[0]?.path.includes("/") ? folder(e.files[0].path) : null;
   const grouped = !!directory && e.files.every(row => folder(row.path) === directory);
   const expandable = e.files.filter(row => row.excerpts.length);
@@ -442,7 +442,7 @@ export function Evidence({
           {review.git.kind !== "ok" && (
             <p className="text-sm text-fg-muted">{settled ? "Restore this review to compare files." : "Git is unavailable. File comparisons and line counts are missing."}</p>
           )}
-          {preview && (!simple || preview.rows.get(e.files[0]!.path)?.matched !== 0) && <p data-no-dive data-item-coverage className="text-sm leading-relaxed text-fg-muted">
+          {preview && (!continuous || !simple || preview.rows.get(e.files[0]!.path)?.matched !== 0) && <p data-no-dive data-item-coverage className="text-sm leading-relaxed text-fg-muted">
             {preview.pattern && <span className="text-fg" data-matching-examples>{preview.pattern} </span>}
             {preview.description}
           </p>}

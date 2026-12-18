@@ -1,3 +1,4 @@
+import "./composer.css";
 import { ArrowUp, LockKeyhole, PenLine } from "lucide-react";
 import { useContext, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
@@ -58,23 +59,23 @@ export function CommentActions({ review, access, select, text, conversation, sen
           : direct ? "Start work sends only this request. Pending requests wait."
           : "Add to pending saves this request. Start work sends it now."].filter(Boolean).join(" ")
     : peer ? "The author won’t see your question or answer."
-    : [route.kind === "clarify" && "Clarify before changing code.",
+    : [route.kind === "clarify" && "Clarify first.",
         conversation && "Includes earlier messages.",
-        "A later change request here shares this conversation with the writer."].filter(Boolean).join(" ");
+        "A later change request shares this conversation with the writer."].filter(Boolean).join(" ");
   const action = change ? "Start work" : route.kind === "clarify" && text.trim() ? "Clarify" : review.agent ? "Ask " + provider : "Ask privately";
   const addFirst = change && !direct;
   const key = shortcuts ? confirmShortcut : undefined;
   const keys = shortcuts ? "Control+Enter Meta+Enter" : undefined;
-  const showScope = peer || !!text.trim() || access !== "auto";
+  const idle = !peer && !text.trim() && access === "auto";
   return (
     <div className="grid min-w-0 gap-1.5" data-private-comment={peer ? "read-only" : access} data-route={route.kind}>
-      <div id={id} role="status" className="grid min-w-0 gap-0.5 px-1 text-xs text-fg-muted wrap-anywhere empty:hidden" data-comment-hint>
-        {showScope && <>
+      <div id={id} role="status" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 px-1 text-xs text-fg-muted wrap-anywhere empty:hidden" data-comment-hint data-idle={idle || undefined}>
+        {(!idle || shortcuts) && <>
           <div className="flex items-center gap-1 font-medium text-fg">
             {change ? <PenLine className="size-3" aria-hidden /> : <LockKeyhole className="size-3" aria-hidden />}
-            {audience}
+            {idle ? provider + " · Auto" : audience}
           </div>
-          <p>{scope}</p>
+          <p>{idle ? "Questions are private. Change requests go to the writer." : scope}</p>
         </>}
       </div>
       <ComposerActions lead={!peer && <div inert={sending} className="min-w-0 max-w-full overflow-x-auto">

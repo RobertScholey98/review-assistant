@@ -10,7 +10,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs } from "@/components/ui/tabs";
 import { BlockedHint, Hint } from "@/components/ui/tooltip";
 import type { DiffPrefs } from "../core/prefs";
-import type { ChainN, FileChange, ItemId, ItemView, ReviewView, Shot, StoredImage, ThreadN } from "../core/types";
+import type { ChainN, FileChange, ItemId, ItemListing, ItemView, ReviewView, Shot, StoredImage, ThreadN } from "../core/types";
 import type { Api } from "./api";
 import { FullFile } from "./FullFile";
 import { HistoryDialog } from "./history/History";
@@ -23,10 +23,10 @@ import { importShortcut } from "./navigation/keys";
 import { sourceLink } from "./sourceLink";
 import { ImportPicker } from "./inspection/Imports";
 import { PlainSource } from "./inspection/PlainSource";
-import { visibleLine, type Positions } from "./inspection/position";
+import { visibleLine, wrapAnchor, type Positions } from "./inspection/position";
 import { usePresentation } from "./inspection/presentation";
 import { WorkingCopy, draftsOf } from "./inspection/WorkingCopy";
-import { metadataFor, recheckingDiff, type InspectionDiff, type Layout } from "./inspection/model";
+import { linkedDecision, metadataFor, recheckingDiff, type InspectionDiff, type Layout } from "./inspection/model";
 import type { PaneLimits } from "./hooks/use-pane-width";
 import { plainProse } from "../core/voice";
 import { BlobImage, Lines, Prose } from "./page";
@@ -55,13 +55,13 @@ type Loaded = { readonly key: string; readonly result: { readonly ok: true; read
 /** How many diffs the panel keeps once read, so a tab the user comes back to shows at once. */
 const KEPT_DIFFS = 40;
 
-function tabLabel(state: ViewerState, paths: string[]) {
+function tabLabel(state: ViewerState, paths: string[], active: boolean) {
   if (state.kind === "shot") return `Screenshot ${state.index + 1}`;
   return (
     <span className="flex min-w-0 items-center gap-1">
       {state.pinned && <Pin className="size-3 shrink-0 text-accent" aria-label="Pinned" />}
-      <FileName path={state.path} label={tabPath(state.path, paths)} />
-      {state.thread !== null && <span className="shrink-0">· thread {state.thread}</span>}
+      <FileName path={state.path} label={active ? state.path : tabPath(state.path, paths)} />
+      {state.thread !== null && <span data-tab-thread className="shrink-0">· thread {state.thread}</span>}
     </span>
   );
 }
@@ -81,7 +81,7 @@ function OpenTabs({ tabs, state, onTabs }: { tabs: ViewerTabs; state: ViewerStat
   const backTo = destination(back);
   const forwardTo = destination(forward);
   return (
-    <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border bg-canvas px-2" data-viewer-tabs>
+    <div className="flex h-10 min-w-0 items-center gap-1" data-viewer-tabs>
       {state.kind === "diff" && (back || forward) && (
         <div className="flex shrink-0 items-center border-r border-border pr-1">
           <Tool label="Back in code" caption="Back" detail={backTo} destination={backTo} shortcut={modifier + " ←"} keys="Alt+ArrowLeft" disabled={!back} onClick={() => onTabs(codeHistory(tabs, -1))} data-viewer-back>
@@ -98,11 +98,11 @@ function OpenTabs({ tabs, state, onTabs }: { tabs: ViewerTabs; state: ViewerStat
         value={tabKey(state)}
         onValueChange={choose}
         onClose={(key) => onTabs(closeTab(tabs, tabs.open.findIndex((s) => tabKey(s) === key)))}
-        tabs={tabs.open.map((s) => ({ value: tabKey(s), label: tabLabel(s, paths), closeLabel: `Close ${tabName(s)}` }))}
+        tabs={tabs.open.map((s) => ({ value: tabKey(s), label: tabLabel(s, paths, s === state), closeLabel: `Close ${tabName(s)}` }))}
       />
       <Select value={tabKey(state)} onValueChange={key => { if (key) choose(key); }}>
         <SelectTrigger quiet className="ml-auto shrink-0" aria-label="Switch open tab" data-tab-picker={tabs.open.length}>
-          {tabs.open.length} tabs
+          <span>{tabs.open.length}<span data-tab-unit> tabs</span></span>
         </SelectTrigger>
         <SelectContent align="end" className="w-popover-sm">
           {tabs.open.map(tab => (
@@ -141,7 +141,7 @@ export function stepViewer(state: ViewerState, by: -1 | 1, review: ReviewView, i
   return at < 0 || next === undefined ? null : { kind: "diff", path: next.path, thread: state.thread, item: state.item };
 }
 
-function Tool({ label, caption, destination, detail, shortcut, keys, pressed, disabled, onClick, children, ...data }: { label: string; caption?: string; destination?: string; detail?: string; shortcut?: string; keys?: string; pressed?: boolean; disabled?: boolean; onClick: () => void; children: ReactNode } & { [attr: `data-${string}`]: unknown }) {
+function Tool({ label, side = "bottom", caption, destination, detail, shortcut, keys, pressed, disabled, onClick, children, ...data }: { label: string; side?: "top" | "bottom"; caption?: string; destination?: string; detail?: string; shortcut?: string; keys?: string; pressed?: boolean; disabled?: boolean; onClick: () => void; children: ReactNode } & { [attr: `data-${string}`]: unknown }) {
   const button = (
     <Button variant="ghost" size={caption ? "xs" : "icon"} aria-label={label} aria-description={detail} aria-keyshortcuts={keys} aria-pressed={pressed} disabled={disabled} onClick={onClick} {...data}>
       {children}
@@ -154,7 +154,7 @@ function Tool({ label, caption, destination, detail, shortcut, keys, pressed, di
   return disabled ? (
     button
   ) : (
-    <Hint name={detail ? label : undefined} label={detail ?? label} shortcut={shortcut} side="bottom">
+    <Hint name={detail ? label : undefined} label={detail ?? label} shortcut={shortcut} side={side}>
       {button}
     </Hint>
   );
@@ -224,6 +224,7 @@ function Shots({ api, shot, side, zoom, onZoom, base, tip, positions, positionKe
 export function Viewer({
   api,
   review,
+  orderedItems,
   item,
   tabs,
   stacked,
@@ -241,7 +242,7 @@ export function Viewer({
   onChain,
   maximised = false,
   onMaximise,
-}: ItemActions & {
+}: Omit<ItemActions, "describeItem"> & {
   maximised?: boolean;
   onMaximise?: () => void;
   onChain?: (item: ItemId | null, chain: ChainN) => void;
@@ -250,6 +251,7 @@ export function Viewer({
   onSaved?: () => void;
   onConflict?: () => void;
   review: ReviewView;
+  orderedItems?: readonly ItemListing[];
   /** The item on the page, which a screenshot or an item's file list comes from. */
   item: ItemView | null;
   /** Never empty: the workspace shows no panel when nothing is open. */
@@ -268,6 +270,11 @@ export function Viewer({
   const [editor, setEditor] = useState<{ path: string; line: number; fingerprint: string } | null>(null);
   const requestedInput = useRef<"find" | "jump" | null>(null);
   const pane = useRef<HTMLDivElement>(null);
+  const restoreWrap = useRef<(() => void) | undefined>(undefined);
+  useLayoutEffect(() => {
+    restoreWrap.current?.();
+    restoreWrap.current = undefined;
+  }, [prefs.wrap]);
   const [committed, setCommitted] = useState<{ path: string; sha: string }>();
   const [zoom, setZoom] = useState<"fit" | "full">("fit");
   const [loaded, setLoaded] = useState<Loaded | null>(null);
@@ -367,7 +374,7 @@ export function Viewer({
   const close = (
     <>
       {onMaximise && (
-        <Tool label={maximised ? "Restore panel" : "Maximise panel"} caption={state.kind === "diff" ? (maximised ? "Restore" : "Maximise") : undefined} onClick={onMaximise} data-viewer-maximise>
+        <Tool label={maximised ? "Restore panel" : "Maximise panel"} onClick={onMaximise} data-viewer-maximise>
           {maximised ? <Minimize2 aria-hidden /> : <Maximize2 aria-hidden />}
         </Tool>
       )}
@@ -382,6 +389,7 @@ export function Viewer({
   let tools: ReactNode;
   let body: ReactNode;
   let fileNavigation: ReactNode;
+  let fileSteps: ReactNode;
   let notices: ReactNode;
   let showImports: (() => void) | undefined;
   let importPicker: ReactNode;
@@ -430,9 +438,13 @@ export function Viewer({
     const canRead = !!diff?.text && !change?.binary && change?.status !== "deleted";
     const plain = !!diff?.plain || (canRead && mode === "plain");
     const wrap = (
-      <Hint label={prefs.wrap ? "Turn off wrapping and scroll horizontally" : "Wrap long lines to fit the panel"} side="bottom">
-        <Button variant="ghost" size="xs" aria-label="Wrap lines" aria-pressed={prefs.wrap} onClick={() => onDiffPrefs({ ...prefs, wrap: !prefs.wrap })} data-viewer-wrap>
-          <WrapText aria-hidden /><span>Wrap</span>
+      <Hint label={prefs.wrap ? "Turn off wrapping and scroll horizontally" : "Wrap long lines to fit the panel"} side="top">
+        <Button variant="ghost" size="xs" aria-label="Wrap lines" aria-pressed={prefs.wrap} data-viewer-wrap
+          onClick={() => {
+            restoreWrap.current = wrapAnchor(pane.current);
+            onDiffPrefs({ ...prefs, wrap: !prefs.wrap });
+          }}>
+          <WrapText aria-hidden /><span>Wrap<span data-wrap-unit> lines</span></span>
         </Button>
       </Hint>
     );
@@ -511,11 +523,11 @@ export function Viewer({
         path={shownPath} revision={actual} pane={pane} close={() => setImportRevision(undefined)}
         follow={(target, line) => onTabs(openTab(tabs, sourceLink(target, null, line, actual)))} />;
     }
+    fileSteps = stepper("file", position);
     fileNavigation = (
-      <div className="ml-auto flex items-center text-fg-muted" data-file-navigation>
-        {stepper("file", position)}
+      <div className="ml-auto flex shrink-0 items-center text-fg-muted" data-file-navigation>
         {state.thread === null && (
-          <Tool label={state.pinned ? "Unpin and follow the review" : "Pin this file"} caption={state.pinned ? "Pinned" : "Pin"}
+          <Tool label={state.pinned ? "Unpin and follow the review" : "Pin this file"}
             pressed={!!state.pinned} onClick={() => state.pinned ? follow() : onState({ ...state, pinned: true })} data-viewer-pin>
             {state.pinned ? <PinOff aria-hidden /> : <Pin aria-hidden />}
           </Tool>
@@ -526,54 +538,52 @@ export function Viewer({
     const fingerprint = !plain && state.thread === null && review.review.settledAt === null ? diff?.fingerprint : undefined;
     const canEdit = editable && (draft || canRead);
     const comparisonTools = editing || shared || change?.binary || (diff && !diff.text) ? null : plain ? (
-      <Hint label="Return to the comparison with changes marked" side="bottom">
+      <Hint label="Return to the comparison with changes marked" side="top">
         <Button size="xs" variant="ghost" data-viewer-plain aria-label="Back to review" onClick={togglePlain}>
           <ArrowLeft aria-hidden /><span>Back to review</span>
           <span className="text-fg-muted" data-return-layout>· {back === "file" ? "Full file" : back === "split" ? "Side by side" : "Diff"}</span>
         </Button>
       </Hint>
     ) : (
-      <>
-        <Segmented
-          aria-label="How the diff is laid out"
-          fit="content"
-          itemData="viewer-layout"
-          value={layout}
-          onValueChange={(next: "file" | "split" | "unified") => {
-            positions.current.delete(JSON.stringify([...comparison, next]));
-            choose(next);
-            onDiffPrefs({ ...prefs, layout: next });
-          }}
-          options={[
-            { value: "file", label: <><span>Full file</span><span aria-hidden data-inline-label><span data-inline-context> · inline changes</span></span></>, hint: "Full file with inline changes, including deleted lines" },
-            { value: "unified", label: "Diff", hint: "Show only changes and nearby lines" },
-            { value: "split", label: <><span data-wide-layout>Side by side</span><span data-short-layout>Split</span></>, hint: "Compare before and after with wrapped lines" },
-          ]}
-        />
-        {canRead && (
-          <Hint label="Current source without change markers or deleted lines" side="bottom">
-            <Button size="xs" variant="ghost" data-viewer-plain data-open-source aria-label="Plain source" onClick={togglePlain}>
-              <FileText aria-hidden /><span>Plain source</span>
-            </Button>
-          </Hint>
-        )}
-      </>
+      <Segmented
+        aria-label="How the diff is laid out"
+        fit="content"
+        itemData="viewer-layout"
+        value={layout}
+        onValueChange={(next: "file" | "split" | "unified") => {
+          positions.current.delete(JSON.stringify([...comparison, next]));
+          choose(next);
+          onDiffPrefs({ ...prefs, layout: next });
+        }}
+        options={[
+          { value: "file", label: <><span>Full file</span><span aria-hidden className="sr-only" data-inline-label><span data-inline-context> · inline changes</span></span></>, hint: "Full file with inline changes, including deleted lines" },
+          { value: "unified", label: "Diff", hint: "Show only changes and nearby lines" },
+          { value: "split", label: <span data-wide-layout data-short-layout>Side by side</span>, hint: "Compare before and after with wrapped lines" },
+        ]}
+      />
     );
     const historyAvailable = state.thread === null && !shared && !plain && !editing;
     tools = (comparisonTools || plain || showImports || historyAvailable) && (
       <>
         {comparisonTools}
         {(plain || comparisonTools) && (layout !== "split" ? wrap : (
-          <BlockedHint label="Side by side always wraps long lines" side="bottom">
+          <BlockedHint label="Side by side always wraps long lines" side="top">
             <Button variant="ghost" size="xs" aria-label="Wrap lines" aria-pressed disabled data-viewer-wrap>
-              <WrapText aria-hidden /><span>Wrap</span>
+              <WrapText aria-hidden /><span>Wrap<span data-wrap-unit> lines</span></span>
             </Button>
           </BlockedHint>
         ))}
-        {(showImports || historyAvailable) && (
+        {((canRead && !plain) || showImports || historyAvailable) && (
           <span className="ml-auto flex items-center text-fg-muted" data-file-tools>
-            {showImports && <Tool label="Follow an import" caption="Imports" shortcut={importShortcut} keys="Meta+Shift+o Control+Shift+o" onClick={showImports} data-viewer-imports><Braces aria-hidden /></Tool>}
-            {historyAvailable && <Tool label="File history" caption="History" detail="Compare approvals and commits" onClick={() => setHistorical(state.path)} data-file-history><FileClock aria-hidden /></Tool>}
+            {canRead && !plain && (
+              <Hint label="Current source without change markers or deleted lines" side="top">
+                <Button size="xs" variant="ghost" data-viewer-plain data-open-source aria-label="Plain source" onClick={togglePlain}>
+                  <FileText aria-hidden /><span>Plain source</span>
+                </Button>
+              </Hint>
+            )}
+            {showImports && <Tool side="top" label="Follow an import" caption="Imports" shortcut={importShortcut} keys="Meta+Shift+o Control+Shift+o" onClick={showImports} data-viewer-imports><Braces aria-hidden /></Tool>}
+            {historyAvailable && <Tool side="top" label="File history" caption="History" detail="Compare approvals and commits" onClick={() => setHistorical(state.path)} data-file-history><FileClock aria-hidden /></Tool>}
           </span>
         )}
       </>
@@ -627,6 +637,7 @@ export function Viewer({
             layout={layout} reviewId={id} change={change} item={state.thread === null ? item : null}
             wrap={prefs.wrap} positions={positions} positionKey={positionKey}
             onItem={onItem} onApproveItem={onApproveItem} onConflict={onConflict}
+            describeItem={link => linkedDecision(review, orderedItems, link)}
             onCompare={state.thread === null ? () => setHistorical(result.diff.path) : undefined}
             onEdit={canEdit && fingerprint ? (line) => {
               setCommitted(undefined);
@@ -670,14 +681,28 @@ export function Viewer({
           onChain(anchor && anchor.kind !== "review" ? anchor.item : null, n);
         })} />}
       {!stacked && !maximised && <ResizeHandle edge="left" value={width} min={limits.min} max={limits.max} reset={limits.fallback} onValueChange={onWidth} aria-label="Panel width" />}
-      {tabs.open.length > 1 && <OpenTabs tabs={tabs} state={state} onTabs={onTabs} />}
-      <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border px-2 py-1.5" data-viewer-head>
-        <div className={cn("grid min-w-0 flex-1 gap-0.5", state.kind === "shot" ? "basis-picker" : "pl-1")} data-viewer-title>
-          <div className="min-w-0 text-xs text-fg-muted" data-viewer-context>{eyebrow}</div>
-          {heading}
-        </div>
-        {fileNavigation}
-        {tools && <div className="flex min-w-0 flex-wrap items-center gap-1" data-file-layouts={state.kind === "diff" ? "" : undefined}>{tools}</div>}
+      <div className="shrink-0 border-b border-border" data-viewer-head>
+        {(state.kind === "diff" || tabs.open.length > 1) && (
+          <div className="flex min-h-10 items-center gap-2 bg-canvas px-2" data-viewer-title={state.kind === "diff" ? "" : undefined}>
+            {tabs.open.length > 1 ? <OpenTabs tabs={tabs} state={state} onTabs={onTabs} /> : heading}
+            {state.kind === "diff" && (
+              <div className="flex items-center gap-2 text-xs text-fg-muted" data-viewer-context>
+                {eyebrow}
+                {fileSteps}
+              </div>
+            )}
+            {fileNavigation}
+          </div>
+        )}
+        {state.kind === "shot" ? (
+          <div className="flex flex-wrap items-center gap-2 px-2 py-1.5">
+            <div className="grid min-w-0 flex-1 basis-picker gap-0.5" data-viewer-title>
+              <div className="min-w-0 text-xs text-fg-muted" data-viewer-context>{eyebrow}</div>
+              {heading}
+            </div>
+            <div className="flex min-w-0 flex-wrap items-center gap-1">{tools}</div>
+          </div>
+        ) : tools && <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-border px-2 py-1.5" data-file-layouts>{tools}</div>}
       </div>
       {notices}
       <div ref={pane} className="min-h-0 flex-1 overflow-auto bg-canvas focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring" tabIndex={0} aria-label={path ?? "Screenshot"} data-viewer-body>

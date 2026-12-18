@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader } from "@/components/ui/dialog";
+import { Hint } from "@/components/ui/tooltip";
 import { Tabs } from "@/components/ui/tabs";
 import { progressLabel } from "./labels";
 import { testLabel } from "../verification/status";
@@ -16,6 +17,8 @@ import type { StatusProps, Tab } from "../ReviewStatus";
 
 export default function ReviewProgress({ review, checkpoint, next, onClose, onItem, onFile, onComments, onOverview,
   api, initialTab, initialTarget, onRefresh, onVerify, onReturnToTests, onChain, onLearn, onChangeAgent, noteHost, onOrigin, revisit }: StatusProps) {
+  const dialog = useRef<HTMLDivElement>(null);
+  const activeTab = () => dialog.current?.querySelector<HTMLElement>('[data-progress-tab][aria-selected="true"]') ?? true;
   const [tab, setTab] = useState<Tab>(initialTab ?? "status");
   const [target, setTarget] = useState<Target | undefined>(initialTarget);
   const [turn, reload] = useState(0);
@@ -47,17 +50,33 @@ export default function ReviewProgress({ review, checkpoint, next, onClose, onIt
     activity: (nextTarget) => { setTarget(nextTarget); setTab("activity"); },
   };
   const tests = review.tests?.filter((t) => t.offered || t.required || t.failure) ?? [];
+  const finishLabel = review.privateRuntime && approved === items.length
+    ? review.completedAt ? "View decision" : "Go to Finish"
+    : "Check readiness";
+  const links = <div className="flex min-w-0 flex-wrap justify-end gap-1.5">
+    <span className={verify && !checkpoint ? "@max-sm:hidden" : undefined}><Button variant="ghost" onClick={onClose}>Resume reading</Button></span>
+    {checkpoint && first
+      ? <Button variant={compact ? "accent" : "ghost"} onClick={() => p.item(first.id)}>{chapter ? "Begin chapter" : "Continue"} <ArrowRight aria-hidden /></Button>
+      : <Button variant={onReturnToTests || tab === "activity" ? "ghost" : "outline"} onClick={() => visit(onOverview)}>Overview</Button>}
+    {onReturnToTests
+      ? <Button onClick={() => visit(onReturnToTests)} data-return-tests><ArrowLeft aria-hidden />Back to Tests</Button>
+      : !checkpoint && verify && <Button variant={tab === "activity" ? "ghost" : "outline"} onClick={() => verify("finish")}>
+        {finishLabel}
+      </Button>}
+  </div>;
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent className="@container" size={compact ? "form" : "page"} data-review-status data-status-tab={tab} data-no-dive>
+      <DialogContent ref={dialog} initialFocus={activeTab} className="@container" size={compact ? "form" : "page"} data-review-status data-status-tab={tab} data-no-dive>
         <DialogHeader heading={<span className={api ? "@max-md:sr-only" : undefined}>{compact ? "Reading checkpoint" : tab === "activity" ? "Review activity" : "Review status"}</span>}>
           {api && <Tabs value={tab} onValueChange={setTab} itemData="progress-tab" aria-label="Review progress"
             tabs={[{ value: "status", label: "Status" }, { value: "activity", label: "Activity" }]} />}
-          {api && <Button size="icon" variant="ghost" aria-label="Refresh review" onClick={p.refresh}><RefreshCw aria-hidden /></Button>}
+          {api && <Hint side="left" hoverOnly label={tab === "activity" ? "Refresh review and activity" : "Refresh review"}>
+            <Button size="icon" variant="ghost" aria-label="Refresh review" aria-description={tab === "activity" ? "Refresh review and activity" : undefined} onClick={p.refresh}><RefreshCw aria-hidden /></Button>
+          </Hint>}
         </DialogHeader>
         {tab === "activity" ? <>
           <DialogDescription className="sr-only">Sessions, requests and changes for {progressLabel(review, review.review.title)}</DialogDescription>
-          <Activity progress={p} selected={target} turn={turn} refreshView={onRefresh} />
+          <Activity progress={p} selected={target} turn={turn} refreshView={onRefresh}>{links}</Activity>
         </> : <DialogBody className="min-w-0 flex-1 content-start">
           <div className="mx-auto grid w-full max-w-sheet min-w-0 gap-4 wrap-anywhere">
             <div className="grid min-w-0 gap-1">
@@ -99,17 +118,7 @@ export default function ReviewProgress({ review, checkpoint, next, onClose, onIt
             </section>}
           </div>
         </DialogBody>}
-        <DialogFooter>
-          <div className="flex min-w-0 flex-wrap justify-end gap-1.5">
-            <span className={verify && !checkpoint ? "@max-sm:hidden" : undefined}><Button variant="ghost" onClick={onClose}>Resume reading</Button></span>
-            {checkpoint && first
-              ? <Button variant="accent" onClick={() => p.item(first.id)}>{chapter ? "Begin chapter" : "Continue"} <ArrowRight aria-hidden /></Button>
-              : <Button variant={onReturnToTests ? "ghost" : "outline"} onClick={() => visit(onOverview)}>Overview</Button>}
-            {onReturnToTests
-              ? <Button onClick={() => visit(onReturnToTests)} data-return-tests><ArrowLeft aria-hidden />Back to Tests</Button>
-              : !checkpoint && verify && <Button onClick={() => verify("finish")}>Check readiness</Button>}
-          </div>
-        </DialogFooter>
+        {tab === "status" && <DialogFooter>{links}</DialogFooter>}
       </DialogContent>
     </Dialog>
   );

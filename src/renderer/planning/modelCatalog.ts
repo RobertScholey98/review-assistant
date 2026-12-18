@@ -79,6 +79,14 @@ export function pickerHeight(count: number, row: number, controls: number, avail
   return Math.ceil(controls + rows * row);
 }
 
+/** Prefer to leave the repository visible when there's still a useful list.
+ * Short results need only their own height. Round the stack once, so the
+ * search field doesn't drift on odd counts with fractional line heights. */
+export function modelListHeight(count: number, row: number, controls: number, available: number, clearOfRepo: number) {
+  const room = clearOfRepo >= controls + 5 * row ? Math.min(available, clearOfRepo) : available;
+  return Math.min(available, pickerHeight(count, row, controls, room), Math.ceil(controls + count * row));
+}
+
 export type ModelRow = Choice & { label: string; detail: string; favorite: boolean; selected: boolean };
 
 /** Browsing a provider never selects it. A search spans both providers, including their aliases. */

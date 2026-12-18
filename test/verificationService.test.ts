@@ -87,11 +87,31 @@ it("finishes a review only with the suites it requires now, and ties the receipt
     const one = (await verify({ kind: "require_tests", plan: "test:unit", required: false })).token!;
     expect(one).not.toBe(both);
     expect(await service.finish(review, both)).toMatchObject({ ok: false });
+    expect(read(await service.view(review)).completedAt).toBeUndefined();
     expect(read(await service.finish(review, one)).completedAt).toBeTruthy();
+    const overview = read(await service.view(review));
+    expect(overview.completedAt).toBe((await verify()).completedAt);
+    expect(overview).not.toHaveProperty("token");
+    expect(overview).not.toHaveProperty("draft");
+    repo.write("index.ts", "export const value = 99;\n");
+    expect(read(await service.view(review)).completedAt).toBeUndefined();
+    repo.write("index.ts", "export const value = 12;\n");
+    expect(read(await service.view(review)).completedAt).toBe(overview.completedAt);
     // Asking for more takes the receipt back until it is finished again.
     expect(await verify({ kind: "require_tests", plan: "test:unit", required: true })).toMatchObject({ completedAt: null, token: both });
+    expect(read(await service.view(review)).completedAt).toBeUndefined();
     await run("test:unit");
-    expect((await verify()).token).not.toBe(both);
+    const rerun = await verify();
+    expect(rerun.token).not.toBe(both);
+    expect(rerun.readiness.ready).toBe(true);
+    expect(rerun.completedAt).toBeNull();
+    expect(rerun.earlierDecision).toEqual({ at: overview.completedAt, head: tip });
+    expect(await service.finish(review, one)).toMatchObject({ ok: false });
+    const renewed = read(await service.finish(review, rerun.token!));
+    expect(renewed.completedAt).toBeTruthy();
+    expect(renewed.earlierDecision).toBeUndefined();
+    expect((await verify()).earlierDecision).toBeUndefined();
+    expect(read(await service.view(review)).completedAt).toBe(renewed.completedAt);
   } finally {
     await service.close();
   }

@@ -57,7 +57,7 @@ function HistoryNav({ result, query, saving, select, since }: {
     subjects.add(subject);
   }
   return <nav aria-label="Changes to this file" className="flex min-h-0 w-1/4 shrink-0 flex-col gap-1 overflow-auto border-r border-border bg-app p-2 text-sm">
-    <Button size="choice" variant="ghost" aria-pressed={!query.commit} onClick={() => select({ path: query.path, since })} disabled={saving} data-history-total>
+    <Button size="choice" variant="ghost" aria-pressed={!query.commit} aria-current={!query.commit ? "true" : undefined} onClick={() => select({ path: query.path, since })} disabled={saving} data-history-total>
       <GitCompareArrows aria-hidden />Total change
     </Button>
     {!!result?.commits.length && <p className="px-2 pt-3 pb-1 text-xs font-medium text-fg-muted">Individual commits</p>}
@@ -65,7 +65,7 @@ function HistoryNav({ result, query, saving, select, since }: {
       const point = approvals.get(c.sha);
       return <button ref={query.commit === c.sha ? current : undefined} key={c.sha} type="button" data-history-commit={c.sha} disabled={saving}
         aria-current={query.commit === c.sha ? "true" : undefined} onClick={() => select({ path: query.path, commit: c.sha })}
-        className="grid shrink-0 gap-1 rounded-md px-2 py-2 text-left wrap-anywhere hover:bg-hover focus-visible:outline-2 focus-visible:outline-ring aria-current:bg-selected">
+        className="grid shrink-0 gap-1 rounded-md px-2 py-2 text-left wrap-anywhere hover:bg-hover focus-visible:outline-2 focus-visible:outline-ring aria-current:bg-selected aria-current:text-fg">
         <bdi className="font-medium">{c.subject || short(c.sha)}</bdi>
         <span className="text-xs text-fg-muted">{origins[c.origin]}
           {c.subject && repeated.has(c.subject) && <span className="font-mono"> · {short(c.sha)}</span>}
@@ -147,7 +147,9 @@ function HistoryView({ api, review, path: first, commit, onClose, onSaved, onCha
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !writing.current) onClose(); }}>
       <DialogContent size="page" data-history data-history-mode={view?.mode} data-no-dive>
-        <DialogHeader heading={view?.mode === "blocked" ? "Revert blocked" : result?.reverse ? "Preview revert" : "File history"}>
+        <DialogHeader heading={<span data-history-title className={view?.mode === "blocked" ? "text-warning" : undefined}>
+          {view?.mode === "blocked" ? "Revert blocked" : query.reverse ? "Preview revert" : "File history"}
+        </span>}>
           <DialogDescription className="min-w-0 flex-1 px-2">
             <FileName path={path} />
           </DialogDescription>
@@ -175,7 +177,7 @@ function HistoryView({ api, review, path: first, commit, onClose, onSaved, onCha
                 <p role="status" className="sr-only">
                   {view.mode === "blocked" ? "Revert blocked" : result.reverse ? "Preview revert" : selected ? "Single commit" : "Total change"} · {short(result.from)} to {short(result.to)} · {diff?.path}
                 </p>
-                <div className="grid shrink-0 grid-cols-1 gap-2 overflow-auto px-3 py-2 text-sm wrap-anywhere" data-history-summary>
+                <div className="grid shrink-0 grid-cols-1 gap-2 overflow-auto px-3 py-2 text-sm wrap-anywhere" data-history-summary tabIndex={0}>
                   {selected ? (
                     <>
                       <div className="flex flex-wrap items-center gap-2">
