@@ -18,7 +18,9 @@
   padding-top: var(--spacing-3);
 }
 
-:is([data-comments-new], [data-comment-composer]):not(:has(textarea:focus), [data-writing]) [data-comment-hint][data-idle] {
+/* In the question thread the reply field shares a fixed height with a
+   scrolling log. Hiding the hint on blur moves links between down and up. */
+:is([data-comments-new], [data-comment-composer]):not(:has(textarea:focus), [data-writing], [data-question-thread] *) [data-comment-hint][data-idle] {
   display: none;
 }
 

@@ -1090,6 +1090,8 @@ export type ItemListing = {
   readonly decisionToken?: string;
   /** Accepting a changed implementation or open design choice needs a separate, revision-bound decision. */
   readonly reviewCheck?: ItemCheck;
+  /** Writer prompts remain part of an item's conversation history after sign-off. */
+  readonly writerQuestions?: readonly string[];
   readonly id: ItemId;
   readonly chapter: ChapterN;
   readonly title: string;

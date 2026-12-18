@@ -103,7 +103,7 @@
 /* The Mac window buttons occupy part of this row, even when the sidebar is wide. */
 [data-slot="sidebar-header"][data-window-start] { container: sidebar-title / inline-size; }
 @container sidebar-title (max-width: 9rem) {
-  [data-window-start] [data-mark] { display: none; }
+  [data-window-start] [data-mark], [data-window-start] [data-title-home] span { display: none; }
 }
 @container sidebar-title (max-width: 5.5rem) {
   [data-sidebar-title] { visibility: hidden; }
@@ -149,7 +149,7 @@
   [data-verdict-controls] [data-next] { flex-basis: 100%; }
 }
 
-/* Keep both destinations named when the guide is wide enough. */
+/* Give the overview the remaining space next to Find. */
 [data-review-panel-head] { container: guide-head / inline-size; }
 [data-review-panel-head] [data-sync] {
   height: auto;
@@ -159,11 +159,7 @@
   row-gap: 0;
 }
 [data-review-panel-head] [data-sync] [data-sync-scope] { white-space: normal; text-wrap: balance; }
-@container guide-head (max-width: 17rem) {
-  [data-review-panel-head]:has([data-guide-find]) [data-back] span { display: none; }
-}
 @container guide-head (max-width: 15.5rem) {
-  [data-back] span { display: none; }
   [data-sync-label] + span { display: none; }
   [data-guide-tabs] label { font-size: var(--text-xs); gap: var(--spacing-1); }
 }
@@ -178,7 +174,7 @@
 }
 [data-review-panel-head] > [data-slot=sidebar-menu] {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
 }
 [data-review-panel-head] [data-slot=sidebar-menu-item]:has([data-sync]) { grid-column: 1 / -1; grid-row: 2; }

@@ -13,6 +13,13 @@ import { plainProse } from "../core/voice";
 /** What a chain started from the box under a question is about: the question, quoted whole, in Needs you. */
 export const questionAnchor = (item: ItemId, question: string): Extract<ChainAnchor, { readonly kind: "section" }> => ({ kind: "section", item, section: "needs", quote: plainProse(question) });
 
+/** An authored question is an opening message, without synthesising an
+ * ask, changing entry numbers or handing private messages to the writer. */
+export function opensQuestion(anchor: ChainAnchor, item: Pick<ItemView, "id" | "content">) {
+  return anchor.kind === "section" && anchor.section === "needs" && anchor.item === item.id
+    && item.content.open.some(question => plainProse(question) === anchor.quote);
+}
+
 /** The chains of the item that quote the question whole from Needs you, oldest first. */
 export function chainsOnQuestion(item: Pick<ItemView, "id" | "chains">, question: string): readonly ChainView[] {
   const quote = plainProse(question);

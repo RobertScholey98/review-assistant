@@ -692,8 +692,7 @@ try {
 
   const empty = cliJson(env, ["new", "--title", "Sign-in pages", "--base", "main", "--tip", "ui/refresh", "--thread", "5a000000-0000-4000-8000-0000000000bb", "--project", seed.repo]);
   if (!empty.result.ok) throw new Error(`review new: ${JSON.stringify(empty.result)}`);
-  await page.locator("[data-review-panel-head] [data-back]").click();
-  await page.locator("[data-home-row]").click();
+  await page.locator("[data-title-home]").click();
   const written = page.locator(`[data-review-card="${empty.result.data.review.id}"]`);
   await written.locator("[data-card-writing]").waitFor({ timeout: 10_000 });
   const writing = await written.locator("[data-card-writing]").innerText();
@@ -710,8 +709,7 @@ try {
 
   // ---- settling ----
   const goHome = async () => {
-    await page.locator("[data-review-panel-head] [data-back]").click();
-    await page.locator("[data-home-row]").click();
+    await page.locator("[data-title-home]").click();
     await page.locator("[data-home]").waitFor();
   };
   const startedOn = (item) => t3.started().find((s) => new RegExp(`/${item}-\\d+$`).test(s.worktree?.branch ?? ""));
@@ -732,7 +730,7 @@ try {
 
   // From a page of either review, or from Home after a reload, into the seeded review.
   const openReview = async () => {
-    if ((await page.locator("[data-review-panel-head] [data-back]").count()) === 1) await goHome();
+    if ((await page.locator("[data-title-home]").count()) === 1) await goHome();
     await storefront.locator("[data-card-open]").click();
     // The review remembers the Files tab we were using. Switch back to Items for the per-item checks.
     await page.locator('[data-sidebar-tab="items"]').click();

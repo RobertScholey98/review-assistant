@@ -163,11 +163,20 @@ async function submit(host: Context, target: ChainAnchor | ChainN, text: string,
   const { chain, route } = result.data;
   const report = (title: string, detail: string, warning = false) => {
     refresh();
-    showNotice({ title, detail: privateProblem(detail), tone: warning ? "warning" : "info", ms: warning ? undefined : 5000 });
+    showNotice({ review: id, title, detail: privateProblem(detail), tone: warning ? "warning" : "info", ms: warning ? undefined : 5000 });
     return { chain };
   };
   if (route.kind === "clarify") return report("Clarifying your comment", "No changes requested. Reply here to confirm what should change.");
-  if (route.kind === "investigate") return report("Checking the code", "Read-only. The answer will appear in this conversation.");
+  if (route.kind === "investigate") {
+    const source = typeof target === "number" ? review.itemChains.find(c => c.n === target)?.anchor : target;
+    if (source?.kind === "section" && source.section === "needs") {
+      // The question thread already has live status. A second timed banner
+      // would outlast a quick answer and obscure the next item.
+      refresh();
+      return { chain };
+    }
+    return report("Checking the code", "Read-only. The answer will appear in this conversation.");
+  }
   if (access === "read-only") return report("Unexpected change request", "Check the pending review. No round was sent from here.", true);
   if (!intent.now) return report("Added to Requests", "Pending until you choose Send changes.");
   // Once converse succeeded, never invite a second submission even if delivery fails.

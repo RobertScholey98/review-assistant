@@ -7,7 +7,7 @@ import { BlockedHint, Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import type { ItemListing, Tally } from "../core/types";
 import type { Page } from "./ReviewWorkspace";
-import { GlobalActions, HeaderHints, PageBack, ReviewSwitcher, WindowControls } from "./navigation/Controls";
+import { GlobalActions, HeaderHints, HomeButton, PageBack, ReviewSwitcher, WindowControls } from "./navigation/Controls";
 import { backDestination, plainLabel } from "./navigation/copy";
 import { Mark } from "./Mark";
 import { itemApprovals, tallyText } from "./Meter";
@@ -18,13 +18,14 @@ import { itemApprovals, tallyText } from "./Meter";
  */
 export function TopBar({ children }: { children?: ReactNode }) {
   const { state, isMobile } = useSidebar();
+  const controls = useContext(WindowControls);
   return (
     <>
       <header className="titlebar-inset flex h-12 shrink-0 items-center gap-1.5 pl-1" data-topbar data-drag-region data-sidebar-state={isMobile ? "collapsed" : state}>
         {(state === "collapsed" || isMobile) && (
           <div className="flex shrink-0 items-center gap-2" data-window-start>
             <HeaderHints><SidebarTrigger /></HeaderHints>
-            <Mark size={20} />
+            {controls?.current ? <HomeButton compact /> : <Mark size={20} />}
           </div>
         )}
         {children ?? <ReviewSwitcher />}

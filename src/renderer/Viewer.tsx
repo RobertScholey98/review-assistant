@@ -18,7 +18,7 @@ import { ImpactButton } from "./history/Impacts";
 import type { ItemActions } from "./inspection/Block";
 import { CommitDetails } from "./inspection/CommitDetails";
 import { FileName } from "./inspection/FileName";
-import { fileCategory, modifier, tabPath } from "./inspection/identity";
+import { fileCategory, filename, modifier, tabPath } from "./inspection/identity";
 import { importShortcut } from "./navigation/keys";
 import { sourceLink } from "./sourceLink";
 import { ImportPicker } from "./inspection/Imports";
@@ -55,12 +55,12 @@ type Loaded = { readonly key: string; readonly result: { readonly ok: true; read
 /** How many diffs the panel keeps once read, so a tab the user comes back to shows at once. */
 const KEPT_DIFFS = 40;
 
-function tabLabel(state: ViewerState, paths: string[], active: boolean) {
+function tabLabel(state: ViewerState, paths: string[]) {
   if (state.kind === "shot") return `Screenshot ${state.index + 1}`;
   return (
     <span className="flex min-w-0 items-center gap-1">
       {state.pinned && <Pin className="size-3 shrink-0 text-accent" aria-label="Pinned" />}
-      <FileName path={state.path} label={tabPath(state.path, paths)} showParent={active} />
+      <FileName path={state.path} label={tabPath(state.path, paths)} />
       {state.thread !== null && <span data-tab-thread className="shrink-0">· thread {state.thread}</span>}
     </span>
   );
@@ -100,7 +100,7 @@ function OpenTabs({ tabs, state, onTabs }: { tabs: ViewerTabs; state: ViewerStat
         onValueChange={choose}
         onClose={(key) => onTabs(closeTab(tabs, tabs.open.findIndex((s) => tabKey(s) === key)))}
         tabs={tabs.open.map((s) => ({
-          value: tabKey(s), label: tabLabel(s, paths, s === state), closeLabel: `Close ${tabName(s)}`,
+          value: tabKey(s), label: tabLabel(s, paths), closeLabel: `Close ${tabName(s)}`,
           name: s.kind === "diff" ? [s.path, s.thread && `thread ${s.thread}`, s.pinned && "pinned"].filter(Boolean).join(", ") : undefined,
         }))}
       />
@@ -108,15 +108,23 @@ function OpenTabs({ tabs, state, onTabs }: { tabs: ViewerTabs; state: ViewerStat
         <SelectTrigger quiet className="ml-auto shrink-0" aria-label="Switch open tab" aria-description={`Tab ${position} of ${tabs.open.length}`} data-tab-picker={tabs.open.length}>
           <span className="text-xs tabular-nums"><span data-tab-unit>Tab </span>{position}/{tabs.open.length}</span>
         </SelectTrigger>
-        <SelectContent align="end" className="w-popover-sm">
-          {tabs.open.map(tab => (
-            <SelectItem key={tabKey(tab)} value={tabKey(tab)}>
-              {tab.kind === "diff" && tab.pinned && <Pin aria-label="Pinned" className="size-3.5 shrink-0 text-accent" />}
-              <bdi className="min-w-0 font-mono whitespace-normal wrap-anywhere">{tabName(tab)}
-                {tab.kind === "diff" && tab.thread && ` · thread ${tab.thread}`}
-              </bdi>
-            </SelectItem>
-          ))}
+        <SelectContent align="end" data-open-files>
+          {tabs.open.map(tab => {
+            const name = tab.kind === "diff" ? filename(tab.path) : tabName(tab);
+            const label = tab.kind === "diff" ? tabPath(tab.path, paths) : name;
+            const folder = label.slice(0, label.length - name.length);
+            const thread = tab.kind === "diff" && tab.thread ? " · thread " + tab.thread : "";
+            return (
+              <SelectItem key={tabKey(tab)} value={tabKey(tab)} label={name + thread} aria-label={label + thread}
+                aria-description={tab.kind === "diff" && label !== tab.path ? tab.path : undefined}>
+                {tab.kind === "diff" && tab.pinned && <Pin aria-label="Pinned" className="size-3.5 shrink-0 text-accent" />}
+                <span className="grid min-w-0 text-sm">
+                  <bdi dir="ltr" className="font-medium wrap-anywhere">{name}{thread}</bdi>
+                  {folder && <bdi dir="ltr" className="text-xs text-fg-muted wrap-anywhere">{folder}</bdi>}
+                </span>
+              </SelectItem>
+            );
+          })}
         </SelectContent>
       </Select>
     </div>

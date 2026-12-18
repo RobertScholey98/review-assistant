@@ -38,14 +38,12 @@ const SIDEBAR_WIDE: PaneLimits = { fallback: 296, min: 220, max: 440 };
 const SIDEBAR_NARROW: PaneLimits = { ...SIDEBAR_WIDE, fallback: 248 };
 
 /**
- * What the window shows. An open review keeps its page while the sidebar shows the home list, so going back to pick
- * another one doesn't throw away the one on screen. There are no URLs: the window's hash carried its token and is gone.
+ * Home and a review are separate destinations. The title switcher can jump directly between reviews.
  * `back` is the window's own history of the review's pages, oldest first, which Back steps through.
  */
 type Open = {
   kind: "review";
   id: ReviewId;
-  panel: "review" | "home";
   memory: ReviewMemory;
   route: Route;
   guide: ReturnType<typeof readGuide>;
@@ -60,7 +58,7 @@ type Nav = { kind: "home" } | Open;
 function resume(memory: ReviewMemory): Open {
   const { id, fields } = memory;
   return {
-    kind: "review", id, memory, panel: "review",
+    kind: "review", id, memory,
     guide: readGuide(fields), tab: fields.tab === "files" ? "files" : "items", route: readRoute(fields),
   };
 }
@@ -183,7 +181,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
       const top = document.querySelector<HTMLElement>("[data-page-scroll]")?.scrollTop;
       setNav((at) => {
         const same = at.kind === "review" && at.id === id;
-        const next = same ? { ...at, panel: "review" as const } : resume(memory);
+        const next = same ? at : resume(memory);
         // A return reuses the saved page, tabs and history. It must not add
         // another visit, or Back would lead straight to the blocking writer.
         if (!target) return resumeTests
@@ -209,7 +207,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
       const route = change(at.route);
       if (route === at.route && !reveal) return at;
       const guide = at.guide.peek && !route.tabs.open.length ? { ...at.guide, peek: false } : at.guide;
-      return { ...at, route, guide, ...(reveal && { panel: "review" as const, jump: undefined }) };
+      return { ...at, route, guide, ...(reveal && { jump: undefined }) };
     });
   }, [reviewId]);
   const returning = nav.kind === "review" && nav.from &&
@@ -427,11 +425,11 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   );
 
   const homePanel = (
-    <HomePanel reviews={reviews} failed={listError !== null} current={reviewId} home={nav.kind === "home"} onHome={home} onReview={openReview} onNew={() => setNewOpen(true)} />
+    <HomePanel reviews={reviews} failed={listError !== null} onReview={openReview} onNew={() => setNewOpen(true)} />
   );
   // Inspecting code borrows the guide's space without changing the user's normal sidebar choice.
   const [homeOpen, setHomeOpen] = useState(true);
-  const guide = nav.kind === "review" && nav.panel === "review" ? nav.guide : null;
+  const guide = nav.kind === "review" ? nav.guide : null;
   const autoHidden = guide && !guide.pinned && nav.kind === "review" && nav.tab === "items" && nav.route.tabs.open.length > 0;
   const sidebarVisible = !guide ? homeOpen : autoHidden ? guide.peek : guide.open;
   const setGuide = (patch: Partial<Open["guide"]>) => {
@@ -522,8 +520,6 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
               onTab={(tab) => setNav((at) => at.kind === "review" && at.id === nav.id ? { ...at, tab, guide: { ...at.guide, peek: false } } : at)}
               onBack={nav.route.back.length || nav.from ? back : null}
               sidebar={sidebar}
-              homePanel={nav.panel === "home" ? homePanel : null}
-              onHome={() => setNav({ ...nav, panel: "home" })}
               onSettle={setSettling}
               onDelete={setDeleting}
               prefs={prefs}

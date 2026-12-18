@@ -42,18 +42,8 @@
 }
 [data-viewer-tabs] [role=tab] { width: 100%; }
 [data-viewer-tabs] [data-source-name] { flex: 1; }
-/* Give the name the first line. Its optional directory can join it on the
-   left if the whole segment fits. Distinguishing paths always stay inline. */
-[data-optional-parent] {
-  flex-flow: row-reverse wrap;
-  justify-content: flex-end;
-  height: 1lh;
-  overflow: hidden;
-}
-[data-optional-parent] > bdi { order: 1; }
 [data-viewer-tabs] [data-clipped] [data-tab-close] { visibility: hidden; }
-/* Back and Forward stay the same size as the user traverses history.
-   The tab chooser always has the full path, including for duplicate names. */
+/* Back and Forward stay the same size as the user traverses history. */
 [data-viewer-tabs] [data-viewer-forward] [data-tool-caption], [data-code-destination] { display: none; }
 @container (min-width: 52rem) {
   [data-viewer-tabs] button:has([data-code-destination]) [data-tool-caption] { display: inline; width: 4em; }

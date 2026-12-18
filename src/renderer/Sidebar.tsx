@@ -1,4 +1,4 @@
-import { ChevronRight, LayoutGrid, Pin, Plus } from "lucide-react";
+import { ChevronRight, Pin, Plus } from "lucide-react";
 import { useLayoutEffect, useMemo, type ReactNode } from "react";
 import { arrowFocus } from "./arrowFocus";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -13,7 +13,6 @@ import {
   SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
-  SidebarMenuAction,
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarMenuSkeleton,
@@ -26,7 +25,7 @@ import { Truncate } from "@/components/ui/truncate";
 import type { AppUpdateState } from "../core/appUpdate";
 import type { ProjectId, ReviewId, ReviewListing } from "../core/types";
 import type { PaneLimits } from "./hooks/use-pane-width";
-import { HeaderHints } from "./navigation/Controls";
+import { HeaderHints, HomeButton } from "./navigation/Controls";
 import { plainLabel } from "./navigation/copy";
 import { Mark } from "./Mark";
 import { StatusMark } from "./status";
@@ -64,10 +63,13 @@ export function AppSidebar({
       <SidebarHeader className="-mt-2 h-12 flex-row items-center gap-2 px-1 py-0" data-drag-region data-window-start>
         <HeaderHints>
           <SidebarTrigger />
-          <Mark size={20} />
-          <span className="min-w-0 flex-1 whitespace-nowrap text-sm font-semibold" data-sidebar-title>
-            {guide ? "Guide" : "Reviews"}
-          </span>
+          {guide ? <>
+            {(isMobile || state === "expanded") && <HomeButton />}
+            <span className="flex-1" />
+          </> : <>
+            <Mark size={20} />
+            <span className="min-w-0 flex-1 whitespace-nowrap text-sm font-semibold" data-sidebar-title>Reviews</span>
+          </>}
           {guide && !isMobile && (
             <Hint label={guide.pinned ? "Unpin review guide" : "Keep the guide open while inspecting code"} side="right">
               <Button size="icon-xs" variant="ghost" aria-label="Pin review guide" aria-pressed={guide.pinned} onClick={guide.toggle} data-guide-pin>
@@ -108,9 +110,6 @@ const GROUP_CHEVRON = "-mr-1 size-4 transition-transform group-data-[panel-open]
 export function HomePanel({
   reviews,
   failed,
-  current,
-  home,
-  onHome,
   onReview,
   onNew,
 }: {
@@ -118,10 +117,6 @@ export function HomePanel({
   reviews: readonly ReviewListing[] | null;
   /** The first list didn't load; the page beside it says why. */
   failed: boolean;
-  /** The review open behind this panel, if any. */
-  current: ReviewId | null;
-  home: boolean;
-  onHome: () => void;
   onReview: (id: ReviewId) => void;
   onNew: () => void;
 }) {
@@ -133,15 +128,9 @@ export function HomePanel({
       <SidebarGroup className="pb-0">
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton isActive={home} onClick={onHome} data-home-row>
-              <LayoutGrid aria-hidden />
-              <span>All reviews</span>
+            <SidebarMenuButton onClick={onNew} data-home-row data-new-review>
+              <Plus aria-hidden /><span>New review</span>
             </SidebarMenuButton>
-            <Hint label="New review" side="right">
-              <SidebarMenuAction onClick={onNew} aria-label="New review" data-new-review>
-                <Plus aria-hidden />
-              </SidebarMenuAction>
-            </Hint>
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarGroup>
@@ -188,7 +177,7 @@ export function HomePanel({
               <SidebarGroupContent>
                 <SidebarMenu>
                   {group.reviews.map((r) => (
-                    <ReviewRow key={r.id} review={r} now={now} active={r.id === current} onOpen={() => onReview(r.id)} />
+                    <ReviewRow key={r.id} review={r} now={now} onOpen={() => onReview(r.id)} />
                   ))}
                 </SidebarMenu>
               </SidebarGroupContent>
@@ -209,7 +198,7 @@ export function HomePanel({
             <SidebarGroupContent>
               <SidebarMenu>
                 {settled.map((r) => (
-                  <ReviewRow key={r.id} review={r} now={now} active={r.id === current} onOpen={() => onReview(r.id)} />
+                  <ReviewRow key={r.id} review={r} now={now} onOpen={() => onReview(r.id)} />
                 ))}
               </SidebarMenu>
             </SidebarGroupContent>
@@ -221,11 +210,11 @@ export function HomePanel({
 }
 
 /** One line: the title, a mark when a thread of it couldn't start, and how long ago it last moved. */
-function ReviewRow({ review: r, now, active, onOpen }: { review: ReviewListing; now: number; active: boolean; onOpen: () => void }) {
+function ReviewRow({ review: r, now, onOpen }: { review: ReviewListing; now: number; onOpen: () => void }) {
   const settled = r.settledAt !== null;
   return (
     <SidebarMenuItem>
-      <SidebarMenuButton isActive={active} aria-current={active ? "page" : undefined} size="tall" tone={settled ? "quiet" : "default"} onClick={onOpen} data-review-row={r.id}>
+      <SidebarMenuButton size="tall" tone={settled ? "quiet" : "default"} onClick={onOpen} data-review-row={r.id}>
         <span className="line-clamp-2 min-w-0 flex-1 wrap-anywhere">{plainLabel(r.title)}</span>
         <span className="flex shrink-0 items-center gap-1.5 text-xs font-normal text-fg-muted tabular-nums">
           {!settled && r.threads.failed > 0 && (

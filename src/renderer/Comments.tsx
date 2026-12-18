@@ -3,12 +3,12 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/page-header";
 import type { ChainN, ItemId, ReviewView } from "../core/types";
-import { CHAIN_FILTERS, chainCounts, commentGroups, copiedLine, copyText, EMPTY_LINE, FILTER_LABEL, filterLine, GONE_LINE, type ChainFilter, type CommentGroup, type CommentRow } from "./commentsPage";
+import { CHAIN_FILTERS, chainCounts, commentGroups, copiedLine, copyText, EMPTY_LINE, FILTER_LABEL, filterLine, GONE_LINE, writerQuestions, type MessageFilter, type CommentGroup, type CommentRow } from "./commentsPage";
 import type { Api } from "./api";
 import { DismissClarification } from "./feedback/Clarification";
-import { clarificationPair, targetName } from "./feedback/conversation";
+import { clarificationPair, outcome, targetName } from "./feedback/conversation";
 import { Message } from "./feedback/Message";
-import { LearnTools, Learning } from "./learning/Learning";
+import { LibraryButton, Learning } from "./learning/Learning";
 import { FilterChips } from "./FilterChips";
 import { useBusy, useSay } from "./hooks";
 import type { Notice } from "./notice";
@@ -18,7 +18,7 @@ import type { Act } from "./Threads";
 
 /** How long Copy all reads Copied after a copy. */
 const COPIED_MS = 2000;
-const MESSAGE_FILTERS = { all: "All", open: "Open", working: "In progress", waiting: "Reply ready", approved: "Resolved" };
+const MESSAGE_FILTERS = { all: "All", questions: "Questions", open: "Open", working: "In progress", waiting: "Reply ready", approved: "Resolved" };
 
 /**
  * One chain as a row: its state, what it is about, the start of the user's first words and of the latest reply, and how
@@ -90,7 +90,8 @@ export function CommentsPage({
   review,
   api,
   refresh,
-  filter,
+  filter: selected,
+  onQuestion,
   onFilter,
   onOpen,
   returnTo,
@@ -100,8 +101,9 @@ export function CommentsPage({
   review: ReviewView;
   api?: Api;
   refresh?: () => void;
-  filter: ChainFilter;
-  onFilter: (filter: ChainFilter) => void;
+  filter: MessageFilter;
+  onQuestion: (item: ItemId, text: string) => void;
+  onFilter: (filter: MessageFilter) => void;
   /** Opens a chain on its item, or on the overview for one about the whole review. */
   onOpen: (item: ItemId | null, chain: ChainN) => void;
   /** The chain whose row takes the focus as the page comes back, as after Back from the chain it opened. */
@@ -115,15 +117,22 @@ export function CommentsPage({
   const settled = review.review.settledAt !== null;
   const privateMode = review.privateRuntime || review.ownership === "peer";
   const chains = useMemo(() => new Map([...review.chains, ...review.itemChains].map((chain) => [chain.n, chain])), [review]);
+  const filter = selected === "questions" ? "all" : selected;
+  const onlyQuestions = privateMode && selected === "questions";
+  const prompts = privateMode ? writerQuestions(review).filter(q => q.chain || !settled) : [];
+  const unasked = prompts.filter(q => !q.chain);
+  const questions = onlyQuestions ? prompts : unasked;
   const counts = chainCounts(review);
+  const totals = { ...counts, all: counts.all + unasked.length, questions: prompts.length };
   const groups: readonly CommentGroup[] = useMemo(() => {
+    if (onlyQuestions) return [];
     const groups = commentGroups(review, filter);
     if (!privateMode) return groups;
     const needsReply = (row: CommentRow) => !!chains.get(row.n)?.ask?.clarification;
     return groups.map(group => ({
       ...group, rows: [...group.rows].sort((a, b) => Number(needsReply(b)) - Number(needsReply(a))),
     })).sort((a, b) => Number(b.rows.some(needsReply)) - Number(a.rows.some(needsReply)));
-  }, [review, filter, privateMode, chains]);
+  }, [review, filter, privateMode, chains, onlyQuestions]);
   const showing = groups.reduce((sum, group) => sum + group.rows.length, 0);
 
   // The page arrives with the focus on the row it was left by, or with the focus lost, as when the overview's count that
@@ -147,9 +156,9 @@ export function CommentsPage({
     return () => clearTimeout(timer);
   }, [copied]);
 
-  const pick = (next: ChainFilter) => {
+  const pick = (next: MessageFilter) => {
     onFilter(next);
-    say(privateMode ? MESSAGE_FILTERS[next] + " · " + counts[next] + (counts[next] === 1 ? " conversation" : " conversations") : filterLine(next, counts[next]));
+    say(privateMode || next === "questions" ? MESSAGE_FILTERS[next] + " · " + totals[next] : filterLine(next, counts[next]));
   };
   const copy = () => {
     const text = copyText(review, filter);
@@ -169,24 +178,45 @@ export function CommentsPage({
   };
 
   return (
-    <div ref={page} className="grid min-w-0 gap-4" data-comments-page={filter}>
+    <div ref={page} className="grid min-w-0 gap-4" data-comments-page={selected}>
       <header className="flex min-w-0 items-start gap-4">
         <div className="min-w-0 flex-1">
-          {privateMode ? <PageHeader heading="Messages" description={review.ownership === "peer" ? "Private conversations. Preview a message to copy feedback for the author." : "Private answers and change requests, grouped by source."} /> :
+          {privateMode ? <PageHeader heading="Messages" description={review.ownership === "peer" ? "Private conversations. Preview a message to copy feedback for the author." : undefined} /> :
           <PageHeader heading="Comments" description="Every comment on this review, with what came back. Open takes you to a comment where you made it." />}
         </div>
+        {privateMode && api && <Learning api={api} review={review} refresh={refresh ?? (() => {})}>
+          <LibraryButton />
+        </Learning>}
         {!privateMode && <Button variant="ghost" size="xs" disabled={showing === 0} onClick={copy} data-comments-copy={copied ? "copied" : "ready"}>
           {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
           {copied ? "Copied" : "Copy all"}
         </Button>}
       </header>
-      {privateMode && api && <Learning api={api} review={review} refresh={refresh ?? (() => {})}>
-        <div className="flex flex-wrap gap-1"><LearnTools about={{ kind: "review" }} /></div>
-      </Learning>}
-      <FilterChips label={privateMode ? "Which conversations to show" : "Which comments to show"} labels={privateMode ? MESSAGE_FILTERS : FILTER_LABEL} counts={counts} keep={CHAIN_FILTERS} value={filter} onChange={pick} />
-      {groups.length === 0 ? (
+      {privateMode
+        ? <FilterChips label="Which conversations to show" labels={MESSAGE_FILTERS} counts={totals} keep={["all"]} value={selected} onChange={pick} />
+        : <FilterChips label="Which comments to show" labels={FILTER_LABEL} counts={counts} keep={CHAIN_FILTERS} value={filter} onChange={pick} />}
+      {filter === "all" && questions.length > 0 && <Section heading="Questions from the writer">
+        <ul className="grid min-w-0 gap-1">
+          {questions.map(({ item, title, text, chain: n }, index) => {
+            const thread = n && chains.get(n);
+            return <li key={item + ":" + index} data-comment-row={n}>
+              <button type="button" onClick={() => n ? onOpen(item, n) : onQuestion(item, text)}
+                data-writer-question={n ? undefined : item} data-comment-open={n ? "" : undefined}
+                className="flex w-full items-center gap-3 rounded-md p-2 text-left hover:bg-hover focus-visible:outline-2 focus-visible:outline-ring">
+                <span className="grid min-w-0 flex-1 gap-1">
+                  <span className="text-base font-medium wrap-anywhere"><Prose text={text} /></span>
+                  <span className="text-sm text-fg-muted wrap-anywhere"><Prose text={title} /></span>
+                </span>
+                {thread && <span className="text-xs text-fg-muted">{outcome(thread)}</span>}
+                <ArrowRight aria-hidden className="size-4 shrink-0" />
+              </button>
+            </li>;
+          })}
+        </ul>
+      </Section>}
+      {groups.length === 0 && !(filter === "all" && questions.length) ? (
         <p className="text-sm text-fg-muted" data-comments-empty>
-          {privateMode ? filter === "all" ? "Ask a question on the review or select a passage to start a conversation." : "No conversations match this filter." : EMPTY_LINE[filter]}
+          {onlyQuestions ? "No questions from the writer." : privateMode ? filter === "all" ? "Ask a question on the review or select a passage to start a conversation." : "No conversations match this filter." : EMPTY_LINE[filter]}
         </p>
       ) : (
         groups.map((group) => (
@@ -194,7 +224,9 @@ export function CommentsPage({
             <ul className="grid min-w-0 gap-2">
               {group.rows.map((row) => {
                 const chain = chains.get(row.n);
-                const message = privateMode && chain?.anchor.kind === "diff" ? { ...row, about: targetName(chain.anchor) } : row;
+                const message = privateMode && chain?.anchor.kind === "diff" ? { ...row, about: targetName(chain.anchor) }
+                  : privateMode && chain?.anchor.kind === "section" && chain.anchor.section === "needs"
+                    ? { ...row, about: "Review writer", quote: chain.anchor.quote } : row;
                 const pending = privateMode && !settled && chain ? clarificationPair(chain) : undefined;
                 return <Row key={row.n} row={message} clarification={pending?.seq} gone={group.gone} onOpen={() => onOpen(group.item, row.n)} onApprove={group.gone && !pending && !settled && row.state !== "approved" ? approve(row.n) : null}>
                   {privateMode && chain ? <>

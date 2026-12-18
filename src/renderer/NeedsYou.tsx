@@ -11,7 +11,7 @@ import { plainProse } from "../core/voice";
 import { draftKey } from "./chainPage";
 import { commentDraftsOf } from "./chainDrafts";
 import { outcome } from "./feedback/conversation";
-import { QuestionBox } from "./Chains";
+import { QuestionBox, useOpenPrompt } from "./Chains";
 import { SectionDives } from "./Dives";
 import { chainsOnQuestion, dismissedLine, isDismissed, jumpTarget, needsChip, placeAt, placeOnJump, questionAnchor, questionsOf, questionStatus, scrollBackBy, setDismissed, type ReadingPlace, type Spot } from "./needsPage";
 import { Prose } from "./page";
@@ -19,7 +19,7 @@ import { IN_FILE_ROWS, plainHeading, sectionAttr } from "./sections";
 import { STATUS, Tag } from "./status";
 
 /** What the `Q` key reaches Needs you through: a jump to the first question no chain answers, true when the item asks one. */
-export type NeedsHandle = { readonly jump: () => boolean };
+export type NeedsHandle = { readonly jump: (question?: string) => boolean };
 
 /** How far below the scroller's top the reading line sits, as the outline's line does, and the room a jump leaves over a question. */
 const LINE = 16;
@@ -104,7 +104,7 @@ function findSteps(page: Element, back: Return): HTMLElement[] {
 }
 
 /** A question the page is about to take the user to once it draws it, and how it brings the question into view. */
-type Going = { readonly i: number; readonly scroll: "top" | "nearest" };
+type Going = { readonly i: number; readonly prompt?: string; readonly scroll: "top" | "nearest" };
 
 /**
  * Needs you on an item's page: the card of the author's questions, with a box under each and the line that says what
@@ -140,6 +140,7 @@ export function NeedsYou({
   const settled = review.review.settledAt !== null;
   const c = item.content;
   const questions = questionsOf(item);
+  const openPrompt = useOpenPrompt();
   const texts = questions.map((q) => q.text);
   const dismissed = isDismissed(reviewId, item.id, texts);
   const [, redraw] = useReducer((n: number) => n + 1, 0);
@@ -163,11 +164,11 @@ export function NeedsYou({
   };
   useEffect(() => unflash, []);
 
-  const goTo = (scroll: Going["scroll"]) => {
-    const target = jumpTarget(questions);
+  const goTo = (scroll: Going["scroll"], text?: string) => {
+    const target = text === undefined ? jumpTarget(questions) : questions.find(q => q.text === text) ?? null;
     if (target === null) return false;
     setDismissed(reviewId, item.id, null);
-    going.current = { i: target.i, scroll, item: item.id };
+    going.current = { i: target.i, scroll, item: item.id, prompt: text };
     redraw();
     return true;
   };
@@ -201,11 +202,11 @@ export function NeedsYou({
     return { ...place, els: found, scroller, focus: held };
   };
 
-  const jump = (): boolean => {
+  const jump = (text?: string): boolean => {
     if (questions.length === 0) return false;
     const scroller = scrollerOf();
     if (scroller !== null) keepPlace(scroller);
-    return goTo("top");
+    return goTo("top", text);
   };
   useImperativeHandle(needs, () => ({ jump }));
 
@@ -240,7 +241,7 @@ export function NeedsYou({
       const scroller = scrollerOf();
       if (section != null && li != null && scroller !== null) {
         going.current = null;
-        (li.querySelector<HTMLElement>("[data-chain-words]") ?? section.querySelector<HTMLElement>("[data-section-heading]"))?.focus({ preventScroll: true });
+        (li.querySelector<HTMLElement>("[data-chain-words]") ?? li.querySelector<HTMLElement>("[data-question-show]") ?? section.querySelector<HTMLElement>("[data-section-heading]"))?.focus({ preventScroll: true });
         // The whole card when it fits in the view, so its heading and the x stay in sight, or else the question.
         const view = scroller.getBoundingClientRect();
         const into = to.scroll === "top" && section.getBoundingClientRect().height + ROOM * 2 <= view.height ? section : li;
@@ -253,6 +254,7 @@ export function NeedsYou({
         unflash();
         li.classList.add("landed-flash");
         flash.current = { li, timer: window.setTimeout(unflash, FLASH_MS) };
+        if (to.prompt) openPrompt?.(to.prompt);
       }
     }
     if (focusShow.current) {
@@ -318,8 +320,8 @@ export function NeedsYou({
   if (c.open.length > 0 || item.dives.some((dive) => dive.section === "needs")) {
     const heading = sectionHeading("needs", c.sections);
     const icon = <MessageCircleQuestion aria-hidden className="size-4 shrink-0 text-accent" />;
+    const drafts = commentDraftsOf(reviewId);
     if (dismissed) {
-      const drafts = commentDraftsOf(reviewId);
       const kept = texts.some((q) => (drafts.get(draftKey(questionAnchor(item.id, q))) ?? "").trim() !== "");
       needsCard = (
         <section ref={card} className="grid min-w-0 gap-3 rounded-lg px-5 py-3 accent-wash ring-1 ring-accent" {...sectionAttr("needs")} data-needs="dismissed">
@@ -360,17 +362,27 @@ export function NeedsYou({
             {questions.map((q) => {
               const asked = `${item.id}-question-${q.i}`;
               const chains = chainsOnQuestion(item, q.text);
-              const line = q.latest === null ? null : !review.privateRuntime ? questionStatus(q.latest, settled) : {
-                text: q.latest.ask?.problem ?? outcome(q.latest),
-                trouble: !!q.latest.ask?.problem || questionStatus(q.latest, settled).trouble,
-              };
+              const line = q.latest === null ? null : questionStatus(q.latest, settled);
+              const hasDraft = drafts.get(draftKey(questionAnchor(item.id, q.text)))?.trim();
               return (
                 <li key={q.i} className="grid min-w-0 gap-2 rounded-md outline-offset-4" data-question={q.i} data-replied={q.latest === null ? undefined : chains.length}>
                   <p id={asked} className="max-w-measure min-w-0 text-lg/relaxed font-medium wrap-anywhere">
                     <Prose text={q.text} />
                   </p>
                   <div className="grid min-w-0 gap-2" data-no-dive>
-                    {line !== null && q.latest !== null && (
+                    {openPrompt ? <>
+                      {!q.latest && !settled && <Button variant="outline" size="choice" className="w-fit" aria-haspopup="dialog"
+                        data-question-show="new" aria-describedby={asked} onClick={() => openPrompt(q.text)}>
+                        <MessageCircleQuestion aria-hidden />{hasDraft ? "Continue draft" : "Reply or ask for help"}
+                      </Button>}
+                      {chains.toReversed().map(chain =>
+                        <Button key={chain.n} variant="outline" size="choice" className="max-w-full"
+                          aria-haspopup="dialog" data-question-show={chain.n} onClick={() => onChain(chain.n)}>
+                          <MessageCircleQuestion aria-hidden />{chain === q.latest ? "Open conversation" : "Earlier conversation"}
+                          <Truncate className="text-xs text-fg-muted">{outcome(chain)}</Truncate>
+                        </Button>
+                      )}
+                    </> : line !== null && q.latest !== null && (
                       <p className="flex min-w-0 items-start gap-1.5 text-xs text-fg-muted" data-question-status={q.latest.n} data-question-trouble={line.trouble || undefined}>
                         {line.trouble ? <TriangleAlert aria-hidden className="mt-0.5 size-3 shrink-0 text-warning" /> : <Check aria-hidden className="mt-0.5 size-3 shrink-0 text-accent" />}
                         <span className="min-w-0 wrap-anywhere">
@@ -389,7 +401,7 @@ export function NeedsYou({
                         </span>
                       </p>
                     )}
-                    {!settled && <QuestionBox item={item.id} question={q.text} describedBy={asked} onLeave={leaveBox} />}
+                    {!settled && !openPrompt && <QuestionBox item={item.id} question={q.text} describedBy={asked} onLeave={leaveBox} />}
                   </div>
                 </li>
               );

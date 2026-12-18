@@ -1,4 +1,4 @@
-import { DIVE_QUOTE_MAX, type ReviewId } from "../../core/types";
+import { DIVE_QUOTE_MAX, type ItemId, type ReviewId } from "../../core/types";
 import type { LearnAction, LearnN, LearnQuestion, LearnQuote, LearnRevision, LearnView, PassageId } from "../../core/learning/types";
 import type { ReviewMemory } from "../navigation/storage";
 import { targetName } from "../feedback/conversation";
@@ -9,6 +9,22 @@ export const activeQuestion = (q: LearnQuestion) => ["waiting", "working", "bloc
 export const questionTitle = (q: LearnQuestion) => q.kind === "rebuild" ? "Rebuild from current code" :
   q.text || q.quotes.find((quote) => quote.comment)?.comment || "General explanation";
 export const learnTitle = (doc: LearnView) => doc.current?.document.title || (doc.questions[0] ? questionTitle(doc.questions[0]) : doc.source.origin.excerpt || targetName(doc.source.about));
+
+/** Opening Learn can create an empty record before a single question is
+ * asked. Those records must never hide a real question, answer or draft. */
+export function itemExplanation(docs: readonly LearnView[], item: ItemId, draftFor: (n: LearnN) => Draft) {
+  const own = docs.filter(({ source }) => source.about.kind === "item" && source.about.item === item);
+  const latest = own.toSorted((a, b) => (b.questions.at(-1)?.at ?? b.createdAt).localeCompare(a.questions.at(-1)?.at ?? a.createdAt) || b.n - a.n);
+  return latest.find(doc => {
+    if (doc.questions.length || doc.current) return true;
+    const draft = draftFor(doc.n);
+    return !!draft.text.trim() || draft.quotes.length > 0;
+  }) ?? latest[0];
+}
+
+export function explanationSubject(doc: LearnView) {
+  return doc.questions.findLast(q => q.kind === "ask" && q.text.trim())?.text || learnTitle(doc);
+}
 
 export function matches(doc: LearnView, query: string, itemTitle = "", draft?: Draft) {
   const words = [itemTitle, targetName(doc.source.about), doc.source.origin.excerpt, doc.source.origin.tip, learnTitle(doc),

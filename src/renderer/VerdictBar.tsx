@@ -11,7 +11,6 @@ import { plainLabel } from "./navigation/copy";
 import { NoteDialog } from "./feedback/Promotion";
 import type { Context as NoteHost } from "./feedback/conversation";
 import { useBusy } from "./hooks";
-import { learnHint } from "./learning/model";
 import { ReminderBar } from "./Reminder";
 import { useReading } from "./readingState";
 import type { Act } from "./Threads";
@@ -96,7 +95,7 @@ export function VerdictBar({ review, noteHost, item, itemError, onRetry, act, on
             <Action text="Note" label="Private note" disabled={!ready} data-item-note onClick={() => setDraft(note ?? "")} pressed={!!note}><StickyNote /></Action>
             {!settled && <>
               <Action text="Learn" label={privateTools ? "Learn about this item or a selection" : "Learn from a selection"}
-                hint={review.privateRuntime ? learnHint : undefined} shortcut="D" onClick={onLearn} data-learn-new><GraduationCap /></Action>
+                hint={review.privateRuntime ? "Open the item’s private explanation. A new explanation starts a read-only session for suggestions." : undefined} shortcut="D" onClick={onLearn} data-learn-new><GraduationCap /></Action>
               <Action text="Comment" label="Comment" shortcut="C" onClick={onComment}><MessageSquare /></Action>
             </>}
           </div>

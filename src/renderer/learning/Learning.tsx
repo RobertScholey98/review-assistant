@@ -11,7 +11,7 @@ import type { ChainAnchor, ItemId, ReviewId, ReviewView, SectionId } from "../..
 import type { Api } from "../api";
 import { LearnIntegration } from "./integration";
 import { privateProblem, seenIn, targetName } from "../feedback/conversation";
-import { activeQuestion, learnHint, learnMemory, learnStatus, learnTitle, matches, readDraft } from "./model";
+import { activeQuestion, explanationSubject, itemExplanation, learnHint, learnMemory, learnStatus, learnTitle, matches, readDraft } from "./model";
 import { Document } from "./Document";
 
 export { LearnIntegration } from "./integration";
@@ -38,6 +38,12 @@ export function useLearning(props: Props, initial?: LearnN, dismiss?: () => void
     if (start) void start.then((r) => { if (r.ok) refresh(); });
     setActive({ target, question, serial: ++serial.current, start });
   };
+  const { memory } = useContext(LearnIntegration);
+  const resumeItem = (id: ItemId) => {
+    const store = learnMemory(review.review.id, memory);
+    const previous = itemExplanation(review.learning ?? [], id, n => readDraft(store.load("draft", n)));
+    open(previous?.n ?? { about: { kind: "item", item: id }, seen: seenIn(review) });
+  };
   const tools = review.privateRuntime || review.ownership === "peer" ? { review, item, open } : null;
   const close = () => { setActive(undefined); search(""); dismiss?.(); };
   const dialog = tools && active && (
@@ -47,6 +53,9 @@ export function useLearning(props: Props, initial?: LearnN, dismiss?: () => void
         data-learn-dialog data-no-dive>
         <DialogHeader heading={active.target === "library" ? "Learning library" : "Learn"}>
           {active.target !== "library" && <span className="text-xs text-fg-muted">Private · Read-only</span>}
+          {item && typeof active.target === "number" && !review.review.settledAt &&
+            <Hint side="bottom" label={learnHint}><Button size="xs" variant="ghost" data-new-explanation
+              onClick={() => open({ about: { kind: "item", item }, seen: seenIn(review) })}>New explanation</Button></Hint>}
           {active.target !== "library" && <Button size="xs" variant="ghost" onClick={() => open("library")} data-learn-library><Library />Library</Button>}
         </DialogHeader>
         <DialogDescription className="sr-only">Private explanations for this review. You can close this window while an answer is being written.</DialogDescription>
@@ -55,7 +64,7 @@ export function useLearning(props: Props, initial?: LearnN, dismiss?: () => void
       </DialogContent>
     </Dialog>
   );
-  return { tools, dialog };
+  return { tools, dialog, resumeItem };
 }
 
 export function Learning({ children, ...props }: Props & { children: ReactNode }) {
@@ -110,14 +119,18 @@ export function SourceLinks({ section }: { section?: SectionId }) {
       pending: doc.questions.some(activeQuestion) || doc.suggestions.kind === "working",
     };
   });
-  const grouped = links.length > 2;
+  // A suggestions-only record is still reachable through Learn and the
+  // library. It isn't a conversation to display above the item.
+  const visible = links.filter(link => section || link.doc.current || link.doc.questions.length || link.draft);
+  if (!visible.length) return null;
+  const grouped = visible.length > 2;
   // Keep the same keyed opener mounted while the sheet is open, even if
   // an answer finishes or the draft is submitted before focus returns.
   const collapsed = grouped && !expanded;
-  const resume = collapsed ? links.find(link => link.doc.n === selected)
-    ?? links.findLast(link => link.draft || link.pending) : undefined;
-  const drafts = links.filter(link => link.draft).length;
-  const pending = links.filter(link => link.pending).length;
+  const resume = collapsed ? visible.find(link => link.doc.n === selected)
+    ?? visible.findLast(link => link.draft || link.pending) : undefined;
+  const drafts = visible.filter(link => link.draft).length;
+  const pending = visible.filter(link => link.pending).length;
   return (
     <div className="flex w-full min-w-0 flex-wrap gap-0.5" data-no-dive>
       {grouped && <Button variant="ghost" size="choice" className="w-fit max-w-full"
@@ -125,18 +138,18 @@ export function SourceLinks({ section }: { section?: SectionId }) {
         onClick={() => setExpanded(!expanded)}>
         <ChevronRight aria-hidden className={expanded ? "rotate-90" : undefined} />
         <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-fg-muted">
-          <span>{links.length} explanations</span>
+          <span>{visible.length} explanations</span>
           {drafts > (resume?.draft && !resume.pending ? 1 : 0) && <span className="text-xs">{drafts} {drafts === 1 ? "draft" : "drafts"}</span>}
           {pending > (resume?.pending ? 1 : 0) && <span className="text-xs">{pending} pending</span>}
         </span>
       </Button>}
-      {links.map(link => {
+      {visible.map(link => {
         if (collapsed && link !== resume) return null;
         const { doc, status } = link;
         return <Button key={doc.n} size="choice" variant="ghost" aria-haspopup="dialog" data-learn-source={doc.n}
           className={collapsed ? "min-w-0 flex-1 basis-picker" : undefined}
           onClick={() => { select(doc.n); tools.open(doc.n); }}>
-          <BookOpen aria-hidden /><Truncate className={collapsed ? undefined : "flex-1"}>{learnTitle(doc)}</Truncate>
+          <BookOpen aria-hidden /><Truncate className={collapsed ? undefined : "flex-1"}>{explanationSubject(doc)}</Truncate>
           <span className="text-xs text-fg-muted">{status}</span>
         </Button>;
       })}

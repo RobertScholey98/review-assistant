@@ -1,9 +1,11 @@
 import type { LearnN } from "../../core/learning/types";
-import type { ChainN, ItemId, ReviewView } from "../../core/types";
+import type { ChainN, ChainView, ItemId, ReviewView } from "../../core/types";
 import type { WorkTarget } from "../../core/verification/types";
 import type { Page } from "../ReviewWorkspace";
 import { commentLabel } from "../progress/work";
 import { plainLabel, privateLabel } from "./copy";
+import { exactQuestions } from "../feedback/conversation";
+import { replyRequests } from "../feedback/evidence";
 import { returnedWork } from "./handback";
 import { overview, record, strings } from "./state";
 
@@ -21,13 +23,24 @@ export type Target = {
   /** Back from inspecting another review's writer reopens the interrupted test suite. */
   returnToTests?: boolean;
 };
-export type Fact = { key: string; kind: Kind; title: string; detail: string; target: Target; origin?: string; comment?: string };
+export type Fact = { key: string; kind: Kind; title: string; detail: string; target: Target; origin?: string; comment?: string; question?: string };
 export type Group = Omit<Fact, "key"> & { keys: string[]; choices?: Fact[] };
 
 const labels: Record<Kind, string> = {
   question: "questions", failure: "problems starting work", reply: "replies waiting", fix: "proposed fixes",
   changed: "changes to reassess", request: "requests", test: "test updates", assignment: "assignment updates",
 };
+
+/** A reply is recognisable by what was asked. A Needs you response can
+ * be as short as “I don’t know”, so keep the original prompt in that case. */
+function replyQuestion(review: ReviewView, chain: Pick<ChainView, "n" | "anchor" | "entries"> & Partial<Pick<ChainView, "ask">>, seq: number) {
+  const reply = chain.entries.find(e => e.seq === seq);
+  if (reply?.kind !== "reply") return;
+  const prompts = reply.by.kind === "ask" ? exactQuestions(reply, chain) : replyRequests(review, chain.n, reply);
+  if (prompts.length === 1 && prompts[0]?.seq !== chain.entries[0]?.seq) return privateLabel(prompts[0]!.text);
+  if (chain.anchor.kind === "section" && chain.anchor.section === "needs") return privateLabel(chain.anchor.quote);
+  if (prompts.length === 1) return privateLabel(prompts[0]!.text);
+}
 
 /** Only event identities are persisted. Text and destinations come from the current review. */
 export function statusFacts(review: ReviewView): Fact[] {
@@ -107,7 +120,8 @@ export function statusFacts(review: ReviewView): Fact[] {
     if (returnedSeq && latest?.kind === "reply" && latest.seq > returnedSeq) {
       facts.push({
         key: JSON.stringify(["reply", chain.n, latest.seq, latest.at]), kind: "reply", title: "Reply waiting",
-        origin: context, detail: label(latest.text.slice(0, 200)), target: conversation(chain.n, latest.seq),
+        origin: context, question: review.privateRuntime ? replyQuestion(review, chain, latest.seq) : undefined,
+        detail: label(latest.text.slice(0, 200)), target: conversation(chain.n, latest.seq),
       });
     }
     facts.push({
@@ -117,6 +131,7 @@ export function statusFacts(review: ReviewView): Fact[] {
       // Name the original request. The destination still points at its reply.
       ...(returned?.kind === "fix" && { comment: commentLabel(returned.request) }),
       ...(preview && { origin: context }), detail: preview || context,
+      ...(kind === "reply" && seq && { question: replyQuestion(review, chain, seq) }),
       target: conversation(chain.n, seq),
     });
   }
@@ -174,7 +189,7 @@ export function groupedFacts(facts: Fact[], dismissed: unknown): Group[] {
     if (rows.length === 1) return [{ ...first, keys }];
     const title = rows.length + " " + (kind === "fix" && rows.every(r => r.target.chain) ? "fixes to review" : labels[kind]);
     if (kind === "reply" && !facts.some(f => f.kind === "fix" || f.kind === "question")) {
-      return [{ kind, title, keys, detail: "Open waiting conversations", target: { page: { kind: "comments", filter: "waiting" } } }];
+      return [{ kind, title, keys, detail: rows.map(row => row.question || row.origin || row.detail).join(" · "), target: { page: { kind: "comments", filter: "waiting" } } }];
     }
     // One batch, one notification. A shared destination opens directly. Otherwise
     // let the reviewer choose the exact task without searching the whole Status page.

@@ -784,6 +784,7 @@ export class Reviews {
         id: row.id,
         decisionToken: expected,
         ...(reviewCheck && { reviewCheck }),
+        ...(this.privateRuntime && content.open.length > 0 && { writerQuestions: content.open }),
         chapter: content.chapter,
         title: content.title,
         visible: content.visible,

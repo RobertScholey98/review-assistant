@@ -3,6 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useId, useImperative
 import { Button } from "@/components/ui/button";
 import { SubmitKey } from "@/components/ui/kbd";
 import { Spinner } from "@/components/ui/spinner";
+import { Dialog, DialogContent, DialogDescription, DialogHeader } from "@/components/ui/dialog";
 import { OverlayPanel } from "@/components/ui/popover";
 import { Textarea } from "@/components/ui/textarea";
 import { Hint } from "@/components/ui/tooltip";
@@ -74,8 +75,9 @@ import {
 } from "./chainPage";
 import { FromDiff, inView, LineIcon, NO_WORDS, OpenInT3, paint, placeUnder, SectionDives, TONE, useCaret, useLeft, useSeconds, where, type Place } from "./Dives";
 import { quoteLine, type PhaseLine } from "./divePage";
-import { questionAnchor } from "./needsPage";
+import { chainsOnQuestion, opensQuestion, questionAnchor } from "./needsPage";
 import { useSay } from "./hooks";
+import { LearnIntegration } from "./learning/integration";
 import { AnswerMarkdown } from "./feedback/AnswerReferences";
 import { failedTitle, NEWS_MS, type Notice } from "./notice";
 import { PageSection, Prose, Section } from "./page";
@@ -106,6 +108,7 @@ ${text}` });
 /** What the page's parts ask of the chain layer. */
 type Submission = Press | CommentIntent;
 type Chains = {
+  readonly openPrompt?: (question: string) => void;
   readonly returned: ReturnType<typeof returnedWork>;
   readonly host: ChainHost;
   /** True on a settled review, whose chains are read and take nothing. */
@@ -143,6 +146,10 @@ type Chains = {
 };
 
 const ChainContext = createContext<Chains | null>(null);
+
+export function useOpenPrompt() {
+  return useContext(ChainContext)?.openPrompt;
+}
 
 /** What a page that draws chains hands the actions they share: the review, how to act on it, what a screen reader is told, and how the page lays chains out now. */
 type ChainHost = {
@@ -1008,19 +1015,94 @@ function ChainQuote({ anchor, excerpt }: { anchor: ChainAnchor; excerpt?: string
   );
 }
 
-/** A chain's entries in its card, oldest first and on their two sides, with what it quotes in the first. */
-function ChainWords({ chain }: { chain: ChainView }) {
+/** Authored questions precede the exchange. Other selections are context on the first message. */
+function ChainWords({ chain, question }: { chain?: ChainView; question?: string }) {
   return (
     <>
       <ol role="log" aria-label="The comment so far" className="grid min-w-0 gap-3" data-chain-log>
-        {chain.entries.map((entry, i) => (
+        {question && <li className="grid min-w-0 gap-1" data-opening-question>
+          <span className="text-xs font-medium text-fg-muted">Review writer</span>
+          <p className="text-base/relaxed font-medium wrap-anywhere"><Prose text={question} /></p>
+        </li>}
+        {chain?.entries.map((entry, i) => (
           <li key={entry.seq} className="min-w-0">
-            <Entry chain={chain} entry={entry} note={noteOf(chain, entry)} quote={i === 0 ? <ChainQuote anchor={chain.anchor} excerpt={chain.origin?.excerpt} /> : null} />
+            <Entry chain={chain} entry={entry} note={noteOf(chain, entry)} quote={!question && i === 0 ? <ChainQuote anchor={chain.anchor} excerpt={chain.origin?.excerpt} /> : null} />
           </li>
         ))}
       </ol>
-      <AlsoChanged chain={chain} />
+      {chain && <AlsoChanged chain={chain} />}
     </>
+  );
+}
+
+/** Long answers belong in a reading-width thread. Keep one reply field
+ * mounted below the transcript, even as a question goes from pending to answered. */
+function QuestionThread({ item, prompt, chain, close }: { item: ItemView; prompt: string; chain?: ChainView; close: () => void }) {
+  const chains = useContext(ChainContext);
+  const log = useRef<HTMLDivElement>(null);
+  const bottom = useRef(true);
+  const integration = useContext(LearnIntegration);
+  const latest = chain?.entries.at(-1);
+  const anchor = questionAnchor(item.id, prompt);
+  const draft: DraftFor = chain ? { kind: "chain", n: chain.n } : anchor;
+  const key = draftKey(draft);
+  const draw = chains?.settled === false ? chains.draw : null;
+  useEffect(() => draw?.(key), [draw, key]);
+  useLayoutEffect(() => {
+    const pane = log.current;
+    if (!pane || !chain || !latest || !bottom.current) return;
+    const entry = pane.querySelector<HTMLElement>(`[data-chain-seq="${chain.n}-${latest.seq}"]`);
+    if (!entry) return;
+    // Show the beginning of a long answer. Reading earlier messages wins
+    // over automatically following a response that arrives in the background.
+    const offset = entry.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop;
+    const end = pane.scrollHeight - pane.clientHeight;
+    const previous = entry.closest("li")?.previousElementSibling;
+    const previousTop = previous && previous.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop;
+    // Prefer the complete question above a slightly cropped bubble.
+    const start = previousTop != null && previousTop < end && end - previousTop < 32 ? previousTop : offset;
+    pane.scrollTop = Math.max(0, Math.min(start - 12, end));
+  }, [latest?.seq, chain?.n]);
+  if (!chains) return null;
+  return (
+    <Dialog open onOpenChange={open => { if (!open) close(); }}>
+      <DialogContent data-question-thread={chain?.n ?? "new"} data-chain-card={chain?.n} data-no-dive
+        initialFocus={() => log.current?.parentElement?.querySelector<HTMLElement>("[data-chain-words]") ?? log.current ?? true}>
+        <DialogHeader heading="Conversation" />
+        <DialogDescription className="sr-only">Conversation about {item.content.title}</DialogDescription>
+        <div className="grid shrink-0 gap-1 px-5 py-2">
+          <Truncate className="text-sm font-medium">{item.content.title}</Truncate>
+          {chain && <ChainHead chain={chain} heading={null} />}
+        </div>
+        <LearnIntegration.Provider value={{
+          ...integration,
+          onFile: integration.onFile && ((path, line, revision, from) => {
+            integration.onFile?.(path, line, revision, from);
+            close();
+          }),
+        }}>
+          <div ref={log} tabIndex={0} data-question-log className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-card px-5 py-4"
+            onScroll={e => {
+              const pane = e.currentTarget;
+              bottom.current = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 32;
+            }}>
+            <ChainWords chain={chain} question={prompt} />
+            {chain && <RoundLine chain={chain} />}
+            {chain && <AskLine chain={chain} />}
+          </div>
+        </LearnIntegration.Provider>
+        {!chains.settled && <div className="max-h-1/2 shrink-0 overflow-y-auto p-3">
+          <WordsBox draft={draft} label="Reply in this conversation"
+            placeholder={chain ? "Ask a follow-up or request a change…" : "Reply or ask for help with this question…"}
+            confirm={async (text, as) => {
+              bottom.current = true;
+              const refusal = await (chain ? chains.add(chain.n, text, as) : chains.start(anchor, text, as));
+              if (refusal && !chains.drawn(key)) chains.showNotice(refusedNotice(refusal, text));
+              return refusal;
+            }} />
+        </div>}
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -1774,11 +1856,20 @@ export function ChainLayer({
   goneNow.current = new Set(gone);
   const frame = useRef<HTMLDivElement>(null);
   const settled = review.review.settledAt !== null;
-  const marked = item.chains.flatMap((chain) => (aboutWhole(chain.anchor) ? [] : [{ chain, about: chain.anchor }]));
+  const privateRail = !!review.privateRuntime || review.ownership === "peer";
+  // A writer prompt has no chain number until the first message is accepted.
+  // Opening or closing an untouched prompt never creates a pending request.
+  const [questionId, openQuestion] = useState<string | ChainN | null>(null);
+  const question = typeof questionId === "string" ? chainsOnQuestion(item, questionId).at(-1)
+    : item.chains.find(chain => chain.n === questionId);
+  const origin = question?.anchor;
+  const prompt = item.content.open.find(text => typeof questionId === "string" ? text === questionId
+    : origin?.kind === "section" && questionAnchor(item.id, text).quote === origin.quote);
+  const inQuestions = (chain: ChainView) => privateRail && opensQuestion(chain.anchor, item);
+  const marked = item.chains.flatMap((chain) => (aboutWhole(chain.anchor) || inQuestions(chain) ? [] : [{ chain, about: chain.anchor }]));
   const [box, setBox] = useState<Box | null>(null);
   const [card, setCard] = useState<ChainN | null>(null);
   const [selected, selectDiscussion] = useState<ChainN | null>(null);
-  const privateRail = !!review.privateRuntime || review.ownership === "peer";
   const lead = privateRail ? leadDiscussion(marked.map(({ chain }) => chain), selected) : undefined;
   /** The card over the content opened to be read, which takes the focus itself and leaves the caret out of its box. */
   const [reading, setReading] = useState<ChainN | null>(null);
@@ -1877,6 +1968,7 @@ export function ChainLayer({
   const shared = chainActions(host);
   const chains: Chains = {
     ...shared,
+    openPrompt: privateRail ? openQuestion : undefined,
     approve: async (n) => {
       const now = state.current;
       // A card in the margin folds to its marker once its chain is approved, so the marker takes the focus.
@@ -1956,6 +2048,10 @@ export function ChainLayer({
     const onSelection = now.marked.find(({ chain }) => chain.n === n)?.chain;
     setBox(null);
     paint("comment", null);
+    if (privateRail && item.chains.some(chain => chain.n === n && inQuestions(chain))) {
+      openQuestion(n);
+      return;
+    }
     if (privateRail && onSelection) {
       selectDiscussion(n);
       if (!foldsInMargin(onSelection)) setCard(null);
@@ -1970,7 +2066,7 @@ export function ChainLayer({
 
   // A reply that lands is news, and a notice says so of the replies out of sight. The chains about the whole review show
   // only on the overview, so a reply on one is news here too, and its notice's Show goes there.
-  const shownHere = (chain: ChainView) => chain.n === state.current.card || (aboutWhole(chain.anchor) && inView(frame.current?.querySelector(commentsCardOf(chain.n))));
+  const shownHere = (chain: ChainView) => chain.n === question?.n || chain.n === state.current.card || (aboutWhole(chain.anchor) && inView(frame.current?.querySelector(commentsCardOf(chain.n))));
   useReplyNews(item.chains, shownHere, () => state.current.layout, say, showNotice, onShow);
   useReplyNews(review.chains, () => false, () => "markers", say, showNotice, onShowWhole);
 
@@ -2056,7 +2152,7 @@ export function ChainLayer({
     if (asked === null || measured.current === null || !samePlaced(placed, measured.current)) return;
     const chain = item.chains.find((other) => other.n === asked);
     onAsked();
-    if (chain !== undefined && (aboutWhole(chain.anchor) || placed.spots.has(chain.n))) show(chain.n);
+    if (chain !== undefined && (aboutWhole(chain.anchor) || inQuestions(chain) || placed.spots.has(chain.n))) show(chain.n);
   }, [asked, item, placed]);
   // A card on its way into view takes the focus once it is drawn and placed. One the page no longer draws there is let go.
   useLayoutEffect(() => {
@@ -2126,6 +2222,7 @@ export function ChainLayer({
               </div>
             );
           })}
+        {prompt && <QuestionThread item={item} prompt={prompt} chain={question} close={() => openQuestion(null)} />}
         <MarginDialogs>
           {layout === "margin" && marked.length > 0 && (
             <ul aria-label="Comments beside the item" className="absolute inset-y-0 w-margin" style={{ left: `calc(100% + ${MARGIN_INSET}px)` }} data-no-dive data-chain-margin>

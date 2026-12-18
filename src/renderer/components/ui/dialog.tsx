@@ -55,7 +55,7 @@ function DialogContent({ className, children, size = "page", ...props }: DialogP
   const mount = React.useContext(WritingPanel)
   const parent = React.useContext(ParentDialog)
   const writing = !!mount && parent !== "centre" && (
-    "data-learn-dialog" in props || "data-private-note" in props || "data-reminder-form" in props ||
+    "data-question-thread" in props || "data-learn-dialog" in props || "data-private-note" in props || "data-reminder-form" in props ||
     "data-feedback-preview" in props || "data-proposal" in props || "data-reading-feedback" in props
   )
   const sheet = writing || "data-review-status" in props || "data-verify" in props
@@ -87,7 +87,7 @@ function DialogContent({ className, children, size = "page", ...props }: DialogP
         {...props}
       >
         <ParentDialog.Provider value={sheet ? "sheet" : "centre"}>{children}</ParentDialog.Provider>
-        {writing && !parent && <WritingTrack mount={mount} learn={"data-learn-dialog" in props} />}
+        {writing && !parent && <WritingTrack mount={mount} learn={"data-learn-dialog" in props || "data-question-thread" in props} />}
       </DialogPrimitive.Popup>
     </DialogPrimitive.Portal>
   )

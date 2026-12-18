@@ -1565,7 +1565,7 @@ function commitSecond(w, pr) {
 /** Opens the second review from the list of reviews, as the user would, on its overview: from the Settled group once it is settled. */
 async function openSecond(w, settled = false) {
   const { id } = secondReview(w);
-  await w.page.locator("[data-back]").click();
+  await w.page.locator("[data-title-home]").click();
   await w.page.locator("[data-home-row]").waitFor();
   const row = w.page.locator(`${settled ? "[data-settled-group] " : ""}[data-review-row="${id}"]`);
   await until(
@@ -1698,8 +1698,7 @@ async function prLightNarrow(w) {
 async function openTiming(w) {
   const samples = [];
   for (let i = 0; i < 10; i += 1) {
-    await w.page.locator("[data-back]").click();
-    await w.page.locator("[data-home-row]").click();
+    await w.page.locator("[data-title-home]").click();
     const card = w.page.locator(`[data-review-card="${w.review}"] [data-card-open]`);
     await card.waitFor();
     await w.page.evaluate(() => {

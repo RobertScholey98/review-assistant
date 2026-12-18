@@ -117,8 +117,7 @@ export async function commentSteps({ app, page, t3, seed, env, shot, say, at, sa
     t3.finish(thread);
   };
   const goHome = async () => {
-    await page.locator("[data-review-panel-head] [data-back]").click();
-    await page.locator("[data-home-row]").click();
+    await page.locator("[data-title-home]").click();
     await page.locator("[data-home]").waitFor();
   };
   const goOverview = async () => {

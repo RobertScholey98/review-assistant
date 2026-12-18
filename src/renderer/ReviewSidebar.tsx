@@ -1,4 +1,4 @@
-import { ArrowRight, Bookmark, Eye, StickyNote, Folders, ChevronRight, LayoutDashboard, ListOrdered, MessagesSquare, RefreshCw, TriangleAlert } from "lucide-react";
+import { ArrowRight, Bookmark, Eye, StickyNote, ChevronRight, LayoutDashboard, ListOrdered, MessagesSquare, RefreshCw, TriangleAlert } from "lucide-react";
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { cn } from "cn";
 import { arrowFocus } from "./arrowFocus";
@@ -230,7 +230,6 @@ export function ReviewPanel({
   onTreeFilter,
   file,
   onFile,
-  onHome,
   onOverview,
   onComments,
   onRevisit,
@@ -258,7 +257,6 @@ export function ReviewPanel({
   /** The file whose diff the panel shows from the tree. */
   file: string | null;
   onFile: (path: string | null) => void;
-  onHome: () => void;
   onOverview: () => void;
   onComments: () => void;
   onRevisit: () => void;
@@ -335,13 +333,6 @@ export function ReviewPanel({
     <>
       <div className="grid shrink-0 gap-2 px-2 pb-2" data-review-panel-head>
         <SidebarMenu>
-          <SidebarMenuItem>
-            <Hint label="Browse all reviews in the sidebar" side="right">
-              <SidebarMenuButton tone="quiet" onClick={onHome} aria-label="All reviews" data-back>
-                <Folders aria-hidden /><span>All reviews</span>
-              </SidebarMenuButton>
-            </Hint>
-          </SidebarMenuItem>
           {review !== null && <SyncRow review={review} onSync={onSync} />}
           <SidebarMenuItem>
             {/* The legacy window also identifies the navigation button by the page marker. */}

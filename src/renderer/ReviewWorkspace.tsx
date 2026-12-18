@@ -15,7 +15,7 @@ import type { Api } from "./api";
 import type { PageShift } from "./chainPage";
 import { commentOnWhole } from "./Chains";
 import { CommentsPage } from "./Comments";
-import type { ChainFilter } from "./commentsPage";
+import type { MessageFilter } from "./commentsPage";
 import { DecisionCheck, useDecisionCheck } from "./DecisionCheck";
 import { approvalLabel } from "./document/coverage";
 import type { DiveHandle } from "./Dives";
@@ -75,7 +75,7 @@ function canDecide(display: Display | null, source: "document" | "annotation", i
 }
 
 /** A page of the review. The Comments page keeps the chain it last opened, whose row takes the focus when Back returns to it. */
-export type Page = { readonly kind: "overview" } | { readonly kind: "item"; readonly item: ItemId; readonly checkpoint?: true } | { readonly kind: "comments"; readonly filter: ChainFilter; readonly at?: ChainN };
+export type Page = { readonly kind: "overview" } | { readonly kind: "item"; readonly item: ItemId; readonly checkpoint?: true } | { readonly kind: "comments"; readonly filter: MessageFilter; readonly at?: ChainN };
 
 /** Whether a mouse's back button was pressed, which goes Back as Alt+Left does. */
 const BACK_BUTTON = 3;
@@ -165,8 +165,6 @@ export function ReviewWorkspace({
   onTab: setTab,
   onBack,
   sidebar,
-  homePanel,
-  onHome,
   onSettle,
   onDelete,
   prefs: defaults,
@@ -191,9 +189,6 @@ export function ReviewWorkspace({
   /** Goes back to the page shown before, or null when there is none. */
   onBack: (() => void) | null;
   sidebar: (panel: ReactNode) => ReactNode;
-  /** The home list in the sidebar's place, while the user picks another review with this one still open. */
-  homePanel: ReactNode | null;
-  onHome: () => void;
   /** Asks whether to settle this review. */
   onSettle: (review: ReviewSummary) => void;
   /** Asks whether to delete it, once it is settled. */
@@ -544,12 +539,16 @@ export function ReviewWorkspace({
   const go = useCallback((target: ItemId) => onPage({ kind: "item", item: target }), [onPage]);
   // Wait for the target article, including when the checkpoint used the
   // same item id. The normal Q action then preserves its reading position.
-  const questionTarget = useRef<ItemId | null>(null);
+  const questionTarget = useRef<{ id: ItemId; text?: string } | null>(null);
+  const openQuestion = (id: ItemId, text?: string) => {
+    questionTarget.current = { id, text };
+    go(id);
+  };
   useLayoutEffect(() => {
     if (!questionTarget.current) return;
-    if (itemId === questionTarget.current && !checkpoint && !itemError) {
+    if (itemId === questionTarget.current.id && !checkpoint && !itemError) {
       if (!shown) return;
-      needs.current?.jump();
+      needs.current?.jump(questionTarget.current.text);
     }
     questionTarget.current = null;
   }, [itemId, checkpoint, itemError, shown]);
@@ -567,7 +566,6 @@ export function ReviewWorkspace({
   }, [itemId, shown, boundary, items, position, go, onPage, checkpoint, settled, view, current]);
   const nextOpen = useMemo(() => nextUnreviewed(items, itemId), [items, itemId]);
   const goNext = nextOpen === null ? null : () => go(nextOpen.id);
-  // A step to the page already shown would only put the review's panel back in the sidebar's place.
   const entryToShow = useRef<string | null>(null);
   const openChain = useCallback(
     (target: ItemId | null, n: ChainN, seq?: number) => {
@@ -578,6 +576,18 @@ export function ReviewWorkspace({
     },
     [go, itemId, onPage, page.kind, checkpoint],
   );
+  // A question lives in a portal. Its citation temporarily replaces the
+  // chat, so the usual return to a still-mounted source link cannot work.
+  const answerReturn = useRef<{ item: ItemId; n: ChainN; seq: number } | null>(null);
+  useLayoutEffect(() => {
+    const target = answerReturn.current;
+    if (!target) return;
+    if (itemId !== target.item || checkpoint) answerReturn.current = null;
+    else if (!inspecting) {
+      answerReturn.current = null;
+      openChain(target.item, target.n, target.seq);
+    }
+  }, [inspecting, itemId, checkpoint, openChain]);
   const chainAskedDone = useCallback(() => setChainAsked(null), []);
   // A journal link addresses one specific request or reply. The relevant card
   // is mounted by the chain layer, which acknowledges it before the next paint.
@@ -587,6 +597,9 @@ export function ReviewWorkspace({
     const frame = requestAnimationFrame(() => {
       entryToShow.current = null;
       const pane = scroller.current;
+      const conversation = document.querySelector<HTMLElement>("[data-question-log]");
+      const message = conversation?.querySelector<HTMLElement>(`[data-chain-seq="${key}"]`);
+      if (conversation && message) return revealEntry(conversation, message);
       const entry = pane?.querySelector<HTMLElement>(`[data-chain-seq="${key}"]`);
       if (!pane || !entry) return;
       revealEntry(pane, entry);
@@ -782,7 +795,7 @@ export function ReviewWorkspace({
   }, [viewer, view, shown, items, position, nextOpen, go, approveNext, settled, page.kind, advance, setTabs, maximised, maximise, checkpoint, continuous]);
 
   const file = viewer?.kind === "diff" && viewer.item === null && viewer.thread === null ? viewer.path : null;
-  const panel = homePanel ?? (
+  const panel = (
     <ReviewPanel
       memory={memory}
       review={view}
@@ -799,7 +812,6 @@ export function ReviewWorkspace({
       onTreeFilter={setTreeFilter}
       file={file}
       onFile={(path) => showView(path === null ? null : { kind: "diff", path, thread: null, item: null })}
-      onHome={onHome}
       onOverview={() => onPage({ kind: "overview" })}
       onComments={() => onPage({ kind: "comments", filter: "all" })}
       onChangeVisit={(target) => {
@@ -902,6 +914,7 @@ export function ReviewWorkspace({
         refresh={refreshView}
         review={view}
         filter={page.filter}
+        onQuestion={openQuestion}
         onFilter={(filter) => onPage({ kind: "comments", filter }, true)}
         onOpen={(target, n) => {
           onPage({ kind: "comments", filter: page.filter, at: n }, true);
@@ -955,7 +968,7 @@ export function ReviewWorkspace({
     );
   } else if (checkpoint && current) {
     content = scroll(<ChapterCheckpoint review={view} current={current} next={groups[atGroup + 1]}
-      onQuestion={id => { questionTarget.current = id; go(id); }}
+      onQuestion={openQuestion}
       onItem={go} onChain={openChain} onFinish={() => setVerifying("finish")} onOverview={() => onPage({ kind: "overview" })} />);
   } else {
     const before = items[position - 1];
@@ -1053,7 +1066,12 @@ export function ReviewWorkspace({
         if (about.kind === "diff") citeSource(about.diff.file, about.diff.lines?.side === "after" ? about.diff.lines.from : undefined, origin.tip ?? undefined, about.item);
       },
       onFile: (path, line, revision, from) => {
-        if (from) {
+        if (from?.closest("[data-question-thread]") && shown) {
+          const key = from.closest<HTMLElement>("[data-chain-seq]")?.dataset.chainSeq;
+          const thread = shown.chains.find(c => c.entries.some(e => c.n + "-" + e.seq === key));
+          const entry = thread?.entries.find(e => thread.n + "-" + e.seq === key);
+          if (thread && entry) answerReturn.current = { item: shown.id, n: thread.n, seq: entry.seq };
+        } else if (from) {
           const margin = keepAnswer(from);
           const chain = margin && shown?.chains.find(c => String(c.n) === margin);
           if (chain) openChain(itemId, chain.n);

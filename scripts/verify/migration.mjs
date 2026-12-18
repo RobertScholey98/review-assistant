@@ -165,7 +165,7 @@ async function startPR(provider, url, sequence) {
   await contains('[data-section="progress"]', "0 of 304 files approved");
   check(provider + " shows the published guide and independent decisions", await find("[data-chapter-card]").count(), plan.chapters.length);
   await shot(provider === "GitHub" ? "github-start" : "azure-start", "Synthetic " + provider + " pull request after its independent writer submitted the migration review");
-  await click("[data-back]");
+  await click("[data-title-home]");
 }
 
 async function previewPR(provider, url, state, checks) {
@@ -304,10 +304,10 @@ try {
   await setup();
   const ui = await open();
   await generate(true);
-  await click("[data-back]");
+  await click("[data-title-home]");
   const id = await generate(false);
   await readReview(ui, id);
-  await click("[data-review-panel-head] [data-back]");
+  await click("[data-title-home]");
   await startPR("GitHub", GITHUB + "/pull/12", 3);
   await startPR("Azure DevOps", AZURE + "/pullrequest/34", 4);
   check("The original refs, staged, unstaged and untracked work survive", fixture.unchanged());

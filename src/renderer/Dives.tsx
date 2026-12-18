@@ -1066,7 +1066,7 @@ export function DiveLayer({
 }) {
   const page = useRef<HTMLDivElement>(null);
   const dives = item.dives;
-  const { tools, dialog } = useLearning({ api, review, refresh, item: item.id, onDiff });
+  const { tools, dialog, resumeItem } = useLearning({ api, review, refresh, item: item.id, onDiff });
   const selection = useContext(ReadingSelection);
   const [reaction, react] = useState<Reaction>();
   const [note, setNote] = useState<SelectionAnchor>();
@@ -1560,7 +1560,7 @@ export function DiveLayer({
     start: (wholeItem) => {
       const from = state.current.picked ?? read();
       if (!from && tools && !settled && wholeItem) {
-        tools.open({ about: { kind: "item", item: item.id }, seen: seenIn(review) });
+        resumeItem(item.id);
         return true;
       }
       if (from === null) return false;
