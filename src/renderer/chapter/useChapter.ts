@@ -70,7 +70,7 @@ export function canApprove(pane: HTMLElement | null, id: ItemId) {
  * active item from scrolling replaces the route and keeps the same passage
  * visible when earlier neighbours are mounted or evicted. */
 export function useFlowPosition(memory: ReviewMemory, scroller: RefObject<HTMLDivElement | null>, id: ItemId | null,
-  activate: (id: ItemId) => void) {
+  activate: (id: ItemId) => void, inspecting: boolean) {
   const [places] = useState(() => {
     const places = new TrackedMap<ItemId, number>();
     places.limit = 256;
@@ -92,19 +92,32 @@ export function useFlowPosition(memory: ReviewMemory, scroller: RefObject<HTMLDi
       activate(item);
     }
   }, [places, scroller, id, activate]);
+  // Only route changes can move focus here. Panel dismissal restores its
+  // own trigger after this hook has put the article back in place.
+  useLayoutEffect(() => {
+    if (!id || scrollingTo.current === id) return;
+    if (document.activeElement === document.body || document.activeElement?.matches("[data-item-row]:not([aria-current])")) {
+      scroller.current?.focus({ preventScroll: true });
+    }
+  }, [id, scroller]);
   useLayoutEffect(() => {
     const pane = scroller.current;
     const article = activeArticle(pane);
     if (!pane || !id || !article) return;
     const manual = scrollingTo.current === id;
     scrollingTo.current = null;
-    if (!manual && (document.activeElement === document.body || document.activeElement?.matches("[data-item-row]:not([aria-current])"))) {
-      pane.focus({ preventScroll: true });
-    }
-    // A pending scroll event can belong to the previous route. In particular
-    // clicking a neighbouring comment must keep its own controls active.
+    // On a panel transition, re-anchor before a scroll event from the
+    // reflow can switch the active item to its taller neighbour. A pending
+    // scroll event can also belong to the previous route.
     let programmatic: number | null = pane.scrollTop;
+    const entries = [...pane.querySelectorAll<HTMLElement>("[data-chapter-item]")];
+    const last = entries.at(-1);
+    const column = last?.parentElement;
     const restore = () => {
+      // Short chapters may fit entirely in the viewport. Leave room after
+      // the last item so every heading can reach the reading position.
+      // Keep this space outside the article used for the approval guard.
+      if (last && column) column.style.paddingBottom = Math.max(32, pane.clientHeight - last.offsetHeight) + "px";
       const saved = places.get(id) ?? -12;
       // A selection from the bottom of the viewport needn't be the new
       // reading position the next time the user steps to this item.
@@ -116,19 +129,20 @@ export function useFlowPosition(memory: ReviewMemory, scroller: RefObject<HTMLDi
     };
     restore();
     const resize = new ResizeObserver(restore);
-    const entries = [...pane.querySelectorAll<HTMLElement>("[data-chapter-item]")];
+    resize.observe(pane);
     for (const el of entries) resize.observe(el);
     const onScroll = () => {
       const restoring = pane.scrollTop === programmatic;
       programmatic = null;
       if (restoring) return;
       const frame = pane.getBoundingClientRect();
-      const line = frame.top + frame.height / 2;
-      const atEnd = pane.scrollTop > 0 && pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 1;
+      // Several short items can share the screen. Follow the first readable
+      // heading instead of skipping to the middle item on the first wheel tick.
+      const line = frame.top + Math.min(100, frame.height / 4);
       const box = document.activeElement;
       const rect = box?.matches("input,textarea,[contenteditable=true]") ? box.getBoundingClientRect() : null;
       const typing = rect && rect.top < frame.bottom && rect.bottom > frame.top && article.contains(box);
-      const visible = typing ? article : atEnd ? entries.at(-1) : entries.find(el => el.getBoundingClientRect().bottom > line);
+      const visible = typing ? article : entries.find(el => el.getBoundingClientRect().bottom > line);
       const target = itemId(visible?.dataset.chapterItem);
       if (visible && target && visible.querySelector("[data-item-page]")) select(visible, target);
     };
@@ -136,7 +150,8 @@ export function useFlowPosition(memory: ReviewMemory, scroller: RefObject<HTMLDi
     return () => {
       pane.removeEventListener("scroll", onScroll);
       resize.disconnect();
+      column?.style.removeProperty("padding-bottom");
     };
-  }, [places, scroller, id, select]);
+  }, [places, scroller, id, select, inspecting]);
   return select;
 }

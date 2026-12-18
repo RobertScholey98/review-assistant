@@ -7,7 +7,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import type { Plan } from "../../core/planning/types";
 import { moveFile, type Chapter, type Draft } from "./choices";
-import { disclosure } from "./Comparison";
+import { PlanSummary } from "./Comparison";
 
 function Questions({ plan, draft, change }: { plan: Plan; draft: Draft; change: (draft: Draft) => void }) {
   const [index, setIndex] = useState(0);
@@ -18,7 +18,7 @@ function Questions({ plan, draft, change }: { plan: Plan; draft: Draft; change: 
   const respond = (value: string) => question && change({ ...draft, answers: { ...draft.answers, [question.id]: value } });
   return (
     <section className="min-w-0 flex-1 overflow-y-auto p-5" aria-label="Planning questions">
-      <p className="mb-4 text-sm text-fg-muted">Answer what you know. The writer can investigate anything you leave blank.</p>
+      {question && <p className="mb-4 text-sm text-fg-muted">Answer what you know. The writer can investigate anything you leave blank.</p>}
       {question ? (
         <div className="grid min-w-0 gap-3 wrap-anywhere" data-plan-question={question.id}>
           <div className="grid gap-1.5" aria-live="polite">
@@ -40,7 +40,8 @@ function Questions({ plan, draft, change }: { plan: Plan; draft: Draft; change: 
         </div>
       ) : (
         <div className="grid justify-items-start gap-3 text-sm" role="status">
-          <p>{index ? "You’ve reached the last question." : "There are no open questions for this comparison."} You can still edit the reading order.</p>
+          <h3 ref={heading} tabIndex={-1} className="font-medium">Questions complete</h3>
+          <p>You can still edit the reading order.</p>
           {index > 0 && <Button onClick={() => setIndex(index - 1)}>Review answers</Button>}
         </div>
       )}
@@ -50,8 +51,13 @@ function Questions({ plan, draft, change }: { plan: Plan; draft: Draft; change: 
 
 export function PlanEditor({ plan, draft, change }: { plan: Plan; draft: Draft; change: (draft: Draft) => void }) {
   const { chapters } = draft;
-  // Hundreds of changed files can belong to this outline. Mount move controls only on demand.
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const hasQuestions = plan.questions.length > 0;
+  const heading = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => { if (!hasQuestions) heading.current?.focus(); }, [hasQuestions]);
+  // Show the scope of a short plan immediately. A migration may have hundreds of move controls.
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(
+    !hasQuestions && plan.totals.files <= 4 ? chapters.map(chapter => chapter.id) : [],
+  ));
   const set = (chapters: Chapter[]) => change({ ...draft, chapters });
   const edit = (at: number, patch: Partial<Chapter>) => set(chapters.map((chapter, i) => i === at ? { ...chapter, ...patch } : chapter));
   const swap = (at: number, direction: number) => {
@@ -62,9 +68,9 @@ export function PlanEditor({ plan, draft, change }: { plan: Plan; draft: Draft; 
   };
   return (
     <>
-      <Questions plan={plan} draft={draft} change={change} />
+      {hasQuestions && <Questions plan={plan} draft={draft} change={change} />}
       <section className="min-w-0 flex-1 overflow-y-auto bg-canvas p-5" aria-label="Chapter order">
-        <h3 className="text-base font-semibold">Reading order</h3>
+        <h3 ref={heading} tabIndex={-1} className="w-fit rounded-sm text-base font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring">Reading order</h3>
         <p className="mt-1 text-xs text-fg-muted">Rename or move chapters. Open a chapter to adjust its scope.</p>
         <ol className="grid min-w-0 divide-y divide-border">
           {chapters.map((chapter, i) => {
@@ -81,7 +87,7 @@ export function PlanEditor({ plan, draft, change }: { plan: Plan; draft: Draft; 
                 </div>
                 <div className="grid min-w-0 gap-1 pl-6">
                   {original && <p className="text-xs/relaxed text-fg-muted">{original.why}</p>}
-                  <details onToggle={(event) => {
+                  <details open={expanded.has(chapter.id)} onToggle={(event) => {
                     const open = event.currentTarget.open;
                     setExpanded((prev) => {
                       const next = new Set(prev);
@@ -90,7 +96,7 @@ export function PlanEditor({ plan, draft, change }: { plan: Plan; draft: Draft; 
                       return next;
                     });
                   }}>
-                    <summary className={disclosure}>{chapter.files.length} {chapter.files.length === 1 ? "file" : "files"} · scope and notes</summary>
+                    <PlanSummary>{chapter.files.length} {chapter.files.length === 1 ? "file" : "files"} · scope and notes</PlanSummary>
                     <div className="grid min-w-0 gap-3 pt-2">
                       <label className="grid gap-1">
                         <FieldLabel aside="optional">Focus for chapter {number}</FieldLabel>

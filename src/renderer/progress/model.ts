@@ -30,6 +30,20 @@ export function needsInput(a: AssignmentView, writer?: WriterReading) {
   return writer === "blocked" || ["held", "unknown", "unsent", "attention"].includes(a.state);
 }
 
+/** Keep a waiting writer's assignment reachable without counting the same decision twice.
+ * Filtering down to work must still surface the assignment when its session is hidden. */
+export function activityGroups(review: ReviewView, sessions: ReviewSession[], work: AssignmentView[]) {
+  const waiting = sessions.filter(s => pendingNow(s) > 0);
+  const threads = new Set(waiting.flatMap(s => s.thread == null ? [] : [s.thread]));
+  const urgent = work.filter(a => {
+    const thread = a.attempts.at(-1)?.thread;
+    if ((a.state === "working" || a.state === "unknown") && thread != null && threads.has(thread)) return false;
+    return needsInput(a, review.coordination?.writers[a.id]);
+  });
+  const urgentIds = new Set(urgent.map(a => a.id));
+  return { waiting, urgent, sessions: sessions.filter(s => !pendingNow(s)), work: work.filter(a => !urgentIds.has(a.id)) };
+}
+
 export function mayRelease(review: ReviewView, lease: Lease) {
   return review.privateRuntime && review.review.settledAt === null && lease.session === review.review.id &&
     lease.state === "unknown" && lease.holder.kind === "operation";

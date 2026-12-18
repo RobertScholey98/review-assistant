@@ -11,7 +11,19 @@
 [data-breadcrumb]:not([data-has-page]) [data-review-title] { max-width: calc(100% - 36px); }
 [data-topbar] [data-header-actions] { gap: var(--spacing-1); }
 [data-topbar] [data-refs] { max-width: min(18cqi, 18rem); }
-[data-topbar][data-sidebar-state=expanded] [data-progress] { display: none; }
+/* Settings remains at the foot of an open sidebar. */
+[data-topbar][data-sidebar-state=expanded] :is([data-progress], [data-title-settings]) { display: none; }
+[data-topbar] [data-rounds] {
+  border-inline-start: 1px solid var(--separator);
+  padding-inline-start: var(--spacing-1);
+}
+@container review-bar (max-width: 62rem) {
+  [data-next-unreviewed] span span { display: none; }
+}
+@container review-bar (max-width: 39rem) {
+  [data-next-unreviewed] > span { display: none; }
+  [data-next-unreviewed] { padding-inline: var(--spacing-1); }
+}
 [data-header-actions] + [data-global-actions] {
   border-left: 1px solid var(--separator);
   padding-left: var(--spacing-1);
@@ -67,16 +79,11 @@
 
 /* The Mac window buttons occupy part of this row, even when the sidebar is wide. */
 [data-slot="sidebar-header"][data-window-start] { container: sidebar-title / inline-size; }
-[data-sidebar-title] span:last-child { display: none; }
-@container sidebar-title (max-width: 14rem) {
-  [data-sidebar-title] span:first-child { display: none; }
-  [data-sidebar-title] span:last-child { display: inline; }
-}
 @container sidebar-title (max-width: 9rem) {
   [data-window-start] [data-mark] { display: none; }
 }
-@container sidebar-title (max-width: 7rem) {
-  [data-sidebar-title] span:last-child { display: none; }
+@container sidebar-title (max-width: 5.5rem) {
+  [data-sidebar-title] { visibility: hidden; }
 }
 
 :is([data-topbar], [data-sidebar=sidebar], [data-verdict-bar], [data-home], [data-slot=toast-stack], [data-notification-list], [data-catch-up], [data-review-picker])
@@ -120,30 +127,89 @@
   [data-verdict-controls] [data-next] { flex-basis: 100%; }
 }
 
-/* The project list is a detour. Keep its trigger beside Overview. */
+/* Keep both destinations named when the guide is wide enough. */
+[data-review-panel-head] { container: guide-head / inline-size; }
+@container guide-head (max-width: 15.5rem) {
+  [data-back] span { display: none; }
+}
+@container guide-head (max-width: 10.5rem) {
+  [data-guide-find] span { display: none; }
+  [data-sidebar-tab] { padding-inline: var(--spacing-1); }
+  [data-guide-tabs] { gap: var(--spacing-1); }
+}
 [data-review-panel-head] > [data-slot=sidebar-menu] {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
 }
 [data-review-panel-head] [data-slot=sidebar-menu-item]:has([data-sync]) { grid-column: 1 / -1; grid-row: 2; }
 
 /* Leave space for the sticky chapter and Messages when focus scrolls a row into view. */
 [data-sidebar-panel=review] { scroll-padding-block: 4rem var(--spacing-12); }
-[data-sidebar-panel=review] [data-comments-group] { position: sticky; margin-top: auto; }
-[data-sidebar-panel=review] [data-slot=sidebar-menu-sub] { margin-inline: var(--spacing-1) 0; padding-inline: var(--spacing-1) 0; }
+[data-sidebar-panel=review] [data-comments-group] { position: sticky; margin-top: auto; border-top: 1px solid var(--border-strong); }
+[data-sidebar-panel=review] [data-slot=sidebar-menu-sub] {
+  margin-inline: var(--spacing-1) 0;
+  padding-inline: var(--spacing-1) 0;
+  gap: var(--spacing-0\.5);
+}
 [data-sidebar-panel=review] [data-item-row] { gap: var(--spacing-1\.5); }
 [data-sidebar-panel=review] [data-item-row][aria-current] { box-shadow: inset 2px 0 var(--accent); }
 [data-sidebar-panel=review] [data-item-row]:focus-visible [data-item-row-title],
 [data-sidebar-panel=review] button:focus-visible [data-group-title] { -webkit-line-clamp: 4; }
-[data-guide-progress] .guide-grid { column-gap: 1px; }
-[data-guide-progress] .guide-grid .guide-step { height: 3px; }
-[data-guide-progress] .guide-grid .guide-step[data-current=true] { outline-width: 1px; }
+/* Consecutive untouched items form a quiet track. Preserve each individual
+   mark and the high contrast fills for reading, approval and parking. */
+[data-guide-progress] .guide-grid {
+  display: flex;
+  gap: var(--spacing-0\.5);
+  padding-inline: 1px;
+}
+[data-guide-progress] [data-guide-band] {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  min-width: 0;
+  flex-basis: 0;
+}
+[data-guide-progress] .guide-grid .guide-step[data-progress-state=todo] {
+  background: color-mix(in oklab, var(--fg-muted) 13%, var(--app));
+}
+[data-guide-progress] .guide-grid .guide-step { height: auto; min-height: 3px; }
+[data-guide-progress] .guide-grid .guide-step[data-current=true] {
+  outline-width: 1px;
+  outline-offset: 0;
+}
+[data-guide-progress] [data-meter] { background: color-mix(in oklab, var(--fg-muted) 28%, var(--app)); }
+[data-sidebar-panel=review] [data-item-row][aria-current] [data-row-caution] { color: var(--fg); }
+[data-sidebar-panel=review] [data-item-row][aria-current] [data-row-caution] svg { color: var(--warning); }
+[data-sidebar-panel=review] [data-item-row]:has([data-row-caution]) [data-item-row-title] { font-weight: var(--font-weight-medium); }
 [data-sidebar-panel=review] :is([data-chapter-label], [data-path-group-label]) {
   height: auto;
   min-height: var(--spacing-8);
   gap: var(--spacing-1);
   padding-block: var(--spacing-1\.5);
 }
+[data-sidebar-panel=review] :is([data-chapters], [data-path-groups]) { container: guide-list / inline-size; }
+@container guide-list (max-width: 11rem) {
+  [data-sidebar-panel=review] :is([data-chapter-label], [data-path-group-label]) { padding-inline: var(--spacing-1); }
+  [data-group-cautions] svg { width: var(--spacing-3\.5); }
+  [data-sidebar-panel=review] [data-group-title] + span { gap: var(--spacing-1); }
+}
 [data-sidebar-panel=review] [data-current-group] [data-group-title] { font-weight: var(--font-weight-semibold); }
 [data-sidebar-panel=review] [data-item-row][aria-current]:not(:focus-visible) [data-item-row-title] { -webkit-line-clamp: 3; }
+
+/* Hold the frame still between pages. The longer pages scroll independently. */
+[data-settings] {
+  width: min(54rem, 940px, calc(100vw - 64px));
+  height: min(27rem, calc(100svh - 96px));
+}
+[data-settings] nav { width: clamp(164px, 10rem, 196px); }
+[data-settings] [data-settings-page][aria-current=page] {
+  color: var(--fg);
+  background: var(--selected);
+  font-weight: var(--font-weight-medium);
+}
+[data-settings-body] [data-slot=select-trigger] { max-width: min(100%, 16rem); }
+
+[data-guide-search] [data-reference-search] { flex-basis: 100%; }
+[data-guide-search] [data-reference-results] { max-height: min(45vh, 22rem); overscroll-behavior: contain; }
+[data-guide-search] [data-reference-list] select { max-width: min(100%, 9rem); }

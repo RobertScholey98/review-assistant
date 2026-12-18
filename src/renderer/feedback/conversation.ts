@@ -1,3 +1,4 @@
+import type { FixPreview } from "../../core/decisions/fixTypes";
 import type { Access, Seen } from "../../core/learning/types";
 import type { ChainAnchor, ChainEntry, ChainN, ChainView, ListedChain, ReviewId, ReviewView, UserAction } from "../../core/types";
 import { sectionHeading } from "../../core/types";
@@ -43,8 +44,18 @@ export function privateProblem(message: string) {
 /** Recovery reports describe commits with internal review trailers. The patch links carry the evidence. */
 export function replyText(text: string, recovered: boolean) {
   return recovered
-    ? "Review Assistant found changes after work stopped without a reply. Check the patch before resolving this conversation."
+    ? "Work stopped without a reply. Check the patch against this request."
     : text;
+}
+
+/** The restore response currently names a blocker only in the service's reason.
+ * Only link the exact prefix produced by restoreDecision, verified against the same item. */
+export function blockingComment(preview: FixPreview, review: ReviewView) {
+  if (preview.restore.kind !== "manual") return;
+  const match = /^Comment (\d+) on this item is still open: /.exec(preview.restore.reason);
+  if (!match) return;
+  return review.itemChains.find(c => c.n === Number(match[1]) && !c.gone && c.state !== "approved" &&
+    c.anchor.kind !== "review" && c.anchor.item === preview.item);
 }
 
 export function exactQuestions(entry: ChainEntry, chain: Pick<ChainView, "entries"> & Partial<Pick<ChainView, "ask">>) {

@@ -15,7 +15,7 @@ function PopoverTrigger({ ...props }: PopoverPrimitive.Trigger.Props) {
 
 const WIDTH = { sm: "w-popover-sm", md: "w-popover-md", lg: "w-popover-lg" } as const
 
-/** Every popover is one of two widths, with 12 px padding and a 12 px gap between its parts. */
+/** Every popover is one of three widths, with 12 px padding and a 12 px gap between its parts. */
 function PopoverContent({
   size = "sm",
   align = "center",
@@ -42,7 +42,7 @@ function PopoverContent({
         >
           <PopoverPrimitive.Popup
             data-slot="popover-content"
-            className={cn(overlaySurface(), "flex max-h-(--available-height) max-w-(--available-width) flex-col gap-3 overflow-y-auto p-3 text-sm", WIDTH[size])}
+            className={cn(overlaySurface(), "flex max-h-(--available-height) max-w-(--available-width) flex-col gap-3 overflow-y-auto overscroll-contain scroll-py-1 p-3 text-sm", WIDTH[size])}
             {...props}
           />
         </PopoverPrimitive.Positioner>
@@ -51,8 +51,8 @@ function PopoverContent({
   )
 }
 
-const TITLE = "text-sm font-semibold"
-const DESCRIPTION = "text-xs text-fg-muted"
+const TITLE = "text-base font-semibold tracking-tight wrap-anywhere"
+const DESCRIPTION = "text-xs/relaxed text-fg-muted wrap-anywhere"
 
 /**
  * A popover's title over its description. An `icon`, such as a state's spinner or check, hangs before the title as
@@ -60,7 +60,7 @@ const DESCRIPTION = "text-xs text-fg-muted"
  */
 function PopoverHeader({ heading, description, icon }: { heading: React.ReactNode; description?: React.ReactNode; icon?: React.ReactNode }) {
   return (
-    <div data-slot="popover-header" className={cn("grid gap-0.5", icon !== undefined && "grid-cols-[auto_minmax(0,1fr)] items-center gap-x-1.5")}>
+    <div data-slot="popover-header" className={cn("grid min-w-0 shrink-0 gap-0.5", icon !== undefined && "grid-cols-[auto_minmax(0,1fr)] items-center gap-x-1.5")}>
       {icon}
       <PopoverPrimitive.Title data-slot="popover-title" className={TITLE}>
         {heading}
@@ -111,10 +111,10 @@ function OverlayHeader({ id, heading, description }: { id: string; heading: Reac
  */
 function PopoverFooter({ hint, lead, children }: { hint?: React.ReactNode; lead?: React.ReactNode; children: React.ReactNode }) {
   return (
-    <div data-slot="popover-footer" className={cn("-mx-3 -mb-3 flex items-center border-t border-fg/10 px-3 py-2", lead === undefined ? "gap-4" : "flex-wrap gap-2")}>
+    <div data-slot="popover-footer" className={cn("-mx-3 -mb-3 flex shrink-0 items-center border-t border-fg/10 bg-canvas/60 px-3 py-2", lead === undefined ? "gap-4" : "flex-wrap gap-2")}>
       {lead}
       {hint !== undefined && <span className="min-w-0 truncate text-xs text-fg-muted">{hint}</span>}
-      <span className="ml-auto flex shrink-0 items-center gap-1.5">{children}</span>
+      <span className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">{children}</span>
     </div>
   )
 }

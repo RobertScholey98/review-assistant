@@ -1,3 +1,4 @@
+import { localTimestamp } from "../time";
 import { ArrowLeft, ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -6,7 +7,7 @@ import type { ChangeHistory, HistoryPoint, ItemChanges } from "../../core/histor
 import { approval, fileChoices, revisions, short } from "./comparison";
 
 const summary = "cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-ring";
-const date = (point: HistoryPoint) => new Date(point.at).toLocaleString();
+const date = (point: HistoryPoint) => localTimestamp(point.at, "second");
 
 /** Step across the affected files without changing any file or item decisions. */
 export function RevisitFiles({ scope, path, disabled, original, onChange, onReview }: {

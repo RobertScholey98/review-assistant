@@ -7,6 +7,16 @@ const DAY = 24 * HOUR;
 /** Three letters each, where en-GB's Intl gives September four, so a column of dates keeps one shape. */
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
 
+/** Local wall time for saved decisions and run evidence, including the year. */
+export function localTimestamp(iso: string, precision: "minute" | "second" = "minute") {
+  const date = new Date(iso);
+  if (!Number.isFinite(date.getTime())) return "Time unknown";
+  const two = (n: number) => String(n).padStart(2, "0");
+  const clock = two(date.getHours()) + ":" + two(date.getMinutes());
+  const seconds = precision === "second" ? ":" + two(date.getSeconds()) : "";
+  return `${date.getDate()} ${MONTHS[date.getMonth()]} ${date.getFullYear()} · ${clock}${seconds}`;
+}
+
 /**
  * How long ago `iso` was, in the one format every surface uses: now, 5m, 3h, 2d, then the date past a week, with
  * the year only when it is not this one.

@@ -1,4 +1,4 @@
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, TriangleAlert } from "lucide-react";
 import { useMemo, useState } from "react";
 import { cn } from "cn";
 import { Count } from "@/components/ui/count";
@@ -9,7 +9,7 @@ import { plainProse } from "../core/voice";
 import { useReading } from "./readingState";
 import { Lines } from "./page";
 import { FILE_STATE, FileMark, StatusMark } from "./status";
-import { ancestors, buildTree, type TreeDir, type TreeFile, type TreeFilter } from "./tree";
+import { ancestors, buildTree, fileHasGaps, type TreeDir, type TreeFile, type TreeFilter } from "./tree";
 
 const ROW = "flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 text-left text-sm outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
 
@@ -37,6 +37,9 @@ function FileRow({
           <FileMark state={entry.state} />
           <span className="sr-only">{FILE_STATE[entry.state].label}:</span>
           <Truncate className="flex-1 font-mono text-xs">{entry.name}</Truncate>
+          {entry.state !== "uncovered" && fileHasGaps(file) && (
+            <TriangleAlert aria-label="Evidence gaps" className="size-3.5 shrink-0 text-warning" />
+          )}
           <Lines change={file} />
         </button>
       </Hint>
@@ -56,7 +59,7 @@ function FileRow({
                     data-file-item={id}
                   >
                     <StatusMark status={item?.status ?? "none"} className="mt-px" />
-                    <span className="line-clamp-2 min-w-0">{item === undefined ? id : plainProse(item.title)}</span>
+                    <span className="line-clamp-2 min-w-0 wrap-anywhere">{item === undefined ? id : plainProse(item.title)}</span>
                   </button>
                 </li>
               );

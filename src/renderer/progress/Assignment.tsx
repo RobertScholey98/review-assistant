@@ -1,4 +1,7 @@
-import { useState } from "react";
+import { localTimestamp } from "../time";
+import { useState, type ReactNode } from "react";
+import { GitFork, RefreshCw, X } from "lucide-react";
+import { ChoiceMark, DecisionHeading, decisionSurface } from "./Decision";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Textarea } from "@/components/ui/textarea";
@@ -15,7 +18,7 @@ type Actions = { busy: boolean; submit: (action: CoordinationAction) => void };
 type WorkProps = Actions & { progress: Progress; assignment: AssignmentView };
 const ref = (r: RequestRef) => r.chain + "." + r.seq;
 
-function Resolve({ progress: p, assignment, hold, busy, submit }: WorkProps & { hold: Hold }) {
+function Resolve({ progress: p, assignment, hold, busy, submit, cancel }: WorkProps & { hold: Hold; cancel?: ReactNode }) {
   const [note, setNote] = useState("");
   const [choice, select] = useState<string>();
   const files = hold.detail.files ?? [];
@@ -41,37 +44,48 @@ function Resolve({ progress: p, assignment, hold, busy, submit }: WorkProps & { 
   const both = choice === "both";
   const impact = keep && conflictImpact(hold, keep.request);
   const number = (r: RequestRef) => choices.findIndex(c => c.key === requestKey(r)) + 1;
+  const ready = !!keep || (both && !!note.trim());
+  const aside = choices.flatMap((c, i) => impact?.against.has(c.key) ? [i + 1] : []);
   return (
-    <fieldset className="grid min-w-0 gap-2" data-conflict={hold.id}>
-      <legend className="pb-2 font-medium">Which change should the writer make?</legend>
-      {hold.detail.pairs?.map(({ a, b, why }) => <p key={requestKey(a) + "/" + requestKey(b)} className="text-xs text-fg-muted">
-        Requests {number(a)} and {number(b)} · {progressLabel(p.review, why)}
-      </p>)}
-      {choices.map(({ key, request, origin, words, original }, index) => (
-        <Button key={key} size="choice" disabled={busy || !words} aria-pressed={choice === key}
-          data-conflict-keep={ref(request)} data-conflict-review={request.review} onClick={() => select(key)}>
-          <span className="min-w-0 wrap-anywhere">
-            <span className="block text-xs text-fg-muted">{words ? "Keep request " + (index + 1) : "Request unavailable"} · {origin}</span>
-            <span className="whitespace-pre-wrap">{original}</span>
-          </span>
-        </Button>
-      ))}
-      <Button size="choice" disabled={busy || choices.length < 2 || choices.some((c) => !c.words)} aria-pressed={both}
-        onClick={() => select("both")}>{choices.length > 2 ? "Keep all with guidance" : "Keep both with guidance"}</Button>
-      {both ? <label>Tell the writer how to reconcile the requests
-        <Textarea value={note} disabled={busy} onChange={(e) => setNote(e.target.value)} /></label>
-        : <div data-conflict-impact>
-          <p>Only requests that contradict your choice are set aside, even across groups.</p>
-          {impact && <p className="font-medium">Set aside if unfinished · {choices.flatMap((c, i) => impact.against.has(c.key) ? [i + 1] : []).join(", ")}</p>}
-          {!!impact?.remaining.length && <p className="text-warning">Still held · {impact.remaining.map(({ a, b }) => "Requests " + number(a) + " and " + number(b)).join(", ")}</p>}
-        </div>}
-      <p className="text-xs text-fg-muted">Work already running continues. Other conflicts may still need a decision before work resumes.</p>
-      <Button className="justify-self-start" variant="accent" disabled={busy || !(keep || (both && note.trim()))} data-resolve-conflict
-        onClick={() => {
-          if (keep || (both && note.trim())) submit({ kind: "resolve_conflict", hold: hold.id,
-            resolution: keep ? { kind: "keep", request: keep.request } : { kind: "both", guidance: note.trim() } });
-        }}>Save decision</Button>
-    </fieldset>
+    <div className={decisionSurface}>
+      <fieldset className="grid min-w-0 gap-1.5" data-conflict={hold.id}>
+        <legend className="pb-1"><DecisionHeading icon={GitFork}>Which change should the writer make?</DecisionHeading></legend>
+        {hold.detail.pairs?.map(({ a, b, why }) => <p key={requestKey(a) + "/" + requestKey(b)} className="text-xs text-fg-muted">
+          Requests {number(a)} and {number(b)} · {progressLabel(p.review, why)}
+        </p>)}
+        {choices.map(({ key, request, origin, words, original }, index) => (
+          <Button key={key} size="choice" disabled={busy || !words} aria-pressed={choice === key}
+            data-conflict-keep={ref(request)} data-conflict-review={request.review} onClick={() => select(key)}>
+            <ChoiceMark selected={choice === key} />
+            <span className="min-w-0 wrap-anywhere">
+              <span className="block text-xs font-normal text-fg-muted group-aria-pressed/button:text-fg">{words ? "Keep request " + (index + 1) : "Request unavailable"} · {origin}</span>
+              <span className="whitespace-pre-wrap">{original}</span>
+            </span>
+          </Button>
+        ))}
+        <Button size="choice" disabled={busy || choices.length < 2 || choices.some((c) => !c.words)} aria-pressed={both}
+          onClick={() => select("both")}><ChoiceMark selected={both} />{choices.length > 2 ? "Keep all with guidance" : "Keep both with guidance"}</Button>
+        {both ? <label className="grid min-w-0 gap-1">Tell the writer how to reconcile the requests
+          <Textarea value={note} disabled={busy} onChange={(e) => setNote(e.target.value)} /></label>
+          : <div data-conflict-impact aria-live="polite">
+            {aside.length ? <p className="font-medium">Saving sets aside {aside.length === 1 ? "request" : "requests"} {aside.join(", ")} if unfinished.</p>
+              : <p>Keeping one request sets aside only conflicting requests, even in other groups.</p>}
+            {!!impact?.remaining.length && <p className="text-warning">Still held · {impact.remaining.map(({ a, b }) => "Requests " + number(a) + " and " + number(b)).join(", ")}</p>}
+          </div>}
+        <p className="text-xs text-fg-muted">Work already running continues. Other conflicts may still need a decision.</p>
+        <div className="mt-1 flex flex-wrap items-center gap-2">
+          {cancel}
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+            {!ready && <span className="text-xs text-fg-muted">{both ? "Add guidance to save" : "Choose an option to save"}</span>}
+            <Button variant={ready ? "accent" : "outline"} disabled={busy || !ready} data-resolve-conflict
+              onClick={() => {
+                if (keep || (both && note.trim())) submit({ kind: "resolve_conflict", hold: hold.id,
+                  resolution: keep ? { kind: "keep", request: keep.request } : { kind: "both", guidance: note.trim() } });
+              }}>Save decision</Button>
+          </div>
+        </div>
+      </fieldset>
+    </div>
   );
 }
 
@@ -89,22 +103,27 @@ function Controls({ progress: p, assignment: a, busy, submit }: WorkProps) {
   const retryLabel = plan?.send ? "Retry" : replies === 0 ? "Confirm and check" : replies === 1 ? "Recover reply" : "Recover replies";
   const mayCancel = ["held", "queued", "unsent", "attention"].includes(a.state);
   const check = p.review.review.settledAt === null && ["working", "unknown", "attention"].includes(a.state);
+  const cancelButton = mayCancel && !readOnly && <Button variant="ghost" disabled={busy} onClick={() => setCancel(!cancel)} aria-expanded={cancel}>
+    <X aria-hidden />Cancel work
+  </Button>;
+  const canRetry = !!retryAction(plan, "retry", confirmed);
   function send(kind: "retry" | "restart") {
     const action = retryAction(plan, kind, confirmed);
     confirm(false);
     if (action) submit(action);
   }
   return (
-    <div className="grid min-w-0 gap-2">
-      {a.hold && !readOnly && <Resolve progress={p} assignment={a} hold={a.hold} busy={busy} submit={submit} />}
+    <div className={plan?.available ? decisionSurface : "grid min-w-0 gap-2"}>
+      {a.hold && !readOnly && <Resolve progress={p} assignment={a} hold={a.hold} busy={busy} submit={submit} cancel={cancelButton} />}
       {!plan && !a.hold && (mayCancel || a.state === "unknown") && <p>Refresh to check which requests can resume.</p>}
       {plan?.available && <>
         {!plan.blocked && <p>{retryDescription(plan.recovery)}</p>}
-        {!plan.blocked && <ul className="grid min-w-0 gap-1 text-xs" data-recovery-plan>
+        {!plan.blocked && <ul className="grid min-w-0 gap-1.5 text-xs empty:hidden" data-recovery-plan>
           {a.requests.map(r => {
             const step = retryStep(plan.recovery, r);
             return step && <li key={requestKey(r)} className="border-l-2 border-border-strong pl-2">
-              <span className="font-medium">{step}</span> · {r.text}
+              <span className="font-medium">Comment {r.chain} · {step}</span>
+              <span className="block">{r.text}</span>
               {r.commits.map(sha => <span key={sha} className="block text-fg-muted"><code>{sha.slice(0, 8)}</code>
                 {r.commitFiles?.[sha]?.map(file => <code key={file}> · {file}</code>)}</span>)}
             </li>;
@@ -114,30 +133,32 @@ function Controls({ progress: p, assignment: a, busy, submit }: WorkProps) {
         {plan.confirm && !plan.blocked && attempt && <>
           <div className="grid gap-1 text-xs text-fg-muted" data-attempt-evidence>
             <p>Attempt {attempt.n} · Started at <code>{attempt.head.slice(0, 8)}</code> · Run <code>{attempt.run ?? "not recorded"}</code></p>
-            {evidence?.last && <p>Last session check · {new Date(evidence.last.at).toLocaleString()} · {sessionStatus(evidence)}
+            {evidence?.last && <p>Last session check · {localTimestamp(evidence.last.at, "second")} · {sessionStatus(evidence)}
               {evidence.last.run && evidence.last.run.id !== attempt.run && " · Different run " + evidence.last.run.id}</p>}
             {Object.keys(attempt.leftovers).length > 0 && <p>Uncommitted files · {Object.keys(attempt.leftovers).join(", ")}</p>}
-            <p>Check the writer and this checkout before confirming. A commit alone can’t show that writing stopped.</p>
+            <p className="text-fg">Check the writer and the files first. A commit alone can’t show that writing stopped.</p>
           </div>
-          <label className="flex min-w-0 items-start gap-2">
+          <label className="flex min-w-0 cursor-pointer items-start gap-2 border-t border-border pt-2">
             <Checkbox checked={confirmed} disabled={busy} onCheckedChange={confirm} data-confirm-stopped />
-            <span>I checked that the writer stopped for attempt {attempt.n}, started {new Date(attempt.startedAt).toLocaleString()} on <code>{a.branch}</code>.</span>
+            <span>I checked that the writer stopped for attempt {attempt.n}, started {localTimestamp(attempt.startedAt, "second")} on <code>{a.branch}</code>.</span>
           </label>
         </>}
       </>}
       {a.state === "attention" && !readOnly && plan?.recovery.retry === "none" && <p>No requests remain to send. Check the checkout again or acknowledge the result below.</p>}
-      <div className="flex flex-wrap gap-2">
-        {check && <Button disabled={busy} onClick={() => { confirm(false); submit({ kind: "check", assignment }); }} data-assignment-check>Check again</Button>}
-        {plan?.available && <>
-          <Button variant="accent" disabled={busy || !retryAction(plan, "retry", confirmed)}
-            data-assignment-action="retry" onClick={() => send("retry")}>
-            {retryLabel}
-          </Button>
-          {plan.send && <Button disabled={busy || !retryAction(plan, "restart", confirmed)}
-            data-assignment-action="restart" onClick={() => send("restart")}>Restart</Button>}
-        </>}
-        {mayCancel && !readOnly && <Button variant="ghost" disabled={busy} onClick={() => setCancel(!cancel)} aria-expanded={cancel}>Cancel work</Button>}
-      </div>
+      {(check || plan?.available || (cancelButton && a.hold?.kind !== "conflict")) && <div className="flex flex-wrap items-center gap-2">
+        {a.hold?.kind !== "conflict" && cancelButton}
+        <div className="ml-auto flex flex-wrap justify-end gap-1.5 empty:hidden">
+          {check && <Button disabled={busy} onClick={() => { confirm(false); submit({ kind: "check", assignment }); }} data-assignment-check>
+            <RefreshCw aria-hidden />Check again
+          </Button>}
+          {plan?.available && <>
+            {plan.send && <Button disabled={busy || !retryAction(plan, "restart", confirmed)}
+              data-assignment-action="restart" onClick={() => send("restart")}>Restart</Button>}
+            <Button variant={canRetry ? "accent" : "outline"} disabled={busy || !canRetry}
+              data-assignment-action="retry" onClick={() => send("retry")}>{retryLabel}</Button>
+          </>}
+        </div>
+      </div>}
       {cancel && mayCancel && !readOnly && <div className="grid gap-2">
         <p>Close the outstanding requests in this group? Existing changes will remain.</p>
         <div className="flex flex-wrap gap-2">
@@ -165,7 +186,10 @@ export function Assignment({ progress: p, assignment: a, sessions, busy, submit 
   const linked = active?.kind === "session" ? sessions.find(s => s.key === active.key) : undefined;
   const problem = a.hold?.detail.pairs?.length ? null : a.hold?.message ?? a.problem;
   const description = problem && progressLabel(p.review, problem);
-  const reason = description && p.review.privateRuntime ? description.replace(/^T3 /, "The runtime ").replace(/\bT3 /g, "the runtime ") : description;
+  const reason = description && p.review.privateRuntime ? description
+    .replace(/^T3 no longer has the writer's session, so the app can't tell whether it stopped\./, "We lost contact with the writer. It may still be running.")
+    .replace("Every request is accounted for, which doesn't show that the writer stopped.", "All requests are accounted for.")
+    .replace(/^T3 /, "The runtime ").replace(/\bT3 /g, "the runtime ") : description;
   const title = workTitle(p.review, a);
   const recovery = p.review.coordination?.recovery?.[a.id];
   const identity = JSON.stringify([a.id, a.state, a.hold?.id, latest?.n, latest?.thread, latest?.run, latest?.startedAt, writer,
@@ -173,14 +197,18 @@ export function Assignment({ progress: p, assignment: a, sessions, busy, submit 
     linked?.key, linked?.pending, linked?.last?.state, linked?.last?.run, linked?.last?.connection,
     a.requests.map(r => [requestKey(r), r.outcome, r.commits, r.replySeq])]);
   return (
-    <section className="grid min-w-0 gap-4 wrap-anywhere" data-assignment-detail={a.id}>
+    <section className="grid min-w-0 gap-3 wrap-anywhere" data-assignment-detail={a.id}>
       <div className="grid min-w-0 gap-1">
         <div className="flex flex-wrap items-center gap-2">
           <h3 className="mr-auto text-lg font-semibold">{title}</h3>
           {active && <Button size="xs" onClick={() => p.activity(active)}>{linked && pendingNow(linked) ? "Respond in session" : "View session"}</Button>}
         </div>
-        <p className="text-xs text-fg-muted">Round {a.round} · <code>{a.branch}</code> · <code>{a.head.slice(0, 8)}</code> · {new Date(a.createdAt).toLocaleString()}</p>
-        <p className="font-mono text-xs text-fg-muted">{a.checkout}</p>
+        <details open={a.state === "unknown"} className="min-w-0 text-xs text-fg-muted">
+          <summary className="cursor-pointer rounded-sm hover:text-fg focus-visible:outline-2 focus-visible:outline-ring">
+            Round {a.round} · <code>{a.branch}</code> · Checkout details
+          </summary>
+          <p className="mt-1"><code>{a.checkout}</code> · <code>{a.head.slice(0, 8)}</code> · {localTimestamp(a.createdAt, "second")}</p>
+        </details>
         {a.state === "queued" && <p>The next attempt will start automatically when the checkout is free.</p>}
         {a.state === "working" && writer !== "blocked" && <p>Review Assistant keeps the checkout reserved until it confirms the run ended and checks commits, replies and uncommitted edits. Choose Check again to update the result.</p>}
         {lease && !(lease.holder.kind === "assignment" && lease.holder.id === a.id) && a.state !== "done" && a.state !== "cancelled" &&
@@ -199,7 +227,7 @@ export function Assignment({ progress: p, assignment: a, sessions, busy, submit 
           return <Button key={requestKey(r)} size="choice" variant="ghost" onClick={() => p.chain(r.chain, r.seq)} data-request-ref={ref(r)} data-request-outcome={r.outcome ?? "pending"}>
             <span className="min-w-0 wrap-anywhere">{r.text}
               <span className="block text-xs font-normal text-fg-muted">
-                {requestOutcome(r)}
+                Comment {r.chain} · {requestOutcome(r)}
                 {r.duplicateOf && " · Repeats an earlier request"}
                 {r.basis && " · " + (r.basis.exact ? "Requested at " : "Estimated at ") + r.basis.head.slice(0, 8)}
                 {r.commits.map((sha) => " · " + sha.slice(0, 8))}
@@ -224,9 +252,9 @@ export function Assignment({ progress: p, assignment: a, sessions, busy, submit 
           return <div className="flex flex-wrap items-start gap-2" key={attempt.n}>
             <details className="min-w-0 grow basis-picker">
               <summary className="cursor-pointer rounded-sm py-1 focus-visible:outline-2 focus-visible:outline-ring">
-                Attempt {attempt.n} · {attempt.result ?? (a.state === "unknown" ? "End unconfirmed" : "In progress")} · <code>{attempt.head.slice(0, 8)}</code> · {new Date(attempt.startedAt).toLocaleString()}
+                Attempt {attempt.n} · {attempt.result ?? (a.state === "unknown" ? "End unconfirmed" : "In progress")} · <code>{attempt.head.slice(0, 8)}</code> · {localTimestamp(attempt.startedAt, "second")}
               </summary>
-              <p>Run <code>{attempt.run ?? "unknown"}</code>{attempt.endedAt && " · Ended " + new Date(attempt.endedAt).toLocaleString()}</p>
+              <p>Run <code>{attempt.run ?? "unknown"}</code>{attempt.endedAt && " · Ended " + localTimestamp(attempt.endedAt, "second")}</p>
               {attempt.sinceRequest.length > 0 && <p>Since the request · {attempt.sinceRequest.join(", ")}</p>}
               {attempt.sinceAssignment.length > 0 && <p>Since assignment · {attempt.sinceAssignment.join(", ")}</p>}
               {!!Object.keys(attempt.leftovers).length && <p>Uncommitted · {Object.keys(attempt.leftovers).join(", ")}</p>}

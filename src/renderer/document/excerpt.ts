@@ -1,3 +1,4 @@
+import type { Locations } from "../../core/evidence";
 import type { Excerpt } from "../../core/types";
 import { DIFF_CAP, lineDiff, type DiffRow } from "../diff";
 
@@ -45,3 +46,17 @@ export function citationLine(rows: readonly DiffRow[], start?: number | null) {
   if (change?.new) return start + change.new - first;
   return rows.every(row => row.kind === "ctx") ? start : null;
 }
+
+/** Story and Evidence share the same lookup. Only the matching tip can
+ * supply a coordinate, even while the old item is still on screen. */
+export function excerptSources(excerpts: readonly Excerpt[], locations: Locations | undefined, tip: string | null,
+  open: (path: string, from: HTMLElement, line?: number, revision?: string) => void) {
+  const current = locations?.revision === tip ? locations : undefined;
+  return {
+    available: current?.available ?? [],
+    line: (excerpt: Excerpt, rows: readonly DiffRow[]) => citationLine(rows, current?.lines[excerpts.indexOf(excerpt)]),
+    open: (path: string, from: HTMLElement, line?: number) => open(path, from, current ? line : undefined, current?.revision),
+  };
+}
+
+export type Sources = ReturnType<typeof excerptSources>;

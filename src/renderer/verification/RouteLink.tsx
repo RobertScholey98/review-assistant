@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { resolveRoute } from "../../core/verification/routes";
 import type { ServiceView, VerificationAction } from "../../core/verification/types";
 import { routeLabel } from "./status";
+import { localTimestamp } from "../time";
 
 type CheckProps = { service: ServiceView; route: string; busy: boolean; execute: (action: VerificationAction) => void };
 
@@ -46,7 +47,7 @@ function PageTarget({ service, route, busy, execute, onRun }: Pick<CheckProps, "
         data-route-outcome={result?.outcome ?? "unchecked"}>
         <span className={stale || (result && result.outcome !== "working") ? "text-warning" : "text-fg-muted"}>
           {result ? routeLabel(result, service) : "Page not checked"}
-          {execute && result && <span className="text-xs text-fg-muted"> · {new Date(result.checkedAt).toLocaleTimeString()}</span>}
+          {execute && result && <time dateTime={result.checkedAt} className="text-xs text-fg-muted"> · {localTimestamp(result.checkedAt)}</time>}
         </span>
         {stale ? <p className="text-warning">This response is out of date. Recheck the page.</p>
           : result?.outcome === "working" ? <p className="text-xs text-fg-muted">

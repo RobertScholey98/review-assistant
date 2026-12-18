@@ -1,0 +1,87 @@
+/* Keep the title, passage and its example together in the chapter. */
+[data-review-page="item"] [data-chapter-item] {
+  & [data-item-blocks] { gap: var(--spacing-3); }
+  & [data-item-head] { margin-bottom: 0; }
+  & [data-item-head] > div { flex-wrap: nowrap; gap: var(--spacing-2); }
+  & [data-item-head] h1 {
+    font-size: 1.25rem;
+    line-height: 1.3;
+    letter-spacing: -.025em;
+  }
+  & [data-chapter-number] {
+    color: var(--fg-muted);
+    line-height: 1.625rem;
+    user-select: none;
+  }
+  &[data-chapter-active="true"] [data-chapter-number] {
+    color: var(--accent);
+    font-weight: var(--font-weight-semibold);
+    text-decoration: underline;
+    text-underline-offset: var(--spacing-1);
+  }
+  & [data-item-summary] { font-size: 1rem; line-height: 1.55; max-width: 100%; }
+  & [data-inline-evidence] { border: 0; padding-top: 0; gap: var(--spacing-1); }
+  & [data-file-row] [data-excerpt] { gap: var(--spacing-1); }
+  & [data-on-file]:not(:has([data-fold])) { border: 0; padding-top: 0; }
+  & [data-quiet-comments] [data-comments-new]:not(:focus-within):has(textarea:placeholder-shown) {
+    padding-block: 0;
+    box-shadow: none;
+    padding-inline: 0;
+    & [data-private-comment] { display: none; }
+  }
+}
+
+/* Keep section headings as outline and focus targets without a repeated
+   label over each lone filename or empty input. */
+[data-inline-evidence] > div:has(> [data-section-title]):not(:has([data-section-meta] > span > span)),
+[data-chapter-item] [data-quiet-comments] [data-comments="item"] > div:has(> [data-section-title]) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+[data-quiet-comments] [data-comments="item"] [data-comments-list]:has(> ol:empty) {
+  display: none;
+}
+
+/* Give drafts room for a question and its context. Resizing on blur would
+   move the neighbouring Reply button between pointer down and pointer up. */
+[data-comments="item"] [data-comments-new]:has([data-private-comment]) textarea:not(:placeholder-shown) {
+  min-height: calc(3lh + var(--spacing-2));
+}
+
+/* The item number and exact code scope belong to the decision. Preserve the
+   order when the actions need a second line in a narrow split. */
+[data-verdict-bar] [data-verdict-controls] {
+  flex-wrap: nowrap;
+  gap: var(--spacing-3);
+  & [data-reading-actions] { flex: 0 0 auto; }
+  & [data-verdict-decisions] { flex: 0 0 auto; max-width: 100%; gap: var(--spacing-2); }
+  & [data-next] { flex: none; }
+  & [data-approval-scope] { text-wrap: pretty; }
+}
+@container verdict (max-width: 44rem) {
+  [data-verdict-controls] [data-reading-action]:is([data-item-note], [aria-pressed]) > span { display: none; }
+}
+@container verdict (max-width: 36rem) {
+  [data-verdict-controls] [data-reading-action][data-learn-new] > span { display: none; }
+}
+@container verdict (max-width: 31rem) {
+  [data-verdict-bar] [data-verdict-controls] {
+    flex-wrap: wrap;
+    gap: var(--spacing-1) var(--spacing-2);
+    & [data-reading-actions] { flex: 1 0 100%; max-width: none; }
+    & [data-reading-action] > span { display: inline; }
+    & [data-approval-scope] { flex: 1; margin-left: 0; text-align: left; }
+    & [data-next] { flex: 0 1 auto; }
+  }
+}
+@container verdict (max-width: 21rem) {
+  [data-verdict-bar] [data-verdict-controls] {
+    & [data-reading-action] > span { display: none; }
+    & [data-reading-action] svg { display: block; }
+    & [data-verdict-decisions] { flex-wrap: wrap; gap: var(--spacing-1); }
+    & [data-next] { flex: 1; }
+  }
+}

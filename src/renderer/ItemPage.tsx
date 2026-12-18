@@ -1,5 +1,5 @@
 import { withSuggestion } from "../core/adaptation/overlay";
-import { ArrowUpRight, ChevronRight, FileDiff, GitCommitHorizontal, List } from "lucide-react";
+import { ChevronRight, FileDiff, GitCommitHorizontal, List } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -13,18 +13,21 @@ import { isOpen } from "../core/machines";
 import { sectionHeading, type ChainN, type FoldId, type ItemContent, type ItemId, type ItemView, type ReviewView, type UserAction, type StoredImage } from "../core/types";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
-import { aboutWhole, chainSection, type PageShift } from "./chainPage";
+import { commentDraftsOf } from "./chainDrafts";
+import { aboutWhole, chainSection, draftKey, type PageShift } from "./chainPage";
 import { ChainLayer, CommentsFoot, type ChainHandle } from "./Chains";
 import { DiveLayer, SectionDives, type DiveHandle } from "./Dives";
 import { LibraryButton, SourceLinks } from "./learning/Learning";
 import { Evidence } from "./Evidence";
 import { Passage, StoryBlocks, ReadingExtras } from "./document/Story";
+import { excerptSources } from "./document/excerpt";
 import { rationale } from "./document/content";
 import type { Notice } from "./notice";
 import type { ReviewMemory } from "./navigation/storage";
 import { Explainers, Revision } from "./planning/Guide";
 import { HistoryButton, HistoryDialog } from "./history/History";
 import "./planning/evidence.css";
+import "./chapter/reading.css";
 import { AddedSections, Diagram, History, Ruling } from "./AddedSections";
 import { NeedsYou, type NeedsHandle } from "./NeedsYou";
 import { Points, Prose, Section } from "./page";
@@ -46,7 +49,7 @@ function editorBlock(review: ReviewView, item: ItemView): string | null {
 }
 
 /** The item's files in VS Code, and its diffs in the panel, a tab each. */
-function ItemTools({ api, review, item, showNotice, onAllDiffs }: { api: Api; review: ReviewView; item: ItemView; showNotice: (notice: Notice) => void; onAllDiffs: () => void }) {
+function ItemTools({ api, review, item, showNotice, onAllDiffs }: { api: Api; review: ReviewView; item: ItemView; showNotice: (notice: Notice) => void; onAllDiffs: (from: HTMLElement) => void }) {
   const [opening, setOpening] = useState(false);
   const diffs = item.files.filter((f) => f.change !== null).length;
   const editorOff = editorBlock(review, item);
@@ -63,7 +66,7 @@ function ItemTools({ api, review, item, showNotice, onAllDiffs }: { api: Api; re
     </Button>
   );
   const all = (
-    <Button variant="ghost" size="icon" aria-label="Open the item's diffs in the panel" disabled={diffsOff !== null} onClick={onAllDiffs} data-open-diffs>
+    <Button variant="ghost" size="icon" aria-label="Open the item's diffs in the panel" disabled={diffsOff !== null} onClick={event => onAllDiffs(event.currentTarget)} data-open-diffs>
       <FileDiff aria-hidden />
     </Button>
   );
@@ -164,7 +167,7 @@ const OUTLINE_LINE = 16;
  * The outline: the page's blocks by name, sticky beside them, with the one in view marked. A press scrolls to a block and
  * gives its heading the focus. It shows only while the page's column is wide enough to keep it beside the blocks.
  */
-function Outline({ entries }: { entries: readonly OutlineEntry[] }) {
+function Outline({ entries, children }: { entries: readonly OutlineEntry[]; children?: ReactNode }) {
   const nav = useRef<HTMLElement>(null);
   const [here, setHere] = useState(0);
   const targets = entries.map((entry) => entry.target).join(",");
@@ -204,12 +207,17 @@ function Outline({ entries }: { entries: readonly OutlineEntry[] }) {
     block.querySelector<HTMLElement>("[data-section-heading]")?.focus({ preventScroll: true });
   };
   const id = useId();
+  const label = children ? "Item details and sections" : "Jump to a section";
   return (
     <>
-    <Hint label="Jump to a section" side="bottom">
-      <Button size="icon" variant="ghost" aria-label="Jump to a section" popoverTarget={id} data-item-outline><List aria-hidden /></Button>
+    <Hint label={label} side="bottom">
+      <Button size="icon" variant="ghost" aria-label={label} popoverTarget={id} data-item-outline><List aria-hidden /></Button>
     </Hint>
-    <nav ref={nav} id={id} popover="auto" aria-label="On this item" className="m-auto max-w-sm rounded-lg border border-border bg-card p-3 text-fg" data-no-dive data-outline>
+    <nav ref={nav} id={id} popover="auto" aria-label="On this item" className="m-auto max-w-sm rounded-lg border border-border bg-card p-3 text-fg" data-no-dive data-outline
+      onClick={event => {
+        if (event.target instanceof Element && event.target.closest("[data-open-diffs], [data-learn-library]")) event.currentTarget.hidePopover();
+      }}>
+      {children}
       <ul className="grid gap-0.5">
         {entries.map((entry, i) => (
           <li key={entry.target} className="grid">
@@ -306,7 +314,11 @@ export function ItemPage({
   demo,
   onTests,
   chatControls,
+  continuous = false,
+  active = true,
 }: {
+  continuous?: boolean;
+  active?: boolean;
   memory?: ReviewMemory;
   /** The host resolves routes against its running checkout and owns the live revision warning. */
   demo?: ReactNode;
@@ -325,9 +337,9 @@ export function ItemPage({
   /** What the `D` and `C` keys reach the dive layer through. */
   dives: Ref<DiveHandle>;
   viewer: ViewerState | null;
-  onViewer: (state: ViewerState | null) => void;
+  onViewer: (state: ViewerState | null, from?: HTMLElement) => void;
   /** Opens a tab in the panel for each of the item's files the review's diff changes, in place of the tabs it had. */
-  onAllDiffs: () => void;
+  onAllDiffs: (from: HTMLElement) => void;
   /** A chain of this item asked to open, until the chain layer meets the ask or drops it with `onChainAsked`. */
   chainAsked: ChainN | null;
   onChainAsked: () => void;
@@ -364,7 +376,14 @@ export function ItemPage({
   const missingEvidence = review.privateRuntime ? "No example, test or manual check was supplied for this item." : null;
   const evidence = page.evidence.none && !c.noEvidence && (review.privateRuntime || page.evidence.files.length)
     ? { ...page.evidence, none: missingEvidence } : page.evidence;
+  const tags = rulingTags(c);
+  const context = !continuous || !!page.onFile.length || !!tags.length;
+  const discussion = !!(page.gone.length || page.goneDives.length || item.chains.length);
+  const draft = commentDraftsOf(review.review.id).has(draftKey({ kind: "item", item: item.id }));
+  const comments = page.comments && (!continuous || active || discussion || draft);
   const outline = page.outline.filter(({ target }) => {
+    if (target === "[data-on-file]") return context;
+    if (target === "[data-comments]") return comments;
     if (target === '[data-section="why"]') return hasWhy;
     if (target === '[data-section="evidence"]') return hasEvidence;
     return true;
@@ -376,10 +395,8 @@ export function ItemPage({
     const evidence = outline.findIndex(e => e.target === '[data-section="evidence"]');
     if (question > evidence && evidence >= 0) outline.splice(evidence, 0, ...outline.splice(question, 1));
   }
-  const locations = review.git.kind === "ok" && item.locations?.revision === review.git.tipSha ? item.locations : null;
   const open = item.threads.filter((t) => isOpen(t.phase.kind));
   const closed = item.threads.filter((t) => !isOpen(t.phase.kind));
-  const tags = rulingTags(c);
   const changes = new Map(item.files.map((f) => [f.path, f.change]));
   const behind = item.freshness === "behind";
   const stale = item.approval.state === "stale";
@@ -403,11 +420,16 @@ export function ItemPage({
     ?? (page.evidence.open && changes.get(page.evidence.open) ? page.evidence.open : page.evidence.files.find((file) => file.change)?.path);
   const diffOn = (path: string) => viewer?.kind === "diff" && viewer.thread === null && viewer.path === path;
   const press = useKeepPressed(viewer !== null);
+  const links = excerptSources(c.excerpts, item.locations, review.git.kind === "ok" ? review.git.tipSha : null,
+    (path, from, line, revision) => {
+      press(from);
+      onViewer(sourceLink(changes.get(path)?.path ?? path, changes.get(path) ? item.id : null, line, revision), from);
+    });
   // A dive's snippet names no control, so the one with the focus stands for it. It can name a file the item doesn't
   // cover, and then the diff steps through no item's files.
   const openDiff = (path: string, from?: HTMLElement) => {
     press(from ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null));
-    onViewer(diffOn(path) ? null : { kind: "diff", path, thread: null, item: changes.has(path) ? item.id : null });
+    onViewer(diffOn(path) ? null : { kind: "diff", path, thread: null, item: changes.has(path) ? item.id : null }, from);
   };
   const openBranch: OpenBranchDiff = (path, thread) =>
     onViewer(viewer?.kind === "diff" && viewer.thread === thread && viewer.path === path ? null : { kind: "diff", path, thread, item: item.id });
@@ -415,13 +437,22 @@ export function ItemPage({
     press(from);
     const shot = c.shots[index];
     const both = shot !== undefined && shot.before !== null && shot.after !== null;
-    onViewer({ kind: "shot", item: item.id, index, side: both && viewer?.kind === "shot" ? viewer.side : side });
+    onViewer({ kind: "shot", item: item.id, index, side: both && viewer?.kind === "shot" ? viewer.side : side }, from);
   };
   const written = item.revision.thread === null || review.privateRuntime
     ? `${item.history.length ? "Updated" : "Written"} ${ago(item.revision.at, now)}`
     : `Rewritten by thread ${item.revision.thread}, ${ago(item.revision.at, now)}`;
   const earlier = item.history.length === 0 ? null : `${item.history.length} earlier version${item.history.length === 1 ? "" : "s"}`;
   const chains = useRef<ChainHandle>(null);
+  const provenance = (<p className="text-xs text-fg-muted" data-item-written>
+    {written}
+    {item.revision.note !== null && item.revision.thread !== null ? ` · ${plainProse(item.revision.note)}` : ""}
+    {earlier === null ? "" : ` · ${earlier}`}
+  </p>);
+  const tools = <ItemTools api={api} review={review} item={item} showNotice={showNotice}
+    onAllDiffs={from => onAllDiffs(continuous ? from.closest("[data-item-head]")?.querySelector<HTMLElement>("[data-item-outline]") ?? from : from)} />;
+  const flagged = review.guide?.attentionItems?.includes(item.id);
+  const concern = c.story?.blocks?.some(b => b.kind === "concern");
 
   const foldBody = (id: FoldId): ReactNode => {
     switch (id) {
@@ -466,15 +497,25 @@ export function ItemPage({
           }} onReview={check?.tip === scope.head
             ? () => void act({ kind: "approve", item: item.id }) : undefined} />}
         <div className="grid min-w-0">
-          <div className="grid min-w-0 gap-6" data-item-blocks>
+          <div className="grid min-w-0 gap-5" data-item-blocks data-quiet-comments={review.privateRuntime && !discussion || undefined}>
             <header className="grid min-w-0 gap-2" data-item-head>
               <div className="flex min-w-0 items-start gap-4">
+                {continuous && <span className="text-sm font-medium tabular-nums" data-chapter-number data-no-dive>{position + 1}</span>}
                 <div className="min-w-0 flex-1">
                   <PageHeader heading={<Prose text={c.title} />} />
                 </div>
                 <div className="flex shrink-0 items-center" data-no-dive>
-                  <Outline entries={outline} />
-                  <ItemTools api={api} review={review} item={item} showNotice={showNotice} onAllDiffs={onAllDiffs} />
+                  <Outline entries={outline}>
+                    {continuous && <div className="mb-2 grid gap-2 border-b border-border pb-2">
+                      {provenance}
+                      <div className="flex flex-wrap items-center gap-2">
+                        {tools}
+                        <LibraryButton />
+                        <Revision review={review} />
+                      </div>
+                    </div>}
+                  </Outline>
+                  {!continuous && tools}
                 </div>
               </div>
             </header>
@@ -497,6 +538,10 @@ export function ItemPage({
               </p>
               {summarySource === "commit" && <CommitReason item={item} />}
 
+              {flagged && !concern && review.guide?.attention && <p className="mt-2 border-l-2 border-warning pl-3 text-base wrap-anywhere" data-no-dive>
+                <span className="font-medium text-warning">Worth checking · </span>
+                <Prose text={review.guide.attention} />
+              </p>}
               <SectionDives section="summary" />
               <SourceLinks />
             </section>
@@ -516,7 +561,7 @@ export function ItemPage({
                     {leadFile && (
                       <Button onClick={(e) => {
                         press(e.currentTarget);
-                        onViewer({ kind: "diff", path: leadFile, thread: null, item: changes.has(leadFile) ? item.id : null });
+                        onViewer({ kind: "diff", path: leadFile, thread: null, item: changes.has(leadFile) ? item.id : null }, e.currentTarget);
                       }} data-live-file={leadFile}>Open current file</Button>
                     )}
                     {stale && !scope && leadFile && <HistoryButton label="File history" path={leadFile} api={api}
@@ -581,7 +626,7 @@ export function ItemPage({
               </section>
             )}
 
-            <StoryBlocks wording={wording.story} key={item.revision.n} host={host} open={path => onViewer(sourceLink(path, changes.get(path) ? item.id : null))} />
+            <StoryBlocks wording={wording.story} key={item.revision.n} host={host} links={links} />
             {questionFirst && questions}
             <div className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2 empty:hidden">
               <Explainers key={item.id} review={review} item={item.id} memory={memory} onItem={onItem}
@@ -590,7 +635,7 @@ export function ItemPage({
             </div>
 
             {hasEvidence && (
-              <div className="grid min-w-0 gap-2" data-earlier-revision={behind || undefined}>
+              <div className="grid min-w-0 gap-2" data-document-evidence>
                 <Evidence
                   api={api}
                   review={review}
@@ -599,18 +644,13 @@ export function ItemPage({
                   inlineExcerpts={c.story?.blocks?.some(block => block.kind === 'excerpt')}
                   introductoryText={anchored("excerpts") ? [] : [c.title, c.summary]}
                   decisionToken={item.decisionToken}
+                  continuous={continuous}
+                  earlier={behind}
                   revision={<>
                     {review.privateRuntime && item.freshness === "unknown" && <span>Item revision unknown</span>}
-                    <Revision review={review} />
+                    {!continuous && <Revision review={review} />}
                   </>}
-                  links={locations ? {
-                    available: locations.available,
-                    line: (excerpt) => locations.lines[c.excerpts.indexOf(excerpt)] ?? null,
-                    open: (path, from, line) => {
-                      press(from);
-                      onViewer(sourceLink(path, changes.get(path) ? item.id : null, line, locations.revision));
-                    },
-                  } : undefined}
+                  links={links}
                   evidence={evidence}
                   shotViewing={(index) => (viewer?.kind === "shot" && viewer.item === item.id && viewer.index === index ? viewer.side : null)}
                   onShot={openShot}
@@ -624,7 +664,7 @@ export function ItemPage({
 
             <AddedSections added={page.added} at={{ api, item, base, tip, costs: page.costs.shown }} />
 
-            <section className="grid min-w-0 gap-3" data-on-file>
+            {context && <section className="grid min-w-0 gap-3" data-on-file>
               <h2 tabIndex={-1} data-section-heading className={page.onFile.length ? "text-sm font-medium text-fg-muted" : "sr-only"}>Further context</h2>
               {page.onFile.length > 0 && (
                 <div className="grid min-w-0">
@@ -642,7 +682,7 @@ export function ItemPage({
                   ))}
                 </div>
               )}
-              <div className={cn("grid min-w-0 gap-2", page.onFile.length > 0 && "border-t border-border pt-3")}>
+              {(!continuous || tags.length > 0) && <div className={cn("grid min-w-0 gap-2", page.onFile.length > 0 && "border-t border-border pt-3")}>
                 {tags.length > 0 && <div className="flex flex-wrap gap-1.5" data-item-tags>
                   {tags.map((t) => (
                     <Tag key={t.label} tone={t.tone}>
@@ -650,20 +690,16 @@ export function ItemPage({
                     </Tag>
                   ))}
                 </div>}
-                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                  <p className="text-xs text-fg-muted" data-item-written>
-                    {written}
-                    {item.revision.note !== null && item.revision.thread !== null ? ` · ${plainProse(item.revision.note)}` : ""}
-                    {earlier === null ? "" : ` · ${earlier}`}
-                  </p>
+                {!continuous && <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                  {provenance}
                   <LibraryButton />
-                </div>
-              </div>
-            </section>
+                </div>}
+              </div>}
+            </section>}
 
-            <ReadingExtras key={item.id} host={host} onTests={onTests} open={path => onViewer(sourceLink(path, changes.get(path) ? item.id : null))} />
+            <ReadingExtras key={item.id} host={host} onTests={onTests} open={links.open} />
             {chatControls}
-            <CommentsFoot item={item} shown={page.comments} goneDives={page.goneDives} />
+            <CommentsFoot item={item} shown={comments} goneDives={page.goneDives} />
 
             {item.threads.length > 0 && (
               <Section heading="Threads" aside={<Count>{open.length === 0 ? "none open" : `${open.length} open`}</Count>} data-section="threads" data-no-dive>

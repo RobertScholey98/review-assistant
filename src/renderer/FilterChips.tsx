@@ -7,6 +7,7 @@ import { Count } from "@/components/ui/count";
  */
 export function FilterChips<T extends string>({
   label,
+  quiet,
   labels,
   counts,
   keep,
@@ -14,6 +15,7 @@ export function FilterChips<T extends string>({
   onChange,
 }: {
   label: string;
+  quiet?: boolean;
   labels: Record<T, string>;
   /** A filter with no count shows none. */
   counts: Partial<Record<T, number>>;
@@ -25,7 +27,7 @@ export function FilterChips<T extends string>({
   return (
     <div role="group" aria-label={label} className="flex flex-wrap gap-1" data-filter-chips>
       {shown.map((f) => (
-        <Button key={f} size="xs" aria-pressed={f === value} onClick={() => onChange(f)} data-filter-chip={f}>
+        <Button key={f} size="xs" variant={quiet ? "ghost" : "outline"} aria-pressed={f === value} onClick={() => onChange(f)} data-filter-chip={f}>
           {labels[f]}
           {counts[f] !== undefined && <Count>{counts[f]}</Count>}
         </Button>

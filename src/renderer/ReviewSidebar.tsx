@@ -1,4 +1,4 @@
-import { ArrowRight, Bookmark, Eye, StickyNote, Folders, ChevronRight, LayoutDashboard, MessagesSquare, RefreshCw } from "lucide-react";
+import { ArrowRight, Bookmark, Eye, StickyNote, Folders, ChevronRight, LayoutDashboard, MessagesSquare, RefreshCw, TriangleAlert } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { cn } from "cn";
 import { arrowFocus } from "./arrowFocus";
@@ -24,7 +24,9 @@ import type { ItemId, ItemListing, ItemStatus, ReviewView } from "../core/types"
 import { plainLabel } from "./navigation/copy";
 import { changeVisits, nextVisit } from "./navigation/handback";
 import { statusFacts, type Target } from "./navigation/notifications";
-import { guideProgress } from "./navigation/progress";
+import { Meter } from "./Meter";
+import { GuideFind } from "./navigation/GuideFind";
+import { guideCautions, guideProgress, progressBands } from "./navigation/progress";
 import { reasons } from "./feedback/reminders";
 import { syncRow } from "./chainPage";
 import { waitingCount, waitingItems, waitingWords } from "./commentsPage";
@@ -250,8 +252,12 @@ export function ReviewPanel({
   const changes = useMemo(() => review?.privateRuntime ? changeVisits(statusFacts(review), order) : [], [review, order]);
   const [visited, setVisited] = useState<string>();
   const next = nextVisit(changes, order, current, visited);
-  const progress = guideProgress(order, read, parked, current);
+  const progress = useMemo(() => guideProgress(order, read, parked, current), [order, read, parked, current]);
+  const bands = useMemo(() => progressBands(progress, groups), [progress, groups]);
+  const cautions = useMemo(() => guideCautions(order, review?.guide?.attentionItems), [order, review?.guide?.attentionItems]);
   const noteCount = ready ? order.reduce((n, item) => n + (notes.has(item.id) ? noteSources.get(item.id)?.length || 1 : 0), 0) : 0;
+  const mark = (step: (typeof progress.steps)[number]) =>
+    <span key={step.id} className="guide-step" data-current={step.id === current} data-progress-state={step.state} />;
   const marks = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const box = marks.current;
@@ -299,7 +305,7 @@ export function ReviewPanel({
           <SidebarMenuItem>
             <Hint label="Browse all reviews in the sidebar" side="right">
               <SidebarMenuButton tone="quiet" onClick={onHome} aria-label="All reviews" data-back>
-                <Folders aria-hidden />
+                <Folders aria-hidden /><span>All reviews</span>
               </SidebarMenuButton>
             </Hint>
           </SidebarMenuItem>
@@ -310,9 +316,10 @@ export function ReviewPanel({
               <span>Overview</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
+          {review && <GuideFind review={review} tab={tab} cautions={cautions} onFile={onFile} onItem={onItem} memory={memory} />}
         </SidebarMenu>
         {/* The tabs hug their labels on both tabs, so they stay where they are when the switch beside them comes and goes. */}
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2" data-guide-tabs>
           <Segmented
             aria-label="Contents"
             itemData="sidebar-tab"
@@ -329,8 +336,9 @@ export function ReviewPanel({
         {tab === "files" && (
           <FilterChips
             label="Which files to show"
+            quiet
             labels={TREE_FILTERS}
-            counts={review === null ? {} : { uncovered }}
+            counts={review === null ? {} : { all: review.files.length, uncovered }}
             keep={["all", "open"]}
             value={treeFilter}
             onChange={onTreeFilter}
@@ -338,9 +346,9 @@ export function ReviewPanel({
         )}
       </div>
       <SidebarContent
-        className="animate-in duration-200 fade-in-0 slide-in-from-right-3"
+        className="motion-safe:animate-in motion-safe:duration-150 motion-safe:fade-in-0 motion-safe:slide-in-from-right-3"
         data-sidebar-panel="review"
-        onKeyDown={(e) => arrowFocus(e, "[data-item-row], [data-tree-file], [data-tree-dir], [data-chapter-label], [data-path-group-label], [data-comments-entry]")}
+        onKeyDown={(e) => arrowFocus(e, "[data-item-row], [data-tree-file], [data-file-item], [data-tree-dir], [data-chapter-label], [data-path-group-label], [data-comments-entry]")}
       >
         {review === null && failed ? (
           <p className="px-4 py-3 text-sm/relaxed text-fg-muted">The review didn't load. Use Try again on the right.</p>
@@ -389,6 +397,7 @@ export function ReviewPanel({
                     );
                   }
                   const approved = all.filter((i) => i.approval.state === "approved").length;
+                  const flagged = all.filter(item => cautions.has(item.id)).length;
                   const threads = groupThreads(all);
                   const diving = firstDiveMark(all.map((i) => i.dive));
                   const replied = all.some((i) => replies.has(i.id));
@@ -403,6 +412,12 @@ export function ReviewPanel({
                             {plainLabel(group.title)}
                           </span>
                           <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                            {flagged > 0 && (
+                              <span className="flex items-center gap-1 text-warning" data-group-cautions={flagged}>
+                                <TriangleAlert aria-hidden />
+                                <span className="sr-only">{flagged} worth checking</span>
+                              </span>
+                            )}
                             {threads !== null && (
                               <>
                                 <StatusMark status={threads} />
@@ -438,6 +453,11 @@ export function ReviewPanel({
                                 </span>
                                 <span className="min-w-0 flex-1">
                                   <span data-item-row-title className="line-clamp-2 text-pretty wrap-anywhere">{plainLabel(item.title)}</span>
+                                  {cautions.has(item.id) && (
+                                    <span className="flex items-center gap-1 text-xs font-medium text-warning" data-row-caution>
+                                      <TriangleAlert aria-hidden className="size-3 shrink-0" />{cautions.get(item.id)}
+                                    </span>
+                                  )}
                                   {parked.has(item.id) && reminders.has(item.id) && <span data-row-reminder className="block text-xs text-fg-muted">
                                     {reasons[reminders.get(item.id)!.reason]}
                                   </span>}
@@ -462,7 +482,7 @@ export function ReviewPanel({
         )}
       </SidebarContent>
       {review && progress.total > 0 && (
-        <div className="grid shrink-0 gap-1.5 px-4 py-2 text-xs tabular-nums" data-guide-progress>
+        <div className="grid min-w-0 shrink-0 gap-1 px-3 py-1 text-xs tabular-nums" data-guide-progress>
           {next && onChangeVisit && <Hint label={next.title} side="right">
             <button type="button" className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-md py-1 font-medium text-accent hover:underline focus-visible:outline-2 focus-visible:outline-ring"
               data-next-change onClick={() => { setVisited(next.key); onChangeVisit(next.target); }}>
@@ -473,16 +493,21 @@ export function ReviewPanel({
             <span className="font-medium">{progress.position ? `Item ${progress.position} of ${progress.total}` : `${progress.total} ${progress.total === 1 ? "item" : "items"}`}</span>
             {ready && <span className="text-fg-muted">{progress.seen} seen</span>}
           </div>
-          <div ref={marks} className={progress.columns ? "guide-grid" : "flex h-3 items-center"} aria-hidden
-            style={progress.columns ? { gridTemplateColumns: `repeat(${progress.columns}, minmax(0, 1fr))` } : undefined}>
-            {order.map(item => (
-              <span key={item.id} className="guide-step" data-current={item.id === current} data-progress-state={parked.has(item.id) ? "held" : item.approval.state === "approved" ? "done" : read.has(item.id) ? "read" : "todo"} />
-            ))}
+          <div ref={marks} className={progress.columns ? "guide-grid" : "flex h-3 items-center"} aria-hidden>
+            {bands.length ? bands.map(band => (
+              <span key={band.steps[0]!.id} data-guide-band
+                style={{ flexGrow: band.columns, gridTemplateRows: `repeat(${band.rows}, minmax(3px, 1fr))` }}>
+                {band.steps.map(mark)}
+              </span>
+            )) : progress.steps.map(mark)}
           </div>
-          <div className="flex flex-wrap justify-between gap-x-2 text-fg-muted">
-            <span>{review.tally.approved} approved</span>
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 text-fg-muted">
+            <span className="flex flex-auto items-center gap-2 whitespace-nowrap">
+              {review.tally.approved} approved
+              {progress.columns && <Meter tally={review.tally} className="min-w-8 flex-1" />}
+            </span>
             {ready && (progress.parked > 0 || noteCount > 0) && (
-              <button type="button" data-guide-revisit className="flex flex-wrap items-center gap-x-1 rounded-sm hover:text-fg hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+              <button type="button" data-guide-revisit className="ml-auto flex flex-wrap items-center gap-x-1 rounded-sm hover:text-fg hover:underline focus-visible:outline-2 focus-visible:outline-ring"
                 onClick={onRevisit} aria-haspopup="dialog">
                 {progress.parked > 0 && <span className="text-warning">{progress.parked} parked</span>}
                 {progress.parked > 0 && noteCount > 0 && <span aria-hidden>·</span>}

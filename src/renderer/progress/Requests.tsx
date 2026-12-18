@@ -1,9 +1,12 @@
+import { localTimestamp } from "../time";
 import { useId, useState } from "react";
+import { MessageCircleQuestion, Shield, Terminal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Textarea } from "@/components/ui/textarea";
 import type { SessionControl, SessionRequest } from "../../core/bridge/session";
 import { answersFor, type Draft } from "./model";
+import { ChoiceMark, DecisionHeading, decisionSurface } from "./Decision";
 
 const names: Record<SessionRequest["kind"], string> = {
   question: "Question", command: "Run a command", file_change: "Change a file",
@@ -27,21 +30,30 @@ export function Request({ actor, request, visible, disabled, control }: {
   if (!visible || !request.answerable) return null;
   const update = (id: string, draft: Draft) => setDrafts((old) => new Map(old).set(id, draft));
   const answers = answersFor(request.questions, drafts);
+  const question = request.kind === "question";
+  const shortened = request.summary?.endsWith("…") || request.summary?.includes("[hidden]");
   return (
-    <section className="grid min-w-0 gap-2 border-l-2 border-warning pl-3" data-session-request={request.id} aria-label={names[request.kind]}>
-      <h4 className="font-semibold text-warning">{actor} {request.kind === "question" ? "has a question" : "wants to " + effects[request.kind]}</h4>
-      <div id={description}>
-        {request.summary && <p className="whitespace-pre-wrap font-mono text-sm">{request.summary}</p>}
-        {request.reason && <p className="whitespace-pre-wrap">{request.reason}</p>}
-        {request.kind !== "question" && <p className="mt-1 text-xs text-fg-muted">
-          {!request.summary ? "The provider gave no action summary. " :
-            (request.summary.endsWith("…") || request.summary.includes("[hidden]")) && "Some details are hidden or shortened. "}
+    <section className={decisionSurface} data-session-request={request.id} aria-label={names[request.kind]}>
+      <h4><DecisionHeading icon={question ? MessageCircleQuestion : Shield}>
+        {actor} {question ? "has a question" : "wants to " + effects[request.kind]}
+      </DecisionHeading></h4>
+      <div id={description} className="grid min-w-0 gap-1.5 empty:hidden">
+        {request.summary && (question ? <p className="whitespace-pre-wrap">{request.summary}</p> :
+          <div className="flex min-w-0 items-start gap-2 rounded-md border border-border bg-card px-2 py-2">
+            {request.kind === "command" && <Terminal aria-hidden className="mt-0.5 size-4 shrink-0 text-fg-muted" />}
+            <code className="min-w-0 cursor-text select-text whitespace-pre-wrap wrap-anywhere">{request.summary}</code>
+          </div>)}
+        {request.reason && <p className="whitespace-pre-wrap text-fg-muted">{request.reason}</p>}
+        {!question && (!request.summary || shortened) && <p className="font-medium text-warning">
+          {!request.summary ? "The provider gave no action summary." : "Some details are hidden or shortened."}
+        </p>}
+        {!question && <p className="text-xs">
           {request.kind === "command"
-            ? "Approval covers this command only. File permissions can still block a write. Check the result in Activity."
-            : "Approve once allows this action only. Deny refuses it. Neither changes session access."}
+            ? "Approval covers this command only. File permissions may still block writes. Check Activity for the result."
+            : "Your decision applies only to this action. Session access stays the same."}
         </p>}
       </div>
-      {request.kind === "question" ? <>
+      {question && <>
         {request.questions.map((q) => {
           const { choices, custom } = drafts.get(q.id) ?? { choices: [], custom: "" };
           return (
@@ -52,17 +64,19 @@ export function Request({ actor, request, visible, disabled, control }: {
               {q.options.map((option) => {
                 const selected = choices.includes(option.value);
                 const label = <span className="min-w-0 wrap-anywhere">{option.label}
-                  {option.description && <span className="block text-xs font-normal text-fg-muted">{option.description}</span>}
+                  {option.description && <span className="block text-xs font-normal text-fg-muted group-aria-pressed/button:text-fg">{option.description}</span>}
                 </span>;
                 return q.multiple ? (
-                  <label className="flex min-h-7 items-center gap-2" key={option.value}>
+                  <label className="flex min-h-8 cursor-pointer items-center gap-2 rounded-md px-2 py-1 hover:bg-hover has-checked:bg-selected" key={option.value}>
                     <Checkbox checked={selected} disabled={disabled} onCheckedChange={(v) => update(q.id, {
                       choices: v ? [...choices, option.value] : choices.filter((value) => value !== option.value), custom,
                     })} />{label}
                   </label>
                 ) : (
                   <Button size="choice" key={option.value} disabled={disabled} aria-pressed={selected}
-                    onClick={() => update(q.id, { choices: selected ? [] : [option.value], custom: "" })}>{label}</Button>
+                    onClick={() => update(q.id, { choices: selected ? [] : [option.value], custom: "" })}>
+                    <ChoiceMark selected={selected} />{label}
+                  </Button>
                 );
               })}
               {q.custom && <Textarea disabled={disabled} aria-label={q.question} placeholder={q.options.length ? "Your own answer" : "Your answer"}
@@ -72,16 +86,20 @@ export function Request({ actor, request, visible, disabled, control }: {
           );
         })}
         {!request.questions.length && <p>The provider supplied no questions. Refresh to check again.</p>}
-        <Button variant="accent" className="justify-self-start" disabled={disabled || !answers}
-          onClick={() => answers && control({ action: "answer", request: request.id, answers })} data-session-answer>Send answer</Button>
-      </> : <div className="flex flex-wrap gap-2">
-        <Button aria-describedby={description} disabled={disabled} onClick={() => control({ action: "approve_once", request: request.id })} data-session-approve>Approve once</Button>
-        <Button aria-describedby={description} disabled={disabled} onClick={() => control({ action: "deny", request: request.id })} data-session-deny>Deny</Button>
-      </div>}
-      <details className="text-xs text-fg-muted">
-        <summary className="cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-ring">Request details</summary>
-        {new Date(request.at).toLocaleString()} · <code>{request.id}</code>{request.run && <> · Run <code>{request.run}</code></>}
-      </details>
+      </>}
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <details className="mr-auto min-w-0 text-xs text-fg-muted open:w-full">
+          <summary className="cursor-pointer rounded-sm py-1 hover:text-fg focus-visible:outline-2 focus-visible:outline-ring">Request details</summary>
+          {localTimestamp(request.at, "second")} · <code>{request.id}</code>{request.run && <> · Run <code>{request.run}</code></>}
+        </details>
+        <div className="ml-auto flex flex-wrap justify-end gap-1.5">
+          {question ? <Button variant={answers ? "accent" : "outline"} disabled={disabled || !answers}
+            onClick={() => answers && control({ action: "answer", request: request.id, answers })} data-session-answer>Send answer</Button> : <>
+            <Button aria-describedby={description} disabled={disabled} onClick={() => control({ action: "deny", request: request.id })} data-session-deny>Deny</Button>
+            <Button variant="accent" aria-describedby={description} disabled={disabled} onClick={() => control({ action: "approve_once", request: request.id })} data-session-approve>Approve once</Button>
+          </>}
+        </div>
+      </div>
     </section>
   );
 }

@@ -1,6 +1,9 @@
+import { LockKeyhole, PenLine } from "lucide-react";
 import { useContext, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Hint } from "@/components/ui/tooltip";
 import { Segmented } from "@/components/ui/segmented";
+import { confirmShortcut } from "../navigation/keys";
 import { LearnIntegration } from "../learning/integration";
 import { providerName } from "../progress/labels";
 import { routeWords } from "../../core/learning/intent";
@@ -14,12 +17,14 @@ const choices = [
   { value: "change", label: "Change", hint: "Treat this comment as an explicit request to edit code" },
 ] as const;
 
-export function CommentActions({ review, access, select, text, conversation, sending, send, id }: {
+export function CommentActions({ review, access, select, text, conversation, sending, send, id, shortcuts }: {
   review: ReviewView;
   access: Access;
   select: (value: Access) => void;
   text: string;
   conversation?: Pick<ChainView, "entries">;
+  /** Only WordsBox binds these chords. The suggestion dialog uses its own textarea. */
+  shortcuts?: boolean;
   sending: boolean;
   send: (intent: CommentIntent) => void;
   id: string;
@@ -32,31 +37,48 @@ export function CommentActions({ review, access, select, text, conversation, sen
   const pending = !direct && review.rounds.open.length > 0;
   const disabled = sending || !text.trim();
   const writer = review.agent?.access === "write" ? "Full access" : review.agent?.access === "read-only" ? "Read-only" : review.agent ? "Ask first" : "Access unknown";
-  const provider = review.agent ? providerName(review.agent.provider) : "";
-  const hint = change ? "Change request · " + writer
-    : peer ? "Private · Read-only"
-    : access === "read-only" ? "Read-only · No code changes"
-    : !text.trim() ? ""
-    : route.kind === "clarify" ? "Read-only · Clarify before requesting changes" : "Read-only · Answer only";
-  const history = conversation && text.trim() && (change
-    ? "The writer can read earlier messages and private answers."
-    : "Includes earlier messages in this conversation.");
+  const provider = review.agent ? providerName(review.agent.provider) : "Review";
+  const audience = change ? provider + " writer · " + writer : provider + " · Private · Read-only";
+  const scope = change
+    ? [conversation && "The writer sees earlier messages and private answers.",
+        pending ? "Other requests are pending. Add this one to the batch."
+          : "Pending requests wait. Send now starts only this request."].filter(Boolean).join(" ")
+    : peer ? "The author won’t see your question or answer."
+    : [route.kind === "clarify" && "Clarify before changing code.",
+        conversation && "Includes earlier messages.",
+        "A later change request here shares this conversation with the writer."].filter(Boolean).join(" ");
+  const addFirst = change && !direct;
+  const key = shortcuts ? confirmShortcut : undefined;
+  const keys = shortcuts ? "Control+Enter Meta+Enter" : undefined;
+  const showScope = peer || !!text.trim() || access !== "auto";
   return (
     <div className="grid min-w-0 gap-1.5" data-private-comment={peer ? "read-only" : access} data-route={route.kind}>
+      <div id={id} role="status" className="grid min-w-0 gap-0.5 text-xs text-fg-muted wrap-anywhere empty:hidden" data-comment-hint>
+        {showScope && <>
+          <div className="flex items-center gap-1 font-medium text-fg">
+            {change ? <PenLine className="size-3" aria-hidden /> : <LockKeyhole className="size-3" aria-hidden />}
+            {audience}
+          </div>
+          <p>{scope}</p>
+        </>}
+      </div>
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
         {!peer && <div inert={sending} className="min-w-0 max-w-full overflow-x-auto">
           <Segmented<Access> fit="content" aria-label="Comment access" itemData="comment-access" options={choices} value={access} onValueChange={select} />
         </div>}
-        <div className="ml-auto flex flex-wrap justify-end gap-1">
-          {change && <Button size="xs" variant={direct ? "outline" : "accent"} aria-describedby={id} aria-keyshortcuts={direct ? undefined : "Control+Enter Meta+Enter"} disabled={disabled} onClick={() => send({ access, now: false })} data-add-pending>Add to pending</Button>}
-          <Button size="xs" variant={change && !direct ? "ghost" : "accent"} aria-describedby={id} aria-keyshortcuts={change && !direct ? undefined : "Control+Enter Meta+Enter"} disabled={disabled || (change && pending)} onClick={() => send({ access, now: change })} data-send-now>
-            {sending ? "Sending…" : route.kind === "clarify" && text.trim() ? "Clarify" : "Send now"}
-          </Button>
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
+          {change && <Hint side="top" label="Save for the next batch without starting work" shortcut={addFirst ? key : undefined}>
+            <Button size="xs" variant={direct ? "ghost" : "accent"} aria-describedby={id} aria-keyshortcuts={addFirst ? keys : undefined}
+              disabled={disabled} onClick={() => send({ access, now: false })} data-add-pending>Add to pending</Button>
+          </Hint>}
+          <Hint side="top" label={change ? "Start work on this request only" : "Ask without changing code"} shortcut={addFirst ? undefined : key}>
+            <Button size="xs" variant={addFirst ? "outline" : "accent"} aria-describedby={id} aria-keyshortcuts={addFirst ? undefined : keys}
+              disabled={disabled || (change && pending)} onClick={() => send({ access, now: change })} data-send-now>
+              {sending ? "Sending…" : route.kind === "clarify" && text.trim() ? "Clarify" : "Send now"}
+            </Button>
+          </Hint>
         </div>
       </div>
-      <p id={id} role="status" className="text-xs text-fg-muted wrap-anywhere empty:hidden" data-comment-hint>
-        {hint && [provider, hint, history].filter(Boolean).join(" · ")}
-      </p>
     </div>
   );
 }

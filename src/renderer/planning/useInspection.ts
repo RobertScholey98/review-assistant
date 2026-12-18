@@ -26,7 +26,7 @@ export function useWriter(api: PlanningApi, enabled: boolean) {
 }
 
 /** Match by request identity during render too. A previous success must never enable Start on new input. */
-export function useInspection(api: Api, input: PlanInput | null) {
+export function useInspection(api: Api, input: PlanInput | null, manualRefs: boolean) {
   const [attempt, retry] = useState(0);
   const [last, setLast] = useState<{ input: PlanInput; attempt: number; inspection: Inspection }>();
   useEffect(() => {
@@ -41,12 +41,12 @@ export function useInspection(api: Api, input: PlanInput | null) {
         inspection = { kind: "failed", message: error instanceof Error ? error.message : "Couldn't inspect this comparison." };
       }
       if (active) setLast({ input, attempt, inspection });
-    }, input.url ? 500 : 300);
+    }, input.url ? 500 : manualRefs ? 300 : 0);
     return () => {
       active = false;
       clearTimeout(timer);
     };
-  }, [api, input, attempt]);
+  }, [api, input, attempt, manualRefs]);
   const inspection: Inspection = !input ? { kind: "idle" } : last?.input === input && last.attempt === attempt ? last.inspection : { kind: "loading" };
   return { inspection, refresh: () => retry((n) => n + 1) };
 }

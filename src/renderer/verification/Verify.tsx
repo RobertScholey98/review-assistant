@@ -9,14 +9,20 @@ import { Hint } from "@/components/ui/tooltip";
 import type { ReviewView } from "../../core/types";
 import type { Blocker, Completion, VerificationAction } from "../../core/verification/types";
 import type { Api } from "../api";
+import { Commit } from "./Revision";
+import { backShortcut } from "../navigation/keys";
 import { ServiceCommands, TestCommands } from "./Commands";
 import { Finish } from "./Finish";
 import { ReadingContext } from "../readingState";
 import { WindowControls } from "../navigation/Controls";
 import { plainLabel } from "../navigation/copy";
-import { verifySummary } from "./status";
+import { selectedTest, verifySummary } from "./status";
 
 export type RunTab = "application" | "tests" | "finish";
+
+// One detour per window. Carry only the suite name through a visit to the
+// writer, never the command, consent token, or readiness from before the trip.
+let interrupted: { id: ReviewView["review"]["id"]; plan: string } | undefined;
 
 export function VerifyTrigger({ review, onOpen }: { review: ReviewView; onOpen: (tab: RunTab) => void }) {
   const reading = useContext(ReadingContext);
@@ -25,9 +31,11 @@ export function VerifyTrigger({ review, onOpen }: { review: ReviewView; onOpen: 
     ...Array.from(reading?.parked ?? [], (item) => ({ kind: "park" as const, item, value: true })),
     ...Array.from(reading?.decisions.values() ?? []),
   ]);
+  const resume = interrupted?.id === review.review.id ? interrupted.plan : undefined;
+  const description = resume ? "Return to Tests · " + resume + " · " + hint : hint;
   return (
-    <Hint label={hint} side="left">
-      <Button variant="ghost" onClick={() => onOpen(tab)} aria-label="Run and verify" aria-description={hint} aria-haspopup="dialog" data-verification>
+    <Hint label={description} side="left">
+      <Button variant="ghost" onClick={() => onOpen(resume ? "tests" : tab)} aria-label="Run and verify" aria-description={description} aria-haspopup="dialog" data-verification>
         {running || review.service?.state.kind === "starting" ? <Spinner /> : warning ? <CircleAlert aria-hidden className="text-warning" /> : <ListChecks aria-hidden />}
         {label}
       </Button>
@@ -50,8 +58,14 @@ export function Verify(props: VerifyProps) {
 function ReviewChecks({ review, api, initial, route, onClose, onVisit, onRefresh, onFinished }: VerifyProps) {
   const id = review.review.id;
   const controls = useContext(WindowControls);
+  const dialog = useRef<HTMLDivElement>(null);
+  const activeTab = () => dialog.current?.querySelector<HTMLElement>('[data-verify-tab][aria-selected="true"]') ?? true;
   const [tab, setTab] = useState(initial);
-  const [plan, select] = useState<string>();
+  const [fromBlocker, setFromBlocker] = useState(false);
+  const [plan, select] = useState(() => interrupted?.id === id ? interrupted.plan : undefined);
+  useEffect(() => {
+    if (interrupted?.id === id) interrupted = undefined;
+  }, [id]);
   const [state, setState] = useState<Completion>();
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -130,40 +144,58 @@ function ReviewChecks({ review, api, initial, route, onClose, onVisit, onRefresh
   const held = state?.testHold;
   const blocker = held && state?.readiness.blockers.find(b => b.key === "work:" + held.id);
   const other = held?.otherReview && controls?.reviews?.find(r => r.id === held.otherReview);
+  const suite = data && selectedTest(data.tests, plan, data);
   const inspect = (b: Blocker) => {
-    if (b.code.startsWith("tests_")) { select(b.plan); setTab("tests"); }
-    else if (b.key === blocker?.key && held?.otherReview) {
+    if (b.code.startsWith("tests_")) {
+      if (!suite) {
+        dialog.current?.querySelector<HTMLButtonElement>('[data-verify-tab="tests"]')?.focus();
+        return;
+      }
+      select(b.plan);
+      setFromBlocker(true);
+      setTab("tests");
+      return;
+    }
+    if (suite && blocker?.key === b.key && (!held?.otherReview || other)) interrupted = { id, plan: suite.plan };
+    if (b.key === blocker?.key && held?.otherReview) {
       if (!other || !controls) { setTab("tests"); void load(); return; }
       onClose();
       controls.onReview(other.id, { page: { kind: "overview" }, work: held.target, status: !held.target });
     } else { onClose(); onVisit(b); }
   };
+  const short = state && !changed && (tab === "finish" ? state.readiness.blockers.length === 1
+    : !data || (tab === "tests" ? !data.tests.length : !data.service && !data.plans.some(p => p.purpose === "service")));
+  const refresh = () => { setError(""); if (changed) onRefresh(); void load(); };
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent size="page" className="max-w-sheet" data-verify data-no-dive>
+      <DialogContent ref={dialog} initialFocus={activeTab} size="page" className="max-w-sheet" data-verify data-no-dive>
         <DialogHeader heading="Run and verify">
-          <Hint side="bottom" label="Check the latest revision">
+          <Hint side="left" label="Check the latest revision">
             <Button aria-label="Refresh checks" size="icon" variant="ghost" disabled={busy} data-refresh-checks
-              onClick={() => { setError(""); if (changed) onRefresh(); void load(); }}>{checking ? <Spinner /> : <RefreshCw aria-hidden />}</Button>
+              onClick={refresh}>{checking ? <Spinner /> : <RefreshCw aria-hidden />}</Button>
           </Hint>
         </DialogHeader>
-        <DialogDescription className="flex shrink-0 items-center gap-2 px-4 pt-3 text-xs text-fg-muted">
-          <Truncate className="font-medium text-fg">{review.project.name}</Truncate>
-          <span aria-hidden>·</span>
-          <Truncate className="font-mono">{review.review.tip}</Truncate>
-          {state?.head && !changed && <Hint label={state.head} side="bottom">
-            <span tabIndex={0} className="shrink-0 font-mono focus-visible:outline-2 focus-visible:outline-ring" aria-label={"Reviewed commit " + state.head}>@ {state.head.slice(0, 8)}</span>
-          </Hint>}
-        </DialogDescription>
-        <div className="flex h-10 shrink-0 items-center border-b border-border px-3">
-          <Tabs<RunTab> value={tab} onValueChange={(next) => {
-            select(undefined);
-            setTab(next);
-            void load();
-          }} itemData="verify-tab" aria-label="Run and verify"
-            tabs={[{ value: "application", label: "Application" }, { value: "tests", label: "Tests" }, { value: "finish", label: "Finish" }]} />
+        <div className="flex h-10 shrink-0 items-center justify-between gap-3 border-b border-border px-3">
+          <div className="flex shrink-0 self-stretch">
+            <Tabs<RunTab> value={tab} onValueChange={(next) => {
+              setFromBlocker(false);
+              setTab(next);
+              void load();
+            }} itemData="verify-tab" aria-label="Run and verify"
+              tabs={[{ value: "application", label: "Application" }, { value: "tests", label: "Tests" }, { value: "finish", label: "Finish" }]} />
+          </div>
+          <div className="flex min-w-0 items-center gap-1">
+            <DialogDescription className="flex min-w-0 items-center gap-1.5 text-xs text-fg-muted">
+              <Truncate className="font-medium text-fg">{review.project.name}</Truncate>
+              <span aria-hidden>·</span>
+              <Truncate className="font-mono">{review.review.tip}</Truncate>
+            </DialogDescription>
+            {state?.head && !changed && <Commit head={state.head} label="Reviewed commit" />}
+          </div>
         </div>
-        <DialogBody key={tab} data-verify-page={tab} className="min-w-0 content-start gap-3 wrap-anywhere">
+        <DialogBody key={tab} data-verify-page={tab} className={short
+          ? "m-auto w-full max-w-dialog content-start wrap-anywhere"
+          : "min-w-0 content-start gap-3 wrap-anywhere"}>
           {error && <p role="alert" className="text-danger wrap-anywhere">{error}</p>}
           {changed && <p role="status" className="text-warning">The comparison changed. Use Refresh checks to load the new revision.</p>}
           {!state ? (!error && <p className="flex items-center gap-2 text-fg-muted"><Spinner />Checking this revision…</p>) :
@@ -172,12 +204,14 @@ function ReviewChecks({ review, api, initial, route, onClose, onVisit, onRefresh
               recheck={() => { setError("Couldn’t confirm this revision. Nothing was copied."); void load(); }}
               suggest={() => state.token && void load({ kind: "suggest", token: state.token })}
               finish={() => state.token && void load({ kind: "finish", token: state.token })} /> :
-            !data ? <p className="text-fg-muted" data-test-state={tab === "tests" ? "Unknown" : undefined}>
-              {tab === "tests" && "Test status unknown. "}Check out {review.review.tip} locally, then use Refresh checks.
-            </p> : (
+            !data ? <section className="grid gap-2" data-test-state={tab === "tests" ? "Unknown" : undefined}>
+              <h3 className="text-lg font-semibold">{tab === "tests" ? "Test status unknown" : "Checkout unavailable"}</h3>
+              <p className="text-fg-muted">Check out <span className="font-mono">{review.review.tip}</span> locally, then use Refresh checks.</p>
+              <Button className="justify-self-start" disabled={checking} onClick={refresh}><RefreshCw aria-hidden />Check again</Button>
+            </section> : (
               <>
                 {issue && <p role="alert" className="text-warning wrap-anywhere">{issue}</p>}
-                {data.checkout.kind === "ok" && !!data.checkout.revision.uncommitted && (
+                {data.checkout.kind === "ok" && !!data.checkout.revision.uncommitted && !short && (
                   <p className="text-warning">Commands include local edits. Run tests from a clean checkout to finish.</p>
                 )}
                 {tab === "tests" && held && (
@@ -185,13 +219,17 @@ function ReviewChecks({ review, api, initial, route, onClose, onVisit, onRefresh
                     <div className="min-w-0 flex-1">
                       <p className="font-medium">Tests can run when the checkout is free</p>
                       <p className="text-fg-muted wrap-anywhere">{held.title}{other && " · " + plainLabel(other.title)}</p>
+                      {suite && blocker && (other || (!held.otherReview && held.target)) &&
+                        <p className="mt-1 text-xs text-fg-muted">After closing Activity, {other && <>go back with {backShortcut} and </>}choose Verify to return to <span className="font-mono">{suite.plan}</span>.</p>}
                     </div>
                     {blocker && (held.otherReview ? other : held.target) && (
                       <Button variant="ghost" onClick={() => inspect(blocker)}>{other ? "Open review" : "View activity"}</Button>
                     )}
                   </div>
                 )}
-                {tab === "tests" ? <TestCommands held={!!held} initial={plan} blockers={state.readiness.blockers} data={data} execute={execute} busy={busy} />
+                {tab === "tests" ? <TestCommands held={!!held} selected={plan} select={select} fromBlocker={fromBlocker}
+                    refresh={refresh} finish={() => dialog.current?.querySelector<HTMLButtonElement>('[data-verify-tab="finish"]')?.focus()}
+                    blockers={state.readiness.blockers} data={data} execute={execute} busy={busy} />
                   : <ServiceCommands data={data} route={route} execute={execute} busy={busy} />}
               </>
             )}

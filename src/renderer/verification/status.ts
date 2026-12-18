@@ -58,6 +58,16 @@ export function selectedTest(tests: readonly TestStanding[], plan?: string, data
     ?? tests.find((t) => t.required) ?? tests[0];
 }
 
+/** Follow suite order, wrapping once and skipping blockers that have no selectable row. */
+export function nextBlockedSuite(tests: readonly TestStanding[], blockers: readonly Blocker[], selected: string) {
+  const blocked = new Set(blockers.filter(b => b.code.startsWith("tests_")).map(b => b.plan));
+  const at = tests.findIndex(t => t.plan === selected);
+  for (let step = 1; step < tests.length; step++) {
+    const suite = tests[(at + step) % tests.length];
+    if (suite && blocked.has(suite.plan)) return suite.plan;
+  }
+}
+
 /** Fail closed if a ready response and its evidence disagree, including during a clipboard recheck. */
 export function confirmedTests({ verification, head }: Completion) {
   if (!verification || !head || verification.target.head !== head) return false;

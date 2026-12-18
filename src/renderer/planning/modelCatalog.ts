@@ -1,9 +1,23 @@
+import { localTimestamp } from "../time";
 import { models } from "./choices";
 import type { AgentChoice, Result } from "../../core/types";
 import { checkModel, type ModelCatalog, type ModelOption } from "../../core/bridge/models";
 
 export type { ModelCatalog };
 export type ReadModels = (start?: boolean) => Promise<Result<ModelCatalog>>;
+
+/** A failed provider can return an empty list alongside another provider's successful refresh. */
+export function refreshedCatalog(previous: ModelCatalog | undefined, next: ModelCatalog): ModelCatalog {
+  if (!previous) return next;
+  return {
+    ...next,
+    providers: next.providers.map(entry => {
+      if (entry.models.length || !(entry.problem || next.problem)) return entry;
+      const saved = previous.providers.find(old => old.provider === entry.provider);
+      return saved?.models.length ? { ...saved, problem: entry.problem } : entry;
+    }),
+  };
+}
 
 const problems = {
   not_installed: "The provider isn’t installed.",
@@ -19,9 +33,7 @@ export function modelOptions(catalog: ModelCatalog, agent: AgentChoice) {
   const match = models.find(m => m.id === typed) ?? models.find(m => m.aliases.some(alias => alias.toLowerCase() === typed.toLowerCase()));
   const advice = !match && typed.length <= 160 ? checkModel(entry, typed) : null;
   const suggestion = advice?.kind === "unlisted" ? advice.suggestions[0] : undefined;
-  const checked = entry?.checkedAt && Date.parse(entry.checkedAt);
-  const date = typeof checked === "number" && Number.isFinite(checked)
-    ? new Date(checked).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" }) : null;
+  const date = entry?.checkedAt && Number.isFinite(Date.parse(entry.checkedAt)) ? localTimestamp(entry.checkedAt) : null;
   const source = entry?.source === "saved" ? "Saved list" : entry?.source === "live" ? "Live list" : null;
   const status = [
     source && [source, date, !entry?.complete && "partial"].filter(Boolean).join(" · ") + ".",
@@ -32,7 +44,12 @@ export function modelOptions(catalog: ModelCatalog, agent: AgentChoice) {
       typed && !match && entry?.complete ? "This ID isn’t listed. You can still use it." :
       match && typed !== match.id ? "Alias for " + match.id + "." : null,
   ].filter(Boolean).join(" ");
-  return { models, status, match };
+  return {
+    models, status, match,
+    problem: entry?.problem ? problems[entry.problem] : catalog.problem,
+    unlisted: advice?.kind === "unlisted",
+    suggestion: suggestion ? models.find(model => model.id === suggestion) : undefined,
+  };
 }
 
 export function modelLabel(model: ModelOption) {
@@ -61,7 +78,8 @@ export function pickerRows(catalog: ModelCatalog | undefined, agent: AgentChoice
   const result: ModelRow[] = [];
   for (const provider of ["codex", "claudeAgent"] as const) {
     if (!words.length && source !== "favorites" && provider !== source) continue;
-    const list = catalog?.providers.find(entry => entry.provider === provider)?.models ?? [];
+    const entry = catalog?.providers.find(entry => entry.provider === provider);
+    const list = entry?.models ?? [];
     const current = agent.provider === provider ? agent.model.trim() : null;
     const byId = new Map<string, ModelOption | undefined>(list.map(m => [m.id, m]));
     if (!list.length) byId.set(models[provider], undefined);
@@ -73,8 +91,9 @@ export function pickerRows(catalog: ModelCatalog | undefined, agent: AgentChoice
       const label = displayModel(model, option?.title);
       const searchable = [providerName[provider], label, model, ...(option?.aliases ?? [])].join(" ").toLowerCase();
       if (!words.every(w => searchable.includes(w))) continue;
+      const alias = !option && list.some(item => item.aliases.some(name => name.toLowerCase() === model.toLowerCase()));
       const detail = option ? option.legacy ? "Legacy" : option.isDefault ? "Default" : ""
-        : list.length ? "Unlisted" : model === models[provider] ? "Preset" : "Custom";
+        : alias ? "Alias" : list.length && entry?.complete ? "Unlisted" : model === models[provider] ? "Preset" : "Custom";
       result.push({ provider, model, label, detail, favorite, selected: model === current });
     }
   }

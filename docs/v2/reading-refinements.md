@@ -1,6 +1,12 @@
 # Reading experience · next session
 
-Start after Rob has tried the Mac preview. The first question is where he lost the thread, reached for more context, or felt the app got in his way. Capture those moments in his words. Keep the earlier v2 acceptance results separate from this exercise.
+Start with the reviewer's first impressions of the Mac preview. Ask where they lost the thread, reached for more context or felt the app got in the way. Capture those moments in their words. Keep the earlier v2 acceptance results separate from this exercise.
+
+## Start with a quiet chapter
+
+Open **Rate limiter** and skim the eight changes in Continuous. Which one would you send back? Follow the code reference, check the relevant condition and close the file. Try continuing with the keyboard from that point.
+
+Write a question and leave it unsent. Switch to **Ledger export**, pin a file and open another one. Return to **Rate limiter** and check the question, the reading position and where typing would go. Then try the large **Fleet settings** review. Find an exception to the repeated edits and check how many files the next approval would cover.
 
 ## Try the preview
 
@@ -34,10 +40,10 @@ Record a preference with the relevant situation and a counterexample. Check it a
 - For returned work, compare a reply with inline evidence against a focused comparison beside the original request. Test a disagreement, a follow-up while other requests wait and two fixes that touch the same code. Keep the conversation as the history.
 - Revisit the new-review and model picker after the reading flow. Test a first launch with no saved models, a favourite, switching provider and recovering from an unavailable model. Count the decisions required before reading begins.
 
-## Before starting a UI hillclimb
+## After the walkthrough
 
-Agree the target with Rob after the walkthrough. Candidate measures include accurate retelling, finding a counterexample, returning to the right decision after an interruption, confidence about what Send does, and comfort after a sustained review. Record unnecessary detours and corrections manually. Avoid rewarding speed at the expense of comprehension.
+Compare the reviewer's account with the scripted checks. Include accurate retelling, finding a counterexample, returning to the right decision after an interruption, confidence about what Send does and comfort after a sustained review. Record unnecessary detours and corrections manually. Avoid rewarding speed at the expense of comprehension.
 
 For each candidate, use the same data at 1100 × 720 with large text and 1440 × 920 with standard text, in both themes. Include keyboard-only use and a long chapter. Preserve exact approvals, private notes, stale guards, checkout exclusion and recoverable drafts. Run the editorial, migration, learning, orchestration and restoration checks before independent review. Ask fresh readers to assess identical captures with prior scores hidden. Distinguish scripted behaviour from live evidence. Choose a time and provider budget before live collection.
 
-The first change to try should address the most disruptive moment Rob actually reports. Keep the previous build available for comparison.
+Start with the most disruptive moment the reviewer reports. Keep the previous build available for comparison.

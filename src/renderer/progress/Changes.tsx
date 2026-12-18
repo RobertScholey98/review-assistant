@@ -1,3 +1,4 @@
+import { localTimestamp } from "../time";
 import { useEffect, useMemo, useState } from "react";
 import { ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -86,7 +87,7 @@ export function Effects({ progress: p, effects, preview = false, inWork = false 
         <div className="min-w-0 grow basis-picker">
           <code className="wrap-anywhere">{path}</code>
           <p className="text-xs text-fg-muted">
-            {task && "Round " + task.round + " · "}{effect.attempt !== null && "Attempt " + effect.attempt + " · "}{effect.change} · {commit ? <code>{commit.slice(0, 8)}</code> : "Uncommitted"} · {new Date(effect.at).toLocaleString()}
+            {task && "Round " + task.round + " · "}{effect.attempt !== null && "Attempt " + effect.attempt + " · "}{effect.change} · {commit ? <code>{commit.slice(0, 8)}</code> : "Uncommitted"} · {localTimestamp(effect.at, "second")}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-1">
@@ -110,10 +111,7 @@ export function Effects({ progress: p, effects, preview = false, inWork = false 
 }
 
 function When({ at }: { at: string }) {
-  const date = new Date(at);
-  return <time dateTime={at} className="tabular-nums" aria-label={date.toLocaleString()}>
-    {date.toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" })}
-  </time>;
+  return <time dateTime={at} className="tabular-nums">{localTimestamp(at, "second")}</time>;
 }
 
 function ChangeLink({ commit, progress: p }: { commit: RequestHistory["commits"][number]; progress: Progress }) {

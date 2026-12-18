@@ -14,7 +14,7 @@ import { CommentActions } from "../feedback/Composer";
 import { converse, seenIn, type CommentIntent, type Context } from "../feedback/conversation";
 import { sectionAttr } from "../sections";
 import { Feedback, ReadingPreferences } from "./Preferences";
-import { excerptRows } from "./excerpt";
+import { excerptRows, type Sources } from "./excerpt";
 import { suiteEvidence } from "./verification";
 
 type Host = Context & {api: Api; item: ItemView};
@@ -88,11 +88,16 @@ function Example({block,host}:{block:Extract<Block,{kind:"example"}>;host:Host})
   </figure>;
 }
 
-export function StoryBlocks({ host, open, wording }: { wording?: Story; host: Host; open: (path:string) => void }) {
+export function StoryBlocks({ host, links, wording }: { wording?: Story; host: Host; links: Sources }) {
   const {story,excerpts} = host.item.content;
   if (!story?.blocks?.length) return null;
-  return <div className="grid min-w-0 max-w-measure gap-5 text-lg/relaxed wrap-anywhere" data-story>
-    {story.blocks.map((block,i) => {
+  // Surface the writer’s warning before long examples without renumbering
+  // the original blocks used by comments and alternate wording.
+  const blocks = story.blocks.map((block, i) => ({ block, i }));
+  const first = blocks.findIndex(({ block }) => block.kind === "concern");
+  if (first > 0) blocks.unshift(...blocks.splice(first, 1));
+  return <div className="grid min-w-0 max-w-measure gap-4 text-lg/relaxed wrap-anywhere" data-story>
+    {blocks.map(({block,i}) => {
       const shown = wording?.blocks?.[i] ?? block;
       const words = "text" in shown && <Passage text={shown.text} story={story} />;
       let body: ReactNode;
@@ -108,7 +113,20 @@ export function StoryBlocks({ host, open, wording }: { wording?: Story; host: Ho
         case "excerpt": {
           const x = excerpts[block.index];
           if (!x) return null;
-          body = <div className="grid min-w-0 gap-2"><button type="button" className="flex w-fit items-center gap-1 font-mono text-xs text-fg-muted hover:underline" onClick={() => open(x.file)} data-no-dive>{x.file}<ArrowUpRight className="size-3" /></button><ExcerptBlock excerpt={x} compact={false} rows={excerptRows(x)} /></div>;
+          const rows = excerptRows(x);
+          const line = links.line(x, rows);
+          body = <div className="grid min-w-0 gap-1">
+            <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 text-xs" data-no-dive>
+              <button type="button" className="flex min-w-0 items-center gap-1 rounded-sm py-1 text-left font-mono text-accent hover:underline"
+                onClick={event => links.open(x.file, event.currentTarget, line ?? undefined)}
+                aria-label={"Open " + x.file + (line ? " at line " + line : "")} data-no-dive data-excerpt-location={line ?? undefined}>
+                <bdi className="min-w-0 wrap-anywhere">{x.file}{line && ":" + line}</bdi>
+                <ArrowUpRight className="size-3 shrink-0" aria-hidden />
+              </button>
+              {host.item.freshness === "behind" && <span className="text-warning">Earlier example</span>}
+            </div>
+            <ExcerptBlock excerpt={x} compact={!x.caption} rows={rows} />
+          </div>;
           break;
         }
       }
@@ -117,7 +135,7 @@ export function StoryBlocks({ host, open, wording }: { wording?: Story; host: Ho
   </div>;
 }
 
-export function ReadingExtras({host,onTests,open}:{host:Host;onTests?:()=>void;open:(file:string)=>void}) {
+export function ReadingExtras({host,onTests,open}:{host:Host;onTests?:()=>void;open:(file:string, from:HTMLElement)=>void}) {
   const { review,item } = host;
   const prefs = useContext(ReadingPreferences);
   const learn = useContext(LearnContext);
@@ -128,10 +146,10 @@ export function ReadingExtras({host,onTests,open}:{host:Host;onTests?:()=>void;o
   const coverage = prefs?.settings.coverageSection !== false && (!!tests.length || !!story?.cases?.length);
   return <>
     {coverage && <details className="min-w-0 border-y border-border py-3" data-reading-coverage>
-      <summary className="cursor-pointer text-sm font-medium text-fg-muted hover:text-fg">Tests and coverage</summary>
+      <summary className="cursor-pointer text-sm font-medium text-fg-muted hover:text-fg">Tests and coverage{item.freshness === "behind" && <span className="text-warning"> · Earlier revision</span>}</summary>
       <div className="grid min-w-0 gap-4 pt-4">
         {!!tests.length && <div className="grid min-w-0 gap-4" {...sectionAttr("tests")}>{tests.map((t,i)=>
-          <div key={i} className="grid gap-1"><button className="w-fit text-left font-mono text-xs text-fg-muted wrap-anywhere hover:underline" data-no-dive onClick={()=>open(t.file)}>{t.file}</button><TestBlock test={t} index={i}/></div>)}</div>}
+          <div key={i} className="grid gap-1"><button className="w-fit text-left font-mono text-xs text-fg-muted wrap-anywhere hover:underline" data-no-dive onClick={event=>open(t.file, event.currentTarget)}>{t.file}</button><TestBlock test={t} index={i}/></div>)}</div>}
         {story?.cases?.map((c,i)=><div key={i} className="grid justify-items-start gap-2 text-base"><p><span className="text-fg-muted">Suggested case · </span><Passage text={c} story={story} /></p><Proposal label="Request test" words={"Check existing tests and add a regression test if missing. "+c} host={host} /></div>)}
         <div className="flex flex-wrap items-center gap-3 text-xs text-fg-muted" data-no-dive>
           <span data-suite-evidence>{suiteEvidence(review)}</span>

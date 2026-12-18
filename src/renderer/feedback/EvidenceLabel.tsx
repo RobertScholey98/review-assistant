@@ -79,12 +79,13 @@ export function ReplyEvidence({ review, chain, entry, api, refresh }: {
     </div>;
   }
   const requests = replyRequests(review, chain.n, entry);
-  return <div className="grid min-w-0 gap-1 text-xs text-fg-muted">
+  return <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted">
     <span data-reply-impact>{replyImpact(requests)}</span>
     {[...replyPatches(review, chain.n, entry)].map(([sha, paths]) => {
       // History opens on a path in the comparison and offers every file of this commit.
       const path = [...paths].find((p) => review.files.some((file) => file.path === p)) ?? [...paths][0];
       return <div key={sha} data-changed-in={sha} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted">
+        {requests.some(r => r.recovered && r.commits.includes(sha)) && <span className="font-mono">{sha.slice(0, 8)}</span>}
         {path && <span className="min-w-0 font-mono wrap-anywhere">{path}{paths.size > 1 && " +" + (paths.size - 1)}</span>}
         {path && api?.history ? <HistoryButton label={"View patch · " + paths.size + (paths.size === 1 ? " file" : " files")}
           path={path} commit={sha} api={api} review={review.review.id} onSaved={refresh} /> : <span>Patch unavailable</span>}

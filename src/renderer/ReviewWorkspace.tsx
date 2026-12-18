@@ -1,7 +1,6 @@
 import { CloudOff, FileX } from "lucide-react";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type SetStateAction } from "react";
 import { Button } from "@/components/ui/button";
-import { Truncate } from "@/components/ui/truncate";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { ScrollPane } from "@/components/ui/scroll-pane";
 import { SidebarInset } from "@/components/ui/sidebar";
@@ -224,7 +223,11 @@ export function ReviewWorkspace({
     if (view && !viewer && sourceOnly && !route.tabs.open.length) maximise(false);
   }, [view, viewer, sourceOnly, maximise, route.tabs.open.length]);
   /** A page opens a view in a tab, or shuts the tab it shows with null. */
-  const showView = useCallback((state: ViewerState | null) => setTabs((t) => (state === null ? closeTab(t, t.active) : openTab(t, state))), [setTabs]);
+  const viewerOrigin = useRef<HTMLElement | null>(null);
+  const showView = useCallback((state: ViewerState | null, from?: HTMLElement) => {
+    if (state) viewerOrigin.current = from ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    setTabs(t => state === null ? closeTab(t, t.active) : openTab(t, state));
+  }, [setTabs]);
   const [treeFilter, changeTreeFilter] = useState<TreeFilter>(() => {
     const filter = memory.fields.treeFilter;
     return filter === "open" || filter === "uncovered" ? filter : "all";
@@ -255,7 +258,7 @@ export function ReviewWorkspace({
     onRoute((at) => visit(at, page, replace, top), true);
   }, [onRoute, sourceOnly, maximise]);
   const followArticle = useCallback((item: ItemId) => onPage({ kind: "item", item }, true), [onPage]);
-  const selectArticle = useFlowPosition(memory, scroller, continuous && shown && !maximised ? shown.id : null, followArticle);
+  const selectArticle = useFlowPosition(memory, scroller, continuous && shown && !maximised ? shown.id : null, followArticle, !!viewer);
   const readingRoot = () => activeArticle(scroller.current) ?? scroller.current;
   const dives = useRef<DiveHandle>(null);
   const needs = useRef<NeedsHandle>(null);
@@ -375,6 +378,27 @@ export function ReviewWorkspace({
 
   // Wait for the actual content, not the loading skeleton, before restoring either pane.
   usePassages(memory, scroller, page, shown?.revision.n ?? 0, !!viewer, !!view && !continuous && !checkpoint && (!itemId || !!shown), route.restored);
+  // The panel can disappear via Escape, Close, or its last tab. Return to
+  // the invoking passage only if focus left with it. Never select a different
+  // article or scroll back to a passage the reader has since left.
+  const inspecting = viewer !== null;
+  const hadViewer = useRef(inspecting);
+  useLayoutEffect(() => {
+    const closed = hadViewer.current && !inspecting;
+    hadViewer.current = inspecting;
+    if (!closed) return;
+    const origin = viewerOrigin.current;
+    viewerOrigin.current = null;
+    const pane = scroller.current;
+    if (!pane || document.activeElement !== document.body || layerOpen()) return;
+    const article = activeArticle(pane) ?? pane;
+    if (origin && article.contains(origin) && !origin.matches(":disabled")) {
+      const box = origin.getBoundingClientRect();
+      const frame = pane.getBoundingClientRect();
+      if (box.height && box.bottom > frame.top && box.top < frame.bottom) origin.focus({ preventScroll: true });
+    }
+    if (document.activeElement === document.body) pane.focus({ preventScroll: true });
+  }, [inspecting]);
   const keepAnswer = useAnswerPosition(scroller, !!viewer, chainAsked !== null);
   const openPassage = useNotePassage(scroller, itemId, shown?.id, showNotice);
 
@@ -802,7 +826,8 @@ export function ReviewWorkspace({
         ? <RouteLink key={entry.id} service={view.service} head={view.git.kind === "ok" ? view.git.tipSha : null} route={entry.content.route} onRun={() => setVerifying("application")} />
         : undefined} review={view} item={entry} now={now} act={act} tell={tell} refresh={refreshItem} showNotice={showNotice}
         dives={active ? dives : null} viewer={active ? viewer : null} onViewer={showView}
-        onAllDiffs={() => setTabs({ open: itemDiffs(entry), active: 0 })}
+        continuous={!!continuous} active={active}
+        onAllDiffs={from => { viewerOrigin.current = from; setTabs({ open: itemDiffs(entry), active: 0 }); }}
         chainAsked={active && chainAsked?.item === entry.id ? chainAsked.n : null} onChainAsked={chainAskedDone}
         onChain={openChain} onItem={go} onShift={shift => move(entry.id, shift)} openFolds={prefs.folds} onFold={setFold}
         position={active ? position : items.findIndex(i => i.id === entry.id)} bar={active ? bar : null} needs={active ? needs : null} />
@@ -814,17 +839,15 @@ export function ReviewWorkspace({
           const data = details.get(row.id);
           const entry = active ? shown : data?.item;
           return <article key={row.id} data-chapter-item={row.id} data-chapter-active={active}
-            className="flow-root border-b border-border py-6 first:pt-0 last:border-0"
+            className="flow-root border-b border-border py-4 first:pt-0 last:border-0"
             onPointerDownCapture={e => { if (!active && entry && e.currentTarget.contains(e.target as Node)) selectArticle(e.currentTarget, row.id); }}
             onFocusCapture={e => { if (!active && entry && e.currentTarget.contains(e.target)) selectArticle(e.currentTarget, row.id); }}>
             {entry ? renderItem(entry, active) : data?.error ?
               <Button variant="outline" onClick={() => { refreshItem(); go(row.id); }}>Retry · {plainProse(row.title)}</Button> : <PageSkeleton />}
           </article>;
         }) : renderItem(shown, true), true)}
-        {continuous && <Truncate className="mx-auto w-full max-w-sheet px-3 py-1 text-xs font-medium text-fg-muted" data-verdict-item={shown.id}>
-          {position + 1 + " · " + plainProse(shown.content.title)}
-        </Truncate>}
         <VerdictBar
+          position={continuous ? position : undefined}
           noteHost={{ review: view, api, tell, refresh: refreshItem, showNotice }}
           review={view}
           item={shown}
@@ -869,9 +892,9 @@ export function ReviewWorkspace({
     );
   }
 
-  function citeSource(path: string, line?: number, revision?: string, origin?: ItemId | null, context = "Learn") {
+  function citeSource(path: string, line?: number, revision?: string, origin?: ItemId | null, context = "Learn", from?: HTMLElement) {
     const stale = revision && (view?.git.kind !== "ok" || view.git.tipSha !== revision);
-    showView(sourceLink(path, view?.files.some((file) => file.path === path) ? origin ?? null : null, stale ? undefined : line, revision));
+    showView(sourceLink(path, view?.files.some((file) => file.path === path) ? origin ?? null : null, stale ? undefined : line, revision), from);
     if (stale) showNotice({ title: "Showing the current file", detail: "The citation is from " + revision.slice(0, 8) + ". Check the original excerpt in " + context + "." });
   }
   return (
@@ -891,7 +914,7 @@ export function ReviewWorkspace({
           const chain = margin && shown?.chains.find(c => String(c.n) === margin);
           if (chain) openChain(itemId, chain.n);
         }
-        citeSource(path, line, revision, itemId, from ? "Messages" : "Learn");
+        citeSource(path, line, revision, itemId, from ? "Messages" : "Learn", from);
       },
     }}>
     <ReadingContext.Provider value={reading}>

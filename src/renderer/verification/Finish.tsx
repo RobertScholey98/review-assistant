@@ -1,19 +1,23 @@
-import { ArrowRight, Check, Copy, RotateCcw } from "lucide-react";
+import { ArrowRight, Check, CircleAlert, Copy, RotateCcw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import type { PrDescription, ReviewId } from "../../core/types";
-import type { Blocker, Completion } from "../../core/verification/types";
+import type { Blocker, Completion, VerificationView } from "../../core/verification/types";
 import type { Api } from "../api";
+import { localTimestamp } from "../time";
 import { onDesktopClose } from "../closing";
 import type { ReviewMemory } from "../navigation/storage";
-import { confirmedTests, destination, groupOf, revisionName } from "./status";
+import { confirmedTests, destination, groupOf, revisionName, testLabel } from "./status";
+import { failureLine } from "./diagnostic";
 import { draftBuffer, draftPatch, restoreDraft, sameText } from "./drafts";
 
 /** Keep a 300-file review navigable without rendering every outstanding path at the same visual weight. */
-function Remaining({ blockers, visit }: { blockers: readonly Blocker[]; visit: (b: Blocker) => void }) {
+function Remaining({ blockers, visit, verification }: {
+  blockers: readonly Blocker[]; visit: (b: Blocker) => void; verification?: VerificationView | null;
+}) {
   const groups = new Map<string, Blocker[]>();
   for (const b of blockers) {
     const label = groupOf(b);
@@ -21,28 +25,37 @@ function Remaining({ blockers, visit }: { blockers: readonly Blocker[]; visit: (
     rows.push(b);
     groups.set(label, rows);
   }
+  const row = (b: Blocker) => {
+    const suite = b.code === "tests_failed" && verification?.tests.find(t => t.plan === b.plan);
+    const diagnostic = suite && suite.run && verification && testLabel(suite, verification) === "Failed"
+      ? failureLine(suite.run.log) : undefined;
+    return (
+      <li key={b.key} data-blocker={b.code}>
+        <Button variant="ghost" size="choice" data-blocker-plan={b.plan} onClick={() => visit(b)}>
+          <span className="grid min-w-0 flex-1 gap-1 wrap-anywhere">
+            <span>{b.plan && !b.message.includes('"' + b.plan + '"') && <span className="mr-2 font-mono">{b.plan}</span>}{b.message}</span>
+            {diagnostic && <span className="line-clamp-2 font-mono text-xs text-danger">{diagnostic}</span>}
+          </span>
+          <span className="text-xs text-accent">{destination(b)}</span>
+          <ArrowRight aria-hidden className="text-accent" />
+        </Button>
+      </li>
+    );
+  };
+  const only = blockers.length === 1 ? blockers[0] : undefined;
   return (
-    <section className="grid min-w-0 gap-2" data-completion="blocked">
-      <div className="grid gap-1">
-        <h3 className="text-lg font-semibold">Before you finish · {blockers.length}</h3>
-        <p className="text-fg-muted">Select a check to see what needs your attention.</p>
-      </div>
-      {Array.from(groups, ([name, group]) => (
-        <details key={name} className="border-t border-border pt-2" open={group.length < 8}>
-          <summary className="cursor-pointer py-1 font-medium focus-visible:outline-2 focus-visible:outline-ring">{name} · {group.length}</summary>
-          <ul className="pt-1">
-            {group.map((b) => (
-              <li key={b.key} data-blocker={b.code}>
-                <Button variant="ghost" size="choice" data-blocker-plan={b.plan} onClick={() => visit(b)}>
-                  <span className="min-w-0 flex-1 wrap-anywhere">{b.plan && !b.message.includes('"' + b.plan + '"') && <span className="mr-2 font-mono">{b.plan}</span>}{b.message}</span>
-                  <span className="text-xs text-fg-muted">{destination(b)}</span>
-                  <ArrowRight aria-hidden />
-                </Button>
-              </li>
-            ))}
-          </ul>
-        </details>
-      ))}
+    <section className="grid min-w-0 gap-3" data-completion="blocked">
+      <h3 className="flex items-center gap-2 text-lg font-semibold">
+        <CircleAlert aria-hidden className="size-5 text-warning" />
+        Before you finish · {blockers.length} {only ? "check left" : "checks left"}
+      </h3>
+      {only ? <ul className="rounded-md border border-border-strong p-1">{row(only)}</ul> :
+        Array.from(groups, ([name, group]) => (
+          <details key={name} className="border-t border-border pt-2" open={group.length < 8}>
+            <summary className="cursor-pointer py-1 font-medium focus-visible:outline-2 focus-visible:outline-ring">{name} · {group.length}</summary>
+            <ul className="pt-1">{group.map(row)}</ul>
+          </details>
+        ))}
     </section>
   );
 }
@@ -75,6 +88,11 @@ function Ready({ api, review, state, finish, busy, suggest, recheck }: FinishPro
   const [edit, set] = useState<PrDescription>();
   const [savingError, setError] = useState("");
   const [copied, setCopied] = useState("");
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(""), 2500);
+    return () => clearTimeout(timer);
+  }, [copied]);
   const [copyError, setCopyError] = useState("");
   const [checking, check] = useState(false);
   const alive = useRef(false);
@@ -121,6 +139,8 @@ function Ready({ api, review, state, finish, busy, suggest, recheck }: FinishPro
     buffer.current?.patch(draftPatch(value, head, state.ownership, replace ? draft : undefined));
   };
   const afterSave = async (action?: () => void) => {
+    setCopied("");
+    setCopyError("");
     check(true);
     const ok = await buffer.current?.drain();
     if (!alive.current) return;
@@ -165,15 +185,15 @@ function Ready({ api, review, state, finish, busy, suggest, recheck }: FinishPro
           {busy && !state.completedAt ? <Spinner /> : <Check aria-hidden className="size-5 text-success" />}
           {state.completedAt ? "Review finished locally" : busy ? "Checking review…" : "Ready to finish"}
         </h3>
-        <p className="text-fg-muted">Items and files approved · Feedback resolved · Required tests passed on <span className="font-mono">{head.slice(0, 8)}</span></p>
+        {state.completedAt ?
+          <p className="text-fg-muted">Decision saved <time className="tabular-nums" dateTime={state.completedAt}>{localTimestamp(state.completedAt)}</time>. {peer ? "No reply or vote was submitted." : "No pull request was created."}</p> :
+          <p className="text-fg-muted">Items and files approved · Feedback resolved · Required tests passed</p>}
       </div>
       <div className="grid gap-1 border-t border-border pt-3">
-        <h4 className="font-semibold">{peer ? "Reply to the author" : "Your pull request"} · <span className="font-mono">{head.slice(0, 8)}</span></h4>
+        <h4 className="font-semibold">{peer ? "Reply to the author" : "Your pull request"}</h4>
         <p className="text-xs text-fg-muted">
-          {state.completedAt ? <>
-            Decision saved <time dateTime={state.completedAt}>{new Date(state.completedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>.
-            {" "}{peer ? "No reply or vote was submitted." : "No pull request was created."} You can still edit and copy your draft.
-          </> : "Your draft stays local. Finish review records your decision here. Nothing is published and no vote is cast."}
+          {state.completedAt ? "Your draft stays local. You can still edit and copy it."
+            : "Finish review saves your decision locally. Your draft stays private. Nothing is published and no vote is cast."}
         </p>
         {state.outdatedDescription && <p className="text-xs text-warning" data-outdated-description>
           The original PR description predates these changes. Check the draft against the final files.
@@ -186,7 +206,7 @@ function Ready({ api, review, state, finish, busy, suggest, recheck }: FinishPro
         </label>}
         <label className="grid min-w-0 gap-1">
           <span className="text-xs text-fg-muted">{peer ? "Reply" : "PR description"}</span>
-          <Textarea ref={body} className="max-h-menu" data-pr-body readOnly={checking} value={draft.body} onChange={(e) => update({ ...draft, body: e.currentTarget.value })} />
+          <Textarea ref={body} className="min-h-shot max-h-menu" data-pr-body readOnly={checking} value={draft.body} onChange={(e) => update({ ...draft, body: e.currentTarget.value })} />
         </label>
         {savingError && <div role="alert" className="flex flex-wrap items-center gap-2 text-danger">
           {savingError}
@@ -208,14 +228,14 @@ function Ready({ api, review, state, finish, busy, suggest, recheck }: FinishPro
           <span role="status">{message}</span>
         </div>}
         {!sameText(draft, state.draft!) && <details className="text-sm">
-          <summary className="cursor-pointer py-1 text-fg-muted focus-visible:outline-2 focus-visible:outline-ring">Preview original draft · {head.slice(0, 8)}</summary>
+          <summary className="cursor-pointer py-1 text-fg-muted focus-visible:outline-2 focus-visible:outline-ring">Preview original draft</summary>
           {preview(state.draft!, "Use original draft")}
         </details>}
         {earlier && <details className="text-sm">
           <summary className="cursor-pointer py-1 text-fg-muted focus-visible:outline-2 focus-visible:outline-ring">
             Earlier private draft · {revisionName(earlier.head, head)}
           </summary>
-          <p className="mb-2 text-xs text-warning">Check any claims about the earlier revision before sharing.</p>
+          <p className="mb-2 text-xs text-warning">Check any claims about the earlier revision before sharing. <span className="font-mono wrap-anywhere select-all">{earlier.head}</span></p>
           {preview(earlier, "Use earlier text")}
         </details>}
       </div>
@@ -232,7 +252,7 @@ function Ready({ api, review, state, finish, busy, suggest, recheck }: FinishPro
         </p>
         {suggestion?.kind === "failed" && <p role="alert" className="text-sm text-danger">{suggestion.error}</p>}
         {suggestion?.kind === "ready" && <>
-          <h5 className="text-xs font-medium" role="status">Suggestion for {head.slice(0, 8)} · {suggestion.model}</h5>
+          <h5 className="text-xs font-medium" role="status">Suggested text · {suggestion.model}</h5>
           {preview(suggestion.text, "Use this text", true)}
         </>}
       </div>}
@@ -242,7 +262,7 @@ function Ready({ api, review, state, finish, busy, suggest, recheck }: FinishPro
 
 export function Finish({ visit, ...props }: FinishProps & { visit: (blocker: Blocker) => void }) {
   const { state } = props;
-  if (!state.readiness.ready) return <Remaining blockers={state.readiness.blockers} visit={visit} />;
+  if (!state.readiness.ready) return <Remaining blockers={state.readiness.blockers} verification={state.verification} visit={visit} />;
   if (!confirmedTests(state)) return <Remaining visit={visit} blockers={[{
     key: "tests", code: "tests_unavailable", message: "Couldn’t confirm the required tests for this revision. Refresh checks and review the suite results.",
   }]} />;

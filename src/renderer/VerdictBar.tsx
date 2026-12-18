@@ -1,11 +1,12 @@
 import { ArrowLeft, ArrowRight, Bookmark, BookmarkCheck, Check, GraduationCap, MessageSquare, StickyNote } from "lucide-react";
-import { useState, type ComponentProps, type ReactNode } from "react";
+import { useId, useState, type ComponentProps, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { BlockedHint, Hint } from "@/components/ui/tooltip";
 import { cn } from "cn";
 import type { ChainN, ItemView, ReviewView } from "../core/types";
+import { approvalScope } from "./document/coverage";
 import { plainLabel } from "./navigation/copy";
 import { NoteDialog } from "./feedback/Promotion";
 import type { Context as NoteHost } from "./feedback/conversation";
@@ -20,14 +21,15 @@ function Action({ label, text, shortcut, onClick, pressed, children, ...attrs }:
 }) {
   return (
     <Hint label={label} shortcut={shortcut} side="top">
-      <Button variant="ghost" size="xs" onClick={onClick} aria-label={label} aria-keyshortcuts={shortcut} aria-pressed={pressed} data-reading-action {...attrs}>
+      <Button variant="ghost" size="xs" onMouseDown={shortcut ? event => event.preventDefault() : undefined} onClick={onClick} aria-label={label} aria-keyshortcuts={shortcut} aria-pressed={pressed} data-reading-action {...attrs}>
         {children}<span>{text}</span>
       </Button>
     </Hint>
   );
 }
 
-export function VerdictBar({ review, noteHost, item, act, onPrevious, onNext, checkpoint, nextTitle, onComment, onLearn, onConversation, column }: {
+export function VerdictBar({ review, noteHost, item, act, onPrevious, onNext, checkpoint, nextTitle, onComment, onLearn, onConversation, column, position }: {
+  position?: number;
   review: ReviewView;
   noteHost: NoteHost;
   item: ItemView;
@@ -41,6 +43,8 @@ export function VerdictBar({ review, noteHost, item, act, onPrevious, onNext, ch
   onConversation?: (chain: ChainN) => void;
   column: Pick<ComponentProps<"div">, "className" | "style">;
 }) {
+  const scopeId = useId();
+  const scope = approvalScope(review, item);
   const approved = item.approval.state === "approved";
   const revisit = review.privateRuntime && item.approval.state === "stale";
   const approveLabel = revisit ? "Approve again" : "Approve item";
@@ -80,9 +84,15 @@ export function VerdictBar({ review, noteHost, item, act, onPrevious, onNext, ch
               <Action text="Comment" label="Comment" shortcut="C" onClick={onComment}><MessageSquare /></Action>
             </>}
           </div>
-          <div className="ml-auto flex min-w-0 items-center gap-2" data-verdict-decisions>
+          <div id={scopeId} className="ml-auto min-w-0 text-right text-xs leading-snug text-fg-muted tabular-nums" data-approval-scope>
+            {position !== undefined && <span className="font-semibold text-fg" data-verdict-item={item.id}>
+              Item {position + 1} · <span className="sr-only">{plainLabel(item.content.title)}. </span>
+            </span>}
+            {scope}
+          </div>
+          <div className="flex min-w-0 items-center gap-2" data-verdict-decisions>
             <ApprovalHint side="top" label={settled ? "This review is settled. Bring it back to change your verdict." : approved ? "Reopen this item and keep the code decisions" : revisit ? "Review the current revision before approving" : "Approve this item and stay here"} data-verdict-settled={settled || undefined}>
-              <Button variant="outline" aria-label={approved ? "Undo approval" : approveLabel} data-approve-again={revisit || undefined} aria-pressed={approved} disabled={settled} aria-busy={deciding || undefined}
+              <Button variant="outline" aria-describedby={scopeId} aria-label={approved ? "Undo approval" : approveLabel} data-approve-again={revisit || undefined} aria-pressed={approved} disabled={settled} aria-busy={deciding || undefined}
                 onKeyDown={event => { if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault(); }}
                 onClick={event => {
                   if (deciding || event.detail > 1) return;
@@ -95,8 +105,9 @@ export function VerdictBar({ review, noteHost, item, act, onPrevious, onNext, ch
             </ApprovalHint>
             <Hint label={nextHint} side="top" shortcut="J">
               <Button className="min-w-0 shrink" variant="accent" onClick={onNext} aria-keyshortcuts="J" aria-description="Continue without approving" data-next>
-                <span className="line-clamp-2 min-w-0 wrap-anywhere" data-next-title>
-                  <span className="font-semibold">{checkpoint ? checkpointLabel : "Next"}</span>{destination && " · " + destination}
+                <span className="font-semibold" data-next-title>
+                  {checkpoint ? checkpointLabel : "Next"}
+                  {destination && <span className="sr-only"> · {destination}</span>}
                 </span>
                 <ArrowRight aria-hidden />
               </Button>

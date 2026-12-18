@@ -33,7 +33,10 @@ export function workTitle(review: ReviewView, a: AssignmentView) {
     case "unsent": return "Requests weren’t sent";
     case "unknown": return writer === "blocked" ? "Writer needs a response" : writer === "working" ? "Writer still active" : "Confirm the writer stopped";
     case "attention":
-      if (recovery?.retry === "reply") return "Committed · missing reply";
+      if (recovery?.retry === "reply") {
+        const count = replyCount(recovery.replies);
+        return count > 1 ? "Committed · " + count + " missing replies" : "Committed · missing reply";
+      }
       if (recovery?.retry === "reply_and_send") return "Partly committed · work remains";
       return recovery?.work.length ? "Writer stopped · work remains" : "Check the writer’s result";
     case "done":
@@ -142,7 +145,7 @@ export function retryDescription({ replies, work, retry }: Recovery) {
   }
   if (work.length) parts.push("Only " + (work.length === 1 ? "one unfinished request goes" : work.length + " unfinished requests go") +
     " to the writer. Retry reuses a session if available. Restart opens a new one.");
-  if (retry === "confirm_first") parts.unshift("The checkout stays locked until this run is confirmed stopped. Queued work may start as soon as it’s released.");
+  if (retry === "confirm_first") parts.unshift("Confirming can release the checkout and start queued work immediately. It won’t stop the writer.");
   return parts.join(" ");
 }
 

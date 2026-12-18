@@ -147,6 +147,26 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   }));
   const news = useNotifications(api, store, reviews, reviewId);
   const ticket = useRef(0);
+  // Starting a review replaces the dialog opener. The route may mount before or after
+  // the closing animation. Only this navigation ticket may claim the new title.
+  const started = useRef<{ id: ReviewId; ticket: number } | null>(null);
+  const startDestination = useCallback(() => {
+    const pending = started.current;
+    if (!pending) return true;
+    if (pending.ticket !== ticket.current || current.current !== pending.id) return false;
+    const title = document.querySelector<HTMLElement>("[data-review-title]");
+    if (!title) return false;
+    started.current = null;
+    return title;
+  }, []);
+  useLayoutEffect(() => {
+    if (document.querySelector("[data-new-review-dialog]")) return;
+    const title = startDestination();
+    if (typeof title !== "boolean") title.focus({ preventScroll: true });
+  }, [reviewId, startDestination]);
+  useLayoutEffect(() => {
+    if (newOpen) started.current = null;
+  }, [newOpen]);
   const home = useCallback(() => {
     ticket.current++;
     setNav({ kind: "home" });
@@ -325,8 +345,8 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   };
 
   useEffect(() => {
-    if ((settingsOpen || newOpen) && about === null) void api.about().then((r) => r.ok && setAbout(r.data));
-  }, [api, settingsOpen, newOpen, about]);
+    if (about === null && (reviews?.length === 0 || settingsOpen || newOpen)) void api.about().then((r) => r.ok && setAbout(r.data));
+  }, [api, settingsOpen, newOpen, about, reviews?.length]);
   // Ctrl+, opens Settings, as it does in T3 Code and most desktop apps.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -423,12 +443,16 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
           },
         };
   const toast = (standing.length > 0 || notice !== null) && (
-    <ToastStack workspaceOnly={!!notice?.review && !standing.length}>
+    <ToastStack
+      notice={localNotice}
+      current={notice !== null && (
+        <Toast heading={notice.title} message={notice.detail} tone={notice.tone} action={noticeAction} onClose={clearNotice} />
+      )}
+    >
       {standing.map((n) => {
         const copy = privateMode ? privateNotice(n) : n;
         return <Toast key={n.title} heading={copy.title} message={copy.detail} tone={copy.tone} onClose={() => setStanding((all) => all.filter((at) => at !== n))} />;
       })}
-      {notice !== null && <Toast heading={notice.title} message={notice.detail} tone={notice.tone} action={noticeAction} onClose={clearNotice} />}
     </ToastStack>
   );
   const listing = reviews?.find((r) => r.id === reviewId);
@@ -450,7 +474,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
               <SidebarInset header={<TopBar />}>
                 <section className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-canvas" aria-label="All reviews">
                   <HomeOverview
-                    privateRuntime={about?.privateRuntime === true}
+                    privateRuntime={privateMode}
                     reviews={reviews}
                     error={listError}
                     onRetry={() => void refreshList()}
@@ -510,10 +534,12 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
             privateRuntime={about?.privateRuntime === true}
             api={api}
             open={newOpen}
+            finalFocus={startDestination}
             onOpenChange={setNewOpen}
             onStarted={(id) => {
               void refreshList();
               openReview(id);
+              started.current = { id, ticket: ticket.current };
             }}
           />
         </SidebarProvider>

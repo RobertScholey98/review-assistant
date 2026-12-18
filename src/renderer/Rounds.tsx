@@ -1,6 +1,6 @@
 import { BatchPlan } from "./document/BatchPlan";
 import { CircleAlert, Clock, History, ListChecks, RotateCw, Send, X, type LucideIcon } from "lucide-react";
-import { useState, type ComponentProps } from "react";
+import { useRef, useState, type ComponentProps } from "react";
 import { Button } from "@/components/ui/button";
 import { Count } from "@/components/ui/count";
 import { Popover, PopoverContent, PopoverHeader, PopoverTrigger } from "@/components/ui/popover";
@@ -83,6 +83,7 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
   onActivity?: (target?: Target) => void;
   onChain: (item: ItemId | null, chain: ChainN) => void;
 }) {
+  const menu = useRef<HTMLButtonElement>(null);
   const [planning, plan] = useState<string>();
   const [open, setOpen] = useState(false);
   const [problem, setProblem] = useState("");
@@ -140,13 +141,13 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
   );
   return (
     <div className="flex shrink-0 items-center gap-1.5" data-rounds>
-      {api && planning && <BatchPlan api={api} review={review} batch={planning} close={()=>plan(undefined)} busy={sending}
+      {api && planning && <BatchPlan api={api} review={review} batch={planning} returnTo={menu} close={()=>plan(undefined)} busy={sending}
         send={async words => {plan(undefined); await send(words);}} />}
       <Popover open={open} onOpenChange={(next) => { setOpen(next); if (!next) setProblem(""); }}>
         <Hint label="Requested changes, and the rounds underway" side="left">
           <PopoverTrigger
             render={
-              <Button size="icon" aria-label={`Requested changes: ${requests} to send, ${needsReview ? "work needs your attention in Status" : look.name}`} data-rounds-menu={glyph.tone ?? "none"}>
+              <Button ref={menu} size="icon" aria-label={`Requested changes: ${requests} to send, ${needsReview ? "work needs your attention in Status" : look.name}`} data-rounds-menu={glyph.tone ?? "none"}>
                 <glyph.icon aria-hidden className={glyph.tone === null ? undefined : TONE_TEXT[glyph.tone]} />
               </Button>
             }
@@ -155,10 +156,11 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
         <PopoverContent size="md" align="end" data-rounds-popup>
           <PopoverHeader heading="Requested changes" description={review.privateRuntime
             ? review.ownership === "peer" ? "Feedback stays private. Copy it from Messages when ready."
-              : "Send these requests together. The writer can commit fixes locally. Later requests stay pending."
+              : requests ? "Send changes starts work on all pending requests. Writers can read their conversations and commit fixes locally."
+                : "Writers can commit fixes locally. Open Activity to follow their work."
             : "Send changes sends these to the review's author as one round."} />
           {review.privateRuntime && api?.advice && requests > 0 && !blocked && review.batchToken && <Button variant="ghost" size="choice" data-plan-first onClick={() => {setOpen(false);plan(review.batchToken);}}>
-            <ListChecks aria-hidden />Plan first
+            <ListChecks aria-hidden />Plan first<span className="ml-auto text-xs text-fg-muted">Read-only</span>
           </Button>}
           {activity && <Button variant="ghost" size="choice" onClick={() => activity()} data-rounds-activity>
             <History aria-hidden />Open Activity
@@ -253,7 +255,12 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
           Activity
         </Button>
       ) : blocked === null ? (
-        <Button variant="accent" disabled={sending} onClick={() => void send()} data-send-changes>
+        <Button variant="accent" disabled={sending} onClick={() => {
+          // The Send slot becomes Activity. Keep focus on its permanent neighbour while the batch starts.
+          setOpen(false);
+          menu.current?.focus({ preventScroll: true });
+          void send();
+        }} data-send-changes>
           {label}
         </Button>
       ) : (

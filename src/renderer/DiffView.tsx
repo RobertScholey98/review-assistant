@@ -27,9 +27,29 @@ function lineAttrs(row: DiffRow, old: number | null, now: number | null, side?: 
   return { "data-diff-line": "", "data-old": old ?? undefined, "data-new": now ?? undefined, "data-side": side };
 }
 
+function changedLine(row: DiffRow, pair?: DiffRow | null, tokens?: readonly Token[]) {
+  const change = pair && marked(row.text, pair.text);
+  if (!change?.mid) return sourceLine(row.text, tokens);
+  const start = change.head.length;
+  const end = start + change.mid.length;
+  // A shared surrogate half must never be split across DOM text nodes.
+  if (/[\uDC00-\uDFFF]/.test(row.text.charAt(start) + row.text.charAt(end))) return sourceLine(row.text, tokens);
+  return sourceLine(row.text, tokens, { start, end, className: row.kind === "del" ? "diff-del-mark" : "diff-add-mark" });
+}
+
 /** One file's diff in one column, as git prints it: both line numbers, the sign, the line. It scrolls sideways unless `wrap`. */
 export function Unified({ path = "", rows, wrap, full, marker }: { path?: string; rows: readonly DiffRow[]; wrap: boolean; full?: boolean; marker?: (index: number) => ReactNode }) {
   const tokens = useMemo(() => diffTokens(path, rows), [path, rows]);
+  // Reuse the split view's line pairing without reordering source rows or change markers.
+  const partners = useMemo(() => {
+    const pairs = new Map<DiffRow, DiffRow>();
+    for (const row of splitRows(rows)) {
+      if (row.kind !== "pair" || !row.add || !row.del) continue;
+      pairs.set(row.del, row.add);
+      pairs.set(row.add, row.del);
+    }
+    return pairs;
+  }, [rows]);
   return (
     <div className={cn("pb-2 align-top", wrap ? "block" : "inline-block min-w-full")} data-diff="unified" data-wrap={wrap}>
       {rows.map((r, i) => full && r.kind === "hunk" ? null : (
@@ -42,7 +62,7 @@ export function Unified({ path = "", rows, wrap, full, marker }: { path?: string
               <span className="w-4 text-center">{SIGN[r.kind]}</span>
             </span>
             <span className={cn("pr-4", wrap ? "min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere" : "flex-1 whitespace-pre")} {...lineAttrs(r, r.old, r.new)}>
-              {sourceLine(r.text, tokens.get(r))}
+              {changedLine(r, partners.get(r), tokens.get(r))}
             </span>
           </div>
         </Fragment>
@@ -65,7 +85,6 @@ function Half({ row, pair, side, tokens }: { tokens?: readonly Token[]; row: Dif
       </>
     );
   }
-  const change = pair && marked(row.text, pair.text);
   const fill = pair === undefined ? "bg-card" : side === "old" ? "diff-del" : "diff-add";
   return (
     <>
@@ -73,10 +92,7 @@ function Half({ row, pair, side, tokens }: { tokens?: readonly Token[]; row: Dif
         {side === "old" ? row.old : row.new}
       </span>
       <span className={cn(TEXT, fill)} {...(side === "old" ? lineAttrs(row, row.old, null, "before") : lineAttrs(row, null, row.new, "after"))}>
-        {sourceLine(row.text, tokens, change?.mid ? {
-          start: change.head.length, end: change.head.length + change.mid.length,
-          className: side === "old" ? "diff-del-mark" : "diff-add-mark",
-        } : undefined)}
+        {changedLine(row, pair, tokens)}
       </span>
     </>
   );

@@ -8,7 +8,7 @@ import type { Api } from "./api";
 import { SectionDives } from "./Dives";
 import { Absent, BlobImage, Lines, PageSection, PathText, Prose } from "./page";
 import { CodeSample, UnifiedSample } from "./document/CodeSample";
-import { citationLine, excerptRows } from "./document/excerpt";
+import { excerptRows, type Sources } from "./document/excerpt";
 import { coveragePreview, type CoveragePreview } from "./document/coverage";
 import { LONG_LIST, References } from "./document/References";
 import { folder } from "./document/referenceIndex";
@@ -73,12 +73,6 @@ function ShotPair({ api, shot, index, viewing, onOpen, base, tip }: { api: Api; 
   );
 }
 
-type Sources = {
-  available: readonly string[];
-  line: (excerpt: Excerpt) => number | null;
-  open: (path: string, from: HTMLElement, line?: number) => void;
-};
-
 function shortExample(row: FileRow) {
   if (row.tests.length || row.excerpts.length !== 1) return false;
   const { before, after } = row.excerpts[0]!;
@@ -86,7 +80,7 @@ function shortExample(row: FileRow) {
 }
 
 function LineLink({ excerpt: x, rows, links }: { excerpt: Excerpt; rows: ReturnType<typeof excerptRows>; links?: Sources }) {
-  const line = citationLine(rows, links?.line(x));
+  const line = links?.line(x, rows);
   return line && links ? <Button variant="ghost" size="xs" onClick={(e) => links.open(x.file, e.currentTarget, line)}
     aria-label={"Open " + x.file + " at line " + line} data-excerpt-location={line}>Line {line}<ArrowUpRight aria-hidden /></Button> : null;
 }
@@ -173,10 +167,13 @@ function StepsList({ steps }: { steps: Steps }) {
  * One of the item's files: its path, its line counts, what shows it and Full diff on one line, its note under them, and
  * the excerpts and tests that show it when the row is open. A row that nothing shows has nothing to open.
  */
-function FileLine({ row, compact, gitLine, open, onOpen, viewing, onDiff, links, preview }: { links?: Sources; row: FileRow; compact: boolean; gitLine: boolean; open: boolean; onOpen: (open: boolean) => void; viewing: boolean; onDiff: (path: string, from: HTMLElement) => void; preview?: CoveragePreview | null }) {
+function FileLine({ row, earlier, compact, gitLine, open, onOpen, viewing, onDiff, links, preview }: { earlier?: boolean; links?: Sources; row: FileRow; compact: boolean; gitLine: boolean; open: boolean; onOpen: (open: boolean) => void; viewing: boolean; onDiff: (path: string, from: HTMLElement) => void; preview?: CoveragePreview | null }) {
   const opens = row.excerpts.length > 0;
   const examples = useMemo(() => open ? row.excerpts.map(excerptRows) : [], [open, row.excerpts]);
   const single = compact ? row.excerpts[0] : undefined;
+  const located = earlier && open
+    ? row.excerpts.filter((excerpt, i) => links?.line(excerpt, examples[i]!)).length
+    : row.excerpts.length;
   const mapped = preview?.rows.get(row.path);
   const available = links?.available.includes(row.path);
   const body = useId();
@@ -225,14 +222,15 @@ function FileLine({ row, compact, gitLine, open, onOpen, viewing, onDiff, links,
         </p>
       )}
       {open && opens && (
-        <div id={body} className="mt-2 grid min-w-0 gap-4">
-          {row.excerpts.length > 0 && (
-            <div className="grid min-w-0 gap-4" {...sectionAttr("excerpts")}>
-              {row.excerpts.map((x, i) => (
-                <ExcerptBlock key={i} excerpt={x} rows={examples[i]!} compact={x === single} links={links} />
-              ))}
-            </div>
-          )}
+        <div id={body} className="mt-1 grid min-w-0 gap-2">
+          {located < row.excerpts.length && <p data-unlocated-example data-no-dive className="text-xs font-medium text-warning">
+            {located ? `${located} of ${row.excerpts.length} examples have a current line link` : "No current line link for the saved code"}
+          </p>}
+          <div className="grid min-w-0 gap-4" {...sectionAttr("excerpts")}>
+            {row.excerpts.map((x, i) => (
+              <ExcerptBlock key={i} excerpt={x} rows={examples[i]!} compact={x === single} links={links} />
+            ))}
+          </div>
         </div>
       )}
     </li>
@@ -251,6 +249,8 @@ export function Evidence({
   memory,
   introductoryText,
   inlineExcerpts,
+  continuous,
+  earlier,
   decisionToken,
   revision,
   evidence: original,
@@ -266,6 +266,8 @@ export function Evidence({
   memory?: ReviewMemory;
   introductoryText: readonly string[];
   inlineExcerpts?: boolean;
+  continuous?: boolean;
+  earlier?: boolean;
   decisionToken?: string;
   revision: ReactNode;
   evidence: EvidenceView;
@@ -290,9 +292,12 @@ export function Evidence({
   const preview = useMemo(() => {
     if (!review.privateRuntime || !decisionToken) return null;
     const current = review.items.find(i => i.id === item);
-    if (current?.decisionToken !== decisionToken || current.freshness !== "current") return null;
-    return coveragePreview(item, review.files, e.files);
+    if (current?.decisionToken !== decisionToken) return null;
+    // Bindings are for the current comparison. Only fresh examples can
+    // support a claim of an identical pattern across files.
+    return coveragePreview(item, review.files, current.freshness === "current" ? e.files : []);
   }, [review, item, decisionToken, e.files]);
+  const simple = continuous && e.parts.length === 1 && e.parts[0] === "files" && e.files.length === 1;
   const expandable = e.files.filter(row => row.excerpts.length);
   const field = "evidence:" + item;
   const jumpField = "fileIndex:" + item;
@@ -323,6 +328,7 @@ export function Evidence({
   const parts: Record<EvidencePart, ReactNode> = {
     pictures: (
       <Part key="pictures" icon={<ImageIcon aria-hidden className="size-3.5" />} title="Pictures" data-evidence="pictures">
+        {earlier && <span className="text-xs font-medium text-warning" data-no-dive data-earlier-revision>Earlier revision</span>}
         <div className="grid min-w-0 gap-3" {...sectionAttr("shot")}>
           {e.first !== null && pair(e.first, 0)}
           {e.reason !== null && (
@@ -345,6 +351,7 @@ export function Evidence({
     ),
     steps: (
       <Part key="steps" icon={<Footprints aria-hidden className="size-3.5" />} title="See it yourself" data-evidence="steps">
+        {earlier && <span className="text-xs font-medium text-warning" data-no-dive data-earlier-revision>Earlier revision</span>}
         <div className="grid min-w-0 gap-3" {...sectionAttr("steps")}>
           {e.steps !== null ? <StepsList steps={e.steps} /> : <p className="text-base text-fg-muted">Nothing here now.</p>}
           <SectionDives section="steps" />
@@ -357,7 +364,10 @@ export function Evidence({
           {review.git.kind !== "ok" && (
             <p className="text-sm text-fg-muted">{settled ? "Restore this review to compare files." : "Git is unavailable. File comparisons and line counts are missing."}</p>
           )}
-          {preview && <p data-no-dive data-item-coverage className="text-sm leading-relaxed text-fg-muted">
+          {earlier && expandable.length > 0 && <p data-earlier-revision data-no-dive className="text-sm font-medium text-warning">
+            Examples are from an earlier revision. File and line links open the current comparison.
+          </p>}
+          {preview && (!simple || preview.rows.get(e.files[0]!.path)?.matched !== 0) && <p data-no-dive data-item-coverage className="text-sm leading-relaxed text-fg-muted">
             {preview.pattern && <span className="text-fg" data-matching-examples>{preview.pattern} </span>}
             {preview.description}
           </p>}
@@ -389,6 +399,7 @@ export function Evidence({
               <FileLine
                 key={row.path}
                 row={row}
+                earlier={earlier}
                 links={links}
                 preview={preview}
                 compact={row.excerpts.length === 1 && (!row.excerpts[0]!.caption || introductoryText.includes(row.excerpts[0]!.caption))}
@@ -411,7 +422,7 @@ export function Evidence({
     ),
   };
   return (
-    <PageSection heading="Evidence" meta={<span className="flex flex-wrap items-baseline gap-x-3 gap-y-1" data-no-dive>
+    <PageSection heading="Evidence" data-inline-evidence={simple || undefined} meta={<span className="flex flex-wrap items-baseline gap-x-3 gap-y-1" data-no-dive>
       {!!e.meta && <span>{e.meta}</span>}
       {revision}
     </span>} {...sectionAttr("evidence")}>

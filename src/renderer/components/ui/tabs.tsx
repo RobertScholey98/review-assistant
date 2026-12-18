@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react"
+import { useLayoutEffect, useRef, type ReactNode } from "react"
 import { Tabs as TabsPrimitive } from "@base-ui/react/tabs"
 import { X } from "lucide-react"
 import { cn } from "cn"
@@ -35,9 +35,33 @@ function Tabs<T extends string>({
   "aria-label": string
 }) {
   const list = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    list.current?.querySelector("[data-active]")?.scrollIntoView({ block: "nearest", inline: "nearest" })
-  }, [value, tabs.length])
+  const closable = onClose !== undefined
+  useLayoutEffect(() => {
+    const viewport = list.current
+    const active = viewport?.querySelector('[aria-selected="true"]')?.closest("[data-slot=tab]")
+    if (!viewport || !active) return
+    // Confine the scroll to this strip. Keep the entire hit area, including Close, in view.
+    const reveal = () => {
+      const bounds = viewport.getBoundingClientRect()
+      const tab = active.getBoundingClientRect()
+      if (tab.left < bounds.left) viewport.scrollLeft -= Math.ceil(bounds.left - tab.left)
+      else if (tab.right > bounds.right) viewport.scrollLeft += Math.ceil(tab.right - bounds.right)
+    }
+    reveal()
+    const resize = new ResizeObserver(reveal)
+    resize.observe(viewport)
+    resize.observe(active)
+    if (!closable) return () => resize.disconnect()
+    // Don't leave an isolated X next to the history arrows when only the tail of a tab fits.
+    const clipped = new IntersectionObserver(entries => {
+      for (const entry of entries) entry.target.toggleAttribute("data-clipped", entry.intersectionRatio < 0.5)
+    }, { root: viewport, threshold: 0.5 })
+    viewport.querySelectorAll("[data-slot=tab]").forEach(tab => clipped.observe(tab))
+    return () => {
+      resize.disconnect()
+      clipped.disconnect()
+    }
+  }, [value, tabs.length, closable])
   return (
     <TabsPrimitive.Root data-slot="tabs" value={value} onValueChange={(next) => onValueChange(next as T)} className="flex min-w-0 self-stretch">
       <TabsPrimitive.List ref={list} aria-label={label} activateOnFocus className="flex min-w-0 items-center gap-1 self-stretch overflow-x-auto [scrollbar-width:none]">
@@ -61,10 +85,10 @@ function Tabs<T extends string>({
                 tabIndex={-1}
                 aria-label={t.closeLabel ?? "Close"}
                 onClick={() => onClose(t.value)}
-                className="absolute right-1 grid size-5 place-items-center rounded-sm text-fg-muted hover:bg-hover hover:text-fg"
+                className="absolute right-1 grid size-6 place-items-center rounded-sm text-fg-muted hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                 data-tab-close
               >
-                <X aria-hidden className="size-3" />
+                <X aria-hidden className="size-3.5" />
               </button>
             )}
           </span>

@@ -495,3 +495,71 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
   [data-header-actions] [data-progress] { display: none; }
   [data-header-actions] { gap: 6px; }
 }
+
+/* Keep the backing solid from the very first frame. A small movement from
+   the anchor shows where the popup belongs. A measured panel or an aligned
+   list must stay exactly where its caller placed it. */
+.overlay-surface, [data-slot="sheet-content"], [data-slot="dialog-overlay"] {
+  -webkit-app-region: no-drag;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .overlay-surface[data-open]:not([data-align-trigger="true"]):is([data-side], [data-slot="dialog-content"]) {
+    animation: open-panel 110ms ease-out;
+    &[data-side="bottom"] { --panel-y: -3px; }
+    &[data-side="top"] { --panel-y: 3px; }
+    &[data-side="left"] { --panel-x: 3px; }
+    &[data-side="right"] { --panel-x: -3px; }
+    &[data-slot="dialog-content"] { --panel-y: 4px; }
+  }
+}
+@keyframes open-panel {
+  from { transform: translate(var(--panel-x, 0), var(--panel-y, 0)); }
+  to { transform: translate(0, 0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-slot="sheet-content"] { translate: none; }
+  [data-slot="sidebar-gap"], [data-slot="sidebar-container"],
+  [data-slot="switch-thumb"],
+  [data-slot="collapsible-trigger"] svg, [data-sidebar] svg {
+    transition: none;
+  }
+}
+
+/* A keyboard jump to a document marks the gutter. The viewer draws to its
+   edges, so put its mark under the filename, clear of the code. */
+@media (forced-colors: none) {
+  div[data-slot="scroll-pane"]:focus-visible {
+    outline: none;
+    box-shadow: inset 2px 0 var(--ring);
+  }
+  [data-viewer]:has(> [data-viewer-body]:focus-visible) > [data-viewer-head] {
+    border-bottom-color: var(--ring);
+    box-shadow: inset 0 -1px var(--ring);
+  }
+  [data-viewer] > [data-viewer-body]:focus-visible { outline: none; }
+}
+
+/* Native details and Base UI disclosures should respond to the same cues.
+   A single ring also fits a row at the scrolling edge of a menu. */
+:is(summary, [data-slot="collapsible-trigger"]:not([data-sidebar])) {
+  border-radius: var(--radius-sm);
+  &:is(:hover, :focus-visible) { background-color: var(--hover); }
+  &:focus-visible {
+    outline: 1px solid var(--ring);
+    outline-offset: 1px;
+    box-shadow: none;
+  }
+}
+:is([data-topbar], [data-slot="dialog-header"]) [data-variant="ghost"]:is([data-size="icon"], [data-size="icon-xs"]):where(:not(:hover, :focus-visible, [aria-expanded="true"], [aria-pressed="true"])) {
+  color: var(--fg-muted);
+}
+/* The focus ring of a primary action needs the surrounding neutral surface
+   for contrast, even inside toolbars that inset their other controls. */
+button[data-slot="button"][data-variant="accent"]:focus-visible { outline-offset: 1px; }
+
+/* A selected row can sit over a sidebar, a hovered parent or a raised menu.
+   Use the same opaque tint on each, so secondary text stays readable. */
+:is(button, [role="button"], [data-sidebar="menu-sub-button"]) {
+  --selected: color-mix(in oklab, var(--accent) 12%, var(--card));
+}
+[data-sidebar="menu-button"][data-active] { box-shadow: inset 2px 0 var(--accent); }

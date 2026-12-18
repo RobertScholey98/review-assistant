@@ -16,12 +16,25 @@ export function appearsActive(session: ReviewSession) {
 
 export function lastResult(last: SessionLast) {
   const { state, run } = last;
-  if (state === "unconfirmed") return "End unconfirmed";
+  if (state === "unconfirmed") return "Session end unconfirmed";
   if (state === "waiting") return "Was waiting for input";
   if (state === "working") return last.connection === "connected" ? "In progress" : "Was in progress";
   if (!run || run.outcome === "unknown" || run.outcome === "open") return "Finished · Outcome unavailable";
   if (run.outcome === "completed") return "Finished";
   return run.outcome === "stopped" && run.status === "interrupted" ? "interrupted" : run.outcome;
+}
+
+/** A failed read tells us about the connection, never whether a writer stopped. */
+export function sessionProblem(last?: SessionLast) {
+  if (last?.connection !== "offline" && last?.activity === "unsupported") {
+    return last.state === "finished"
+      ? "This version only shows the saved result. Live controls aren’t available."
+      : "This version can’t show live activity. Check the provider before retrying. The session may still be running.";
+  }
+  const status = last?.connection === "offline" ? "Connection lost." : "Can’t reach the session.";
+  return status + (last?.state === "finished"
+    ? " The saved result is still available. Refresh to reconnect."
+    : " The session may still be running. Refresh to check before retrying.");
 }
 
 export function sessionStatus(session: Summary) {

@@ -64,8 +64,7 @@ export function AppSidebar({
         <SidebarTrigger />
         <Mark size={20} />
         <span className="min-w-0 flex-1 whitespace-nowrap text-sm font-semibold" data-sidebar-title>
-          <span>{guide ? "Review guide" : "Review Assistant"}</span>
-          <span>{guide ? "Guide" : "Projects"}</span>
+          {guide ? "Guide" : "Reviews"}
         </span>
         {guide && !isMobile && (
           <Hint label={guide.pinned ? "Unpin review guide" : "Keep the guide open while inspecting code"} side="right">
@@ -127,7 +126,7 @@ export function HomePanel({
   const settled = useMemo(() => (reviews ?? []).filter((r) => r.settledAt !== null), [reviews]);
   const now = useNow();
   return (
-    <SidebarContent className="animate-in pb-8 duration-200 fade-in-0 slide-in-from-left-3" data-sidebar-panel="home" onKeyDown={(e) => arrowFocus(e, "[data-home-row], [data-review-row]")}>
+    <SidebarContent className="pb-8 motion-safe:animate-in motion-safe:duration-150 motion-safe:fade-in-0 motion-safe:slide-in-from-left-3" data-sidebar-panel="home" onKeyDown={(e) => arrowFocus(e, "[data-home-row], [data-review-row]")}>
       <SidebarGroup className="pb-0">
         <SidebarMenu>
           <SidebarMenuItem>

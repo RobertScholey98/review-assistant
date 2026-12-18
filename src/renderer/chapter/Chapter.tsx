@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { ArrowRight, BookOpen, Check, ScrollText } from "lucide-react";
+import { ArrowRight, BookOpen, Check, ScrollText, TriangleAlert } from "lucide-react";
 import { PageHeader } from "@/components/ui/page-header";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverHeader, PopoverTrigger } from "@/components/ui/popover";
@@ -57,15 +57,29 @@ export function ChapterCheckpoint({ review, current, next, onItem, onChain, onFi
     if (pane) pane.scrollTop = 0;
     heading.current?.focus({ preventScroll: true });
   }, [current.key]);
-  const rows = current.items.map(item => (
+  const flagged = new Set(review.guide?.attentionItems);
+  const hasFlag = current.items.some(row => flagged.has(row.id));
+  const cautions = new Set(current.items.filter(item => flagged.has(item.id) || item.reviewCheck ||
+    item.freshness === "behind" || item.approval.state === "stale" || item.status === "failed" || item.dive).map(item => item.id));
+  const row = (item: ContentsGroup["items"][number]) => (
     <Button key={item.id} size="choice" variant="ghost" onClick={() => onItem(item.id)} data-checkpoint-item={item.id}>
-      <span className="min-w-0 flex-1 text-left wrap-anywhere">{plainProse(item.title)}</span>
+      <span className="min-w-0 flex-1 text-left wrap-anywhere">
+        {cautions.has(item.id) && <span className="flex items-center gap-1 text-xs font-medium text-warning" data-checkpoint-caution>
+          <TriangleAlert aria-hidden className="size-3.5" />
+          {item.approval.state === "stale" ? "Changed since approval" : item.freshness === "behind" ? "Earlier revision" :
+            item.reviewCheck?.questions.length ? "Open question" : item.dive === "asking" ? "Needs your reply" :
+            item.status === "failed" || item.dive === "trouble" ? "Needs attention" : "Worth checking"}
+        </span>}
+        {plainProse(item.title)}
+      </span>
       <span className="text-xs text-fg-muted">
         {parked.has(item.id) ? "Parked" : item.approval.state === "approved" ? "Approved" :
           item.approval.state === "stale" ? "Changed" : ready && !read.has(item.id) ? "Unread" : "Read"}
       </span>
     </Button>
-  ));
+  );
+  const long = current.items.length > 8;
+  const rest = long ? current.items.filter(item => !cautions.has(item.id)) : [];
   return (
     <article ref={heading} tabIndex={-1} aria-label="Reading checkpoint" className="mx-auto grid w-full max-w-sheet min-w-0 gap-6 px-4 py-6 wrap-anywhere" data-review-status data-chapter-checkpoint>
       <div className="grid gap-2">
@@ -75,6 +89,10 @@ export function ChapterCheckpoint({ review, current, next, onItem, onChain, onFi
           {ready && <> · {current.items.filter(i => !read.has(i.id)).length} unread · {current.items.filter(i => parked.has(i.id)).length} parked</>}
         </p>
       </div>
+      {hasFlag && review.guide?.attention && <p className="border-l-2 border-warning pl-3 text-base">
+        <Prose text={review.guide.attention} />
+      </p>}
+      {long && !!cautions.size && <div className="grid gap-1">{current.items.filter(item => cautions.has(item.id)).map(row)}</div>}
       {threads.length > 0 && <section className="grid gap-1">
         <h2 className="font-semibold">Open conversations</h2>
         {threads.map(c => {
@@ -89,8 +107,8 @@ export function ChapterCheckpoint({ review, current, next, onItem, onChain, onFi
           </Button>;
         })}
       </section>}
-      {rows.length > 8 ? <details><summary className="cursor-pointer text-sm font-medium">Revisit an item</summary>
-        <div className="grid gap-1 pt-2">{rows}</div></details> : <div className="grid gap-1">{rows}</div>}
+      {long ? !!rest.length && <details><summary className="cursor-pointer text-sm font-medium">Revisit an item · {rest.length}</summary>
+        <div className="grid gap-1 pt-2">{rest.map(row)}</div></details> : <div className="grid gap-1">{current.items.map(row)}</div>}
       <footer className="grid gap-3 border-t border-border pt-6">
         {next && first && <>
           <p className="text-xs font-medium text-fg-muted">Up next · {next.items.length} {next.items.length === 1 ? "item" : "items"}</p>

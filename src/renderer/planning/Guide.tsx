@@ -1,4 +1,4 @@
-import { ArrowUpRight, BookOpen } from "lucide-react";
+import { ArrowUpRight, BookOpen, TriangleAlert } from "lucide-react";
 import { useCallback, useContext, useRef, useState } from "react";
 import { Dialog, DialogContent, DialogHeader } from "@/components/ui/dialog";
 import { Popover, PopoverContent, PopoverHeader, PopoverTrigger } from "@/components/ui/popover";
@@ -43,7 +43,7 @@ export function GuideIntro({ review, onItem, memory }: {
   if (!guide) return review.privateRuntime && review.items.length > 0
     ? <p className="text-sm text-fg-muted" data-guide-missing>The writer hasn’t supplied an overview. Start with the items below.</p>
     : null;
-  const { attentionItems } = guide as typeof guide & { attentionItems?: readonly ItemId[] };
+  const { attentionItems } = guide;
   const items = new Map(review.items.map(item => [item.id, item]));
   const targets = [...new Set(attentionItems)].flatMap(id => items.get(id) ?? []);
   return (
@@ -53,7 +53,9 @@ export function GuideIntro({ review, onItem, memory }: {
       {guide.approach && guide.approach !== guide.purpose && <p className="max-w-measure text-lg/relaxed" data-guide-approach><Prose text={guide.approach} /></p>}
       {(guide.attention || targets.length > 0) && (
         <div className="grid min-w-0 gap-1.5 border-l-2 border-warning pl-4 text-lg/relaxed" data-guide-attention>
-          <h2 className="text-sm font-semibold text-warning">Worth checking</h2>
+          <h2 className="flex items-center gap-1.5 text-sm font-semibold text-warning">
+            <TriangleAlert aria-hidden className="size-3.5" />Worth checking
+          </h2>
           {guide.attention && <p className="max-w-measure"><Prose text={guide.attention} /></p>}
           {targets.length > 0 && <References rows={itemReferences(review, targets, reading, onItem)}
             name="Search items worth checking" target="attention-item" memory={memory} />}

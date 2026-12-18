@@ -1,15 +1,17 @@
-import { Check, CircleAlert, Pause, Play, RotateCw, Square } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { ArrowRight, Check, CircleAlert, CircleDashed, CircleX, Play, RefreshCw, RotateCw, Square, Terminal } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import type { Blocker, RunPlan, ServiceView, VerificationAction, VerificationView } from "../../core/verification/types";
 import { staleWords } from "../../core/verification/readiness";
+import { localTimestamp } from "../time";
+import { failureLine } from "./diagnostic";
+import { Commit } from "./Revision";
 import { RouteChecks } from "./RouteLink";
-import { outcomeLabel, revisionName, selectedTest, staleReasons, testLabel, testReasons } from "./status";
+import { nextBlockedSuite, outcomeLabel, selectedTest, staleReasons, testLabel, testReasons } from "./status";
 
-const short = (sha: string) => sha.slice(0, 8);
 type Execute = (action: VerificationAction) => void;
 
 function Command({ plan }: { plan: RunPlan }) {
@@ -18,7 +20,7 @@ function Command({ plan }: { plan: RunPlan }) {
       {plan.source.kind === "manifest" && plan.source.state !== "committed" && (
         <div role="alert" className="text-warning">The script in package.json is {plan.source.state}. This runs your local copy.</div>
       )}
-      <ol className="grid gap-1.5 border-l-2 border-border-strong pl-3">
+      <ol className="grid gap-1.5 rounded-md bg-canvas px-3 py-2">
         {plan.steps.map((s) => (
           <li className="grid min-w-0 gap-0.5" key={s.name}>
             <span className="text-xs text-fg-muted wrap-anywhere">{s.name}</span>
@@ -39,42 +41,73 @@ function Command({ plan }: { plan: RunPlan }) {
   );
 }
 
-function Log({ text, active }: { text: string; active: boolean }) {
+function Log({ text, active, diagnostic }: { text: string; active: boolean; diagnostic?: string }) {
   const scroll = useRef<HTMLPreElement>(null);
   const follow = useRef(true);
-  useEffect(() => {
-    if (follow.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
-  }, [text]);
-  if (!text && !active) return null;
+  const line = useRef<HTMLSpanElement>(null);
+  const at = diagnostic ? text.indexOf(diagnostic) : -1;
+  useLayoutEffect(() => {
+    const log = scroll.current;
+    if (!follow.current || !log) return;
+    log.scrollTop = line.current ? line.current.offsetTop - log.clientHeight / 4 : log.scrollHeight;
+  }, [text, diagnostic]);
+  if (!text?.trim()) return active
+    ? <p data-run-log className="flex items-center gap-2 text-xs text-fg-muted"><Terminal aria-hidden className="size-3.5" />No command output.</p>
+    : null;
   return (
     <section className="grid min-w-0 gap-2">
-      <h3 className="font-medium">Output</h3>
-      <pre className="max-h-picker overflow-auto rounded-md bg-app p-3 font-mono text-xs/relaxed whitespace-pre-wrap wrap-anywhere focus-visible:outline-2 focus-visible:outline-ring"
+      <h3 className="flex items-center gap-1.5 font-medium"><Terminal aria-hidden className="size-3.5 text-fg-muted" />Output</h3>
+      <pre className="relative max-h-picker overflow-auto rounded-md bg-app p-3 font-mono text-xs/relaxed whitespace-pre-wrap wrap-anywhere focus-visible:outline-2 focus-visible:outline-ring"
         data-run-log tabIndex={0} ref={scroll} aria-label="Command output"
         onScroll={({ currentTarget }) => { follow.current = currentTarget.scrollTop + currentTarget.clientHeight >= currentTarget.scrollHeight - 12; }}>
-        {text || "Waiting for output…"}
+        {diagnostic && at >= 0 ? <>{text.slice(0, at)}<span ref={line} className="text-danger">{diagnostic}</span>{text.slice(at + diagnostic.length)}</> : text}
       </pre>
     </section>
   );
 }
 
 type CommandProps = { data: VerificationView; busy: boolean; execute: Execute };
+type TestsProps = CommandProps & {
+  selected?: string; fromBlocker: boolean; select: (plan: string) => void; blockers: readonly Blocker[]; held?: boolean;
+  refresh: () => void; finish: () => void;
+};
 
-export function TestCommands({ data, busy, execute, initial, blockers, held }: CommandProps & { initial?: string; blockers: readonly Blocker[]; held?: boolean }) {
-  const [selected, set] = useState(() => selectedTest(data.tests, initial, data)?.plan);
+function SuiteIcon({ state }: { state: string }) {
+  if (state === "Running") return <Spinner />;
+  if (state === "Passed") return <Check className="size-4 text-success" aria-hidden />;
+  if (state === "Not run") return <CircleDashed className="size-3.5 text-fg-muted" aria-hidden />;
+  if (state === "Failed" || state === "Timed out") return <CircleX className="size-3.5 text-danger" aria-hidden />;
+  return <CircleAlert className="size-3.5 text-warning" aria-hidden />;
+}
+
+export function TestCommands({ data, busy, execute, selected, fromBlocker, select, blockers, held, refresh, finish }: TestsProps) {
   const test = selectedTest(data.tests, selected, data);
   const chosen = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
+  const focusSuite = useRef(fromBlocker);
+  useLayoutEffect(() => {
     // A Finish blocker replaces the focused button with a new panel.
-    if (initial) chosen.current?.focus();
-  }, [initial]);
+    if (focusSuite.current) chosen.current?.focus({ preventScroll: true });
+    focusSuite.current = false;
+  }, [test?.plan]);
   useEffect(() => {
     chosen.current?.scrollIntoView({ block: "nearest" });
   }, [test?.plan]);
   const unknown = data.checkout.kind !== "ok" || data.planProblem !== null;
-  if (!test) return <p className="text-fg-muted" data-test-state={unknown ? "Unknown" : "Missing"}>
-    {data.planProblem ?? (unknown ? "Test status unknown." : "No known test command. Add a test script to package.json.")}
-  </p>;
+  if (!test) return (
+    <section className="grid justify-items-start gap-3" data-test-state={unknown ? "Unknown" : "Missing"}>
+      <h3 className="flex items-center gap-2 text-lg font-semibold">
+        <CircleAlert aria-hidden className="size-5 text-warning" />
+        {data.checkout.reason ? "Test status unknown" : "No test command available"}
+      </h3>
+      {data.planProblem && <p>{data.planProblem}</p>}
+      <p className="text-fg-muted">{data.checkout.reason
+        ? "Check out the reviewed branch locally, then check again."
+        : "Add or restore a test script in package.json. Once it’s committed, check again and run the suite to finish."}</p>
+      {data.checkout.kind === "ok" && !!data.checkout.revision.uncommitted &&
+        <p className="text-warning">This checkout also has local edits. Only a clean run counts for approval.</p>}
+      <Button disabled={busy} onClick={refresh}><RefreshCw aria-hidden />Check again</Button>
+    </section>
+  );
   const plan = data.plans.find((p) => p.purpose === "test" && p.id === test.plan);
   const { run, failure } = test;
   const running = run?.outcome === "running";
@@ -84,45 +117,50 @@ export function TestCommands({ data, busy, execute, initial, blockers, held }: C
   const required = data.tests.filter(t => t.required);
   const passed = required.filter(t => testLabel(t, data) === "Passed").length;
   const blocked = blockers.some(b => b.code === "tests_failed" && b.plan === test.plan);
+  const failed = run?.outcome === "failed" || run?.outcome === "timed_out";
+  const diagnostic = failed ? failureLine(run.log) : undefined;
+  const next = nextBlockedSuite(data.tests, blockers, test.plan);
   const another = data.tests.find((t) => t.run?.outcome === "running" && t !== test);
   const unavailable = blockers.find((b) => b.code === "tests_missing" && !b.plan);
+  const jump = (plan: string) => {
+    focusSuite.current = true;
+    select(plan);
+  };
+  const continueToFinish = current === "Passed" && !held && !another && !blockers.some(b => b.code.startsWith("tests_"));
   const canChoose = !busy && !data.checkout.reason && !unknown;
   return (
     <>
       <section className="grid min-w-0 gap-1.5">
         <div className="flex flex-wrap items-baseline justify-between gap-1">
-          <h3 className="font-semibold">Test suites</h3>
-          {!!required.length && !unknown && <span className="text-xs text-fg-muted" data-suite-count>
-            Required · {passed}/{required.length} passed on <span className="font-mono">{short(head)}</span>
+          <h3 className="text-base font-semibold">Test suites</h3>
+          {!!required.length && !unknown && <span className="text-xs text-fg-muted tabular-nums" data-suite-count>
+            Required · {passed}/{required.length} passed
           </span>}
         </div>
-        <p className="text-xs text-fg-muted">Check a box to require a suite. Select its name to review and run the command.</p>
+        <p className="text-xs text-fg-muted">Select a suite to inspect its command. Checked suites must pass to finish.</p>
         {unavailable && <p className="text-warning">{unavailable.message}</p>}
-        <ul aria-label="Test suites" className="max-h-menu overflow-y-auto">
+        <ul aria-label="Test suites" className="grid max-h-menu gap-1 overflow-y-auto">
           {data.tests.map((t) => {
             const primary = t.requiredBy === "project";
             const label = testLabel(t, data);
             const previous = t.failure && (t.failure.run !== t.run?.id || (label !== "Failed" && label !== "Timed out"));
             return (
-              <li key={t.plan} className="flex min-w-0 items-center gap-3 rounded-md px-3" data-current={t === test || undefined}>
+              <li key={t.plan} className="flex min-h-8 min-w-0 items-center gap-3 pl-3" data-current={t === test || undefined}>
                 <Checkbox checked={t.required} data-require-tests={t.plan} aria-label={"Require " + t.plan + (primary ? " (project default)" : "")}
                   disabled={!canChoose || primary || !t.offered}
                   onCheckedChange={(required) => {
-                    set(t.plan);
+                    select(t.plan);
                     execute({ kind: "require_tests", plan: t.plan, required });
                   }} />
                 <Button variant="ghost" size="choice" className="min-w-0 flex-1" aria-pressed={t === test} data-select-tests={t.plan}
-                  ref={t === test ? chosen : undefined} onClick={() => set(t.plan)}>
-                  <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
-                    <span className="font-mono wrap-anywhere">{t.plan}</span>
-                    <span className="text-xs text-fg-muted">{primary ? "Project default" : t.required ? "Required" : "Optional"}</span>
-                  </span>
-                  <span className="grid min-w-0 max-w-picker text-right text-xs">
-                    <span className={label === "Failed" || label === "Timed out" ? "text-danger" : undefined}>
-                      {label}{t.run && <> · <span className="font-mono">{revisionName(t.run.revision.head, head)}</span>
-                        {!!t.run.revision.uncommitted && " + edits"}</>}
+                  ref={t === test ? chosen : undefined} onClick={() => select(t.plan)}>
+                  <span className="min-w-0 flex-1 font-mono wrap-anywhere">{t.plan}</span>
+                  <span className="w-meter shrink-0 text-xs text-fg-muted">{primary ? "Project default" : t.required ? "Required" : "Optional"}</span>
+                  <span className="grid w-menu shrink-0 justify-items-end text-xs">
+                    <span className="flex items-center gap-1.5">
+                      <SuiteIcon state={label} />{label}{!!t.run?.revision.uncommitted && label !== "Local pass" && " + edits"}
                     </span>
-                    {previous && t.failure && <span className="text-danger">Unresolved failure · {revisionName(t.failure.head, head)}</span>}
+                    {previous && <span className="text-danger">Unresolved failure</span>}
                   </span>
                 </Button>
               </li>
@@ -131,6 +169,31 @@ export function TestCommands({ data, busy, execute, initial, blockers, held }: C
         </ul>
       </section>
       <section className="grid min-w-0 gap-2 border-t border-border pt-3" data-test-plan={test.plan}>
+        <div className="flex flex-wrap items-center gap-2" role="status" data-test-state={current}>
+          <SuiteIcon state={running ? "Running" : current} />
+          <h3 className="text-base font-semibold">{current}</h3>
+          {run && <>
+            {current !== outcomeLabel(run.outcome) && current !== "Local pass" &&
+              <span className="text-xs text-fg-muted">{running ? "Running" : "Previous result · " + outcomeLabel(run.outcome)}</span>}
+            {run.revision.head !== head && <Commit head={run.revision.head} label="Run commit" compared={head} />}
+            {!!run.revision.uncommitted && <span className="text-xs text-fg-muted">With local edits</span>}
+            {run.detail && <span className="text-xs text-fg-muted wrap-anywhere">{run.detail}</span>}
+            {!running && <time className="ml-auto text-xs text-fg-muted tabular-nums" dateTime={run.finishedAt ?? run.startedAt}>{localTimestamp(run.finishedAt ?? run.startedAt)}</time>}
+          </>}
+        </div>
+        {diagnostic && <p data-test-diagnostic className="line-clamp-2 border-l-2 border-danger pl-3 font-mono text-sm wrap-anywhere">{diagnostic}</p>}
+        {another && <p className="text-fg-muted wrap-anywhere">Wait for {another.plan} to finish or select it to stop the run.</p>}
+        {!!stale.length && run && !unknown && <p className="text-warning">
+          This run used {staleWords(stale)}. {plan?.token && !running && "Rerun on the reviewed commit."}
+        </p>}
+        {current === "Local pass" && <p className="text-warning">This pass includes uncommitted files. Rerun on the clean commit for approval.</p>}
+        {failure && <p className="text-danger wrap-anywhere" data-test-failure>
+          {failure.run !== run?.id && <>{outcomeLabel(failure.outcome)} on <Commit head={failure.head} label="Unresolved failure commit" compared={head} />. {failure.detail}{" "}</>}
+          {!plan ? "The failure is unresolved." : test.requiredBy === "project"
+            ? "A clean pass on the reviewed commit is required to finish."
+            : "A clean pass is still needed, even if this suite is optional."}
+        </p>}
+        {!failure && blocked && plan && <p className="text-warning">Run this suite again to finish.{test.requiredBy !== "project" && " Deselecting it keeps this result."}</p>}
         {plan ? <Command plan={plan} /> : <>
           <p className="wrap-anywhere">{test.plan} · {unknown ? "The command can’t be checked." : "The project no longer offers this suite."}</p>
           {!unknown && (test.required || failure) && <>
@@ -139,42 +202,25 @@ export function TestCommands({ data, busy, execute, initial, blockers, held }: C
               onClick={() => execute({ kind: "require_tests", plan: test.plan, required: false })}>Release removed suite</Button>
           </>}
         </>}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="grid gap-0.5" role="status" data-test-state={current}>
-            <span className="flex flex-wrap items-center gap-1.5 font-medium">
-              {running ? <Spinner /> : current === "Passed" ? <Check className="size-4 text-success" aria-hidden /> : run ? <CircleAlert className="size-4 text-warning" aria-hidden /> : <Pause className="size-4 text-fg-muted" aria-hidden />}
-              {current}
-              {run && <span className="text-xs text-fg-muted">
-                {current !== outcomeLabel(run.outcome) && current !== "Local pass" && "· " + outcomeLabel(run.outcome) + " · "}
-                <span className="font-mono">{revisionName(run.revision.head, head)}</span>
-                {!!run.revision.uncommitted && " + local edits"}
-              </span>}
-            </span>
-            {run && !running && <span className="text-xs text-fg-muted">{new Date(run.finishedAt ?? run.startedAt).toLocaleString()}</span>}
-          </div>
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {another ? <Button size="xs" variant="ghost" className="mr-auto" onClick={() => jump(another.plan)}>View running suite <ArrowRight aria-hidden /></Button>
+            : next ? <Button size="xs" variant="ghost" className="mr-auto" aria-description={next} onClick={() => jump(next)}>Next blocked suite <ArrowRight aria-hidden /></Button>
+            : null}
           {running ? (
             <Button disabled={busy} data-stop-tests onClick={() => execute({ kind: "stop_tests", run: run.id })}><Square aria-hidden />Stop tests</Button>
           ) : plan && (
-            <Button key={plan.token} variant="accent" disabled={!plan.token || busy || held || !!another} data-run-tests onClick={() => plan.token && execute({ kind: "run_tests", plan: plan.id, token: plan.token })}>
+            <Button key={plan.token} variant={continueToFinish ? "outline" : "accent"} disabled={!plan.token || busy || held || !!another} data-run-tests onClick={() => {
+              if (!plan.token) return;
+              select(test.plan);
+              execute({ kind: "run_tests", plan: plan.id, token: plan.token });
+            }}>
               <Play aria-hidden />{run ? "Rerun tests" : "Run tests"}
             </Button>
           )}
+          {continueToFinish && <Button variant="accent" onClick={finish}>Continue to Finish <ArrowRight aria-hidden /></Button>}
         </div>
-        {another && <p className="text-fg-muted wrap-anywhere">Wait for {another.plan} to finish or select it to stop the run.</p>}
-        {!!stale.length && run && !unknown && <p className="text-warning">
-          This run used {staleWords(stale)}. {plan?.token && !running && "Rerun to check " + short(head) + "."}
-        </p>}
-        {current === "Local pass" && <p className="text-warning">This pass includes uncommitted files. Rerun on the clean commit for approval.</p>}
-        {run?.detail && <p className="wrap-anywhere">{run.detail}</p>}
-        {failure && <p className="text-danger wrap-anywhere" data-test-failure>
-          {failure.run !== run?.id && <>{outcomeLabel(failure.outcome)} on {revisionName(failure.head, head)}. {failure.detail}{" "}</>}
-          {!plan ? "The failure is unresolved." : test.requiredBy === "project"
-            ? "A clean pass on the reviewed commit is required to finish."
-            : "A clean pass is still needed, even if this suite is optional."}
-        </p>}
-        {!failure && blocked && plan && <p className="text-warning">Run this suite again to finish.{test.requiredBy !== "project" && " Deselecting it keeps this result."}</p>}
       </section>
-      {run && <Log key={run.id} text={run.log} active={running} />}
+      {run && <Log key={run.id} text={run.log} active={running} diagnostic={diagnostic} />}
     </>
   );
 }
@@ -189,7 +235,9 @@ function ServiceHealth({ service }: { service: ServiceView }) {
       ))}
       {cause && !problems.some((p) => state.kind === "starting" && p.code === "failed" && p.message.includes(cause)) && <p className="wrap-anywhere" data-service-cause><strong>First error</strong> <span className="font-mono">{cause}</span></p>}
       {earlier && <div className="grid gap-1 border-l-2 border-warning pl-3 text-sm wrap-anywhere" data-earlier-failure>
-        <h4 className="font-medium">Earlier failure on {short(earlier.head)} · {new Date(earlier.at).toLocaleString()}</h4>
+        <h4 className="flex flex-wrap items-center gap-1.5 font-medium">Earlier failure <Commit head={earlier.head} label="Earlier failure commit" />
+          <time className="text-xs text-fg-muted" dateTime={earlier.at}>{localTimestamp(earlier.at)}</time>
+        </h4>
         <p>{earlier.reason}</p>
         {earlier.cause && <p className="font-mono">{earlier.cause}</p>}
       </div>}
@@ -230,9 +278,12 @@ export function ServiceCommands({ data, busy, execute, route }: CommandProps & {
       </section>
       <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
         <div role="status" className="mr-auto flex flex-wrap items-center gap-1.5 font-medium" data-service-state={state?.kind ?? "idle"}>
-          {state?.kind === "starting" || state?.kind === "stopping" ? <Spinner /> : null}
+          {state?.kind === "starting" || state?.kind === "stopping" ? <Spinner /> :
+            state?.kind === "ready" ? <Check className="size-4 text-success" aria-hidden /> :
+            state?.kind === "failed" ? <CircleX className="size-4 text-danger" aria-hidden /> : null}
           {phase}
-          {service && <span className="font-mono text-xs text-fg-muted wrap-anywhere">{service.plan} · {revisionName(service.revision.head, data.target.head)}{!!service.revision.uncommitted && " + local edits"}</span>}
+          {service && <span className="font-mono text-xs text-fg-muted wrap-anywhere">{service.plan}{!!service.revision.uncommitted && " + local edits"}</span>}
+          {service && service.revision.head !== data.target.head && <Commit head={service.revision.head} label="Application commit" compared={data.target.head} />}
           {state?.kind === "ready" && <span className="font-mono text-xs text-fg-muted">{state.origin}</span>}
         </div>
         {active && service && <Button disabled={busy || state?.kind === "stopping"} data-stop-service

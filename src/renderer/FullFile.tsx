@@ -1,7 +1,6 @@
-import { Check, ChevronDown, ChevronUp, Pencil } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, LocateFixed, Pencil } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Kbd } from "@/components/ui/kbd";
 import { Hint } from "@/components/ui/tooltip";
 import type { FileChange, ItemView, ReviewId } from "../core/types";
 import { DIFF_CAP, type DiffRow } from "./diff";
@@ -10,7 +9,7 @@ import { FileDetails } from "./inspection/FileDetails";
 import { modifier } from "./inspection/identity";
 import { Block, type ItemActions } from "./inspection/Block";
 import { comparison, coverage, editLine, initialLocation, inspectionWindow, metadataFor, purposes, type InspectionDiff, type Layout } from "./inspection/model";
-import { reveal, savePosition, useInspectionViewport, type Positions } from "./inspection/position";
+import { reveal, revealBlock, savePosition, useInspectionViewport, type Positions } from "./inspection/position";
 import { useWriting, writeOnce } from "./inspection/writes";
 import { Prose } from "./page";
 import { useReading } from "./readingState";
@@ -87,7 +86,10 @@ export function FullFile({
   const jump = (i: number) => {
     const block = blocks[i];
     if (!block) return;
-    if (block.start < start || block.start >= end) setAnchor(block.start);
+    const outside = block.start < start || block.start >= end;
+    // Re-centering the current block won't trigger a state change. Don't move it on a normal tab visit.
+    if (!outside && index === i && file.current) return revealBlock(file.current, i);
+    if (outside) setAnchor(block.start);
     jumping.current = true;
     setIndex(i);
   };
@@ -98,12 +100,11 @@ export function FullFile({
     if (!mounted.current) body.scrollLeft = initial.left;
     const cited = !mounted.current && initial.line ? root.querySelector<HTMLElement>(`[data-new="${initial.line}"]`) : null;
     cited?.setAttribute("aria-current", "location");
-    if (jumping.current || (!mounted.current && initial.top === undefined)) {
+    if (jumping.current) revealBlock(root, index);
+    else if (!mounted.current && initial.top === undefined) {
       const target = cited ?? root.querySelector<HTMLElement>(`[data-block="${index}"]`);
-      if (target) {
-        reveal(body, target);
-        if (jumping.current) target.querySelector("button")?.focus({ preventScroll: true });
-      } else body.scrollTop = 0;
+      if (target) reveal(body, target);
+      else body.scrollTop = 0;
     } else if (!mounted.current) body.scrollTop = initial.top ?? 0;
     mounted.current = true;
     jumping.current = false;
@@ -165,8 +166,8 @@ export function FullFile({
     <div ref={file} className={layout !== "split" && !wrap && text ? "w-max min-w-full" : undefined} data-diff-view data-inspection={text ? layout : "metadata"} data-full-file={layout === "file" ? "" : undefined}>
       <div className="sticky top-0 left-0 z-sticky border-b border-border bg-card text-xs" data-no-dive data-inspection-controls>
         {initial.line && <span role="status" className="sr-only">Showing line {initial.line} in {path}</span>}
-        <div className="flex flex-wrap items-center gap-1 px-2 py-1" data-change-nav>
-          {blocks.length > 0 && (
+        {(blocks.length > 0 || onEdit || fingerprint) && <div className="flex flex-wrap items-center gap-1 px-2 py-1" data-change-nav>
+          {blocks.length > 1 && (
             <>
               <Hint label="Previous change" shortcut={modifier + " ↑"} side="bottom">
                 <Button size="icon-xs" variant="ghost" aria-label="Previous change" aria-keyshortcuts="Alt+ArrowUp" disabled={index === 0} onClick={() => jump(index - 1)}><ChevronUp aria-hidden /></Button>
@@ -174,27 +175,41 @@ export function FullFile({
               <Hint label="Next change" shortcut={modifier + " ↓"} side="bottom">
                 <Button size="icon-xs" variant="ghost" aria-label="Next change" aria-keyshortcuts="Alt+ArrowDown" disabled={index + 1 >= blocks.length} onClick={() => jump(index + 1)}><ChevronDown aria-hidden /></Button>
               </Hint>
-              {blocks.length > 1 && <span data-change-keys>
-                <Kbd>{modifier + " ↑ ↓"}</Kbd>
-                <Kbd>{(modifier === "Option" ? "⌥" : "Alt") + " ↑↓"}</Kbd>
-              </span>}
-              {blocks[index] && (blocks[index].start < start || blocks[index].start >= end) ? (
-                <Button size="xs" variant="ghost" onClick={() => jump(index)}>Go to change {index + 1} / {blocks.length}</Button>
-              ) : <span className="text-fg-muted tabular-nums" aria-live="polite"><span data-change-word>Change </span>{index + 1} / {blocks.length}</span>}
             </>
           )}
+          {blocks.length > 0 && (
+            <Hint label={`Go to change ${index + 1} of ${blocks.length}`} side="bottom">
+              <Button size="xs" variant="ghost" onClick={() => jump(index)} data-go-to-change
+                aria-label={`Go to change ${index + 1} of ${blocks.length}`}>
+                <LocateFixed aria-hidden />
+                <span className="tabular-nums" aria-live="polite">
+                  {blocks.length === 1 ? "Go to change" : <><span data-change-word>Go to change </span>{index + 1} / {blocks.length}</>}
+                </span>
+              </Button>
+            </Hint>
+          )}
           <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
+            {fingerprint && !marks.all && !metadata.length && !stale && marks.approved > 0 && (
+              <span className="mr-1 flex items-center gap-1 text-fg-muted tabular-nums" data-block-count
+                role="status" aria-label={`${marks.approved} of ${blocks.length} blocks approved`}>
+                <Check className="size-3.5 text-success" aria-hidden />
+                <span>{marks.approved}/{blocks.length} <span data-block-unit>blocks </span><span data-block-state>approved</span></span>
+              </span>
+            )}
             {onEdit && <Button variant="ghost" size="xs" disabled={busy} onClick={() => onEdit(editLine(model, index))} data-edit-source><Pencil aria-hidden />{draft ? "Resume draft" : "Edit"}</Button>}
             {fingerprint && (
-              <Button
-                size="xs" variant="outline" disabled={busy || (!complete && !marks.all)} aria-pressed={marks.all}
-                aria-label={marks.all ? "Undo file approval" : "Approve file"} onClick={() => toggle()} data-approve-file
-              >
-                <Check aria-hidden />{marks.all ? "File approved" : "Approve file"}
-              </Button>
+              <Hint side="bottom" label={marks.all ? "Undo approval for this file" :
+                metadata.length ? "Approve all changes, including file metadata" : "Approve all changes in this file"}>
+                <Button
+                  size="xs" variant="outline" disabled={busy || (!complete && !marks.all)} aria-pressed={marks.all}
+                  aria-label={marks.all ? "Undo file approval" : "Approve file"} onClick={() => toggle()} data-approve-file
+                >
+                  <Check aria-hidden />{marks.all ? "File approved" : "Approve file"}
+                </Button>
+              </Hint>
             )}
           </div>
-        </div>
+        </div>}
         {metadata.length > 0 && fingerprint && !marks.all && (
           <p data-metadata-pending className="px-3 pb-1.5 text-fg-muted">
             {blocks.length > 0 && <>{marks.approved}/{blocks.length} text {blocks.length === 1 ? "block" : "blocks"} approved · </>}

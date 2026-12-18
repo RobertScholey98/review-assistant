@@ -1,10 +1,11 @@
+import { localTimestamp } from "./time";
 import { useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from "react";
-import { RefreshCw, Square } from "lucide-react";
+import { RefreshCw, Square, Unplug } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Hint } from "@/components/ui/tooltip";
 import { Dialog, DialogBody, DialogContent, DialogHeader } from "@/components/ui/dialog";
 import type { SessionLast } from "../core/bridge/record";
-import { lastResult, liveControls, receiptText, recentEvent } from "./progress/session";
+import { lastResult, liveControls, receiptText, recentEvent, sessionProblem } from "./progress/session";
 import type { SessionControl, SessionState } from "../core/bridge/session";
 import type { AgentChoice, ReviewId, ReviewSession, SessionActivity, ThreadN, ThreadView } from "../core/types";
 import type { Api } from "./api";
@@ -17,7 +18,7 @@ const limits: Record<SessionState["agent"]["access"], string> = {
 
 const accessNotes: Record<SessionState["agent"]["access"], string> = {
   "read-only": "This session can read files. It can’t edit them or run commands.",
-  ask: "The provider can ask before running commands or editing files. Existing grants may apply.",
+  ask: "Commands and edits may need approval. Existing grants may apply.",
   write: "This session can run commands and edit files without asking.",
   other: "The provider controls access for this session. Check the runtime mode in run details.",
 };
@@ -43,7 +44,7 @@ function Responses({ controls, current }: { controls: NonNullable<ReviewSession[
         <div className="flex flex-wrap items-baseline gap-x-2">
           <span className={row.outcome === "unconfirmed" ? "text-warning" : "font-medium"}>{receiptText(row)}</span>
           {row.kind && <span className="text-fg-muted">{row.kind.replaceAll("_", " ")}</span>}
-          <time className="ml-auto text-fg-muted" dateTime={row.at}>{new Date(row.at).toLocaleString()}</time>
+          <time className="ml-auto text-fg-muted" dateTime={row.at}>{localTimestamp(row.at, "second")}</time>
         </div>
         {row.outcome === "unconfirmed" && <p>Delivery uncertain. Check what the session did before acting again.</p>}
       </li>
@@ -64,7 +65,7 @@ function Events({ session }: { session: SessionState }) {
       </p>)}
       <ol className="mt-2 grid gap-2">
         {session.events.map((event) => <li key={event.id} className="border-t border-border pt-2 text-xs">
-          <p>{event.kind.replaceAll("_", " ")} · {event.status} · {new Date(event.at).toLocaleString()}</p>
+          <p>{event.kind.replaceAll("_", " ")} · {event.status} · {localTimestamp(event.at, "second")}</p>
           <p className="font-mono text-fg-muted">{event.id}{event.run && " · " + event.run}</p>
         </li>)}
       </ol>
@@ -75,15 +76,15 @@ function Events({ session }: { session: SessionState }) {
 export function SavedRun({ last }: { last: SessionLast }) {
   const { run, events } = last;
   return <div className="grid min-w-0 gap-1 wrap-anywhere" data-session-last={last.state}>
-    <p className="font-medium">{last.state === "working" ? "Was in progress" : lastResult(last)}{run?.answered && " · Final answer recorded"}</p>
-    <p className="text-xs text-fg-muted">Last confirmed · {new Date(last.at).toLocaleString()}
+    <p className="font-medium">{last.state === "unconfirmed" ? "We couldn’t confirm the session stopped" : last.state === "working" ? "Was in progress" : lastResult(last)}{run?.answered && " · Final answer recorded"}</p>
+    <p className="text-xs text-fg-muted">Last confirmed · {localTimestamp(last.at, "second")}
       {last.pending > 0 && " · " + last.pending + " pending then"}
     </p>
     {last.error && <p className="text-warning">{progressLabel({ privateRuntime: true }, last.error)}</p>}
     {(run || events.length > 0) && <details className="text-xs text-fg-muted">
       <summary className="cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-ring">Saved run details{events.length > 0 && " · " + events.length + (events.length === 1 ? " recent event" : " recent events")}</summary>
       {run && <p className="py-1">Run <code>{run.id}</code> · {run.outcome === "unknown" ? "Outcome unavailable" : run.status}</p>}
-      {events.map((event, index) => <p key={index}>{event.kind.replaceAll("_", " ")} · {event.status} · {new Date(event.at).toLocaleString()}</p>)}
+      {events.map((event, index) => <p key={index}>{event.kind.replaceAll("_", " ")} · {event.status} · {localTimestamp(event.at, "second")}</p>)}
     </details>}
   </div>;
 }
@@ -153,7 +154,7 @@ export function SessionPanel({ api, review, target, title, requested, stamp, onR
   const { run, requests } = liveControls(live, recorded.current, stopped.current);
   const latest = live?.session?.activeRun ? live.session.runs.find(r => r.id === live.session?.activeRun) : live?.session?.runs[0];
   const recent = recentEvent(live);
-  const unsupported = last?.activity === "unsupported" && last.connection !== "offline";
+  const heading = useRef<HTMLHeadingElement>(null);
   const showSaved = last && (!latest || last.run?.id !== latest.id || last.state === "unconfirmed");
   const disabled = busy || loading || !!failure;
   const refreshAll = () => { reload((n) => n + 1); onRefresh?.(); };
@@ -161,6 +162,8 @@ export function SessionPanel({ api, review, target, title, requested, stamp, onR
   async function control(action: SessionControl) {
     if (locked.current || disabled) return;
     if (action.action === "interrupt" ? action.run !== run : !requests.some(r => r.id === action.request)) return;
+    // The submitted control disappears on refresh. Keep focus in this session.
+    heading.current?.focus();
     locked.current = true;
     setBusy(true);
     setError("");
@@ -186,10 +189,10 @@ export function SessionPanel({ api, review, target, title, requested, stamp, onR
   }
 
   return (
-    <div className="grid min-w-0 content-start gap-4 wrap-anywhere" data-session-panel={target}>
+    <div className="grid min-w-0 content-start gap-3 wrap-anywhere" data-session-panel={target}>
       <div className="grid min-w-0 gap-1">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="min-w-0 grow basis-picker text-lg font-semibold">{title}</h3>
+          <h3 ref={heading} tabIndex={-1} className="min-w-0 grow basis-picker rounded-sm text-lg font-semibold focus-visible:outline-2 focus-visible:outline-ring">{title}</h3>
           <Button variant="ghost" size="xs" disabled={busy || loading} onClick={refreshAll}>
             <RefreshCw aria-hidden />{loading ? "Reading…" : "Refresh"}
           </Button>
@@ -210,27 +213,32 @@ export function SessionPanel({ api, review, target, title, requested, stamp, onR
           {latest?.answer?.trim() && " · Final answer recorded"}
         </p>}
         {recent && <p className="text-xs text-fg-muted" data-recent-event>
-          {recent.label} · <time dateTime={recent.at}>{new Date(recent.at).toLocaleTimeString()}</time>
+          {recent.label} · <time dateTime={recent.at}>{new Date(recent.at).toLocaleTimeString("en-GB")}</time>
         </p>}
         {latest?.reroutedTo && <p className="text-warning">Rerouted to {latest.reroutedTo}</p>}
         {live && !session && <p className="text-fg-muted">Messages only. Run details and controls aren’t available for this session.</p>}
         {loading && <p role="status" className="text-fg-muted">{last?.connection === "unread" ? "Not checked yet · Reading live activity…" : "Checking live activity…"}</p>}
-        {!loading && failure && <div role="status" className="text-fg-muted" data-session-unavailable>
-          <p>{unsupported ? "This runtime doesn’t support session activity." : last?.connection === "offline"
-            ? "Offline · No live activity. Refresh to reconnect." : "Live activity unavailable. Refresh to try again."}</p>
-          <p className="text-xs">{label(failure)}</p>
+        {!loading && failure && <div className="mt-2 flex min-w-0 items-start gap-2 rounded-lg border border-border bg-canvas p-3" data-session-unavailable>
+          <Unplug aria-hidden className="mt-0.5 size-4 shrink-0 text-fg-muted" />
+          <div className="grid min-w-0 gap-1.5">
+            <p role="status">{sessionProblem(last)}</p>
+            <details className="text-xs text-fg-muted">
+              <summary className="cursor-pointer rounded-sm hover:text-fg focus-visible:outline-2 focus-visible:outline-ring">Connection details</summary>
+              <p>{label(failure)}</p>
+            </details>
+          </div>
         </div>}
-        {showSaved && <SavedRun last={last} />}
         {!live && !loading && !last && <p>No confirmed run on file.</p>}
       </div>
       {!showSaved && !live?.error && last?.error && <p className="text-warning">{label(last.error)}</p>}
       {live?.error && (!showSaved || live.error !== last?.error) && <p role="alert" className="text-danger">{label(live.error)}</p>}
       {error && <p role="alert" className="text-danger">{label(error)}</p>}
-      {notice && <p role="status" className="text-fg-muted">{requests.length > 0 && "Previous request · "}<span>{notice}</span></p>}
       {live && live.thread.pendingRequestCount > requests.length &&
         <p role="status" className="text-warning">Some reported requests can’t receive a response here. Refresh to check again.</p>}
       {session?.requests.map((request) => <Request key={JSON.stringify([request.id, request.run ?? session.activeRun, request.at, request.questions])} actor={actor} request={request}
         visible={requests.includes(request)} control={control} disabled={disabled} />)}
+      {notice && <p role="status" className="text-xs text-fg-muted">{requests.length > 0 && "Previous request · "}<span>{notice}</span></p>}
+      {showSaved && <SavedRun last={last} />}
       {origin}
       {controls?.length ? <Responses controls={controls} current={latest?.id ?? last?.run?.id} /> : null}
       {live?.session && <Events session={live.session} />}

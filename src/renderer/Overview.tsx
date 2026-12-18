@@ -1,4 +1,4 @@
-import { Activity, Archive, ArrowRight, Check, CircleCheck, Copy, FileSearch } from "lucide-react";
+import { Activity, Archive, ArrowRight, Check, CircleCheck, Copy, FileSearch, TriangleAlert } from "lucide-react";
 import { Fragment, type ReactNode, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { askShortcut, backShortcut, confirmShortcut, importShortcut, noteShortcut } from "./navigation/keys";
@@ -19,6 +19,7 @@ import { stateCounts, type ChainFilter } from "./commentsPage";
 import { EditReview } from "./EditReview";
 import { ReviewIndex } from "./document/References";
 import { fileHasGaps } from "./tree";
+import { guideCautions } from "./navigation/progress";
 import { privateLabel } from "./navigation/copy";
 import { Markdown } from "./Markdown";
 import { useBusy, useSay } from "./hooks";
@@ -240,6 +241,7 @@ export function Overview({
   const t = review.tally;
   const reading = useContext(ReadingContext);
   const guided = !!review.guide || !!review.privateRuntime;
+  const cautions = guideCautions(review.items, review.guide?.attentionItems);
   const writer = review.sessions?.find((session) => session.role === "writer");
   const writing = writer && ["starting", "running", "preparing"].includes(writer.status);
   const fileCount = review.files.filter((f) => f.coverage?.approved).length;
@@ -523,12 +525,16 @@ export function Overview({
             {review.chapters.map((c) => {
               const items = review.items.filter((i) => i.chapter === c.n);
               const ct = tallyOf(items);
+              const flagged = items.filter(item => cautions.has(item.id)).length;
               const first = (guided && reading?.ready ? items.find(i => unread(i.id)) : undefined) ?? items.find(unreviewed) ?? items[0];
               const body = (
                 <>
                   <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
                     <span className="text-xs text-fg-muted tabular-nums">Chapter {c.n}{c.ready ? "" : " · to come"}</span>
                     <span className="text-base font-semibold">{plainProse(c.title)}</span>
+                    {guided && flagged > 0 && <span className="inline-flex items-center gap-1 text-xs font-medium text-warning">
+                      <TriangleAlert aria-hidden className="size-3.5" />{flagged} worth checking
+                    </span>}
                   </span>
                   <span className="text-sm text-fg-muted">
                     <Prose text={c.blurb} />

@@ -1,9 +1,10 @@
-import { FileCode2 } from "lucide-react";
+import { ArrowRight, FileCode2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import type { ChainN, ItemCheck, ItemId, ReviewView } from "../core/types";
 import { plainProse } from "../core/voice";
+import { approvalScope } from "./document/coverage";
 
 type Pending = { id: ItemId; title: string; check?: ItemCheck };
 
@@ -43,6 +44,7 @@ export function useDecisionCheck(view: ReviewView | null) {
   }, [view]);
   const present = pending && view?.items.find((item) => item.id === pending.id);
   return { pending, answer, checkItem, blocked: pending ? blockers(view, pending.id) : [],
+    scope: view && present ? approvalScope(view, present) : null,
     current: !!pending?.check && present?.reviewCheck?.token === pending.check.token };
 }
 
@@ -51,26 +53,37 @@ type Props = ReturnType<typeof useDecisionCheck> & {
   conversation: (item: ItemId, chain: ChainN) => void;
 };
 
-export function DecisionCheck({ pending, current, answer, inspect, blocked, conversation }: Props) {
+export function DecisionCheck({ pending, current, answer, inspect, blocked, conversation, scope }: Props) {
   if (!pending) return null;
   const { id, check } = pending;
+  const follow = (chain: ChainN) => {
+    answer(null);
+    conversation(id, chain);
+  };
+  const only = blocked.length === 1 ? blocked[0] : undefined;
   if (blocked.length || !check) return (
     <Dialog open onOpenChange={open => { if (!open) answer(null); }}>
       <DialogContent size="confirm" data-approval-blocked>
         <DialogHeader heading={blocked.length ? "Before you approve" : "Feedback updated"} />
         <DialogBody>
           <DialogDescription>
-            {blocked.length ? "Review the outstanding feedback on this item first." : "Check the item again before approving."}
+            {blocked.length ? "Open a conversation to review what’s still outstanding." : "Check the item again before approving."}
           </DialogDescription>
           {blocked.map(b => <Button key={b.n} variant="outline" size="choice" data-review-feedback={b.n}
-            onClick={() => { answer(null); conversation(id, b.n); }}>
+            onClick={() => follow(b.n)}>
             <span className="grid min-w-0 flex-1 gap-1 text-left">
               <span>{b.reason}</span>
               <span className="line-clamp-3 font-normal whitespace-normal text-fg-muted wrap-anywhere">{b.text}</span>
             </span>
+            <ArrowRight aria-hidden className="text-accent" />
           </Button>)}
         </DialogBody>
-        <DialogFooter><Button variant="outline" onClick={() => answer(null)}>Close</Button></DialogFooter>
+        <DialogFooter>
+          <Button variant="ghost" onClick={() => answer(null)}>Close</Button>
+          {only && <Button variant="accent" onClick={() => follow(only.n)}>
+            {only.reason === "Needs your reply" ? "Reply to question" : "Open conversation"} <ArrowRight aria-hidden />
+          </Button>}
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );
@@ -107,13 +120,14 @@ export function DecisionCheck({ pending, current, answer, inspect, blocked, conv
             </div>
           )}
           {current && <p className="text-xs text-fg-muted">
-            Approving confirms the code at <code>{tip.slice(0, 8)}</code>{questions.length ? " and accepts the approach for the questions above" : ""}.
-            {outdated && " Any changes outside the cited lines still need a file or block decision."}
+            <span className="block font-medium text-fg">Item approval at <code>{tip.slice(0, 8)}</code> · {scope}</span>
+            {questions.length > 0 && "Approving accepts the approach for the questions above. "}
+            Other changes need a separate file or block decision.
           </p>}
         </DialogBody>
         <DialogFooter>
           <Button variant="outline" onClick={() => open()} data-inspect-item>Review item</Button>
-          {current && <Button onClick={() => answer(check.token)} data-confirm-approval>Approve current code</Button>}
+          {current && <Button onClick={() => answer(check.token)} data-confirm-approval>Approve item</Button>}
         </DialogFooter>
       </DialogContent>
     </Dialog>

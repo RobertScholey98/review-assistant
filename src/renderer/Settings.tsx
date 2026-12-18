@@ -1,9 +1,10 @@
 import { Remembered } from "./document/Preferences";
-import { BookOpen } from "lucide-react";
-import { ArrowUpRight, Bell, Bot, FolderOpen, Keyboard, Palette, RefreshCw, RotateCcw, Upload, type LucideIcon } from "lucide-react";
+import { arrowFocus } from "./arrowFocus";
+import { ArrowUpRight, BookOpen, Bot, ChevronRight, FolderOpen, Keyboard, Palette, RefreshCw, RotateCcw, Search, SlidersHorizontal, Upload, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
 import { ScrollPane } from "@/components/ui/scroll-pane";
 import { Segmented } from "@/components/ui/segmented";
@@ -33,15 +34,15 @@ const NOTIFY: Record<NotifyChoice, string> = { off: "Off", silent: "Notification
 
 /** The app's shortcuts, as each control's hint names them. */
 const SHORTCUTS: readonly { readonly keys: string; readonly title: string; readonly description: string }[] = [
-  { keys: "Ctrl+,", title: "Settings", description: "Open these settings." },
-  { keys: "Ctrl+B", title: "Toggle the sidebar", description: "Hide or show the sidebar." },
+  { keys: settingsShortcut, title: "Settings", description: "Open these settings." },
+  { keys: sidebarShortcut, title: "Toggle the sidebar", description: "Hide or show the sidebar." },
   { keys: "A", title: "Approve and next", description: "Approve the item on the page and go to the next you haven't reviewed." },
   { keys: "J  K", title: "Next and previous", description: "Move through the review's items, by its reading order when In order is on." },
   { keys: "N", title: "Next unreviewed", description: "Go to the next item that isn't approved, has no thread and has no comment still to approve." },
-  { keys: "Alt+←", title: "Back", description: "Go back to the page you were on, such as the Comments page after a comment it opened." },
+  { keys: backShortcut, title: "Back", description: "Go back to the page you were on, such as the Comments page after a comment it opened." },
   { keys: "C", title: "Comment", description: "Comment on the words you selected, or put the caret in the Comments box at the foot of the item or the overview." },
-  { keys: "Ctrl+Enter", title: "Send", description: "Request the change in a comment, send your words to a dive, or start a new review." },
-  { keys: "Alt+Enter", title: "Ask", description: "Ask in a comment, and a T3 thread of the comment's own answers there." },
+  { keys: confirmShortcut, title: "Send", description: "Request the change in a comment, send your words to a dive, or start a new review." },
+  { keys: askShortcut, title: "Ask", description: "Ask in a comment, and a T3 thread of the comment's own answers there." },
   { keys: "B", title: "Before and after", description: "Flip the screenshot in the panel between its two sides." },
   { keys: "[  ]", title: "Step the panel", description: "Move through the item's screenshots, or its files' diffs." },
   { keys: "Esc", title: "Close the panel", description: "Close the screenshot and diff panel, or a dialog." },
@@ -120,13 +121,15 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
     {
       id: "general",
       label: "General",
-      icon: Bell,
+      icon: SlidersHorizontal,
       heading: "Notifications",
       rows: [
         {
           id: "notifications",
           title: "Thread notifications",
-          description: "A system alert when a thread couldn't start, while the app is in the background.",
+          description: about?.privateRuntime
+            ? "Get an alert if a session fails to start while the app is in the background."
+            : "Get an alert if a thread fails to start while the app is in the background.",
           control: (
             <Select value={s.notifications} onValueChange={(v) => v !== null && setting("notifications", v as NotifyChoice)} items={NOTIFY}>
               <SelectTrigger aria-label="Thread notifications" data-setting-control="notifications">
@@ -153,7 +156,7 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
         {
           id: "theme",
           title: "Theme",
-          description: only === null ? "Light or dark for the whole app. System follows your OS." : `${theme?.label} is ${only} only, so the app stays ${only}. Your choice here holds again with other colours.`,
+          description: only === null ? "System follows your device’s appearance." : `${theme?.label} is ${only} only, so the app stays ${only}. Your choice here holds again with other colours.`,
           control: (
             <Segmented
               aria-label="Theme"
@@ -191,7 +194,7 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
         {
           id: "palette",
           title: "Colours",
-          description: "The colours the app is drawn in.",
+          description: "Choose an app colour palette.",
           control: (
             <Select value={theme === null ? "review" : s.palette} onValueChange={(v) => v !== null && setting("palette", v as PaletteChoice)} items={palettes}>
               <SelectTrigger aria-label="Colours" data-setting-control="palette">
@@ -210,7 +213,7 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
         {
           id: "themeImport",
           title: "T3 Code theme file",
-          description: "Import a theme's JSON file. Only its colours are used, and it replaces the one you imported before.",
+          description: "Only colours are imported from JSON. This replaces the previous import.",
           detail: theming.failure !== null && (
             <p role="alert" className="pt-1 text-sm text-danger" data-theme-failure>
               {theming.failure}
@@ -231,11 +234,11 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
         {
           id: "diffLayout",
           title: "Starting layout",
-          description: "New reviews start here. Each review remembers your last layout. Line references open with the full source.",
+          description: "Each review remembers its layout. Line links always open the full file.",
           control: (
             <Segmented
               aria-label="Diff layout"
-              fit
+              fit="content"
               itemData="diff-layout"
               value={prefs.diff.layout}
               onValueChange={(layout) => save({ diff: { ...prefs.diff, layout } })}
@@ -386,21 +389,29 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
 
 function SettingRow({ row }: { row: Row }) {
   return (
-    <div className="flex items-center gap-6 border-b border-fg/10 py-3 last:border-b-0" data-setting={row.id}>
-      <div className="grid min-w-0 flex-1 gap-0.5">
+    <div className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2 border-b border-border py-3 last:border-b-0" data-setting={row.id}>
+      <div className="grid min-w-path flex-1 gap-0.5 wrap-anywhere">
         <span className="text-sm font-medium">{row.title}</span>
         <p className="text-sm text-fg-muted">{row.description}</p>
         {row.detail}
       </div>
-      {row.control !== undefined && <div className="flex shrink-0 items-center gap-2">{row.control}</div>}
+      {row.control !== undefined && <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">{row.control}</div>}
     </div>
   );
 }
 
-/**
- * Settings, laid out as Brainstorm's: a nav of pages, and the chosen page's rows, each a title and what it does with
- * its control at the end. Each change saves at once, so there is no Save.
- */
+/** Search the setting descriptions, never the contents of remembered entries or local paths. */
+function matchingPages(all: readonly Page[], query: string) {
+  const words = query.toLowerCase().split(/\s+/);
+  return all.flatMap(page => {
+    const rows = page.rows.filter(row => {
+      const text = [page.label, page.heading, row.title, row.description].join(" ").toLowerCase();
+      return words.every(word => text.includes(word));
+    });
+    return rows.length ? [{ ...page, rows }] : [];
+  });
+}
+
 export function SettingsDialog({
   open,
   onOpenChange,
@@ -426,6 +437,9 @@ export function SettingsDialog({
   onInstall: () => void;
 }) {
   const [pageId, setPageId] = useState<PageId>("general");
+  const [search, setSearch] = useState("");
+  const query = search.trim();
+  useEffect(() => { if (!open) setSearch(""); }, [open]);
   const [skillNote, setSkillNote] = useState<string | null>(null);
   const [themeFailure, setThemeFailure] = useState<string | null>(null);
   useEffect(() => { setThemeFailure(null); }, [open, pageId, prefs.settings.palette]);
@@ -447,33 +461,60 @@ export function SettingsDialog({
   const now = useNow();
   const all = pages(prefs, save, about, () => void onSkill().then((note) => note !== null && setSkillNote(note)), skillNote, { state: update, now, onCheck, onDownload, onInstall }, { failure: themeFailure, onFile: (file) => void importTheme(file), onReset: resetTheme });
   const page = all.find((p) => p.id === pageId) ?? all[0]!;
+  // Reuse the actual controls on General. Search only the original pages so each setting appears once.
+  const appearance = all.find(p => p.id === "appearance")!;
+  const sections = query ? matchingPages(all, query) : page.id === "general"
+    ? [page, { ...appearance, rows: appearance.rows.filter(row => row.id === "theme" || row.id === "textSize") }]
+    : [page];
+  const matches = sections.reduce((count, section) => count + section.rows.length, 0);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent aria-describedby={undefined} data-settings>
-        <DialogHeader heading="Settings" />
+        <DialogHeader heading={<span className="flex items-center gap-2 text-base font-medium">
+          <span className="text-fg-muted">Settings</span><ChevronRight aria-hidden className="size-3.5 text-fg-muted" />
+          {query ? "Search results" : page.label}
+        </span>} />
         <div className="flex min-h-0 flex-1">
-          <nav className="flex w-picker shrink-0 flex-col gap-1 border-r border-fg/10 p-3" aria-label="Settings pages">
+          <nav className="flex shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-border bg-canvas p-2" aria-label="Settings pages"
+            onKeyDown={event => arrowFocus(event, "input, [data-settings-page]")}>
+            <label className="relative mb-2 flex items-center">
+              <Search aria-hidden className="pointer-events-none absolute left-2 size-3.5 text-fg-muted" />
+              <Input type="search" aria-label="Search settings" placeholder="Search" className="pl-8" value={search}
+                onChange={event => setSearch(event.target.value)}
+                onKeyDown={event => {
+                  if (event.key === "Escape" && search && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setSearch("");
+                  }
+                }} />
+            </label>
             {all.map((p) => (
               <button
                 key={p.id}
                 type="button"
-                aria-current={p.id === page.id ? "page" : undefined}
-                onClick={() => setPageId(p.id)}
-                className="flex h-8 items-center gap-2 rounded-md px-2 text-left text-sm text-fg-muted outline-none hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring aria-[current=page]:bg-selected aria-[current=page]:font-medium aria-[current=page]:text-fg [&_svg]:size-4 [&_svg]:shrink-0"
+                aria-current={!query && p.id === page.id ? "page" : undefined}
+                onClick={() => { setSearch(""); setPageId(p.id); }}
+                className="flex min-h-8 items-center gap-2 rounded-md px-2 text-left text-sm text-fg-muted outline-none hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring"
                 data-settings-page={p.id}
               >
-                <p.icon aria-hidden />
+                <p.icon aria-hidden className="size-4 shrink-0" />
                 {p.label}
               </button>
             ))}
           </nav>
-          <ScrollPane inset={6} className="grid content-start gap-8 pt-5 pb-6" data-settings-body>
-            <section className="grid" aria-label={page.heading}>
-              <h3 className="pb-1 text-base font-semibold">{page.heading}</h3>
-              {page.rows.map((row) => (
-                <SettingRow key={row.id} row={row} />
-              ))}
-            </section>
+          <ScrollPane key={query ? "search:" + query : page.id} inset={6} className="grid min-w-0 content-start gap-4 py-4" data-settings-body>
+            {query && <p role="status" className="text-sm text-fg-muted">
+              {matches ? `${matches} matching ${matches === 1 ? "setting" : "settings"}`
+                : "No settings found. Try a different search."}
+            </p>}
+            {sections.map(section => (
+              <section key={section.id} className="grid min-w-0" aria-label={section.heading}>
+                {(query || section.heading !== page.label) &&
+                  <h3 className="text-sm font-semibold">{section.heading}</h3>}
+                {section.rows.map(row => <SettingRow key={row.id} row={row} />)}
+              </section>
+            ))}
           </ScrollPane>
         </div>
       </DialogContent>

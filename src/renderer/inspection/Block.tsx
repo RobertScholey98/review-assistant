@@ -1,6 +1,7 @@
 import { ArrowUpRight, Check, ChevronDown, ChevronRight } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Hint } from "@/components/ui/tooltip";
 import type { ItemId } from "../../core/types";
 import { plainProse } from "../../core/voice";
 import { Prose } from "../page";
@@ -29,10 +30,11 @@ export function Block({
 }) {
   const [expanded, setExpanded] = useState(false);
   const first = links[0];
+  const multiple = links.length > 1;
   const caption = first ? plainProse(first.caption || first.title) : captions.map((text) => plainProse(text)).join(" ");
   const label = caption
     ? <span data-block-purpose>{first?.historical && <span className="text-warning">Previously linked · </span>}{caption}</span>
-    : <span>{verified ? "No linked item" : `Change ${index + 1}`} · +{added} −{removed}</span>;
+    : <span>{verified ? "No linked item" : `Change ${index + 1}`}</span>;
 
   return (
     <div
@@ -48,21 +50,27 @@ export function Block({
           onClick={() => { onSelect(); if (first) setExpanded(!expanded); }}
         >
           {first && (expanded ? <ChevronDown className="size-3.5 shrink-0" aria-hidden /> : <ChevronRight className="size-3.5 shrink-0" aria-hidden />)}
-          <span className={first && !expanded ? "line-clamp-2" : undefined}>{label}</span>
-          {links.length > 1 && <span className="shrink-0 text-fg-muted">+{links.length - 1}</span>}
+          <span className={first && !expanded ? "min-w-0 line-clamp-2" : undefined}>{label}</span>
+          {multiple && <span className="shrink-0 text-fg-muted" data-block-links><span>· </span>{links.length} items</span>}
         </button>
+        <span className="flex shrink-0 gap-1 tabular-nums" data-block-lines>
+          <span className="text-success">+{added}</span>
+          <span className="text-danger">−{removed}</span>
+        </span>
         {onToggle && (
-          <Button
-            className="ml-auto" size="xs" variant="ghost" disabled={busy} aria-pressed={approved}
-            aria-label={approved ? `Undo approval of block ${index + 1}` : `Approve block ${index + 1}`}
-            onClick={onToggle} data-approve-block={index}
-          >
-            <Check aria-hidden />{approved ? "Approved" : "Approve block"}
-          </Button>
+          <Hint side="bottom" label={approved ? `Undo approval of block ${index + 1}` : `Approve only block ${index + 1}`}>
+            <Button
+              className="ml-auto" size="xs" variant="ghost" disabled={busy} aria-pressed={approved}
+              aria-label={approved ? `Undo approval of block ${index + 1}` : `Approve block ${index + 1}`}
+              onClick={onToggle} data-approve-block={index}
+            >
+              <Check aria-hidden />{approved ? "Block approved" : "Approve block"}
+            </Button>
+          </Hint>
         )}
       </div>
       {expanded && links.map((link, i) => (
-        <section key={`${link.item}:${i}`} className="mx-1 mt-1 grid gap-1 border-t border-border py-2 text-sm wrap-anywhere text-fg" data-block-item={link.item}>
+        <section key={`${link.item}:${i}`} className="mx-1 grid gap-1 border-t border-border py-2 text-sm wrap-anywhere text-fg" data-block-item={link.item}>
           <h3 className="font-medium"><Prose text={link.title} /></h3>
           {i > 0 && link.caption && <p data-block-purpose><Prose text={link.caption} /></p>}
           {link.summary && <p className="leading-relaxed text-fg-muted"><Prose text={link.summary} /></p>}

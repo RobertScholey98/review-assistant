@@ -1,3 +1,4 @@
+import { localTimestamp } from "../time";
 import { Quote, RotateCcw, Undo2 } from "lucide-react";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -10,6 +11,7 @@ import type { Api } from "../api";
 import { Markdown } from "../Markdown";
 import { CodeBox } from "../page";
 import { privateProblem, targetName } from "../feedback/conversation";
+import { providerName } from "../progress/labels";
 import { LearnIntegration } from "./integration";
 import { activeQuestion, addQuotes, askAction, learnMemory, passageDifference, questionTitle, readDraft, revisionSummary, selectedQuotes, withSuggestion, type Draft, type Position } from "./model";
 
@@ -46,6 +48,8 @@ export function Document({ api, review, refresh, target, initialQuestion, start,
   const pending = useRef(false);
   const seq = useRef(0);
   const current = doc?.current;
+  const suggestion = n && review.sessions?.find(s => s.role === "suggest" && s.learn === n)?.agent;
+  const reader = review.agent ? providerName(review.agent.provider) : "the read-only assistant";
   const settled = review.review.settledAt !== null;
   const active = doc?.questions.some(activeQuestion);
   const changed = !!current && current.parent !== null;
@@ -224,7 +228,7 @@ export function Document({ api, review, refresh, target, initialQuestion, start,
                 const question = cause.kind !== "dive" && doc.questions.find((q) => q.n === cause.question);
                 return <div key={r.n} data-learn-revision={r.n} className="flex min-w-0 items-start gap-3 border-t border-border pt-3 text-sm">
                   <div className="grid min-w-0 flex-1 gap-1 wrap-anywhere">
-                    <p className="text-xs text-fg-muted">Revision {r.n} · {new Date(r.at).toLocaleString()}</p>
+                    <p className="text-xs text-fg-muted">Revision {r.n} · {localTimestamp(r.at, "second")}</p>
                     <span className="font-medium">{question ? questionTitle(question) : "Personal copy"}</span>
                     <span className="text-xs text-fg-muted">{revisionSummary(r)}</span>
                     {question && question.quotes.length > 0 && <details className="mt-1 text-xs text-fg-muted">
@@ -273,9 +277,13 @@ export function Document({ api, review, refresh, target, initialQuestion, start,
             <div className="grid min-w-0 gap-3">
               <h2 className="text-lg font-semibold">{active ? "Writing your explanation…" : "What would you like to understand?"}</h2>
               {about && "quote" in about && <blockquote className="max-h-shot overflow-y-auto border-l-2 border-border pl-3 text-sm whitespace-pre-wrap text-fg-muted wrap-anywhere">{about.quote}</blockquote>}
-              {!active && !settled && <p className="text-sm text-fg-muted">Leave the question blank for a general explanation.</p>}
+              {!active && !settled && <p className="text-sm text-fg-muted" data-learn-audience>
+                Explain asks {reader} to read this source for you. Your question and explanation stay private, outside the writer’s conversation.
+                Leave the question blank for a general explanation.
+              </p>}
               {!active && doc?.suggestions.kind === "working" && <p role="status" className="text-xs text-fg-muted">Finding suggestions…</p>}
               {!active && doc?.suggestions.kind === "ready" && !settled && <div className="grid gap-1">
+                <h3 className="text-xs font-medium text-fg-muted">Suggested questions{suggestion && " from " + providerName(suggestion.provider)} · Select to edit</h3>
                 {doc.suggestions.questions.map((q, i) => <Button key={i} size="choice" variant="ghost" data-learn-suggestion={i} disabled={busy} onClick={() => { edit(withSuggestion(draft, q)); box.current?.focus(); }}>{q}</Button>)}
               </div>}
               {!active && doc?.suggestions.kind === "failed" && <p className="text-sm text-fg-muted wrap-anywhere">{privateProblem(doc.suggestions.error)} {!settled && <Button size="xs" disabled={busy} onClick={() => void request({ kind: "suggest" })}>Retry suggestions</Button>}</p>}

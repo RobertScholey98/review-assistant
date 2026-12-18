@@ -9,6 +9,16 @@ export function reveal(body: HTMLElement, target: HTMLElement) {
   body.scrollTop = Math.max(0, top - Math.max((controls?.offsetHeight ?? 0) + 8, body.clientHeight / 3));
 }
 
+/** An explicit jump also returns to the start of a horizontally panned line. */
+export function revealBlock(root: HTMLElement, index: number) {
+  const body = root.closest<HTMLElement>("[data-viewer-body]");
+  const target = root.querySelector<HTMLElement>(`[data-block="${index}"]`);
+  if (!body || !target) return;
+  body.scrollLeft = 0;
+  reveal(body, target);
+  target.querySelector("button")?.focus({ preventScroll: true });
+}
+
 /** Save the horizontal pan and rendered window separately so older [top, block] positions still work. */
 export function savePosition(positions: Positions, key: string, body: HTMLElement, index: number, anchor: number) {
   const save = (name: string, x: number, y: number) => {

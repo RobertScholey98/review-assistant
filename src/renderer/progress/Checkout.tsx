@@ -1,4 +1,7 @@
-import { useRef, useState } from "react";
+import { localTimestamp } from "../time";
+import { useId, useRef, useState } from "react";
+import { ArrowRight, LockKeyhole } from "lucide-react";
+import { DecisionHeading, decisionSurface } from "./Decision";
 import type { Lease } from "../../core/coordination/types";
 import type { ReviewSession } from "../../core/types";
 import { Button } from "@/components/ui/button";
@@ -23,6 +26,7 @@ function Confirmation({ progress: p, lease, session }: Props & { session?: Revie
   const [busy, setBusy] = useState(false);
   const submitting = useRef(false);
   const id = p.review.review.id;
+  const consequence = useId();
   const active = session && appearsActive(session);
   const canRelease = mayRelease(p.review, lease) && !!p.api;
 
@@ -44,27 +48,35 @@ function Confirmation({ progress: p, lease, session }: Props & { session?: Revie
     }
   }
 
-  return <div className="grid gap-2 text-xs text-fg-muted">
-    <p className="wrap-anywhere">{leaseText(lease, p.review)} · <code>{lease.checkout}</code></p>
-    {canRelease && <div className="grid justify-items-start gap-2 border-l-2 border-warning pl-3">
-      <p>Reserved since {new Date(lease.since).toLocaleString()} · {progressLabel(p.review, lease.reason)}</p>
-      {session ? <>
-        <Button size="choice" onClick={() => p.activity({ kind: "session", key: session.key })}>
-          <span className="min-w-0 wrap-anywhere">Inspect session · {sessionTitle(p.review, session)}</span>
-        </Button>
-        {session.last && <SavedRun last={session.last} />}
-      </> : <p>No linked session was recorded for this checkout.</p>}
-      <p className="text-fg">{active ? "The session still appears active. Check it before releasing the checkout." :
-        "Review Assistant hasn’t released this checkout. Check the provider and the files for ongoing writes first."}</p>
-      <p className="text-fg">Releasing the checkout can start queued work immediately. It won’t stop a running session.</p>
-      {!active && <div className="grid justify-items-start gap-2" data-release-checkout>
-        <label className="flex items-center gap-2 text-fg">
-          <input type="checkbox" disabled={busy} checked={confirmed} onChange={(event) => confirm(event.target.checked)} />
-          I’ve checked that the session stopped writing.
-        </label>
-        <Button disabled={!confirmed || busy} onClick={release}>{busy ? "Checking session…" : "Release checkout"}</Button>
-      </div>}
-      {error && <p role="alert" className="text-danger">{error}</p>}
+  if (!canRelease) return <p className="wrap-anywhere text-xs text-fg-muted">
+    {leaseText(lease, p.review)} · <code>{lease.checkout}</code>
+  </p>;
+  return <div className={decisionSurface}>
+    <div className="grid min-w-0 gap-1">
+      <DecisionHeading icon={LockKeyhole}>{leaseText(lease, p.review)}</DecisionHeading>
+      <code className="text-xs">{lease.checkout}</code>
+      <p className="text-xs text-fg-muted">Reserved since {localTimestamp(lease.since, "second")} · {progressLabel(p.review, lease.reason)}</p>
+    </div>
+    {session ? <>
+      <Button size="choice" onClick={() => p.activity({ kind: "session", key: session.key })}>
+        <span className="min-w-0 flex-1 wrap-anywhere">Inspect session · {sessionTitle(p.review, session)}</span><ArrowRight aria-hidden />
+      </Button>
+      {session.last && <SavedRun last={session.last} />}
+    </> : <p>No linked session was recorded for this checkout.</p>}
+    <div id={consequence} className="grid gap-1 border-t border-border pt-2">
+      <p>{active ? "The session still appears active. Inspect the session before releasing this checkout." :
+        "Check the provider and the files to make sure the session has stopped writing."}</p>
+      <p className="font-medium">Release can start queued work immediately. It won’t stop a running session.</p>
+    </div>
+    {!active && <div className="flex flex-wrap items-center gap-2" data-release-checkout>
+      <label className="flex min-h-7 cursor-pointer items-center gap-2">
+        <input type="checkbox" className="size-4 shrink-0 cursor-pointer accent-accent focus-visible:outline-2 focus-visible:outline-ring"
+          aria-describedby={consequence} disabled={busy} checked={confirmed} onChange={(event) => confirm(event.target.checked)} />
+        I’ve checked that the session stopped writing.
+      </label>
+      <Button className="ml-auto" variant={confirmed ? "accent" : "outline"} aria-describedby={consequence}
+        disabled={!confirmed || busy} onClick={release}>{busy ? "Checking session…" : "Release checkout"}</Button>
     </div>}
+    {error && <p role="alert" className="text-danger">{error}</p>}
   </div>;
 }

@@ -1,4 +1,4 @@
-import { Activity, ArrowLeft, ArrowRightToLine, ChevronRight, GitCompareArrows } from "lucide-react";
+import { ChartNoAxesColumn, ArrowLeft, ArrowRightToLine, ChevronRight, GitCompareArrows } from "lucide-react";
 import { useContext, useRef, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Count } from "@/components/ui/count";
@@ -141,23 +141,23 @@ export function ReviewBar({
             </span>
           </Hint>
         )}
-        {verify}
-        <Hint label="Review status and activity" side="left">
-          <Button variant="ghost" onClick={onStatus} aria-label="Status" data-status-open><Activity aria-hidden /><span>Status</span></Button>
-        </Hint>
         {onNext === null ? (
-          <BlockedHint label={NEXT_UNREVIEWED.none} side="left">
-            <Button variant="ghost" size="icon-xs" disabled aria-label="Next unreviewed" data-next-unreviewed>
-              <ArrowRightToLine aria-hidden />
+          <BlockedHint name="Next unreviewed" label={NEXT_UNREVIEWED.none} side="left">
+            <Button variant="ghost" disabled aria-label="Next unreviewed" data-next-unreviewed>
+              <ArrowRightToLine aria-hidden /><span>Next<span> unreviewed</span></span>
             </Button>
           </BlockedHint>
         ) : (
-          <Hint label={NEXT_UNREVIEWED.hint} shortcut="N" side="left">
-            <Button variant="ghost" size="icon-xs" onClick={onNext} aria-keyshortcuts="N" aria-label="Next unreviewed" data-next-unreviewed>
-              <ArrowRightToLine aria-hidden />
+          <Hint name="Next unreviewed" label={NEXT_UNREVIEWED.hint} shortcut="N" side="left">
+            <Button variant="ghost" onClick={onNext} aria-keyshortcuts="N" aria-label="Next unreviewed" data-next-unreviewed>
+              <ArrowRightToLine aria-hidden /><span>Next<span> unreviewed</span></span>
             </Button>
           </Hint>
         )}
+        {verify}
+        <Hint label="Review status and activity" side="left">
+          <Button variant="ghost" onClick={onStatus} aria-label="Status" aria-haspopup="dialog" data-status-open><ChartNoAxesColumn aria-hidden /><span>Status</span></Button>
+        </Hint>
         {rounds}
       </div>
       </HintAnchor.Provider>

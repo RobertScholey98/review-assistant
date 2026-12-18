@@ -10,7 +10,7 @@ import { useReading } from "../readingState";
 import { useJournal, type Progress } from "./Changes";
 import { Conversations, Pending } from "./Conversations";
 import { Attention, FileStatus, ReadingList, ReviewWork, type Verify } from "./Status";
-import { fileApproved, type Target } from "./model";
+import { fileApproved, mayRelease, type Target } from "./model";
 import { Activity } from "./Activity";
 import type { StatusProps, Tab } from "../ReviewStatus";
 
@@ -21,6 +21,7 @@ export default function ReviewProgress({ review, checkpoint, next, onClose, onIt
   const [turn, reload] = useState(0);
   const { parked, read, ready, decisions } = useReading();
   const compact = !!checkpoint && tab === "status";
+  const releasePending = review.coordination?.leases.some(lease => mayRelease(review, lease));
   const journal = useJournal(compact ? undefined : api, review, turn);
   const items = checkpoint?.items ?? review.items;
   const approved = items.filter((i) => i.approval.state === "approved").length;
@@ -68,6 +69,7 @@ export default function ReviewProgress({ review, checkpoint, next, onClose, onIt
               </DialogDescription>
             </div>
             {!compact && <Attention progress={p} verify={verify} />}
+            {!compact && releasePending && <ReviewWork progress={p} />}
             <Pending progress={p} compact={compact} />
             {compact && next && <section className="grid gap-2 border-t border-border pt-4">
               <p className="text-xs font-medium text-accent">Up next · {next.items.length} {next.items.length === 1 ? "item" : "items"}</p>
@@ -76,7 +78,7 @@ export default function ReviewProgress({ review, checkpoint, next, onClose, onIt
             </section>}
             <Conversations progress={p} compact={compact} comments={(filter) => visit(() => onComments(filter))} />
             {!compact && <>
-              <ReviewWork progress={p} />
+              {!releasePending && <ReviewWork progress={p} />}
               <FileStatus progress={p} />
             </>}
             <ReadingList progress={p} items={items} noteHost={noteHost} revisit={revisit}

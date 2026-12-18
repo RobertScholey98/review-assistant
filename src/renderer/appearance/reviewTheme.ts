@@ -63,15 +63,17 @@ export function reviewThemeColours(colors: ThemeColors): ReviewThemeColours {
   const surfaces = [canvas, app, card, raised] as const;
 
   /** A colour used as text, and as text on its own tint: the status fills, the accent washes in styles.css. */
-  const ink = (colour: string, tint: number) => {
-    let solved = readableThemeColorOn(colour, surfaces, TEXT);
+  const ink = (colour: string, backgrounds: readonly [string, ...string[]]) => {
+    let solved = readableThemeColorOn(colour, backgrounds, TEXT);
     // The tint moves with the colour, so a few rounds settle both.
-    for (let round = 0; round < 4; round += 1) solved = readableThemeColorOn(solved, [...surfaces, mixOklab(solved, tint, card)], TEXT);
+    for (let round = 0; round < 4; round += 1) solved = readableThemeColorOn(solved, [...backgrounds, mixOklab(solved, 0.12, card)], TEXT);
     return solved;
   };
 
-  const accent = ink(solid("accent"), 0.1);
-  const fg = readableThemeColorOn(solid("text"), [...surfaces, muted, mixOklab(accent, 0.2, card)], TEXT);
+  const accent = ink(solid("accent"), surfaces);
+  // The same solid selection as styles.css, including a model's check and secondary label.
+  const rows = [...surfaces, mixOklab(accent, 0.12, card)] as const;
+  const fg = readableThemeColorOn(solid("text"), [...rows, muted, mixOklab(accent, 0.2, card)], TEXT);
   const own = solidColours(dark ? "dark" : "light");
   return {
     app,
@@ -80,19 +82,19 @@ export function reviewThemeColours(colors: ThemeColors): ReviewThemeColours {
     raised,
     muted,
     fg,
-    "fg-muted": readableThemeColorOn(solid("textMuted"), [...surfaces, muted, mixOklab(accent, 0.1, card)], TEXT),
+    "fg-muted": readableThemeColorOn(solid("textMuted"), [...rows, muted], TEXT),
     border: solid("border"),
     "border-strong": solid("input"),
-    ring: readableThemeColorOn(solid("focus"), surfaces, RING),
+    ring: readableThemeColorOn(solid("focus"), rows, RING),
     inverse: fg,
     "inverse-fg": canvas,
     accent,
     "accent-fg": readableThemeColorOn(solid("accentForeground"), [accent], TEXT),
     // T3 has no role for success or for plain information, so these keep Review Assistant's hues.
-    success: ink(own["success"]!, 0.12),
-    info: ink(own["info"]!, 0.12),
-    warning: ink(solid("warningForeground"), 0.12),
-    danger: ink(solid("errorForeground"), 0.12),
+    success: ink(own["success"]!, rows),
+    info: ink(own["info"]!, rows),
+    warning: ink(solid("warningForeground"), rows),
+    danger: ink(solid("errorForeground"), rows),
   };
 }
 

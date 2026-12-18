@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { FileClock, MessageSquareReply, RotateCcw, Undo2 } from "lucide-react";
+import { FileClock, GitCompareArrows, MessageSquareReply, RotateCcw, Undo2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader } from "@/components/ui/dialog";
 import { Segmented } from "@/components/ui/segmented";
@@ -8,6 +8,7 @@ import type { ChangeHistory, HistoryCommit, HistoryQuery, ItemChanges } from "..
 import type { ChainN, ReviewId } from "../../core/types";
 import type { Api } from "../api";
 import { FullFile } from "../FullFile";
+import { Lines } from "../page";
 import type { Layout } from "../inspection/model";
 import { approval, comparison, short, switchDirection } from "./comparison";
 import { ChangedFiles, CompareFrom, Revisions, RevisitFiles, Subsequent } from "./Revisions";
@@ -50,7 +51,7 @@ function HistoryNav({ result, query, saving, select, since }: {
   const approvals = new Map(result?.points.map(p => [p.sha, p]));
   return <nav aria-label="Changes to this file" className="flex min-h-0 w-1/4 shrink-0 flex-col gap-1 overflow-auto border-r border-border bg-app p-2 text-sm">
     <Button size="choice" variant="ghost" aria-pressed={!query.commit} onClick={() => select({ path: query.path, since })} disabled={saving} data-history-total>
-      Total change
+      <GitCompareArrows aria-hidden />Total change
     </Button>
     {!!result?.commits.length && <p className="px-2 pt-3 pb-1 text-xs font-medium text-fg-muted">Individual commits</p>}
     {result?.commits.map(c => {
@@ -61,8 +62,9 @@ function HistoryNav({ result, query, saving, select, since }: {
         <bdi className="font-medium">{c.subject || short(c.sha)}</bdi>
         <span className="text-xs text-fg-muted"><span className="font-mono">{short(c.sha)}</span> · {origins[c.origin]}
           {!!c.chains.length && " " + c.chains.map(n => "#" + n).join(", ")}
+          {c.sha === result.head && <span className="font-medium text-fg"> · Current</span>}
         </span>
-        {point && <span className="text-xs">{approval(point)}{point.item && <> · <bdi className="font-mono">{point.item}</bdi></>}</span>}
+        {point && <span className="text-xs text-accent">{approval(point)}{point.item && <> · <bdi className="font-mono">{point.item}</bdi></>}</span>}
       </button>;
     })}
   </nav>;
@@ -164,7 +166,7 @@ function HistoryView({ api, review, path: first, commit, onClose, onSaved, onCha
                 <p role="status" className="sr-only">
                   {view.mode === "blocked" ? "Revert blocked" : result.reverse ? "Preview revert" : selected ? "Single commit" : "Total change"} · {short(result.from)} to {short(result.to)} · {diff?.path}
                 </p>
-                <div className="grid max-h-1/2 shrink-0 gap-2 overflow-auto px-3 py-2 text-sm wrap-anywhere">
+                <div className="grid max-h-1/2 shrink-0 grid-cols-1 gap-2 overflow-auto px-3 py-2 text-sm wrap-anywhere">
                   {selected ? (
                     <>
                       <div className="flex flex-wrap items-center gap-2">
@@ -183,7 +185,10 @@ function HistoryView({ api, review, path: first, commit, onClose, onSaved, onCha
                       <CompareFrom history={result} onChange={since => select({ path, since })} />
                     </div>
                   )}
-                  <Revisions history={result} onCompare={since => select({ path, since })} disabled={saving} />
+                  <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1">
+                    <Revisions history={result} onCompare={since => select({ path, since })} disabled={saving} />
+                    {view.change && <Lines change={view.change} />}
+                  </div>
                   {selected && <Subsequent history={result} onSelect={commit => select({ path, commit })} disabled={saving} />}
                   {!!selected?.chains.length && <div className="flex flex-wrap items-center gap-1">
                     {selected.chains.map(n => onFollowUp || onChain ?
