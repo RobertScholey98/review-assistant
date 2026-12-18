@@ -1,6 +1,6 @@
 import { Remembered } from "./document/Preferences";
 import { arrowFocus } from "./arrowFocus";
-import { ArrowUpRight, BookOpen, Bot, ChevronRight, FolderOpen, Keyboard, Palette, RefreshCw, RotateCcw, Search, SlidersHorizontal, Upload, type LucideIcon } from "lucide-react";
+import { ArrowUpRight, Bell, BookOpen, Bot, ChevronRight, FolderOpen, Keyboard, Palette, RefreshCw, RotateCcw, Search, Upload, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader } from "@/components/ui/dialog";
@@ -117,22 +117,23 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
   const theme = chosenTheme(s);
   const only = theme === null ? null : onlyAppearance(theme);
   const palettes = paletteNames(s.customTheme);
+  const notifications = about?.privateRuntime ? "Session notifications" : "Thread notifications";
   return [
     {
       id: "general",
-      label: "General",
-      icon: SlidersHorizontal,
+      label: "Notifications",
+      icon: Bell,
       heading: "Notifications",
       rows: [
         {
           id: "notifications",
-          title: "Thread notifications",
+          title: notifications,
           description: about?.privateRuntime
             ? "Get an alert if a session fails to start while the app is in the background."
             : "Get an alert if a thread fails to start while the app is in the background.",
           control: (
             <Select value={s.notifications} onValueChange={(v) => v !== null && setting("notifications", v as NotifyChoice)} items={NOTIFY}>
-              <SelectTrigger aria-label="Thread notifications" data-setting-control="notifications">
+              <SelectTrigger aria-label={notifications} data-setting-control="notifications">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent align="end">
@@ -233,7 +234,7 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
         },
         {
           id: "diffLayout",
-          title: "Starting layout",
+          title: "Starting diff layout",
           description: "Each review remembers its layout. Line links always open the full file.",
           control: (
             <Segmented
@@ -265,7 +266,7 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
     },
     {
       id: "agent",
-      label: "Agent",
+      label: about?.privateRuntime ? "Agents" : "Agent",
       icon: Bot,
       heading: about?.privateRuntime ? "Agents" : "The /use-review skill",
       rows: [
@@ -318,9 +319,9 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
     },
     {
       id: "files",
-      label: "Files",
+      label: "App files",
       icon: FolderOpen,
-      heading: "Where things are kept",
+      heading: "App files",
       rows: [
         {
           id: "home",
@@ -436,7 +437,7 @@ export function SettingsDialog({
   onDownload: () => void;
   onInstall: () => void;
 }) {
-  const [pageId, setPageId] = useState<PageId>("general");
+  const [pageId, setPageId] = useState<PageId>("appearance");
   const [search, setSearch] = useState("");
   const query = search.trim();
   useEffect(() => { if (!open) setSearch(""); }, [open]);
@@ -461,11 +462,7 @@ export function SettingsDialog({
   const now = useNow();
   const all = pages(prefs, save, about, () => void onSkill().then((note) => note !== null && setSkillNote(note)), skillNote, { state: update, now, onCheck, onDownload, onInstall }, { failure: themeFailure, onFile: (file) => void importTheme(file), onReset: resetTheme });
   const page = all.find((p) => p.id === pageId) ?? all[0]!;
-  // Reuse the actual controls on General. Search only the original pages so each setting appears once.
-  const appearance = all.find(p => p.id === "appearance")!;
-  const sections = query ? matchingPages(all, query) : page.id === "general"
-    ? [page, { ...appearance, rows: appearance.rows.filter(row => row.id === "theme" || row.id === "textSize") }]
-    : [page];
+  const sections = query ? matchingPages(all, query) : [page];
   const matches = sections.reduce((count, section) => count + section.rows.length, 0);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>

@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowLeft, Check, ChevronDown, Plus, RefreshCw, Search, Star, TriangleAlert, X } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, CornerDownLeft, Plus, RefreshCw, Search, Star, TriangleAlert, X } from "lucide-react";
+import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Truncate } from "@/components/ui/truncate";
@@ -21,10 +22,13 @@ type Props = {
 export function ModelPicker({ read, agent, choose, scope, disabled }: Props) {
   const saved = useContext(ModelFavorites);
   const favorites = saved?.favorites ?? [];
-  const [open, setOpen] = useState(false);
+  // Keep the trigger and its warning in place if discovery changes the list mid-search.
+  const [opening, setOpening] = useState<{ selection?: ReturnType<typeof modelOptions> }>();
+  const open = !!opening;
   const [source, setSource] = useState<Source>(agent.provider);
   const [query, setQuery] = useState("");
-  const [custom, setCustom] = useState(false);
+  const [customId, setCustomId] = useState<string | null>(null);
+  const custom = customId !== null;
   const [catalog, setCatalog] = useState<ModelCatalog>();
   const [checking, setChecking] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -59,48 +63,64 @@ export function ModelPicker({ read, agent, choose, scope, disabled }: Props) {
   }, [custom]);
 
   function toggle(next: boolean) {
-    setOpen(next);
-    if (!next) return;
+    if (!next) return setOpening(undefined);
+    setOpening({ selection });
     setSource(agent.provider);
     setQuery("");
-    setCustom(false);
+    setCustomId(null);
     // Opening a review only reads the saved list. The model button can start discovery, never a turn.
     if (!checking && !catalog?.providers.some(p => p.models.length)) void load(true);
   }
 
   const provider = source === "favorites" ? agent.provider : source;
   const entry = catalog?.providers.find(p => p.provider === provider);
-  const rows = pickerRows(catalog, agent, favorites, source, query);
   const selection = catalog && modelOptions(catalog, agent);
-  const current = selection?.match;
+  const rows = custom ? [] : pickerRows(catalog, agent, favorites, source, query, selection?.suggestion);
+  const triggerSelection = opening ? opening.selection : selection;
+  const current = triggerSelection?.match;
   const text = displayModel(agent.model, current?.id === agent.model ? current.title : undefined);
-  const typed = query.trim();
+  const value = customId ?? query;
+  const typed = value.trim();
+  const validId = MODEL.test(typed);
   const options = catalog && modelOptions(catalog, { ...agent, provider, model: custom ? typed : "" });
   const problem = failed ? "Couldn’t refresh models." : options?.problem;
-  const status = checking ? "Checking installed providers…" : problem;
+  // Custom guidance already includes provider-specific failures.
+  const status = checking ? "Checking installed providers…" : custom && !failed ? null : problem;
   const listHint = typed && !custom ? "All providers" : source === "favorites" ? "Favourites"
     : entry?.source === "none" || !entry ? "Presets" : !entry.complete ? "Partial list"
     : entry.source === "saved" ? "Saved models" : "Live models";
-  const warning = selection?.unlisted;
-  const correction = selection?.suggestion;
+  const warning = triggerSelection?.unlisted;
+  const correction = triggerSelection?.suggestion;
   const suggestion = custom ? options?.suggestion : undefined;
-  useEffect(() => {
-    const container = list.current;
-    if (!open || !container) return;
+  const guidance = typed && !validId ? "Enter a valid model ID of up to 100 characters."
+    : options?.guidance || (options?.match ? "Listed by " + providerName[provider] + "." : "Use the exact ID from your provider.");
+  // The portal can mount after the trigger renders. Run this when the list is
+  // attached and when the visible results change, without scrolling the form.
+  const positionList = useCallback((container: HTMLDivElement | null) => {
+    list.current = container;
+    if (!container) return;
     container.scrollTop = 0;
-    if (!typed && !custom) {
-      container.querySelector('[data-model-option][aria-pressed="true"]')?.scrollIntoView({ block: "nearest" });
-    }
-  }, [open, source, typed, catalog, custom]);
+    if (typed || custom) return;
+    const checked = container.querySelector('[data-model-option][aria-pressed="true"]');
+    if (!checked) return;
+    // The positioner can shrink the list again after it chooses a side.
+    const sizes = new ResizeObserver(() => {
+      if (container.contains(document.activeElement)) return;
+      const bottom = checked.getBoundingClientRect().bottom - container.getBoundingClientRect().bottom;
+      if (bottom > 0) container.scrollTop += Math.ceil(bottom);
+    });
+    sizes.observe(container);
+    return () => sizes.disconnect();
+  }, [source, typed, catalog, custom]);
 
   function select(choice: Choice) {
     choose({ ...agent, provider: choice.provider, model: choice.model });
-    setOpen(false);
+    setOpening(undefined);
   }
   function browse(next: Source) {
     setSource(next);
     setQuery("");
-    setCustom(false);
+    setCustomId(null);
     input.current?.focus();
   }
   function move(direction: number) {
@@ -130,19 +150,19 @@ export function ModelPicker({ read, agent, choose, scope, disabled }: Props) {
         </Button>
       } />
       {warning && (
-        <div className="order-last flex min-w-0 basis-full items-center gap-2 px-2 text-xs" data-model-unlisted>
+        <div className="order-last flex min-w-0 basis-full flex-wrap items-center gap-2 px-2 text-xs" data-model-unlisted>
           <span className="text-warning" role="status">Model isn’t listed by {providerName[agent.provider]}.</span>
-          {correction && <Button size="xs" disabled={disabled} className="min-w-0 shrink" onClick={() => {
+          {correction && <span className={cn("min-w-0", open && "invisible")}><Button size="xs" disabled={disabled} className="max-w-full" onClick={() => {
             select({ provider: agent.provider, model: correction.id });
             trigger.current?.focus();
           }}>
             <Truncate>{"Use " + displayModel(correction.id, correction.title)}</Truncate>
-          </Button>}
+          </Button></span>}
         </div>
       )}
       <PopoverContent size={scope === "plan" ? "lg" : "md"} align="start" alignOffset={scope === "plan" ? -14 : 0} side="top" initialFocus={input} aria-label="Choose model" data-model-picker
         onKeyDown={event => {
-          if (event.nativeEvent.isComposing) return;
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
           if (event.key === "Enter") event.stopPropagation();
           if (custom || event.altKey || event.ctrlKey || event.metaKey) return;
           if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -150,6 +170,12 @@ export function ModelPicker({ read, agent, choose, scope, disabled }: Props) {
             move(event.key === "ArrowDown" ? 1 : -1);
           }
           const el = event.target as HTMLElement;
+          // Options and stars take real focus. Return it before the browser processes the
+          // edit so selection, deletion and undo still belong to the native input.
+          if (list.current?.contains(el) && (event.key === "Backspace" || event.key === "Delete" ||
+            (event.key.length === 1 && event.key !== " "))) {
+            input.current?.focus({ preventScroll: true });
+          }
           if (event.key === "ArrowRight" && el.hasAttribute("data-model-option")) {
             event.preventDefault();
             el.parentElement?.querySelector<HTMLButtonElement>("[data-model-favorite]")?.focus();
@@ -159,77 +185,84 @@ export function ModelPicker({ read, agent, choose, scope, disabled }: Props) {
             el.parentElement?.querySelector<HTMLButtonElement>("[data-model-option]")?.focus();
           }
         }}>
-        <div className="-m-3 flex min-h-0 flex-col">
-          <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5 focus-within:border-ring">
-            <Search className="size-4 shrink-0 text-fg-muted" aria-hidden />
-            <input ref={input} className="h-7 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-fg-muted" value={query} spellCheck={false} autoComplete="off" data-model-search
+        {/* A fixed frame shrinks to the positioner's available height on either side. */}
+        <div className="group/picker -m-3 flex h-thumb min-h-0 flex-col in-data-[text-size=standard]:h-popover-md">
+          <div className="mx-1.5 mt-1.5 flex h-8 shrink-0 items-center gap-2 rounded-md bg-card px-2 inset-ring inset-ring-border-strong focus-within:inset-ring-2 focus-within:inset-ring-ring">
+            {custom ? <ProviderIcon provider={provider} /> : <Search className="size-4 shrink-0 text-fg-muted" aria-hidden />}
+            <input ref={input} className="h-7 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-fg-muted" value={value} spellCheck={false} autoComplete="off" data-model-search
               aria-label={custom ? "Custom model ID" : "Search models"} placeholder={custom ? "Enter a " + providerName[provider] + " model ID" : "Search all models…"}
-              onChange={e => setQuery(e.target.value)}
+              onChange={e => custom ? setCustomId(e.target.value) : setQuery(e.target.value)}
               onKeyDown={e => {
-                if (e.nativeEvent.isComposing || e.key !== "Enter") return;
+                if (e.nativeEvent.isComposing || e.keyCode === 229 || e.key !== "Enter") return;
                 e.preventDefault();
-                if (custom && MODEL.test(typed)) select({ provider, model: typed });
-                if (!custom && rows[0]) select(rows[0]);
+                if (custom) {
+                  if (validId) select({ provider, model: typed });
+                } else if (!typed) {
+                  setOpening(undefined);
+                } else if (rows[0]) select(rows[0]);
               }} />
-            {query && <Button variant="ghost" size="icon-xs" aria-label="Clear" onClick={() => { setQuery(""); input.current?.focus(); }}><X /></Button>}
+            {value && <Button variant="ghost" size="icon-xs" aria-label="Clear" onClick={() => { if (custom) setCustomId(""); else setQuery(""); input.current?.focus(); }}><X /></Button>}
           </div>
-          <div role="group" aria-label="Browse models" className="flex shrink-0 items-center gap-1 px-1.5 pt-1.5">
+          <div role="group" aria-label="Browse models" className="flex shrink-0 items-center gap-1 border-b border-border p-1.5">
             {(["codex", "claudeAgent", "favorites"] as const).map(key => (
-              <Button key={key} variant="ghost" size="xs" className="flex-1" aria-pressed={source === key && (custom || !typed)}
+              <Button key={key} variant="ghost" size="xs" className="flex-1" aria-pressed={custom ? provider === key : source === key && !typed}
                 {...{ ["data-" + scope + "-provider"]: key }} onClick={() => browse(key)}>
                 {key === "favorites" ? <><Star aria-hidden />Favourites</> : <><ProviderIcon provider={key} />{providerName[key]}</>}
               </Button>
             ))}
           </div>
-          <div className="flex shrink-0 items-center gap-1.5 px-3 pt-1 text-xs text-fg-muted">
+          <div className="flex min-h-8 shrink-0 items-center gap-1.5 pr-1.5 pl-3 text-xs text-fg-muted">
             {status ? (
               <span role="status" data-model-status={custom ? undefined : ""} className={checking ? "" : "flex min-w-0 items-center gap-1.5 font-medium text-warning"}>
                 {!checking && <TriangleAlert aria-hidden className="size-3.5 shrink-0" />}
                 <span className="max-h-16 overflow-y-auto wrap-anywhere">{status}</span>
               </span>
-            ) : custom ? providerName[provider] + " · Custom model" : listHint}
+            ) : custom ? options?.provenance || "Custom " + providerName[provider] + " ID" : listHint}
             {read && <Button variant={problem && !checking ? "outline" : "ghost"} size="xs" className="ml-auto" aria-disabled={checking}
               aria-label={problem && !checking ? "Retry model refresh" : "Refresh available models"} onClick={() => { if (!checking) void load(true); }} data-check-models>
               <RefreshCw aria-hidden className={checking ? "motion-safe:animate-spin" : ""} />{problem && !checking ? "Retry" : "Refresh"}
             </Button>}
           </div>
-          <div ref={list} data-model-list className="max-h-inspector min-h-0 overflow-y-auto overscroll-contain p-1.5">
-            {custom && <p role="status" data-model-status className="px-1.5 pb-2 text-xs text-fg-muted wrap-anywhere">
-              {typed && !MODEL.test(typed) ? "Enter a valid model ID of up to 100 characters." : options?.status || "Use the exact ID from your provider."}
-            </p>}
-            {suggestion && <div className="mb-1 flex min-w-0 items-center justify-between gap-2 rounded-md bg-warning-subtle p-1.5 text-xs" data-tint>
-              <span className="shrink-0 font-medium text-warning">Suggested model</span>
-              <Button size="xs" className="min-w-0 shrink" onClick={() => select({ provider, model: suggestion.id })} data-model-suggestion>
-                <Truncate>{"Use " + displayModel(suggestion.id, suggestion.title)}</Truncate>
-              </Button>
-            </div>}
+          <div ref={positionList} data-model-list className="min-h-10 flex-1 overflow-y-auto overscroll-contain px-1.5 pb-1.5">
             {custom ? (
-              <Button className="w-full" disabled={!MODEL.test(typed)} onClick={() => select({ provider, model: typed })} data-model-apply>Use model ID</Button>
-            ) : rows.length ? rows.map(row => (
-              <div key={row.provider + "/" + row.model} className="group flex min-w-0 items-center gap-1 rounded-md hover:bg-hover">
+              <div className="grid min-w-0 gap-2 px-1.5 pb-1.5">
+                <p role="status" data-model-status className={cn("text-sm wrap-anywhere", (typed && !validId || options?.unlisted) && "text-warning")}>
+                  {guidance}
+                </p>
+                {suggestion && <Button size="choice" className="min-w-0" onClick={() => select({ provider, model: suggestion.id })} data-model-suggestion>
+                  <ProviderIcon provider={provider} />
+                  <Truncate>{"Use " + displayModel(suggestion.id, suggestion.title)}</Truncate>
+                  <span className="ml-auto text-xs font-normal text-accent">Suggested</span>
+                </Button>}
+                <Button variant={suggestion ? "ghost" : "outline"} size="choice" className="min-w-0" disabled={!validId} onClick={() => select({ provider, model: typed })} data-model-apply>
+                  <span className="min-w-0 wrap-anywhere">{validId ? "Use " + typed : "Use model ID"}</span>
+                  {validId && <CornerDownLeft aria-hidden className="ml-auto size-3.5 text-fg-muted" />}
+                </Button>
+              </div>
+            ) : rows.length ? rows.map((row, index) => (
+              <div key={row.provider + "/" + row.model} className={cn("group flex min-w-0 items-center gap-1 rounded-md hover:bg-hover focus-within:bg-hover",
+                typed && index === 0 && "group-has-[[data-model-search]:focus]/picker:bg-hover")}>
                 <Button variant="ghost" size="choice" aria-pressed={row.selected} className="min-w-0 flex-1"
                   data-model-option={row.model} data-model-provider={row.provider}
                   aria-label={providerName[row.provider] + " · " + row.label + " · " + row.model} onClick={() => select(row)}>
                   <ProviderIcon provider={row.provider} />
-                  <Truncate>{row.label}</Truncate>
+                  <Truncate className="font-normal">{row.label}</Truncate>
                   {row.selected && <Check aria-hidden className="text-accent" />}
-                  {row.provider === agent.provider && row.model === correction?.id
+                  {row.provider === agent.provider && row.model === selection?.suggestion?.id
                     ? <span className="ml-auto shrink-0 text-xs text-accent">Suggested</span>
                     : row.detail && <span className="ml-auto shrink-0 text-xs font-normal text-fg-muted">{row.detail}</span>}
+                  {typed && index === 0 && <CornerDownLeft aria-hidden className="hidden size-3.5 text-fg-muted group-has-[[data-model-search]:focus]/picker:block" />}
                 </Button>
                 {saved && <Button variant="ghost" size="icon-xs" aria-label={(row.favorite ? "Remove from favourites, " : "Add to favourites, ") + row.label}
                   disabled={!row.favorite && favorites.length >= 100} data-model-favorite={row.model} onClick={() => favorite(row)}>
                   <Star aria-hidden className={row.favorite ? "fill-current text-accent" : "text-fg-muted opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100"} />
                 </Button>}
               </div>
-            )) : <p className="p-3 text-sm text-fg-muted">{typed ? "No matching models" : "Star a model to keep it here."}</p>}
+            )) : <p role="status" className="p-5 text-center text-sm text-fg-muted">{typed ? "No matching models" : "Star a model to keep it here."}</p>}
           </div>
           <div className="flex shrink-0 items-center gap-1 border-t border-border px-1.5 py-1.5">
             <Button variant="ghost" size="xs" data-model-custom onClick={() => {
-              if (custom) return browse(provider);
-              setQuery(typed || (provider === agent.provider ? agent.model : ""));
-              setCustom(true);
-              setSource(provider);
+              setCustomId(custom ? null : typed || (provider === agent.provider ? agent.model : ""));
               input.current?.focus();
             }}>{custom ? <><ArrowLeft aria-hidden />Back to models</> : <><Plus aria-hidden />Use a custom {providerName[provider]} ID</>}</Button>
           </div>

@@ -281,7 +281,7 @@ export function Document({ api, review, refresh, target, initialQuestion, start,
                 Explain asks {reader} to read this source for you. Your question and explanation stay private, outside the writer’s conversation.
                 Leave the question blank for a general explanation.
               </p>}
-              {!active && doc?.suggestions.kind === "working" && <p role="status" className="text-xs text-fg-muted">Finding suggestions…</p>}
+              {!active && doc?.suggestions.kind === "working" && <p role="status" className="text-xs text-fg-muted">Suggesting questions in a private, read-only session…</p>}
               {!active && doc?.suggestions.kind === "ready" && !settled && <div className="grid gap-1">
                 <h3 className="text-xs font-medium text-fg-muted">Suggested questions{suggestion && " from " + providerName(suggestion.provider)} · Select to edit</h3>
                 {doc.suggestions.questions.map((q, i) => <Button key={i} size="choice" variant="ghost" data-learn-suggestion={i} disabled={busy} onClick={() => { edit(withSuggestion(draft, q)); box.current?.focus(); }}>{q}</Button>)}

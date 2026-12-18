@@ -1,4 +1,13 @@
-[data-notifications] { position: relative; }
+[data-notifications], [data-window-start], [data-header-actions] { position: relative; }
+[data-header-hints] {
+  position: absolute;
+  pointer-events: none;
+  top: calc(50% + var(--spacing-7));
+  height: var(--spacing-6);
+  width: 1px;
+}
+[data-window-start] > [data-header-hints] { left: 0; }
+[data-header-actions] > [data-header-hints] { right: 0; }
 
 /* Fit the space left by the resizable guide and the native window controls. */
 [data-topbar] { container: review-bar / inline-size; }
@@ -17,13 +26,6 @@
   border-inline-start: 1px solid var(--separator);
   padding-inline-start: var(--spacing-1);
 }
-@container review-bar (max-width: 62rem) {
-  [data-next-unreviewed] span span { display: none; }
-}
-@container review-bar (max-width: 39rem) {
-  [data-next-unreviewed] > span { display: none; }
-  [data-next-unreviewed] { padding-inline: var(--spacing-1); }
-}
 [data-header-actions] + [data-global-actions] {
   border-left: 1px solid var(--separator);
   padding-left: var(--spacing-1);
@@ -36,24 +38,45 @@
   opacity: 1;
 }
 [data-send-changes]:disabled [data-send-count] { color: inherit; }
-[data-page-back][data-return] { color: var(--accent); font-weight: var(--font-weight-medium); }
-@container review-bar (max-width: 83rem) {
+[data-page-back][data-return] {
+  max-width: min(16cqi, 14rem);
+  color: var(--accent);
+  font-weight: var(--font-weight-medium);
+}
+
+/* Reserve room for a pending batch even when it's empty. Requests and Activity
+   keep the same right edge whether or not Send changes is available. */
+@container review-bar (max-width: 92rem) {
   [data-header-actions] [data-refs] { display: none; }
 }
-@container review-bar (max-width: 64rem) {
+@container review-bar (max-width: 76rem) {
   [data-header-actions] [data-progress] { display: none; }
 }
-@container review-bar (min-width: 37rem) {
-  [data-header-actions] [data-verification] span { display: inline; }
+@container review-bar (max-width: 57rem) {
+  [data-header-actions] button {
+    padding-inline: var(--spacing-1\.5);
+    gap: var(--spacing-1);
+    font-size: var(--text-xs);
+  }
+  [data-next-unreviewed] span span { display: none; }
+  [data-next-unreviewed] > span::first-letter { text-transform: uppercase; }
 }
-@container review-bar (max-width: 53rem) {
-  [data-rounds] [data-send-changes]:disabled { font-size: 0; gap: 0; padding-inline: var(--spacing-1); }
+@container review-bar (max-width: 48rem) {
+  [data-status-open] > span { display: none; }
+  [data-header-actions] [data-status-open] { width: var(--spacing-7); }
+}
+@container review-bar (max-width: 46rem) {
+  :is([data-activity-open], [data-rounds-menu]) > span { display: none; }
+  [data-header-actions] :is([data-rounds-menu], [data-activity-open]) { width: var(--spacing-7); }
 }
 @container review-bar (max-width: 37rem) {
-  [data-header-actions] [data-verification] span { display: none; }
-  [data-window-start] [data-mark], [data-status-open] span, [data-page-back][data-return] span { display: none; }
-  [data-rounds] [data-send-changes] { font-size: 0; gap: 0; padding-inline: var(--spacing-1); }
-  [data-send-changes]:enabled [data-send-count] { font-size: var(--text-xs); margin-left: var(--spacing-1); }
+  [data-window-start] [data-mark], [data-next-unreviewed] > span { display: none; }
+  [data-header-actions] [data-send-changes] { font-size: 0; gap: 0; }
+  [data-send-changes] [data-send-count] { font-size: var(--text-xs); margin-left: var(--spacing-1); }
+}
+@container review-bar (max-width: 29rem) {
+  [data-page-back] > span { display: none; }
+  [data-header-actions] [data-verification] { font-size: 0; gap: 0; }
 }
 
 /* Measure the breadcrumb itself. Long branch names, action labels and native
@@ -153,7 +176,7 @@
   gap: var(--spacing-0\.5);
 }
 [data-sidebar-panel=review] [data-item-row] { gap: var(--spacing-1\.5); }
-[data-sidebar-panel=review] [data-item-row][aria-current] { box-shadow: inset 2px 0 var(--accent); }
+[data-sidebar-panel=review] :is([data-item-row], [data-chapter-label], [data-path-group-label])[aria-current] { box-shadow: inset 2px 0 var(--accent); }
 [data-sidebar-panel=review] [data-item-row]:focus-visible [data-item-row-title],
 [data-sidebar-panel=review] button:focus-visible [data-group-title] { -webkit-line-clamp: 4; }
 /* Consecutive untouched items form a quiet track. Preserve each individual

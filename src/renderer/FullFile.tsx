@@ -188,6 +188,13 @@ export function FullFile({
               </Button>
             </Hint>
           )}
+          {stale && (
+            <div className="flex flex-wrap items-center gap-x-2 px-1" role="status" data-file-stale>
+              <span className="text-warning">This file changed. Review it again.</span>
+              {!metadata.length && marks.approved > 0 && <span>{marks.approved} of {blocks.length} text blocks approved.</span>}
+              {onCompare && <Button size="xs" variant="outline" onClick={onCompare} data-changes-since>Changes since approval</Button>}
+            </div>
+          )}
           <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
             {fingerprint && !marks.all && !metadata.length && !stale && marks.approved > 0 && (
               <span className="mr-1 flex items-center gap-1 text-fg-muted tabular-nums" data-block-count
@@ -214,13 +221,6 @@ export function FullFile({
           <p data-metadata-pending className="px-3 pb-1.5 text-fg-muted">
             {blocks.length > 0 && <>{marks.approved}/{blocks.length} text {blocks.length === 1 ? "block" : "blocks"} approved · </>}
             <span className="text-warning">Metadata pending</span> · Approve file to include it
-          </p>
-        )}
-        {stale && (
-          <p className="px-3 pb-2 text-warning" role="status">
-            <span>This file changed. Review it again.</span>
-            {!metadata.length && marks.approved > 0 && <> {marks.approved} of {blocks.length} text blocks approved.</>}
-            {onCompare && <Button size="xs" variant="ghost" onClick={onCompare} data-changes-since>Changes since approval</Button>}
           </p>
         )}
         {error && <p className="px-3 pb-2 text-danger" role="alert">{error}</p>}

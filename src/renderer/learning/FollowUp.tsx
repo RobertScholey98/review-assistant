@@ -3,6 +3,8 @@ import { useRef, type RefObject } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import type { LearnQuote, LearnView } from "../../core/learning/types";
+import { cn } from "cn";
+import { composerField, composerSurface } from "../feedback/Composer";
 import { sendOnChord } from "../sendOnChord";
 import { activeQuestion, askAction, quoteProblem, type Draft } from "./model";
 
@@ -58,8 +60,8 @@ export function FollowUp({ doc, draft, edit, add, restore, busy, box, selection,
           onChange={(e) => edit({ ...draft, quotes: draft.quotes.map((prev, j) => i === j ? { ...prev, comment: e.target.value } : prev) })} />
       </div>)}
     </div>}
-    <div className="flex min-w-0 items-end gap-2">
-      <Textarea ref={box} autoFocus aria-label="Ask about this explanation" rows={1} className="max-h-shot min-h-8 min-w-0 resize-none py-1"
+    <div className={cn(composerSurface, "flex items-end")}>
+      <Textarea ref={box} autoFocus aria-label="Ask about this explanation" rows={1} className={cn(composerField, "max-h-shot min-h-8")}
         placeholder={draft.quotes.length ? "Ask about these quotes…" : current || active ? "Ask a follow-up…" : "Ask a question (optional)"}
         value={draft.text} onChange={(e) => edit({ ...draft, text: e.target.value })} onKeyDown={(e) => { if (!e.nativeEvent.isComposing) sendOnChord(e, ask); }}
         readOnly={busy} data-learn-words />

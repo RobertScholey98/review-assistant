@@ -11,7 +11,7 @@ import type { Api } from "../api";
 import { HistoryButton } from "../history/History";
 import type { Target } from "./model";
 import { FilteredList } from "./FileList";
-import { matchesRequest, requestOutcome, workSummary, workTitle } from "./work";
+import { commentLabel, matchesRequest, requestOutcome, workSummary, workTitle } from "./work";
 import { agentLabel, progressLabel, providerName } from "./labels";
 import { earlierEvents, eventTitle, refreshEvents, requestHistory, type EventPage, type RequestHistory } from "./journal";
 
@@ -78,34 +78,40 @@ export function Effects({ progress: p, effects, preview = false, inWork = false 
   const requests = new Map([...work.values()].flatMap(a => a.requests.map(r => [requestKey(r), r] as const)));
   return <FilteredList name="file changes" rows={effects} label="path, commit or request" threshold={preview ? 3 : 1}
     match={(e, filter) => e.path.toLowerCase().includes(filter) || !!e.commit?.toLowerCase().includes(filter)
-      || e.requests.some(r => requests.get(requestKey(r))?.text.toLowerCase().includes(filter))}>{(effect) => {
+      || e.requests.some(r => commentLabel(r).toLowerCase().includes(filter) || requests.get(requestKey(r))?.text.toLowerCase().includes(filter))}>{(effect) => {
     const { path, commit, source } = effect;
     const current = p.review.files.some((f) => f.path === path);
     const task = source.kind === "assignment" ? work.get(source.id) : undefined;
     return (
-      <div key={effect.id} className="flex min-w-0 flex-wrap items-center gap-2" data-file-effect={effect.id}>
-        <div className="min-w-0 grow basis-picker">
-          <code className="wrap-anywhere">{path}</code>
-          <p className="text-xs text-fg-muted">
-            {task && "Round " + task.round + " · "}{effect.attempt !== null && "Attempt " + effect.attempt + " · "}{effect.change} · {commit ? <code>{commit.slice(0, 8)}</code> : "Uncommitted"} · {localTimestamp(effect.at, "second")}
-          </p>
+      <article key={effect.id} className="grid min-w-0 gap-1 border-b border-border py-2 last:border-b-0" data-file-effect={effect.id}>
+        <div className="flex min-w-0 flex-wrap items-center gap-1">
+          <code className="min-w-0 grow basis-path font-medium wrap-anywhere">{path}</code>
+          <div className="flex flex-wrap items-center gap-1">
+            {task && !inWork && <Button size="xs" variant="ghost"
+              onClick={() => p.activity({ kind: "assignment", id: task.id })}>View work</Button>}
+            {commit && <FileHistory progress={p} path={path} commit={commit} />}
+            {current && <Button size="xs" variant="ghost" onClick={() => p.file(path)} aria-label={"Current comparison for " + path}>
+              Current <ArrowRight aria-hidden />
+            </Button>}
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-1">
-          {task && !inWork && <Button size="xs" variant="ghost"
-            onClick={() => p.activity({ kind: "assignment", id: task.id })}>View work</Button>}
-          {effect.requests.filter((r) => r.review === p.review.review.id).map((r) => {
-            const request = requests.get(requestKey(r));
-            return <Button key={r.chain + "/" + r.seq} size="choice" variant="ghost" onClick={() => p.chain(r.chain, r.seq)} data-request-ref={r.chain + "." + r.seq}>
-              <span className="line-clamp-2 min-w-0 wrap-anywhere">{request ? request.text + " · " + requestOutcome(request) : "Open request"}</span>
-              <ArrowRight aria-hidden />
-            </Button>;
-          })}
-          {commit && <FileHistory progress={p} path={path} commit={commit} />}
-          {current && <Button size="xs" variant="ghost" onClick={() => p.file(path)} aria-label={"Current comparison for " + path}>
-            Current <ArrowRight aria-hidden />
-          </Button>}
-        </div>
-      </div>
+        <details className="min-w-0 text-xs text-fg-muted">
+          <summary className="cursor-pointer py-0.5">
+            {task && "Round " + task.round + " · "}{effect.change} · {commit ? <code>{commit.slice(0, 8)}</code> : "Uncommitted"}
+          </summary>
+          <p>{effect.attempt !== null && "Attempt " + effect.attempt + " · "}<When at={effect.at} /></p>
+        </details>
+        {effect.requests.filter((r) => r.review === p.review.review.id).map((r) => {
+          const request = requests.get(requestKey(r));
+          return <Button key={requestKey(r)} size="choice" variant="ghost" onClick={() => p.chain(r.chain, r.seq)} data-request-ref={r.chain + "." + r.seq}>
+            <span className="min-w-0 flex-1 wrap-anywhere">
+              <span className="line-clamp-2">{request?.text ?? "Open request"}</span>
+              <span className="block text-xs font-normal text-fg-muted">{commentLabel(r)}{request && " · " + requestOutcome(request)}</span>
+            </span>
+            <ArrowRight aria-hidden />
+          </Button>;
+        })}
+      </article>
     );
   }}</FilteredList>;
 }
@@ -133,16 +139,14 @@ function RequestRow({ row, progress: p }: { row: RequestHistory; progress: Progr
   const { assignment, request: r, reply, commits, responder } = row;
   const status = r.outcome || r.replySeq != null ? requestOutcome(r) : workTitle(p.review, assignment);
   return <article className="grid min-w-0 gap-1 border-t border-border py-2" data-journal-request={r.chain + "." + r.seq}>
-    <div className="flex flex-wrap items-baseline justify-between gap-x-2 text-xs text-fg-muted">
-      <span>Round {assignment.round} · <When at={r.requestedAt} />
-        {r.basis && <> · {r.basis.exact ? "Requested on " : "Likely requested on "}<Hint side="top" label={r.basis.head}><code>{r.basis.head.slice(0, 8)}</code></Hint></>}
-      </span>
+    <div className="flex items-start justify-between gap-2">
+      <button className="min-w-0 rounded-sm text-left font-medium wrap-anywhere hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+        onClick={() => p.chain(r.chain, r.seq)} data-request-ref={r.chain + "." + r.seq}>
+        <span className="flex items-center gap-1 text-xs font-normal text-fg-muted">{commentLabel(r)} · Round {assignment.round} <ArrowRight aria-hidden className="size-3 shrink-0" /></span>
+        <span className="line-clamp-2">{r.text}</span>
+      </button>
       <Button size="xs" variant="ghost" onClick={() => p.activity({ kind: "assignment", id: assignment.id })}>View work</Button>
     </div>
-    <button className="min-w-0 justify-self-start rounded-sm text-left font-medium wrap-anywhere hover:underline focus-visible:outline-2 focus-visible:outline-ring"
-      onClick={() => p.chain(r.chain, r.seq)} data-request-ref={r.chain + "." + r.seq}>
-      <span className="line-clamp-2">{r.text} <ArrowRight aria-hidden className="inline size-3" /></span>
-    </button>
     <p className="text-xs text-fg-muted" data-request-outcome={r.outcome ?? "pending"}>
       {r.duplicateOf && "Repeated request · "}{status}
     </p>
@@ -154,10 +158,16 @@ function RequestRow({ row, progress: p }: { row: RequestHistory; progress: Progr
     {reply && <button className="min-w-0 justify-self-start rounded-sm text-left text-xs text-fg-muted hover:text-fg focus-visible:outline-2 focus-visible:outline-ring"
       onClick={() => p.chain(r.chain, reply.seq)} data-journal-reply={reply.seq}>
       <span className="line-clamp-2 min-w-0 wrap-anywhere">
-        {r.recovered ? "Recovered" : responder?.agent ? providerName(responder.agent.provider) + " replied" : "Reply"} · <When at={reply.at} />
+        {r.recovered ? "Open recovered reply" : responder?.agent ? providerName(responder.agent.provider) + " replied" : "Reply"}
         {!r.recovered && <> · {progressLabel(p.review, reply.text)}</>} <ArrowRight aria-hidden className="inline size-3" />
       </span>
     </button>}
+    <details className="min-w-0 text-xs text-fg-muted">
+      <summary className="cursor-pointer py-0.5">Request details</summary>
+      <p>Requested · <When at={r.requestedAt} /></p>
+      {r.basis && <p>{r.basis.exact ? "Requested on " : "Likely requested on "}<Hint side="top" label={r.basis.head}><code>{r.basis.head.slice(0, 8)}</code></Hint></p>}
+      {reply && <p>Reply · <When at={reply.at} /></p>}
+    </details>
   </article>;
 }
 
@@ -171,13 +181,16 @@ function Events({ progress: p }: { progress: Progress }) {
     }}>{(event) => {
       const assignment = event.assignment === null ? undefined : work.get(event.assignment);
       return <details key={event.seq} className="min-w-0 border-t border-border py-2 text-xs" data-journal-event={event.seq}>
-        <summary className="cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-ring">
+        <summary className="cursor-pointer rounded-sm text-sm focus-visible:outline-2 focus-visible:outline-ring">
           <span className="font-medium">{eventTitle(event)}</span>
-          <span className="text-fg-muted"> · <When at={event.at} />{event.attempt !== null && " · Attempt " + event.attempt}</span>
-          {assignment && <span className="line-clamp-1 pt-1 text-fg-muted">Round {assignment.round} · {workSummary(p.review, assignment)}</span>}
+          {assignment && <span className="text-xs text-fg-muted"> · Round {assignment.round}</span>}
+          {assignment && <span className="line-clamp-2 pt-0.5 text-xs text-fg-muted">{workSummary(p.review, assignment)}</span>}
         </summary>
-        {assignment && <Button size="xs" variant="ghost" onClick={() => p.activity({ kind: "assignment", id: assignment.id })}>View work</Button>}
-        <pre className="pt-2 whitespace-pre-wrap">{"Event " + event.seq + " · " + event.kind + "\n" + JSON.stringify(event.detail, null, 2)}</pre>
+        <div className="flex flex-wrap items-center justify-between gap-1 py-1">
+          <span className="text-fg-muted"><When at={event.at} />{event.attempt !== null && " · Attempt " + event.attempt}</span>
+          {assignment && <Button size="xs" variant="ghost" onClick={() => p.activity({ kind: "assignment", id: assignment.id })}>View work</Button>}
+        </div>
+        <pre className="min-w-0 rounded-md bg-canvas p-2 whitespace-pre-wrap wrap-anywhere">{"Event " + event.seq + " · " + event.kind + "\n" + JSON.stringify(event.detail, null, 2)}</pre>
       </details>;
     }}</FilteredList>
     {!events.length && <p className="text-fg-muted">No events recorded yet.</p>}

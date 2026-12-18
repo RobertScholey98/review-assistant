@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { ChainView, ListedChain, ReviewView } from "../../core/types";
 import type { Api } from "../api";
+import { Prose } from "../page";
 import { AnswerMarkdown } from "./AnswerReferences";
 import { DirectQuestion, OriginLabel, ReplyEvidence, ReplySession } from "./EvidenceLabel";
 import { entryDetails } from "./evidence";
@@ -46,12 +47,12 @@ export function Message({ review, chain, api, refresh }: { review: ReviewView; c
         {peer && latest && <FeedbackButton review={review} about={anchor} tip={origin?.tip} text={latest.text} />}
       </div>
       {details?.ask?.problem && <p role="alert" className="text-danger wrap-anywhere" data-ask-problem>{privateProblem(details.ask.problem)}</p>}
-      {!expanded && latest && <p className="line-clamp-3 wrap-anywhere" data-comment-first>{latest.text}</p>}
+      {!expanded && latest && <p className="line-clamp-3 wrap-anywhere" data-comment-first><Prose text={latest.text} /></p>}
       {summary && last?.kind === "reply" && <div className="grid min-w-0 gap-1">
         {summary.targets.filter(q => q.seq !== latest?.seq).map(q =>
-          <span key={q.seq} className="line-clamp-2 text-xs text-fg-muted wrap-anywhere">In reply to “{q.text}”</span>)}
+          <span key={q.seq} className="line-clamp-2 text-xs text-fg-muted wrap-anywhere">In reply to “<Prose text={q.text} />”</span>)}
         <p className="line-clamp-3 text-fg-muted wrap-anywhere" data-comment-reply>
-          <span className="font-medium text-fg">{summary.label} · </span>{summary.text}
+          <span className="font-medium text-fg">{summary.label} · </span><Prose text={summary.text} />
         </p>
         {(pending || earlier || source?.partial || last.by.kind === "author") &&
           <ReplyEvidence review={review} chain={details ?? chain} entry={last} api={api} refresh={refresh} />}
@@ -72,10 +73,10 @@ export function Message({ review, chain, api, refresh }: { review: ReviewView; c
               {!info.direct && info.targets.map((q) => (
                 <Button key={q.seq} size="choice" variant="ghost" data-answer-to={q.seq} onClick={(e) => {
                   e.currentTarget.closest("ol")?.querySelector<HTMLElement>(`[data-message-entry="${q.seq}"]`)?.focus();
-                }}><span className="line-clamp-2 wrap-anywhere">↳ {q.text}{"basis" in q && q.basis && " · " + q.basis.head.slice(0, 8)}</span></Button>
+                }}><span className="line-clamp-2 wrap-anywhere">↳ <Prose text={q.text} />{"basis" in q && q.basis && " · " + q.basis.head.slice(0, 8)}</span></Button>
               ))}
               {entry.kind === "reply" ? <AnswerMarkdown source={info.text} git={review.git}
-                read={entry.by.kind === "ask" ? (details ?? chain).ask?.sources?.[entry.seq] : undefined} /> : <p className="whitespace-pre-wrap wrap-anywhere">{entry.text}</p>}
+                read={entry.by.kind === "ask" ? (details ?? chain).ask?.sources?.[entry.seq] : undefined} /> : <p className="whitespace-pre-wrap wrap-anywhere"><Prose text={entry.text} /></p>}
               {(details || gone || error || !api || (entry.kind === "reply" && entry.by.kind === "author")) &&
                 <ReplyEvidence review={review} chain={details ?? chain} entry={entry} api={api} refresh={refresh} />}
               {peer && entry.kind !== "reply" && entry !== latest && <FeedbackButton review={review} about={anchor} tip={origin?.tip} text={entry.text} />}

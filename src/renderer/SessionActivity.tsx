@@ -77,15 +77,16 @@ export function SavedRun({ last }: { last: SessionLast }) {
   const { run, events } = last;
   return <div className="grid min-w-0 gap-1 wrap-anywhere" data-session-last={last.state}>
     <p className="font-medium">{last.state === "unconfirmed" ? "We couldn’t confirm the session stopped" : last.state === "working" ? "Was in progress" : lastResult(last)}{run?.answered && " · Final answer recorded"}</p>
-    <p className="text-xs text-fg-muted">Last confirmed · {localTimestamp(last.at, "second")}
+    <p className="text-xs text-fg-muted">Last confirmed · <time dateTime={last.at}>{localTimestamp(last.at)}</time>
       {last.pending > 0 && " · " + last.pending + " pending then"}
     </p>
     {last.error && <p className="text-warning">{progressLabel({ privateRuntime: true }, last.error)}</p>}
-    {(run || events.length > 0) && <details className="text-xs text-fg-muted">
+    <details className="text-xs text-fg-muted">
       <summary className="cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-ring">Saved run details{events.length > 0 && " · " + events.length + (events.length === 1 ? " recent event" : " recent events")}</summary>
+      <p className="mt-1">{localTimestamp(last.at, "second")}</p>
       {run && <p className="py-1">Run <code>{run.id}</code> · {run.outcome === "unknown" ? "Outcome unavailable" : run.status}</p>}
       {events.map((event, index) => <p key={index}>{event.kind.replaceAll("_", " ")} · {event.status} · {localTimestamp(event.at, "second")}</p>)}
-    </details>}
+    </details>
   </div>;
 }
 
@@ -192,33 +193,29 @@ export function SessionPanel({ api, review, target, title, requested, stamp, onR
     <div className="grid min-w-0 content-start gap-3 wrap-anywhere" data-session-panel={target}>
       <div className="grid min-w-0 gap-1">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 ref={heading} tabIndex={-1} className="min-w-0 grow basis-picker rounded-sm text-lg font-semibold focus-visible:outline-2 focus-visible:outline-ring">{title}</h3>
+          <h3 ref={heading} tabIndex={-1} className="min-w-0 grow basis-path rounded-sm text-lg font-semibold focus-visible:outline-2 focus-visible:outline-ring">{title}</h3>
           <Button variant="ghost" size="xs" disabled={busy || loading} onClick={refreshAll}>
             <RefreshCw aria-hidden />{loading ? "Reading…" : "Refresh"}
           </Button>
           {run && <Hint side="bottom" label="Ask the provider to stop this run. Existing edits and commits remain.">
             <Button size="xs" disabled={disabled} onClick={() => void control({ action: "interrupt", run })} data-session-interrupt={run}>
-              <Square aria-hidden />Interrupt run
+              <Square aria-hidden className="size-3 fill-current text-danger" />Interrupt run
             </Button>
           </Hint>}
         </div>
-        {data && <p>{!live && "Previously · "}{roleName && roleName + " · "}{providerName(agent?.provider ?? data.thread.providerInstanceId)} · {agent?.model ?? data.thread.model}
-          {agent?.effort && " · " + agent.effort + " effort"} · {agent ? limits[agent.access] : "Access unknown"}
-        </p>}
-        {live && agent && <p className="text-xs text-fg-muted">{accessNotes[agent.access]}</p>}
-        {requested && !agent && <p className="text-xs text-fg-muted">Requested · {providerName(requested.provider)} · {requested.model} · {requested.effort} effort{requested.access && " · " + limits[requested.access]}</p>}
+        {showSaved && !live && <SavedRun last={last} />}
         {live && <p className="text-xs text-fg-muted" data-session-state>
           Connected · {requests.length ? "Waiting for your response" : latest ? "Latest run · " + latest.status :
             run ? "Run in progress" : session ? "No recent runs" : live.thread.status}
           {latest?.answer?.trim() && " · Final answer recorded"}
         </p>}
         {recent && <p className="text-xs text-fg-muted" data-recent-event>
-          {recent.label} · <time dateTime={recent.at}>{new Date(recent.at).toLocaleTimeString("en-GB")}</time>
+          {recent.label} · <time dateTime={recent.at}>{localTimestamp(recent.at)}</time>
         </p>}
-        {latest?.reroutedTo && <p className="text-warning">Rerouted to {latest.reroutedTo}</p>}
+        {latest?.reroutedTo && <p className="text-warning">Run rerouted · See run and event details</p>}
         {live && !session && <p className="text-fg-muted">Messages only. Run details and controls aren’t available for this session.</p>}
-        {loading && <p role="status" className="text-fg-muted">{last?.connection === "unread" ? "Not checked yet · Reading live activity…" : "Checking live activity…"}</p>}
-        {!loading && failure && <div className="mt-2 flex min-w-0 items-start gap-2 rounded-lg border border-border bg-canvas p-3" data-session-unavailable>
+        {loading && <p role="status" className="text-fg-muted">Checking live activity…</p>}
+        {!loading && failure && <div className="mt-2 flex min-w-0 items-start gap-2 rounded-lg bg-canvas p-3" data-session-unavailable>
           <Unplug aria-hidden className="mt-0.5 size-4 shrink-0 text-fg-muted" />
           <div className="grid min-w-0 gap-1.5">
             <p role="status">{sessionProblem(last)}</p>
@@ -229,6 +226,10 @@ export function SessionPanel({ api, review, target, title, requested, stamp, onR
           </div>
         </div>}
         {!live && !loading && !last && <p>No confirmed run on file.</p>}
+        {data && <p className="text-xs text-fg-muted">{!live && "Previously · "}{roleName && roleName + " · "}{providerName(agent?.provider ?? data.thread.providerInstanceId)} · {agent?.model ?? data.thread.model}
+          {agent?.effort && " · " + agent.effort + " effort"} · {agent ? limits[agent.access] : "Access unknown"}
+        </p>}
+        {live && agent && <p className="text-xs text-fg-muted">{accessNotes[agent.access]}</p>}
       </div>
       {!showSaved && !live?.error && last?.error && <p className="text-warning">{label(last.error)}</p>}
       {live?.error && (!showSaved || live.error !== last?.error) && <p role="alert" className="text-danger">{label(live.error)}</p>}
@@ -238,8 +239,9 @@ export function SessionPanel({ api, review, target, title, requested, stamp, onR
       {session?.requests.map((request) => <Request key={JSON.stringify([request.id, request.run ?? session.activeRun, request.at, request.questions])} actor={actor} request={request}
         visible={requests.includes(request)} control={control} disabled={disabled} />)}
       {notice && <p role="status" className="text-xs text-fg-muted">{requests.length > 0 && "Previous request · "}<span>{notice}</span></p>}
-      {showSaved && <SavedRun last={last} />}
+      {showSaved && live && <SavedRun last={last} />}
       {origin}
+      {requested && !agent && <p className="text-xs text-fg-muted">Requested · {providerName(requested.provider)} · {requested.model} · {requested.effort} effort{requested.access && " · " + limits[requested.access]}</p>}
       {controls?.length ? <Responses controls={controls} current={latest?.id ?? last?.run?.id} /> : null}
       {live?.session && <Events session={live.session} />}
       {data && <section className="grid min-w-0 gap-3 border-t border-border pt-3" data-session-transcript>

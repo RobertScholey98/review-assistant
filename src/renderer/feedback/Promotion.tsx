@@ -1,4 +1,4 @@
-import { useContext, useState } from "react";
+import { useContext, useRef, useState } from "react";
 import { Copy, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader } from "@/components/ui/dialog";
@@ -6,6 +6,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import type { ChainAnchor, ItemAnchor, ReviewView } from "../../core/types";
 import type { Seen } from "../../core/learning/types";
+import { cn } from "cn";
+import { composerField, composerSurface } from "./Composer";
 import { ReadingContext } from "../readingState";
 import { sendOnChord } from "../sendOnChord";
 import { converse, seenIn, targetName, type Context } from "./conversation";
@@ -36,6 +38,7 @@ function Source({ about, review, seen }: { about: ChainAnchor; review: ReviewVie
 function Preview({ about, text, tip, review, host, seen, close }: {
   about: ChainAnchor; text: string; tip?: string | null; review: ReviewView; host?: Context; seen?: Seen; close: () => void;
 }) {
+  const field = useRef<HTMLTextAreaElement>(null);
   const copy = !host || review.ownership === "peer" || !review.privateRuntime;
   const location = targetName(about, review) + (tip ? " · " + tip.slice(0, 8) : "");
   const [value, edit] = useState(text && copy ? location + "\n\n" + text : text);
@@ -63,14 +66,15 @@ function Preview({ about, text, tip, review, host, seen, close }: {
   };
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !busy) close(); }}>
-      <DialogContent size="form" data-feedback-preview data-no-dive>
+      <DialogContent size="form" initialFocus={field} data-feedback-preview data-no-dive>
         <DialogHeader heading={copy ? "Preview feedback" : "Share as a comment"} />
         <DialogBody>
           <DialogDescription>{copy ? "Only the text below will be copied. Nothing is posted." :
             "Only this source and your edited message will become a new comment. Your private notes stay unchanged."}</DialogDescription>
           {!copy && <div data-feedback-source><Source about={about} review={review} seen={seen} /></div>}
-          <label className="grid min-w-0 gap-1.5">{copy ? "Text to copy" : "Message to share"}
-            <Textarea autoFocus aria-label="Feedback text" rows={5} className="max-h-thumb" readOnly={busy} value={value}
+          <label className={composerSurface}>
+            <span className="px-1 text-xs font-medium text-fg-muted">{copy ? "Text to copy" : "Message to share"}</span>
+            <Textarea ref={field} aria-label="Feedback text" rows={5} className={cn(composerField, "max-h-thumb")} readOnly={busy} value={value}
               onChange={(e) => { edit(e.target.value); setCopied(false); }} data-feedback-text />
           </label>
           {!copy && <p className="text-xs text-fg-muted">Ask now for a read-only answer, or save a change request for the next batch.</p>}
@@ -90,6 +94,7 @@ function Preview({ about, text, tip, review, host, seen, close }: {
 }
 
 export function NoteDialog({ about, host, close, selected }: { about: ItemAnchor; host: Context; close: () => void; selected?: Note }) {
+  const field = useRef<HTMLTextAreaElement>(null);
   const reading = useContext(ReadingContext);
   const { review } = host;
   const { item } = about;
@@ -131,7 +136,7 @@ export function NoteDialog({ about, host, close, selected }: { about: ItemAnchor
   const labels = notes.map((n) => n.text.replace(/\s+/g, " ").slice(0, 90));
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !busy) dirty ? confirmDiscard(true) : close(); }}>
-      <DialogContent size="form" data-private-note data-no-dive>
+      <DialogContent size="form" initialFocus={field} data-private-note data-no-dive>
         <DialogHeader heading="Private note" />
         <DialogBody>
           <DialogDescription>Only you can see saved notes.</DialogDescription>
@@ -148,8 +153,10 @@ export function NoteDialog({ about, host, close, selected }: { about: ItemAnchor
           </div>}
           <div data-note-source><Source about={note.about} seen={note.seen} review={review} /></div>
           {legacy && <p className="text-xs text-warning">This note has no recorded revision and may include several selections. The preview starts blank so you can choose what to share.</p>}
-          <Textarea autoFocus aria-label="Note" placeholder="What do you want to remember?" value={value} onChange={(e) => { edit(e.target.value); fail(""); confirmDiscard(false); }}
-            readOnly={busy} className="max-h-thumb" maxLength={16000} onKeyDown={(e) => { if (!remove && !e.nativeEvent.isComposing) sendOnChord(e, () => void save()); }} />
+          <div className={composerSurface}>
+            <Textarea autoFocus ref={field} aria-label="Note" placeholder="What do you want to remember?" value={value} onChange={(e) => { edit(e.target.value); fail(""); confirmDiscard(false); }}
+              readOnly={busy} className={cn(composerField, "max-h-thumb")} maxLength={16000} onKeyDown={(e) => { if (!remove && !e.nativeEvent.isComposing) sendOnChord(e, () => void save()); }} />
+          </div>
           {error && <p role="alert" className="text-danger">{error}</p>}
           {discard && <p role="alert" className="text-sm text-warning">Discard your unsaved edits?</p>}
         </DialogBody>

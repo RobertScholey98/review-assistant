@@ -54,7 +54,7 @@ export function ImpactButton({ api, impact, review, onSaved, onItem }: {
   return (
     <>
       <Button size="xs" variant="outline" data-impact onClick={() => { setError(""); setOpen(true); }}>
-        {total} related {total === 1 ? "approval" : "approvals"}
+        Check {total} related {total === 1 ? "approval" : "approvals"}
       </Button>
       <Dialog open={open} onOpenChange={(v) => { if (!busy) setOpen(v); }}>
         <DialogContent size="form" data-impact-decisions>

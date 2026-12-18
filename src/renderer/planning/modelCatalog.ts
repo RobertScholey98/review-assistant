@@ -35,17 +35,18 @@ export function modelOptions(catalog: ModelCatalog, agent: AgentChoice) {
   const suggestion = advice?.kind === "unlisted" ? advice.suggestions[0] : undefined;
   const date = entry?.checkedAt && Number.isFinite(Date.parse(entry.checkedAt)) ? localTimestamp(entry.checkedAt) : null;
   const source = entry?.source === "saved" ? "Saved list" : entry?.source === "live" ? "Live list" : null;
-  const status = [
-    source && [source, date, !entry?.complete && "partial"].filter(Boolean).join(" · ") + ".",
+  const provenance = source && [source, date, !entry?.complete && "partial"].filter(Boolean).join(" · ");
+  const guidance = [
     entry?.problem && problems[entry.problem],
     catalog.problem,
     !models.length ? "No provider list available. Use a preset or a custom ID." :
-      suggestion ? "This ID isn’t listed. Did you mean " + suggestion + "? You can still use a custom ID." :
+      suggestion ? "This ID isn’t listed. Did you mean " + suggestion + "?" :
       typed && !match && entry?.complete ? "This ID isn’t listed. You can still use it." :
       match && typed !== match.id ? "Alias for " + match.id + "." : null,
   ].filter(Boolean).join(" ");
   return {
-    models, status, match,
+    models, match, provenance, guidance,
+    status: [provenance && provenance + ".", guidance].filter(Boolean).join(" "),
     problem: entry?.problem ? problems[entry.problem] : catalog.problem,
     unlisted: advice?.kind === "unlisted",
     suggestion: suggestion ? models.find(model => model.id === suggestion) : undefined,
@@ -73,7 +74,7 @@ export function displayModel(id: string, title = id) {
 export type ModelRow = Choice & { label: string; detail: string; favorite: boolean; selected: boolean };
 
 /** Browsing a provider never selects it. A search spans both providers, including their aliases. */
-export function pickerRows(catalog: ModelCatalog | undefined, agent: AgentChoice, favorites: readonly Choice[], source: Source, query: string) {
+export function pickerRows(catalog: ModelCatalog | undefined, agent: AgentChoice, favorites: readonly Choice[], source: Source, query: string, suggestion?: ModelOption) {
   const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
   const result: ModelRow[] = [];
   for (const provider of ["codex", "claudeAgent"] as const) {
@@ -97,5 +98,15 @@ export function pickerRows(catalog: ModelCatalog | undefined, agent: AgentChoice
       result.push({ provider, model, label, detail, favorite, selected: model === current });
     }
   }
-  return result.sort((a, b) => Number(b.favorite) - Number(a.favorite) || Number(a.detail === "Legacy") - Number(b.detail === "Legacy"));
+  result.sort((a, b) => Number(b.favorite) - Number(a.favorite) || Number(a.detail === "Legacy") - Number(b.detail === "Legacy"));
+  // In the provider list, keep an unlisted choice next to the correction even
+  // in a short popup. Search ranking and starred rows stay independent.
+  if (suggestion && !words.length && source === agent.provider) {
+    const current = result.findIndex(row => row.selected && !row.favorite);
+    const replacement = result.findIndex(row => row.model === suggestion.id && !row.favorite);
+    if (replacement >= 0 && current > replacement + 1) {
+      result.splice(replacement + 1, 0, ...result.splice(current, 1));
+    }
+  }
+  return result;
 }

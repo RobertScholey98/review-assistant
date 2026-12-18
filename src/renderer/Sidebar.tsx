@@ -26,6 +26,7 @@ import { Truncate } from "@/components/ui/truncate";
 import type { AppUpdateState } from "../core/appUpdate";
 import type { ProjectId, ReviewId, ReviewListing } from "../core/types";
 import type { PaneLimits } from "./hooks/use-pane-width";
+import { HeaderHints } from "./navigation/Controls";
 import { plainLabel } from "./navigation/copy";
 import { Mark } from "./Mark";
 import { StatusMark } from "./status";
@@ -61,18 +62,20 @@ export function AppSidebar({
     <Sidebar variant="inset" collapsible="offcanvas" inert={!isMobile && state === "collapsed"}>
       {/* The sidebar's share of the window header: it moves the window, with the toggle at its left as in T3 Code. */}
       <SidebarHeader className="-mt-2 h-12 flex-row items-center gap-2 px-1 py-0" data-drag-region data-window-start>
-        <SidebarTrigger />
-        <Mark size={20} />
-        <span className="min-w-0 flex-1 whitespace-nowrap text-sm font-semibold" data-sidebar-title>
-          {guide ? "Guide" : "Reviews"}
-        </span>
-        {guide && !isMobile && (
-          <Hint label={guide.pinned ? "Unpin review guide" : "Keep the guide open while inspecting code"} side="right">
-            <Button size="icon-xs" variant="ghost" aria-label="Pin review guide" aria-pressed={guide.pinned} onClick={guide.toggle} data-guide-pin>
-              <Pin aria-hidden className={guide.pinned ? "text-accent" : "rotate-45 text-fg-muted"} />
-            </Button>
-          </Hint>
-        )}
+        <HeaderHints>
+          <SidebarTrigger />
+          <Mark size={20} />
+          <span className="min-w-0 flex-1 whitespace-nowrap text-sm font-semibold" data-sidebar-title>
+            {guide ? "Guide" : "Reviews"}
+          </span>
+          {guide && !isMobile && (
+            <Hint label={guide.pinned ? "Unpin review guide" : "Keep the guide open while inspecting code"} side="right">
+              <Button size="icon-xs" variant="ghost" aria-label="Pin review guide" aria-pressed={guide.pinned} onClick={guide.toggle} data-guide-pin>
+                <Pin aria-hidden className={guide.pinned ? "text-accent" : "rotate-45 text-fg-muted"} />
+              </Button>
+            </Hint>
+          )}
+        </HeaderHints>
       </SidebarHeader>
       {children}
       <SidebarFoot {...update} />

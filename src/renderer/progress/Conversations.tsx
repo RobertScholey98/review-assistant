@@ -8,6 +8,7 @@ import { returnedWork } from "../navigation/handback";
 import { roundGroups } from "../chainPage";
 import type { Progress } from "./Changes";
 import { pendingEntries } from "./model";
+import { commentLabel } from "./work";
 import { checkBatch, useBatch } from "./useBatch";
 
 export function Pending({ progress: p, compact }: { progress: Progress; compact: boolean }) {
@@ -58,9 +59,15 @@ export function Pending({ progress: p, compact }: { progress: Progress; compact:
           </summary>
           {roundGroups(pending).map((group) => <div key={group.key} className="mt-2 grid min-w-0 gap-1">
             <h4 className="text-xs font-medium text-fg-muted">{progressLabel(review, group.title)}</h4>
-            {group.chains.map((row, i) => <Button key={row.chain + "/" + i} variant="ghost" size="choice" onClick={() => p.chain(row.chain)} data-pending-chain={row.chain}>
-              <span className="min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere">{progressLabel(review, row.words)}</span><ArrowRight aria-hidden />
-            </Button>)}
+            {group.chains.map(row => {
+              const seq = "seq" in row && typeof row.seq === "number" ? row.seq : undefined;
+              return <Button key={row.chain + "/" + seq} variant="ghost" size="choice" onClick={() => p.chain(row.chain, seq)} data-pending-chain={row.chain}>
+                <span className="min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere">
+                  <span className="block text-xs font-normal text-fg-muted">{commentLabel({ chain: row.chain, seq: seq ?? 1 })}</span>
+                  {progressLabel(review, row.words)}
+                </span><ArrowRight aria-hidden />
+              </Button>;
+            })}
           </div>)}
         </details>
       </>}
@@ -102,7 +109,7 @@ export function Conversations({ progress: p, comments, compact }: {
             const kind = recovered ? "Recovered reply" : state === "fix" ? "Fix" : latest?.kind === "ask" ? "Question" : latest?.kind === "request" ? "Request" : latest?.kind === "reply" ? "Reply" : "Comment";
             return <Button variant="ghost" size="choice" key={n} onClick={() => p.chain(n, latest?.seq)} data-status-chain={n}>
               <span className="min-w-0 flex-1 wrap-anywhere">
-                <span className="block text-xs font-normal text-fg-muted">{kind} · {title}</span>
+                <span className="block text-xs font-normal text-fg-muted">Comment {n} · {kind === "Comment" ? "" : kind + " · "}{title}</span>
                 {roundWords(progressLabel(review, (state === "fix" ? work.get(n)?.request.text : latest?.text) ?? ""))}
               </span>
               <ArrowRight aria-hidden />

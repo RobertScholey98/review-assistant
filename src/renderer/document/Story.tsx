@@ -1,16 +1,20 @@
-import { useContext, useState, type ReactNode } from "react";
+import { useContext, useRef, useState, type ReactNode } from "react";
 import { FlaskConical, ArrowUpRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Code } from "@/components/ui/kbd";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
+import { Hint } from "@/components/ui/tooltip";
 import { storySection, type Story } from "../../core/reading";
 import type { ChainAnchor, ItemView } from "../../core/types";
 import { plainProse, proseSpans } from "../../core/voice";
 import { ExcerptBlock, TestBlock } from "../Evidence";
 import type { Api } from "../api";
+import type { ReviewMemory } from "../navigation/storage";
 import { LearnContext } from "../learning/Learning";
-import { CommentActions } from "../feedback/Composer";
+import { learnHint } from "../learning/model";
+import { sendOnChord } from "../sendOnChord";
+import { CommentActions, composerField, composerSurface } from "../feedback/Composer";
 import { converse, seenIn, type CommentIntent, type Context } from "../feedback/conversation";
 import { sectionAttr } from "../sections";
 import { Feedback, ReadingPreferences } from "./Preferences";
@@ -33,6 +37,7 @@ function editable({review}:Host) {
   return review.privateRuntime && review.ownership !== "peer" && !review.review.settledAt;
 }
 function Proposal({ host, label, words, about }: {host: Host; label:string; words:string; about?:ChainAnchor}) {
+  const editor = useRef<HTMLTextAreaElement>(null);
   const [draft, set] = useState<{text:string; seen:ReturnType<typeof seenIn>; revision:number}>();
   const [access, select] = useState<CommentIntent["access"]>("change");
   const [error, fail] = useState("");
@@ -54,13 +59,19 @@ function Proposal({ host, label, words, about }: {host: Host; label:string; word
       fail(""); select("change"); set({text:words,seen:seenIn(host.review),revision:host.item.revision.n});
     }}>{label}</Button>
     {draft && <Dialog open onOpenChange={open => {if (!open && !busy) set(undefined);}}>
-      <DialogContent size="form" data-no-dive data-proposal>
+      <DialogContent size="form" initialFocus={editor} data-no-dive data-proposal>
         <DialogHeader heading="Comment on this item" />
         <DialogBody>
-          <DialogDescription>{host.item.content.title}</DialogDescription>
-          <Textarea disabled={busy} className="my-3" aria-label="Suggested comment" value={draft.text} onChange={e => set({...draft,text:e.target.value})} />
-          {error && <p role="alert" className="text-warning">{error}</p>}
-          <CommentActions review={host.review} id="proposal-action" access={access} select={select} text={draft.text} sending={busy} send={intent => void submit(intent)} />
+          <DialogDescription><Passage text={host.item.content.title} /></DialogDescription>
+          <div className={composerSurface}>
+            <Textarea ref={editor} className={composerField} disabled={busy} aria-label="Suggested comment" aria-describedby="proposal-action"
+              onKeyDown={e => {
+                if (!e.nativeEvent.isComposing && !e.repeat) sendOnChord(e, () => void submit({ access, now: false }));
+              }}
+              value={draft.text} onChange={e => set({...draft,text:e.target.value})} />
+            {error && <p role="alert" className="text-warning">{error}</p>}
+            <CommentActions shortcuts review={host.review} id="proposal-action" access={access} select={select} text={draft.text} sending={busy} send={intent => void submit(intent)} />
+          </div>
         </DialogBody>
         <DialogFooter><Button disabled={busy} variant="ghost" onClick={() => set(undefined)}>Cancel</Button></DialogFooter>
       </DialogContent>
@@ -68,27 +79,37 @@ function Proposal({ host, label, words, about }: {host: Host; label:string; word
   </>;
 }
 
-function Example({block,host}:{block:Extract<Block,{kind:"example"}>;host:Host}) {
-  const [index,pick] = useState(0);
-  const selected = block.cases[index] ?? block.cases[0]!;
-  return <figure className="grid min-w-0 gap-3 rounded-lg border border-border p-4" data-story-example>
+function Example({ block, host, memory, field }: {
+  block: Extract<Block, { kind: "example" }>; host: Host; memory?: ReviewMemory; field: string;
+}) {
+  const [index, pick] = useState(() => {
+    const saved = memory?.fields[field];
+    return typeof saved === "number" && Number.isInteger(saved) && block.cases[saved] ? saved : 0;
+  });
+  const selected = block.cases[index]!;
+  return <figure className="grid min-w-0 gap-3 rounded-lg bg-muted p-4" data-story-example>
     <figcaption className="flex flex-wrap items-center justify-between gap-2 text-sm font-medium">
-      <Passage text={block.title} /><span className="text-xs font-normal text-fg-muted" data-no-dive>Illustration</span>
+      <span><Passage text={block.title} /></span><span className="text-xs font-normal text-fg-muted" data-no-dive>Illustration</span>
     </figcaption>
     <div className="flex flex-wrap gap-1" data-no-dive role="group" aria-label={block.title}>
-      {block.cases.map((c,i) => <Button size="xs" variant={i===index?"outline":"ghost"} key={i} aria-pressed={i===index} onClick={()=>pick(i)}>{c.label}</Button>)}
+      {block.cases.map((c,i) => <Button size="xs" variant={i===index?"outline":"ghost"} key={i} aria-pressed={i===index}
+        onClick={() => { pick(i); memory?.patch({ [field]: i }); }}>
+        <span className="whitespace-normal wrap-anywhere">{c.label}</span>
+      </Button>)}
     </div>
     <div aria-live="polite" className="grid min-w-0 gap-2 text-base wrap-anywhere">
-      <div className="font-mono text-sm">{selected.input}</div>
-      {selected.before && <p className="text-fg-muted"><span className="mr-2 text-xs">Before</span>{selected.before}</p>}
-      <p><span className="mr-2 text-xs text-fg-muted">Now</span>{selected.after}</p>
+      <div className="font-mono text-sm whitespace-pre-wrap">{selected.input}</div>
+      <div className="grid gap-x-3 gap-y-1" data-example-output>
+        {selected.before && <p className="contents text-fg-muted"><span className="text-xs">Before</span><span>{selected.before}</span></p>}
+        <p className="contents"><span className="text-xs text-fg-muted">Now</span><span className="font-medium">{selected.after}</span></p>
+      </div>
       {selected.explanation && <p><Passage text={selected.explanation} story={host.item.content.story} /></p>}
     </div>
     {editable(host) && <div><Proposal host={host} label="Request test" words={"Please check existing coverage for “"+block.title+"” ("+selected.label+"). With "+selected.input+", the example shows "+selected.after+" Check the intended behaviour against the code before writing the test. Flag any disagreement."} /></div>}
   </figure>;
 }
 
-export function StoryBlocks({ host, links, wording }: { wording?: Story; host: Host; links: Sources }) {
+export function StoryBlocks({ host, links, wording, memory }: { wording?: Story; host: Host; links: Sources; memory?: ReviewMemory }) {
   const {story,excerpts} = host.item.content;
   if (!story?.blocks?.length) return null;
   // Surface the writer’s warning before long examples without renumbering
@@ -98,14 +119,28 @@ export function StoryBlocks({ host, links, wording }: { wording?: Story; host: H
   if (first > 0) blocks.unshift(...blocks.splice(first, 1));
   return <div className="grid min-w-0 max-w-measure gap-4 text-lg/relaxed wrap-anywhere" data-story>
     {blocks.map(({block,i}) => {
+      // Use the original section even when concerns move or suggested wording is shown.
+      const section = storySection(block, story.blocks!);
+      const field = `story:${host.item.id}:${host.item.revision.n}:${section}`;
       const shown = wording?.blocks?.[i] ?? block;
       const words = "text" in shown && <Passage text={shown.text} story={story} />;
       let body: ReactNode;
       switch (block.kind) {
         case "paragraph": body = <p>{words}</p>; break;
-        case "detail": body = <details><summary className="cursor-pointer text-base font-medium text-fg-muted hover:text-fg"><Passage text={block.title} /></summary><p className="mt-2">{words}</p></details>; break;
+        case "detail": body = <details open={memory?.fields[field] === true}
+          ref={node => {
+            // J can unmount this item before the browser dispatches toggle.
+            if (!node || !memory) return;
+            return () => {
+              if (node.open !== (memory.fields[field] === true)) memory.patch({ [field]: node.open });
+            };
+          }}
+          onToggle={event => memory?.patch({ [field]: event.currentTarget.open })}>
+          <summary className="cursor-pointer rounded-sm py-1 text-base font-medium text-fg-muted hover:text-fg"><Passage text={block.title} /></summary>
+          <p className="mt-1 pl-5">{words}</p>
+        </details>; break;
         case "inference": body = <div className="border-l-2 border-border pl-4"><p className="text-sm font-medium text-fg-muted">Inferred rationale</p>{words}</div>; break;
-        case "example": body = <Example host={host} block={block} />; break;
+        case "example": body = <Example host={host} block={block} field={field} memory={memory} />; break;
         case "concern": body = <div className="grid gap-2 border-l-2 border-warning pl-4">
           <p className="text-sm font-medium text-warning">Worth checking</p><p>{words}</p>
           {block.fix && <div className="grid justify-items-start gap-2 text-base"><p className="whitespace-pre-wrap"><span className="text-fg-muted">Suggested fix · </span><Passage text={block.fix} story={story} /></p><Proposal host={host} label="Apply fix" words={block.fix} /></div>}
@@ -123,14 +158,14 @@ export function StoryBlocks({ host, links, wording }: { wording?: Story; host: H
                 <bdi className="min-w-0 wrap-anywhere">{x.file}{line && ":" + line}</bdi>
                 <ArrowUpRight className="size-3 shrink-0" aria-hidden />
               </button>
-              {host.item.freshness === "behind" && <span className="text-warning">Earlier example</span>}
+              {host.item.freshness === "behind" && <span className="text-fg-muted">Earlier example</span>}
             </div>
             <ExcerptBlock excerpt={x} compact={!x.caption} rows={rows} />
           </div>;
           break;
         }
       }
-      return <div className="min-w-0" key={i} {...sectionAttr(storySection(block,story.blocks!))} data-story-block={block.kind}>{body}</div>;
+      return <div className="min-w-0" key={section} {...sectionAttr(section)} data-story-block={block.kind}>{body}</div>;
     })}
   </div>;
 }
@@ -146,7 +181,7 @@ export function ReadingExtras({host,onTests,open}:{host:Host;onTests?:()=>void;o
   const coverage = prefs?.settings.coverageSection !== false && (!!tests.length || !!story?.cases?.length);
   return <>
     {coverage && <details className="min-w-0 border-y border-border py-3" data-reading-coverage>
-      <summary className="cursor-pointer text-sm font-medium text-fg-muted hover:text-fg">Tests and coverage{item.freshness === "behind" && <span className="text-warning"> · Earlier revision</span>}</summary>
+      <summary className="cursor-pointer text-sm font-medium text-fg-muted hover:text-fg">Tests and coverage{item.freshness === "behind" && " · Earlier revision"}</summary>
       <div className="grid min-w-0 gap-4 pt-4">
         {!!tests.length && <div className="grid min-w-0 gap-4" {...sectionAttr("tests")}>{tests.map((t,i)=>
           <div key={i} className="grid gap-1"><button className="w-fit text-left font-mono text-xs text-fg-muted wrap-anywhere hover:underline" data-no-dive onClick={event=>open(t.file, event.currentTarget)}>{t.file}</button><TestBlock test={t} index={i}/></div>)}</div>}
@@ -160,7 +195,11 @@ export function ReadingExtras({host,onTests,open}:{host:Host;onTests?:()=>void;o
     {!!topics.length && prefs?.settings.furtherLearning !== false && learn && !review.review.settledAt &&
       <section className="grid justify-items-start gap-2" data-no-dive data-further-learning>
         <h3 className="text-sm font-medium text-fg-muted">Further learning</h3>
-        {topics.map((topic,i)=><button type="button" key={i} className="text-left text-base hover:underline focus-visible:ring-2 focus-visible:ring-ring" onClick={() => learn.open({about:{kind:"item",item:item.id},seen:seenIn(review)},topic)}>{plainProse(topic)}</button>)}
+        {topics.map((topic, i) => <Hint key={i} side="top" label={learnHint} disabled={!review.privateRuntime}>
+          <button type="button" className="text-left text-base hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+            aria-description={review.privateRuntime ? learnHint : undefined}
+            onClick={() => learn.open({about:{kind:"item",item:item.id},seen:seenIn(review)},topic)}>{plainProse(topic)}</button>
+        </Hint>)}
       </section>}
     {!!facts.length && prefs && <details className="text-sm" data-no-dive>
       <summary className="cursor-pointer text-fg-muted">Project knowledge</summary>

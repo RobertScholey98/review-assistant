@@ -1,4 +1,18 @@
 import type { ItemId, ItemListing } from "../../core/types";
+import type { ContentsGroup } from "../contents";
+
+/** The route keeps the last item's id to support returning from a checkpoint. */
+export function guideSelection(groups: readonly ContentsGroup[], current: ItemId | null, checkpoint: boolean) {
+  const group = current === null ? undefined : groups.find(group => group.items.some(item => item.id === current));
+  const label = group?.kind === "chapter" ? "Chapter" : "Group";
+  return {
+    currentGroup: group?.key,
+    activeItem: checkpoint ? null : current,
+    checkpointLabel: checkpoint && group
+      ? (group.n === null ? "Checkpoint" : `${label} ${group.n} checkpoint`)
+      : null,
+  };
+}
 
 /** Reading marks record opens in this workspace. Approval and parking can coexist. */
 export function guideProgress(items: readonly ItemListing[], seen: ReadonlySet<ItemId>, parked: ReadonlySet<ItemId>, current: ItemId | null) {

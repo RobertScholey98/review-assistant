@@ -122,6 +122,7 @@ function Hint({
   side,
   align,
   disabled,
+  hoverOnly,
   children,
 }: {
   name?: string
@@ -131,11 +132,19 @@ function Hint({
   /** Which edge of the control the hint lines up with: "end" keeps a hint at a bar's end from spilling past it. */
   align?: TooltipPrimitive.Positioner.Props["align"]
   disabled?: boolean
+  /** For a button whose keyboard shortcut dismisses its own popup. */
+  hoverOnly?: boolean
   children: ReactElement
 }) {
   const row = useContext(HintAnchor)
   return (
-    <Tooltip disabled={disabled} disableHoverablePopup={row !== null}>
+    <Tooltip
+      disabled={disabled}
+      disableHoverablePopup={row !== null}
+      onOpenChange={hoverOnly ? (open, event) => {
+        if (open && event.reason === "trigger-focus") event.cancel()
+      } : undefined}
+    >
       <TooltipTrigger render={children} />
       <TooltipContent side={side} align={align} anchor={row?.anchor} sideOffset={row === null ? undefined : rowOffset(row)} covers={row?.text}>
         {name !== undefined && (
@@ -175,7 +184,7 @@ function BlockedHint({
 } & { [attr: `data-${string}`]: unknown }) {
   return (
     <Hint name={name} label={label} side={side}>
-      <span tabIndex={0} className={className} {...data}>
+      <span tabIndex={0} className={cn("rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring", className)} {...data}>
         {children}
       </span>
     </Hint>

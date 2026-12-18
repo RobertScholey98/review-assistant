@@ -24,6 +24,7 @@ import { draftsOf, ENDED_TITLE, stranded } from "./diveDrafts";
 import { diveNews, diveSpot, diveSteps, diveTarget, diveTree, hasClock, missedLanding, nestedIn, phaseLine, quoteLine, quoteOf, turnNote, type DiveNode, type DiveTarget, type LandedDive, type OpenDive, type PhaseLine } from "./divePage";
 import { anchorOf, type Commenting, type SelectionAnchor } from "./chainPage";
 import { LearnContext, SourceLinks, useLearning } from "./learning/Learning";
+import { learnHint } from "./learning/model";
 import { NoteDialog } from "./feedback/Promotion";
 import { seenIn } from "./feedback/conversation";
 import { useSay } from "./hooks";
@@ -260,7 +261,16 @@ const keepSelection = { onPointerDown: (e: { preventDefault(): void }) => e.prev
  * Selection actions use the tooltip surface. Private reviews also offer a note.
  * They take no focus, so the selection stays painted while the user reaches for them.
  */
-function SelectionPill({ at, target, selected, onStart, onComment, onNote, onRate }: { onRate?: (vote: "up" | "down") => void; selected: Range | null; onNote?: () => void; at: Place & { readonly above: boolean }; target: DiveTarget; onStart: () => void; onComment: () => void }) {
+function SelectionPill({ at, target, selected, onStart, onComment, onNote, onRate, suggests }: {
+  onRate?: (vote: "up" | "down") => void;
+  selected: Range | null;
+  onNote?: () => void;
+  at: Place & { readonly above: boolean };
+  target: DiveTarget;
+  onStart: () => void;
+  onComment: () => void;
+  suggests?: boolean;
+}) {
   const { ref, left, maxWidth } = useLeft(at.x, EDGE);
   const [clear, setClear] = useState<{ left: number; top: number } | null>(null);
   useLayoutEffect(() => {
@@ -280,7 +290,9 @@ function SelectionPill({ at, target, selected, onStart, onComment, onNote, onRat
       {onNote ? (
         <TooltipLabel>
           <TooltipAction first tabIndex={-1} aria-keyshortcuts="C" {...keepSelection} onClick={onComment} data-pill-comment>Comment <Kbd tone="inverse">C</Kbd></TooltipAction>
-          <TooltipAction tabIndex={-1} aria-keyshortcuts="D" {...keepSelection} onClick={onStart} data-pill-dive>Learn <Kbd tone="inverse">D</Kbd></TooltipAction>
+          <Hint label={learnHint} disabled={!suggests} side={at.above ? "top" : "bottom"}>
+            <TooltipAction tabIndex={-1} aria-keyshortcuts="D" aria-description={suggests ? learnHint : undefined} {...keepSelection} onClick={onStart} data-pill-dive>Learn <Kbd tone="inverse">D</Kbd></TooltipAction>
+          </Hint>
           <TooltipAction tabIndex={-1} aria-keyshortcuts="Alt+N" {...keepSelection} onClick={onNote} data-pill-note>Note <Kbd tone="inverse">{noteShortcut}</Kbd></TooltipAction>
           {onRate && <>
             <TooltipAction aria-label="Helpful explanation" tabIndex={-1} {...keepSelection} onClick={() => onRate("up")} data-pill-up><ThumbsUp className="size-3.5" /></TooltipAction>
@@ -1441,7 +1453,8 @@ export function DiveLayer({
   useEffect(() => {
     if (picked === null || offered.current) return;
     offered.current = true;
-    say(tools ? "Press C to comment, D to learn, or " + noteSpeech + " for a private note." : "Learn and Comment are available. Press D or C.");
+    const learn = review.privateRuntime ? "D to start a read-only session for suggested questions" : "D to learn";
+    say(tools ? `Press C to comment, ${learn}, or ${noteSpeech} for a private note.` : "Learn and Comment are available. Press D or C.");
   }, [picked]);
   // The painted selection goes with the page.
   useEffect(() => () => paint("dive", null), []);
@@ -1483,7 +1496,7 @@ export function DiveLayer({
       {reaction && !settled && <Feedback api={api} review={review} item={item} reaction={reaction} close={() => react(undefined)}
         onSave={() => showNotice({title:"Saved in Reading settings", detail:"", tone:"info", ms:2500})} />}
       {note && !settled && <NoteDialog about={note} host={{ api, review, tell, refresh, showNotice }} close={() => setNote(undefined)} />}
-      {picked !== null && !settled && where(<SelectionPill onRate={review.privateRuntime && !picked.surface ? vote => {
+      {picked !== null && !settled && where(<SelectionPill suggests={review.privateRuntime} onRate={review.privateRuntime && !picked.surface ? vote => {
         react({ vote, quote:picked.quote });
         document.getSelection()?.removeAllRanges();
         setPicked(null);

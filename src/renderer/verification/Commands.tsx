@@ -1,4 +1,4 @@
-import { ArrowRight, Check, CircleAlert, CircleDashed, CircleX, Play, RefreshCw, RotateCw, Square, Terminal } from "lucide-react";
+import { ArrowRight, Check, CircleAlert, CircleDashed, CircleX, LockKeyhole, Play, RefreshCw, RotateCw, Square, Terminal } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -7,10 +7,11 @@ import { Spinner } from "@/components/ui/spinner";
 import type { Blocker, RunPlan, ServiceView, VerificationAction, VerificationView } from "../../core/verification/types";
 import { staleWords } from "../../core/verification/readiness";
 import { localTimestamp } from "../time";
-import { failureLine } from "./diagnostic";
+import { failureLine, failureOffset, testReport } from "./diagnostic";
 import { Commit } from "./Revision";
 import { RouteChecks } from "./RouteLink";
 import { nextBlockedSuite, outcomeLabel, selectedTest, staleReasons, testLabel, testReasons } from "./status";
+import "./output.css";
 
 type Execute = (action: VerificationAction) => void;
 
@@ -20,14 +21,7 @@ function Command({ plan }: { plan: RunPlan }) {
       {plan.source.kind === "manifest" && plan.source.state !== "committed" && (
         <div role="alert" className="text-warning">The script in package.json is {plan.source.state}. This runs your local copy.</div>
       )}
-      <ol className="grid gap-1.5 rounded-md bg-canvas px-3 py-2">
-        {plan.steps.map((s) => (
-          <li className="grid min-w-0 gap-0.5" key={s.name}>
-            <span className="text-xs text-fg-muted wrap-anywhere">{s.name}</span>
-            <span className="font-mono text-sm whitespace-pre-wrap wrap-anywhere">{s.command}</span>
-          </li>
-        ))}
-      </ol>
+      <Steps steps={plan.steps} />
       <details className="text-xs text-fg-muted">
         <summary className="cursor-pointer focus-visible:outline-2 focus-visible:outline-ring">Folder and environment</summary>
         <div className="mt-2 grid gap-1">
@@ -41,28 +35,57 @@ function Command({ plan }: { plan: RunPlan }) {
   );
 }
 
-function Log({ text, active, diagnostic }: { text: string; active: boolean; diagnostic?: string }) {
+function Steps({ steps }: Pick<RunPlan, "steps">) {
+  return (
+    <ol className="grid gap-1.5 rounded-md bg-canvas px-3 py-2">
+      {steps.map((s) => (
+        <li className="grid min-w-0 gap-0.5" key={s.name}>
+          <span className="text-xs text-fg-muted wrap-anywhere">{s.name}</span>
+          <span className="font-mono text-sm whitespace-pre-wrap wrap-anywhere select-text">{s.command}</span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function Log({ text, active, diagnostic, steps, plan, report }: {
+  text: string; active: boolean; diagnostic?: string; steps?: RunPlan["steps"]; plan?: RunPlan; report?: string;
+}) {
   const scroll = useRef<HTMLPreElement>(null);
   const follow = useRef(true);
   const line = useRef<HTMLSpanElement>(null);
-  const at = diagnostic ? text.indexOf(diagnostic) : -1;
+  const at = text && diagnostic ? failureOffset(text, diagnostic) : -1;
+  const different = steps && (steps.length !== plan?.steps.length ||
+    steps.some((s, i) => s.command !== plan.steps[i]?.command || s.name !== plan.steps[i]?.name));
+  const [open, setOpen] = useState(false);
   useLayoutEffect(() => {
     const log = scroll.current;
-    if (!follow.current || !log) return;
-    log.scrollTop = line.current ? line.current.offsetTop - log.clientHeight / 4 : log.scrollHeight;
-  }, [text, diagnostic]);
-  if (!text?.trim()) return active
+    if (!open || !follow.current || !log) return;
+    const height = parseFloat(getComputedStyle(log).lineHeight);
+    log.scrollTop = line.current ? Math.round(line.current.offsetTop / height) * height : log.scrollHeight;
+  }, [open, text, diagnostic]);
+  if (!text?.trim() && !different) return active
     ? <p data-run-log className="flex items-center gap-2 text-xs text-fg-muted"><Terminal aria-hidden className="size-3.5" />No command output.</p>
     : null;
   return (
-    <section className="grid min-w-0 gap-2">
-      <h3 className="flex items-center gap-1.5 font-medium"><Terminal aria-hidden className="size-3.5 text-fg-muted" />Output</h3>
-      <pre className="relative max-h-picker overflow-auto rounded-md bg-app p-3 font-mono text-xs/relaxed whitespace-pre-wrap wrap-anywhere focus-visible:outline-2 focus-visible:outline-ring"
-        data-run-log tabIndex={0} ref={scroll} aria-label="Command output"
-        onScroll={({ currentTarget }) => { follow.current = currentTarget.scrollTop + currentTarget.clientHeight >= currentTarget.scrollHeight - 12; }}>
-        {diagnostic && at >= 0 ? <>{text.slice(0, at)}<span ref={line} className="text-danger">{diagnostic}</span>{text.slice(at + diagnostic.length)}</> : text}
-      </pre>
-    </section>
+    <details className="min-w-0 border-t border-border pt-2" onToggle={({ currentTarget }) => {
+      setOpen(currentTarget.open);
+      if (currentTarget.open) currentTarget.scrollIntoView({ block: "nearest" });
+    }}>
+      <summary className="cursor-pointer py-1 font-medium">
+        <Terminal aria-hidden className="mr-1.5 inline size-3.5 text-fg-muted" />
+        {different ? "Previous command and output" : "Output"}
+        {report && <span className="ml-2 text-xs font-normal text-fg-muted tabular-nums">{report}</span>}
+      </summary>
+      {different && <Steps steps={steps} />}
+      <div className="mt-2 rounded-md bg-app p-3">
+        <pre className="relative overflow-auto font-mono text-xs/relaxed whitespace-pre-wrap wrap-anywhere focus-visible:outline-2 focus-visible:outline-ring"
+          data-run-log tabIndex={0} ref={scroll} aria-label="Command output"
+          onScroll={({ currentTarget }) => { follow.current = currentTarget.scrollTop + currentTarget.clientHeight >= currentTarget.scrollHeight - 12; }}>
+          {diagnostic && at >= 0 ? <>{text.slice(0, at)}<span ref={line} className="text-danger">{diagnostic}</span>{text.slice(at + diagnostic.length)}</> : text || "No command output."}
+        </pre>
+      </div>
+    </details>
   );
 }
 
@@ -146,7 +169,8 @@ export function TestCommands({ data, busy, execute, selected, fromBlocker, selec
             const previous = t.failure && (t.failure.run !== t.run?.id || (label !== "Failed" && label !== "Timed out"));
             return (
               <li key={t.plan} className="flex min-h-8 min-w-0 items-center gap-3 pl-3" data-current={t === test || undefined}>
-                <Checkbox checked={t.required} data-require-tests={t.plan} aria-label={"Require " + t.plan + (primary ? " (project default)" : "")}
+                <Checkbox checked={t.required} data-require-tests={t.plan} className="data-disabled:opacity-50 data-disabled:cursor-not-allowed"
+                  aria-label={"Require " + t.plan + (primary ? " (project default)" : "")}
                   disabled={!canChoose || primary || !t.offered}
                   onCheckedChange={(required) => {
                     select(t.plan);
@@ -181,7 +205,7 @@ export function TestCommands({ data, busy, execute, selected, fromBlocker, selec
             {!running && <time className="ml-auto text-xs text-fg-muted tabular-nums" dateTime={run.finishedAt ?? run.startedAt}>{localTimestamp(run.finishedAt ?? run.startedAt)}</time>}
           </>}
         </div>
-        {diagnostic && <p data-test-diagnostic className="line-clamp-2 border-l-2 border-danger pl-3 font-mono text-sm wrap-anywhere">{diagnostic}</p>}
+        {diagnostic && <p data-test-diagnostic className="line-clamp-3 border-l-2 border-danger pl-3 font-mono text-sm wrap-anywhere">{diagnostic}</p>}
         {another && <p className="text-fg-muted wrap-anywhere">Wait for {another.plan} to finish or select it to stop the run.</p>}
         {!!stale.length && run && !unknown && <p className="text-warning">
           This run used {staleWords(stale)}. {plan?.token && !running && "Rerun on the reviewed commit."}
@@ -214,13 +238,14 @@ export function TestCommands({ data, busy, execute, selected, fromBlocker, selec
               select(test.plan);
               execute({ kind: "run_tests", plan: plan.id, token: plan.token });
             }}>
-              <Play aria-hidden />{run ? "Rerun tests" : "Run tests"}
+              {held || another || !plan.token ? <LockKeyhole aria-hidden /> : <Play aria-hidden />}{run ? "Rerun tests" : "Run tests"}
             </Button>
           )}
           {continueToFinish && <Button variant="accent" onClick={finish}>Continue to Finish <ArrowRight aria-hidden /></Button>}
         </div>
       </section>
-      {run && <Log key={run.id} text={run.log} active={running} diagnostic={diagnostic} />}
+      {run && <Log key={run.id} text={run.log} active={running} diagnostic={diagnostic} steps={run.steps} plan={plan}
+        report={!running && run.log ? testReport(run.log) : undefined} />}
     </>
   );
 }
@@ -233,7 +258,11 @@ function ServiceHealth({ service }: { service: ServiceView }) {
       {problems.filter((p) => p.code !== "route" && !(p.code === "failed" && state.kind === "failed")).map((p) => (
         <p key={p.code} data-service-problem={p.code} role="status" className="text-warning wrap-anywhere">{p.message}</p>
       ))}
-      {cause && !problems.some((p) => state.kind === "starting" && p.code === "failed" && p.message.includes(cause)) && <p className="wrap-anywhere" data-service-cause><strong>First error</strong> <span className="font-mono">{cause}</span></p>}
+      {cause && !problems.some((p) => state.kind === "starting" && p.code === "failed" && p.message.includes(cause)) &&
+        <div className="grid gap-1 border-l-2 border-danger pl-3 wrap-anywhere" data-service-cause>
+          <h4 className="text-xs font-medium text-fg-muted">First error</h4>
+          <p className="font-mono">{cause}</p>
+        </div>}
       {earlier && <div className="grid gap-1 border-l-2 border-warning pl-3 text-sm wrap-anywhere" data-earlier-failure>
         <h4 className="flex flex-wrap items-center gap-1.5 font-medium">Earlier failure <Commit head={earlier.head} label="Earlier failure commit" />
           <time className="text-xs text-fg-muted" dateTime={earlier.at}>{localTimestamp(earlier.at)}</time>
@@ -296,7 +325,8 @@ export function ServiceCommands({ data, busy, execute, route }: CommandProps & {
         <p role="status" className="text-warning">Application out of date. It started on {staleWords(service.stale)}. Restart to check this revision.</p>}
       {service && state?.kind === "ready" && !data.checkout.reason && <RouteChecks key={service.run} service={service} busy={busy} execute={execute}
         route={route ?? (state.printed?.slice(state.origin.length) || "/")} />}
-      {service && <Log key={"log/" + service.run} text={service.log} active={!!active} />}
+      {service && <Log key={"log/" + service.run} text={service.log} active={!!active} diagnostic={service.cause ?? undefined}
+        steps={service.steps} plan={plan} />}
     </>
   );
 }

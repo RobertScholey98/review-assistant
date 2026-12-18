@@ -1,10 +1,10 @@
-import { ArrowRight, FileCode2 } from "lucide-react";
+import { ArrowRight, ArrowUpRight, FileCode2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import type { ChainN, ItemCheck, ItemId, ReviewView } from "../core/types";
 import { plainProse } from "../core/voice";
-import { approvalScope } from "./document/coverage";
+import { approvalLabel } from "./document/coverage";
 
 type Pending = { id: ItemId; title: string; check?: ItemCheck };
 
@@ -44,7 +44,7 @@ export function useDecisionCheck(view: ReviewView | null) {
   }, [view]);
   const present = pending && view?.items.find((item) => item.id === pending.id);
   return { pending, answer, checkItem, blocked: pending ? blockers(view, pending.id) : [],
-    scope: view && present ? approvalScope(view, present) : null,
+    scope: view && present ? approvalLabel(view, present).label : null,
     current: !!pending?.check && present?.reviewCheck?.token === pending.check.token };
 }
 
@@ -111,23 +111,27 @@ export function DecisionCheck({ pending, current, answer, inspect, blocked, conv
           )}
           {current && (changed || outdated) && files.length > 0 && (
             <div className="grid min-w-0 gap-1">
-              <p className="text-xs text-fg-muted">Current files at <code>{tip.slice(0, 8)}</code></p>
+              <p className="text-xs text-fg-muted">Current files</p>
               {files.map((path) => (
                 <Button key={path} variant="ghost" size="choice" onClick={() => open(path)} data-check-file={path}>
                   <FileCode2 aria-hidden /><span className="min-w-0 flex-1 font-mono wrap-anywhere">{path}</span>
+                  <ArrowUpRight aria-hidden className="text-accent" />
                 </Button>
               ))}
             </div>
           )}
-          {current && <p className="text-xs text-fg-muted">
-            <span className="block font-medium text-fg">Item approval at <code>{tip.slice(0, 8)}</code> · {scope}</span>
-            {questions.length > 0 && "Approving accepts the approach for the questions above. "}
-            Other changes need a separate file or block decision.
-          </p>}
         </DialogBody>
         <DialogFooter>
-          <Button variant="outline" onClick={() => open()} data-inspect-item>Review item</Button>
-          {current && <Button onClick={() => answer(check.token)} data-confirm-approval>Approve item</Button>}
+          {current && <div className="mb-2 grid w-full gap-1 text-xs text-fg-muted">
+            <p className="flex flex-wrap items-baseline justify-between gap-x-2">
+              <span className="text-sm font-medium text-fg">{scope}</span>
+              <span>Approval at <code>{tip.slice(0, 8)}</code></span>
+            </p>
+            {questions.length > 0 && <p>Approving accepts the approach for the questions above.</p>}
+            <p>Changes outside this scope need a separate file or block decision.</p>
+          </div>}
+          <Button variant="accent" onClick={() => open()} data-inspect-item>Review item</Button>
+          {current && <Button variant="outline" onClick={() => answer(check.token)} data-confirm-approval>Approve item</Button>}
         </DialogFooter>
       </DialogContent>
     </Dialog>

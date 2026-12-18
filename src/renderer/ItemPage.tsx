@@ -626,7 +626,7 @@ export function ItemPage({
               </section>
             )}
 
-            <StoryBlocks wording={wording.story} key={item.revision.n} host={host} links={links} />
+            <StoryBlocks wording={wording.story} key={item.revision.n} host={host} links={links} memory={memory} />
             {questionFirst && questions}
             <div className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2 empty:hidden">
               <Explainers key={item.id} review={review} item={item.id} memory={memory} onItem={onItem}

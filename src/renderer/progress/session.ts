@@ -52,6 +52,20 @@ export function sessionStatus(session: Summary) {
   return status.replaceAll("_", " ");
 }
 
+/** Activity rows need the last outcome and how to check it. Keep the bridge's
+ * detailed connection status searchable even when the row has a shorter label. */
+export function sessionSummary(session: Summary) {
+  const { last } = session;
+  if (!last || pendingNow(session)) return sessionStatus(session);
+  if (last.connection === "offline") return last.state === "unconfirmed" ? "May still be running · Offline" : sessionStatus(session);
+  if (last.connection === "unread" || last.activity === "unsupported") {
+    if (last.state === "finished") return lastResult(last) + " · Saved result";
+    const state = last.state === "unconfirmed" ? "May still be running" : lastResult(last);
+    return state + (last.activity === "unsupported" ? " · Check provider" : " · Open to check");
+  }
+  return sessionStatus(session);
+}
+
 /** The Activity response is the only source of controls. An asynchronous question can
  * still be answerable after its run ends. Never offer a request from a different run. */
 export function liveControls(data: SessionActivity | undefined, recorded: ReadonlySet<string>, stopped: string | null) {

@@ -1,4 +1,4 @@
-import type { Excerpt, FileChange, FileCoverage, FileDiff, ChangeAnnotation, WorkspaceMark } from "../../core/types";
+import type { Excerpt, FileChange, FileCoverage, FileDiff, ChangeAnnotation, ItemListing, WorkspaceMark } from "../../core/types";
 import { blockCaptions, changeBlocks, DIFF_CAP, diffRows } from "../diff";
 
 export type Layout = "file" | "unified" | "split";
@@ -9,6 +9,22 @@ export type InspectionDiff = FileDiff & {
   readonly metadata?: readonly string[];
   readonly plain?: { readonly text: string; readonly revision: string };
 };
+
+/** Only for the same comparison and unchanged item text. Keep open annotations
+ * mounted while fetching decisions, without carrying over permission to approve. */
+export function recheckingDiff(
+  diff: InspectionDiff,
+  tip: string | undefined,
+  fingerprint: string | undefined,
+  items: readonly Pick<ItemListing, "id" | "approval">[],
+): InspectionDiff | null {
+  if (!tip || !fingerprint || diff.revision !== tip || diff.fingerprint !== fingerprint) return null;
+  const approved = new Set(items.filter(i => i.approval.state === "approved").map(i => i.id));
+  return {
+    ...diff,
+    annotations: diff.annotations?.map(link => ({ ...link, approved: approved.has(link.item), decisionToken: "" })),
+  };
+}
 
 /** Thread and historical diffs can carry only the file change, without review coverage. */
 export function metadataFor(

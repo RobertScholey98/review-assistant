@@ -1,5 +1,5 @@
 import { ArrowRight, Bookmark, Eye, StickyNote, Folders, ChevronRight, LayoutDashboard, MessagesSquare, RefreshCw, TriangleAlert } from "lucide-react";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { cn } from "cn";
 import { arrowFocus } from "./arrowFocus";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -26,7 +26,7 @@ import { changeVisits, nextVisit } from "./navigation/handback";
 import { statusFacts, type Target } from "./navigation/notifications";
 import { Meter } from "./Meter";
 import { GuideFind } from "./navigation/GuideFind";
-import { guideCautions, guideProgress, progressBands } from "./navigation/progress";
+import { guideCautions, guideProgress, guideSelection, progressBands } from "./navigation/progress";
 import { reasons } from "./feedback/reminders";
 import { syncRow } from "./chainPage";
 import { waitingCount, waitingItems, waitingWords } from "./commentsPage";
@@ -199,6 +199,7 @@ export function ReviewPanel({
   review,
   failed,
   current,
+  checkpoint = false,
   overview,
   comments,
   tab,
@@ -221,8 +222,9 @@ export function ReviewPanel({
   /** Null while the review loads. */
   review: ReviewView | null;
   failed: boolean;
-  /** The item on the page. */
+  /** At a checkpoint this item locates the chapter, but is no longer the selection. */
   current: ItemId | null;
+  checkpoint?: boolean;
   overview: boolean;
   /** True while the Comments page is on the page. */
   comments: boolean;
@@ -251,13 +253,14 @@ export function ReviewPanel({
   const order = useMemo(() => groups.flatMap(group => group.items), [groups]);
   const changes = useMemo(() => review?.privateRuntime ? changeVisits(statusFacts(review), order) : [], [review, order]);
   const [visited, setVisited] = useState<string>();
+  const { currentGroup, activeItem, checkpointLabel } = guideSelection(groups, current, checkpoint);
   const next = nextVisit(changes, order, current, visited);
-  const progress = useMemo(() => guideProgress(order, read, parked, current), [order, read, parked, current]);
+  const progress = useMemo(() => guideProgress(order, read, parked, activeItem), [order, read, parked, activeItem]);
   const bands = useMemo(() => progressBands(progress, groups), [progress, groups]);
   const cautions = useMemo(() => guideCautions(order, review?.guide?.attentionItems), [order, review?.guide?.attentionItems]);
   const noteCount = ready ? order.reduce((n, item) => n + (notes.has(item.id) ? noteSources.get(item.id)?.length || 1 : 0), 0) : 0;
   const mark = (step: (typeof progress.steps)[number]) =>
-    <span key={step.id} className="guide-step" data-current={step.id === current} data-progress-state={step.state} />;
+    <span key={step.id} className="guide-step" data-current={step.id === activeItem} data-progress-state={step.state} />;
   const marks = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const box = marks.current;
@@ -266,7 +269,7 @@ export function ReviewPanel({
     box.scrollTop = active ? Math.max(0, active.offsetTop - box.clientHeight / 2) : 0;
   }, [progress.columns, progress.position, progress.total]);
   const followed = followedPath(review?.path ?? null, inOrder) !== null;
-  const currentGroup = current === null ? null : (groups.find((group) => group.items.some((i) => i.id === current))?.key ?? null);
+  const position = progress.position ? `Item ${progress.position} of ${progress.total}` : `${progress.total} ${progress.total === 1 ? "item" : "items"}`;
   const replies = useMemo(() => (review === null ? new Set<ItemId>() : waitingItems(review)), [review]);
 
   // The one open group, or null with every group shut, as on the overview: there the list is the review's groups and
@@ -275,28 +278,47 @@ export function ReviewPanel({
   const previous = useRef(memory.fields.chapterItem);
   useLayoutEffect(() => {
     if (!review) return;
-    if (currentGroup && (previous.current !== current || open && !groups.some((g) => g.key === open))) {
+    if (currentGroup && (activeItem && previous.current !== activeItem || open && !groups.some((g) => g.key === open))) {
       setOpen(currentGroup);
       memory.patch({ chapter: currentGroup, chapterItem: current });
     } else memory.patch({ chapter: open, chapterItem: current });
-    previous.current = current;
-  }, [review, currentGroup, current, open, groups, memory]);
-  // The row of the item on the page stays in sight as J, K and Next unreviewed move it.
-  useEffect(() => {
-    if (current === null || tab !== "items" || !currentGroup || open !== currentGroup) return;
-    const frame = requestAnimationFrame(() => {
-      const panel = document.querySelector('[data-sidebar-panel="review"]');
-      const row = panel?.querySelector(`[data-item-row="${current}"]`);
-      if (!panel || !row) return;
+    previous.current = activeItem;
+  }, [review, currentGroup, current, activeItem, open, groups, memory]);
+  // A checkpoint belongs to the group, even when the last item remains the
+  // route anchor. Position the actual group start, not its sticky copy.
+  const panelRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    const group = panel?.querySelector("[data-current-group]")?.parentElement;
+    if (checkpoint && tab === "items" && panel && group) {
+      panel.scrollTop += group.getBoundingClientRect().top - panel.getBoundingClientRect().top;
+    }
+  }, [checkpoint, currentGroup, tab]);
+
+  useLayoutEffect(() => {
+    if (!activeItem || open !== currentGroup || tab !== "items") return;
+    const panel = panelRef.current;
+    const head = panel?.querySelector<HTMLElement>("[data-current-group]");
+    if (!panel || !head) return;
+    const row = panel.querySelector<HTMLElement>("[data-item-row][aria-current]");
+    if (!row) return;
+    const reveal = () => {
       const bounds = panel.getBoundingClientRect();
+      const top = bounds.top + head.offsetHeight;
+      const bottom = bounds.top + panel.clientHeight - (panel.querySelector("[data-comments-group]")?.clientHeight ?? 0);
       const item = row.getBoundingClientRect();
-      // Leave a neighbour visible after a long jump, without moving the list on every step.
-      const top = bounds.top + (panel.querySelector("[data-current-group]")?.clientHeight ?? 0);
-      const bottom = bounds.bottom - (panel.querySelector("[data-comments-group]")?.clientHeight ?? 0);
-      if (item.top < top || item.bottom > bottom) panel.scrollTop += (item.top + item.bottom - top - bottom) / 2;
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [current, currentGroup, tab, open]);
+      if (item.top >= top && item.bottom <= bottom) return;
+      // Start on a whole row and leave context above a jump when it fits.
+      const previous = row.parentElement?.previousElementSibling?.getBoundingClientRect();
+      const start = previous && item.bottom - previous.top <= bottom - top ? previous.top : item.top;
+      panel.scrollTop += Math.floor(start - top);
+    };
+    const sizes = new ResizeObserver(reveal);
+    sizes.observe(panel);
+    sizes.observe(head);
+    sizes.observe(row);
+    return () => sizes.disconnect();
+  }, [activeItem, currentGroup, tab, open]);
 
   return (
     <>
@@ -346,6 +368,7 @@ export function ReviewPanel({
         )}
       </div>
       <SidebarContent
+        ref={panelRef}
         className="motion-safe:animate-in motion-safe:duration-150 motion-safe:fade-in-0 motion-safe:slide-in-from-right-3"
         data-sidebar-panel="review"
         onKeyDown={(e) => arrowFocus(e, "[data-item-row], [data-tree-file], [data-file-item], [data-tree-dir], [data-chapter-label], [data-path-group-label], [data-comments-entry]")}
@@ -402,11 +425,14 @@ export function ReviewPanel({
                   const diving = firstDiveMark(all.map((i) => i.dive));
                   const replied = all.some((i) => replies.has(i.id));
                   const expanded = open === group.key;
+                  const atCheckpoint = checkpoint && currentGroup === group.key;
                   return (
                     <Collapsible key={group.key} open={expanded} onOpenChange={(next) => setOpen(next ? group.key : null)} render={<SidebarMenuItem {...hook(group)} />}>
                       {/* The open group's row stays at the top while its items scroll under it, so the group the user is in is always named. */}
                       <div data-current-group={currentGroup === group.key || undefined} className={cn(expanded && "sticky top-0 z-sticky bg-app")} {...hook(group, "-head")}>
-                        <SidebarMenuButton render={<CollapsibleTrigger />} {...hook(group, "-label")}>
+                        <SidebarMenuButton render={<CollapsibleTrigger />} isActive={atCheckpoint}
+                          aria-current={atCheckpoint ? "page" : undefined} {...hook(group, "-label")}>
+                          {atCheckpoint && <span className="sr-only">Reading checkpoint</span>}
                           <span className="min-w-4 shrink-0 text-right text-xs text-fg-muted tabular-nums">{group.n}</span>
                           <span className="line-clamp-2 min-w-0 font-medium wrap-anywhere" data-group-title>
                             {plainLabel(group.title)}
@@ -439,8 +465,8 @@ export function ReviewPanel({
                               <SidebarMenuSubButton
                                 render={<button type="button" />}
                                 size="tall"
-                                isActive={item.id === current}
-                                aria-current={item.id === current ? "true" : undefined}
+                                isActive={item.id === activeItem}
+                                aria-current={item.id === activeItem ? "true" : undefined}
                                 className="w-full"
                                 onClick={() => onItem(item.id)}
                                 data-item-row={item.id}
@@ -462,7 +488,7 @@ export function ReviewPanel({
                                     {reasons[reminders.get(item.id)!.reason]}
                                   </span>}
                                 </span>
-                                {parked.has(item.id) && <Bookmark aria-label="Parked" className="mt-0.5 size-3.5 shrink-0 text-warning" />}
+                                {parked.has(item.id) && <Bookmark aria-label="Parked" className="mt-0.5 size-3.5 shrink-0 text-fg-muted" />}
                                 {notes.has(item.id) && <StickyNote aria-label="Private note" className="size-3.5 shrink-0 text-fg-muted" />}
                                 {item.dive !== null && <DiveMark mark={item.dive} className="mt-0.5" />}
                                 {replies.has(item.id) && <ReplyMark className="mt-0.5" />}
@@ -490,7 +516,7 @@ export function ReviewPanel({
             </button>
           </Hint>}
           <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
-            <span className="font-medium">{progress.position ? `Item ${progress.position} of ${progress.total}` : `${progress.total} ${progress.total === 1 ? "item" : "items"}`}</span>
+            <span className="font-medium">{checkpointLabel ?? position}</span>
             {ready && <span className="text-fg-muted">{progress.seen} seen</span>}
           </div>
           <div ref={marks} className={progress.columns ? "guide-grid" : "flex h-3 items-center"} aria-hidden>
@@ -509,7 +535,7 @@ export function ReviewPanel({
             {ready && (progress.parked > 0 || noteCount > 0) && (
               <button type="button" data-guide-revisit className="ml-auto flex flex-wrap items-center gap-x-1 rounded-sm hover:text-fg hover:underline focus-visible:outline-2 focus-visible:outline-ring"
                 onClick={onRevisit} aria-haspopup="dialog">
-                {progress.parked > 0 && <span className="text-warning">{progress.parked} parked</span>}
+                {progress.parked > 0 && <span>{progress.parked} parked</span>}
                 {progress.parked > 0 && noteCount > 0 && <span aria-hidden>·</span>}
                 {noteCount > 0 && <span>{noteCount} {noteCount === 1 ? "note" : "notes"}</span>}
                 <ChevronRight aria-hidden className="size-3" />

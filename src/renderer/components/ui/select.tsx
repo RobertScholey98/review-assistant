@@ -86,11 +86,19 @@ function SelectContent({
         <SelectPrimitive.Popup
           data-slot="select-content"
           data-align-trigger={alignItemWithTrigger}
-          className={cn(overlaySurface(), "relative isolate max-h-(--available-height) w-(--anchor-width) max-w-(--available-width) min-w-menu overflow-x-hidden overflow-y-auto overscroll-contain scroll-py-1 data-[align-trigger=true]:animate-none", className)}
+          className={cn(
+            overlaySurface(),
+            "relative isolate overflow-hidden data-[align-trigger=true]:animate-none",
+            // Keep short labels together. Long paths wrap within a bounded menu.
+            "w-max min-w-[min(var(--available-width),max(var(--spacing-menu),var(--anchor-width)))] max-w-[min(var(--available-width),max(var(--spacing-popover-md),var(--anchor-width)))]",
+            className
+          )}
           {...props}
         >
           <SelectScrollUpButton />
-          <SelectPrimitive.List className="p-1">{children}</SelectPrimitive.List>
+          <SelectPrimitive.List className="max-h-(--available-height) overflow-x-hidden overflow-y-auto overscroll-contain scroll-py-6 p-1">
+            {children}
+          </SelectPrimitive.List>
           <SelectScrollDownButton />
         </SelectPrimitive.Popup>
       </SelectPrimitive.Positioner>

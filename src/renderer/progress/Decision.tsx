@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 
 /** The actionable part of Activity, before the sources and run history. */
-export const decisionSurface = "grid min-w-0 gap-2 rounded-lg border border-border-strong bg-canvas p-3 wrap-anywhere";
+export const decisionSurface = "grid min-w-0 gap-2 rounded-lg border border-border bg-canvas p-3 wrap-anywhere";
 
 export function DecisionHeading({ icon: Icon, children }: { icon: LucideIcon; children: ReactNode }) {
   return <span className="flex min-w-0 items-start gap-2 text-base font-semibold text-fg">

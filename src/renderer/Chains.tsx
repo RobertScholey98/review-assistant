@@ -3,7 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useId, useImperative
 import { Button } from "@/components/ui/button";
 import { SubmitKey } from "@/components/ui/kbd";
 import { Spinner } from "@/components/ui/spinner";
-import { OverlayPanel, PopoverFooter } from "@/components/ui/popover";
+import { OverlayPanel } from "@/components/ui/popover";
 import { Textarea } from "@/components/ui/textarea";
 import { Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
@@ -11,12 +11,13 @@ import { cn } from "cn";
 import { CHAIN_STATE_LABEL } from "../core/machines";
 import { type AddedSection, type ChainAnchor, type ChainEntry, type ChainN, type ChainView, type DisposableThread, type ItemId, type ItemView, type ReviewId, type ReviewView, type RoundN, type SectionId, type UserAction } from "../core/types";
 import { plainProse } from "../core/voice";
-import { CommentActions, useAccess } from "./feedback/Composer";
+import { CommentActions, composerField, composerSurface, useAccess } from "./feedback/Composer";
 import { DismissClarification } from "./feedback/Clarification";
 import { entryDetails } from "./feedback/evidence";
 import type { FixPreview } from "../core/decisions/fixTypes";
 import { fixForReply, matchesPreview, returnedWork } from "./navigation/handback";
 import { HistoryButton } from "./history/History";
+import { opinionKey } from "./feedback/opinion";
 import { ReplyQuestion } from "./document/ReplyQuestion";
 import { blockingComment, clarificationPair, converse, directFollowUp, outcome, privateProblem, seenIn, type CommentIntent } from "./feedback/conversation";
 import { FeedbackButton } from "./feedback/Promotion";
@@ -73,7 +74,7 @@ import { questionAnchor } from "./needsPage";
 import { useSay } from "./hooks";
 import { AnswerMarkdown } from "./feedback/AnswerReferences";
 import { failedTitle, NEWS_MS, type Notice } from "./notice";
-import { PageSection, Section } from "./page";
+import { PageSection, Prose, Section } from "./page";
 import { plainHeading } from "./sections";
 import { RetryButton } from "./Rounds";
 import { CHAIN_LOOK, ChainStateTag, Tag, TONE_TEXT } from "./status";
@@ -390,8 +391,9 @@ function WordsBox({
   const { label: discussLabel, hint: again } = discussButton(thread);
   // The one button a chain's empty box leaves on. A press that took the focus from the box would shrink it to one line
   // and move the button out from under the pointer before the click, so the focus stays in the box.
+  const buttonSize = conversation ? "body" : chips ? "default" : "xs";
   const discussing = (
-    <Button variant="ghost" size={conversation ? "body" : "default"} disabled={!can.discuss} onMouseDown={(e: MouseEvent) => e.preventDefault()} onClick={() => void send("discuss")} className="mr-auto" data-chain-discuss>
+    <Button variant="ghost" size={buttonSize} disabled={!can.discuss} onMouseDown={(e: MouseEvent) => e.preventDefault()} onClick={() => void send("discuss")} className="mr-auto" data-chain-discuss>
       {discussLabel}
     </Button>
   );
@@ -408,14 +410,14 @@ function WordsBox({
       {keyed(
         "ask",
         "Ask",
-        <Button variant="outline" size={conversation ? "body" : "default"} disabled={!can.ask} aria-keyshortcuts={CONFIRM.ask.keys} onClick={() => void send("ask")} data-chain-ask>
+        <Button variant="outline" size={buttonSize} disabled={!can.ask} aria-keyshortcuts={CONFIRM.ask.keys} onClick={() => void send("ask")} data-chain-ask>
           Ask
         </Button>,
       )}
       {keyed(
         "request",
         "Request change",
-        <Button size={conversation ? "body" : "default"} disabled={!can.request} aria-keyshortcuts={CONFIRM.request.keys} onClick={() => void send("request")} data-chain-confirm>
+        <Button variant="accent" size={buttonSize} disabled={!can.request} aria-keyshortcuts={CONFIRM.request.keys} onClick={() => void send("request")} data-chain-confirm>
           Request change
         </Button>,
       )}
@@ -434,7 +436,7 @@ function WordsBox({
         )}
         {pending?.reply && <blockquote id={line + "-clarification"} className={cn("max-h-shot overflow-auto border-l-2 border-warning pl-2 text-xs wrap-anywhere",
           !conversation && existing?.entries.at(-1)?.seq === pending.seq && "sr-only")} data-replying-to={pending.seq}>
-          Reply to clarification · {pending.reply.text}
+          Reply to clarification · <Prose text={pending.reply.text} />
         </blockquote>}
         <Textarea
           ref={hold}
@@ -453,16 +455,17 @@ function WordsBox({
           readOnly={sending}
           aria-busy={sending || undefined}
           aria-describedby={described}
-          className={cn("max-h-shot resize-none overflow-y-auto", sending && "text-fg-muted", grows && !privateMode && "min-h-0 not-placeholder-shown:min-h-16 focus:min-h-16", conversation && "border-0 bg-transparent px-1 py-1 md:text-base", privateMode ? "min-h-8 py-1" : conversation && "min-h-12")}
+          className={cn(composerField, "max-h-shot overflow-y-auto", sending && "text-fg-muted",
+            grows && !privateMode && "min-h-0 not-placeholder-shown:min-h-16 focus:min-h-16",
+            privateMode ? "min-h-8" : conversation && "min-h-12")}
           data-chain-words
         />
       </div>
       {privateMode ? (
         shown && <CommentActions shortcuts review={review} access={access} select={select} text={text} conversation={existing} sending={sending} send={send} id={line} />
-      ) : footer ? (
-        <PopoverFooter lead={discuss}>{buttons}</PopoverFooter>
       ) : (
-        <div className={cn("flex min-w-0 flex-wrap items-center justify-end gap-1.5", !shown && "hidden")} data-box-buttons>
+        <div className={cn("flex min-w-0 flex-wrap items-center justify-end gap-1.5", !shown && "hidden")}
+          data-slot={footer ? "popover-footer" : undefined} data-box-buttons>
           {hintLine !== null && (
             <p id={line} className="flex w-full min-w-0 items-center gap-1.5 text-xs text-fg-muted" {...(conversation ? { "data-comments-hint": "" } : { "data-box-hint": "" })}>
               {sending && <Spinner aria-hidden className="size-3.5 shrink-0" />}
@@ -470,15 +473,15 @@ function WordsBox({
             </p>
           )}
           {discuss}
-          {buttons}
+          <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">{buttons}</div>
         </div>
       )}
     </>
   );
-  if (!reveal) return body;
+  if (!reveal) return conversation ? body : <div className={composerSurface}>{body}</div>;
   return (
     <div
-      className="grid min-w-0 gap-2"
+      className={composerSurface}
       onFocus={() => setInside(true)}
       onBlur={(e) => {
         if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) setInside(false);
@@ -541,7 +544,7 @@ function CommentBox({ open, onConfirm, onTuck }: { open: Box; onConfirm: (text: 
       </div>
       {open.about.kind === "diff" && <FromDiff spot={open.about.diff} />}
       <p id={quote} className="line-clamp-2 min-w-0 border-l-2 border-accent pl-2 text-xs text-fg-muted wrap-anywhere" data-chain-quote>
-        {open.about.quote}
+        {open.about.kind === "diff" ? open.about.quote : <Prose text={open.about.quote} />}
       </p>
       <WordsBox draft={open.about} confirm={onConfirm} label="Your comment" placeholder="Ask about it, or say what should change" footer boxRef={box} />
     </OverlayPanel>
@@ -575,10 +578,14 @@ function ChainHead({ chain, heading, children, onReply }: { chain: ChainView; he
   if (chains === null) return null;
   const privateMode = chains.host.review.privateRuntime || chains.host.review.ownership === "peer";
   const pending = privateMode && clarificationPair(chain);
-  const canAccept = fixForReply(chains.host.review, chain, chains.returned.get(chain.n));
+  const work = chains.returned.get(chain.n);
+  const canAccept = fixForReply(chains.host.review, chain, work);
+  // Group the decision with Reply when the footer belongs to this exact fix.
+  // A later side question must leave the decision with the writer's original entry.
+  const fixHere = canAccept && aboutWhole(chain.anchor) && work?.request.replySeq === chain.entries.at(-1)?.seq;
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-      {privateMode ? <PrivateStatus chain={chain} /> : <ChainStateTag state={chain.state} />}
+      {fixHere ? <FixDecision chains={chains} chain={chain} /> : privateMode ? <PrivateStatus chain={chain} /> : <ChainStateTag state={chain.state} />}
       {heading}
       {!chains.settled && pending && <>
         <Button size="xs" variant="accent" data-chain-reply data-clarification-reply={pending.seq}
@@ -593,9 +600,11 @@ function ChainHead({ chain, heading, children, onReply }: { chain: ChainView; he
           }}>Reply</Button>
         <DismissClarification key={pending.seq} chain={chain} resolve={() => chains.approve(chain.n)} />
       </>}
+      {fixHere && children}
       {!chains.settled && !pending && chain.state !== "approved" && (
         <Button
           size="xs"
+          variant={privateMode ? "ghost" : "outline"}
           disabled={approving}
           aria-label={canAccept ? "Resolve only this conversation without accepting the fix" : `${privateMode ? "Resolve" : "Approve"} ${chainName(chain)}`}
           onClick={(e) => {
@@ -609,7 +618,7 @@ function ChainHead({ chain, heading, children, onReply }: { chain: ChainView; he
           {canAccept ? "Resolve only" : privateMode ? "Resolve" : "Approve"}
         </Button>
       )}
-      {children}
+      {fixHere ? <PrivateStatus chain={chain} compact /> : children}
     </div>
   );
 }
@@ -785,7 +794,7 @@ function FixDecision({ chains, chain }: { chains: Chains; chain: ChainView }) {
     setBusy(false);
   };
   return <div className="grid min-w-0 max-w-full gap-1.5 text-sm wrap-anywhere" data-fix-decision={chain.n}>
-    {!current && <Button type="button" size="xs" variant="outline" data-preview-fix disabled={busy}
+    {!current && <Button type="button" size="xs" variant="accent" data-preview-fix disabled={busy}
       className="justify-self-start" onClick={() => void inspect()}>{busy ? "Checking…" : "Review fix"}</Button>}
     {error && <p role="alert" className="text-danger">{error}</p>}
     {preview && !current && <p role="status" className="text-warning">The comparison changed. Check the latest fix before accepting.</p>}
@@ -827,7 +836,7 @@ function FixDecision({ chains, chain }: { chains: Chains; chain: ChainView }) {
  * names who, the kind of words the user wrote, an author's round, and the time. A screen reader hears who wrote it and
  * when, not which side it sits on. `answers` is the entry of its chain it follows, named in one line at the bubble's top,
  * and `quote` what the chain quotes, inside its first bubble. An agent's reply is drawn from the Markdown subset, and the
- * user's words stay plain.
+ * user's words support inline code.
  */
 function Entry({ chain, entry, note = null, answers = null, quote = null, round = null }: { chain: ChainView; entry: ChainEntry; note?: string | null; answers?: ChainEntry | null; quote?: ReactNode; round?: RoundN | null }) {
   const chains = useContext(ChainContext);
@@ -838,6 +847,7 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
   const direct = answers === null ? details?.direct : undefined;
   const questions = direct ? [] : details?.targets ?? [];
   const name = details?.label ?? entryName(entry);
+  const identity = chains && opinionKey(chains.host.review.review.id, chain.n, entry.seq, entry.at);
   const tag = privateMode ? null : entryTag(entry);
   const clock = clockOf(entry.at);
   return (
@@ -863,8 +873,8 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
           </div>
           {details?.session && <ReplySession session={details.session} />}
           {direct && <DirectQuestion chain={chain.n} question={direct} />}
-          {chains && chains.host.review.privateRuntime && !chains.settled && entry.kind === "reply" && (
-            <ReplyQuestion api={chains.host.api} review={chains.host.review} chain={chain.n} entry={entry.seq}
+          {chains && identity && chains.host.review.privateRuntime && !chains.settled && entry.kind === "reply" && (
+            <ReplyQuestion key={identity} identity={identity} api={chains.host.api} review={chains.host.review} chain={chain.n} entry={entry.seq}
               label={name} quote={details?.text ?? entry.text} refresh={chains.host.refresh} />
           )}
         </div>
@@ -876,7 +886,7 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
                 target?.focus({ preventScroll: true });
                 target?.scrollIntoView({ block: "center" });
               }}>
-              <Reply aria-hidden className="size-3 shrink-0" /><span className="line-clamp-2 wrap-anywhere">{question.text}</span>
+              <Reply aria-hidden className="size-3 shrink-0" /><span className="line-clamp-2 wrap-anywhere"><Prose text={question.text} /></span>
             </button>
           ))}
           {answers !== null && !(entry.kind === "reply" && privateMode) && (
@@ -893,14 +903,15 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
             </div>
           ) : (
             <p className="whitespace-pre-line wrap-anywhere" data-chain-text>
-              {entry.text}
+              <Prose text={entry.text} />
             </p>
           )}
         </div>
         {chains && privateMode && entry.kind === "reply" && (
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1">
             <ReplyEvidence review={chains.host.review} chain={chain} entry={entry} api={chains.host.api} refresh={chains.host.refresh} />
-            {entry.by.kind === "author" && chains.returned.get(chain.n)?.request.replySeq === entry.seq &&
+            {entry.by.kind === "author" && (!aboutWhole(chain.anchor) || entry.seq !== chain.entries.at(-1)?.seq) &&
+              chains.returned.get(chain.n)?.request.replySeq === entry.seq &&
               <FixDecision chains={chains} chain={chain} />}
           </div>
         )}
@@ -921,7 +932,7 @@ function ChainQuote({ anchor, excerpt }: { anchor: ChainAnchor; excerpt?: string
       {anchor.kind === "diff" && <FromDiff spot={anchor.diff} />}
       {anchor.kind === "section" && anchor.section === "needs" && <p className="text-xs font-semibold text-fg-muted">The agent's question</p>}
       <blockquote className="min-w-0 whitespace-pre-wrap text-fg-muted wrap-anywhere" data-chain-quote>
-        {excerpt ?? anchor.quote}
+        {anchor.kind === "diff" ? excerpt ?? anchor.quote : <Prose text={excerpt ?? anchor.quote} />}
       </blockquote>
     </div>
   );
@@ -943,10 +954,10 @@ function ChainWords({ chain }: { chain: ChainView }) {
   );
 }
 
-function PrivateStatus({ chain }: { chain: ChainView }) {
+function PrivateStatus({ chain, compact }: { chain: ChainView; compact?: boolean }) {
   return (
     <div className="mr-auto flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs text-fg-muted">
-      <span className={chain.ask?.clarification ? "font-semibold text-warning" : "font-medium text-fg"} data-message-outcome>{outcome(chain)}</span>
+      <span className={compact ? "sr-only" : chain.ask?.clarification ? "font-semibold text-warning" : "font-medium text-fg"} data-message-outcome>{outcome(chain)}</span>
       <OriginLabel origin={chain.origin} />
     </div>
   );
@@ -1126,7 +1137,7 @@ function ChainFoot({ chain, mine, replying, onReply }: { chain: ChainView; mine:
     <>
       <div className={cn("grid min-w-0 gap-1.5", mine ? "justify-items-end" : "justify-items-start pl-10")}>
         {!replying && pending?.reply && chain.entries.at(-1)?.seq !== pending.seq && (
-          <blockquote className="line-clamp-3 border-l-2 border-warning pl-2 text-sm wrap-anywhere">Clarification · {pending.reply.text}</blockquote>
+          <blockquote className="line-clamp-3 border-l-2 border-warning pl-2 text-sm wrap-anywhere">Clarification · <Prose text={pending.reply.text} /></blockquote>
         )}
         <ChainHead chain={chain} heading={<h3 className="sr-only">{chainName(chain)}</h3>} onReply={onReply ?? undefined}>
           {onReply !== null && !chain.ask?.clarification && (
@@ -1309,7 +1320,7 @@ function WholeComments({ about, chains: all, shown, goneDives = [] }: { about: E
       {!chains.settled && (
         <div
           ref={onC}
-          className="grid min-w-0 gap-1.5 rounded-lg bg-card px-3 py-2 ring-1 ring-border-strong focus-within:ring-2 focus-within:ring-ring"
+          className={composerSurface}
           onKeyDown={replying === null ? undefined : onEscape(() => point(null, "keep"))}
           data-comments-new
           data-comments-to={replying?.n}
@@ -1317,7 +1328,7 @@ function WholeComments({ about, chains: all, shown, goneDives = [] }: { about: E
           {replying !== null && (
             <div className="flex min-w-0 items-center gap-1.5 text-xs text-fg-muted" data-comments-replying={replying.n}>
               <Reply aria-hidden className="size-3 shrink-0" />
-              <Truncate className="flex-1">{`Replying to your comment: ${quoteLine(original?.text ?? "")}`}</Truncate>
+              <Truncate className="flex-1">{`Replying to your comment: ${quoteLine(plainProse(original?.text ?? ""))}`}</Truncate>
               <Hint label="Stop replying" shortcut="Esc" side="top" align="end">
                 <Button variant="ghost" size="icon-xs" aria-label="Stop replying" onClick={() => point(null, "keep")}>
                   <X aria-hidden />

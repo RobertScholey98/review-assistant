@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ArrowRight, RefreshCw } from "lucide-react";
+import { ArrowLeft, ArrowRight, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { Tabs } from "@/components/ui/tabs";
@@ -15,7 +15,7 @@ import { Activity } from "./Activity";
 import type { StatusProps, Tab } from "../ReviewStatus";
 
 export default function ReviewProgress({ review, checkpoint, next, onClose, onItem, onFile, onComments, onOverview,
-  api, initialTab, initialTarget, onRefresh, onVerify, onChain, onLearn, onChangeAgent, noteHost, onOrigin, revisit }: StatusProps) {
+  api, initialTab, initialTarget, onRefresh, onVerify, onReturnToTests, onChain, onLearn, onChangeAgent, noteHost, onOrigin, revisit }: StatusProps) {
   const [tab, setTab] = useState<Tab>(initialTab ?? "status");
   const [target, setTarget] = useState<Target | undefined>(initialTarget);
   const [turn, reload] = useState(0);
@@ -104,8 +104,10 @@ export default function ReviewProgress({ review, checkpoint, next, onClose, onIt
             <span className={verify && !checkpoint ? "@max-sm:hidden" : undefined}><Button variant="ghost" onClick={onClose}>Resume reading</Button></span>
             {checkpoint && first
               ? <Button variant="accent" onClick={() => p.item(first.id)}>{chapter ? "Begin chapter" : "Continue"} <ArrowRight aria-hidden /></Button>
-              : <Button variant="outline" onClick={() => visit(onOverview)}>Overview</Button>}
-            {!checkpoint && verify && <Button onClick={() => verify("finish")}>Check readiness</Button>}
+              : <Button variant={onReturnToTests ? "ghost" : "outline"} onClick={() => visit(onOverview)}>Overview</Button>}
+            {onReturnToTests
+              ? <Button onClick={() => visit(onReturnToTests)} data-return-tests><ArrowLeft aria-hidden />Back to Tests</Button>
+              : !checkpoint && verify && <Button onClick={() => verify("finish")}>Check readiness</Button>}
           </div>
         </DialogFooter>
       </DialogContent>

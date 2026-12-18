@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
-import { CircleAlert, ListChecks, RefreshCw } from "lucide-react";
+import { CircleAlert, ListChecks, LockKeyhole, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
@@ -10,7 +10,6 @@ import type { ReviewView } from "../../core/types";
 import type { Blocker, Completion, VerificationAction } from "../../core/verification/types";
 import type { Api } from "../api";
 import { Commit } from "./Revision";
-import { backShortcut } from "../navigation/keys";
 import { ServiceCommands, TestCommands } from "./Commands";
 import { Finish } from "./Finish";
 import { ReadingContext } from "../readingState";
@@ -46,7 +45,7 @@ export function VerifyTrigger({ review, onOpen }: { review: ReviewView; onOpen: 
 type Action = VerificationAction | { kind: "finish"; token: string } | { kind: "suggest"; token: string };
 type VerifyProps = {
   review: ReviewView; api: Api; initial: RunTab; route?: string; onClose: () => void;
-  onVisit: (blocker: Blocker) => void; onRefresh: () => void;
+  onVisit: (blocker: Blocker, returnToTests?: boolean) => void; onRefresh: () => void;
   onFinished?: (id: ReviewView["review"]["id"]) => void;
 };
 
@@ -156,15 +155,16 @@ function ReviewChecks({ review, api, initial, route, onClose, onVisit, onRefresh
       setTab("tests");
       return;
     }
-    if (suite && blocker?.key === b.key && (!held?.otherReview || other)) interrupted = { id, plan: suite.plan };
-    if (b.key === blocker?.key && held?.otherReview) {
-      if (!other || !controls) { setTab("tests"); void load(); return; }
-      onClose();
-      controls.onReview(other.id, { page: { kind: "overview" }, work: held.target, status: !held.target });
-    } else { onClose(); onVisit(b); }
+    const writer = blocker?.key === b.key ? held : undefined;
+    if (writer?.otherReview && (!other || !controls)) { setTab("tests"); void load(); return; }
+    if (writer && suite) interrupted = { id, plan: suite.plan };
+    onClose();
+    if (writer && other && controls) {
+      controls.onReview(other.id, { page: { kind: "overview" }, work: writer.target, status: !writer.target, returnToTests: !!suite });
+    } else if (writer && suite) onVisit(b, true);
+    else onVisit(b);
   };
-  const short = state && !changed && (tab === "finish" ? state.readiness.blockers.length === 1
-    : !data || (tab === "tests" ? !data.tests.length : !data.service && !data.plans.some(p => p.purpose === "service")));
+  const hasCommands = data && (tab === "tests" ? data.tests.length > 0 : data.service || data.plans.some(p => p.purpose === "service"));
   const refresh = () => { setError(""); if (changed) onRefresh(); void load(); };
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
@@ -193,14 +193,13 @@ function ReviewChecks({ review, api, initial, route, onClose, onVisit, onRefresh
             {state?.head && !changed && <Commit head={state.head} label="Reviewed commit" />}
           </div>
         </div>
-        <DialogBody key={tab} data-verify-page={tab} className={short
-          ? "m-auto w-full max-w-dialog content-start wrap-anywhere"
-          : "min-w-0 content-start gap-3 wrap-anywhere"}>
+        <DialogBody key={tab} data-verify-page={tab} className="min-w-0 content-start gap-3 wrap-anywhere">
           {error && <p role="alert" className="text-danger wrap-anywhere">{error}</p>}
           {changed && <p role="status" className="text-warning">The comparison changed. Use Refresh checks to load the new revision.</p>}
           {!state ? (!error && <p className="flex items-center gap-2 text-fg-muted"><Spinner />Checking this revision…</p>) :
             changed ? null :
             tab === "finish" ? <Finish api={api} review={id} state={state} visit={inspect} busy={checking}
+              home={controls ? () => { onClose(); controls.onHome(); } : undefined}
               recheck={() => { setError("Couldn’t confirm this revision. Nothing was copied."); void load(); }}
               suggest={() => state.token && void load({ kind: "suggest", token: state.token })}
               finish={() => state.token && void load({ kind: "finish", token: state.token })} /> :
@@ -211,19 +210,20 @@ function ReviewChecks({ review, api, initial, route, onClose, onVisit, onRefresh
             </section> : (
               <>
                 {issue && <p role="alert" className="text-warning wrap-anywhere">{issue}</p>}
-                {data.checkout.kind === "ok" && !!data.checkout.revision.uncommitted && !short && (
+                {data.checkout.kind === "ok" && !!data.checkout.revision.uncommitted && hasCommands && (
                   <p className="text-warning">Commands include local edits. Run tests from a clean checkout to finish.</p>
                 )}
                 {tab === "tests" && held && (
-                  <div role="status" data-test-hold className="flex flex-wrap items-center gap-2 rounded-md border border-border px-3 py-2">
+                  <div role="status" data-test-hold className="flex flex-wrap items-center gap-3 rounded-md bg-canvas px-3 py-3">
+                    <LockKeyhole aria-hidden className="mt-0.5 size-4 shrink-0 self-start text-warning" />
                     <div className="min-w-0 flex-1">
-                      <p className="font-medium">Tests can run when the checkout is free</p>
+                      <p className="font-semibold">Tests can run when the checkout is free</p>
                       <p className="text-fg-muted wrap-anywhere">{held.title}{other && " · " + plainLabel(other.title)}</p>
                       {suite && blocker && (other || (!held.otherReview && held.target)) &&
-                        <p className="mt-1 text-xs text-fg-muted">After closing Activity, {other && <>go back with {backShortcut} and </>}choose Verify to return to <span className="font-mono">{suite.plan}</span>.</p>}
+                        <p className="mt-1 text-xs text-fg-muted">Back to Tests in Activity returns to <span className="font-mono">{suite.plan}</span> without running it.</p>}
                     </div>
                     {blocker && (held.otherReview ? other : held.target) && (
-                      <Button variant="ghost" onClick={() => inspect(blocker)}>{other ? "Open review" : "View activity"}</Button>
+                      <Button onClick={() => inspect(blocker)}>{other ? "Open review" : "View activity"}</Button>
                     )}
                   </div>
                 )}

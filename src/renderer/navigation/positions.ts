@@ -1,4 +1,6 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import type { ItemId } from "../../core/types";
+import { activeArticle, useFlowPosition } from "../chapter/useChapter";
 import type { Page } from "../ReviewWorkspace";
 import { TrackedMap } from "./TrackedMap";
 import { offset, record, type Route } from "./state";
@@ -43,10 +45,27 @@ function capture(pane: HTMLElement, revision: number): Passage {
   return el ? { top, revision, width: pane.clientWidth, anchor: anchorKey(el), within: start - el.getBoundingClientRect().top } : { top };
 }
 
-export function usePassages(memory: ReviewMemory, scroller: RefObject<HTMLDivElement | null>, page: Page, revision: number, inspecting: boolean, ready: boolean, restored: Route["restored"]) {
+/** Keep the button on its original line on screen, or just inside the
+ * reading viewport if a stacked inspector has taken the bottom half. */
+export function alignCitation(pane: HTMLElement, button: HTMLElement, y: number) {
+  const frame = pane.getBoundingClientRect();
+  const box = button.getBoundingClientRect();
+  if (!box.height || !pane.contains(button)) return;
+  const target = Math.max(frame.top, Math.min(y, frame.bottom - box.height));
+  pane.scrollTop += box.top - target;
+}
+
+function usePassages(memory: ReviewMemory, scroller: RefObject<HTMLDivElement | null>, page: Page, revision: number, inspecting: boolean, ready: boolean, restored: Route["restored"]) {
   const [places] = useState(() => positions(memory, "passages", passage));
   const key = page.kind === "item" ? "item:" + page.item : page.kind === "comments" ? "comments:" + page.filter : "overview";
   const location = key + (inspecting ? ":split" : ":reading");
+  // A navigation key or citation click can precede the browser's scroll
+  // event. Snapshot the outgoing document while its geometry is still live.
+  const remember = useCallback(() => {
+    const pane = scroller.current;
+    if (ready && pane?.isConnected && pane.clientHeight) places.set(location, capture(pane, revision));
+  }, [ready, scroller, places, location, revision]);
+  const citation = useRef<{ button: HTMLElement; y: number } | null>(null);
   const previous = useRef<string | null>(null);
   const used = useRef<Route["restored"]>(undefined);
   useLayoutEffect(() => {
@@ -65,8 +84,9 @@ export function usePassages(memory: ReviewMemory, scroller: RefObject<HTMLDivEle
     }
     const back = restored && restored !== used.current ? restored.top : undefined;
     used.current = restored;
-    const saved = places.get(location);
-    // Opening the editor for the first time leaves the pressed reference in view.
+    // An explicit citation wins over an older split position, including a
+    // still unreachable offset that the resize observer would otherwise retry.
+    const saved = inspecting && citation.current ? undefined : places.get(location);
     const top = back ?? saved?.top ?? (was === key ? pane.scrollTop : 0);
     let restoring = true;
     const resize = new ResizeObserver(restore);
@@ -85,23 +105,85 @@ export function usePassages(memory: ReviewMemory, scroller: RefObject<HTMLDivEle
     // Images and expanding folds can make a saved offset reachable only after the first layout.
     if (pane.firstElementChild) resize.observe(pane.firstElementChild);
     restore();
-    const remember = () => {
-      if (!restoring && pane.isConnected) places.set(location, capture(pane, revision));
-    };
-    pane.addEventListener("scroll", remember);
+    const onScroll = () => { if (!restoring) remember(); };
+    pane.addEventListener("scroll", onScroll);
     pane.addEventListener("wheel", stop);
     pane.addEventListener("pointerdown", stop);
     pane.addEventListener("keydown", stop);
-    window.addEventListener("pagehide", remember, true);
+    window.addEventListener("pagehide", onScroll, true);
     return () => {
-      pane.removeEventListener("scroll", remember);
+      pane.removeEventListener("scroll", onScroll);
       pane.removeEventListener("wheel", stop);
       pane.removeEventListener("pointerdown", stop);
       pane.removeEventListener("keydown", stop);
-      window.removeEventListener("pagehide", remember, true);
+      window.removeEventListener("pagehide", onScroll, true);
       stop();
     };
-  }, [memory, scroller, key, location, ready, revision, restored, places]);
+  }, [memory, scroller, key, location, ready, revision, restored, places, remember, inspecting]);
+  return { remember, citation };
+}
+
+/** Single pages keep separate split and reading positions. Continuous
+ * chapters follow an article instead. Snapshot either before navigation,
+ * while the current content and its final scroll offset are still available. */
+export function useReadingPosition({
+  memory, scroller, page, revision, inspecting, ready, restored, flowId, followArticle, row, room,
+}: {
+  memory: ReviewMemory;
+  scroller: RefObject<HTMLDivElement | null>;
+  page: Page;
+  revision: number;
+  inspecting: boolean;
+  ready: boolean;
+  restored: Route["restored"];
+  flowId: ItemId | null;
+  followArticle: (item: ItemId) => void;
+  row: RefObject<HTMLDivElement | null>;
+  room: number;
+}) {
+  const { remember, citation } = usePassages(memory, scroller, page, revision, inspecting, ready, restored);
+  const selectArticle = useFlowPosition(memory, scroller, flowId, followArticle, inspecting);
+  const rememberPassage = useCallback(() => {
+    const article = activeArticle(scroller.current);
+    if (article && flowId) selectArticle(article, flowId);
+    else remember();
+  }, [remember, flowId, selectArticle, scroller]);
+  const viewerOrigin = useRef<HTMLElement | null>(null);
+  const flowReturn = useRef<{ button: HTMLElement; y: number; top: number } | null>(null);
+  const rememberOrigin = useCallback((from?: HTMLElement) => {
+    const button = from ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    viewerOrigin.current = button;
+    flowReturn.current = null;
+    citation.current = null;
+    if (inspecting) return;
+    rememberPassage();
+    const pane = scroller.current;
+    if (pane && button && pane.contains(button) && !button.closest("[data-chain-card]")) {
+      citation.current = { button, y: button.getBoundingClientRect().top };
+    }
+  }, [inspecting, rememberPassage, citation, scroller]);
+  // Align once at the settled width, before paint. Continuous mode has
+  // one shared offset per article, so undo the adjustment on close only
+  // while the reader has stayed at the same citation.
+  useLayoutEffect(() => {
+    const pane = scroller.current;
+    const at = inspecting ? citation.current : flowReturn.current;
+    if (!at || (inspecting && row.current?.clientWidth !== room)) return;
+    citation.current = null;
+    flowReturn.current = null;
+    if (!pane || !pane.clientHeight || !pane.contains(at.button)) return;
+    const article = activeArticle(pane);
+    if (article && !article.contains(at.button)) return;
+    alignCitation(pane, at.button, at.y);
+    if (article && flowId) {
+      selectArticle(article, flowId);
+      if (inspecting) flowReturn.current = { ...at, top: pane.scrollTop };
+    }
+  }, [inspecting, room, row, scroller, citation, flowId, selectArticle]);
+  const onScroll = () => {
+    if (flowReturn.current && flowReturn.current.top !== scroller.current?.scrollTop) flowReturn.current = null;
+  };
+  return { rememberPassage, rememberOrigin, viewerOrigin, selectArticle, onScroll };
 }
 
 /** Opening the source pane can replace a margin conversation with a compact card.

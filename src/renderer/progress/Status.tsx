@@ -1,12 +1,14 @@
 import { CheckoutStatus } from "./Checkout";
 import { ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { progressLabel, roles, sessionStatus, sessionTitle } from "./labels";
+import { progressLabel, roles, sessionTitle } from "./labels";
+import { sessionSummary } from "./session";
 import { attentionRows } from "./attention";
 import { workSummary, workTitle } from "./work";
 import { FileList } from "./FileList";
 import { Revisit, type RevisitProps } from "./Revisit";
 import { useReading } from "../readingState";
+import { localTimestamp } from "../time";
 import { ImpactButton, ScanLimits } from "../history/Impacts";
 import { Effects, FileHistory, type Progress } from "./Changes";
 import { fileApproved, needsInput } from "./model";
@@ -28,6 +30,8 @@ export function Attention({ progress: p, verify }: { progress: Progress; verify?
     }
   }
   const latest = p.review.sessions?.[0];
+  const latestHeld = latest && p.review.attention?.some(({ target }) => target?.kind === "release" && target.sessionKey === latest.key &&
+    rows.some(row => row.to.kind === "release" && row.to.operation === target.operation));
   return <>
     {rows.length > 0 && <section className="grid min-w-0 gap-1 border-l-2 border-warning pl-3" data-status-attention>
       <h3 className="font-semibold text-warning">Needs your attention · {rows.length}</h3>
@@ -36,11 +40,11 @@ export function Attention({ progress: p, verify }: { progress: Progress; verify?
         <ArrowRight aria-hidden />
       </Button>)}
     </section>}
-    {latest?.last && !rows.some(row => row.to.kind === "session" && row.to.key === latest.key) &&
+    {latest?.last && !latestHeld && !rows.some(row => row.to.kind === "session" && row.to.key === latest.key) &&
       <Button size="choice" variant="ghost" onClick={() => p.activity({ kind: "session", key: latest.key })} data-status-latest>
         <span className="min-w-0 flex-1 wrap-anywhere">
-          Latest session · {roles[latest.role]} · {sessionStatus(latest)}
-          <span className="line-clamp-1 text-xs font-normal text-fg-muted">{sessionTitle(p.review, latest)} · {new Date(latest.last.at).toLocaleString()}</span>
+          Latest session · {roles[latest.role]} · {sessionSummary(latest)}
+          <span className="line-clamp-2 text-xs font-normal text-fg-muted">{sessionTitle(p.review, latest)} · <time dateTime={latest.last.at}>{localTimestamp(latest.last.at)}</time></span>
         </span>
         <ArrowRight aria-hidden />
       </Button>}

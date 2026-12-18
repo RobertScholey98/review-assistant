@@ -88,7 +88,7 @@ export function Shortcuts({ review, privateRuntime }: { review: boolean; private
   }, []);
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <Hint label="Keyboard shortcuts" shortcut="?" side="left">
+      <Hint label="Keyboard shortcuts" shortcut="?" side="bottom" align="end">
         <PopoverTrigger render={<Button ref={help} variant="ghost" size="icon-xs" aria-label="Keyboard shortcuts" aria-keyshortcuts="?" data-shortcuts>
           <Keyboard aria-hidden />
         </Button>} />

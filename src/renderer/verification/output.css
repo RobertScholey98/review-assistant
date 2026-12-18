@@ -1,0 +1,5 @@
+/* The surrounding frame owns the padding. Starting at a failure or following
+   the last line leaves a whole number of rows at every reading size. */
+pre[data-run-log] {
+  max-block-size: 10lh;
+}

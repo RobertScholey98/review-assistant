@@ -55,10 +55,14 @@ function Confirmation({ progress: p, lease, session }: Props & { session?: Revie
     <div className="grid min-w-0 gap-1">
       <DecisionHeading icon={LockKeyhole}>{leaseText(lease, p.review)}</DecisionHeading>
       <code className="text-xs">{lease.checkout}</code>
-      <p className="text-xs text-fg-muted">Reserved since {localTimestamp(lease.since, "second")} · {progressLabel(p.review, lease.reason)}</p>
+      <details className="text-xs text-fg-muted">
+        <summary className="cursor-pointer py-1">Checkout details</summary>
+        <p>Reserved since {localTimestamp(lease.since, "second")} · {progressLabel(p.review, lease.reason)}</p>
+      </details>
     </div>
     {session ? <>
-      <Button size="choice" onClick={() => p.activity({ kind: "session", key: session.key })}>
+      <Button size="choice" data-status-latest={session.last && p.review.sessions?.[0]?.key === session.key || undefined}
+        onClick={() => p.activity({ kind: "session", key: session.key })}>
         <span className="min-w-0 flex-1 wrap-anywhere">Inspect session · {sessionTitle(p.review, session)}</span><ArrowRight aria-hidden />
       </Button>
       {session.last && <SavedRun last={session.last} />}

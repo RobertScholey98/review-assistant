@@ -3,7 +3,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { ScrollPane } from "@/components/ui/scroll-pane";
-import { SidebarInset } from "@/components/ui/sidebar";
+import { SidebarInset, useSidebar } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "cn";
 import { nextUnreviewed, walkOrder } from "../core/machines";
@@ -24,7 +24,7 @@ import { watchComposer } from "./navigation/drafts";
 import { CatchUp } from "./navigation/Controls";
 import type { Target } from "./navigation/notifications";
 import type { Target as ActivityTarget } from "./progress/model";
-import { useAnswerPosition, useFilePositions, usePassages } from "./navigation/positions";
+import { useAnswerPosition, useFilePositions, useReadingPosition } from "./navigation/positions";
 import { reconcile, reviewPrefs, visit, type Route } from "./navigation/state";
 import type { ReviewMemory } from "./navigation/storage";
 import { useCatchUp, type Notifications } from "./navigation/useNotifications";
@@ -33,7 +33,7 @@ import { WriterSettings } from "./planning/WriterSettings";
 import { Overview } from "./Overview";
 import { ReadingContext, useReviewReading } from "./readingState";
 import { ChapterCheckpoint, ChapterLayout } from "./chapter/Chapter";
-import { activeArticle, canApprove, useChapter, useFlowPosition, useItemWindow } from "./chapter/useChapter";
+import { activeArticle, canApprove, useChapter, useItemWindow } from "./chapter/useChapter";
 import { contentsGroups } from "./contents";
 import { ReviewStatus } from "./ReviewStatus";
 import { ReviewPanel, type SidebarTab } from "./ReviewSidebar";
@@ -91,6 +91,16 @@ const movedBy = ({ px, glide }: PageShift): Pick<ComponentProps<"div">, "classNa
   className: glide ? "transition-transform duration-150 ease-out motion-reduce:transition-none" : undefined,
   style: px === 0 ? undefined : { translate: `-${px}px 0` },
 });
+
+/** Keep the heading, page and actions on one axis before the first reply.
+ * With the guide open, centre the sheet and its margin as a unit. Without
+ * the guide, use any spare right gutter first. Never shrink the text. */
+function readingColumn(room: number, guideOpen: boolean): Pick<ComponentProps<"div">, "className" | "style"> {
+  const gutter = `(${room}px - var(--spacing-12) - var(--spacing-sheet)) / 2`;
+  const margin = "(var(--spacing-margin) + var(--spacing-4))";
+  const needed = guideOpen ? `${margin} / 2` : `${margin} - ${gutter}`;
+  return { style: { translate: `calc(-1 * max(0px, min(${gutter}, ${needed})))` } };
+}
 
 function PageSkeleton() {
   return (
@@ -222,12 +232,6 @@ export function ReviewWorkspace({
   useEffect(() => {
     if (view && !viewer && sourceOnly && !route.tabs.open.length) maximise(false);
   }, [view, viewer, sourceOnly, maximise, route.tabs.open.length]);
-  /** A page opens a view in a tab, or shuts the tab it shows with null. */
-  const viewerOrigin = useRef<HTMLElement | null>(null);
-  const showView = useCallback((state: ViewerState | null, from?: HTMLElement) => {
-    if (state) viewerOrigin.current = from ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
-    setTabs(t => state === null ? closeTab(t, t.active) : openTab(t, state));
-  }, [setTabs]);
   const [treeFilter, changeTreeFilter] = useState<TreeFilter>(() => {
     const filter = memory.fields.treeFilter;
     return filter === "open" || filter === "uncovered" ? filter : "all";
@@ -247,18 +251,56 @@ export function ReviewWorkspace({
     else shifts.current.delete(id);
     setShift({ ...shift, px: Math.max(0, ...shifts.current.values()) });
   }, []);
-  const moved = movedBy(shift);
+  // The panel never takes more than leaves the page readable, however wide the user left it in a wider window.
+  const { open: guideOpen } = useSidebar();
+  const row = useRef<HTMLDivElement>(null);
+  const [room, setRoom] = useState(0);
+  useLayoutEffect(() => {
+    if (row.current && itemId) return watchComposer(row.current, memory, itemId);
+  }, [memory, itemId]);
+  useLayoutEffect(() => {
+    const el = row.current;
+    if (el === null) return;
+    const read = () => setRoom(el.clientWidth);
+    // A guide toggle changes the available width in this very commit.
+    // Measure before paint instead of waiting for the next resize delivery.
+    read();
+    const sizes = new ResizeObserver(read);
+    sizes.observe(el);
+    return () => sizes.disconnect();
+  }, [guideOpen]);
+  const sizing = { ...VIEWER, fallback: clampWidth(room * 0.55, VIEWER) };
+  const [viewerWidth, setViewerWidth] = usePaneWidth(prefs.panes.viewer, sizing, (viewerWidth) => memory.patch({ viewerWidth }));
+  const limits = useMemo<PaneLimits>(() => ({ ...sizing, max: Math.max(VIEWER.min, room - PAGE_MIN) }), [room]);
+  const stacked = maximised || room > 0 && room < PAGE_MIN + VIEWER.min;
+  const width = stacked ? room : clampWidth(viewerWidth, limits);
+
+  const moved = view?.privateRuntime && page.kind === "item" && !checkpoint && !viewer
+    ? readingColumn(room, guideOpen) : movedBy(shift);
   const reading = useReviewReading(api, reviewId, shown?.id, showNotice, view);
   const settled = view !== null && view.review.settledAt !== null;
   const loaded = useRef(false);
   const scroller = useRef<HTMLDivElement>(null);
-  const onPage = useCallback((page: Page, replace = false) => {
+  const visitPage = useCallback((page: Page, replace = false) => {
     if (sourceOnly) maximise(false);
     const top = scroller.current?.scrollTop;
     onRoute((at) => visit(at, page, replace, top), true);
   }, [onRoute, sourceOnly, maximise]);
-  const followArticle = useCallback((item: ItemId) => onPage({ kind: "item", item }, true), [onPage]);
-  const selectArticle = useFlowPosition(memory, scroller, continuous && shown && !maximised ? shown.id : null, followArticle, !!viewer);
+  const followArticle = useCallback((item: ItemId) => visitPage({ kind: "item", item }, true), [visitPage]);
+  const inspecting = viewer !== null;
+  const { rememberPassage, rememberOrigin, viewerOrigin, selectArticle, onScroll } = useReadingPosition({
+    memory, scroller, page, revision: shown?.revision.n ?? 0, inspecting, restored: route.restored,
+    ready: !!view && !continuous && !checkpoint && (!itemId || !!shown),
+    flowId: continuous && shown && !maximised ? shown.id : null, followArticle, row, room,
+  });
+  const onPage = useCallback((page: Page, replace = false) => {
+    rememberPassage();
+    visitPage(page, replace);
+  }, [rememberPassage, visitPage]);
+  const showView = useCallback((state: ViewerState | null, from?: HTMLElement) => {
+    if (state) rememberOrigin(from);
+    setTabs(t => state === null ? closeTab(t, t.active) : openTab(t, state));
+  }, [setTabs, rememberOrigin]);
   const readingRoot = () => activeArticle(scroller.current) ?? scroller.current;
   const dives = useRef<DiveHandle>(null);
   const needs = useRef<NeedsHandle>(null);
@@ -376,12 +418,9 @@ export function ReviewWorkspace({
     };
   }, [api, reviewId, accept]);
 
-  // Wait for the actual content, not the loading skeleton, before restoring either pane.
-  usePassages(memory, scroller, page, shown?.revision.n ?? 0, !!viewer, !!view && !continuous && !checkpoint && (!itemId || !!shown), route.restored);
   // The panel can disappear via Escape, Close, or its last tab. Return to
   // the invoking passage only if focus left with it. Never select a different
   // article or scroll back to a passage the reader has since left.
-  const inspecting = viewer !== null;
   const hadViewer = useRef(inspecting);
   useLayoutEffect(() => {
     const closed = hadViewer.current && !inspecting;
@@ -424,6 +463,7 @@ export function ReviewWorkspace({
   const items = useMemo(() => (view === null ? [] : walkOrder(view.items, view.path, prefs.inOrder)), [view, prefs.inOrder]);
   const [writerSettings, setWriterSettings] = useState(false);
   const [verifying, setVerifying] = useState<RunTab | null>(null);
+  const [testsReturn, setTestsReturn] = useState<"local" | "previous" | null>(null);
   const [status, setStatus] = useState<"review" | "checkpoint" | "revisit" | "activity" | ActivityTarget | null>(null);
   const [learn, setLearn] = useState<Target["learn"]>();
   const windowControls = useContext(WindowControls);
@@ -476,6 +516,7 @@ export function ReviewWorkspace({
   useEffect(() => {
     if (!view || !jump || jump === handled.current) return;
     handled.current = jump;
+    setTestsReturn(jump.returnToTests && (jump.status || (jump.work && jump.work.kind !== "agent")) ? "previous" : null);
     if (jump.chain) {
       const chain = [...view.chains, ...view.itemChains].find(c => c.n === jump.chain);
       if (!chain) setStatus("review");
@@ -624,27 +665,6 @@ export function ReviewWorkspace({
     };
   }, [viewer, view, shown, items, position, nextOpen, go, approveNext, settled, page.kind, advance, setTabs, maximised, maximise, checkpoint, continuous]);
 
-  // The panel never takes more than leaves the page readable, however wide the user left it in a wider window.
-  const row = useRef<HTMLDivElement>(null);
-  const [room, setRoom] = useState(0);
-  useLayoutEffect(() => {
-    if (row.current && itemId) return watchComposer(row.current, memory, itemId);
-  }, [memory, itemId]);
-  useLayoutEffect(() => {
-    const el = row.current;
-    if (el === null) return;
-    const read = () => setRoom(el.clientWidth);
-    read();
-    const sizes = new ResizeObserver(read);
-    sizes.observe(el);
-    return () => sizes.disconnect();
-  }, []);
-  const sizing = { ...VIEWER, fallback: clampWidth(room * 0.55, VIEWER) };
-  const [viewerWidth, setViewerWidth] = usePaneWidth(prefs.panes.viewer, sizing, (viewerWidth) => memory.patch({ viewerWidth }));
-  const limits = useMemo<PaneLimits>(() => ({ ...sizing, max: Math.max(VIEWER.min, room - PAGE_MIN) }), [room]);
-  const stacked = maximised || room > 0 && room < PAGE_MIN + VIEWER.min;
-  const width = stacked ? room : clampWidth(viewerWidth, limits);
-
   const file = viewer?.kind === "diff" && viewer.item === null && viewer.thread === null ? viewer.path : null;
   const panel = homePanel ?? (
     <ReviewPanel
@@ -652,6 +672,7 @@ export function ReviewWorkspace({
       review={view}
       failed={loadError !== null}
       current={itemId}
+      checkpoint={checkpoint}
       overview={page.kind === "overview"}
       comments={page.kind === "comments"}
       tab={tab}
@@ -697,6 +718,7 @@ export function ReviewWorkspace({
         tabIndex={-1}
         aria-label={plainProse(pageTitle ?? view?.review.title ?? title)}
         data-page-scroll
+        onScroll={onScroll}
         style={continuous ? { overflowAnchor: "none" } : undefined}
       >
         <div className={cn("@container mx-auto w-full pb-8", head ? "max-w-sheet pt-3" : "max-w-page pt-6", moved.className)} style={moved.style}>
@@ -827,7 +849,7 @@ export function ReviewWorkspace({
         : undefined} review={view} item={entry} now={now} act={act} tell={tell} refresh={refreshItem} showNotice={showNotice}
         dives={active ? dives : null} viewer={active ? viewer : null} onViewer={showView}
         continuous={!!continuous} active={active}
-        onAllDiffs={from => { viewerOrigin.current = from; setTabs({ open: itemDiffs(entry), active: 0 }); }}
+        onAllDiffs={from => { rememberOrigin(from); setTabs({ open: itemDiffs(entry), active: 0 }); }}
         chainAsked={active && chainAsked?.item === entry.id ? chainAsked.n : null} onChainAsked={chainAskedDone}
         onChain={openChain} onItem={go} onShift={shift => move(entry.id, shift)} openFolds={prefs.folds} onFold={setFold}
         position={active ? position : items.findIndex(i => i.id === entry.id)} bar={active ? bar : null} needs={active ? needs : null} />
@@ -983,14 +1005,18 @@ export function ReviewWorkspace({
       {writerSettings && view?.agentSetup && <WriterSettings key={reviewId} api={api} view={view} setup={view.agentSetup}
         close={() => setWriterSettings(false)} refresh={refreshView} />}
       {view && verifying && <Verify api={api} review={view} initial={verifying} route={shown?.content.route}
-        onClose={() => setVerifying(null)} onRefresh={refreshView} onFinished={clearReceipt} onVisit={(b) => {
+        onClose={() => setVerifying(null)} onRefresh={refreshView} onFinished={clearReceipt} onVisit={(b, fromTests = false) => {
+          const inspect = (destination: ActivityTarget | "activity") => {
+            setTestsReturn(fromTests ? "local" : null);
+            setStatus(destination);
+          };
           if (b.chain && view.itemChains.find(c => c.n === b.chain)?.gone) onPage({ kind: "comments", filter: "all", at: b.chain });
           else if (b.chain) openChain(b.item ?? null, b.chain);
           else if (b.target?.kind === "agent") setWriterSettings(true);
-          else if (b.target) setStatus(b.target);
+          else if (b.target) inspect(b.target);
           else if (b.code === "thread_open" || b.code === "work_open" || b.code === "round_open") {
             const session = b.thread && view.sessions?.find(s => s.thread === b.thread);
-            setStatus(session ? { kind: "session", key: session.key } : "activity");
+            inspect(session ? { kind: "session", key: session.key } : "activity");
           }
           else if (b.code === "attention" || b.code === "dependency_check") setStatus("review");
           else if (b.item) go(b.item);
@@ -1021,10 +1047,12 @@ export function ReviewWorkspace({
         onChain={(item, n, seq) => { if (maximised) maximise(false); openChain(item, n, seq); }}
         onLearn={setLearn}
         onVerify={setVerifying}
+        onReturnToTests={testsReturn === "previous" ? onBack ?? undefined :
+          testsReturn === "local" ? () => setVerifying("tests") : undefined}
         review={view}
         checkpoint={status === "checkpoint" ? current ?? null : null}
         next={groups[atGroup + 1] ?? null}
-        onClose={() => setStatus(null)}
+        onClose={() => { setStatus(null); setTestsReturn(null); }}
         onItem={go}
         onFile={(path) => {
           const top = scroller.current?.scrollTop;

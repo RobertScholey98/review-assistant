@@ -4,13 +4,14 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import type { LearnN, LearnStart, LearnView } from "../../core/learning/types";
 import type { ChainAnchor, ItemId, ReviewId, ReviewView, SectionId } from "../../core/types";
 import type { Api } from "../api";
 import { LearnIntegration } from "./integration";
 import { privateProblem, seenIn, targetName } from "../feedback/conversation";
-import { learnMemory, learnStatus, learnTitle, matches, readDraft } from "./model";
+import { learnHint, learnMemory, learnStatus, learnTitle, matches, readDraft } from "./model";
 import { Document } from "./Document";
 
 export { LearnIntegration } from "./integration";
@@ -78,7 +79,10 @@ export function LearnTools({ about }: { about: ChainAnchor }) {
   const { review, open } = tools;
   return (
     <>
-      {!review.review.settledAt && <Button variant="ghost" size="xs" onClick={() => open({ about, seen: seenIn(review) })} data-learn-new><BookOpen />Learn</Button>}
+      {!review.review.settledAt && <Hint side="top" label={learnHint} disabled={!review.privateRuntime}>
+        <Button variant="ghost" size="xs" aria-description={review.privateRuntime ? learnHint : undefined}
+          onClick={() => open({ about, seen: seenIn(review) })} data-learn-new><BookOpen />Learn</Button>
+      </Hint>}
       <LibraryButton />
       <SourceLinks />
     </>

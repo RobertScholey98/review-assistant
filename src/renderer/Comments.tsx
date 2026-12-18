@@ -61,12 +61,12 @@ function Row({ row, gone, onOpen, onApprove, children, clarification }: { childr
         <>
           <p className="min-w-0 text-sm wrap-anywhere" data-comment-first>
             <span className="text-fg-muted">{row.first.who}: </span>
-            {row.first.words}
+            <Prose text={row.first.words} />
           </p>
           {row.reply !== null && (
             <p className="min-w-0 text-sm wrap-anywhere" data-comment-reply>
               <span className="text-fg-muted">{row.reply.who}: </span>
-              {row.reply.words}
+              <Prose text={row.reply.words} />
             </p>
           )}
         </>

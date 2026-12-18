@@ -56,6 +56,27 @@ export function workSummary(review: ReviewView, a: AssignmentView) {
   return progressLabel(review, (first ?? workSubject(a))?.text ?? a.grouping);
 }
 
+/** Entries include replies and questions. A sequence number is an entry in the
+ * original comment, never the position of a request in a batch or a hold. */
+export function commentLabel({ chain, seq }: Pick<RequestRef, "chain" | "seq">) {
+  return "Comment " + chain + (seq > 1 ? " · entry " + seq : "");
+}
+
+export function conflictLabel(hold: Hold, request: RequestRef) {
+  const source = request.review === hold.review ? "" : " in review " + request.review.replace(/^r_/, "");
+  const firstOfSeveral = request.seq === 1 && hold.detail.requests?.some(r =>
+    r.review === request.review && r.chain === request.chain && r.seq !== request.seq);
+  return commentLabel(request) + (firstOfSeveral ? " · entry 1" : "") + source;
+}
+
+export function conflictOrder(assignment: AssignmentView) {
+  // Conflict edges can arrive backwards. Match the order of Requested fixes,
+  // with requests from outside this group following in their original order.
+  const order = new Map(assignment.requests.map((r, i) => [requestKey(r), i]));
+  const position = (r: RequestRef) => order.get(requestKey(r)) ?? assignment.requests.length;
+  return (a: RequestRef, b: RequestRef) => position(a) - position(b);
+}
+
 export function conflictChoices(review: ReviewView, assignment: AssignmentView, hold: Hold) {
   return (hold.detail.requests ?? []).map(({ review: id, chain, seq, text, assignment: owner }) => {
     const request = { review: id, chain, seq };
@@ -77,9 +98,10 @@ export function conflictImpact(hold: Hold, kept: RequestRef) {
   const opposite = pairs?.flatMap(({ a, b }) =>
     requestKey(a) === key ? [b] : requestKey(b) === key ? [a] : [])
     ?? hold.detail.requests?.filter(r => r.review !== kept.review || r.chain !== kept.chain) ?? [];
-  const against = new Set(opposite.map(requestKey));
+  const aside = new Map(opposite.map(r => [requestKey(r), r]));
+  const against = new Set(aside.keys());
   const remaining = pairs?.filter(({ a, b }) => !against.has(requestKey(a)) && !against.has(requestKey(b))) ?? [];
-  return { against, remaining };
+  return { against, aside: [...aside.values()], remaining };
 }
 
 const outcomes: Record<Outcome, string> = {
@@ -163,7 +185,7 @@ export function recoveredResponse(review: ReviewView, request: RequestRef & { re
 
 export function matchesRequest(r: CoordinatedRequest, filter: string) {
   const has = (text: string) => text.toLowerCase().includes(filter);
-  return has(r.text) || has(requestOutcome(r)) || !!r.files?.some(has)
+  return has(commentLabel(r)) || has(r.text) || has(requestOutcome(r)) || !!r.files?.some(has)
     || r.commits.some(sha => has(sha) || r.commitFiles?.[sha]?.some(has));
 }
 

@@ -17,6 +17,8 @@ export type Target = {
   work?: WorkTarget;
   file?: string;
   verify?: "tests" | "application";
+  /** Back from inspecting another review's writer reopens the interrupted test suite. */
+  returnToTests?: boolean;
 };
 export type Fact = { key: string; kind: Kind; title: string; detail: string; target: Target; origin?: string };
 export type Group = Omit<Fact, "key"> & { keys: string[]; choices?: Fact[] };

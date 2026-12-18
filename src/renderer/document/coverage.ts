@@ -52,17 +52,30 @@ function bindings(item: ItemId, linked: readonly FileView[]) {
   return { rows, total, matched, unknown };
 }
 
-export function approvalScope(review: Pick<ReviewView, "items" | "files" | "git">, item: Pick<ItemView, "id" | "decisionToken">) {
+function scopeLabel(changes: string, files?: string) {
+  return { changes, files, label: changes + (files ? " · " + files : "") };
+}
+
+function decisionScope(review: Pick<ReviewView, "items" | "files" | "git">, item: Pick<ItemView, "id" | "decisionToken">) {
   const listing = review.items.find(i => i.id === item.id);
-  if (review.git.kind !== "ok" || !item.decisionToken || listing?.decisionToken !== item.decisionToken) return "Code scope unavailable";
+  if (review.git.kind !== "ok" || !item.decisionToken || listing?.decisionToken !== item.decisionToken) return scopeLabel("Code scope unavailable");
   const linked = review.files.filter(f => f.items.includes(item.id));
   const counts = bindings(item.id, linked);
-  if (!counts) return "Code scope unavailable";
+  if (!counts) return scopeLabel("Code scope unavailable");
   const { matched, total, unknown } = counts;
-  if (!matched) return "No code included";
+  if (!matched) return null;
   const count = unknown ? matched + " verified" : matched === total ? String(total) : matched + " of " + total;
   const noun = (unknown ? matched : total) === 1 ? " change" : " changes";
-  return count + noun + (linked.length > 1 ? " · " + linked.length + " files" : "");
+  return scopeLabel(count + noun, linked.length > 1 ? linked.length + " files" : undefined);
+}
+
+export function approvalScope(...args: Parameters<typeof decisionScope>) {
+  return decisionScope(...args)?.label ?? "No code included";
+}
+
+/** The item may show code even when approval cannot credit any of it. */
+export function approvalLabel(...args: Parameters<typeof decisionScope>) {
+  return decisionScope(...args) ?? scopeLabel("Explanation only");
 }
 
 /** A preview of the server's bindings at the current comparison. Counts each
@@ -77,8 +90,8 @@ export function coveragePreview(item: ItemId, files: readonly FileView[], exampl
   const noun = matched === 1 ? "change" : "changes";
   const where = linked.length === 1 ? "" : " across " + linked.length + " files";
   const description = unknown || !matched
-    ? (!matched ? "Item approval covers no code here." : "Item approval covers " + matched + " verified " + noun + ".") +
-      (linked.every(f => f.coverage?.approved) ? " The files are already approved." : " Check the files separately.")
+    ? (!matched ? "Item approval covers the explanation only." : "Item approval covers " + matched + " verified " + noun + ".") +
+      (linked.every(f => f.coverage?.approved) ? " Code already approved." : " Review code separately in Full file.")
     : matched < total
       ? "This item covers " + matched + " of " + total + " changes" + where + "."
       : "This item covers " + matched + " " + noun + where + ".";

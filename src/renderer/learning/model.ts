@@ -3,6 +3,8 @@ import type { LearnAction, LearnN, LearnQuestion, LearnQuote, LearnRevision, Lea
 import type { ReviewMemory } from "../navigation/storage";
 import { targetName } from "../feedback/conversation";
 
+export const learnHint = "Learn starts a private, read-only session to suggest questions";
+
 export const activeQuestion = (q: LearnQuestion) => ["waiting", "working", "blocked"].includes(q.state.kind);
 export const questionTitle = (q: LearnQuestion) => q.kind === "rebuild" ? "Rebuild from current code" :
   q.text || q.quotes.find((quote) => quote.comment)?.comment || "General explanation";

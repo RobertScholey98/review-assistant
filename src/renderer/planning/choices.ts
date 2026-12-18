@@ -16,13 +16,24 @@ export function comparison(path: string, base: string, tip: string, url: string 
 }
 
 export type Chapter = { key: string | null; id: string; title: string; files: readonly string[]; note: string };
-export type Draft = { token: string; chapters: Chapter[]; answers: Record<string, string> };
+export type Draft = { token: string; chapters: Chapter[]; answers: Record<string, string>; presets: Record<string, string | undefined> };
 
 export function proposal(plan: Plan): Draft {
   return {
     token: plan.token,
     chapters: plan.chapters.map(({ key, title, files }) => ({ key, id: key, title, files, note: "" })),
     answers: {},
+    presets: {},
+  };
+}
+
+/** A typed answer can equal a quick answer verbatim. Only a click selects a preset. */
+export function answerQuestion(draft: Draft, id: string, value: string, fromPreset = false): Draft {
+  const answer = fromPreset && draft.presets[id] === value ? "" : value;
+  return {
+    ...draft,
+    answers: { ...draft.answers, [id]: answer },
+    presets: { ...draft.presets, [id]: fromPreset && answer ? answer : undefined },
   };
 }
 

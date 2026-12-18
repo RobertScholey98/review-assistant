@@ -6,7 +6,7 @@ import { FieldLabel } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import type { Plan } from "../../core/planning/types";
-import { moveFile, type Chapter, type Draft } from "./choices";
+import { answerQuestion, moveFile, type Chapter, type Draft } from "./choices";
 import { PlanSummary } from "./Comparison";
 
 function Questions({ plan, draft, change }: { plan: Plan; draft: Draft; change: (draft: Draft) => void }) {
@@ -15,10 +15,9 @@ function Questions({ plan, draft, change }: { plan: Plan; draft: Draft; change: 
   const heading = useRef<HTMLHeadingElement>(null);
   useLayoutEffect(() => { heading.current?.focus(); }, [index]);
   const answer = question ? draft.answers[question.id] ?? "" : "";
-  const respond = (value: string) => question && change({ ...draft, answers: { ...draft.answers, [question.id]: value } });
+  const preset = question && draft.presets[question.id];
   return (
     <section className="min-w-0 flex-1 overflow-y-auto p-5" aria-label="Planning questions">
-      {question && <p className="mb-4 text-sm text-fg-muted">Answer what you know. The writer can investigate anything you leave blank.</p>}
       {question ? (
         <div className="grid min-w-0 gap-3 wrap-anywhere" data-plan-question={question.id}>
           <div className="grid gap-1.5" aria-live="polite">
@@ -28,11 +27,21 @@ function Questions({ plan, draft, change }: { plan: Plan; draft: Draft; change: 
             {question.paths.map((path) => <p key={path} className="font-mono text-xs text-fg-muted">{path}</p>)}
           </div>
           {question.options.length > 0 && (
-            <div className="grid gap-1.5">
-              {question.options.map((option) => <Button key={option} size="choice" aria-pressed={answer === option} onClick={() => respond(answer === option ? "" : option)}>{option}</Button>)}
-            </div>
+            <fieldset className="flex min-w-0 flex-wrap gap-1.5">
+              <FieldLabel as="legend">Quick answers</FieldLabel>
+              {question.options.map(option => (
+                <Button key={option} aria-pressed={preset === option} onClick={() => change(answerQuestion(draft, question.id, option, true))}>
+                  {option}
+                </Button>
+              ))}
+            </fieldset>
           )}
-          <Textarea aria-label="Your answer" value={answer} onChange={(e) => respond(e.target.value)} placeholder="Write your own answer or add detail" data-plan-answer />
+          <label className="grid min-w-0 gap-1.5">
+            <FieldLabel>{answer.trim() && !preset ? "Custom answer" : "Your answer"}</FieldLabel>
+            <Textarea aria-label="Your answer" value={answer} onChange={e => change(answerQuestion(draft, question.id, e.target.value))}
+              placeholder="Write your own answer or edit a quick answer" data-plan-answer />
+          </label>
+          <p className="text-xs text-fg-muted">The writer can investigate anything you leave blank.</p>
           <div className="flex justify-between">
             <Button variant="ghost" disabled={index === 0} onClick={() => setIndex(index - 1)}>Previous</Button>
             <Button onClick={() => setIndex(index + 1)} data-plan-next>{answer.trim() ? index + 1 === plan.questions.length ? "Finish questions" : "Next question" : "Skip question"}</Button>

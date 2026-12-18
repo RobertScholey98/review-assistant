@@ -1,4 +1,4 @@
-import { ArrowRight, Check, CircleAlert, Copy, RotateCcw } from "lucide-react";
+import { ArrowRight, Check, CircleAlert, Copy, House, RotateCcw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -27,7 +27,7 @@ function Remaining({ blockers, visit, verification }: {
   }
   const row = (b: Blocker) => {
     const suite = b.code === "tests_failed" && verification?.tests.find(t => t.plan === b.plan);
-    const diagnostic = suite && suite.run && verification && testLabel(suite, verification) === "Failed"
+    const diagnostic = suite && suite.run && verification && ["Failed", "Timed out"].includes(testLabel(suite, verification))
       ? failureLine(suite.run.log) : undefined;
     return (
       <li key={b.key} data-blocker={b.code}>
@@ -36,33 +36,37 @@ function Remaining({ blockers, visit, verification }: {
             <span>{b.plan && !b.message.includes('"' + b.plan + '"') && <span className="mr-2 font-mono">{b.plan}</span>}{b.message}</span>
             {diagnostic && <span className="line-clamp-2 font-mono text-xs text-danger">{diagnostic}</span>}
           </span>
-          <span className="text-xs text-accent">{destination(b)}</span>
-          <ArrowRight aria-hidden className="text-accent" />
+          <span className="flex shrink-0 items-center gap-1 text-xs text-accent">
+            {destination(b)} <ArrowRight aria-hidden className="size-3.5" />
+          </span>
         </Button>
       </li>
     );
   };
-  const only = blockers.length === 1 ? blockers[0] : undefined;
   return (
     <section className="grid min-w-0 gap-3" data-completion="blocked">
       <h3 className="flex items-center gap-2 text-lg font-semibold">
         <CircleAlert aria-hidden className="size-5 text-warning" />
-        Before you finish · {blockers.length} {only ? "check left" : "checks left"}
+        Before you finish
+        <span className="ml-auto text-sm font-normal text-fg-muted tabular-nums">
+          {blockers.length} {blockers.length === 1 ? "check left" : "checks left"}
+        </span>
       </h3>
-      {only ? <ul className="rounded-md border border-border-strong p-1">{row(only)}</ul> :
-        Array.from(groups, ([name, group]) => (
-          <details key={name} className="border-t border-border pt-2" open={group.length < 8}>
-            <summary className="cursor-pointer py-1 font-medium focus-visible:outline-2 focus-visible:outline-ring">{name} · {group.length}</summary>
-            <ul className="pt-1">{group.map(row)}</ul>
-          </details>
-        ))}
+      {Array.from(groups, ([name, group]) => (
+        <details key={name} className="min-w-0 border-t border-border pt-2" open={group.length < 8}>
+          <summary className="cursor-pointer py-1 text-xs font-medium text-fg-muted">
+            {name}{group.length > 1 && " · " + group.length}
+          </summary>
+          <ul className="grid gap-1 pt-1">{group.map(row)}</ul>
+        </details>
+      ))}
     </section>
   );
 }
 
 type FinishProps = {
   api: Api; review: ReviewId; state: Completion; busy: boolean;
-  finish: () => void; suggest: () => void; recheck: () => void;
+  finish: () => void; suggest: () => void; recheck: () => void; home?: () => void;
 };
 
 function Preview({ text, label, disabled, use, suggestion }: {
@@ -82,7 +86,7 @@ function Preview({ text, label, disabled, use, suggestion }: {
   );
 }
 
-function Ready({ api, review, state, finish, busy, suggest, recheck }: FinishProps) {
+function Ready({ api, review, state, finish, busy, suggest, recheck, home }: FinishProps) {
   const [saved, restore] = useState<ReturnType<typeof restoreDraft>>();
   const [attempt, retry] = useState(0);
   const [edit, set] = useState<PrDescription>();
@@ -139,6 +143,7 @@ function Ready({ api, review, state, finish, busy, suggest, recheck }: FinishPro
     buffer.current?.patch(draftPatch(value, head, state.ownership, replace ? draft : undefined));
   };
   const afterSave = async (action?: () => void) => {
+    if (checking) return;
     setCopied("");
     setCopyError("");
     check(true);
@@ -191,10 +196,6 @@ function Ready({ api, review, state, finish, busy, suggest, recheck }: FinishPro
       </div>
       <div className="grid gap-1 border-t border-border pt-3">
         <h4 className="font-semibold">{peer ? "Reply to the author" : "Your pull request"}</h4>
-        <p className="text-xs text-fg-muted">
-          {state.completedAt ? "Your draft stays local. You can still edit and copy it."
-            : "Finish review saves your decision locally. Your draft stays private. Nothing is published and no vote is cast."}
-        </p>
         {state.outdatedDescription && <p className="text-xs text-warning" data-outdated-description>
           The original PR description predates these changes. Check the draft against the final files.
         </p>}
@@ -210,7 +211,12 @@ function Ready({ api, review, state, finish, busy, suggest, recheck }: FinishPro
         </label>
         {savingError && <div role="alert" className="flex flex-wrap items-center gap-2 text-danger">
           {savingError}
-          <Button size="xs" disabled={checking} onClick={() => void afterSave()}>Retry save</Button>
+          <Button size="xs" disabled={checking} focusableWhenDisabled onClick={event => {
+            const retry = event.currentTarget;
+            void afterSave(() => {
+              if (document.activeElement === retry) body.current?.focus();
+            });
+          }}>Retry save</Button>
         </div>}
         <div className="flex flex-wrap items-center gap-2">
           {!peer && <Button size="xs" disabled={disabled || !draft.title.trim()} onClick={() => void copy(draft.title, "Title")}>Copy title</Button>}
@@ -218,9 +224,21 @@ function Ready({ api, review, state, finish, busy, suggest, recheck }: FinishPro
             <Copy aria-hidden />{peer ? "Copy reply" : "Copy description"}
           </Button>
           {copied && <span className="text-xs text-success" role="status">{copied}</span>}
-          {!state.completedAt && <Button className="ml-auto" variant="accent" onClick={() => void afterSave(finish)} disabled={disabled} data-finish-review>Finish review</Button>}
         </div>
         {copyError && <p role="alert" className="text-danger">{copyError}</p>}
+        <div className="mt-1 flex flex-wrap items-center gap-3 rounded-md bg-canvas p-3">
+          <p className="min-w-0 flex-1 basis-meter text-xs text-fg-muted">
+            {state.completedAt ? "Your draft stays local. You can still edit and copy it."
+              : "Finish review saves your decision locally. Your draft stays private. Nothing is published and no vote is cast."}
+          </p>
+          {state.completedAt ? home &&
+            <Button variant="accent" onClick={() => void afterSave(home)} disabled={checking} focusableWhenDisabled data-finish-home>
+              <House aria-hidden />Back to all reviews
+            </Button> :
+            <Button variant="accent" onClick={() => void afterSave(finish)} disabled={disabled} focusableWhenDisabled data-finish-review>
+              <Check aria-hidden />Finish review
+            </Button>}
+        </div>
         {undo && <div className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
           <Button size="xs" variant="ghost" data-undo-draft disabled={disabled || sameText(undo, draft)} onClick={() => update(undo, true)}>
             <RotateCcw aria-hidden />Restore previous text

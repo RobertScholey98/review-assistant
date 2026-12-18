@@ -6,22 +6,24 @@ import { Textarea } from "@/components/ui/textarea";
 import { BlockedHint, Hint } from "@/components/ui/tooltip";
 import { cn } from "cn";
 import type { ChainN, ItemView, ReviewView } from "../core/types";
-import { approvalScope } from "./document/coverage";
+import { approvalLabel } from "./document/coverage";
 import { plainLabel } from "./navigation/copy";
 import { NoteDialog } from "./feedback/Promotion";
 import type { Context as NoteHost } from "./feedback/conversation";
 import { useBusy } from "./hooks";
+import { learnHint } from "./learning/model";
 import { ReminderBar } from "./Reminder";
 import { useReading } from "./readingState";
 import type { Act } from "./Threads";
 
-function Action({ label, text, shortcut, onClick, pressed, children, ...attrs }: {
+function Action({ label, text, shortcut, onClick, pressed, children, hint, ...attrs }: {
   label: string; text: string; shortcut?: string; onClick: () => void; pressed?: boolean; children: ReactNode;
+  hint?: string;
   disabled?: boolean; "data-item-note"?: boolean; "data-learn-new"?: boolean;
 }) {
   return (
-    <Hint label={label} shortcut={shortcut} side="top">
-      <Button variant="ghost" size="xs" onMouseDown={shortcut ? event => event.preventDefault() : undefined} onClick={onClick} aria-label={label} aria-keyshortcuts={shortcut} aria-pressed={pressed} data-reading-action {...attrs}>
+    <Hint label={hint ?? label} shortcut={shortcut} side="top">
+      <Button variant="ghost" size="xs" onMouseDown={shortcut ? event => event.preventDefault() : undefined} onClick={onClick} aria-label={label} aria-description={hint} aria-keyshortcuts={shortcut} aria-pressed={pressed} data-reading-action {...attrs}>
         {children}<span>{text}</span>
       </Button>
     </Hint>
@@ -44,7 +46,7 @@ export function VerdictBar({ review, noteHost, item, act, onPrevious, onNext, ch
   column: Pick<ComponentProps<"div">, "className" | "style">;
 }) {
   const scopeId = useId();
-  const scope = approvalScope(review, item);
+  const { label, changes, files } = approvalLabel(review, item);
   const approved = item.approval.state === "approved";
   const revisit = review.privateRuntime && item.approval.state === "stale";
   const approveLabel = revisit ? "Approve again" : "Approve item";
@@ -80,15 +82,16 @@ export function VerdictBar({ review, noteHost, item, act, onPrevious, onNext, ch
             </Action>
             <Action text="Note" label="Private note" disabled={!ready} data-item-note onClick={() => setDraft(note ?? "")} pressed={!!note}><StickyNote /></Action>
             {!settled && <>
-              <Action text="Learn" label={privateTools ? "Learn about this item or a selection" : "Learn from a selection"} shortcut="D" onClick={onLearn} data-learn-new><GraduationCap /></Action>
+              <Action text="Learn" label={privateTools ? "Learn about this item or a selection" : "Learn from a selection"}
+                hint={review.privateRuntime ? learnHint : undefined} shortcut="D" onClick={onLearn} data-learn-new><GraduationCap /></Action>
               <Action text="Comment" label="Comment" shortcut="C" onClick={onComment}><MessageSquare /></Action>
             </>}
           </div>
-          <div id={scopeId} className="ml-auto min-w-0 text-right text-xs leading-snug text-fg-muted tabular-nums" data-approval-scope>
-            {position !== undefined && <span className="font-semibold text-fg" data-verdict-item={item.id}>
-              Item {position + 1} · <span className="sr-only">{plainLabel(item.content.title)}. </span>
+          <div id={scopeId} className="ml-auto min-w-0 text-right text-xs leading-snug tabular-nums" data-approval-scope>
+            {position !== undefined && <span className="block text-fg-muted" data-verdict-item={item.id}>
+              Item {position + 1}{files && " · " + files}<span className="sr-only"> · {plainLabel(item.content.title)}. </span>
             </span>}
-            {scope}
+            <span className="font-medium">{position !== undefined ? changes : label}</span>
           </div>
           <div className="flex min-w-0 items-center gap-2" data-verdict-decisions>
             <ApprovalHint side="top" label={settled ? "This review is settled. Bring it back to change your verdict." : approved ? "Reopen this item and keep the code decisions" : revisit ? "Review the current revision before approving" : "Approve this item and stay here"} data-verdict-settled={settled || undefined}>
@@ -109,7 +112,7 @@ export function VerdictBar({ review, noteHost, item, act, onPrevious, onNext, ch
                   {checkpoint ? checkpointLabel : "Next"}
                   {destination && <span className="sr-only"> · {destination}</span>}
                 </span>
-                <ArrowRight aria-hidden />
+                {(!checkpoint || destination) && <ArrowRight aria-hidden />}
               </Button>
             </Hint>
           </div>

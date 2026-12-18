@@ -12,10 +12,8 @@ function Dialog({ ...props }: DialogPrimitive.Root.Props) {
 }
 
 /**
- * A panel over the window: the overlay surface, centred. `page` is as large as the window allows up to 960 by 720, such
- * as Settings; `form` is 560 wide and as tall as its fields; `confirm` is 440 wide and as tall as its words. The scrim
- * fades the app behind it in the window's own colour, so it dims in dark and pales in light rather than greying both.
- * Escape and a click on the scrim close it, as the close button does.
+ * Default sizes for centred dialogs. Review progress and verification use the
+ * same modal focus scope, with a full-height sheet alongside the document.
  */
 const SIZE = {
   page: "h-[min(720px,calc(100svh-96px))] w-[min(960px,calc(100vw-64px))]",
@@ -26,18 +24,24 @@ const SIZE = {
 } as const
 
 function DialogContent({ className, children, size = "page", ...props }: DialogPrimitive.Popup.Props & { size?: keyof typeof SIZE }) {
+  const sheet = "data-review-status" in props || "data-verify" in props
   return (
     <DialogPrimitive.Portal>
       <DialogPrimitive.Backdrop
         data-slot="dialog-overlay"
-        className="fixed inset-0 z-popover bg-app/65 motion-safe:transition-opacity motion-safe:duration-150 motion-safe:data-ending-style:opacity-0 motion-safe:data-starting-style:opacity-0 supports-backdrop-filter:backdrop-blur-xs"
+        className={cn(
+          "fixed inset-0 z-popover motion-safe:transition-opacity motion-safe:duration-150 motion-safe:data-ending-style:opacity-0 motion-safe:data-starting-style:opacity-0",
+          sheet ? "bg-shade" : "bg-app/80"
+        )}
       />
       <DialogPrimitive.Popup
         data-slot="dialog-content"
         className={cn(
           overlaySurface({ tone: "dialog" }),
-          "fixed top-1/2 left-1/2 z-popover flex -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden",
-          SIZE[size],
+          "fixed z-popover flex flex-col overflow-hidden",
+          sheet
+            ? "review-sheet inset-y-0 right-0 max-w-full rounded-none"
+            : ["top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2", SIZE[size]],
           className
         )}
         {...props}
@@ -54,8 +58,9 @@ function DialogHeader({ heading, children }: { heading: React.ReactNode; childre
     <div data-slot="dialog-header" className="flex min-h-12 shrink-0 items-center gap-2 border-b border-border py-1.5 pr-2 pl-4">
       <DialogPrimitive.Title className="mr-auto min-w-0 text-lg font-semibold tracking-tight wrap-anywhere">{heading}</DialogPrimitive.Title>
       {children}
-      <Hint label="Close" shortcut="Esc" side="bottom">
-        <DialogPrimitive.Close render={<Button variant="ghost" size="icon" aria-label="Close" data-dialog-close />}>
+      {/* A tooltip opened on keyboard focus would consume the dialog's first Escape. */}
+      <Hint label="Close" shortcut="Esc" side="bottom" hoverOnly>
+        <DialogPrimitive.Close render={<Button variant="ghost" size="icon" aria-label="Close" aria-keyshortcuts="Escape" data-dialog-close />}>
           <XIcon />
         </DialogPrimitive.Close>
       </Hint>

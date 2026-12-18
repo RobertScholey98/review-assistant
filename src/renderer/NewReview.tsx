@@ -16,7 +16,7 @@ import type { PlannedReview, RepoInfo, ReviewId, ReviewListing } from "../core/t
 import type { Api } from "./api";
 import { comparison, launch, proposal, type Draft } from "./planning/choices";
 import { WriterFields } from "./planning/WriterFields";
-import { Comparison } from "./planning/Comparison";
+import { Comparison, PlanIdentity } from "./planning/Comparison";
 import { PlanEditor } from "./planning/PlanEditor";
 import { useInspection, useWriter } from "./planning/useInspection";
 
@@ -57,7 +57,6 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
   const [path, setPath] = useState("");
   const pathInput = useRef<HTMLInputElement>(null);
   const pickedPath = useRef("");
-  const editButton = useRef<HTMLButtonElement>(null);
   const [repo, setRepo] = useState<Repo>({ kind: "none" });
   const [base, setBase] = useState("");
   const [tip, setTip] = useState("");
@@ -173,6 +172,7 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
         }}
       >
         <DialogHeader heading={revising ? "Plan with me" : "New review"}>
+          {revising && <PlanIdentity plan={plan} />}
           {privateRuntime && !revising && (
             <Segmented aria-label="Comparison source" itemData="plan-source" fit="content" value={source}
               onValueChange={value => { if (starting) return; setSource(value); setOwnership(value === "local" ? "mine" : "peer"); setError(null); }}
@@ -190,7 +190,7 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
                   <div className="grid min-w-0 gap-1.5">
                     <FieldLabel>Repository</FieldLabel>
                     <span className="flex gap-2">
-                      <Input ref={pathInput} aria-label="Repository" value={path} onChange={(e) => changePath(e.target.value)} placeholder="Repository or linked worktree" spellCheck={false} className="font-mono" autoFocus data-repo-path />
+                      <Input ref={pathInput} aria-label="Repository" value={path} onChange={(e) => changePath(e.target.value)} placeholder="Repository or linked worktree" spellCheck={false} className="font-mono" autoFocus={!planned} data-repo-path />
                       <Button onClick={() => void browse()} data-repo-browse><FolderOpen data-icon="inline-start" aria-hidden /> Browse</Button>
                     </span>
                     <span className="flex min-h-4 items-center gap-1.5 text-xs text-fg-muted wrap-anywhere" aria-live="polite" data-repo-state={repo.kind}>
@@ -283,7 +283,7 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
                           {plan.questions.length > 0 && ` · ${plan.questions.length} optional ${plan.questions.length === 1 ? "question" : "questions"}`}
                         </span>
                       </div>
-                      <Button ref={editButton} disabled={starting} onClick={() => {
+                      <Button autoFocus={planned} disabled={starting} onClick={() => {
                         setDraft(planned ? draft : proposal(plan));
                         setEditing(true);
                       }} data-plan-edit>{planned ? "Edit plan" : "Plan with me"}</Button>
@@ -303,10 +303,13 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
           <WriterFields api={api} scope="plan" agent={agent} choose={choose} disabled={loading || starting} ownership={ownership} />
         </div>}
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-fg/10 px-4 py-3">
-          {revising ? <Button variant="ghost" disabled={starting} onClick={() => { setEditing(false); requestAnimationFrame(() => editButton.current?.focus()); }}>Back to setup</Button>
+          {revising ? <Button variant="ghost" disabled={starting} onClick={() => setEditing(false)}>Back to setup</Button>
             : <Button variant="ghost" disabled={starting} onClick={close}>Cancel</Button>}
-          <span className="ml-auto flex flex-wrap items-center gap-2">
-            {revising && <Button disabled={!ready} onClick={() => void start(true)} data-plan-skip>Skip plan and start</Button>}
+          <span className="ml-auto flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
+            {revising && <>
+              <span className="min-w-0 flex-1 text-right text-xs text-fg-muted" id="skip-plan-hint">Skipping discards {outlineOnly ? "chapter edits" : "answers and chapter edits"}.</span>
+              <Button aria-describedby="skip-plan-hint" disabled={!ready} onClick={() => void start(true)} data-plan-skip>Skip plan and start</Button>
+            </>}
             {!valid && <span role="alert" className="text-xs text-danger">Name each chapter</span>}
             <SubmitKey shortcut={privateRuntime ? confirmShortcut : undefined} disabled={!ready || !valid}>
               <Button variant="accent" disabled={!ready || !valid} onClick={() => void start()} data-new-review-start>

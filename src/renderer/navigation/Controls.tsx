@@ -1,10 +1,10 @@
-import { ArrowRight, Bell, Check, ChevronDown, House, Search, Settings, X } from "lucide-react";
-import { createContext, useContext, useRef, useState } from "react";
+import { ArrowLeft, ArrowRight, Bell, Check, ChevronDown, House, Search, Settings, X } from "lucide-react";
+import { createContext, useContext, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverHeader, PopoverTrigger } from "@/components/ui/popover";
-import { Hint } from "@/components/ui/tooltip";
+import { BlockedHint, Hint, HintAnchor } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import type { ReviewId, ReviewListing } from "../../core/types";
 import { arrowFocus } from "../arrowFocus";
@@ -28,6 +28,38 @@ type Controls = {
 
 export const WindowControls = createContext<Controls | null>(null);
 
+/** The shared side-facing hints have a single landing spot just below each
+ * group. Even the longest hint must leave the whole title bar clickable. */
+export function HeaderHints({ children }: { children: ReactNode }) {
+  const anchor = useRef<HTMLSpanElement>(null);
+  return (
+    <HintAnchor.Provider value={{ anchor: () => anchor.current, text: () => null }}>
+      <span ref={anchor} aria-hidden data-header-hints />
+      {children}
+    </HintAnchor.Provider>
+  );
+}
+
+export function PageBack({ onBack }: { onBack: (() => void) | null }) {
+  const controls = useContext(WindowControls);
+  const back = controls?.backLabel;
+  const label = back ? "Back to " + (controls.privateRuntime ? privateLabel(back) : plainLabel(back)) : "Back";
+  if (!onBack) return (
+    <BlockedHint label="There is no page to go back to" side="bottom" className="flex shrink-0" data-page-back-blocked>
+      <Button variant="ghost" size="xs" aria-label="Back" disabled data-page-back>
+        <ArrowLeft aria-hidden /><span>Back</span>
+      </Button>
+    </BlockedHint>
+  );
+  return (
+    <Hint label={label} shortcut={backShortcut} side="bottom" align="start">
+      <Button variant="ghost" size="xs" aria-label="Back" data-return={!!back || undefined} aria-description={label} aria-keyshortcuts="Alt+ArrowLeft" onClick={onBack} data-page-back>
+        <ArrowLeft aria-hidden /><Truncate>{label}</Truncate>
+      </Button>
+    </Hint>
+  );
+}
+
 export function ReviewSwitcher() {
   const controls = useContext(WindowControls);
   const [open, setOpen] = useState(false);
@@ -44,7 +76,7 @@ export function ReviewSwitcher() {
   };
   return (
     <Popover open={open} onOpenChange={(next) => { setOpen(next); if (next) setQuery(""); }}>
-      <Hint label="Switch reviews" side="right">
+      <Hint label="Switch reviews" side="bottom" align="start">
         <PopoverTrigger render={
           <Button variant="ghost" size={current ? "icon-xs" : "default"} aria-label="Switch reviews" data-review-switcher>
             {current ? <ChevronDown aria-hidden /> : <><Search aria-hidden />Find review</>}
@@ -147,11 +179,11 @@ export function GlobalActions() {
   const count = news.inbox.reduce((n, row) => n + row.groups.length, 0);
   return (
     <div className="ml-auto flex shrink-0 items-center gap-0.5" data-global-actions>
-      {controls.current && <Hint label="Home" side="left">
+      {controls.current && <Hint label="Home" side="bottom">
         <Button variant="ghost" size="icon-xs" aria-label="Home" onClick={onHome} data-title-home><House aria-hidden /></Button>
       </Hint>}
       <Popover open={news.open} onOpenChange={news.show}>
-        <Hint label="Notifications" side="left">
+        <Hint label="Notifications" side="bottom" align="end">
           <PopoverTrigger render={<Button variant="ghost" size="icon-xs" aria-label={count ? `Notifications, ${count} ${count === 1 ? "update" : "updates"}` : "Notifications"} data-notifications>
             <Bell aria-hidden />
             {count > 0 && <span aria-hidden className="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-accent" />}
@@ -159,7 +191,7 @@ export function GlobalActions() {
         </Hint>
         <PopoverContent size="md" align="end" data-notification-list
           onKeyDown={(event) => arrowFocus(event, updates)}>
-          <PopoverHeader heading="Notifications" description={`Return with ${backShortcut}. Dismissal leaves work open.`} />
+          <PopoverHeader heading="Notifications" description={`Use Back or ${backShortcut} to return. Dismissing an update leaves the work open.`} />
           {inboxSections.map(({ name, kinds }) => {
             const rows = news.inbox.flatMap(({ review, groups }) => {
               const matching = groups.filter(group => kinds.some(kind => kind === group.kind));
@@ -181,7 +213,7 @@ export function GlobalActions() {
         </PopoverContent>
       </Popover>
       <Shortcuts review={controls.current !== null} privateRuntime={controls.privateRuntime} />
-      <Hint label="Settings" shortcut={settingsShortcut} side="left">
+      <Hint label="Settings" shortcut={settingsShortcut} side="bottom" align="end">
         <Button variant="ghost" size="icon-xs" aria-label="Open settings" aria-keyshortcuts="Meta+, Control+," onClick={onSettings} data-title-settings><Settings aria-hidden /></Button>
       </Hint>
     </div>

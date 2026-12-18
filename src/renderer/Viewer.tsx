@@ -8,7 +8,7 @@ import { ResizeHandle } from "@/components/ui/resize-handle";
 import { Segmented } from "@/components/ui/segmented";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs } from "@/components/ui/tabs";
-import { Hint } from "@/components/ui/tooltip";
+import { BlockedHint, Hint } from "@/components/ui/tooltip";
 import type { DiffPrefs } from "../core/prefs";
 import type { ChainN, FileChange, ItemId, ItemView, ReviewView, Shot, StoredImage, ThreadN } from "../core/types";
 import type { Api } from "./api";
@@ -16,7 +16,8 @@ import { FullFile } from "./FullFile";
 import { HistoryDialog } from "./history/History";
 import { ImpactButton } from "./history/Impacts";
 import type { ItemActions } from "./inspection/Block";
-import { fileCategory, modifier, nameParts, tabPath } from "./inspection/identity";
+import { FileName } from "./inspection/FileName";
+import { fileCategory, modifier, tabPath } from "./inspection/identity";
 import { importShortcut } from "./navigation/keys";
 import { sourceLink } from "./sourceLink";
 import { ImportPicker } from "./inspection/Imports";
@@ -24,7 +25,7 @@ import { PlainSource } from "./inspection/PlainSource";
 import { visibleLine, type Positions } from "./inspection/position";
 import { usePresentation } from "./inspection/presentation";
 import { WorkingCopy, draftsOf } from "./inspection/WorkingCopy";
-import { metadataFor, type InspectionDiff, type Layout } from "./inspection/model";
+import { metadataFor, recheckingDiff, type InspectionDiff, type Layout } from "./inspection/model";
 import type { PaneLimits } from "./hooks/use-pane-width";
 import { plainProse } from "../core/voice";
 import { BlobImage, Lines, Prose } from "./page";
@@ -53,19 +54,6 @@ type Loaded = { readonly key: string; readonly result: { readonly ok: true; read
 /** How many diffs the panel keeps once read, so a tab the user comes back to shows at once. */
 const KEPT_DIFFS = 40;
 
-function FileName({ path, label = path }: { path: string; label?: string }) {
-  const { folder, stem, tail } = nameParts(label);
-  return (
-    <Hint label={path} side="bottom">
-      <span className="flex min-w-0 font-mono text-sm" data-source-name>
-        {folder && <span className="text-fg-muted" data-source-dir><bdi dir="ltr">{folder}</bdi></span>}
-        <bdi className="font-medium" data-source-stem>{stem}</bdi>
-        {tail && <bdi className="shrink-0 font-medium">{tail}</bdi>}
-      </span>
-    </Hint>
-  );
-}
-
 function tabLabel(state: ViewerState, paths: string[]) {
   if (state.kind === "shot") return `Screenshot ${state.index + 1}`;
   return (
@@ -89,14 +77,16 @@ function OpenTabs({ tabs, state, onTabs }: { tabs: ViewerTabs; state: ViewerStat
     const tab = tabs.open.find(t => tabKey(t) === key);
     return tab?.kind === "diff" ? tabPath(tab.path, paths) + (tab.thread ? ` · thread ${tab.thread}` : "") : undefined;
   };
+  const backTo = destination(back);
+  const forwardTo = destination(forward);
   return (
     <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border bg-canvas px-2" data-viewer-tabs>
       {state.kind === "diff" && (back || forward) && (
         <div className="flex shrink-0 items-center border-r border-border pr-1">
-          <Tool label="Back in code" detail={destination(back)} shortcut={modifier + " ←"} keys="Alt+ArrowLeft" disabled={!back} onClick={() => onTabs(codeHistory(tabs, -1))} data-viewer-back>
+          <Tool label="Back in code" caption="Back" detail={backTo} destination={backTo} shortcut={modifier + " ←"} keys="Alt+ArrowLeft" disabled={!back} onClick={() => onTabs(codeHistory(tabs, -1))} data-viewer-back>
             <ArrowLeft aria-hidden />
           </Tool>
-          <Tool label="Forward in code" detail={destination(forward)} shortcut={modifier + " →"} keys="Alt+ArrowRight" disabled={!forward} onClick={() => onTabs(codeHistory(tabs, 1))} data-viewer-forward>
+          <Tool label="Forward in code" caption="Forward" detail={forwardTo} destination={back ? undefined : forwardTo} shortcut={modifier + " →"} keys="Alt+ArrowRight" disabled={!forward} onClick={() => onTabs(codeHistory(tabs, 1))} data-viewer-forward>
             <ArrowRight aria-hidden />
           </Tool>
         </div>
@@ -150,10 +140,14 @@ export function stepViewer(state: ViewerState, by: -1 | 1, review: ReviewView, i
   return at < 0 || next === undefined ? null : { kind: "diff", path: next.path, thread: state.thread, item: state.item };
 }
 
-function Tool({ label, detail, shortcut, keys, pressed, disabled, onClick, children, ...data }: { label: string; detail?: string; shortcut?: string; keys?: string; pressed?: boolean; disabled?: boolean; onClick: () => void; children: ReactNode } & { [attr: `data-${string}`]: unknown }) {
+function Tool({ label, caption, destination, detail, shortcut, keys, pressed, disabled, onClick, children, ...data }: { label: string; caption?: string; destination?: string; detail?: string; shortcut?: string; keys?: string; pressed?: boolean; disabled?: boolean; onClick: () => void; children: ReactNode } & { [attr: `data-${string}`]: unknown }) {
   const button = (
-    <Button variant="ghost" size="icon" aria-label={label} aria-keyshortcuts={keys} aria-pressed={pressed} disabled={disabled} onClick={onClick} {...data}>
+    <Button variant="ghost" size={caption ? "xs" : "icon"} aria-label={label} aria-description={detail} aria-keyshortcuts={keys} aria-pressed={pressed} disabled={disabled} onClick={onClick} {...data}>
       {children}
+      {caption && <span data-tool-caption>{caption}</span>}
+      {destination && <span className="flex items-center gap-1" data-code-destination>
+        to <span className="font-mono" data-source-dir><bdi dir="ltr">{destination}</bdi></span>
+      </span>}
     </Button>
   );
   return disabled ? (
@@ -276,7 +270,7 @@ export function Viewer({
   const [committed, setCommitted] = useState<{ path: string; sha: string }>();
   const [zoom, setZoom] = useState<"fit" | "full">("fit");
   const [loaded, setLoaded] = useState<Loaded | null>(null);
-  const kept = useRef(new Map<string, Loaded["result"]>());
+  const kept = useRef(new Map<string, Loaded>());
   const state = shownTab(tabs) ?? tabs.open[0]!;
   const onState = (next: ViewerState | null) => onTabs(next === null ? NO_TABS : replaceTab(tabs, next));
   const [attempt, setAttempt] = useState(0);
@@ -299,13 +293,17 @@ export function Viewer({
   const carry = previous && previous !== "plain" && !positions.current.has(positionKey)
     ? positions.current.get(JSON.stringify([...comparison, previous]))?.[1]
     : undefined;
-  // A reopened item looks unapproved again but carries a new decision token.
-  // Don't reuse the original annotation, or reload the file for unrelated approvals.
+  // A decision refresh must not replace the file with a skeleton. Keep the
+  // last view per comparison and item revision, but always fetch fresh tokens.
   const subjects = file && new Set(file.items);
-  const evidence = threadN === null ? review.items.filter(i => !subjects || subjects.has(i.id))
-    .map(i => [i.id, i.decisionToken, i.updatedAt, i.approval.state]) : null;
-  const key = path === null ? null : JSON.stringify([...comparison, full, attempt, evidence]);
-  const result = (key === null ? undefined : kept.current.get(key)) ?? (loaded !== null && loaded.key === key ? loaded.result : null);
+  const evidence = threadN === null ? review.items.filter(i => !subjects || subjects.has(i.id)) : [];
+  const contentKey = JSON.stringify([...comparison, full, attempt, file?.fingerprint, evidence.map(i => [i.id, i.updatedAt])]);
+  const key = path === null ? null : JSON.stringify([contentKey, evidence.map(i => [i.decisionToken, i.approval.state])]);
+  const cached = kept.current.get(contentKey);
+  const current = cached?.key === key ? cached.result : loaded?.key === key ? loaded.result : null;
+  const interim = !current && cached?.result.ok && review.git.kind === "ok"
+    ? recheckingDiff(cached.result.diff, review.git.tipSha, file?.fingerprint, evidence) : null;
+  const result = current ?? (interim && { ok: true as const, diff: interim });
   // The branch may have moved in between rendering the reference and loading its file.
   const cited = state.kind === "diff" ? state.focusRevision : undefined;
   const actual = result?.ok ? result.diff.plain?.revision ?? result.diff.revision : undefined;
@@ -333,14 +331,14 @@ export function Viewer({
     requestedInput.current = null;
   }, [mode, result]);
   useEffect(() => {
-    if (key === null || path === null || kept.current.has(key)) return;
+    if (key === null || path === null || kept.current.get(contentKey)?.key === key) return;
     let live = true;
     void api.diff(id, path, threadN ?? undefined, full).then((r) => {
       if (!live) return;
       const result: Loaded["result"] = r.ok ? { ok: true, diff: r.data } : { ok: false, message: r.error.message };
       // Only a diff that loaded is kept; one that failed is read again when the user comes back to its tab.
       if (result.ok) {
-        kept.current.set(key, result);
+        kept.current.set(contentKey, { key, result });
         for (const old of kept.current.keys()) if (kept.current.size > KEPT_DIFFS) kept.current.delete(old);
       }
       setLoaded({ key, result });
@@ -348,17 +346,18 @@ export function Viewer({
     return () => {
       live = false;
     };
-  }, [api, id, key, path, threadN, full]);
+  }, [api, id, key, contentKey, path, threadN, full]);
   const step = useCallback((by: -1 | 1) => stepViewer(state, by, review, item), [state, review, item]);
-  const stepper = (what: string) => {
+  const stepper = (what: string, position?: string) => {
     const [prev, next] = [step(-1), step(1)];
     if (prev === null && next === null) return null;
     return (
       <span className="flex items-center">
-        <Tool label={`Previous ${what}`} shortcut="[" disabled={prev === null} onClick={() => prev !== null && onState(prev)} data-viewer-prev>
+        <Tool label={`Previous ${what}`} detail={prev?.kind === "diff" ? prev.path : undefined} shortcut="[" disabled={prev === null} onClick={() => prev !== null && onState(prev)} data-viewer-prev>
           <ChevronLeft aria-hidden />
         </Tool>
-        <Tool label={`Next ${what}`} shortcut="]" disabled={next === null} onClick={() => next !== null && onState(next)} data-viewer-next>
+        {position && <span className="text-xs text-fg-muted tabular-nums" data-file-position>{position}</span>}
+        <Tool label={`Next ${what}`} detail={next?.kind === "diff" ? next.path : undefined} shortcut="]" disabled={next === null} onClick={() => next !== null && onState(next)} data-viewer-next>
           <ChevronRight aria-hidden />
         </Tool>
       </span>
@@ -367,11 +366,11 @@ export function Viewer({
   const close = (
     <>
       {onMaximise && (
-        <Tool label={maximised ? "Restore panel" : "Maximise panel"} onClick={onMaximise} data-viewer-maximise>
+        <Tool label={maximised ? "Restore panel" : "Maximise panel"} caption={state.kind === "diff" ? (maximised ? "Restore" : "Maximise") : undefined} onClick={onMaximise} data-viewer-maximise>
           {maximised ? <Minimize2 aria-hidden /> : <Maximize2 aria-hidden />}
         </Tool>
       )}
-      <Tool label={tabs.open.length > 1 ? "Close the panel" : "Close"} shortcut="Esc" onClick={() => onTabs(NO_TABS)} data-viewer-close>
+      <Tool label={tabs.open.length > 1 ? "Close the panel" : "Close"} caption={maximised ? "Back to review" : undefined} detail={tabs.open.length > 1 ? "Close all tabs and return to review" : "Return to review"} shortcut="Esc" onClick={() => onTabs(NO_TABS)} data-viewer-close>
         <X aria-hidden />
       </Tool>
     </>
@@ -436,8 +435,8 @@ export function Viewer({
         </Button>
       </Hint>
     );
+    const back = previous && previous !== "plain" ? previous : "file";
     const togglePlain = () => {
-      const back = previous && previous !== "plain" ? previous : "file";
       choose(plain ? back : "plain", plain ? undefined : visibleLine(pane.current));
       pane.current?.focus({ preventScroll: true });
     };
@@ -454,27 +453,39 @@ export function Viewer({
       const unpinned = replaceTab(tabs, { ...state, pinned: false });
       onTabs(target ? replaceTab(unpinned, target) : unpinned);
     };
-    const label = state.thread !== null ? `Thread ${state.thread}`
-      : state.pinned ? "Pinned" : at >= 0 && list.length > 1 ? `File ${at + 1} of ${list.length}` : null;
+    const position = at >= 0 && list.length > 1 ? `File ${at + 1} of ${list.length}` : undefined;
     eyebrow = (
       <span className="flex min-w-0 flex-wrap items-center gap-x-2">
-        {label && <span className={state.pinned ? "text-accent" : undefined}>{label}</span>}
+        {state.thread !== null && <span>Thread {state.thread}</span>}
         {plain ? <span>{diff?.plain ? "Shared · read only" : "Plain source"}</span>
           : change && <span data-file-category>{fileCategory(change)}</span>}
         {plain && state.thread === null && review.git.kind === "ok" && (
           <span className="font-mono">{(diff?.plain?.revision ?? review.git.tipSha).slice(0, 8)}</span>
         )}
         {!plain && change && (change.binary || change.added + change.removed > 0) && <Lines change={change} />}
+        {full && !plain && !editing && diff?.text && <span data-inline-context>Inline changes</span>}
       </span>
     );
     heading = <FileName path={shownPath} />;
+    const local = !editing && !draft && committed?.path === state.path && state.thread === null &&
+      review.git.kind === "ok" && review.git.tipSha === committed.sha ? committed.sha : undefined;
+    const impacts = state.thread === null && !plain && !editing ? review.impacts?.filter(i => i.path === state.path) : undefined;
     notices = (
       <>
-        {citationMoved && (
-          <div className="bg-muted px-3 py-1 text-xs" role="status" data-citation-moved>
-            The line was cited at <span className="font-mono">{cited.slice(0, 8)}</span>.
-            {actual ? <> Showing <span className="font-mono">{actual.slice(0, 8)}</span> without jumping to the old line.</>
-              : " The current file’s revision could not be verified."}
+        {(citationMoved || local || !!impacts?.length) && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 bg-muted px-3 py-1 text-xs">
+            {citationMoved && (
+              <span role="status" data-citation-moved>
+                Cited at <span className="font-mono">{cited.slice(0, 8)}</span>
+                {actual ? <> · Showing <span className="font-mono">{actual.slice(0, 8)}</span> without jumping to the old line.</>
+                  : " · The current file’s revision could not be verified."}
+              </span>
+            )}
+            {local && <span role="status" className="text-success">Committed locally{(!citationMoved || actual !== local) &&
+              <> · <span className="font-mono">{local.slice(0, 8)}</span></>}</span>}
+            {!!impacts?.length && <div className="ml-auto flex flex-wrap items-center gap-1">
+              {impacts.map(impact => <ImpactButton key={impact.token} api={api} review={id} impact={impact} onItem={onItem} onSaved={() => onSaved?.()} />)}
+            </div>}
           </div>
         )}
         {mismatch && (
@@ -485,14 +496,6 @@ export function Viewer({
             </span>
             {target && <Button size="xs" variant="outline" data-follow-item onClick={follow}>Follow current item</Button>}
           </div>
-        )}
-        {state.thread === null && !plain && !editing && review.impacts?.filter(i => i.path === state.path).map(impact =>
-          <div className="flex items-center gap-2 px-3 py-1 text-xs text-fg-muted" key={impact.token}>
-            <ImpactButton api={api} review={id} impact={impact} onItem={onItem} onSaved={() => onSaved?.()} />
-            <span>Check for affected items</span>
-          </div>)}
-        {committed && !editing && !draft && committed.path === state.path && state.thread === null && review.git.kind === "ok" && review.git.tipSha === committed.sha && (
-          <span role="status" className="px-3 py-1 text-xs text-success">Committed locally · <span className="font-mono">{committed.sha.slice(0, 8)}</span></span>
         )}
       </>
     );
@@ -507,27 +510,24 @@ export function Viewer({
         follow={(target, line) => onTabs(openTab(tabs, sourceLink(target, null, line, actual)))} />;
     }
     fileNavigation = (
-      <div className="ml-auto flex items-center" data-file-navigation>
-        {showImports && <Tool label="Follow an import" shortcut={importShortcut} keys="Meta+Shift+o Control+Shift+o" onClick={showImports} data-viewer-imports><Braces aria-hidden /></Tool>}
-        {plain && wrap}
+      <div className="ml-auto flex items-center text-fg-muted" data-file-navigation>
+        {stepper("file", position)}
         {state.thread === null && (
-          <>
-            {!shared && !plain && !editing && <Tool label="File history" detail="Compare approvals and commits" onClick={() => setHistorical(state.path)} data-file-history><FileClock aria-hidden /></Tool>}
-            <Tool label={state.pinned ? "Unpin and follow the review" : "Pin this file"} pressed={!!state.pinned} onClick={() => state.pinned ? follow() : onState({ ...state, pinned: true })} data-viewer-pin>
-              {state.pinned ? <PinOff aria-hidden /> : <Pin aria-hidden />}
-            </Tool>
-          </>
+          <Tool label={state.pinned ? "Unpin and follow the review" : "Pin this file"} caption={state.pinned ? "Pinned" : "Pin"}
+            pressed={!!state.pinned} onClick={() => state.pinned ? follow() : onState({ ...state, pinned: true })} data-viewer-pin>
+            {state.pinned ? <PinOff aria-hidden /> : <Pin aria-hidden />}
+          </Tool>
         )}
-        {stepper("file")}
-        {close}
+        <span className="ml-1 flex items-center border-l border-border pl-1">{close}</span>
       </div>
     );
     const fingerprint = !plain && state.thread === null && review.review.settledAt === null ? diff?.fingerprint : undefined;
     const canEdit = editable && (draft || canRead);
-    tools = editing || shared || change?.binary || (diff && !diff.text) ? null : plain ? (
-      <Hint label="Back to review" side="bottom">
+    const comparisonTools = editing || shared || change?.binary || (diff && !diff.text) ? null : plain ? (
+      <Hint label="Return to the comparison with changes marked" side="bottom">
         <Button size="xs" variant="ghost" data-viewer-plain aria-label="Back to review" onClick={togglePlain}>
           <ArrowLeft aria-hidden /><span>Back to review</span>
+          <span className="text-fg-muted" data-return-layout>· {back === "file" ? "Full file" : back === "split" ? "Side by side" : "Diff"}</span>
         </Button>
       </Hint>
     ) : (
@@ -543,19 +543,37 @@ export function Viewer({
             onDiffPrefs({ ...prefs, layout: next });
           }}
           options={[
-            { value: "file", label: "Full file", hint: "Show changes in the full file" },
+            { value: "file", label: <><span>Full file</span><span aria-hidden data-inline-label> · inline changes</span></>, hint: "Full file with additions and deletions in place" },
             { value: "unified", label: "Diff", hint: "Show only changes and nearby lines" },
             { value: "split", label: <><span data-wide-layout>Side by side</span><span data-short-layout>Split</span></>, hint: "Compare before and after with wrapped lines" },
           ]}
         />
         {canRead && (
-          <Hint label="View plain source" side="bottom">
-            <Button size="xs" variant="ghost" data-viewer-plain aria-label="Plain source" onClick={togglePlain}>
+          <Hint label="Current source without change markers or deleted lines" side="bottom">
+            <Button size="xs" variant="ghost" data-viewer-plain data-open-source aria-label="Plain source" onClick={togglePlain}>
               <FileText aria-hidden /><span>Plain source</span>
             </Button>
           </Hint>
         )}
-        {layout !== "split" && wrap}
+      </>
+    );
+    const historyAvailable = state.thread === null && !shared && !plain && !editing;
+    tools = (comparisonTools || plain || showImports || historyAvailable) && (
+      <>
+        {comparisonTools}
+        {(plain || comparisonTools) && (layout !== "split" ? wrap : (
+          <BlockedHint label="Side by side always wraps long lines" side="bottom">
+            <Button variant="ghost" size="xs" aria-label="Wrap lines" aria-pressed disabled data-viewer-wrap>
+              <WrapText aria-hidden /><span>Wrap</span>
+            </Button>
+          </BlockedHint>
+        ))}
+        {(showImports || historyAvailable) && (
+          <span className="ml-auto flex items-center text-fg-muted" data-file-tools>
+            {showImports && <Tool label="Follow an import" caption="Imports" shortcut={importShortcut} keys="Meta+Shift+o Control+Shift+o" onClick={showImports} data-viewer-imports><Braces aria-hidden /></Tool>}
+            {historyAvailable && <Tool label="File history" caption="History" detail="Compare approvals and commits" onClick={() => setHistorical(state.path)} data-file-history><FileClock aria-hidden /></Tool>}
+          </span>
+        )}
       </>
     );
     body =
@@ -656,8 +674,8 @@ export function Viewer({
           <div className="min-w-0 text-xs text-fg-muted" data-viewer-context>{eyebrow}</div>
           {heading}
         </div>
-        {tools && <div className="flex min-w-0 flex-wrap items-center gap-1.5" data-file-layouts={state.kind === "diff" ? "" : undefined}>{tools}</div>}
         {fileNavigation}
+        {tools && <div className="flex min-w-0 flex-wrap items-center gap-1" data-file-layouts={state.kind === "diff" ? "" : undefined}>{tools}</div>}
       </div>
       {notices}
       <div ref={pane} className="min-h-0 flex-1 overflow-auto bg-canvas focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring" tabIndex={0} aria-label={path ?? "Screenshot"} data-viewer-body>

@@ -1,8 +1,10 @@
-import { ArrowRight, ArrowUpRight, Search } from "lucide-react";
+import { ArrowRight, ArrowUpRight, ChevronDown, Search, X } from "lucide-react";
 import { useContext, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Segmented } from "@/components/ui/segmented";
+import { Hint } from "@/components/ui/tooltip";
 import type { ItemId, ReviewView } from "../../core/types";
 import { arrowFocus } from "../arrowFocus";
 import type { ReviewMemory } from "../navigation/storage";
@@ -10,9 +12,23 @@ import { ReadingContext } from "../readingState";
 import { fileReferences, itemReferences, readSearch, searchReferences, type Reference } from "./referenceIndex";
 
 export const LONG_LIST = 12;
-const selectClass = "min-h-7 min-w-0 max-w-full rounded-md border border-border-strong bg-card px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 type Target = "attention-item" | "explainer-item" | "explainer-file" | "index-item" | "index-file" | "jump-file";
+
+function ReferenceFilter({ label, all, value, choices, choose, ...attrs }: {
+  label: string; all: string; value: string; choices: string[]; choose: (value: string) => void;
+  "data-reference-group"?: boolean; "data-reference-filter"?: boolean;
+}) {
+  return <span className="relative min-w-0 flex-1">
+    <select {...attrs} data-tint={!!value || undefined} aria-label={label} value={value} onChange={event => choose(event.target.value)}
+      className={cn("w-full cursor-pointer appearance-none rounded-md border py-1 pr-6 pl-2 text-ellipsis text-sm outline-none hover:border-border-strong focus-visible:ring-2 focus-visible:ring-ring",
+        value ? "border-accent bg-selected font-medium text-fg" : "border-border bg-card text-fg-muted hover:bg-hover hover:text-fg")}>
+      <option value="">{all}</option>
+      {choices.map(choice => <option key={choice}>{choice}</option>)}
+    </select>
+    <ChevronDown aria-hidden className="pointer-events-none absolute top-1/2 right-1.5 size-3.5 -translate-y-1/2" />
+  </span>;
+}
 
 /** Bounded list with a stable toolbar. Search and scroll belong to this list in this review. */
 export function References({ rows, target, name, memory, scope = target }: {
@@ -45,34 +61,36 @@ export function References({ rows, target, name, memory, scope = target }: {
     if (results.current) results.current.scrollTop = saved.top;
   }, [saved]);
 
-  return <div className="grid min-w-0 gap-1" data-reference-list={target} data-no-dive>
+  return <div className="@container grid min-w-0 gap-1" data-reference-list={target} data-no-dive>
     {large && (
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <Input ref={input} type="search" className="min-h-7 min-w-path flex-1" placeholder={name} aria-label={name}
-          data-reference-search={target} value={search.query} onChange={event => update({ query: event.target.value })}
-          onKeyDown={event => {
-            if (event.nativeEvent.isComposing) return;
-            if (event.key === "Enter") {
-              event.preventDefault();
-              matches[0]?.[1][0]?.open?.();
-            } else if (event.key === "ArrowDown") {
-              event.preventDefault();
-              results.current?.querySelector("button")?.focus();
-            }
-          }} />
-        {groups.length > 1 && <select aria-label={files ? "Folder" : "Chapter"} className={selectClass}
-          value={search.group} onChange={event => update({ group: event.target.value })} data-reference-group>
-          <option value="">{files ? "All folders" : "All chapters"}</option>
-          {groups.map(group => <option key={group}>{group}</option>)}
-        </select>}
-        {filters.length > 0 && <select aria-label="Review status" className={selectClass}
-          value={search.filter} onChange={event => update({ filter: event.target.value })} data-reference-filter>
-          <option value="">All states</option>
-          {filters.map(filter => <option key={filter}>{filter}</option>)}
-        </select>}
-        <span role="status" className="text-xs text-fg-muted tabular-nums">{filtered ? count + " of " : ""}{rows.length}</span>
-        {filtered &&
-          <Button size="xs" variant="ghost" onClick={() => { update(readSearch(null)); input.current?.focus(); }} data-reference-clear>Clear</Button>}
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5" data-reference-tools>
+        <div className="relative min-w-0 flex-1">
+          <Search aria-hidden className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-fg-muted" />
+          <Input ref={input} type="search" className="pl-8" placeholder={name} aria-label={name}
+            data-reference-search={target} value={search.query} onChange={event => update({ query: event.target.value })}
+            onKeyDown={event => {
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === "Enter") {
+                event.preventDefault();
+                matches[0]?.[1][0]?.open?.();
+              } else if (event.key === "ArrowDown") {
+                event.preventDefault();
+                results.current?.querySelector("button")?.focus();
+              }
+            }} />
+        </div>
+        <div className="flex min-w-0 gap-1.5 empty:hidden" data-reference-filters>
+          {groups.length > 1 && <ReferenceFilter label={files ? "Folder" : "Chapter"} all={files ? "All folders" : "All chapters"}
+            value={search.group} choices={groups} choose={group => update({ group })} data-reference-group />}
+          {filters.length > 0 && <ReferenceFilter label="Review status" all="All states"
+            value={search.filter} choices={filters} choose={filter => update({ filter })} data-reference-filter />}
+        </div>
+        <span role="status" className="text-right text-xs text-fg-muted tabular-nums">{filtered ? count + " of " : ""}{rows.length}</span>
+        <span className="size-6">
+          {filtered && <Hint side="top" label="Clear search and filters">
+            <Button size="icon-xs" variant="ghost" aria-label="Clear search and filters" onClick={() => { update(readSearch(null)); input.current?.focus(); }} data-reference-clear><X /></Button>
+          </Hint>}
+        </span>
       </div>
     )}
     <div ref={results} className={cn("grid min-w-0 gap-2", large && "max-h-thumb overflow-y-auto")}
@@ -124,10 +142,8 @@ export function ReviewIndex({ review, memory, onItem, onFile }: {
       <Search aria-hidden className="size-3.5" />{show ? "Close search" : review.files.length ? "Find an item or file" : "Find an item"}
     </button>
     {show && <>
-      {review.files.length > 0 && <div className="flex gap-1">
-        <Button size="xs" variant="ghost" aria-pressed={!files} onClick={() => choose(false)}>Items</Button>
-        <Button size="xs" variant="ghost" aria-pressed={files} onClick={() => choose(true)}>Files</Button>
-      </div>}
+      {review.files.length > 0 && <Segmented aria-label="Search in" fit value={files ? "files" : "items"}
+        onValueChange={value => choose(value === "files")} options={[{ value: "items", label: "Items" }, { value: "files", label: "Files" }]} />}
       {files
         ? <References key="files" rows={fileReferences(review, onFile)} memory={memory} target="index-file" name="Search changed files" />
         : <References key="items" rows={itemReferences(review, review.items, reading, onItem)} memory={memory} target="index-item" name="Search items or paths" />}

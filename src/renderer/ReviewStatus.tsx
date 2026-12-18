@@ -30,6 +30,7 @@ export type StatusProps = {
   initialTarget?: Target;
   onRefresh?: () => void;
   onVerify?: Verify;
+  onReturnToTests?: () => void;
   onLearn?: (n: LearnN) => void;
   onChain?: (item: ItemId | null, chain: ChainN, seq?: number) => void;
 };

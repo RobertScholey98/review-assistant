@@ -9,6 +9,7 @@ import type { ChainN, ReviewId } from "../../core/types";
 import type { Api } from "../api";
 import { FullFile } from "../FullFile";
 import { Lines } from "../page";
+import { FileName } from "../inspection/FileName";
 import type { Layout } from "../inspection/model";
 import { approval, comparison, short, switchDirection } from "./comparison";
 import { ChangedFiles, CompareFrom, Revisions, RevisitFiles, Subsequent } from "./Revisions";
@@ -139,11 +140,11 @@ function HistoryView({ api, review, path: first, commit, onClose, onSaved, onCha
     <Dialog open onOpenChange={(open) => { if (!open && !writing.current) onClose(); }}>
       <DialogContent size="page" data-history data-history-mode={view?.mode} data-no-dive>
         <DialogHeader heading={view?.mode === "blocked" ? "Revert blocked" : result?.reverse ? "Preview revert" : "File history"}>
-          <DialogDescription className="max-h-10 min-w-0 flex-1 overflow-auto px-2 font-mono text-sm wrap-anywhere text-fg-muted">
-            <bdi>{path}</bdi>
+          <DialogDescription className="min-w-0 flex-1 px-2">
+            <FileName path={path} />
           </DialogDescription>
           <Segmented value={layout} aria-label="History layout" fit="content" options={[
-            { value: "file", label: "Full file" }, { value: "unified", label: "Diff" }, { value: "split", label: "Side by side" },
+            { value: "file", label: <><span>Full file</span><span aria-hidden> · inline changes</span></>, hint: "Full file with additions and deletions in place" }, { value: "unified", label: "Diff" }, { value: "split", label: "Side by side" },
           ]} onValueChange={v => {
             if (writing.current) return;
             setLayout(v);
@@ -213,7 +214,7 @@ function HistoryView({ api, review, path: first, commit, onClose, onSaved, onCha
                   <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border p-3 text-sm">
                     {view.confirmation ? <p className="mr-auto text-fg-muted">Undo {result.files.length === 1 ? "this file" : "all " + result.files.length + " files"} in a new local commit on <span className="font-mono">{short(result.head)}</span>.</p>
                       : <p className="mr-auto text-warning">Read only · No changes will be applied.</p>}
-                    <Button variant="outline" disabled={saving} onClick={() => select(switchDirection(result))}>Back to commit</Button>
+                    <Button variant="outline" disabled={saving} onClick={() => select(switchDirection(result))} aria-label="Back to commit">Back to commit <bdi className="font-mono">{short(selected.sha)}</bdi></Button>
                     {view.confirmation ? <Button variant="destructive" disabled={saving} onClick={() => void apply()} data-history-revert>
                       <RotateCcw aria-hidden />{saving ? "Reverting…" : "Commit revert"}
                     </Button> : <Button variant="ghost" onClick={() => select({ ...query })}>Check again</Button>}

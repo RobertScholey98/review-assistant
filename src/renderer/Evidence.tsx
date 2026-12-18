@@ -3,10 +3,11 @@ import { useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import type { Excerpt, ItemId, ReviewView, Shot, Steps, StoredImage, TestRef } from "../core/types";
-import { plainProse } from "../core/voice";
+import { plainProse, proseSpans } from "../core/voice";
+import { Code } from "@/components/ui/kbd";
 import type { Api } from "./api";
 import { SectionDives } from "./Dives";
-import { Absent, BlobImage, Lines, PageSection, PathText, Prose } from "./page";
+import { Absent, BlobImage, Lines, PageSection, Prose } from "./page";
 import { CodeSample, UnifiedSample } from "./document/CodeSample";
 import { excerptRows, type Sources } from "./document/excerpt";
 import { coveragePreview, type CoveragePreview } from "./document/coverage";
@@ -135,13 +136,20 @@ function Part({ icon, title, children, ...data }: { icon: ReactNode; title?: str
   );
 }
 
+/** Keep the text of commands intact for copying and comment anchors. */
+function StepText({ text }: { text: string }) {
+  return proseSpans(text).map((span, i) => !span.code ? span.text :
+    span.text.length > 60 ? <span key={i} data-step-command><Code>{span.text}</Code></span> :
+    <Code key={i}>{span.text}</Code>);
+}
+
 /** Steps to see the change: what to do once first, each step numbered, and what the user should then see. */
 function StepsList({ steps }: { steps: Steps }) {
   return (
     <>
       {steps.setup !== null && (
         <p className="text-xs text-fg-muted">
-          <Prose text={steps.setup} />
+          <StepText text={steps.setup} />
         </p>
       )}
       <ol className="grid min-w-0 gap-2">
@@ -151,16 +159,24 @@ function StepsList({ steps }: { steps: Steps }) {
               {i + 1}
             </span>
             <span className="min-w-0 wrap-anywhere">
-              <Prose text={step} />
+              <StepText text={step} />
             </span>
           </li>
         ))}
       </ol>
       <p className="max-w-measure rounded-md bg-muted px-3 py-2 text-base wrap-anywhere">
-        <span className="font-semibold">You should see</span> <Prose text={steps.see} />
+        <span className="font-semibold">You should see</span> <StepText text={steps.see} />
       </p>
     </>
   );
+}
+
+function FilePath({ path }: { path: string }) {
+  const start = path.lastIndexOf("/") + 1;
+  return <bdi className="min-w-0 font-mono text-xs wrap-anywhere">
+    <span className="text-fg-muted">{path.slice(0, start)}</span><wbr />
+    <span className="inline-block max-w-full font-semibold">{path.slice(start)}</span>
+  </bdi>;
 }
 
 /**
@@ -186,23 +202,23 @@ function FileLine({ row, earlier, compact, gitLine, open, onOpen, viewing, onDif
             aria-expanded={open}
             aria-controls={open ? body : undefined}
             onClick={() => onOpen(!open)}
-            className="group/row flex min-w-path grow basis-0 items-center gap-1.5 rounded-sm text-left outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring"
+            className="flex min-h-6 min-w-path grow basis-0 items-center gap-1.5 rounded-sm text-left outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring"
             data-file-toggle
           >
             <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-fg-muted transition-transform", open && "rotate-90")} />
-            <PathText path={row.path} className="font-semibold" />
+            <FilePath path={row.path} />
           </button>
         ) : (
           <span className="flex min-w-path grow basis-0 items-center gap-1.5">
             <span aria-hidden className="size-3.5 shrink-0" />
-            <PathText path={row.path} className="font-semibold" />
+            <FilePath path={row.path} />
           </span>
         )}
         <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1" data-file-aside>
           {row.change !== null ? <Lines change={row.change} /> : available ? <span className="text-xs text-fg-muted">Unchanged</span> : row.listed && gitLine && <span className="shrink-0 text-xs text-fg-muted">No longer changed</span>}
           {mapped && (mapped.approved || mapped.gap || mapped.matched !== mapped.total) ? (
-            <span data-file-links={row.path} data-no-dive className={cn("text-xs", mapped.approved ? "text-success" : mapped.gap ? "text-warning" : "text-fg-muted")}>
-              {mapped.approved ? "File approved" : mapped.total === null ? "Check separately" : mapped.matched + " of " + mapped.total + " linked here"}
+            <span data-file-links={row.path} data-no-dive className={cn("text-xs tabular-nums", mapped.approved ? "text-success" : "text-fg-muted")}>
+              {mapped.approved ? "File approved" : !mapped.total ? "Review separately" : mapped.matched + " of " + mapped.total + " linked"}
             </span>
           ) : row.shownBy && !open && <span className="text-xs text-fg-muted">{row.shownBy}</span>}
           {single && open && <LineLink excerpt={single} rows={examples[0]!} links={links} />}
@@ -223,8 +239,9 @@ function FileLine({ row, earlier, compact, gitLine, open, onOpen, viewing, onDif
       )}
       {open && opens && (
         <div id={body} className="mt-1 grid min-w-0 gap-2">
-          {located < row.excerpts.length && <p data-unlocated-example data-no-dive className="text-xs font-medium text-warning">
-            {located ? `${located} of ${row.excerpts.length} examples have a current line link` : "No current line link for the saved code"}
+          {earlier && <p data-earlier-revision data-unlocated-example={located < row.excerpts.length || undefined} data-no-dive className="text-xs font-medium text-fg-muted">
+            Earlier revision · {located === row.excerpts.length ? "Links open current code" :
+              located ? `${located} of ${row.excerpts.length} examples have a current line link` : "No current line link"}
           </p>}
           <div className="grid min-w-0 gap-4" {...sectionAttr("excerpts")}>
             {row.excerpts.map((x, i) => (
@@ -328,7 +345,7 @@ export function Evidence({
   const parts: Record<EvidencePart, ReactNode> = {
     pictures: (
       <Part key="pictures" icon={<ImageIcon aria-hidden className="size-3.5" />} title="Pictures" data-evidence="pictures">
-        {earlier && <span className="text-xs font-medium text-warning" data-no-dive data-earlier-revision>Earlier revision</span>}
+        {earlier && <span className="text-xs font-medium text-fg-muted" data-no-dive data-earlier-revision>Earlier revision</span>}
         <div className="grid min-w-0 gap-3" {...sectionAttr("shot")}>
           {e.first !== null && pair(e.first, 0)}
           {e.reason !== null && (
@@ -351,7 +368,7 @@ export function Evidence({
     ),
     steps: (
       <Part key="steps" icon={<Footprints aria-hidden className="size-3.5" />} title="See it yourself" data-evidence="steps">
-        {earlier && <span className="text-xs font-medium text-warning" data-no-dive data-earlier-revision>Earlier revision</span>}
+        {earlier && <span className="text-xs font-medium text-fg-muted" data-no-dive data-earlier-revision>Earlier revision</span>}
         <div className="grid min-w-0 gap-3" {...sectionAttr("steps")}>
           {e.steps !== null ? <StepsList steps={e.steps} /> : <p className="text-base text-fg-muted">Nothing here now.</p>}
           <SectionDives section="steps" />
@@ -364,9 +381,6 @@ export function Evidence({
           {review.git.kind !== "ok" && (
             <p className="text-sm text-fg-muted">{settled ? "Restore this review to compare files." : "Git is unavailable. File comparisons and line counts are missing."}</p>
           )}
-          {earlier && expandable.length > 0 && <p data-earlier-revision data-no-dive className="text-sm font-medium text-warning">
-            Examples are from an earlier revision. File and line links open the current comparison.
-          </p>}
           {preview && (!simple || preview.rows.get(e.files[0]!.path)?.matched !== 0) && <p data-no-dive data-item-coverage className="text-sm leading-relaxed text-fg-muted">
             {preview.pattern && <span className="text-fg" data-matching-examples>{preview.pattern} </span>}
             {preview.description}

@@ -53,7 +53,7 @@ type Open = {
   jump?: Target;
   // A notification in another review is a detour in this window only. Never put a
   // different review's address into the saved history of the one it interrupted.
-  from?: { id: ReviewId | null; stop: Route["back"][number] };
+  from?: { id: ReviewId | null; stop: Route["back"][number]; returnToTests?: boolean };
 };
 type Nav = { kind: "home" } | Open;
 
@@ -171,7 +171,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
     ticket.current++;
     setNav({ kind: "home" });
   }, []);
-  const openReview = useCallback((id: ReviewId, target?: Target) => {
+  const openReview = useCallback((id: ReviewId, target?: Target, resumeTests = false) => {
     const asked = ++ticket.current;
     void store.load(id).then((memory) => {
       if (ticket.current !== asked) return;
@@ -184,15 +184,21 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
       setNav((at) => {
         const same = at.kind === "review" && at.id === id;
         const next = same ? { ...at, panel: "review" as const } : resume(memory);
-        if (!target) return next;
+        // A return reuses the saved page, tabs and history. It must not add
+        // another visit, or Back would lead straight to the blocking writer.
+        if (!target) return resumeTests
+          ? { ...next, jump: { page: next.route.page, verify: "tests" as const } }
+          : next;
         const route = visit(next.route, target.page, false, same ? top : undefined, true);
-        const from = same ? at.from : { id: at.kind === "home" ? null : at.id, stop: route.back.at(-1)! };
+        const from = same ? at.from : {
+          id: at.kind === "home" ? null : at.id, stop: route.back.at(-1)!, returnToTests: target.returnToTests,
+        };
         return { ...next, route, jump: { ...target }, from };
       });
     }, () => {
       if (asked === ticket.current) showNotice({
         title: "Couldn’t restore the review", detail: "Your saved place hasn’t changed.",
-        action: { label: "Try again", run: () => openReview(id, target) },
+        action: { label: "Try again", run: () => openReview(id, target, resumeTests) },
       });
     });
   }, [store, showNotice]);
@@ -218,7 +224,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
         nav.memory.patch({ page, tabs, back });
       }
       if (returning.id === null || !reviews?.some((r) => r.id === returning.id)) home();
-      else openReview(returning.id);
+      else openReview(returning.id, undefined, returning.returnToTests);
     } else updateRoute(previous, true);
   };
 
@@ -228,7 +234,19 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   useLayoutEffect(() => {
     const before = rendered.current;
     rendered.current = nav.kind === "review" ? nav : null;
-    if (nav.kind !== "review") return;
+    if (nav.kind !== "review") {
+      if (!before) return;
+      // Finish and the review header disappear together. Once the dialog has
+      // released focus, return to the same review in the list.
+      const frame = requestAnimationFrame(() => {
+        if (document.activeElement !== document.body) return;
+        const card = document.querySelector<HTMLElement>(`[data-review-card="${CSS.escape(before.id)}"] [data-card-open]`);
+        const target = card ?? document.querySelector<HTMLElement>("[data-home] :is([data-new-review]:enabled, [data-home-retry])");
+        target?.focus({ preventScroll: true });
+        target?.scrollIntoView({ block: "nearest" });
+      });
+      return () => cancelAnimationFrame(frame);
+    }
     const { page, back, tabs } = nav.route;
     if (!before || before.id !== nav.id) {
       if (nav.jump) nav.memory.patch({ page, back });

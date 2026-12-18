@@ -1,14 +1,13 @@
-import { ChartNoAxesColumn, ArrowLeft, ArrowRightToLine, ChevronRight, GitCompareArrows } from "lucide-react";
-import { useContext, useRef, type ReactNode } from "react";
+import { ChartNoAxesColumn, ArrowRightToLine, ChevronRight, GitCompareArrows } from "lucide-react";
+import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Count } from "@/components/ui/count";
 import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
-import { BlockedHint, Hint, HintAnchor } from "@/components/ui/tooltip";
+import { BlockedHint, Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import type { Tally } from "../core/types";
-import { GlobalActions, ReviewSwitcher, WindowControls } from "./navigation/Controls";
+import { GlobalActions, HeaderHints, PageBack, ReviewSwitcher } from "./navigation/Controls";
 import { plainLabel } from "./navigation/copy";
-import { backShortcut } from "./navigation/keys";
 import { Mark } from "./Mark";
 import { Meter, tallyText } from "./Meter";
 
@@ -23,7 +22,7 @@ export function TopBar({ children }: { children?: ReactNode }) {
       <header className="titlebar-inset flex h-12 shrink-0 items-center gap-1.5 pl-1" data-topbar data-drag-region data-sidebar-state={isMobile ? "collapsed" : state}>
         {(state === "collapsed" || isMobile) && (
           <div className="flex shrink-0 items-center gap-2" data-window-start>
-            <SidebarTrigger />
+            <HeaderHints><SidebarTrigger /></HeaderHints>
             <Mark size={20} />
           </div>
         )}
@@ -77,24 +76,10 @@ export function ReviewBar({
   /** Send changes and its dropdown, once the review has loaded. */
   rounds: ReactNode;
 }) {
-  const actions = useRef<HTMLDivElement>(null);
-  const back = useContext(WindowControls)?.backLabel;
-  const backHint = back ? "Back to " + plainLabel(back) : "Back";
+  const nextLabel = <><ArrowRightToLine aria-hidden /><span><span>Next </span>unreviewed</span></>;
   return (
     <>
-      {onBack === null ? (
-        <BlockedHint label="There is no page to go back to" side="right" className="flex shrink-0 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring" data-page-back-blocked>
-          <Button variant="ghost" size="icon-xs" aria-label="Back" disabled data-page-back>
-            <ArrowLeft aria-hidden />
-          </Button>
-        </BlockedHint>
-      ) : (
-        <Hint label={backHint} shortcut={backShortcut} side="right">
-          <Button variant="ghost" size={back ? "xs" : "icon-xs"} aria-label="Back" data-return={!!back || undefined} aria-description={backHint} aria-keyshortcuts="Alt+ArrowLeft" onClick={onBack} data-page-back>
-            <ArrowLeft aria-hidden />{back && <span>Back</span>}
-          </Button>
-        </Hint>
-      )}
+      <PageBack onBack={onBack} />
       <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center gap-1.5 text-sm" data-breadcrumb data-has-page={page !== null || undefined}>
         {project !== null && page === null && (
           <>
@@ -123,44 +108,44 @@ export function ReviewBar({
           </>
         )}
       </nav>
-      <HintAnchor.Provider value={{ anchor: () => actions.current, text: () => null }}>
-      <div ref={actions} className="ml-auto flex shrink-0 items-center gap-3" data-header-actions>
-        {base !== null && tip !== null && (
-          <Hint label={`Everything on ${tip} that is not yet on ${base}`} side="left">
-            <span className="hidden max-w-xs min-w-0 items-center gap-1.5 font-mono text-xs text-fg-muted xl:flex" tabIndex={0} data-refs>
-              <GitCompareArrows aria-hidden className="size-3.5 shrink-0" />
-              <Truncate>{`${base} ← ${tip}`}</Truncate>
-            </span>
+      <div className="ml-auto flex shrink-0 items-center gap-1" data-header-actions>
+        <HeaderHints>
+          {base !== null && tip !== null && (
+            <Hint label={`Everything on ${tip} that is not yet on ${base}`} side="left">
+              <span className="hidden max-w-xs min-w-0 items-center gap-1.5 font-mono text-xs text-fg-muted xl:flex" tabIndex={0} data-refs>
+                <GitCompareArrows aria-hidden className="size-3.5 shrink-0" />
+                <Truncate>{`${base} ← ${tip}`}</Truncate>
+              </span>
+            </Hint>
+          )}
+          {tally !== null && tally.total > 0 && (
+            <Hint label={tallyText(tally)} side="left">
+              <span className="flex shrink-0 items-center gap-2 text-xs" tabIndex={0} data-progress>
+                <Meter tally={tally} className="w-meter" />
+                <Count>{`${tally.approved}/${tally.total} approved`}</Count>
+              </span>
+            </Hint>
+          )}
+          {onNext === null ? (
+            <BlockedHint name="Next unreviewed" label={NEXT_UNREVIEWED.none} side="left">
+              <Button variant="ghost" disabled aria-label="Next unreviewed" data-next-unreviewed>
+                {nextLabel}
+              </Button>
+            </BlockedHint>
+          ) : (
+            <Hint name="Next unreviewed" label={NEXT_UNREVIEWED.hint} shortcut="N" side="left">
+              <Button variant="ghost" onClick={onNext} aria-keyshortcuts="N" aria-label="Next unreviewed" data-next-unreviewed>
+                {nextLabel}
+              </Button>
+            </Hint>
+          )}
+          {verify}
+          <Hint label="Review status and progress" side="left">
+            <Button variant="ghost" onClick={onStatus} aria-label="Status" aria-haspopup="dialog" data-status-open><ChartNoAxesColumn aria-hidden /><span>Status</span></Button>
           </Hint>
-        )}
-        {tally !== null && tally.total > 0 && (
-          <Hint label={tallyText(tally)} side="left">
-            <span className="flex shrink-0 items-center gap-2 text-xs" tabIndex={0} data-progress>
-              <Meter tally={tally} className="w-meter" />
-              <Count>{`${tally.approved}/${tally.total} approved`}</Count>
-            </span>
-          </Hint>
-        )}
-        {onNext === null ? (
-          <BlockedHint name="Next unreviewed" label={NEXT_UNREVIEWED.none} side="left">
-            <Button variant="ghost" disabled aria-label="Next unreviewed" data-next-unreviewed>
-              <ArrowRightToLine aria-hidden /><span>Next<span> unreviewed</span></span>
-            </Button>
-          </BlockedHint>
-        ) : (
-          <Hint name="Next unreviewed" label={NEXT_UNREVIEWED.hint} shortcut="N" side="left">
-            <Button variant="ghost" onClick={onNext} aria-keyshortcuts="N" aria-label="Next unreviewed" data-next-unreviewed>
-              <ArrowRightToLine aria-hidden /><span>Next<span> unreviewed</span></span>
-            </Button>
-          </Hint>
-        )}
-        {verify}
-        <Hint label="Review status and activity" side="left">
-          <Button variant="ghost" onClick={onStatus} aria-label="Status" aria-haspopup="dialog" data-status-open><ChartNoAxesColumn aria-hidden /><span>Status</span></Button>
-        </Hint>
-        {rounds}
+          {rounds}
+        </HeaderHints>
       </div>
-      </HintAnchor.Provider>
     </>
   );
 }

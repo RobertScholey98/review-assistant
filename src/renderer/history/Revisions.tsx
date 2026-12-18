@@ -2,6 +2,7 @@ import { localTimestamp } from "../time";
 import { ArrowLeft, ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import type { ChangeHistory, HistoryPoint, ItemChanges } from "../../core/history/types";
 import { approval, fileChoices, revisions, short } from "./comparison";
@@ -35,16 +36,16 @@ export function RevisitFiles({ scope, path, disabled, original, onChange, onRevi
         </SelectItem>)}</SelectContent>
       </Select> : <span className="text-fg-muted">Item approved at <span className="font-mono">{short(scope.since)}</span></span>}
     </div>
-    {previous && <Button variant="ghost" disabled={disabled} onClick={() => onChange(previous.value)} data-history-previous>
+    {previous && <Hint label={previous.label} side="top"><Button variant="ghost" disabled={disabled} onClick={() => onChange(previous.value)} data-history-previous>
       <ArrowLeft aria-hidden />Previous file
-    </Button>}
+    </Button></Hint>}
     {!original && <Button variant="outline" disabled={disabled} onClick={() => onChange(path)} data-history-original>
       Since item approval
     </Button>}
-    {next ? <Button variant="outline" disabled={disabled} onClick={() => onChange(next.value)} data-history-next>
+    {next ? <Hint label={next.label} side="top"><Button variant="outline" disabled={disabled} onClick={() => onChange(next.value)} data-history-next>
       Next file <ArrowRight aria-hidden />
-    </Button> : original && onReview && <Button variant="outline" disabled={disabled} onClick={onReview} data-history-decision>
-      Review decision <ArrowRight aria-hidden />
+    </Button></Hint> : original && onReview && <Button variant="outline" aria-label="Review decision" disabled={disabled} onClick={onReview} data-history-decision>
+      Review decision for this item <ArrowRight aria-hidden />
     </Button>}
   </nav>;
 }
@@ -74,9 +75,11 @@ export function CompareFrom({ history, onChange }: { history: ChangeHistory; onC
       .filter(Boolean).join(" · "),
   }));
   if (!choices.some(c => c.value === history.base)) choices.push({ value: history.base, label: "Comparison base · " + short(history.base) });
+  // The revision row below always names the exact two commits.
+  const current = history.points.find(point => point.sha === history.from);
   return <Select value={history.from} items={choices} onValueChange={v => { if (v) onChange(v); }}>
     <SelectTrigger aria-label="Compare from" className="min-w-0 max-w-full flex-1">
-      <SelectValue className="min-w-0"><Truncate>{choices.find(c => c.value === history.from)?.label ?? ""}</Truncate></SelectValue>
+      <SelectValue className="min-w-0"><Truncate>{current ? [approval(current), current.item, date(current)].filter(Boolean).join(" · ") : choices.find(c => c.value === history.from)?.label ?? ""}</Truncate></SelectValue>
     </SelectTrigger>
     <SelectContent>{choices.map(c => <SelectItem value={c.value} key={c.value}>
       <span className="whitespace-normal wrap-anywhere">{c.label}</span>

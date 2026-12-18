@@ -496,6 +496,23 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
   [data-header-actions] { gap: 6px; }
 }
 
+/* Keep Status and Activity at the same width, above Activity's two-column
+   breakpoint. A single-column check leaves more of the document visible. */
+.review-sheet {
+  width: min(100vw, clamp(688px, 50vw, 800px));
+  &[data-verify] { width: min(100vw, clamp(608px, 46vw, var(--spacing-sheet))); }
+  & > [data-slot="dialog-header"] {
+    /* The tab underline sits just below its button inside a scrolling list. */
+    padding-block: var(--spacing-1);
+    /* Leave the native window buttons clear on platforms with an overlay. */
+    padding-right: max(8px, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 8px));
+  }
+  & > [data-slot="dialog-body"] {
+    scrollbar-gutter: stable;
+    scroll-padding-block: var(--spacing-4);
+  }
+}
+
 /* Keep the backing solid from the very first frame. A small movement from
    the anchor shows where the popup belongs. A measured panel or an aligned
    list must stay exactly where its caller placed it. */
@@ -509,7 +526,8 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
     &[data-side="top"] { --panel-y: 3px; }
     &[data-side="left"] { --panel-x: 3px; }
     &[data-side="right"] { --panel-x: -3px; }
-    &[data-slot="dialog-content"] { --panel-y: 4px; }
+    &[data-slot="dialog-content"]:not(.review-sheet) { --panel-y: 4px; }
+    &.review-sheet { --panel-x: 12px; }
   }
 }
 @keyframes open-panel {
@@ -520,7 +538,7 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
   [data-slot="sheet-content"] { translate: none; }
   [data-slot="sidebar-gap"], [data-slot="sidebar-container"],
   [data-slot="switch-thumb"],
-  [data-slot="collapsible-trigger"] svg, [data-sidebar] svg {
+  summary svg, [data-slot="collapsible-trigger"] svg, [data-sidebar] svg {
     transition: none;
   }
 }
@@ -537,25 +555,75 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
     box-shadow: inset 0 -1px var(--ring);
   }
   [data-viewer] > [data-viewer-body]:focus-visible { outline: none; }
+  /* Focus after a jump belongs to the passage. Keep the mark clear of the
+     first character, even when a reply already sits flush with its edge. */
+  :is([data-chapter-checkpoint], [data-chain-entry], [data-message-entry]):focus {
+    outline: none;
+    box-shadow: -3px 0 var(--ring);
+    background-color: color-mix(in oklab, var(--accent) 6%, transparent);
+  }
+  [data-reference-results][data-long-list] button:focus-visible {
+    outline: none;
+    box-shadow: inset 2px 0 var(--ring);
+  }
 }
 
-/* Native details and Base UI disclosures should respond to the same cues.
-   A single ring also fits a row at the scrolling edge of a menu. */
+/* Native summaries keep their own open state and keyboard handling. A
+   list-none summary already supplies its own icon and spacing. */
+summary { list-style: none; }
+summary:not(.list-none) {
+  padding-inline-start: 1.25em;
+  &::before {
+    content: "";
+    display: inline-block;
+    width: .45em;
+    height: .45em;
+    margin-inline: -1.05em .6em;
+    vertical-align: .12em;
+    border: solid currentColor;
+    border-width: 0 1.5px 1.5px 0;
+    rotate: -45deg;
+    @media (prefers-reduced-motion: no-preference) { transition: rotate 110ms ease-out; }
+  }
+  details[open] > &::before { rotate: 45deg; }
+}
 :is(summary, [data-slot="collapsible-trigger"]:not([data-sidebar])) {
   border-radius: var(--radius-sm);
-  &:is(:hover, :focus-visible) { background-color: var(--hover); }
+  &:hover:not(:disabled, [aria-disabled="true"]) { background-color: var(--hover); }
   &:focus-visible {
-    outline: 1px solid var(--ring);
+    outline: 2px solid var(--ring);
     outline-offset: 1px;
     box-shadow: none;
   }
+}
+a[href]:not([data-variant]) {
+  color: var(--accent);
+  text-decoration-line: underline;
+  text-decoration-color: currentColor;
+  &:visited { color: var(--fg-muted); }
+  &:is(:hover, :focus-visible) { color: var(--fg); }
+  &:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; box-shadow: none; }
+  & [data-slot="code"] { color: inherit; }
+}
+
+/* Remove the primary fill while a command is blocked. Keep the label
+   readable and the target the same size when it becomes available. */
+:is(button[data-variant], a[data-variant], [data-slot="select-trigger"]):is(:disabled, [aria-disabled="true"]) {
+  color: var(--fg-muted);
+  background-color: var(--muted);
+  border-color: var(--border);
+  opacity: .8;
+  cursor: not-allowed;
+  scale: none;
+  &[data-variant="ghost"] { background-color: transparent; border-color: transparent; opacity: .6; }
+  &:focus-visible { opacity: 1; }
 }
 :is([data-topbar], [data-slot="dialog-header"]) [data-variant="ghost"]:is([data-size="icon"], [data-size="icon-xs"]):where(:not(:hover, :focus-visible, [aria-expanded="true"], [aria-pressed="true"])) {
   color: var(--fg-muted);
 }
 /* The focus ring of a primary action needs the surrounding neutral surface
    for contrast, even inside toolbars that inset their other controls. */
-button[data-slot="button"][data-variant="accent"]:focus-visible { outline-offset: 1px; }
+button[data-variant="accent"]:focus-visible { outline-offset: 1px; }
 
 /* A selected row can sit over a sidebar, a hovered parent or a raised menu.
    Use the same opaque tint on each, so secondary text stays readable. */

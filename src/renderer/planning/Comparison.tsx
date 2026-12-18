@@ -2,13 +2,14 @@ import type { ReactNode } from "react";
 import { ChevronRight, CircleCheck, GitCompareArrows, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
+import { Truncate } from "@/components/ui/truncate";
 import { Spinner } from "@/components/ui/spinner";
 import type { Plan, PlanCheckout } from "../../core/planning/types";
 import { Lines } from "../page";
 
 export function PlanSummary({ children }: { children: ReactNode }) {
   return (
-    <summary className="flex min-w-0 cursor-pointer list-none items-start gap-1.5 rounded-sm py-1 text-sm font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+    <summary className="flex min-w-0 cursor-pointer list-none items-start gap-1.5 rounded-sm py-1 text-sm font-medium outline-none">
       <ChevronRight aria-hidden className="mt-0.5 size-3.5 shrink-0 text-fg-muted transition-transform [details[open]>summary>&]:rotate-90" />
       <span className="min-w-0">{children}</span>
     </summary>
@@ -42,26 +43,65 @@ function Checkout({ checkout, label }: { checkout: PlanCheckout; label: string }
   );
 }
 
+export function PlanIdentity({ plan }: { plan: Plan }) {
+  const { source, project, base, tip, totals } = plan;
+  const subject = source.kind === "pull-request" ? source.repository + " #" + source.number
+    : project.name + " · " + (tip.kind === "branch" ? tip.ref : tip.sha.slice(0, 8)) +
+      " against " + (base.kind === "branch" ? base.ref : base.sha.slice(0, 8));
+  return (
+    <div className="flex min-w-0 items-center gap-2 text-xs text-fg-muted">
+      <GitCompareArrows aria-hidden className="size-4 shrink-0" />
+      <Truncate>{subject}</Truncate>
+      <span className="shrink-0">· {totals.files} changed {totals.files === 1 ? "file" : "files"}</span>
+    </div>
+  );
+}
+
+// Keep the comparison above the scroller. Bring a newly opened section to the
+// top only when there isn't room to read it where the reviewer opened it.
+function revealDetails(panel: HTMLDivElement | null) {
+  if (!panel) return;
+  const reveal = ({ target }: Event) => {
+    if (!(target instanceof HTMLDetailsElement)) return;
+    if (!target.open) {
+      if (!panel.querySelector(":scope > details[open]")) panel.scrollTop = 0;
+      return;
+    }
+    const bounds = panel.getBoundingClientRect();
+    const rect = target.getBoundingClientRect();
+    if (rect.bottom > bounds.bottom && rect.top > bounds.top) {
+      panel.scrollTop += rect.top - bounds.top;
+    }
+  };
+  panel.addEventListener("toggle", reveal, true);
+  return () => panel.removeEventListener("toggle", reveal, true);
+}
+
 function Preview({ plan }: { plan: Plan }) {
   const { source, tip, base, totals, checkout, tipCheckout } = plan;
   const pr = source.kind === "pull-request" ? source : null;
+  const sameBranches = pr && tip.kind === "branch" && tip.ref === pr.tipBranch && base.kind === "branch" && base.ref === pr.baseBranch;
   const showFiles = !pr && totals.files <= 4 && checkout.uncommitted.clean && tipCheckout?.uncommitted.clean;
   return (
-    <div className="grid min-w-0 gap-3 text-sm/relaxed wrap-anywhere" data-plan-preview>
-      {pr && (
-        <div data-plan-pr>
-          <p className="font-medium">{pr.provider === "github" ? "GitHub" : "Azure DevOps"} · {pr.repository} #{pr.number} · {pr.state}</p>
-          <p className="text-xs text-fg-muted">{pr.tipBranch} into {pr.baseBranch}{pr.author && ` · ${pr.author}`}{pr.fork && " · fork"}</p>
-        </div>
-      )}
-      <div className="grid min-w-0 gap-1.5">
-        <p className="flex flex-wrap items-baseline gap-1.5 text-xs text-fg-muted">
-          <span>{plan.commits} {plan.commits === 1 ? "commit" : "commits"}</span>
-          <span>on</span>
+    <div className="flex min-h-0 flex-1 flex-col text-sm wrap-anywhere" data-plan-preview>
+      <div className="grid max-h-1/2 min-w-0 shrink-0 gap-1 overflow-y-auto px-5 pb-1 text-xs text-fg-muted">
+        {pr && (
+          <div className="grid gap-1" data-plan-pr>
+            <p className="text-sm font-medium text-fg">{pr.provider === "github" ? "GitHub" : "Azure DevOps"} · {pr.repository} #{pr.number} · {pr.state}
+              <span className="text-xs font-normal text-fg-muted">{pr.author && ` · ${pr.author}`}{pr.fork && " · fork"}</span>
+            </p>
+            {!sameBranches && <p>{pr.tipBranch} into {pr.baseBranch}</p>}
+          </div>
+        )}
+        <p className="flex flex-wrap items-baseline gap-1.5">
+          <span>{plan.commits} {plan.commits === 1 ? "commit" : "commits"} on</span>
           <bdi className="font-mono text-fg">{tip.kind === "branch" ? tip.ref : tip.sha.slice(0, 8)}</bdi>
           <span>against</span>
           <bdi className="font-mono text-fg">{base.kind === "branch" ? base.ref : base.sha.slice(0, 8)}</bdi>
         </p>
+        {plan.notes.filter((note) => note.code !== "uncommitted" && (note.code !== "tip_not_checked_out" || tipCheckout)).map((note, i) => <p key={i} className="text-warning">{note.text}</p>)}
+      </div>
+      <div ref={revealDetails} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-3 has-[>details[open]:not([data-plan-files])]:after:block after:h-meter">
         <details data-plan-files open={showFiles}>
           <PlanSummary>
             {totals.files} changed {totals.files === 1 ? "file" : "files"}<span className="ml-3 text-success">+{totals.added}</span> <span className="text-danger">−{totals.removed}</span>
@@ -76,14 +116,11 @@ function Preview({ plan }: { plan: Plan }) {
             ))}
           </ul>
         </details>
-      </div>
-      <div className="grid min-w-0 gap-3 border-t border-border pt-2">
-        <Checkout checkout={checkout} label={plan.project.path !== plan.project.root ? "Selected worktree" : "Selected checkout"} />
-        {tipCheckout && tipCheckout.path !== checkout.path && <Checkout checkout={tipCheckout} label="Checkout with the tip" />}
-        {!tipCheckout && <p className="text-warning">No checkout has the tip. The review uses the committed comparison.</p>}
-        {plan.notes.filter((note) => note.code !== "uncommitted" && (note.code !== "tip_not_checked_out" || tipCheckout)).map((note, i) => <p key={i} className="text-xs text-warning">{note.text}</p>)}
-      </div>
-      <div className="grid min-w-0 gap-1 border-t border-border pt-2">
+        <div className="my-2 grid min-w-0 gap-2 border-y border-border py-2">
+          <Checkout checkout={checkout} label={plan.project.path !== plan.project.root ? "Selected worktree" : "Selected checkout"} />
+          {tipCheckout && tipCheckout.path !== checkout.path && <Checkout checkout={tipCheckout} label="Checkout with the tip" />}
+          {!tipCheckout && <p className="text-warning">No checkout has the tip. The review uses the committed comparison.</p>}
+        </div>
         {plan.sameEdits?.length ? (
           <details data-plan-repeats>
             <PlanSummary>Repeated edits · {plan.sameEdits.reduce((n, group) => n + group.files.length, 0)} files</PlanSummary>
@@ -116,7 +153,7 @@ function Preview({ plan }: { plan: Plan }) {
           <details data-plan-checks>
             <PlanSummary>PR checks and linked work</PlanSummary>
             <div className="grid gap-1 py-2">
-              <p>Provider checks at <span className="font-mono select-text">{tip.sha}</span></p>
+              <p className="text-xs text-fg-muted">Provider checks at <span className="font-mono select-text">{tip.sha.slice(0, 12)}</span></p>
               {pr.checks === null ? "Checks unavailable" : pr.checks.length === 0 ? "No checks reported" : pr.checks.map((c, i) => <p key={i}>{c.name} · {c.state}</p>)}
               <p className="text-xs text-fg-muted">Local test runs are tracked separately.</p>
               {pr.linkedWork.map((w) => <p key={w.id}>Linked work · {w.id}{w.title && ` · ${w.title}`}</p>)}
@@ -171,15 +208,15 @@ export function Comparison({ inspection, refresh }: { inspection: Inspection; re
           <RefreshCw aria-hidden />{inspection.kind === "failed" ? "Try again" : "Refresh"}
         </Button>}
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-5 pt-1 pb-5">
-        <div role="status" className="text-sm text-fg-muted">
-          {inspection.kind === "idle" && "Choose a checkout and two branches or a pull request to see the commits, files and excluded edits."}
-          {inspection.kind === "loading" && <span className="flex items-center gap-2"><Spinner aria-hidden /> Checking the comparison…</span>}
-          {inspection.kind === "ready" && <span className="sr-only">{inspection.plan.totals.files} files changed. Comparison ready.</span>}
-        </div>
-        {inspection.kind === "failed" && <Callout tone="danger" heading="Couldn't compare these revisions" role="alert"><p className="wrap-anywhere">{inspection.message}</p></Callout>}
-        {inspection.kind === "ready" && <Preview plan={inspection.plan} />}
+      <div role="status" className="px-5 text-sm text-fg-muted">
+        {inspection.kind === "idle" && "Choose a checkout and two branches or a pull request to see the commits, files and excluded edits."}
+        {inspection.kind === "loading" && <span className="flex items-center gap-2"><Spinner aria-hidden /> Checking the comparison…</span>}
+        {inspection.kind === "ready" && <span className="sr-only">{inspection.plan.totals.files} files changed. Comparison ready.</span>}
       </div>
+      {inspection.kind === "failed" && <div className="overflow-y-auto px-5 pb-5">
+        <Callout tone="danger" heading="Couldn't compare these revisions" role="alert"><p className="wrap-anywhere">{inspection.message}</p></Callout>
+      </div>}
+      {inspection.kind === "ready" && <Preview plan={inspection.plan} />}
     </section>
   );
 }

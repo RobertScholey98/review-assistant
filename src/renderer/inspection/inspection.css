@@ -27,29 +27,69 @@
 }
 [data-viewer-tabs] [data-slot=tab] { max-width: min(var(--spacing-picker), 100%); }
 [data-viewer-tabs] [data-clipped] [data-tab-close] { visibility: hidden; }
-@container (min-width: 520px) {
-  [data-tab-picker="2"] { display: none; }
+/* Reserve the centre of the tab strip for the selected tab, even at large text. */
+[data-code-destination] {
+  max-width: min(24ch, 24cqi);
 }
-[data-short-layout] { display: none; }
+[data-viewer-tabs] button:disabled [data-tool-caption] { display: none; }
+@container (max-width: 42rem) {
+  [data-code-destination] { display: none; }
+}
+@container (max-width: 25rem) {
+  [data-viewer-tabs] [data-tool-caption] { display: none; }
+}
+
+/* Keep file identity and pane actions above the comparison controls. The
+   action names contract before the filename or the Wrap label gives way. */
+[data-short-layout], [data-inline-context] { display: none; }
 [data-viewer="diff"] [data-viewer-title] { grid-template-columns: minmax(0, 1fr); }
 [data-viewer="diff"] [data-viewer-context] { order: 1; }
-/* Once layout controls have their own row, keep short names beside the file status. */
-@container (32rem <= width <= 48rem) {
-  [data-viewer-title]:has([data-source-name]):has([data-file-category]) {
+[data-file-layouts] { flex-basis: 100%; }
+[data-file-navigation] [data-viewer-pin] { min-width: 4.5rem; }
+[data-file-position] { white-space: nowrap; }
+@container (min-width: 39rem) {
+  [data-viewer="diff"] [data-viewer-title] {
     display: flex;
     align-items: center;
     gap: var(--spacing-3);
   }
   [data-viewer-context] { flex: 0 0 auto; }
 }
-@container (max-width: 48rem) {
-  [data-file-layouts]:has([data-viewer-layout]) {
-    order: 1;
-    flex-basis: 100%;
-  }
-  [data-file-layouts] [data-slot=segmented] { margin-right: auto; }
+@container (max-width: 42rem) {
+  [data-viewer-maximise] [data-tool-caption] { display: none; }
+}
+@container (max-width: 39rem) {
+  [data-file-tools] svg, [data-file-layouts] [data-open-source] svg { display: none; }
+}
+@container (max-width: 35rem) {
+  [data-wide-layout] { display: none; }
+  [data-short-layout] { display: inline; }
+  [data-file-layouts] { column-gap: 0; }
+}
+@container (max-width: 34rem) {
+  [data-inline-label] { display: none; }
+}
+@container (29rem <= width <= 34rem) {
+  [data-inline-context] { display: inline; }
+}
+@container (max-width: 27rem) {
+  [data-file-tools] svg { display: block; }
+  [data-file-tools] [data-tool-caption] { display: none; }
+  [data-file-navigation] [data-viewer-pin] { min-width: 0; }
+}
+@container (max-width: 25rem) {
+  [data-file-position], [data-return-layout] { display: none; }
+  [data-file-layouts] [data-viewer-wrap] svg { display: none; }
+}
+@container (max-width: 21rem) {
+  [data-file-navigation] [data-tool-caption] { display: none; }
+  [data-file-layouts] [data-open-source] svg { display: block; }
+  [data-file-layouts] [data-open-source] span { display: none; }
 }
 [data-block-count] svg { display: none; }
+@container (max-width: 47rem) {
+  [data-file-stale] { order: 1; flex-basis: 100%; }
+}
 @container (max-width: 36rem) {
   [data-block-count] svg { display: block; }
   [data-block-state] { display: none; }
@@ -58,15 +98,11 @@
   [data-change-nav]:has([data-block-count]) [data-change-word] { display: none; }
 }
 @container (max-width: 26rem) {
-  [data-copy-draft] span, [data-back-label], [data-preview-label],
-  [data-file-layouts] [data-viewer-plain] span,
-  [data-wide-layout], [data-change-word] { display: none; }
-  [data-short-layout] { display: inline; }
+  [data-copy-draft] span, [data-preview-label], [data-change-word] { display: none; }
   [data-change-nav] :is([data-approve-file], [data-edit-source]) svg { display: none; }
   [data-block-unit], [data-block]:has([data-block-purpose]) [data-block-lines] { display: none; }
 }
 @container (max-width: 22rem) {
-  [data-file-navigation] [data-viewer-wrap] span, [data-working-copy] [data-viewer-wrap] span { display: none; }
   [data-change-nav]:has([data-edit-source]) { column-gap: 2px; }
   [data-block] button[aria-expanded] {
     display: grid;

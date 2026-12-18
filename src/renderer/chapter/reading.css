@@ -51,37 +51,94 @@
   min-height: calc(3lh + var(--spacing-2));
 }
 
-/* The item number and exact code scope belong to the decision. Preserve the
-   order when the actions need a second line in a narrow split. */
+/* Keep short code together and let long values wrap inside a single chip. */
+[data-item-blocks] [data-slot="code"] {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: baseline;
+  font-size: .875em;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+[data-item-blocks] [data-step-command] {
+  display: inline-block;
+  width: calc(100% - .5em);
+  vertical-align: bottom;
+  margin-top: var(--spacing-1);
+  & [data-slot="code"] {
+    display: block;
+    padding: var(--spacing-2) var(--spacing-3);
+    font-size: var(--text-sm);
+    line-height: 1.6;
+    text-wrap: wrap;
+  }
+}
+
+[data-story-example] [role=group] button {
+  max-width: 100%;
+  height: auto;
+  min-height: var(--spacing-7);
+  padding-block: var(--spacing-1);
+}
+[data-example-output] {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+}
+
+[data-reference-tools] [role=status] { min-width: 9ch; }
+[data-reference-filters] { width: 17rem; }
+[data-reference-filters]:has(> :only-child) { width: 11rem; }
+[data-reference-list] [data-reference-filters] select { max-width: 100%; }
+@container (max-width: 37rem) {
+  [data-reference-tools] [data-reference-filters] {
+    order: 1;
+    width: 100%;
+  }
+}
+[data-reference-results][data-long-list] button:focus-visible { background: var(--selected); }
+
+/* Reserve room for the longest decision labels and two lines of scope.
+   A checkpoint shouldn't move the approval target or resize the page. */
 [data-verdict-bar] [data-verdict-controls] {
   flex-wrap: nowrap;
-  gap: var(--spacing-3);
+  gap: var(--spacing-2);
   & [data-reading-actions] { flex: 0 0 auto; }
   & [data-verdict-decisions] { flex: 0 0 auto; max-width: 100%; gap: var(--spacing-2); }
+  & :is([data-approve], [data-approved], [data-next]) { min-width: 7.75rem; }
   & [data-next] { flex: none; }
-  & [data-approval-scope] { text-wrap: pretty; }
+  & [data-approval-scope] { display: grid; align-content: center; min-height: 2lh; text-wrap: pretty; }
 }
 @container verdict (max-width: 44rem) {
-  [data-verdict-controls] [data-reading-action]:is([data-item-note], [aria-pressed]) > span { display: none; }
+  [data-verdict-controls] [data-reading-action] svg { display: none; }
 }
-@container verdict (max-width: 36rem) {
-  [data-verdict-controls] [data-reading-action][data-learn-new] > span { display: none; }
+@container verdict (max-width: 42rem) {
+  [data-verdict-bar] [data-verdict-controls] :is([data-approve], [data-approved]) {
+    min-width: 6.5rem;
+    & svg { display: none; }
+  }
 }
-@container verdict (max-width: 31rem) {
+/* Reading labels scale with the user's type size, control insets stay fixed. */
+@container verdict (max-width: calc(20rem + 310px)) {
   [data-verdict-bar] [data-verdict-controls] {
     flex-wrap: wrap;
     gap: var(--spacing-1) var(--spacing-2);
     & [data-reading-actions] { flex: 1 0 100%; max-width: none; }
-    & [data-reading-action] > span { display: inline; }
+    & [data-reading-action] svg { display: block; }
     & [data-approval-scope] { flex: 1; margin-left: 0; text-align: left; }
-    & [data-next] { flex: 0 1 auto; }
   }
 }
-@container verdict (max-width: 21rem) {
+@container verdict (max-width: 26rem) {
+  [data-verdict-bar] [data-verdict-controls] {
+    & [data-reading-action] svg { display: none; }
+    & [data-approval-scope] { flex-basis: 100%; min-height: auto; }
+    & [data-verdict-decisions] { flex: 1; flex-wrap: wrap; gap: var(--spacing-1); }
+    & [data-verdict-decisions] [data-next] { flex: 1; min-width: 0; }
+  }
+}
+@container verdict (max-width: 17rem) {
   [data-verdict-bar] [data-verdict-controls] {
     & [data-reading-action] > span { display: none; }
     & [data-reading-action] svg { display: block; }
-    & [data-verdict-decisions] { flex-wrap: wrap; gap: var(--spacing-1); }
-    & [data-next] { flex: 1; }
   }
 }

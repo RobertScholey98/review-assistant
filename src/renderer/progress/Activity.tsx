@@ -10,7 +10,7 @@ import { Assignment } from "./Assignment";
 import { CheckoutStatus } from "./Checkout";
 import { activityGroups, mayRelease, needsInput, sessionsOf, type Target } from "./model";
 import { agentLabel, progressLabel, roles, sessionStatus, sessionTitle } from "./labels";
-import { pendingNow } from "./session";
+import { pendingNow, sessionSummary } from "./session";
 import { matchesWork, workSummary, workTitle } from "./work";
 
 function firstTarget(review: ReviewView): Target {
@@ -69,7 +69,7 @@ export function Activity({ progress: p, selected, turn, refreshView }: { progres
   const [workOnly, setWorkOnly] = useState(false);
   const filter = query.trim().toLowerCase();
   const visibleSessions = workOnly ? [] : sessions.filter(s => !filter ||
-    [sessionTitle(review, s), sessionStatus(s), roles[s.role], s.agent?.model, s.last?.run?.id].some(v => v?.toLowerCase().includes(filter)));
+    [sessionTitle(review, s), sessionSummary(s), sessionStatus(s), roles[s.role], s.agent?.model, s.last?.run?.id].some(v => v?.toLowerCase().includes(filter)));
   const visibleWork = assignments.filter(a => matchesWork(review, a, filter));
   const groups = activityGroups(review, visibleSessions, visibleWork);
   const urgent = groups.waiting.length + releases.length + groups.urgent.length;
@@ -136,7 +136,7 @@ export function Activity({ progress: p, selected, turn, refreshView }: { progres
       <span className="grid min-w-0 gap-0.5 wrap-anywhere">
         <span className="line-clamp-2">{sessionTitle(review, s)}</span>
         <span className={warning ? "text-xs text-warning group-aria-pressed/button:text-fg" : "text-xs font-normal text-fg-muted group-aria-pressed/button:text-fg"}>
-          {roles[s.role]} · {unavailable === s.key && pendingNow(s) ? "Input unconfirmed" : sessionStatus(s)}
+          {roles[s.role]} · {unavailable === s.key && pendingNow(s) ? "Input unconfirmed" : sessionSummary(s)}
         </span>
       </span>
     </Button>;
