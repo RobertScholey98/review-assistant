@@ -6,7 +6,6 @@ import { FieldLabel } from "@/components/ui/label";
 import { Kbd } from "@/components/ui/kbd";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Truncate } from "@/components/ui/truncate";
-import { Hint } from "@/components/ui/tooltip";
 import { showSelection } from "./showSelection";
 import { ReasoningColumn } from "./ReasoningColumn";
 import { arrowFocus } from "../arrowFocus";
@@ -198,6 +197,9 @@ export function ModelPicker(props: Props) {
   }
   function select(choice: Choice) {
     const next = catalog && modelOptions(catalog, choice).match?.efforts;
+    // A number shortcut can replace the focused reasoning group. Keep focus
+    // on a persistent control until the new model's levels have mounted.
+    if (document.activeElement?.closest("[data-model-picker-effort]")) input.current?.focus({ preventScroll: true });
     commit(choice, effortForModel(next, agent?.effort ?? "low"));
     if (!open || (!next?.length && !checking)) {
       setOpening(undefined);
@@ -232,7 +234,7 @@ export function ModelPicker(props: Props) {
     <Popover open={open} onOpenChange={toggle}>
       {(compact || (warning && agent)) && (
         <div className={cn("flex min-w-0 basis-full items-center gap-2 text-xs",
-          compact ? "min-h-6 px-2 group-has-[[aria-expanded=true]]/writer:invisible" : "justify-end",
+          compact ? "min-h-6 px-2 group-has-[[data-plan-writer][aria-expanded=true]]/writer:invisible" : "justify-end",
           scope === "text" && open && "invisible")}>
           {compact && <span className="shrink-0"><FieldLabel>Review writer</FieldLabel></span>}
           {warning && agent && <>
@@ -278,9 +280,10 @@ export function ModelPicker(props: Props) {
           if (event.altKey || event.ctrlKey || event.metaKey) return;
           const el = event.target as HTMLElement;
           const providers = el.closest("[data-model-sources]");
-          if (providers && event.key === "ArrowRight") {
+          if (providers && (event.key === "ArrowRight" || event.key === "ArrowLeft")) {
             event.preventDefault();
-            input.current?.focus();
+            const next = event.key === "ArrowRight" ? el.nextElementSibling : el.previousElementSibling;
+            (next instanceof HTMLButtonElement ? next : input.current)?.focus();
             return;
           }
           if (event.key === "ArrowLeft" && el === input.current && !value && !custom && !event.shiftKey) {
@@ -316,18 +319,16 @@ export function ModelPicker(props: Props) {
         }}>
         <div ref={fitFrame} className="group/picker -m-3 flex min-h-0 flex-col">
           <div className="flex min-h-0 flex-1">
-            <div data-model-sources role="group" aria-label="Browse models" className="flex shrink-0 flex-col items-center gap-1 border-r border-border bg-canvas p-1.5">
-              {(["favorites", "codex", "claudeAgent"] as const).map(key => {
-                const label = key === "favorites" ? "Favourites" : providerName[key];
-                return <Hint key={key} label={label} side="left">
-                  <Button variant="ghost" size="icon" aria-label={label} aria-pressed={!custom && !searching && source === key}
-                    {...{ ["data-" + scope + "-provider"]: key }} onClick={() => browse(key)}>
-                    {key === "favorites" ? <Star aria-hidden className="fill-current" /> : <ProviderIcon provider={key} />}
-                  </Button>
-                </Hint>;
-              })}
-            </div>
             <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+              <div data-model-sources role="group" aria-label="Browse models" className="flex shrink-0 flex-wrap items-center gap-0.5 px-1.5 py-1">
+                {(["favorites", "codex", "claudeAgent"] as const).map(key => (
+                  <Button key={key} variant="ghost" size="xs" className="grow"
+                    aria-label={key === "favorites" ? "Favourites" : providerName[key]} aria-pressed={!custom && !searching && source === key}
+                    {...{ ["data-" + scope + "-provider"]: key }} onClick={() => browse(key)}>
+                    {key === "favorites" ? <>{!compact && <Star aria-hidden />}Favourites</> : <><ProviderIcon provider={key} />{providerName[key]}</>}
+                  </Button>
+                ))}
+              </div>
               <div className="mx-2 flex min-h-10 shrink-0 items-center gap-2 border-b border-border px-1 focus-within:border-accent">
                 {custom ? <ProviderIcon provider={provider} /> : <Search className="size-4 shrink-0 text-fg-muted" aria-hidden />}
                 <input ref={input} className="h-7 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-fg-muted" value={value} spellCheck={false} autoComplete="off" data-model-search
@@ -375,8 +376,8 @@ export function ModelPicker(props: Props) {
                   </div>
                 ) : searching ? <span role="status" className="font-medium text-fg">All providers · {rows.length} {rows.length === 1 ? "match" : "matches"}</span>
                   : <>
-                    <span>{listHint}{source !== "favorites" && " · " + providerName[provider]}</span>
-                    {!compact && rows.length > 0 && <span className="ml-auto">{rows.length} {rows.length === 1 ? "model" : "models"}</span>}
+                    <span>{listHint}</span>
+                    {rows.length > 0 && <span className="ml-auto">{rows.length} {rows.length === 1 ? "model" : "models"}</span>}
                   </>}
               </div>
               <div ref={positionList} data-model-list className="min-h-7 grow overflow-y-auto overscroll-contain px-1.5 pb-1.5">
@@ -389,7 +390,7 @@ export function ModelPicker(props: Props) {
                     </p>
                     {suggestion && <Button variant="outline" size="choice" className="min-w-0" onClick={() => select({ provider, model: suggestion.id })} data-model-suggestion>
                       <ProviderIcon provider={provider} />
-                      <Truncate>{"Use " + displayModel(suggestion.id, suggestion.title)}</Truncate>
+                      <span className="min-w-0 wrap-anywhere">Use {displayModel(suggestion.id, suggestion.title)}</span>
                       <span className="ml-auto flex shrink-0 items-center gap-1.5 text-xs font-normal text-accent group-focus-visible/button:hidden">
                         {!compact && "Suggested"}
                         <span aria-hidden className="hidden group-has-[[data-model-search]:focus]/picker:flex"><Kbd>↓</Kbd></span>
@@ -406,21 +407,25 @@ export function ModelPicker(props: Props) {
                     searching && index === 0 && "group-has-[[data-model-search]:focus]/picker:bg-hover")}>
                     <Button variant="ghost" size="choice" aria-pressed={row.selected} className="min-w-0 flex-1"
                       data-model-option={row.model} data-model-provider={row.provider}
+                      aria-keyshortcuts={index < 9 ? `Control+${index + 1} Meta+${index + 1}` : undefined}
                       aria-label={providerName[row.provider] + " · " + row.label + " · " + row.model} onClick={() => select(row)}>
-                      <ProviderIcon provider={row.provider} />
-                      <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                        <Truncate className="font-normal">{row.label}</Truncate>
-                        {row.selected && <Check aria-hidden className="size-3.5 text-accent" />}
+                      <span className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-1.5">
+                        <span className="flex min-w-0 items-center gap-1.5 font-normal wrap-anywhere">
+                          {row.label}
+                          {row.selected && <Check aria-hidden className="size-3.5 text-accent" />}
+                        </span>
+                        <span className="flex flex-wrap items-center gap-x-1.5 text-xs font-normal text-fg-muted">
+                          {(searching || source === "favorites") && <span>{providerName[row.provider]}</span>}
+                          {row.detail === "Unlisted" ? <span className="text-warning">Unlisted</span>
+                            : row.provider === agent?.provider && row.model === selection?.suggestion?.id
+                            ? <span className="text-accent">Suggested</span>
+                            : row.detail}
+                        </span>
                       </span>
-                      {row.detail === "Unlisted" ? <span className="shrink-0 text-xs text-warning">Unlisted</span>
-                        : searching ? <span className="shrink-0 text-xs font-normal text-fg-muted">{providerName[row.provider]}</span>
-                        : row.provider === agent?.provider && row.model === selection?.suggestion?.id
-                        ? <span className="shrink-0 text-xs text-accent">Suggested</span>
-                        : row.detail && <span className="shrink-0 text-xs font-normal text-fg-muted">{row.detail}</span>}
-                      {!compact && !row.detail && !searching && index < 9 &&
+                      {!searching && index < 9 &&
                         <span aria-hidden className="text-fg-muted group-focus-visible/button:hidden"><Kbd>{modelShortcut(index)}</Kbd></span>}
-                      {!compact && <span aria-hidden className={cn("hidden shrink-0 group-focus-visible/button:flex",
-                        searching && index === 0 && "group-has-[[data-model-search]:focus]/picker:flex")}><Kbd>Enter</Kbd></span>}
+                      <span aria-hidden className={cn("hidden shrink-0 group-focus-visible/button:flex",
+                        searching && index === 0 && "group-has-[[data-model-search]:focus]/picker:flex")}><Kbd>Enter</Kbd></span>
                       {saved && <span aria-hidden className="w-6 shrink-0" />}
                     </Button>
                     {saved && (

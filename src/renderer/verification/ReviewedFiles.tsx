@@ -43,7 +43,6 @@ export function ReviewedFiles({ comparison, disabled, visit }: {
   if (!first && !behind) return null;
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted">
-      {!!behind && <p>{behind === 1 ? "One summary describes earlier code." : behind + " summaries describe earlier code."}</p>}
       {first && (paths.length === 1 ?
         <Hint side="top" label={<span className="font-mono wrap-anywhere">{first}</span>} disabled={!first.includes("/") && first.length < 28}>
           <Button size="xs" className="min-w-0 max-w-full" disabled={disabled} focusableWhenDisabled
@@ -75,6 +74,7 @@ export function ReviewedFiles({ comparison, disabled, visit }: {
             </div>
           </PopoverContent>
         </Popover>)}
+      {!!behind && <p className="text-warning">{behind === 1 ? "One summary describes earlier code." : behind + " summaries describe earlier code."}</p>}
     </div>
   );
 }

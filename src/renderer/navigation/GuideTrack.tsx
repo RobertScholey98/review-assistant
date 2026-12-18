@@ -30,10 +30,11 @@ function alignRows(list: HTMLElement, focused: HTMLElement) {
 
 /** Adjacent marks of the same state form one continuous fill. The whole
  * strip opens the list, so jumping never requires hitting a tiny cell. */
-export function GuideTrack({ groups, progress, position, ready, onItem }: {
+export function GuideTrack({ groups, progress, position, summary, ready, onItem }: {
   groups: readonly ContentsGroup[];
   progress: Progress;
   position: string;
+  summary: string;
   ready: boolean;
   onItem: (id: ItemId) => void;
 }) {
@@ -76,9 +77,9 @@ export function GuideTrack({ groups, progress, position, ready, onItem }: {
     }}>
       <Hint label={label} side="right">
         <PopoverTrigger render={<button type="button" data-guide-track aria-label="Reading progress by item"
-          aria-description={position + (ready ? " · " + progress.seen + " seen" : "")} className="grid min-w-0 items-center gap-1 rounded-sm text-left">
+          aria-description={position + " · " + summary + (ready ? " · " + progress.seen + " seen" : "")} className="grid min-w-0 items-center gap-1 rounded-sm text-left">
           <span className="flex min-w-0 flex-wrap items-center justify-between gap-x-1 gap-y-0.5">
-            <span className="inline-flex items-center gap-1 font-medium">{position}<ChevronRight aria-hidden className="size-3 shrink-0 text-fg-muted" /></span>
+            <span className="inline-flex items-center gap-1 font-medium">{summary}<ChevronRight aria-hidden className="size-3 shrink-0 text-fg-muted" /></span>
             {ready && <span className="text-fg-muted">{progress.seen} seen</span>}
           </span>
           <span ref={marks} className={progress.columns ? "guide-grid" : "flex h-3 items-center"} aria-hidden onPointerLeave={() => setHover(undefined)}>

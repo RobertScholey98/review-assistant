@@ -83,7 +83,16 @@ function ReviewChecks({ review, checkoutCheck, api, initial, route, onClose, onV
     } else if (tab !== "finish") return;
     // A successful retry, or changed evidence, can remove a recovery or
     // suggestion button. Never override a deliberate move to another control.
-    if (tab === "finish") dialog.current?.querySelector<HTMLElement>("[data-pr-body], [data-finish-home]")?.focus();
+    if (tab === "finish") {
+      // Finish can be reached with the heading scrolled away. Return to the
+      // receipt, without transferring focus to the exit that replaces Finish.
+      if (focused.current.hasAttribute("data-finish-review")) {
+        const receipt = dialog.current?.querySelector<HTMLElement>('[data-completion="finished"] h3');
+        receipt?.focus({ preventScroll: true });
+        receipt?.scrollIntoView({ block: "nearest" });
+      }
+      if (document.activeElement === document.body) dialog.current?.querySelector<HTMLElement>("[data-pr-body], [data-finish-home]")?.focus();
+    }
     if (document.activeElement === document.body) dialog.current?.querySelector<HTMLElement>("[data-refresh-checks]")?.focus();
   }, [state, tab]);
   const serial = useRef(0);

@@ -13,6 +13,9 @@ export function tallyCounts(t: Tally, stale = "changed since you approved"): rea
   return parts;
 }
 
+/** The guide and compact title bar refer to item approvals, even when browsing files. */
+export const itemApprovals = (t: Tally) => `${t.approved}/${t.total} ${t.total === 1 ? "item" : "items"} approved`;
+
 /** What a tally says in words, for a screen reader and for a line under a track. */
 export const tallyText = (t: Tally): string => tallyCounts(t).join(", ");
 

@@ -75,10 +75,10 @@ function Events({ session }: { session: SessionState }) {
   );
 }
 
-export function SavedRun({ last }: { last: SessionLast }) {
+export function SavedRun({ last, controls, earlier }: { last: SessionLast; controls?: ReviewSession["controls"]; earlier?: boolean }) {
   const { run, events } = last;
   return <div className="grid min-w-0 gap-1 wrap-anywhere" data-session-last={last.state}>
-    <p className="font-medium">{last.state === "unconfirmed" ? "We couldn’t confirm the session stopped" : last.state === "working" ? "Was in progress" : lastResult(last)}{run?.answered && " · Final answer recorded"}</p>
+    <p className="font-medium">{earlier && "Earlier status · "}{last.state === "unconfirmed" ? "We couldn’t confirm the session stopped" : lastResult(last, controls)}{run?.answered && " · Final answer recorded"}</p>
     <p className="text-xs text-fg-muted">Last confirmed · <time dateTime={last.at}>{localTimestamp(last.at)}</time>
       {last.pending > 0 && " · " + last.pending + " pending then"}
     </p>
@@ -260,7 +260,7 @@ export function SessionPanel({ api, review, target, title, requested, stamp, onR
             </Hint>}
           </div>
         </div>
-        {showSaved && !live && <SavedRun last={last} />}
+        {showSaved && !live && <SavedRun last={last} controls={controls} />}
         {data && <details className="group/agent min-w-0 text-xs text-fg-muted" data-session-agent>
           <summary className="cursor-pointer rounded-sm hover:text-fg focus-visible:outline-2 focus-visible:outline-ring">
             {!live && "Previously · "}{roleName && roleName + " · "}{providerName(agent?.provider ?? data.thread.providerInstanceId)}
@@ -286,7 +286,7 @@ export function SessionPanel({ api, review, target, title, requested, stamp, onR
         {!loading && failure && <div className="mt-2 flex min-w-0 items-start gap-2 rounded-lg bg-canvas p-3" data-session-unavailable>
           <Unplug aria-hidden className="mt-0.5 size-4 shrink-0 text-fg-muted" />
           <div className="grid min-w-0 gap-1.5">
-            <p role="status">{sessionProblem(last)}</p>
+            <p role="status">{sessionProblem(last, controls)}</p>
             <details className="text-xs text-fg-muted">
               <summary className="cursor-pointer rounded-sm hover:text-fg focus-visible:outline-2 focus-visible:outline-ring">Connection details</summary>
               <p>{label(failure)}</p>
@@ -303,7 +303,7 @@ export function SessionPanel({ api, review, target, title, requested, stamp, onR
       {session?.requests.map((request) => <Request key={JSON.stringify([request.id, request.run ?? session.activeRun, request.at, request.questions])} actor={actor} request={request}
         visible={requests.includes(request)} control={control} disabled={disabled} />)}
       {notice && <p role="status" className="text-xs text-fg-muted">{requests.length > 0 && "Previous request · "}<span>{notice}</span></p>}
-      {showSaved && live && <SavedRun last={last} />}
+      {showSaved && live && <SavedRun last={last} controls={controls} earlier={!!latest && latest.id !== last.run?.id} />}
       {origin}
       {requested && !agent && <details className="text-xs text-fg-muted">
         <summary className="cursor-pointer rounded-sm hover:text-fg focus-visible:outline-2 focus-visible:outline-ring">

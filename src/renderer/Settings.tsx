@@ -278,7 +278,7 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
           title: "Short writing tasks",
           description: "Model and reasoning for read-only tasks in Learn, feedback and Finish drafts.",
           control: (
-            <div className="grid w-inspector max-w-full grid-cols-1 gap-1">
+            <div className="grid w-popover-sm max-w-full grid-cols-1 gap-1">
               <ModelPicker scope="text" read={readModels}
                 agent={s.textProvider && s.textProvider !== "review" ? textAgent(s.textProvider) : null}
                 choose={choice => setting("textProvider", choice ?? "review")} />

@@ -168,6 +168,12 @@ function HistoryView({ api, review, path: first, commit, onClose, onSaved, onCha
     return () => { active = false; };
   }, [api, review, query]);
   const panel = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  // While history loads the panel holds focus. Leave it alone if the reader
+  // has already moved to the log, a layout control or the linked reply.
+  useLayoutEffect(() => {
+    if (panel.current === document.activeElement) body.current?.focus({ preventScroll: true });
+  }, [diff]);
   const select = (next: HistoryQuery) => {
     if (writing.current) return;
     // Preserve a keyboard user's place when the preview or file picker that had focus disappears.
@@ -208,6 +214,7 @@ function HistoryView({ api, review, path: first, commit, onClose, onSaved, onCha
       if (!open && !writing.current) onClose();
     }}>
       <DialogContent size="page" data-history data-history-mode={view?.mode} data-no-dive data-history-margin={!!origin || undefined}
+        initialFocus={() => body.current ?? panel.current}
         finalFocus={origin ? returnToReply : undefined}
         className={docked || origin ? "review-sheet" : undefined} data-history-docked={docked || undefined} data-history-wide={wide || undefined}>
         <DialogHeader heading={<span data-history-title className={view?.mode === "blocked" ? "text-warning" : undefined}>
@@ -306,7 +313,7 @@ function HistoryView({ api, review, path: first, commit, onClose, onSaved, onCha
                 </div>
                 {result.files.length > 1 && <ChangedFiles history={result} disabled={saving} onChange={file => select({ ...query, file })} />}
                 {diff ? (
-                  <div key={key} className="min-h-0 flex-auto overflow-auto border-t border-border bg-canvas focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+                  <div ref={body} key={key} className="min-h-0 flex-auto overflow-auto border-t border-border bg-canvas focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
                     data-viewer-body data-history-body role="region" aria-label={view.mode === "blocked" ? "Original change in reverse" : "Historical comparison"} tabIndex={0}>
                     <FullFile path={diff.path} text={diff.text} objects={diff.objects} metadata={diff.metadata} from={endpoints.from} to={endpoints.to}
                       item={null} layout={layout} positions={positions} positionKey={key} wrap change={view.change} />

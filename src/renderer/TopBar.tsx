@@ -1,4 +1,4 @@
-import { ChartNoAxesColumn, ArrowRightToLine, ChevronRight, GitCompareArrows } from "lucide-react";
+import { ChartNoAxesColumn, ArrowRightToLine } from "lucide-react";
 import { useContext, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Count } from "@/components/ui/count";
@@ -10,7 +10,7 @@ import type { Page } from "./ReviewWorkspace";
 import { GlobalActions, HeaderHints, PageBack, ReviewSwitcher, WindowControls } from "./navigation/Controls";
 import { backDestination, plainLabel } from "./navigation/copy";
 import { Mark } from "./Mark";
-import { Meter, tallyText } from "./Meter";
+import { itemApprovals, tallyText } from "./Meter";
 
 /**
  * The window header: the native title bar is gone, so this row moves the window, and the native buttons overlay its
@@ -84,38 +84,35 @@ export function ReviewBar({
   const nextLabel = <><ArrowRightToLine aria-hidden /><span>Next unreviewed</span></>;
   const reviewName = plainLabel(title);
   const location = page === null ? null : plainLabel(page);
+  const comparison = base !== null && tip !== null ? `${base} ← ${tip}` : null;
+  const scope = [project, comparison].filter(Boolean).join(" · ");
+  const scopeHint = [project, comparison && `Everything on ${tip} that is not yet on ${base}`].filter(Boolean).join(" · ");
   // A pending private batch grows to the left of all panel triggers.
   // The external workflow always keeps Send changes last.
   const privateRuntime = useContext(WindowControls)?.privateRuntime;
   return (
     <>
       <PageBack onBack={onBack} destination={backDestination(backPage, items, privateRuntime)} />
-      <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center gap-1.5 text-sm" data-breadcrumb data-has-page={page !== null || undefined}>
-        {project !== null && page === null && (
-          <>
-            <span data-project-name className="max-w-menu min-w-0 shrink text-fg-muted">
-              <Truncate>{project}</Truncate>
-            </span>
-            <ChevronRight aria-hidden className="size-3.5 shrink-0 text-fg-muted" />
-          </>
-        )}
+      <nav aria-label="Breadcrumb" className="min-w-0 flex-1 items-center gap-1.5 text-sm" data-breadcrumb data-has-page={page !== null || undefined}>
         <HeaderHints>
-          <Hint label={<span data-scope-hint>Overview · {project && project + " · "}{reviewName}</span>} side="right">
+          <Hint label={<span data-scope-hint>Overview · {reviewName}{scope && <span className="block">{scope}</span>}</span>} side="right">
             <button
               type="button"
               onClick={onOverview}
               aria-current={page === null ? "page" : undefined}
-              className="flex min-w-0 rounded-sm font-semibold outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+              className="flex min-w-0 rounded-sm text-left font-semibold outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
               data-review-title
             >
               <Truncate>{reviewName}</Truncate>
             </button>
           </Hint>
           <ReviewSwitcher />
-          {location !== null && (
-            <Hint label={<span data-scope-hint>{location}</span>} side="right">
-              <span className="flex min-w-0 font-medium" aria-current="page" tabIndex={0}>
-                <Truncate>{location}</Truncate>
+          {(location || scope) && (
+            <Hint label={<span data-scope-hint>{location && <span className="block">{location}</span>}{scopeHint}</span>} side="right">
+              <span className="flex min-w-0 text-xs text-fg-muted" aria-current={location ? "page" : undefined}
+                role="group" aria-label={[location, scope].filter(Boolean).join(" · ")} tabIndex={0} data-review-location>
+                {location && <Truncate data-page-name>{location}</Truncate>}
+                {scope && <Truncate data-refs data-project-name>{scope}</Truncate>}
               </span>
             </Hint>
           )}
@@ -123,19 +120,10 @@ export function ReviewBar({
       </nav>
       <div className="ml-auto flex shrink-0 items-center gap-1" data-header-actions>
         <HeaderHints>
-          {base !== null && tip !== null && (
-            <Hint label={`Everything on ${tip} that is not yet on ${base}`} side="left">
-              <span className="hidden max-w-xs min-w-0 items-center gap-1.5 font-mono text-xs text-fg-muted xl:flex" tabIndex={0} data-refs>
-                <GitCompareArrows aria-hidden className="size-3.5 shrink-0" />
-                <Truncate>{`${base} ← ${tip}`}</Truncate>
-              </span>
-            </Hint>
-          )}
           {tally !== null && tally.total > 0 && (
             <Hint label={tallyText(tally)} side="left">
               <span className="flex shrink-0 items-center gap-2 text-xs" tabIndex={0} data-progress>
-                <Meter tally={tally} className="w-meter" />
-                <Count>{`${tally.approved}/${tally.total} approved`}</Count>
+                <Count>{itemApprovals(tally)}</Count>
               </span>
             </Hint>
           )}

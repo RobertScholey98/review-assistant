@@ -72,6 +72,7 @@ const tabName = (state: ViewerState): string => (state.kind === "shot" ? `screen
 function OpenTabs({ tabs, state, onTabs }: { tabs: ViewerTabs; state: ViewerState; onTabs: (tabs: ViewerTabs) => void }) {
   const paths = tabs.open.flatMap(tab => tab.kind === "diff" ? [tab.path] : []);
   const choose = (key: string) => onTabs(selectTab(tabs, key));
+  const position = tabs.active + 1;
   const back = tabs.codeBack?.at(-1);
   const forward = tabs.codeForward?.at(-1);
   const destination = (key?: string) => {
@@ -104,8 +105,8 @@ function OpenTabs({ tabs, state, onTabs }: { tabs: ViewerTabs; state: ViewerStat
         }))}
       />
       <Select value={tabKey(state)} onValueChange={key => { if (key) choose(key); }}>
-        <SelectTrigger quiet className="ml-auto shrink-0" aria-label="Switch open tab" data-tab-picker={tabs.open.length}>
-          <span className="tabular-nums">{tabs.open.length}<span data-tab-unit> tabs</span></span>
+        <SelectTrigger quiet className="ml-auto shrink-0" aria-label="Switch open tab" aria-description={`Tab ${position} of ${tabs.open.length}`} data-tab-picker={tabs.open.length}>
+          <span className="text-xs tabular-nums"><span data-tab-unit>Tab </span>{position}/{tabs.open.length}</span>
         </SelectTrigger>
         <SelectContent align="end" className="w-popover-sm">
           {tabs.open.map(tab => (
@@ -447,7 +448,7 @@ export function Viewer({
             restoreWrap.current = wrapAnchor(pane.current);
             onDiffPrefs({ ...prefs, wrap: !prefs.wrap });
           }}>
-          <WrapText aria-hidden /><span>Wrap<span data-wrap-unit> lines</span></span>
+          <WrapText aria-hidden /><span>Wrap<span data-wrap-unit className="sr-only"> lines</span></span>
         </Button>
       </Hint>
     );
@@ -516,11 +517,10 @@ export function Viewer({
         )}
       </>
     );
-    // A compact diff can omit every import. Only hide the action if we have the full text.
-    const maybeImports = !full || /\bimport\b/.test(diff?.plain?.text ?? diff?.text ?? "");
+    // The picker indexes the current revision. A layout’s diff may omit imports or include deleted ones.
     if (state.thread === null && !editing && review.privateRuntime && !review.review.settledAt && actual &&
         review.git.kind === "ok" && actual === review.git.tipSha && (canRead || diff?.plain) &&
-        maybeImports && /\.[cm]?[jt]sx?$/.test(shownPath)) {
+        /\.[cm]?[jt]sx?$/.test(shownPath)) {
       showImports = () => setImportRevision(actual);
       if (importRevision === actual) importPicker = <ImportPicker key={actual + shownPath} review={id} api={api}
         path={shownPath} revision={actual} pane={pane} close={() => setImportRevision(undefined)}
@@ -572,12 +572,13 @@ export function Viewer({
         {(plain || comparisonTools) && (layout !== "split" ? wrap : (
           <BlockedHint label="Side by side always wraps long lines" side="top">
             <Button variant="ghost" size="xs" aria-label="Wrap lines" aria-pressed disabled data-viewer-wrap>
-              <WrapText aria-hidden /><span>Wrap<span data-wrap-unit> lines</span></span>
+              <WrapText aria-hidden /><span>Wrap<span data-wrap-unit className="sr-only"> lines</span></span>
             </Button>
           </BlockedHint>
         ))}
         {((canRead && !plain) || showImports || historyAvailable) && (
           <span className="ml-auto flex items-center text-fg-muted" data-file-tools>
+            {showImports && <Tool side="top" label="Follow an import" caption="Imports" shortcut={importShortcut} keys="Meta+Shift+o Control+Shift+o" onClick={showImports} data-viewer-imports><Braces aria-hidden /></Tool>}
             {canRead && !plain && (
               <Hint label="Current source without change markers or deleted lines" side="top">
                 <Button size="xs" variant="ghost" data-viewer-plain data-open-source aria-label="Plain source" onClick={togglePlain}>
@@ -585,7 +586,6 @@ export function Viewer({
                 </Button>
               </Hint>
             )}
-            {showImports && <Tool side="top" label="Follow an import" caption="Imports" shortcut={importShortcut} keys="Meta+Shift+o Control+Shift+o" onClick={showImports} data-viewer-imports><Braces aria-hidden /></Tool>}
             {historyAvailable && <Tool side="top" label="File history" caption="History" detail="Compare approvals and commits" onClick={() => setHistorical(state.path)} data-file-history><FileClock aria-hidden /></Tool>}
           </span>
         )}

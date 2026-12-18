@@ -11,32 +11,26 @@
 
 /* Fit the space left by the resizable guide and the native window controls. */
 [data-topbar] { container: review-bar / inline-size; }
-[data-breadcrumb] { container: breadcrumb / inline-size; position: relative; height: 2.125rem; }
-/* The switcher stays beside the review name as item titles change length.
-   The current location has the entire second line, including at Large. */
-[data-breadcrumb][data-has-page] {
+/* The review and switcher keep their places on Overview and throughout
+   reading. Use the second line for scope until the heading scrolls away. */
+[data-breadcrumb] {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, max-content) max-content minmax(0, 1fr);
-  grid-template-rows: auto auto;
   align-content: center;
   row-gap: 0;
+  margin-inline-end: var(--spacing-3);
 }
-[data-breadcrumb][data-has-page] [data-review-title] {
-  max-width: 100%;
-  justify-self: start;
-  color: var(--fg-muted);
-  font-size: var(--text-xs);
-  line-height: var(--text-xs--line-height);
-  font-weight: var(--font-weight-normal);
+[data-breadcrumb] [data-review-title] { justify-self: start; max-width: 100%; }
+[data-breadcrumb] [data-review-switcher] { grid-column: 2; grid-row: 1; }
+[data-review-location] { grid-column: 1 / -1; justify-self: start; max-width: 100%; }
+[data-page-name] + [data-refs] { display: none; }
+[data-slot="sidebar-inset"]:has([data-item-head] [data-heading-visible]:not([data-chapter-active="false"] *))
+  [data-review-location]:has([data-refs]) {
+  [data-page-name] { display: none; }
+  [data-refs] { display: block; }
 }
-[data-breadcrumb][data-has-page] [data-review-switcher] { grid-column: 2; grid-row: 1; }
-[data-breadcrumb][data-has-page] span[aria-current=page] { grid-column: 1 / -1; justify-self: start; max-width: 100%; }
-[data-breadcrumb]:not([data-has-page]) [data-review-title] { max-width: calc(100% - 36px); }
-/* Keep the location separate from the comparison, even at maximum truncation. */
-[data-breadcrumb] { margin-inline-end: var(--spacing-3); }
 [data-topbar] [data-header-actions] { gap: var(--spacing-2); }
-[data-topbar] [data-refs] { max-width: min(15cqi, 15rem); margin-inline-end: var(--spacing-2); }
-[data-header-actions] [data-progress] [data-meter] { max-width: 4rem; }
 /* Settings remains at the foot of an open sidebar. */
 [data-topbar][data-sidebar-state=expanded] :is([data-progress], [data-title-settings]) { display: none; }
 
@@ -73,10 +67,7 @@
 
 /* Reserve room for a pending batch even when it's empty. Requests and Activity
    keep the same right edge whether or not Send changes is available. */
-@container review-bar (max-width: 92rem) {
-  [data-header-actions] [data-refs] { display: none; }
-}
-@container review-bar (max-width: 76rem) {
+@container review-bar (max-width: 80rem) {
   [data-header-actions] [data-progress] { display: none; }
   [data-send-detail] { display: none; }
 }
@@ -89,28 +80,24 @@
     font-size: var(--text-xs);
   }
 }
-@container review-bar (max-width: 48rem) {
+@container review-bar (max-width: 52rem) {
   [data-next-unreviewed] > span { display: none; }
   [data-header-actions] [data-next-unreviewed] { width: var(--spacing-7); }
   [data-send-changes] > svg { display: none; }
 }
-@container review-bar (max-width: 40rem) {
+/* Icons and window actions have fixed widths even at standard text size.
+   Leave room for the review, Send count and private context at every zoom. */
+@container review-bar (max-width: 736px) or (max-width: 38rem) {
+  [data-window-start] [data-mark], [data-page-back] > span { display: none; }
+  [data-header-actions] [data-rounds-menu] > span { display: none; }
+  [data-header-actions] [data-rounds-menu] { width: var(--spacing-7); }
+}
+@container review-bar (max-width: 600px) or (max-width: 31rem) {
   [data-work-panels] [data-activity-open] span { display: none; }
   [data-work-panels] [data-activity-open] { width: var(--spacing-7); }
 }
-@container review-bar (max-width: 37rem) {
-  [data-window-start] [data-mark], [data-page-back] > span { display: none; }
-  [data-rounds-menu] > span { display: none; }
-  [data-header-actions] [data-rounds-menu] { width: var(--spacing-7); }
-}
-@container review-bar (max-width: 29rem) {
+@container review-bar (max-width: 576px) or (max-width: 32rem) {
   [data-header-actions] [data-verification] { font-size: 0; gap: 0; }
-}
-
-/* Measure the breadcrumb itself. Long branch names, action labels and native
-   window controls all change this budget independently of the window width. */
-@container breadcrumb (max-width: 37rem) {
-  [data-breadcrumb] > svg, [data-breadcrumb] [data-project-name] { display: none; }
 }
 
 /* The Mac window buttons occupy part of this row, even when the sidebar is wide. */
@@ -124,8 +111,7 @@
 
 :is([data-topbar], [data-sidebar=sidebar], [data-verdict-bar], [data-home], [data-slot=toast-stack], [data-notification-list], [data-catch-up], [data-review-picker])
   :is(button, [tabindex]):focus-visible,
-[data-review-page] button:focus-visible,
-[data-page-scroll]:focus-visible {
+[data-review-page] button:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: -2px;
 }

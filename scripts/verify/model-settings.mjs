@@ -118,6 +118,15 @@ async function verify(browser, width, height, theme, textSize) {
     await click('[data-text-model="' + fixed + '"]');
     await wait("[data-model-search]:focus");
     check("A fixed model has no reasoning choices", (await options()).length === 0, await options());
+    await press("Tab");
+    check("Tab reaches Follow review without changing the model",
+      await find("[data-follow-review]").evaluate(el => el === document.activeElement) && saved().model === fixed, saved());
+    const followed = page.waitForResponse(response => response.url() === app.origin + "/v1/ui/prefs"
+      && response.request().method() === "POST" && response.request().postDataJSON().settings?.textProvider === "review");
+    await press("Enter");
+    await picker.waitFor({ state: "hidden" });
+    await wait("[data-text-model]:focus");
+    check("Enter resumes Follow review and returns focus", (await followed).ok() && saved() === "review", saved());
     check("Only the explicit refresh requests a check", reads.filter(r => r === "refresh").length === 1, reads);
     check("No starts, sends, renderer errors or external calls",
       app.bridge.started.length === 0 && app.bridge.sent.length === 0 && errors.length === 0, errors);

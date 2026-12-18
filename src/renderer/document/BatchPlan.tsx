@@ -7,6 +7,7 @@ import type { ReviewView } from "../../core/types";
 import { cn } from "cn";
 import { Prose } from "../page";
 import { composerField, composerSurface } from "../feedback/Composer";
+import { BatchSharing } from "../feedback/SharedQuestions";
 import { roundGroups } from "../chainPage";
 import { commentLabel } from "../progress/work";
 import { pendingEntries } from "../progress/model";
@@ -29,7 +30,7 @@ export function BatchPlan({ api, review, batch, close, send, busy, returnTo }: {
     <DialogContent size="form" data-batch-plan initialFocus={field} finalFocus={returnTo}>
       <DialogHeader heading="Plan changes" />
       <DialogBody>
-        <DialogDescription className="text-fg-muted">{provider} drafts a read-only plan. Requests stay pending until you send. Send with plan starts work and shares your edits to the plan with every writer in this batch.</DialogDescription>
+        <DialogDescription className="text-fg-muted">{provider} drafts a read-only plan from pending requests and committed code. Send with plan starts work and shares your edited plan with every writer in this batch.</DialogDescription>
         <section className="grid min-w-0 gap-2" data-plan-scope>
           <h3 className="font-semibold">{requests.length} pending {requests.length === 1 ? "request" : "requests"}</h3>
           <div className="grid max-h-inspector min-w-0 gap-2 overflow-auto wrap-anywhere">
@@ -52,7 +53,9 @@ export function BatchPlan({ api, review, batch, close, send, busy, returnTo }: {
         </label>
         {plan.busy && <p role="status" className="sr-only">Checking dependencies and the order of work…</p>}
         {plan.error && <p role="alert" className="text-warning wrap-anywhere">{plan.error}</p>}
-        {stale && <p role="alert" className="text-warning">The batch or comparison changed. Close and plan again.</p>}
+        {stale
+          ? <p role="alert" className="text-warning">The batch or comparison changed. Close and plan again.</p>
+          : <BatchSharing review={review} requests={requests} />}
       </DialogBody>
       <DialogFooter>
         <Button variant="ghost" disabled={busy} onClick={close}>Cancel</Button>

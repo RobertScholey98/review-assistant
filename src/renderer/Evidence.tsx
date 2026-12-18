@@ -87,7 +87,7 @@ function shortExample(row: FileRow) {
 function LineLink({ excerpt: x, rows, links }: { excerpt: Excerpt; rows: ReturnType<typeof excerptRows>; links?: Sources }) {
   const line = links?.line(x, rows);
   return line && links ? <Button variant="ghost" size="xs" onClick={(e) => links.open(x.file, e.currentTarget, line)}
-    aria-label={"Open " + x.file + " at line " + line} data-excerpt-location={line}>Line {line}<ArrowUpRight aria-hidden /></Button> : null;
+    aria-label={"Open " + x.file + " at line " + line} data-excerpt-location={line}>Line {line}<ArrowUpRight className="text-accent" aria-hidden /></Button> : null;
 }
 
 export function ExcerptBlock({ excerpt: x, links, compact, rows }: {
@@ -265,7 +265,7 @@ function FileLine({ row, earlier, sharedRevision, changed, quiet, grouped, compa
             <FilePath path={row.path} grouped={grouped} />
           </span>
         )}
-        <div className={cn("ml-auto flex min-w-0 flex-wrap items-center justify-end gap-y-1", quiet ? "gap-x-1" : "gap-x-3")} data-file-aside>
+        <div className={cn("ml-auto flex min-w-0 flex-wrap items-center justify-end gap-y-1", quiet ? "gap-x-1 text-fg-muted" : "gap-x-3")} data-file-aside>
           {row.change !== null ? !details && <Lines change={row.change} /> : available ? <span className="text-xs text-fg-muted">Unchanged</span> : row.listed && gitLine && <span className="shrink-0 text-xs text-fg-muted">No longer changed</span>}
           {changed && <span className="text-xs font-medium text-warning">Changed since approval</span>}
           {mapped?.approved && <span className="text-xs text-success">File approved</span>}
@@ -306,7 +306,7 @@ function FileLine({ row, earlier, sharedRevision, changed, quiet, grouped, compa
       {open && opens && (
         <div id={body} className="mt-1 grid min-w-0 gap-2">
           {earlier && (!sharedRevision || located < row.excerpts.length) && <p data-earlier-revision data-unlocated-example={located < row.excerpts.length || undefined} data-no-dive className="text-xs font-medium text-fg-muted">
-            Earlier revision · {located === row.excerpts.length ? "Links open current code" :
+            <span className="text-warning">Earlier revision</span> · {located === row.excerpts.length ? "Links open current code" :
               located ? `Current line links for ${located} of ${row.excerpts.length} examples` : "No current line link"}
           </p>}
           <div className="grid min-w-0 gap-4" {...sectionAttr("excerpts")}>

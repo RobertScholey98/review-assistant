@@ -1,4 +1,4 @@
-import { SharedQuestions } from "./feedback/SharedQuestions";
+import { batchQuestions, SharedQuestions, sharingLabel } from "./feedback/SharedQuestions";
 import { Prose } from "./page";
 import { BatchPlan } from "./document/BatchPlan";
 import { ChevronDown, CircleAlert, Clock, History, ListChecks, RotateCw, Send, X, type LucideIcon } from "lucide-react";
@@ -109,6 +109,8 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
   const settled = review.review.settledAt !== null;
   const pending: readonly (RoundChain & { seq?: number | null })[] = review.privateRuntime ? pendingEntries(review) : rounds.open;
   const requests = pending.length;
+  const shared = batchQuestions(review, pending);
+  const sharing = sharingLabel(shared);
   const activity = review.privateRuntime && onActivity ? (target?: Target) => {
     setOpen(false);
     onActivity(target);
@@ -152,18 +154,23 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
   const planToken = review.privateRuntime && api?.advice && requests > 0 && !blocked && review.batchToken;
   const label = (
     <>
-      <Send aria-hidden />
-      {sending ? <span>Sending…</span> : <span>Send<span data-send-detail> changes</span></span>}
+      {!sharing && <Send aria-hidden />}
+      {sending ? <span>Sending…</span> : <span>Send{!sharing && <span data-send-detail> changes</span>}</span>}
       <Count className="text-accent-fg" data-send-count>
         {requests}
       </Count>
+      {sharing && <span data-send-private className="tabular-nums">+ {shared.length} private</span>}
     </>
   );
+  const sendName = sharing
+    ? `${sending ? "Sending" : "Send"} ${requests} pending ${requests === 1 ? "request" : "requests"} and share ${sharing} with writers`
+    : `${sending ? "Sending" : "Send changes"} ${requests}`;
   const sendButton = blocked === null ? (
-    <Hint side="left" label={activity
-      ? "Send all pending requests to writers for local changes"
-      : "Send this round to the review’s author"}>
-      <Button variant="accent" aria-busy={sending} aria-label={`${sending ? "Sending" : "Send changes"} ${requests}`} disabled={sending} onClick={() => {
+    <Hint side="left" label={sharing
+      ? `Writers can read ${sharing}. Review them in Requests.`
+      : activity ? "Send all pending requests to writers for local changes"
+        : "Send this round to the review’s author"}>
+      <Button variant="accent" aria-busy={sending} aria-label={sendName} disabled={sending} onClick={() => {
         // A private batch loses its Send button once accepted.
         setOpen(false);
         menu.current?.focus({ preventScroll: true });
@@ -174,7 +181,7 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
     </Hint>
   ) : (
     <BlockedHint label={blocked} side="left" data-send-blocked>
-      <Button variant="accent" aria-label={`Send changes ${requests}`} disabled data-send-changes>
+      <Button variant="accent" aria-label={sendName} disabled data-send-changes>
         {label}
       </Button>
     </BlockedHint>
@@ -204,7 +211,8 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
         <PopoverContent size={activity && requests ? "lg" : "md"} align="end" data-rounds-popup>
           <PopoverHeader heading={activity && requests ? `${requests} pending ${requests === 1 ? "request" : "requests"}` : "Requested changes"} description={review.privateRuntime
             ? review.ownership === "peer" ? "Feedback stays private. Copy it from Messages when ready."
-              : requests ? "Send changes starts work on all pending requests. Writers can read these conversations and commit locally."
+              : sharing ? `Send starts work on all pending requests. Writers can commit locally and read ${sharing}.`
+              : requests ? "Send changes starts work on all pending requests. Writers can commit locally."
                 : "Writers can commit fixes locally. Open Activity to follow their work."
             : "Send changes sends these to the review's author as one round."} />
           {planToken && <Button size="choice" data-plan-first disabled={sending} onClick={() => {setOpen(false);plan(planToken);}}>

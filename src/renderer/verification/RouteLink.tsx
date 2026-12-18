@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Fragment, useRef, useState } from "react";
 import { ArrowUpRight, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -32,10 +32,13 @@ function PageTarget({ service, route, busy, execute, onRun }: Pick<CheckProps, "
         </label>
       ))}</div>}
       {resolved.kind === "ok" ? (
-        <a className="inline-flex min-h-7 min-w-0 flex-1 basis-meter items-center gap-1 rounded-sm text-accent underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+        <a className="inline-flex min-h-7 min-w-0 max-w-full items-center gap-1 rounded-sm text-accent underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring"
           aria-label={"Open application in browser at " + resolved.url} data-service-link href={resolved.url} target="_blank" rel="noopener noreferrer">
           <ArrowUpRight className="size-4 shrink-0" aria-hidden />
-          <span className="min-w-0 font-mono text-xs wrap-anywhere">{resolved.url.slice("http://".length)}</span>
+          <span className="min-w-0 font-mono text-xs wrap-anywhere">
+            {resolved.url.slice("http://".length).split("/").map((part, i) =>
+              <Fragment key={i}>{i > 0 && <>/<wbr /></>}{part}</Fragment>)}
+          </span>
         </a>
       ) : <span className="text-xs text-fg-muted wrap-anywhere">{execute ? "Enter a value for " + resolved.params.join(", ") + "." : route}</span>}
       {execute && <Button data-check-route className="ml-auto" disabled={busy || resolved.kind !== "ok"}
@@ -43,7 +46,7 @@ function PageTarget({ service, route, busy, execute, onRun }: Pick<CheckProps, "
         {result ? "Recheck page" : "Check page"}
       </Button>}
       {execute && route.includes("#") && <p className="w-full text-xs text-fg-muted">The browser handles the fragment after #. The check only requests the page.</p>}
-      <div className={execute ? "contents" : "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"}>
+      <div className={execute ? "contents" : "flex min-w-0 flex-auto flex-wrap items-center justify-between gap-x-2 gap-y-1"}>
         {resolved.kind === "ok" && <div className={execute ? "grid w-full gap-1" : "text-xs"} role="status"
           data-route-outcome={result?.outcome ?? "unchecked"}>
           {!execute && <span className="text-fg-muted">Local{!!service.revision.uncommitted && " + edits"} · </span>}
@@ -81,13 +84,14 @@ export function RouteLink({ service, route, onRun, head }: { service?: ServiceVi
 
 export function RouteChecks({ service, route, busy, execute }: CheckProps) {
   const [path, edit] = useState(route);
+  const input = useRef<HTMLInputElement>(null);
   const stale = service.stale.length > 0;
   return (
     <section className="grid min-w-0 gap-2">
       {!stale && <>
         <label className="grid min-w-0 gap-1">
           <span className="font-medium">Page path <span className="text-xs font-normal text-fg-muted">· Check page sends a GET without browser cookies</span></span>
-          <Input data-route-path className="font-mono" value={path} maxLength={4096} disabled={busy}
+          <Input ref={input} data-route-path className="font-mono" value={path} maxLength={4096} disabled={busy}
             placeholder="/vehicles/:id" onChange={(e) => edit(e.currentTarget.value)} />
         </label>
         <PageTarget key={path} service={service} route={path} execute={execute} busy={busy} />
@@ -99,7 +103,10 @@ export function RouteChecks({ service, route, busy, execute }: CheckProps) {
             <li key={c.path} className="flex flex-wrap items-center gap-2 text-xs" data-checked-path={c.path}>
               <span className="min-w-0 flex-1 font-mono wrap-anywhere">{c.path}</span>
               <span className={stale || c.stale.length || c.outcome !== "working" ? "text-warning" : "text-fg-muted"}>{routeLabel(c, service)}</span>
-              {!stale && <Button variant="ghost" size="xs" disabled={busy} aria-label={"Select path " + c.path} onClick={() => edit(c.path)}>Select</Button>}
+              {!stale && <Button variant="ghost" size="xs" disabled={busy} aria-label={"Select path " + c.path} onClick={() => {
+                edit(c.path);
+                input.current?.focus();
+              }}>Select</Button>}
             </li>
           ))}
         </ul>

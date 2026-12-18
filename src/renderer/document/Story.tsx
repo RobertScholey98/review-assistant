@@ -89,9 +89,10 @@ function Example({ block, host, memory, field }: {
 }) {
   const [index, pick] = useState(() => exampleIndex(block.cases, memory?.fields[field]));
   const selected = block.cases[index]!;
+  const earlier = host.item.freshness === "behind";
   return <figure className="grid min-w-0 gap-2 rounded-lg bg-muted p-3" data-story-example>
     <figcaption className="flex min-w-0 items-baseline justify-between gap-2 text-base font-medium">
-      <span className="min-w-0"><Passage text={block.title} /></span><span className="shrink-0 text-xs font-normal text-fg-muted" data-no-dive>Illustration</span>
+      <span className="min-w-0"><Passage text={block.title} /></span><span className="text-xs font-normal text-fg-muted" data-no-dive>{earlier ? "Earlier illustration" : "Illustration"}</span>
     </figcaption>
     <div className="flex flex-wrap gap-1" data-no-dive role="group" aria-label={block.title}>
       {block.cases.map((c, i) => {
@@ -110,7 +111,7 @@ function Example({ block, host, memory, field }: {
         <span className="text-xs text-fg-muted" data-no-dive>Input</span>
         <div className="font-mono text-sm whitespace-pre-wrap">{selected.input}</div>
         {selected.before && <p className="contents text-fg-muted"><span className="text-xs">Before</span><span>{selected.before}</span></p>}
-        <p className="contents"><span className="text-xs text-fg-muted">Now</span><span className="font-medium">{selected.after}</span></p>
+        <p className="contents"><span className="text-xs text-fg-muted">{earlier ? "After" : "Now"}</span><span className="font-medium">{selected.after}</span></p>
       </div>
       {selected.explanation && <p><Passage text={selected.explanation} story={host.item.content.story} /></p>}
     </div>
@@ -197,7 +198,7 @@ export function StoryBlocks({ host, links, wording, memory }: { wording?: Story;
                 </bdi>
                 <ArrowUpRight className="size-3 shrink-0" aria-hidden />
               </button>
-              {host.item.freshness === "behind" && <span className="text-fg-muted">Earlier example</span>}
+              {host.item.freshness === "behind" && <span className="text-warning">Earlier example</span>}
             </div>
             <ExcerptBlock excerpt={x} compact={!x.caption} rows={rows} />
           </div>;

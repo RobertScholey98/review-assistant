@@ -6,6 +6,7 @@ import { progressLabel } from "./labels";
 import { chainCounts, FILTER_LABEL, type ChainFilter } from "../commentsPage";
 import { returnedWork } from "../navigation/handback";
 import { roundGroups } from "../chainPage";
+import { BatchSharing } from "../feedback/SharedQuestions";
 import type { Progress } from "./Changes";
 import { pendingEntries } from "./model";
 import { commentLabel } from "./work";
@@ -52,6 +53,7 @@ export function Pending({ progress: p, compact }: { progress: Progress; compact:
         {review.privateRuntime && review.ownership !== "peer" && <p className="text-xs text-fg-muted">
           The writer can commit fixes locally on <code>{review.review.tip}</code>. Later requests stay pending.
         </p>}
+        <BatchSharing review={review} requests={pending} />
         {batch.blocked && <p className="text-warning">{batch.blocked}</p>}
         <details open={!compact && count <= 4}>
           <summary className="cursor-pointer rounded-sm text-xs text-fg-muted focus-visible:outline-2 focus-visible:outline-ring">

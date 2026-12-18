@@ -120,6 +120,16 @@
   & [data-no-dive] { position: absolute; top: var(--spacing-1); right: var(--spacing-1); }
 }
 [data-item-blocks] [data-story-block="excerpt"] button { max-width: 100%; }
+/* Balance a wrapped excerpt instead of leaving a lone brace. The editor's
+   mirror and source viewer have their own wrapping rules. */
+[data-sample-line] { text-wrap: balance; }
+[data-sample-line] [data-operator] { display: inline-block; white-space: pre; }
+
+/* Keep current file controls and approvals distinct from earlier examples. */
+[data-earlier-wording] {
+  & [data-item-summary], & [data-item-why], & [data-excerpt] { color: var(--fg-muted); }
+  & [data-sample-line][data-changed] { background: transparent; }
+}
 @container (max-width: 30rem) {
   [data-item-blocks] [data-sample-line] {
     padding-inline: 1.75rem .5rem;

@@ -398,7 +398,7 @@ function WordsBox({
   const { label: discussLabel, hint: again } = discussButton(thread);
   // The one button a chain's empty box leaves on. A press that took the focus from the box would shrink it to one line
   // and move the button out from under the pointer before the click, so the focus stays in the box.
-  const buttonSize = conversation ? "body" : chips ? "default" : "xs";
+  const buttonSize = chips ? "default" : "xs";
   const discussing = (
     <Button variant="ghost" size={buttonSize} disabled={!can.discuss} onMouseDown={(e: MouseEvent) => e.preventDefault()} onClick={() => void send("discuss")} data-chain-discuss>
       {discussLabel}
@@ -474,7 +474,7 @@ function WordsBox({
         <div className={cn("grid min-w-0 gap-1.5", !shown && "hidden")}
           data-slot={footer ? "popover-footer" : undefined} data-box-buttons>
           {hintLine !== null && (
-            <p id={line} className="flex min-w-0 items-center gap-1.5 px-1 text-xs text-fg-muted" {...(conversation ? { "data-comments-hint": "" } : { "data-box-hint": "" })}>
+            <p id={line} className="flex min-w-0 items-center gap-1.5 text-xs text-fg-muted" {...(conversation ? { "data-comments-hint": "" } : { "data-box-hint": "" })}>
               {sending && <Spinner aria-hidden className="size-3.5 shrink-0" />}
               {sending ? BOX_SENDING : hintLine}
             </p>
@@ -594,7 +594,7 @@ function ChainHead({ chain, heading, children, onReply }: { chain: ChainView; he
   const fixHere = canAccept && aboutWhole(chain.anchor) && work?.request.replySeq === chain.entries.at(-1)?.seq;
   const replyFirst = privateMode && aboutWhole(chain.anchor);
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+    <div className={cn("flex min-w-0 flex-wrap items-center gap-1.5", pending && "w-full")}>
       {fixHere ? <FixDecision chains={chains} chain={chain} /> : privateMode ? <PrivateStatus chain={chain} compact={canAccept || inOpenRound(chain)} /> : <ChainStateTag state={chain.state} />}
       {heading}
       {!chains.settled && pending && <>
@@ -890,8 +890,17 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
   const privateMode = peer || chains?.host.review.privateRuntime;
   const mine = entry.kind !== "reply";
   const details = privateMode && chains ? entryDetails(chains.host.review, chain, entry) : undefined;
-  const direct = answers === null ? details?.direct : undefined;
+  const inline = privateMode && !aboutWhole(chain.anchor);
+  // In the main transcript a single adjacent request is already in view.
+  // Keep the quote when another entry intervenes, including another chain.
+  const target = details?.targets.length === 1 ? details.targets[0] : undefined;
+  const adjacent = !inline && target && "chain" in target && target.seq === entry.seq - 1
+    ? chain.entries.find(e => e.seq === target.seq && e.kind === "request") : undefined;
+  const direct = answers === null ? details?.direct ?? adjacent : undefined;
   const questions = direct ? [] : details?.targets ?? [];
+  // A rail card belongs to one comment. Name the comment at the top
+  // and keep the entry number with its exact quote.
+  const linkedWriter = inline && entry.kind === "reply" && entry.by.kind === "author" && questions.length > 0;
   const name = details?.label ?? entryName(entry);
   const identity = chains && opinionKey(chains.host.review.review.id, chain.n, entry.seq, entry.at);
   const tag = privateMode ? null : entryTag(entry);
@@ -917,7 +926,9 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
             <span className={privateMode && !details?.recovered && name !== "Clarification" ? "font-medium" : "font-semibold text-fg"}>
               {privateMode && entry.kind === "reply" && entry.by.kind === "author" && !details?.recovered && !aboutWhole(chain.anchor) ? "Writer" : name}
             </span>
-            {details?.requestLabel && <span className="font-medium text-fg tabular-nums">{details.requestLabel}</span>}
+            {details?.requestLabel && !linkedWriter && <span className="font-medium text-fg tabular-nums">
+              {inline && entry.kind === "request" ? "Entry " + entry.seq : details.requestLabel}
+            </span>}
             {tag !== null && <Tag>{tag}</Tag>}
             {!privateMode && round !== null && <span>round {round}</span>}
             {!privateMode && <time dateTime={entry.at} className="tabular-nums">{clock}</time>}
@@ -926,13 +937,15 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
           {details?.session && <ReplySession session={details.session} />}
           {direct && <DirectQuestion chain={chain.n} question={direct} />}
           {chains && identity && chains.host.review.privateRuntime && entry.kind === "reply" && (
-            <ReplyQuestion key={identity} identity={identity} api={chains.host.api} review={chains.host.review} chain={chain.n} entry={entry.seq} compact={!aboutWhole(chain.anchor) && !!details?.requestLabel}
+            <ReplyQuestion key={identity} identity={identity} api={chains.host.api} review={chains.host.review} chain={chain.n} entry={entry.seq} compact={!!inline && !linkedWriter && !!details?.requestLabel}
               label={name} requestLabel={details?.requestLabel} quote={details?.text ?? entry.text} refresh={chains.host.refresh} />
           )}
         </div>
         <div className={cn("grid max-w-full min-w-0 gap-2 text-base/relaxed", mine ? "mine-wash rounded-xl rounded-tr-sm px-3 py-2" : !privateMode && "rounded-xl rounded-tl-sm bg-muted px-3 py-2")}>
           {questions.map((question) => (
-            <button key={question.seq} type="button" data-answer-to={question.seq} className="flex min-w-0 items-center gap-1.5 rounded-sm text-left text-xs text-fg-muted hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+            <button key={question.seq} type="button" data-answer-to={question.seq}
+              aria-label={inline && "chain" in question ? "Back to " + commentLabel(question) + " · " + question.text : undefined}
+              className="flex min-w-0 items-center gap-1.5 rounded-sm text-left text-xs text-fg-muted hover:underline focus-visible:ring-2 focus-visible:ring-ring"
               onClick={(e) => {
                 const target = e.currentTarget.closest("[role=log]")?.querySelector<HTMLElement>(`[data-chain-seq="${chain.n}-${question.seq}"]`);
                 target?.focus({ preventScroll: true });
@@ -940,7 +953,8 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
               }}>
               <Reply aria-hidden className="size-3 shrink-0" />
               <span className="line-clamp-2 wrap-anywhere">
-                {questions.length > 1 && "chain" in question && <span className="font-medium text-fg">{commentLabel(question)} · </span>}
+                {"chain" in question && (inline || questions.length > 1) && <span className="font-medium text-fg">
+                  {inline ? "Entry " + question.seq : commentLabel(question)} · </span>}
                 <Prose text={question.text} />
               </span>
             </button>
@@ -1012,12 +1026,13 @@ function ChainWords({ chain }: { chain: ChainView }) {
 
 function PrivateStatus({ chain, compact }: { chain: ChainView; compact?: boolean }) {
   const status = outcome(chain);
-  const summary = !compact && status === "Answered privately";
+  const number = !aboutWhole(chain.anchor) && chain.entries.some(e => e.kind === "request") ? "Comment " + chain.n : undefined;
+  const summary = !number && !compact && status === "Answered privately";
   const label = <span className={compact ? "sr-only" : chain.ask?.clarification ? "font-semibold text-warning" : "font-medium text-fg"} data-message-outcome>{status}</span>;
   return (
-    <div className="mr-auto flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs text-fg-muted">
+    <div className={cn("flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs text-fg-muted", !chain.ask?.clarification && "mr-auto")}>
       {!summary && label}
-      <OriginLabel origin={chain.origin} chain={chain} label={summary ? label : undefined} />
+      <OriginLabel origin={chain.origin} chain={chain} label={summary ? label : number} />
     </div>
   );
 }
@@ -1389,7 +1404,7 @@ function WholeComments({ about, chains: all, shown, goneDives = [] }: { about: E
       ...(one.last && !folded
         ? [
             // Keyed by its chain, so an entry that lands at the end leaves it, and the focus in it, where they are.
-            <li key={`foot ${chain.n}`} {...QUIET} tabIndex={-1} className="-mt-2 grid min-w-0 gap-2 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring" data-chain-card={chain.n}>
+            <li key={`foot ${chain.n}`} {...QUIET} tabIndex={-1} className={cn("grid min-w-0 gap-2 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring", privateMode ? "-mt-1" : "-mt-2")} data-chain-card={chain.n}>
               <ChainFoot chain={chain} mine={one.mine} replying={replying === chain} onReply={chains.settled ? null : () => point(chain.n, "show")} />
             </li>,
           ]
@@ -1434,7 +1449,7 @@ function WholeComments({ about, chains: all, shown, goneDives = [] }: { about: E
         }}
         data-comments-list
       >
-        <ol className="grid min-w-0 gap-4">{rows}</ol>
+        <ol className={cn("grid min-w-0", privateMode ? "gap-3" : "gap-4")}>{rows}</ol>
       </div>
       {!chains.settled && (
         <div

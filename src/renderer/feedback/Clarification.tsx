@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { ChainView, ListedChain } from "../../core/types";
 import { Prose } from "../page";
@@ -11,18 +11,33 @@ export function DismissClarification({ chain, resolve }: {
 }) {
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const id = useId();
   const pending = clarificationPair(chain);
   if (!pending) return null;
-  if (!confirm) return <Button size="xs" variant="ghost" data-clarification-dismiss onClick={() => setConfirm(true)}>Dismiss…</Button>;
-  return <div className="grid min-w-0 basis-full gap-1.5 rounded-md bg-muted p-2 text-xs" data-clarification-confirmation>
-    <span className="font-medium">Resolve this conversation without replying?</span>
-    {pending.reply && <blockquote className="max-h-shot overflow-auto whitespace-pre-wrap text-fg-muted wrap-anywhere"><Prose text={pending.reply.text} /></blockquote>}
-    <div className="flex flex-wrap justify-end gap-1.5">
-      <Button autoFocus size="xs" variant="ghost" disabled={busy} onClick={() => setConfirm(false)}>Cancel</Button>
-      <Button size="xs" disabled={busy} data-clarification-confirm onClick={async () => {
-        setBusy(true);
-        try { await resolve(); } finally { setBusy(false); setConfirm(false); }
-      }}>Dismiss and resolve</Button>
-    </div>
-  </div>;
+  const cancel = () => {
+    setConfirm(false);
+    trigger.current?.focus();
+  };
+  return <>
+    <Button ref={trigger} size="xs" variant="ghost" data-clarification-dismiss disabled={busy}
+      aria-expanded={confirm} aria-controls={confirm ? id : undefined} onClick={() => setConfirm(!confirm)}>Dismiss…</Button>
+    {confirm && <div id={id} className="order-last grid min-w-0 basis-full gap-1.5 rounded-md bg-muted p-2 text-xs"
+      data-clarification-confirmation onKeyDown={e => {
+        if (e.key !== "Escape") return;
+        e.stopPropagation();
+        e.preventDefault();
+        if (!busy) cancel();
+      }}>
+      <span className="font-medium">Resolve this conversation without replying?</span>
+      {pending.reply && <blockquote className="max-h-shot overflow-auto whitespace-pre-wrap text-fg-muted wrap-anywhere"><Prose text={pending.reply.text} /></blockquote>}
+      <div className="flex flex-wrap justify-end gap-1.5">
+        <Button autoFocus size="xs" variant="ghost" disabled={busy} onClick={cancel}>Cancel</Button>
+        <Button size="xs" disabled={busy} data-clarification-confirm onClick={async () => {
+          setBusy(true);
+          try { await resolve(); } finally { setBusy(false); setConfirm(false); }
+        }}>Dismiss and resolve</Button>
+      </div>
+    </div>}
+  </>;
 }

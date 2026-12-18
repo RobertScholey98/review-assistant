@@ -267,7 +267,11 @@ export class PlanningGit {
    * turned off but Git LFS's, whose files would otherwise all read as edited.
    */
   async #filtersOff(checkout: string): Promise<Config> {
-    const out = textOf(await run(checkout, ["config", "-z", "--get-regexp", "^filter\\..*\\.(clean|process|required)$"])) ?? "";
+    const result = await run(checkout, ["config", "-z", "--get-regexp", "^filter\\..*\\.(clean|process|required)$"]);
+    // Only an empty exit 1 means no matches. Status is unsafe after a failed or incomplete filter read.
+    if (result.code === 1 && result.out.length === 0) return [];
+    const out = textOf(result);
+    if (!out?.endsWith("\0")) throw new GitReadError("Git couldn't check the file filters. Retry before inspecting uncommitted changes.");
     return out.split("\0").flatMap((entry) => {
       const cut = entry.indexOf("\n");
       const key = cut < 0 ? entry : entry.slice(0, cut);

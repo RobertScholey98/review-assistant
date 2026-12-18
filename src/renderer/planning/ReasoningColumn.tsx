@@ -1,7 +1,6 @@
 import { useCallback } from "react";
 import { Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Truncate } from "@/components/ui/truncate";
 import { supportsEffort, type EffortOption } from "../../core/bridge/models";
 import { showSelection } from "./showSelection";
 import { effortLabel, providerName, type Choice } from "./modelCatalog";
@@ -33,7 +32,7 @@ export function ReasoningColumn({ model, writer, provider, unlisted, value, leve
       <div className="flex min-h-0 flex-1 flex-col p-1.5" key={provider + "/" + model}>
         <div className="grid min-w-0 shrink-0 gap-0.5 px-2 py-1 text-xs">
           <span className="text-fg-muted">{writer ? "Current writer" : "Current model"}</span>
-          <Truncate className="font-medium text-sm">{provider ? providerName[provider] + " · " + model : model}</Truncate>
+          <span className="max-h-16 overflow-y-auto text-sm font-medium wrap-anywhere">{provider ? providerName[provider] + " · " + model : model}</span>
           {unlisted && <span className="text-warning">Unlisted model</span>}
         </div>
         {!value || !levels?.length ? (

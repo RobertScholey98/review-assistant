@@ -199,7 +199,7 @@ export function CommentsPage({
                 return <Row key={row.n} row={message} clarification={pending?.seq} gone={group.gone} onOpen={() => onOpen(group.item, row.n)} onApprove={group.gone && !pending && !settled && row.state !== "approved" ? approve(row.n) : null}>
                   {privateMode && chain ? <>
                     <Message review={review} chain={chain} api={api} refresh={refresh} />
-                    {pending && <div className="flex min-w-0 justify-end">
+                    {pending && <div className="flex min-w-0 flex-wrap justify-end gap-1.5">
                       <DismissClarification key={pending.seq} chain={chain} resolve={approve(row.n)} />
                     </div>}
                   </> : null}

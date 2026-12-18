@@ -216,7 +216,7 @@ export function Activity({ progress: p, selected, turn, refreshView, children }:
         {work && showOrigins && <span className="block text-xs font-normal text-fg-muted">Round {work.round} · {requestTargets(work)}</span>}
       </span>
       {(!current || pending || warning || s.last?.connection !== "connected") && <span className={warning ? "max-w-1/2 text-right text-xs text-warning" : "max-w-1/2 text-right text-xs font-normal text-fg-muted"}>
-        {roles[s.role]} · {unavailable === s.key && pending ? "Input unconfirmed" : sessionSummary(s)}
+        {roles[s.role]} · {unavailable === s.key && pending && s.last?.activity !== "unsupported" ? "Input unconfirmed" : sessionSummary(s)}
       </span>}
       {(pending || current) && <RowMark current={current} />}
     </Button>;

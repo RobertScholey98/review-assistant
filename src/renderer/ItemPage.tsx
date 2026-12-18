@@ -555,7 +555,7 @@ export function ItemPage({
           }} onReview={decisionReady && check?.tip === scope.head
             ? () => void act({ kind: "approve", item: item.id }) : undefined} />}
         <div className="grid min-w-0">
-          <div className="grid min-w-0 gap-5" data-item-blocks data-quiet-comments={review.privateRuntime && !discussion || undefined}>
+          <div className="grid min-w-0 gap-5" data-item-blocks data-earlier-wording={behind || undefined} data-quiet-comments={review.privateRuntime && !discussion || undefined}>
             <header ref={head} className="grid min-w-0 gap-2" data-item-head data-reading-head={review.privateRuntime || undefined}>
               <div className="flex min-w-0 items-start gap-4">
                 {continuous && <span className="text-sm font-medium tabular-nums" data-chapter-number data-no-dive>{position + 1}</span>}
@@ -579,8 +579,9 @@ export function ItemPage({
             </header>
 
             <section className="min-w-0" {...sectionAttr("summary")} data-why-source={summarySource}>
-              <h2 className={summarySource ? "mb-1 text-sm font-medium text-fg-muted" : "sr-only"} tabIndex={-1} data-section-heading>
-                {summarySource ? why.label : sectionHeading("summary", c.sections)}
+              <h2 className={summarySource || behind ? "mb-1 text-sm font-medium text-fg-muted" : "sr-only"} tabIndex={-1} data-section-heading>
+                {behind && <span data-no-dive className="text-warning">Earlier explanation{summarySource && " · "}</span>}
+                {summarySource ? why.label : !behind && sectionHeading("summary", c.sections)}
               </h2>
               {alternative && version && <div data-no-dive data-suggested-wording className="mb-2 flex flex-wrap items-center gap-2 text-sm text-fg-muted">
                 <span className="mr-auto font-medium">{adjusted ? "Suggested wording" : "Original wording"}</span>

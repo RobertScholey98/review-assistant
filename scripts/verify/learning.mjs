@@ -113,12 +113,11 @@ async function noDelivery(label) {
 }
 
 // Inspect actual outbound prompts in memory. Do not write full prompts, paths or credentials to the report.
-async function delivery(purpose, required, answer, tip = review.tip) {
+async function observeStart(purpose, required, writer) {
   await server.service.idle();
   const { started, sent } = server.bridge;
   check(purpose + " starts one new session", [started.length, sent.length], [observations.length + 1, followUps.length]);
   const run = started.at(-1);
-  const writer = answer === undefined;
   const has = (value) => run.message.includes(value);
   const observed = {
     purpose, access: run.agent?.access, worktreeRequested: run.worktree !== null,
@@ -129,7 +128,13 @@ async function delivery(purpose, required, answer, tip = review.tip) {
   observations.push(observed);
   check(purpose + " access and context", [observed.access, observed.worktreeRequested, observed.requiredTextPresent, observed.containsPrivateNote],
     [writer ? "ask" : "read-only", false, true, false]);
-  if (!writer) {
+  return run;
+}
+
+async function delivery(purpose, required, answer, tip = review.tip) {
+  const run = await observeStart(purpose, required, answer === undefined);
+  if (answer !== undefined) {
+    const has = (value) => run.message.includes(value);
     check(purpose + " uses the reviewed commits without local paths", [has(review.base), has(tip), sensitive.test(run.message)], [true, true, false]);
     await server.respond(run.thread, answer);
   }
@@ -971,6 +976,38 @@ async function newNotePicker(latest) {
   await hidden("[data-private-note]");
 }
 
+async function checkSendPreviews(sharedWords) {
+  const preview = async (scope, label) => {
+    const target = scope + " [data-shared-questions]";
+    await wait(target);
+    check(label + " keeps the conversation folded", await find(target).evaluate(el => el.open), false);
+    await click(target + " summary");
+    await wait(target + " ol");
+    check(label + " previews exactly the messages shown in Requests", await find(target + " li p").allTextContents(), sharedWords);
+  };
+  check("Send identifies the private context before opening Requests", await find("[data-send-private]").innerText(), "+ " + sharedWords.length + " private");
+  await click("[data-status-open]");
+  await wait("[data-status-send]");
+  await preview("[data-pending-review]", "Status");
+  await shot("status-sharing", "Writer context beside Send changes in Status");
+  await page.keyboard.press("Escape");
+  await hidden("[data-review-status]");
+  await noDelivery("Inspecting the batch in Status starts nothing");
+
+  await click("[data-rounds-menu]");
+  await mutate("/advice", () => click("[data-plan-first]"));
+  const planner = await observeStart("Plan the pending request", [change], false);
+  check("The planner receives neither the private messages nor the draft",
+    [...sharedWords, later].some(s => planner.message.includes(s)), false);
+  await server.respond(planner.thread, "Check the boundary and add a regression test.");
+  await wait("[data-batch-plan] textarea:read-write");
+  await preview("[data-batch-plan]", "Send with plan");
+  await shot("plan-sharing", "Writer context below the editable plan");
+  await find("[data-batch-plan]").getByRole("button", { name: "Cancel" }).click();
+  await hidden("[data-batch-plan]");
+  await noDelivery("Cancelling a plan starts no writer");
+}
+
 async function rounds(text, diff, promoted) {
   at("Guard the pending batch and send only the original request");
   const request = (await details(diff.n)).entries.find(e => e.kind === "request");
@@ -995,6 +1032,7 @@ async function rounds(text, diff, promoted) {
   await page.keyboard.press("Escape");
   await hidden("[data-rounds-popup]");
   await noDelivery("The new draft and pending batch have not been dispatched");
+  await checkSendPreviews(sharedWords);
   await mutate("/actions", () => click("[data-send-changes]"));
   const writer = await delivery("Sent round", [change, file]);
   const firstRound = (await details(diff.n)).entries.at(-1).round;

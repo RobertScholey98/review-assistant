@@ -31,16 +31,18 @@ import { guideReminder, repeatedTitles, revealGuideItem } from "./navigation/gui
 import { syncRow } from "./chainPage";
 import { waitingCount, waitingItems, waitingWords } from "./commentsPage";
 import { contentsGroups, type ContentsGroup } from "./contents";
+import { itemApprovals } from "./Meter";
 import { FileTree } from "./FileTree";
 import { FilterChips } from "./FilterChips";
 import { useBusy, useSay } from "./hooks";
 import { useReading } from "./readingState";
 import { DiveMark, firstDiveMark, ReplyMark, StatusMark } from "./status";
 import type { ReviewMemory } from "./navigation/storage";
-import { fileHasGaps, type TreeFilter } from "./tree";
+import type { TreeFilter } from "./tree";
+import { fileProgress } from "./navigation/fileProgress";
 
 export type SidebarTab = "items" | "files";
-const TREE_FILTERS: Record<TreeFilter, string> = { all: "All files", open: "Not yet approved", uncovered: "Evidence gaps" };
+const TREE_FILTERS: Record<TreeFilter, string> = { all: "All files", open: "Unapproved", uncovered: "Evidence gaps" };
 const NO_READING_ORDER = "This review has no reading order yet";
 
 function titleFits(row: HTMLElement) {
@@ -122,7 +124,7 @@ function SyncRow({ review, onSync }: { review: ReviewView; onSync: () => Promise
   const { behind, uncovered } = review.sync;
   const scope = behind
     ? behind === 1 ? "item behind the code" : "items behind the code"
-    : uncovered === 1 ? "file to cover" : "files to cover";
+    : uncovered === 1 ? "file without an item" : "files without an item";
   const off = sync.off !== null || sending;
   const press = () =>
     void run(async () => {
@@ -138,7 +140,7 @@ function SyncRow({ review, onSync }: { review: ReviewView; onSync: () => Promise
         <span className="ml-auto text-xs text-fg-muted" data-sync-scope>
           <Count data-sync-count className={behind && uncovered ? "sr-only" : undefined}>{sync.count}</Count>
           <span aria-hidden>{behind && uncovered
-            ? `${behind} ${behind === 1 ? "item" : "items"} behind · ${uncovered} ${uncovered === 1 ? "file" : "files"} to cover`
+            ? `${behind} ${behind === 1 ? "item" : "items"} behind · ${uncovered} ${uncovered === 1 ? "file" : "files"} without an item`
             : " " + scope}</span>
         </span>
       )}
@@ -265,8 +267,9 @@ export function ReviewPanel({
   /** Sends the author a sync. True when the server took it. */
   onSync: () => Promise<boolean>;
 }) {
-  const { parked, read, notes, noteSources, reminders, ready } = useReading();
-  const uncovered = useMemo(() => (review?.files ?? []).filter(fileHasGaps).length, [review]);
+  const { parked, read, notes, noteSources, reminders, ready, decisions } = useReading();
+  const files = useMemo(() => tab === "files" && review?.git.kind === "ok"
+    ? fileProgress(review, decisions, treeFilter) : null, [tab, review, decisions, treeFilter]);
   const groups = useMemo(() => (review === null ? [] : contentsGroups(review, inOrder)), [review, inOrder]);
   const order = useMemo(() => groups.flatMap(group => group.items), [groups]);
   const changes = useMemo(() => review?.privateRuntime ? changeVisits(statusFacts(review), order) : [], [review, order]);
@@ -370,12 +373,12 @@ export function ReviewPanel({
           />
           {tab === "items" && review !== null && <InOrderSwitch path={review.path} inOrder={inOrder} onInOrder={onInOrder} />}
         </div>
-        {tab === "files" && (
+        {files && (
           <FilterChips
             label="Which files to show"
             quiet
             labels={TREE_FILTERS}
-            counts={review === null ? {} : { all: review.files.length, uncovered }}
+            counts={files.counts}
             keep={["all", "open"]}
             value={treeFilter}
             onChange={onTreeFilter}
@@ -413,7 +416,7 @@ export function ReviewPanel({
                 {review.review.settledAt !== null ? "This review is settled, so git isn't read for it and there is no file map." : "Git can't be read just now, so there is no file map. The overview says why."}
               </p>
             ) : (
-              <FileTree review={review} filter={treeFilter} selected={file} onFile={onFile} onItem={onItem} />
+              files && <FileTree progress={files} filter={treeFilter} selected={file} onFile={onFile} onItem={onItem} />
             )}
           </SidebarGroup>
         ) : review.chapters.length === 0 ? (
@@ -585,9 +588,10 @@ export function ReviewPanel({
               {changes.every(change => change.target.chain) ? "Review fixes" : "Revisit changes"} <Count>{changes.length}</Count><ArrowRight aria-hidden className="ml-auto size-3.5" />
             </button>
           </Hint>}
-          <GuideTrack groups={groups} progress={progress} position={checkpointLabel ?? position} ready={ready} onItem={onItem} />
-          <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 text-fg-muted">
-            <span>{review.tally.approved} approved</span>
+          <GuideTrack groups={groups} progress={progress} position={checkpointLabel ?? position}
+            summary={itemApprovals(review.tally)}
+            ready={ready} onItem={onItem} />
+          <div className="flex min-w-0 flex-wrap items-center gap-y-1 text-fg-muted empty:hidden">
             {ready && (progress.parked > 0 || noteCount > 0) && (
               <button type="button" data-guide-revisit className="ml-auto flex flex-wrap items-center gap-x-1 rounded-sm hover:text-fg hover:underline focus-visible:outline-2 focus-visible:outline-ring"
                 onClick={onRevisit} aria-haspopup="dialog">

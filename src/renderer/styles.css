@@ -491,12 +491,6 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
   [data-item-summary], [data-item-why] { font-size: 0.9375rem; line-height: 1.58; }
   [data-full-file] [data-diff="unified"] { font-size: 0.75rem; }
 }
-[data-review-title] { max-width: 70%; }
-[data-review-title]:last-child { max-width: 88%; }
-@media (max-width: 1250px) {
-  [data-header-actions] [data-progress] { display: none; }
-  [data-header-actions] { gap: 6px; }
-}
 
 /* The header anchors both a centred dialog and a docked panel. */
 [data-slot="dialog-header"], .review-sheet > [data-slot="dialog-footer"] {
@@ -588,13 +582,17 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
 }
 [data-message-entry] { max-width: calc(100% + 2 * var(--spacing-2)); }
 
-/* Keep keyboard focus inside scrolling surfaces. The viewer uses the
-   filename underline so focus never obscures the code. */
+/* Indicate focus on the pane using the same fixed seam under
+   the reading controls and the filename. Unheaded panes keep a full ring. */
 @media (forced-colors: none) {
   div[data-slot="scroll-pane"]:focus-visible {
-    outline: 2px solid var(--ring);
-    outline-offset: -2px;
+    outline: 1px solid var(--ring);
+    outline-offset: -1px;
   }
+  [data-slot="pane-head"]:has(+ [data-page-scroll]:focus-visible)::after {
+    border-bottom: 2px solid var(--ring);
+  }
+  [data-slot="pane-head"] + div[data-page-scroll]:focus-visible { outline: none; }
   [data-viewer]:has(> [data-viewer-body]:focus-visible) > [data-viewer-head] {
     border-bottom-color: var(--ring);
     box-shadow: inset 0 -1px var(--ring);
@@ -675,15 +673,22 @@ button[data-variant="accent"]:focus-visible { outline-offset: 1px; }
 :is(button, [role="button"], [data-sidebar="menu-sub-button"], [data-slot="select-item"]) {
   --selected: color-mix(in oklab, var(--accent) 12%, var(--card));
 }
-/* Hover recedes from the current row, especially where the dark card
-   and the hover fill would otherwise be nearly the same grey. */
-:is([data-sidebar="menu-button"], [data-sidebar="menu-sub-button"], [data-tree-file], [data-settings-page]) {
-  --selected: light-dark(var(--card), color-mix(in oklab, var(--fg) 19%, var(--app)));
-}
+/* The current destination keeps its fill under the pointer. Only the
+   current row has a hairline. Keyboard focus has its own two-pixel ring. */
 :is([data-sidebar="menu-button"][data-active], [data-sidebar="menu-sub-button"][data-active],
-    [data-tree-file][aria-pressed="true"], [data-settings-page][aria-current="page"]) {
+    [data-tree-file][aria-pressed="true"], [data-settings-page][aria-current="page"],
+    [data-progress-item][aria-current], [data-switch-review][aria-current]) {
+  --selected: light-dark(var(--card), color-mix(in oklab, var(--fg) 21%, var(--app)));
   background-color: var(--selected);
   --fg-muted: var(--secondary-ink);
+  &:not(:focus-visible) {
+    outline: 1px solid light-dark(var(--border-strong), color-mix(in oklab, var(--fg) 18%, transparent));
+    outline-offset: -1px;
+  }
+  @media (forced-colors: active) {
+    &:not(:focus-visible) { outline: 2px solid CanvasText; outline-offset: -2px; }
+    &:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
+  }
 }
 
 /* At either end of a long list show ten whole one-line choices, padding
@@ -712,6 +717,14 @@ button[data-variant="accent"]:focus-visible { outline-offset: 1px; }
   outline-offset: -2px;
 }
 @media (forced-colors: active) {
+  /* Forced colors restore transparent text and outlines. Use the native
+     ellipsis and reserve the outline for current and focused destinations. */
+  [data-slot="truncate"][data-cut] { -webkit-text-fill-color: currentColor; }
+  [data-slot="truncate"][data-cut]::after { content: none; }
+  :is([data-sidebar="menu-button"], [data-sidebar="menu-sub-button"]):not([data-active], :focus-visible) {
+    outline: none;
+  }
+  [data-slot="segmented"] button[data-pressed] { text-decoration: underline; }
   [data-slot="select-item"][data-highlighted] {
     outline: 2px solid Highlight;
     outline-offset: -2px;

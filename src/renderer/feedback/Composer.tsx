@@ -1,6 +1,7 @@
 import "./composer.css";
 import { ArrowUp, LockKeyhole, PenLine } from "lucide-react";
 import { useContext, useState, type ReactNode } from "react";
+import { Kbd } from "@/components/ui/kbd";
 import { Button } from "@/components/ui/button";
 import { Hint } from "@/components/ui/tooltip";
 import { Segmented } from "@/components/ui/segmented";
@@ -55,8 +56,8 @@ export function CommentActions({ review, access, select, text, conversation, sen
   const provider = review.agent ? providerName(review.agent.provider) : "Review";
   const audience = change ? provider + " writer · " + writer : provider + " · Private · Read-only";
   const scope = change
-    ? [conversation && "Sending shares earlier messages and private answers with the writer.",
-        pending ? "Send together from Requests."
+    ? [conversation && "Sending shares earlier messages and private answers.",
+        pending ? "Send together in Requests."
           : direct ? "Start work sends only this request. Other requests wait."
           : "Save for later or start work now."].filter(Boolean).join(" ")
     : peer ? "The author won’t see your question or answer."
@@ -83,10 +84,12 @@ export function CommentActions({ review, access, select, text, conversation, sen
       <ComposerActions lead={!peer && <div inert={sending} className="min-w-0 max-w-full overflow-x-auto">
         <Segmented<Access> fit="content" aria-label="Comment access" itemData="comment-access" options={choices} value={access} onValueChange={select} />
       </div>}>
+        {addFirst && key && <Kbd disabled={disabled}>{key}</Kbd>}
         {change && <Hint side="bottom" label="Save in Requests without starting work" shortcut={addFirst ? key : undefined}>
           <Button variant={direct ? "ghost" : "accent"} aria-describedby={id} aria-keyshortcuts={addFirst ? keys : undefined}
             disabled={disabled} onClick={() => send({ access, now: false })} data-add-pending>Add to pending</Button>
         </Hint>}
+        {!addFirst && key && <Kbd disabled={disabled}>{key}</Kbd>}
         <Hint side="bottom" label={change ? "Start work on this request only" : "Ask without changing code"} shortcut={addFirst ? undefined : key}>
           <Button variant={addFirst ? "outline" : "accent"} aria-describedby={id} aria-keyshortcuts={addFirst ? undefined : keys}
             disabled={disabled || (change && pending)} onClick={() => send({ access, now: change })} data-send-now>

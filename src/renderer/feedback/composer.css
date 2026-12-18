@@ -59,3 +59,22 @@
   gap: var(--spacing-2);
   & [data-chain-head] { column-gap: var(--spacing-1\.5); }
 }
+
+/* Leave the draft and its submit actions visible together. The Requests
+   popover, plan and status panel can use a taller preview. */
+[data-private-comment] [data-shared-questions] ol { max-height: var(--spacing-shot); }
+
+/* Show the chord by the action it invokes whenever the complete group fits.
+   Smaller surfaces keep the same shortcut in the button hint. */
+[data-private-comment] {
+  container: comment / inline-size;
+  & [data-composer-actions] [data-slot="kbd"] { display: none; }
+  @container comment (min-width: 32rem) {
+    & [data-composer-actions] [data-slot="kbd"] { display: inline-flex; }
+  }
+}
+
+[data-comments-new], [data-comment-composer], [data-fix-decision], [data-clarification-confirmation],
+:is([data-chain-card], [data-chain-entry]) :is(button, summary) {
+  scroll-margin-block: var(--spacing-3);
+}

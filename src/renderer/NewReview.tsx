@@ -262,7 +262,7 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
                 <div className="group/writer grid min-w-0 gap-1 rounded-lg border border-border-strong bg-card p-1.5 focus-within:border-ring">
                   {!revising && <textarea aria-label="Review instructions" rows={2} value={instructions}
                     onChange={event => setInstructions(event.target.value)} data-review-instructions
-                    className="max-h-meter min-h-16 w-full resize-y bg-transparent group-has-[[aria-expanded=true]]/writer:invisible px-2 py-1.5 text-sm outline-none placeholder:text-fg-muted"
+                    className="max-h-meter min-h-16 w-full resize-y bg-transparent group-has-[[data-plan-writer][aria-expanded=true]]/writer:invisible px-2 py-1.5 text-sm outline-none placeholder:text-fg-muted"
                     placeholder="What should the writer focus on? (optional)" />}
                   <WriterFields api={api} scope="plan" agent={agent} choose={choose} disabled={loading || starting} ownership={ownership} />
                 </div>
@@ -316,13 +316,13 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
           {revising ? (
             <Button variant="ghost" disabled={starting} onClick={() => setEditing(false)}><ArrowLeft aria-hidden />Back to setup</Button>
           ) : <Button variant="ghost" disabled={starting} onClick={close}>Cancel</Button>}
+          {revising && (
+            <div className="mx-auto flex min-w-0 items-center gap-2">
+              <Button variant="ghost" aria-describedby="skip-plan-hint" disabled={!ready} onClick={() => void start(true)} data-plan-skip>Skip plan and start</Button>
+              <span className="text-xs text-fg-muted" id="skip-plan-hint">Discards {outlineOnly ? "chapter edits" : "answers and chapter edits"}.</span>
+            </div>
+          )}
           <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-4 gap-y-2">
-            {revising && (
-              <div className="flex items-center gap-2 border-r border-border-strong pr-4">
-                <span className="text-xs text-fg-muted" id="skip-plan-hint">Skipping discards {outlineOnly ? "chapter edits" : "answers and chapter edits"}.</span>
-                <Button aria-describedby="skip-plan-hint" disabled={!ready} onClick={() => void start(true)} data-plan-skip>Skip plan and start</Button>
-              </div>
-            )}
             {privateRuntime && !revising && ready && (
               <span className="hidden text-xs text-warning group-has-[[data-model-unlisted]]/review-form:inline">
                 Starting with an unlisted model may fail.

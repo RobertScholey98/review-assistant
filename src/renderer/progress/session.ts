@@ -1,7 +1,7 @@
 import type { SessionLast } from "../../core/bridge/record";
 import type { ReviewSession, SessionActivity } from "../../core/types";
 
-type Summary = Pick<ReviewSession, "pending" | "role" | "status" | "last">;
+type Summary = Pick<ReviewSession, "pending" | "role" | "status" | "last" | "controls">;
 
 /** A saved count describes the last reading. Only the current session can ask for attention. */
 export function pendingNow({ last, pending, status }: Summary) {
@@ -14,19 +14,42 @@ export function appearsActive(session: ReviewSession) {
     (session.last.state === "waiting" || session.last.state === "working"));
 }
 
-export function lastResult(last: SessionLast) {
+/** A watched session can still be marked working while the app waits for an
+ * end receipt. Only describe live progress from a connected status reading.
+ * Checkout release uses the more conservative appearsActive check above. */
+export function runProgress(last: SessionLast, controls?: ReviewSession["controls"]) {
+  const stop = interruption({ controls }, last.run?.id);
+  if (stop) return { label: stop, heading: stop, active: false, interrupted: stop === "Run interrupted" };
+  if (last.connection === "connected" && !last.pending && (!last.run || last.run.outcome === "open")) {
+    if (last.status === "starting" || last.status === "preparing")
+      return { label: "Starting", heading: "Starting the writer…", active: true, short: "Starting…" };
+    if (last.status === "running" || last.status === "waiting")
+      return { label: "In progress", heading: "Writing the review…", active: true, short: "Writing…" };
+  }
+  return last.status === "starting" ? { label: "Start requested", heading: "Writer start requested", active: false } :
+    { label: "Was in progress", heading: "Writer status unconfirmed", active: false };
+}
+
+export function lastResult(last: SessionLast, controls?: ReviewSession["controls"]) {
   const { state, run } = last;
   if (state === "unconfirmed") return "Session end unconfirmed";
-  if (state === "waiting") return "Was waiting for input";
-  if (state === "working") return last.connection === "connected" ? "In progress" : "Was in progress";
+  if (state === "waiting") return last.connection === "connected" && last.pending ? "Input requested" : "Was waiting for input";
+  if (state === "working") return runProgress(last, controls).label;
   if (!run || run.outcome === "unknown" || run.outcome === "open") return "Finished · Outcome unavailable";
   if (run.outcome === "completed") return "Finished";
   return run.outcome === "stopped" && run.status === "interrupted" ? "interrupted" : run.outcome;
 }
 
 /** A failed read tells us about the connection, never whether a writer stopped. */
-export function sessionProblem(last?: SessionLast) {
+export function sessionProblem(last?: SessionLast, controls?: ReviewSession["controls"]) {
   if (last?.connection !== "offline" && last?.activity === "unsupported") {
+    if (last.connection === "connected" && last.state === "waiting" && last.pending)
+      return "The provider reported a request. Check the provider to review it and respond.";
+    if (last.state === "working") {
+      const progress = runProgress(last, controls);
+      if (progress.active) return "Only the session status is available here. Check the provider for details or to stop the run.";
+      if (progress.interrupted) return "Check the provider for any changes the run made before it stopped.";
+    }
     return last.state === "finished"
       ? "This version only shows the saved result. Live controls aren’t available."
       : "This version can’t show live activity. Check the provider before retrying. The session may still be running.";
@@ -45,7 +68,7 @@ export function sessionStatus(session: Summary) {
   if (last) {
     const connection = last.connection === "offline" ? " · Offline" : last.connection === "unread" ? " · Not checked yet" :
       last.activity === "unsupported" ? " · No activity support" : last.activity === "limited" ? " · Messages only" : "";
-    return lastResult(last) + connection;
+    return lastResult(last, session.controls) + connection;
   }
   if (status === "unknown") return session.role === "question" ? "Answer unavailable" : "Run unconfirmed";
   if (status === "unreachable") return "Connection lost";
@@ -60,7 +83,9 @@ export function sessionSummary(session: Summary) {
   if (last.connection === "offline") return last.state === "unconfirmed" ? "May still be running · Offline" : sessionStatus(session);
   if (last.connection === "unread" || last.activity === "unsupported") {
     if (last.state === "finished") return lastResult(last) + " · Saved result";
-    const state = last.state === "unconfirmed" ? "May still be running" : lastResult(last);
+    const progress = last.state === "working" && runProgress(last, session.controls);
+    if (progress && progress.active) return progress.label + " · Status only";
+    const state = last.state === "unconfirmed" ? "May still be running" : lastResult(last, session.controls);
     return state + (last.activity === "unsupported" ? " · Check provider" : " · Open to check");
   }
   return sessionStatus(session);
@@ -82,7 +107,7 @@ export function liveControls(data: SessionActivity | undefined, recorded: Readon
 type Receipt = NonNullable<ReviewSession["controls"]>[number];
 
 /** A later attempt can reuse a session. Only a receipt for this run describes its stop. */
-export function interruption(session: ReviewSession | undefined, run: string | null | undefined) {
+export function interruption(session: Pick<ReviewSession, "controls"> | undefined, run: string | null | undefined) {
   if (!run) return;
   const receipt = session?.controls?.find(r => r.run === run && r.action === "interrupt");
   if (receipt?.outcome === "stopped") return "Run interrupted";

@@ -36,6 +36,7 @@ import { WriterSettings } from "./planning/WriterSettings";
 import { Overview } from "./Overview";
 import { ReadingContext, useReviewReading } from "./readingState";
 import { ChapterCheckpoint, ChapterLayout } from "./chapter/Chapter";
+import { defaultViewerWidth, guideOffset } from "./chapter/reading";
 import { activeArticle, canApprove, useChapter, useItemWindow } from "./chapter/useChapter";
 import { contentsGroups } from "./contents";
 import { ReviewStatus } from "./ReviewStatus";
@@ -105,6 +106,30 @@ const movedBy = ({ px, glide }: PageShift): Pick<ComponentProps<"div">, "classNa
   className: glide ? "transition-transform duration-150 ease-out motion-reduce:transition-none" : undefined,
   style: px === 0 ? undefined : { translate: `-${px}px 0` },
 });
+
+/** Reveal the inspector behind the moving page at its final width. Keep
+ * the verdict and panel controls in place throughout. */
+function revealSplit(layout: HTMLElement, pane: HTMLElement, left: number) {
+  if (!pane.parentElement || !pane.firstElementChild || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const source = layout.querySelector("[data-viewer]");
+  const controls = source?.querySelector("[data-file-navigation]");
+  if (!source || !controls) return;
+  const delta = Math.min(left - pane.firstElementChild.getBoundingClientRect().left,
+    source.clientWidth - controls.clientWidth - 32);
+  if (delta <= 0) return;
+  const timing = { duration: 160, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" };
+  const animations = [
+    pane.parentElement.animate([{ translate: `${delta}px` }, { translate: "0px" }], timing),
+    source.animate([{ clipPath: `inset(0 0 0 ${delta}px)` }, { clipPath: "inset(0)" }], timing),
+  ];
+  // Bring in the file as the leading gutter clears the page. A click
+  // during the reveal must never land on an invisible code decision.
+  for (const part of source.querySelectorAll("[data-viewer-title] > :not([data-file-navigation]), [data-file-layouts], [data-viewer-body]")) {
+    animations.push(part.animate([{ opacity: 0, pointerEvents: "none" }, { opacity: 1, pointerEvents: "auto" }],
+      { delay: 90, duration: 70, fill: "backwards" }));
+  }
+  return () => animations.forEach(animation => animation.cancel());
+}
 
 function PageSkeleton() {
   return (
@@ -278,10 +303,7 @@ export function ReviewWorkspace({
     sizes.observe(el);
     return () => sizes.disconnect();
   }, [guideOpen, sheet]);
-  // Keep the sheet (720px plus its two insets) at reading width when
-  // there's room for both. A dragged width always wins over this default.
-  const fallback = Math.min(room * 0.55, Math.max(560, room - 768));
-  const sizing = { ...VIEWER, fallback: clampWidth(fallback, VIEWER) };
+  const sizing = { ...VIEWER, fallback: clampWidth(defaultViewerWidth(room), VIEWER) };
   const [viewerWidth, setViewerWidth] = usePaneWidth(prefs.panes.viewer, sizing, (viewerWidth) => memory.patch({ viewerWidth }));
   const limits = useMemo<PaneLimits>(() => ({ ...sizing, max: Math.max(VIEWER.min, room - PAGE_MIN) }), [room]);
   const stacked = maximised || room > 0 && room < PAGE_MIN + VIEWER.min;
@@ -302,17 +324,33 @@ export function ReviewWorkspace({
     ready: !!view && !continuous && !checkpoint && (!itemId || !!shown),
     flowId: continuous && shown && !maximised ? shown.id : null, followArticle, row, room,
   });
-  const moved = suspended ? {} : movedBy(shift);
+  const besideGuide = view?.privateRuntime && guideOpen && !inspecting && !suspended && !checkpoint && !!shown;
+  const moved = suspended ? {} : movedBy(besideGuide ? { px: guideOffset(room), glide: false } : shift);
   const onPage = useCallback((page: Page, replace = false) => {
     rememberPassage();
     visitPage(page, replace, heldTop);
   }, [rememberPassage, visitPage, heldTop]);
   const citationRequest = useRef<number | undefined>(undefined);
+  const readingLeft = useRef<number | undefined>(undefined);
+  const rememberOpening = useCallback((from?: HTMLElement) => {
+    readingLeft.current = !inspecting && from?.closest('[data-review-page="item"]')
+      ? scroller.current?.firstElementChild?.getBoundingClientRect().left : undefined;
+    rememberOrigin(from);
+  }, [rememberOrigin, inspecting]);
   const showView = useCallback((state: ViewerState | null, from?: HTMLElement) => {
     citationRequest.current = state?.kind === "diff" && from?.hasAttribute("data-excerpt-location") ? state.focusRequest : undefined;
-    if (state) rememberOrigin(from);
+    if (state) rememberOpening(from);
     setTabs(t => state === null ? closeTab(t, t.active) : openTab(t, state));
-  }, [setTabs, rememberOrigin]);
+  }, [setTabs, rememberOpening]);
+  // The guide can yield its space in a second layout pass before paint.
+  useLayoutEffect(() => {
+    const layout = row.current;
+    if (!inspecting || !layout || room !== layout.clientWidth) return;
+    const left = readingLeft.current;
+    readingLeft.current = undefined;
+    const pane = scroller.current;
+    if (left !== undefined && pane && !stacked && !sheet) return revealSplit(layout, pane, left);
+  }, [inspecting, room, stacked, sheet, itemId]);
   useLayoutEffect(() => {
     const trigger = viewerOrigin.current;
     if (!trigger || viewer?.kind !== "diff" || !viewer.focusRequest || viewer.focusRequest !== citationRequest.current) return;
@@ -928,7 +966,7 @@ export function ReviewWorkspace({
         : undefined} review={view} item={entry} now={now} act={act} tell={tell} refresh={refreshItem} showNotice={showNotice}
         dives={active ? dives : null} viewer={active ? viewer : null} onViewer={showView}
         continuous={!!continuous} active={active} decisionReady={active && decisionReady}
-        onAllDiffs={from => { rememberOrigin(from); setTabs({ open: itemDiffs(entry), active: 0 }); }}
+        onAllDiffs={from => { rememberOpening(from); setTabs({ open: itemDiffs(entry), active: 0 }); }}
         chainAsked={active && chainAsked?.item === entry.id ? chainAsked.n : null} onChainAsked={chainAskedDone}
         onChain={openChain} onItem={go} onShift={shift => move(entry.id, shift)} openFolds={prefs.folds} onFold={setFold}
         position={active ? position : items.findIndex(i => i.id === entry.id)} bar={active ? bar : null} needs={active ? needs : null} />
@@ -1050,6 +1088,7 @@ export function ReviewWorkspace({
           inert={suspended} data-sheet-context={suspended ? maximised || codeOrigin ? "source" : "document" : undefined}>
           <section hidden={maximised} className={cn("relative min-h-0 min-w-0 flex-1 flex-col", !maximised && "flex", page.kind === "item" ? "bg-card" : "bg-canvas")} aria-label={view?.review.title ?? title} data-review-page={page.kind}
             data-private-reading={view?.privateRuntime && page.kind === "item" || undefined}
+            data-beside-guide={besideGuide || undefined}
             data-reading-split={inspecting && !guideOpen && !suspended || undefined}>
             {content}
             {/* A page that scrolls holds the notice itself, clear of the verdict bar; any other state shows it here. */}

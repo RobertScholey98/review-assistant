@@ -1,16 +1,16 @@
-import { ChevronRight, TriangleAlert } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { useMemo, useState } from "react";
 import { cn } from "cn";
 import { Count } from "@/components/ui/count";
 import { Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import { STATUS_LABEL } from "../core/machines";
-import type { ItemId, ItemListing, ReviewView } from "../core/types";
+import type { ItemId, ItemListing } from "../core/types";
 import { plainProse } from "../core/voice";
-import { useReading } from "./readingState";
+import type { fileProgress } from "./navigation/fileProgress";
 import { Lines } from "./page";
 import { FILE_STATE, FileMark, StatusMark } from "./status";
-import { ancestors, buildTree, fileHasGaps, type TreeDir, type TreeFile, type TreeFilter } from "./tree";
+import { ancestors, fileHasGaps, type TreeDir, type TreeFile, type TreeFilter } from "./tree";
 
 const ROW = "flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 text-left text-sm outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
 
@@ -36,10 +36,11 @@ function FileRow({
     none: "File not approved", uncovered: "File not approved",
     thread: FILE_STATE.thread.label, commented: FILE_STATE.commented.label,
   }[entry.state] : FILE_STATE[entry.state].label;
+  const gap = fileHasGaps(file);
   const summary = [
     decision,
     file.coverage && !file.items.length && "No linked item",
-    fileHasGaps(file) && "Evidence gaps",
+    gap && "Evidence gaps",
   ].filter(Boolean).join(" · ");
   return (
     <li>
@@ -47,40 +48,38 @@ function FileRow({
         {file.path}{file.from && " · renamed from " + file.from}
         <span className="block font-medium">{summary}</span>
       </span>}>
-        <button type="button" className={cn(ROW, "aria-pressed:bg-selected aria-pressed:font-medium")} aria-pressed={selected} onClick={() => onFile(selected ? null : file.path)} data-tree-file={file.path} data-state={entry.state}>
+        <button type="button" className={cn(ROW, "aria-pressed:bg-selected aria-pressed:font-semibold")} aria-pressed={selected} onClick={() => onFile(selected ? null : file.path)} data-tree-file={file.path} data-state={entry.state}>
           <FileMark state={entry.state} />
-          <span className="sr-only">{FILE_STATE[entry.state].label}:</span>
+          <span className="sr-only">{summary}:</span>
           <Truncate className="flex-1 font-mono text-xs">{entry.name}</Truncate>
-          {entry.state !== "uncovered" && fileHasGaps(file) && (
-            <TriangleAlert aria-label="Evidence gaps" className="size-3.5 shrink-0 text-warning" />
-          )}
+          {gap && <span aria-hidden className="shrink-0 text-xs text-fg-muted">{file.items.length ? "Gap" : "No item"}</span>}
           <Lines change={file} />
         </button>
       </Hint>
       {selected && (
         <ul className="my-1 ml-5 grid gap-0.5" data-file-items>
-          {file.items.length === 0 ? (
-            <li className="py-1 text-xs text-fg-muted">No item covers this file.</li>
-          ) : (
-            file.items.map((id) => {
-              const item = items.get(id);
-              return (
-                <li key={id}>
-                  <Hint side="right" label={<span data-scope-hint>{item ? plainProse(item.title) + " · " + STATUS_LABEL[item.status] : id}</span>}>
-                    <button
-                      type="button"
-                      onClick={() => onItem(id)}
-                      className="flex w-full min-w-0 items-start gap-1.5 rounded-sm py-1 pr-1 text-left text-xs outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-                      data-file-item={id}
-                    >
-                      <StatusMark status={item?.status ?? "none"} className="mt-px" />
-                      <span className="line-clamp-2 min-w-0 wrap-anywhere">{item === undefined ? id : plainProse(item.title)}</span>
-                    </button>
-                  </Hint>
-                </li>
-              );
-            })
-          )}
+          {(gap || !file.items.length) && <li className="py-1 text-xs text-fg-muted wrap-anywhere" data-file-gap>
+            {file.coverage && <span className="block font-medium text-fg">{decision}</span>}
+            {file.items.length ? "Some changes lack item evidence." : "No item covers this file."}
+          </li>}
+          {file.items.map((id) => {
+            const item = items.get(id);
+            return (
+              <li key={id}>
+                <Hint side="right" label={<span data-scope-hint>{item ? plainProse(item.title) + " · " + STATUS_LABEL[item.status] : id}</span>}>
+                  <button
+                    type="button"
+                    onClick={() => onItem(id)}
+                    className="flex w-full min-w-0 items-start gap-1.5 rounded-sm py-1 pr-1 text-left text-xs outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                    data-file-item={id}
+                  >
+                    <StatusMark status={item?.status ?? "none"} className="mt-px" />
+                    <span className="line-clamp-2 min-w-0 wrap-anywhere">{item === undefined ? id : plainProse(item.title)}</span>
+                  </button>
+                </Hint>
+              </li>
+            );
+          })}
         </ul>
       )}
     </li>
@@ -139,26 +138,18 @@ function DirRows({
  * complete change coverage. Its behaviour items may have separate outstanding decisions.
  */
 export function FileTree({
-  review,
+  progress: { tree, items },
   filter,
   selected,
   onFile,
   onItem,
 }: {
-  review: ReviewView;
+  progress: ReturnType<typeof fileProgress>;
   filter: TreeFilter;
   selected: string | null;
   onFile: (path: string | null) => void;
   onItem: (item: ItemId) => void;
 }) {
-  const items = useMemo(() => new Map(review.items.map((i) => [i.id, i])), [review.items]);
-  const { decisions } = useReading();
-  const tree = useMemo(() => buildTree(review.files, (id) => items.get(id)?.status, filter, (file) => {
-    const decision = decisions.get(file.path);
-    if (!decision) return undefined;
-    if (decision.fingerprint !== file.fingerprint || file.coverage?.changed) return "stale";
-    return decision.value === "all" ? "approved" : "partial";
-  }), [review.files, items, filter, decisions]);
   // The user's own opens and shuts, over the default: top folders open in a small tree, and the way to the chosen file.
   const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map());
   const onWay = useMemo(() => new Set(selected === null ? [] : ancestors(tree, selected)), [tree, selected]);

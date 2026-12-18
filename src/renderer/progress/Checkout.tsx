@@ -65,7 +65,7 @@ function Confirmation({ progress: p, lease, session }: Props & { session?: Revie
         onClick={() => p.activity({ kind: "session", key: session.key })}>
         <span className="min-w-0 flex-1 wrap-anywhere">Inspect session · {sessionTitle(p.review, session)}</span><ArrowRight aria-hidden />
       </Button>
-      {session.last && <SavedRun last={session.last} />}
+      {session.last && <SavedRun last={session.last} controls={session.controls} />}
     </> : <p>No linked session was recorded for this checkout.</p>}
     <div id={consequence} className="grid gap-1 border-t border-border pt-2">
       <p>{active ? "The session still appears active. Inspect the session before releasing this checkout." :

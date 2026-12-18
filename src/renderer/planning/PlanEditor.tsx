@@ -63,7 +63,11 @@ export function Questions({ plan, draft, change }: { plan: Plan; draft: Draft; c
 export function PlanEditor({ plan, draft, change }: { plan: Plan; draft: Draft; change: (draft: Draft) => void }) {
   const { chapters } = draft;
   const hasQuestions = plan.questions.length > 0;
+  const single = chapters.length === 1;
+  // Without questions the adjacent comparison already lists every path.
+  const showFiles = !single || hasQuestions;
   const heading = useRef<HTMLHeadingElement>(null);
+  const add = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => { if (!hasQuestions) heading.current?.focus(); }, [hasQuestions]);
   // Show the scope of a short plan immediately. A migration may have hundreds of move controls.
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(
@@ -78,12 +82,17 @@ export function PlanEditor({ plan, draft, change }: { plan: Plan; draft: Draft; 
     set(next);
   };
   return (
-    <section className="min-w-0 flex-1 overflow-y-auto px-5 pt-5 pb-2" aria-label="Chapter order">
-      <h3 ref={heading} tabIndex={-1} className="w-fit rounded-sm text-base font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring">Reading order</h3>
-      <p className="mt-1 text-xs text-fg-muted">{chapters.length === 1
-        ? "Rename this chapter or add another to move files between them."
-        : "Rename or reorder chapters, or move files between them."}</p>
-      <ol className="grid min-w-0 divide-y divide-border">
+    <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label="Chapter order">
+      <div className="shrink-0 px-5 pt-4 pb-1">
+        <div className="flex items-center justify-between gap-2">
+          <h3 ref={heading} tabIndex={-1} className="rounded-sm text-base font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring">Reading order</h3>
+          <Button ref={add} onClick={() => set([...chapters, { key: null, id: crypto.randomUUID(), title: "", files: [], note: "" }])} data-plan-add><Plus aria-hidden /> Add chapter</Button>
+        </div>
+        <p className="mt-1 text-xs text-fg-muted">{single
+          ? "Rename this chapter or add another to group files."
+          : "Rename or reorder chapters, or move files between them."}</p>
+      </div>
+      <ol className="grid min-h-0 min-w-0 scroll-py-3 divide-y divide-border overflow-y-auto overscroll-contain px-5 pb-3">
         {chapters.map((chapter, i) => {
           const original = plan.chapters.find((c) => c.key === chapter.key);
           const number = i + 1;
@@ -92,11 +101,14 @@ export function PlanEditor({ plan, draft, change }: { plan: Plan; draft: Draft; 
               <div className="flex items-center gap-1">
                 <span className="w-5 shrink-0 text-sm text-fg-muted tabular-nums">{number}</span>
                 <Input autoFocus={chapter.key === null && !chapter.title} aria-label={`Chapter ${number} title`} value={chapter.title} onChange={(e) => edit(i, { title: e.target.value })} placeholder="Name this chapter" aria-invalid={!chapter.title.trim()} />
-                {chapters.length > 1 && <>
+                {!single && <>
                   <Button size="icon-xs" variant="ghost" aria-label={`Move chapter ${number} up`} disabled={i === 0} onClick={() => swap(i, -1)}><ArrowUp /></Button>
                   <Button size="icon-xs" variant="ghost" aria-label={`Move chapter ${number} down`} disabled={number === chapters.length} onClick={() => swap(i, 1)}><ArrowDown /></Button>
                 </>}
-                {!chapter.files.length && chapters.length > 1 && <Button size="icon-xs" variant="ghost" aria-label={`Remove chapter ${number}`} onClick={() => set(chapters.filter((c) => c !== chapter))}><X /></Button>}
+                {!chapter.files.length && !single && <Button size="icon-xs" variant="ghost" aria-label={`Remove chapter ${number}`} onClick={() => {
+                  set(chapters.filter((c) => c !== chapter));
+                  add.current?.focus();
+                }}><X /></Button>}
               </div>
               <div className="grid min-w-0 gap-1 pl-6">
                 {original && <p className="text-xs/relaxed text-fg-muted">{original.why}</p>}
@@ -109,16 +121,16 @@ export function PlanEditor({ plan, draft, change }: { plan: Plan; draft: Draft; 
                     return next;
                   });
                 }}>
-                  <PlanSummary>{chapter.files.length} {chapter.files.length === 1 ? "file" : "files"} · scope and notes</PlanSummary>
+                  <PlanSummary>{chapter.files.length} {chapter.files.length === 1 ? "file" : "files"} · {showFiles ? "scope and notes" : "chapter notes"}</PlanSummary>
                   <div className="grid min-w-0 gap-3 pt-2">
                     <label className="grid gap-1">
                       <FieldLabel aside="optional">Focus for chapter {number}</FieldLabel>
                       <Textarea placeholder="What should the writer check here?" value={chapter.note} onChange={(e) => edit(i, { note: e.target.value })} />
                     </label>
-                    {expanded.has(chapter.id) && chapter.files.map((path) => (
+                    {showFiles && expanded.has(chapter.id) && chapter.files.map((path) => (
                       <div className="flex min-w-0 items-center gap-2" key={path}>
                         <span className="min-w-0 flex-1 font-mono text-xs">{path}</span>
-                        {chapters.length > 1 && (
+                        {!single && (
                           <Select value={null} onValueChange={(id: string | null) => id && set(moveFile(chapters, path, id))}>
                             <SelectTrigger aria-label={`Move ${path} to chapter`}><SelectValue placeholder="Move to" /></SelectTrigger>
                             <SelectContent align="end" className="min-w-picker">
@@ -135,7 +147,6 @@ export function PlanEditor({ plan, draft, change }: { plan: Plan; draft: Draft; 
           );
         })}
       </ol>
-      <Button onClick={() => set([...chapters, { key: null, id: crypto.randomUUID(), title: "", files: [], note: "" }])} data-plan-add><Plus aria-hidden /> Add chapter</Button>
     </section>
   );
 }

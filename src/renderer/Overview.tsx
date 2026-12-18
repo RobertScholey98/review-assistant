@@ -32,7 +32,7 @@ import { Explainers, GuideIntro, Revision } from "./planning/Guide";
 import { ProviderIcon } from "./planning/ProviderIcon";
 import { displayModel, effortLabel } from "./planning/modelCatalog";
 import { activityWaiting } from "./progress/model";
-import { pendingNow } from "./progress/session";
+import { pendingNow, runProgress } from "./progress/session";
 import { providerName } from "./progress/labels";
 import type { ReviewMemory } from "./navigation/storage";
 import { ReadingContext } from "./readingState";
@@ -291,7 +291,14 @@ export function Overview({
   /** Whether a thread with this purpose was started and is still open. Whether its agent is still at work, only T3 knows. */
   const startedFor = (purpose: ThreadPurpose) => open.some((th) => th.phase.kind !== "start_failed" && th.scope.kind === "review" && th.scope.purpose === purpose);
   const writerStarted = review.items.length === 0 && startedFor("generate");
-  const waiting = !settled && !recovery && !failedWriter && !writerError && !needsInput && (writing || (!writer && writerStarted));
+  const waiting = !settled && !recovery && !failedWriter && !writerError && !needsInput && writer?.last?.state !== "finished" &&
+    (writing || (!writer && writerStarted) || writer?.last?.state === "unconfirmed");
+  const progress = waiting && writer?.last?.state === "working" ? runProgress(writer.last, writer.controls) : undefined;
+  const writerStatus = progress?.heading ?? "Writer status unconfirmed";
+  const providerOnly = writer?.last?.activity === "unsupported" || writer?.last?.activity === "limited";
+  const checkWriter = progress?.interrupted ? "Check Activity for the outcome before retrying." :
+    providerOnly ? "Check the provider before retrying. The writer may still be running." :
+    "Open Activity to check the writer’s status before retrying.";
   const writerLine = agent && !settled && (waiting || needsInput) && (
     <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm text-fg-muted wrap-anywhere" data-writing-agent>
       <span className="inline-flex items-center gap-1.5 font-medium text-fg">
@@ -312,7 +319,7 @@ export function Overview({
     <Button size={attention || empty ? "default" : "xs"} variant={attention || (empty && needsInput) ? "accent" : empty ? "outline" : "ghost"} onClick={onActivity} data-writer-activity>
       <Activity aria-hidden />
       {attention ? `Activity · ${attention} ${attention === 1 ? "needs" : "need"} attention` :
-        empty ? "Open Activity" : waiting ? "Writing…" : "Activity"}
+        empty ? "Open Activity" : progress?.short ?? "Activity"}
     </Button>
   );
   const firstFile = review.git.kind === "ok" ? review.files[0]?.path : undefined;
@@ -459,20 +466,22 @@ export function Overview({
           <section className="grid min-w-0 gap-3 border-t border-border pt-4" data-review-empty>
             <div role="status" className="grid min-w-0 gap-1">
               <h2 className="flex items-center gap-2 text-base font-semibold">
-                {waiting && <Spinner aria-hidden className="size-4 text-fg-muted" />}
+                {progress?.active && <Spinner aria-hidden className="size-4 text-fg-muted" />}
                 {settled ? "No items to show" :
                   recovery ? (recovery.blocked ? "The comparison changed" : "The writer couldn’t finish") :
                   needsInput ? "The writer needs your input" :
-                  waiting ? "Writing the review…" : "No items published"}
+                  waiting ? writerStatus : "No items published"}
               </h2>
               {writerLine}
               <p className="max-w-measure text-sm/relaxed text-fg-muted wrap-anywhere">
                 {settled ? "Bring the review back to continue." :
                   recovery ? privateLabel(recovery.blocked ?? review.agentSetup?.blocked ?? recovery.reason) :
-                  needsInput ? "Open Activity to answer a question or review a permission request." :
+                  needsInput ? (providerOnly ? "Check the provider for the request. You can’t respond here." :
+                    "Open Activity to answer a question or review a permission request.") :
                   failedWriter ? "Check the error above, then retry." :
                   writer?.status === "unreachable" ? "Check the writer’s connection in Activity before trying again." :
-                  waiting ? "Items appear here as the writer publishes them. You can come back later." :
+                  progress?.active ? "Items appear here as the writer publishes them. You can come back later." :
+                  waiting ? checkWriter :
                   writer ? "Check the writer’s last response in Activity." : "Activity shows whether the writer started."}
               </p>
             </div>
@@ -484,7 +493,7 @@ export function Overview({
                   <FileSearch aria-hidden />Inspect first changed file
                 </Button>
               )}
-              {writer && !waiting && !needsInput && !recovery && !failedWriter && !writerError && changeAgent}
+              {writer && !waiting && !writing && !needsInput && !recovery && !failedWriter && !writerError && changeAgent}
             </div>}
           </section>
         ) : (
@@ -571,6 +580,7 @@ export function Overview({
                 </button>}
                 {!attention && activity}
               </div>
+              {waiting && !progress?.active && <p role="status" className="text-sm text-fg-muted">{writerStatus}. {checkWriter}</p>}
               {writerLine}
               {(review.chains.length > 0 || review.itemChains.length > 0) && <CommentCounts review={review} onComments={onComments} />}
               <ReviewIndex key={review.review.id} review={review} memory={memory} onItem={onItem}

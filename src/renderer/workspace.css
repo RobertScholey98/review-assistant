@@ -12,6 +12,11 @@
       @container reading (min-width: 1376px) { width: var(--wide-reply); }
     }
   }
+  /* The full card needs 304px beyond the sheet. With the guide in view
+     the document can lend 144px of its left gutter to replies. */
+  &[data-beside-guide] [data-chain-margin] {
+    @container reading (min-width: 1088px) { width: var(--wide-reply); }
+  }
 }
 
 /* After J/K/N show keyboard focus by the article number, in the same
@@ -53,6 +58,15 @@
   /* Two lines of checkpoint text fit within the item and scope height. */
   padding-block: var(--spacing-0\.5);
 }
+/* Keep a predictable target for each label as the icons give way to
+   text. Leave the decision pair at its full width until the row splits. */
+@container verdict (calc(32rem + 76px) < width <= 43rem) {
+  [data-verdict-bar] [data-verdict-controls] [data-reading-actions] {
+    flex: 1;
+    justify-content: space-between;
+    max-width: 20rem;
+  }
+}
 @container verdict (17rem < width <= calc(32rem + 76px)) {
   [data-verdict-bar] [data-verdict-column] [data-verdict-controls] {
     display: grid;
@@ -63,6 +77,7 @@
       display: grid;
       grid-template-columns: auto repeat(3, 1fr) 1.35fr;
       max-width: none;
+      &:not(:has([data-learn-new])) { grid-template-columns: auto repeat(2, 1fr); }
     }
     & [data-reading-action] > span { display: inline; }
     & [data-reading-action] svg { display: block; }
