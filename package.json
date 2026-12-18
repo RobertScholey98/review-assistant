@@ -32,6 +32,7 @@
     "verify:orchestration": "node scripts/verify/orchestration.mjs",
     "verify:provider-window": "esbuild scripts/verify/provider-window.ts --platform=node --packages=external --bundle --format=esm --outfile=dist/verify-provider-window.mjs && node dist/verify-provider-window.mjs",
     "verify:writer-recovery": "node scripts/verify/writer-recovery.mjs",
+    "verify:model-settings": "node scripts/verify/model-settings.mjs",
     "verify:providers": "esbuild scripts/verify/provider-control.ts --platform=node --bundle --format=esm --outfile=dist/verify-provider.mjs && node dist/verify-provider.mjs",
     "verify:verification": "node scripts/verify/verification.mjs",
     "verify:inspection": "node scripts/verify/inspection.mjs",

@@ -450,9 +450,8 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
 .guide-step {
   height: 5px;
   flex: 1 1 0;
-  background: var(--border);
+  background: color-mix(in oklab, var(--fg-muted) 55%, var(--app));
   border-radius: 2px;
-  box-shadow: inset -1px 0 var(--app);
   &[data-progress-state="read"] { background: var(--fg-muted); }
   &[data-progress-state="done"] { background: var(--success); }
   &[data-progress-state="held"] { background: var(--warning); }
@@ -470,8 +469,6 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
     height: 4px;
     min-width: 0;
     border-radius: 0;
-    box-shadow: none;
-    &[data-progress-state="todo"] { background: color-mix(in srgb, var(--fg-muted) 32%, var(--app)); }
     &[data-current="true"] { position: relative; outline: 2px solid var(--accent); outline-offset: 0; }
   }
 }
@@ -678,10 +675,15 @@ button[data-variant="accent"]:focus-visible { outline-offset: 1px; }
 :is(button, [role="button"], [data-sidebar="menu-sub-button"], [data-slot="select-item"]) {
   --selected: color-mix(in oklab, var(--accent) 12%, var(--card));
 }
-/* Navigation sits on the sidebar surface. A solid neutral row keeps
-   the colours of the status icons independent of selection. */
+/* Hover recedes from the current row, especially where the dark card
+   and the hover fill would otherwise be nearly the same grey. */
 :is([data-sidebar="menu-button"], [data-sidebar="menu-sub-button"], [data-tree-file], [data-settings-page]) {
-  --selected: var(--card);
+  --selected: light-dark(var(--card), color-mix(in oklab, var(--fg) 19%, var(--app)));
+}
+:is([data-sidebar="menu-button"][data-active], [data-sidebar="menu-sub-button"][data-active],
+    [data-tree-file][aria-pressed="true"], [data-settings-page][aria-current="page"]) {
+  background-color: var(--selected);
+  --fg-muted: var(--secondary-ink);
 }
 
 /* At either end of a long list show ten whole one-line choices, padding
@@ -697,7 +699,7 @@ button[data-variant="accent"]:focus-visible { outline-offset: 1px; }
     [data-slot="dialog-content"], [data-sheet-context], [data-slot="kbd"], .bg-muted,
     [data-slot="field-label"], [data-slot="segmented"], [data-slot="toast"], .mine-wash,
     [data-message-entry]:focus, [data-chain-entry]:focus,
-    [data-sidebar="menu-button"][data-active], button[aria-pressed="true"]) {
+    button[aria-pressed="true"]) {
   --fg-muted: var(--secondary-ink);
 }
 

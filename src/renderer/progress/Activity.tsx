@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowDown, ArrowRight, ArrowUp, CircleAlert, FileClock, Search, SlidersHorizontal } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUp, CircleAlert, FileClock, Search, SlidersHorizontal } from "lucide-react";
 import { Hint } from "@/components/ui/tooltip";
+import { Segmented } from "@/components/ui/segmented";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import type { CoordinationAction } from "../../core/coordination/types";
@@ -37,6 +38,7 @@ function Origin({ progress: p, session }: { progress: Progress; session: ReviewS
   const scope = p.review.threads.find((t) => t.n === session.thread)?.scope;
   const item = anchor && anchor.kind !== "review" ? anchor.item : scope?.kind === "item" ? scope.item : undefined;
   const assignment = sessionWork(p.review, session);
+  const workLabel = assignment && workTitle(p.review, assignment);
   const lease = p.review.attention?.find(e => e.target?.kind === "release" && e.target.sessionKey === session.key)?.target;
   return <div className="flex min-w-0 flex-wrap gap-1 empty:hidden">
     {session.status === "unknown" && session.last?.state !== "finished" && <p className="w-full text-warning">{session.role === "question"
@@ -50,7 +52,7 @@ function Origin({ progress: p, session }: { progress: Progress; session: ReviewS
     {anchor?.kind === "review" && <Button variant="ghost" size="xs" onClick={p.overview}>Open overview</Button>}
     {item && <Button variant="ghost" size="xs" onClick={() => p.item(item)}>Open item</Button>}
     {assignment && <Button variant="ghost" size="choice" onClick={() => p.activity({ kind: "assignment", id: assignment.id })} data-session-work>
-      <span className="min-w-0 wrap-anywhere">{pendingNow(session) ? "Open requested work" : workTitle(p.review, assignment)}
+      <span className="min-w-0 wrap-anywhere">{pendingNow(session) || workLabel === "Finished" ? "Open requested work" : workLabel}
         <span className="font-normal text-fg-muted"> · Round {assignment.round} · {requestTargets(assignment)}</span>
         {assignment.state === "working" && !pendingNow(session) && <span className="block text-xs font-normal text-fg-muted">
           Open work to check commits and replies before the checkout is released.
@@ -90,30 +92,31 @@ export function Activity({ progress: p, selected, turn, refreshView, children }:
   const assignments = review.coordination?.assignments.toReversed() ?? [];
   const session = target.kind === "session" ? sessions.find((s) => s.key === target.key) : undefined;
   const assignment = target.kind === "assignment" ? assignments.find((a) => a.id === target.id) : undefined;
-  // With only one destination the journal can use the full panel. Filtering
-  // the list down to zero must never remove the filter or its keyboard focus.
-  const journalOnly = target.kind === "journal" && !sessions.length && !assignments.length && !releases.length;
+  const journal = target.kind === "journal";
+  const journalOnly = journal && !sessions.length && !assignments.length && !releases.length;
   const [unavailable, setUnavailable] = useState<string>();
   const [query, setQuery] = useState("");
-  const [workOnly, setWorkOnly] = useState(false);
+  const [scope, setScope] = useState<"sessions" | "work">("sessions");
   const [browsing, setBrowsing] = useState<"search" | "decisions" | null>(null);
   const all = activityGroups(review, sessions, assignments);
   const waiting = activityWaiting(review, all);
   // Keep the query when returning from search, but never leave a decision hidden
   // by that search once the filter is out of sight.
-  const compact = waiting > 0 && browsing !== "search";
+  const compact = browsing !== "search";
   const filter = compact ? "" : query.trim().toLowerCase();
-  const onlyWork = !compact && workOnly;
-  const groups = filter || onlyWork ? activityGroups(review,
-    onlyWork ? [] : sessions.filter(s => {
+  const workOnly = !compact && assignments.length > 0 && (!sessions.length || scope === "work");
+  const groups = compact ? all : activityGroups(review,
+    workOnly ? [] : sessions.filter(s => {
       const work = sessionWork(review, s);
       return matchesSession(review, s, filter) || (work && matchesWork(review, work, filter));
     }),
-    assignments.filter(a => matchesWork(review, a, filter))) : all;
+    workOnly ? assignments.filter(a => matchesWork(review, a, filter)) : []);
   const urgent = groups.waiting.length + releases.length + groups.urgent.length;
-  // A writer waiting for input already has a row. Keep other live work in view,
-  // with a single way to browse completed sessions and the underlying assignments.
-  const otherSessions = groups.sessions.filter(s => !compact || session === s || s.last?.state !== "finished");
+  const showScope = !compact && !!sessions.length && !!assignments.length;
+  // In the detail view, keep other active sessions and the selected destination
+  // reachable. Completed work and its runs share one history browser.
+  const otherSessions = groups.sessions.filter(s => !compact || session === s ||
+    s.last?.state !== "finished" || (!waiting && !sessionWork(review, s)));
   const otherWork = groups.work.filter(a => !compact || assignment === a || (
     a.state !== "done" && a.state !== "cancelled" && !groups.waiting.some(s =>
       s.thread != null && a.attempts.at(-1)?.thread === s.thread)));
@@ -126,38 +129,50 @@ export function Activity({ progress: p, selected, turn, refreshView, children }:
   const pending = useRef(false);
   const key = JSON.stringify(target);
   const activeKey = useRef(key);
+  const returnScroll = useRef<number | null>(null);
 
-  function showDetails() {
-    setBrowsing(null);
-    viewport.current?.scrollTo(0, 0);
+  function browse(mode: "search" | "decisions") {
+    if (!browsing) returnScroll.current = viewport.current?.scrollTop ?? 0;
+    setBrowsing(mode);
+  }
+
+  function focusDetails(top: number) {
+    viewport.current?.scrollTo(0, top);
     details.current?.focus({ preventScroll: true });
   }
 
-  // Give the list a full viewport when explicitly browsing. Narrowing a search
-  // then leaves the input in place, even with only one matching session.
+  function showDetails() {
+    if (!browsing) return focusDetails(0);
+    returnScroll.current = 0;
+    setBrowsing(null);
+  }
+
+  // Keep the detail mounted so an unsent answer or journal filter survives
+  // browsing. A refresh can resolve the last decision while the list is open.
   useLayoutEffect(() => {
-    if (!browsing) return;
+    if (browsing === "decisions" && !waiting) setBrowsing("search");
+  }, [browsing, waiting]);
+
+  useLayoutEffect(() => {
+    if (!browsing) {
+      if (returnScroll.current !== null) {
+        focusDetails(returnScroll.current);
+        returnScroll.current = null;
+      }
+      return;
+    }
     const first = browsing === "search" ? nav.current?.querySelector<HTMLInputElement>("[data-activity-filter]") :
       nav.current?.querySelector<HTMLButtonElement>('[data-activity-decision][aria-pressed="false"]') ??
       nav.current?.querySelector<HTMLButtonElement>("[data-activity-decision]");
-    // Focusing an already visible search field should leave it under the pointer.
-    if (first === document.activeElement) return;
+    viewport.current?.scrollTo(0, 0);
     first?.focus({ preventScroll: true });
-    if (browsing === "search") nav.current?.scrollIntoView({ block: "start" });
     first?.scrollIntoView({ block: "nearest" });
   }, [browsing]);
 
   useLayoutEffect(() => {
+    if (activeKey.current === key) return;
     activeKey.current = key;
-    setBrowsing(null);
-    const current = nav.current?.querySelector('[data-activity-list] [aria-pressed="true"]');
-    if (!current) {
-      setQuery("");
-      setWorkOnly(false);
-    }
-    viewport.current?.scrollTo(0, 0);
-    if (nav.current?.contains(document.activeElement) || (selected && document.activeElement === document.body))
-      details.current?.focus({ preventScroll: true });
+    showDetails();
     setError("");
     setNotice("");
   }, [key]);
@@ -191,7 +206,8 @@ export function Activity({ progress: p, selected, turn, refreshView, children }:
   function sessionRow(s: ReviewSession) {
     const work = sessionWork(review, s);
     const pending = pendingNow(s) > 0;
-    const showOrigins = !compact || !pending || groups.waiting.length > 1 || work?.requests.some(r => r.seq > 1);
+    const current = !browsing && session === s;
+    const showOrigins = !current || groups.waiting.length > 1 || work?.requests.some(r => r.seq > 1);
     const warning = s.last ? s.last.state === "unconfirmed" : s.error || s.status === "unknown" || s.status === "unreachable";
     return <Button key={s.key} variant="ghost" size="choice" aria-pressed={session?.key === s.key}
       onClick={() => choose({ kind: "session", key: s.key })} data-activity-session={s.key} data-activity-decision={pending || undefined}>
@@ -199,10 +215,10 @@ export function Activity({ progress: p, selected, turn, refreshView, children }:
         <span className="line-clamp-2">{s.chain && "Comment " + s.chain + " · "}{sessionTitle(review, s)}</span>
         {work && showOrigins && <span className="block text-xs font-normal text-fg-muted">Round {work.round} · {requestTargets(work)}</span>}
       </span>
-      <span className={warning ? "max-w-1/2 text-right text-xs text-warning" : "max-w-1/2 text-right text-xs font-normal text-fg-muted"}>
+      {(!current || pending || warning || s.last?.connection !== "connected") && <span className={warning ? "max-w-1/2 text-right text-xs text-warning" : "max-w-1/2 text-right text-xs font-normal text-fg-muted"}>
         {roles[s.role]} · {unavailable === s.key && pending ? "Input unconfirmed" : sessionSummary(s)}
-      </span>
-      {pending && <RowMark current={session === s} />}
+      </span>}
+      {(pending || current) && <RowMark current={current} />}
     </Button>;
   }
 
@@ -216,22 +232,24 @@ export function Activity({ progress: p, selected, turn, refreshView, children }:
         <span className="line-clamp-2">{conflict ? "Resolve conflicting requests" : workSummary(review, a, focus)}</span>
         {!conflict && <span className="block text-xs font-normal text-fg-muted">{refs}</span>}
       </span>
-      <span className="max-w-1/2 text-right text-xs font-normal text-fg-muted">{conflict ? refs : workTitle(review, a)}</span>
-      {decision && <RowMark current={assignment === a} />}
+      {(conflict || browsing || assignment !== a) &&
+        <span className="max-w-1/2 text-right text-xs font-normal text-fg-muted">{conflict ? refs : workTitle(review, a)}</span>}
+      {decision && <RowMark current={!browsing && assignment === a} />}
     </Button>;
   }
 
   const tools = (
     <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-fg-muted last:border-t last:border-border last:pt-2">
-      {compact ? <Button variant="ghost" className="mr-auto" onClick={() => setBrowsing("search")}>
+      {compact ? waiting > 0 && <Button variant="ghost" className="mr-auto" onClick={() => browse("search")}>
         <Search aria-hidden />All sessions &amp; work
       </Button> : <>
         <Input className="min-w-0 grow basis-path text-fg" type="search" placeholder={workOnly ? "Filter work" : "Filter activity or model"}
-          aria-label="Filter sessions and work" value={query} onFocus={() => setBrowsing("search")} onChange={e => setQuery(e.target.value)} data-activity-filter />
-        {!!assignments.length && <Button aria-label="Show requested work only" aria-pressed={workOnly} onClick={() => setWorkOnly(!workOnly)}>Work</Button>}
+          aria-label={workOnly ? "Filter requested work" : "Filter sessions and work"} value={query} onChange={e => setQuery(e.target.value)} data-activity-filter />
+        {showScope && <Segmented aria-label="Browse activity" fit="content" value={scope}
+          onValueChange={setScope} options={[{ value: "sessions", label: "Sessions" }, { value: "work", label: "Work" }]} />}
       </>}
-      <Button variant="ghost" data-open-journal aria-pressed={target.kind === "journal"}
-        onClick={() => choose({ kind: "journal" })}><FileClock aria-hidden />Change journal</Button>
+      {!journal && <Button variant="ghost" data-open-journal
+        onClick={() => choose({ kind: "journal" })}><FileClock aria-hidden />Change journal</Button>}
       <AgentSettings progress={p} />
     </div>
   );
@@ -239,10 +257,10 @@ export function Activity({ progress: p, selected, turn, refreshView, children }:
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col text-sm" data-review-activity>
       <div ref={viewport} className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain bg-canvas/50">
-        <div ref={details} key={key} role="region" className="min-w-0 bg-card p-4 only:h-full focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring" tabIndex={0} aria-label="Activity details">
+        <div ref={details} key={key} hidden={!!browsing} role="region" className="min-w-0 bg-card p-4 only:min-h-full focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring" tabIndex={0} aria-label="Activity details">
           {error && <p role="alert" className="mb-3 text-danger wrap-anywhere">{error}</p>}
           {(busy || notice) && <p role="status" className="mb-3 text-fg-muted">{busy ? "Updating work…" : notice}</p>}
-          {target.kind === "journal" ? <JournalView progress={p} standalone={journalOnly} /> : target.kind === "release" ? (
+          {journal ? <JournalView progress={p} /> : target.kind === "release" ? (
             <div className="grid min-w-0 gap-3 wrap-anywhere">
               <h3 className="text-lg font-semibold tracking-tight">Check the session holding the checkout</h3>
               {release ? <CheckoutStatus key={release.since} lease={release} progress={p} />
@@ -262,8 +280,8 @@ export function Activity({ progress: p, selected, turn, refreshView, children }:
                 onRefresh={p.refresh} origin={<Origin progress={p} session={session} />} />
             </> : <p role="status">This activity is unavailable. Refresh to check again.</p>}
         </div>
-        {!journalOnly && <nav ref={nav} data-browsing={browsing ? true : undefined} aria-label="Review activity" onKeyDown={(e) => {
-          const rows = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>("[data-activity-list] button"));
+        {(!journal || browsing) && <nav ref={nav} data-browsing={browsing ? true : undefined} aria-label="Review activity" onKeyDown={(e) => {
+          const rows = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>("[data-activity-list] button[aria-pressed]"));
           const target = e.target as HTMLElement;
           if (target.matches("[data-activity-filter], [data-open-journal]") && e.key === "ArrowDown" && rows[0]) {
             e.preventDefault();
@@ -272,7 +290,7 @@ export function Activity({ progress: p, selected, turn, refreshView, children }:
           }
           if (target.matches("[data-open-journal]") && e.key === "ArrowRight") {
             e.preventDefault();
-            showDetails();
+            choose({ kind: "journal" });
             return;
           }
           const index = rows.indexOf(target as HTMLButtonElement);
@@ -282,17 +300,17 @@ export function Activity({ progress: p, selected, turn, refreshView, children }:
           if (next !== undefined) {
             e.preventDefault();
             rows[next]?.focus();
-          } else if (e.key === "ArrowRight" || (e.key === "Enter" && rows[index]?.getAttribute("aria-pressed") === "true")) {
+          } else if (e.key === "ArrowRight") {
             e.preventDefault();
-            showDetails();
+            rows[index]?.click();
           }
-        }} className="flex min-w-0 flex-col gap-2 border-t border-border p-4 focus-within:min-h-full data-browsing:min-h-full">
+        }} className="flex min-w-0 flex-col gap-2 border-t border-border p-4 data-browsing:border-t-0">
           {!compact && tools}
           <div className="flex min-w-0 flex-col gap-0.5" data-activity-list>
             {waiting > 0 && <h3 className="flex items-center gap-1.5 px-2 pb-1 font-semibold text-warning">
               <CircleAlert aria-hidden className="size-3.5 shrink-0" />
               <span className="min-w-0">Needs your attention · {waiting}</span>
-              {urgent !== waiting && <span className="text-xs font-normal text-fg-muted">{urgent} shown</span>}
+              {urgent !== waiting && <Button variant="ghost" size="xs" onClick={() => browse("decisions")}>Show all decisions</Button>}
             </h3>}
             {groups.waiting.map(sessionRow)}
             {releases.map((lease) => <Button key={lease.holder.id} variant="ghost" size="choice" aria-pressed={release === lease}
@@ -300,25 +318,25 @@ export function Activity({ progress: p, selected, turn, refreshView, children }:
               <span className="min-w-0 flex-1 wrap-anywhere">Check session
                 <code className="line-clamp-2 text-xs text-fg-muted group-aria-pressed/button:text-fg">{lease.checkout}</code>
               </span>
-              <RowMark current={release === lease} />
+              <RowMark current={!browsing && release === lease} />
             </Button>)}
             {groups.urgent.map(a => workRow(a, true))}
             {!groups.waiting.length && !groups.urgent.length && !otherSessions.length && !otherWork.length && filter && <p role="status" className="px-2 text-xs text-fg-muted">No matches</p>}
-            {!!otherSessions.length && <h3 className="px-2 pt-1 text-xs font-semibold text-fg-muted">Sessions · {otherSessions.length}</h3>}
+            {!!otherSessions.length && (!showScope || waiting > 0) && <h3 className="px-2 pt-1 text-xs font-semibold text-fg-muted">Sessions{otherSessions.length === groups.sessions.length && " · " + otherSessions.length}</h3>}
             {otherSessions.map(sessionRow)}
-            {!sessions.length && !onlyWork && review.privateRuntime && <p className="px-2 py-1 text-xs text-fg-muted">No sessions yet.</p>}
-            {!!otherWork.length && <h3 className="px-2 pt-1 text-xs font-semibold text-fg-muted">Requested work · {otherWork.length}</h3>}
+            {!sessions.length && !workOnly && review.privateRuntime && <p className="px-2 py-1 text-xs text-fg-muted">No sessions yet.</p>}
+            {!!otherWork.length && (!showScope || waiting > 0) && <h3 className="px-2 pt-1 text-xs font-semibold text-fg-muted">Requested work{otherWork.length === groups.work.length && " · " + otherWork.length}</h3>}
             {otherWork.map(a => workRow(a, false))}
           </div>
           {compact && tools}
         </nav>}
       </div>
-      {journalOnly && <div className="px-4 pb-3"><AgentSettings progress={p} standalone /></div>}
+      {journalOnly && !browsing && <div className="px-4 pb-3"><AgentSettings progress={p} standalone /></div>}
       <div data-slot="dialog-footer" className="flex shrink-0 flex-wrap items-center gap-1 border-t border-border px-3 py-1.5 text-fg-muted">
-        {!journalOnly && <Button variant="ghost" onClick={browsing ? showDetails : () => setBrowsing(waiting ? "decisions" : "search")}>
-          {browsing ? <><ArrowUp aria-hidden />Back to details</> : <>
-            {waiting ? "Jump to decisions" : "Sessions & work"} <ArrowDown aria-hidden />
-          </>}
+        {(!journalOnly || browsing) && <Button variant="ghost" onClick={browsing ? () => setBrowsing(null) : () => browse(waiting ? "decisions" : "search")}>
+          {browsing ? <><ArrowLeft aria-hidden />{journal ? "Back to journal" : "Back to details"}</> :
+            waiting ? <><CircleAlert className="text-warning" aria-hidden />Decisions · {waiting}</> :
+              <><Search aria-hidden />Sessions &amp; work</>}
         </Button>}
         <div className="ml-auto min-w-0">{children}</div>
       </div>

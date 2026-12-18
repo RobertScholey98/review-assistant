@@ -100,7 +100,6 @@ export function FullFile({
     if (!root || !body) return;
     if (!mounted.current) body.scrollLeft = initial.left;
     const cited = !mounted.current && initial.line ? root.querySelector<HTMLElement>(`[data-new="${initial.line}"]`) : null;
-    cited?.setAttribute("aria-current", "location");
     if (jumping.current) revealBlock(root, index);
     else if (!mounted.current && initial.top === undefined) {
       const target = cited ?? root.querySelector<HTMLElement>(`[data-block="${index}"]`);
@@ -125,7 +124,6 @@ export function FullFile({
     return () => {
       body.removeEventListener("scroll", remember);
       viewer.removeEventListener("keydown", keys);
-      cited?.removeAttribute("aria-current");
       remember();
     };
   }, [positions, positionKey, index, blocks, rows.length, start, end, anchor, initial]);
@@ -184,7 +182,7 @@ export function FullFile({
                 aria-label={`Go to change ${index + 1} of ${blocks.length}`}>
                 <LocateFixed aria-hidden />
                 <span className="tabular-nums" aria-live="polite">
-                  {blocks.length === 1 ? "Go to change" : <><span data-change-word>Go to change </span>{index + 1} / {blocks.length}</>}
+                  {blocks.length === 1 ? "Go to change" : <><span data-change-word>Change </span>{index + 1} / {blocks.length}</>}
                 </span>
               </Button>
             </Hint>
@@ -240,7 +238,7 @@ export function FullFile({
         <div className="tab-2 min-w-full bg-card font-mono text-sm/relaxed">
           {layout === "split"
             ? <Split path={path} rows={shown} from={from} to={to} marker={marker} />
-            : <Unified path={path} rows={shown} wrap={wrap} full={layout === "file"} marker={(i) => marker(shown[i]!)} />}
+            : <Unified path={path} rows={shown} currentLine={initial.line} wrap={wrap} full={layout === "file"} marker={(i) => marker(shown[i]!)} />}
         </div>
       )}
     </div>

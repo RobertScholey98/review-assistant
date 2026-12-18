@@ -19,8 +19,10 @@ export function linkedDecision(
   link: Pick<Annotation, "item" | "decisionToken">,
 ) {
   const index = order?.findIndex(i => i.id === link.item) ?? -1;
-  const { detail, files } = approvalLabel(review, { id: link.item, decisionToken: link.decisionToken });
-  return { number: index < 0 ? undefined : index + 1, scope: files ? detail + " · " + files : detail };
+  const number = index < 0 ? undefined : index + 1;
+  const { kind, detail, files } = approvalLabel(review, { id: link.item, decisionToken: link.decisionToken });
+  if (kind === "unknown") return { number, scope: detail, unavailable: true };
+  return { number, scope: files ? detail + " · " + files : detail };
 }
 
 /** Only for the same comparison and unchanged item text. Keep open annotations

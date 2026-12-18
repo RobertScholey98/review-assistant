@@ -48,8 +48,8 @@ function Steps({ steps }: Pick<RunPlan, "steps">) {
   );
 }
 
-function Log({ text, active, diagnostic, steps, plan, report }: {
-  text: string; active: boolean; diagnostic?: string; steps?: RunPlan["steps"]; plan?: RunPlan; report?: string;
+function Log({ text, active, diagnostic, steps, plan, report, previous }: {
+  text: string; active: boolean; diagnostic?: string; steps?: RunPlan["steps"]; plan?: RunPlan; report?: string; previous?: boolean;
 }) {
   const scroll = useRef<HTMLPreElement>(null);
   const follow = useRef(true);
@@ -74,7 +74,7 @@ function Log({ text, active, diagnostic, steps, plan, report }: {
     }}>
       <summary className="cursor-pointer py-1 font-medium">
         <Terminal aria-hidden className="mr-1.5 inline size-3.5 text-fg-muted" />
-        {different ? "Previous command and output" : "Output"}
+        {different ? "Previous command and output" : previous ? "Previous output" : "Output"}
         {report && <span className="ml-2 text-xs font-normal text-fg-muted tabular-nums">{report}</span>}
       </summary>
       {different && <Steps steps={steps} />}
@@ -141,6 +141,7 @@ export function TestCommands({ data, busy, execute, selected, fromBlocker, selec
   const passed = required.filter(t => testLabel(t, data) === "Passed").length;
   const blocked = blockers.some(b => b.code === "tests_failed" && b.plan === test.plan);
   const failed = run?.outcome === "failed" || run?.outcome === "timed_out";
+  const previousRun = !!run && !running && current !== "Local pass" && current !== outcomeLabel(run.outcome);
   const diagnostic = failed ? failureLine(run.log) : undefined;
   const next = nextBlockedSuite(data.tests, blockers, test.plan);
   const another = data.tests.find((t) => t.run?.outcome === "running" && t !== test);
@@ -149,42 +150,48 @@ export function TestCommands({ data, busy, execute, selected, fromBlocker, selec
     focusSuite.current = true;
     select(plan);
   };
-  const continueToFinish = current === "Passed" && !held && !another && !blockers.some(b => b.code.startsWith("tests_"));
-  const canChoose = !busy && !data.checkout.reason && !unknown;
+  const continueToFinish = required.length > 0 && passed === required.length && current === "Passed" && !held && !another && !blockers.some(b => b.code.startsWith("tests_"));
+  const canChoose = !data.checkout.reason && !unknown;
+  const localEdits = data.checkout.kind === "ok" && !!data.checkout.revision.uncommitted;
   return (
     <>
       <section className="grid min-w-0 gap-1.5">
         <div className="flex flex-wrap items-baseline justify-between gap-1">
           <h3 className="text-base font-semibold">Test suites</h3>
-          {!!required.length && !unknown && <span className="text-xs text-fg-muted tabular-nums" data-suite-count>
-            Required · {passed}/{required.length} passed
-          </span>}
+          <span role="status" className="flex items-center gap-1.5 text-sm text-fg-muted tabular-nums" data-suite-count>
+            {busy ? <><Spinner />Updating suites…</> : unknown ? "Status unknown" :
+              required.length ? `Required · ${passed} of ${required.length} passed` : "No required suites"}
+          </span>
         </div>
-        <p className="text-xs text-fg-muted">Checked suites must pass to finish. Select a name to see the command.</p>
+        <p className="text-xs text-fg-muted">Select a suite to inspect its command. Checked suites must pass to finish.</p>
         {unavailable && <p className="text-warning">{unavailable.message}</p>}
         <ul aria-label="Test suites" className="grid max-h-menu gap-1 overflow-y-auto">
           {data.tests.map((t) => {
             const primary = t.requiredBy === "project";
+            const locked = !canChoose || primary || !t.offered;
             const label = testLabel(t, data);
             const previous = t.failure && (t.failure.run !== t.run?.id || (label !== "Failed" && label !== "Timed out"));
             return (
               <li key={t.plan} className="flex min-h-8 min-w-0 items-center gap-3 pl-3" data-current={t === test || undefined}>
                 <Checkbox checked={t.required} data-require-tests={t.plan} className="data-disabled:opacity-50 data-disabled:cursor-not-allowed"
                   aria-label={"Require " + t.plan + (primary ? " (project default)" : "")}
-                  disabled={!canChoose || primary || !t.offered}
+                  disabled={locked} readOnly={busy} aria-disabled={busy || locked}
                   onCheckedChange={(required) => {
+                    if (busy || locked) return;
                     select(t.plan);
                     execute({ kind: "require_tests", plan: t.plan, required });
                   }} />
                 <Button variant="ghost" size="choice" className="min-w-0 flex-1" aria-pressed={t === test} data-select-tests={t.plan}
                   ref={t === test ? chosen : undefined} onClick={() => select(t.plan)}>
-                  <span className="min-w-0 flex-1 font-mono wrap-anywhere">{t.plan}</span>
-                  <span className="w-meter shrink-0 text-xs text-fg-muted">{primary ? "Project default" : t.required ? "Required" : "Optional"}</span>
-                  <span className="grid w-menu shrink-0 justify-items-end text-xs">
-                    <span className="flex items-center gap-1.5">
-                      <SuiteIcon state={label} />{label}{!!t.run?.revision.uncommitted && label !== "Local pass" && " + edits"}
+                  <span className="flex min-w-0 flex-1 items-center gap-x-1.5 gap-y-1 @max-md:flex-wrap">
+                    <span className="min-w-0 flex-1 font-mono wrap-anywhere @max-md:basis-full">{t.plan}</span>
+                    <span className="w-meter shrink-0 text-xs text-fg-muted @max-md:w-auto">{primary ? "Project default" : t.required ? "Required" : "Optional"}</span>
+                    <span className="ml-auto grid w-menu shrink-0 justify-items-end text-xs @max-md:w-auto">
+                      <span className="flex items-center gap-1.5">
+                        <SuiteIcon state={label} />{label}{!!t.run?.revision.uncommitted && label !== "Local pass" && " + edits"}
+                      </span>
+                      {previous && <span className="text-danger">Unresolved failure</span>}
                     </span>
-                    {previous && <span className="text-danger">Unresolved failure</span>}
                   </span>
                 </Button>
               </li>
@@ -195,20 +202,19 @@ export function TestCommands({ data, busy, execute, selected, fromBlocker, selec
       <section className="grid min-w-0 gap-2 border-t border-border pt-3" data-test-plan={test.plan}>
         <div className="flex flex-wrap items-center gap-2" role="status" data-test-state={current}>
           <SuiteIcon state={running ? "Running" : current} />
-          <h3 className="text-base font-semibold">{current}</h3>
-          {run && <>
-            {current !== outcomeLabel(run.outcome) && current !== "Local pass" &&
-              <span className="text-xs text-fg-muted">{running ? "Running" : "Previous result · " + outcomeLabel(run.outcome)}</span>}
+          <h3 className="text-base font-semibold">{busy && !running && "Last check · "}{current}</h3>
+          {run && !previousRun && <>
+            {running && current !== "Running" && <span className="text-xs text-fg-muted">Running</span>}
             {run.revision.head !== head && <Commit head={run.revision.head} label="Run commit" compared={head} />}
             {!!run.revision.uncommitted && <span className="text-xs text-fg-muted">With local edits</span>}
             {run.detail && <span className="text-xs text-fg-muted wrap-anywhere">{run.detail}</span>}
             {!running && <time className="ml-auto text-xs text-fg-muted tabular-nums" dateTime={run.finishedAt ?? run.startedAt}>{localTimestamp(run.finishedAt ?? run.startedAt)}</time>}
           </>}
         </div>
-        {diagnostic && <p data-test-diagnostic className="line-clamp-3 font-mono text-sm text-danger wrap-anywhere">{diagnostic}</p>}
+        {!previousRun && diagnostic && <p data-test-diagnostic className="line-clamp-3 font-mono text-sm text-danger wrap-anywhere">{diagnostic}</p>}
         {another && <p className="text-fg-muted wrap-anywhere">Wait for {another.plan} to finish or select it to stop the run.</p>}
         {!!stale.length && run && !unknown && <p className="text-warning">
-          This run used {staleWords(stale)}. {plan?.token && !running && "Rerun on the reviewed commit."}
+          This run used {staleWords(stale)}. {plan?.token && !running && !failure && !localEdits && "Rerun on the reviewed commit."}
         </p>}
         {current === "Local pass" && <p className="text-warning">This pass includes uncommitted files. Rerun on the clean commit for approval.</p>}
         {failure && <p className="text-danger wrap-anywhere" data-test-failure>
@@ -218,11 +224,18 @@ export function TestCommands({ data, busy, execute, selected, fromBlocker, selec
             : "A clean pass is still needed, even if this suite is optional."}
         </p>}
         {!failure && blocked && plan && <p className="text-warning">Run this suite again to finish.{test.requiredBy !== "project" && " Deselecting it keeps this result."}</p>}
+        {previousRun && <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted">
+          <span>Previous result · {outcomeLabel(run.outcome)}{!!run.revision.uncommitted && " with local edits"}</span>
+          {run.revision.head !== head && <Commit head={run.revision.head} label="Run commit" compared={head} />}
+          <time className="ml-auto tabular-nums" dateTime={run.finishedAt ?? run.startedAt}>{localTimestamp(run.finishedAt ?? run.startedAt)}</time>
+          {run.detail && <p className="w-full wrap-anywhere">{run.detail}</p>}
+          {diagnostic && <p data-test-diagnostic className="line-clamp-3 w-full font-mono wrap-anywhere">{diagnostic}</p>}
+        </div>}
         {plan ? <Command plan={plan} /> : <>
           <p className="wrap-anywhere">{test.plan} · {unknown ? "The command can’t be checked." : "The project no longer offers this suite."}</p>
           {!unknown && (test.required || failure) && <>
             <p className="text-fg-muted">Restore the script to rerun it, or release this suite{failure && " and set aside its failure"} for this review.</p>
-            <Button className="justify-self-start" disabled={!canChoose || running} data-release-tests={test.plan}
+            <Button className="justify-self-start" disabled={busy || !canChoose || running} data-release-tests={test.plan}
               onClick={() => execute({ kind: "require_tests", plan: test.plan, required: false })}>Release removed suite</Button>
           </>}
         </>}
@@ -231,20 +244,20 @@ export function TestCommands({ data, busy, execute, selected, fromBlocker, selec
             : next ? <Button size="xs" variant="ghost" className="mr-auto" aria-description={next} onClick={() => jump(next)}>Next blocked suite <ArrowRight aria-hidden /></Button>
             : null}
           {running ? (
-            <Button disabled={busy} data-stop-tests onClick={() => execute({ kind: "stop_tests", run: run.id })}><Square aria-hidden />Stop tests</Button>
+            <Button disabled={busy} focusableWhenDisabled data-stop-tests onClick={() => execute({ kind: "stop_tests", run: run.id })}><Square aria-hidden />Stop tests</Button>
           ) : plan && (
-            <Button key={plan.token} variant={continueToFinish ? "outline" : "accent"} disabled={!plan.token || busy || held || !!another} data-run-tests onClick={() => {
+            <Button key={plan.token} variant={continueToFinish || localEdits ? "outline" : "accent"} disabled={!plan.token || busy || held || !!another} focusableWhenDisabled={busy} data-run-tests onClick={() => {
               if (!plan.token) return;
               select(test.plan);
               execute({ kind: "run_tests", plan: plan.id, token: plan.token });
             }}>
-              {held || another || !plan.token ? <LockKeyhole aria-hidden /> : <Play aria-hidden />}{run ? "Rerun tests" : "Run tests"}
+              {held || another || !plan.token ? <LockKeyhole aria-hidden /> : <Play aria-hidden />}{run ? "Rerun tests" : "Run tests"}{localEdits && " with edits"}
             </Button>
           )}
-          {continueToFinish && <Button variant="accent" onClick={finish}>{decision ? "View decision" : "Go to Finish"} <ArrowRight aria-hidden /></Button>}
+          {continueToFinish && <Button variant="accent" disabled={busy} focusableWhenDisabled onClick={finish}>{decision ? "View decision" : "Go to Finish"} <ArrowRight aria-hidden /></Button>}
         </div>
       </section>
-      {run && <Log key={run.id} text={run.log} active={running} diagnostic={diagnostic} steps={run.steps} plan={plan}
+      {run && <Log key={run.id} text={run.log} active={running} previous={previousRun} diagnostic={diagnostic} steps={run.steps} plan={plan}
         report={!running && run.log ? testReport(run.log) : undefined} />}
     </>
   );

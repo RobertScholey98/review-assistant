@@ -1,6 +1,6 @@
 "use client"
 
-import { createContext, useContext, type ComponentProps, type ReactElement, type ReactNode } from "react"
+import { createContext, useContext, useEffect, useState, type ComponentProps, type ReactElement, type ReactNode } from "react"
 import { Tooltip as TooltipPrimitive } from "@base-ui/react/tooltip"
 import { cn } from "cn"
 
@@ -8,16 +8,33 @@ import { Kbd } from "@/components/ui/kbd"
 import { Truncate } from "@/components/ui/truncate"
 import { overlaySurface } from "@/components/ui/overlay"
 
+const RestoredFocus = createContext<WeakSet<Event> | null>(null)
+
 function TooltipProvider({
   delay = 500,
   ...props
 }: TooltipPrimitive.Provider.Props) {
+  const [restored] = useState(() => new WeakSet<Event>())
+  useEffect(() => {
+    // A closing layer can be detached before focus returns, leaving relatedTarget
+    // null. Remember the layer, and silence only that focus event. The next Tab,
+    // arrow key or hover on the same control still gets its hint.
+    let layer: Element | null = null
+    const onFocus = (event: FocusEvent) => {
+      const target = event.target
+      if (!(target instanceof Element)) return
+      if (layer && !layer.contains(target) && (!layer.isConnected || layer.hasAttribute("data-closed"))) {
+        restored.add(event)
+      }
+      layer = target.closest('[role="dialog"], [data-slot="popover-content"], [data-slot="select-content"]')
+    }
+    document.addEventListener("focusin", onFocus, true)
+    return () => document.removeEventListener("focusin", onFocus, true)
+  }, [restored])
   return (
-    <TooltipPrimitive.Provider
-      data-slot="tooltip-provider"
-      delay={delay}
-      {...props}
-    />
+    <RestoredFocus.Provider value={restored}>
+      <TooltipPrimitive.Provider data-slot="tooltip-provider" delay={delay} {...props} />
+    </RestoredFocus.Provider>
   )
 }
 
@@ -132,11 +149,12 @@ function Hint({
   /** Which edge of the control the hint lines up with: "end" keeps a hint at a bar's end from spilling past it. */
   align?: TooltipPrimitive.Positioner.Props["align"]
   disabled?: boolean
-  /** For a button whose keyboard shortcut dismisses its own popup. */
-  hoverOnly?: boolean
+  /** For a shortcut that dismisses its own popup, or a label already in view. */
+  hoverOnly?: boolean | ((trigger: HTMLElement) => boolean)
   children: ReactElement
 }) {
   const row = useContext(HintAnchor)
+  const restored = useContext(RestoredFocus)
   return (
     <Tooltip
       disabled={disabled}
@@ -146,7 +164,8 @@ function Hint({
           // Keep icon names, truncated labels, shortcuts and extra context.
           // A duplicate of a fully visible label can obscure the next line.
           const button = event.trigger
-          if (hoverOnly || (!name && !shortcut && typeof label === "string" &&
+          const skip = typeof hoverOnly === "function" ? button instanceof HTMLElement && hoverOnly(button) : hoverOnly
+          if (restored?.has(event.event) || skip || (!name && !shortcut && typeof label === "string" &&
             button instanceof HTMLButtonElement && button.innerText.trim() === label &&
             !button.querySelector(".sr-only, [data-cut], .truncate") && button.scrollWidth <= button.clientWidth)) {
             event.cancel()

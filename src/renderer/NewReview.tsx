@@ -83,7 +83,8 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
   const plan = inspection.kind === "ready" ? inspection.plan : null;
   const planned = plan !== null && draft?.token === plan.token;
   const revising = editing && planned;
-  const chapterCount = planned ? draft.chapters.length : plan?.chapters.length ?? 0;
+  const chapters = planned ? draft.chapters : plan?.chapters ?? [];
+  const chapterCount = chapters.length;
   const outlineOnly = revising && !plan.questions.length;
   const valid = !planned || draft.chapters.every((c) => c.title.trim());
   const ready = !starting && !!info && (privateRuntime ? !!plan && !loading && !!agent.model.trim() : !!base && !!tip && !same);
@@ -161,7 +162,7 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
     <Dialog open={open} onOpenChange={(next) => { if (!next && !starting) close(); }}>
       <DialogContent
         finalFocus={finalFocus}
-        className={privateRuntime ? "in-data-[text-size=standard]:max-h-dialog" : undefined}
+        className={privateRuntime ? "group/review-form in-data-[text-size=standard]:max-h-dialog" : undefined}
         aria-describedby={undefined} size={privateRuntime ? "page" : "form"} data-new-review-dialog
         onKeyDown={(e) => {
           if (!e.currentTarget.contains(e.target as Node)) return;
@@ -185,11 +186,12 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
         <div className="group/setup flex min-h-0 flex-1 divide-x divide-border" inert={starting}>
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             {revising ? (
-              outlineOnly
-                ? <PlanEditor plan={plan} draft={draft} change={setDraft} />
-                : <Questions plan={plan} draft={draft} change={setDraft} />
+              <div className="flex min-h-0 flex-1 flex-col group-has-[[data-plan-writer][aria-expanded=true]]/setup:invisible">
+                {outlineOnly ? <PlanEditor plan={plan} draft={draft} change={setDraft} />
+                  : <Questions plan={plan} draft={draft} change={setDraft} />}
+              </div>
             ) : (
-              <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+              <div className="min-h-0 min-w-0 flex-1 overflow-y-auto group-has-[[data-plan-writer][aria-expanded=true]]/setup:invisible">
                 <div className={privateRuntime ? "grid min-w-0 gap-3 px-5 pt-5 pb-1" : "grid min-w-0 gap-3 p-5"}>
                   <div className="grid min-w-0 gap-1.5">
                     <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2">
@@ -256,12 +258,11 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
               </div>
             )}
             {privateRuntime && (
-              <div className="grid min-w-0 shrink-0 gap-1.5 px-5 pt-2 pb-4">
-                <FieldLabel>Review writer</FieldLabel>
+              <div className="grid min-w-0 shrink-0 px-5 pt-2 pb-4">
                 <div className="group/writer grid min-w-0 gap-1 rounded-lg border border-border-strong bg-card p-1.5 focus-within:border-ring">
                   {!revising && <textarea aria-label="Review instructions" rows={2} value={instructions}
                     onChange={event => setInstructions(event.target.value)} data-review-instructions
-                    className="max-h-meter min-h-12 w-full resize-y bg-transparent group-not-has-[[data-model-unlisted]]/writer:min-h-16 px-2 py-1.5 text-sm outline-none placeholder:text-fg-muted"
+                    className="max-h-meter min-h-16 w-full resize-y bg-transparent group-has-[[aria-expanded=true]]/writer:invisible px-2 py-1.5 text-sm outline-none placeholder:text-fg-muted"
                     placeholder="What should the writer focus on? (optional)" />}
                   <WriterFields api={api} scope="plan" agent={agent} choose={choose} disabled={loading || starting} ownership={ownership} />
                 </div>
@@ -270,9 +271,7 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
           </div>
           {privateRuntime && (
             <div className="flex min-w-0 flex-1 flex-col bg-canvas">
-              {/* The model menu borrows this column. Keep the plan and comparison
-                  mounted so closing it restores the exact draft and scroll. */}
-              <div data-model-space className="flex min-h-0 flex-1 flex-col group-has-[[data-plan-writer][aria-expanded=true]]/setup:invisible">
+              <div className="flex min-h-0 flex-1 flex-col">
                 {revising && !outlineOnly ? <PlanEditor plan={plan} draft={draft} change={setDraft} />
                   : !folder && recent.length > 0 ? (
                     <div className="grid min-w-0 gap-1 overflow-y-auto p-5">
@@ -295,6 +294,9 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
                       {chapterCount} {chapterCount === 1 ? "chapter" : "chapters"}
                       {plan.questions.length > 0 && ` · ${plan.questions.length} optional ${plan.questions.length === 1 ? "question" : "questions"}`}
                     </span>
+                    {chapters[0]?.title && <p className="max-h-16 overflow-y-auto text-sm wrap-anywhere">
+                      {chapterCount > 1 && <span className="text-fg-muted">First · </span>}{chapters[0].title}
+                    </p>}
                   </div>
                   <Button autoFocus={planned} disabled={starting} onClick={() => {
                     setDraft(planned ? draft : proposal(plan));
@@ -320,6 +322,11 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
                 <span className="text-xs text-fg-muted" id="skip-plan-hint">Skipping discards {outlineOnly ? "chapter edits" : "answers and chapter edits"}.</span>
                 <Button aria-describedby="skip-plan-hint" disabled={!ready} onClick={() => void start(true)} data-plan-skip>Skip plan and start</Button>
               </div>
+            )}
+            {privateRuntime && !revising && ready && (
+              <span className="hidden text-xs text-warning group-has-[[data-model-unlisted]]/review-form:inline">
+                Starting with an unlisted model may fail.
+              </span>
             )}
             {!valid && <span role="alert" className="text-xs text-danger">Name each chapter</span>}
             <SubmitKey shortcut={privateRuntime ? confirmShortcut : undefined} disabled={!ready || !valid}>

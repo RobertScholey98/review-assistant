@@ -69,7 +69,9 @@ export function effortForModel(levels: readonly EffortOption[] | undefined, prev
     ?? levels.find(level => level.isDefault)?.id ?? levels[0]?.id ?? "default";
 }
 
-export function effortLabel(value: string) {
+export function effortLabel(value: string, label?: string) {
+  // Some provider catalogues use the raw ID as their display text.
+  if (label && label !== value) return label;
   return value === "xhigh" ? "Extra High" : value.charAt(0).toUpperCase() + value.slice(1).replace(/[-_]/g, " ");
 }
 

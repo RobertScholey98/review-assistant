@@ -10,11 +10,12 @@ import { providerName } from "../progress/labels";
 import { routeWords } from "../../core/learning/intent";
 import type { Access } from "../../core/learning/types";
 import type { ChainView, ReviewView } from "../../core/types";
+import { SharedQuestions } from "./SharedQuestions";
 import { directFollowUp, type CommentIntent } from "./conversation";
 
 // Context, editable text and actions share a focus boundary in every placement.
 export const composerSurface = "grid min-w-0 gap-2 rounded-xl bg-card p-2 ring-1 ring-border-strong focus-within:ring-2 focus-within:ring-ring";
-export const composerField = "min-w-0 resize-none border-0 bg-transparent px-1 py-1 md:text-base";
+export const composerField = "min-w-0 resize-none border-0 bg-transparent px-0 py-1 md:text-base";
 
 /** Keep the destination on the left and submission on the right. Narrow cards
  * can move the submission controls together to a second row. */
@@ -54,14 +55,14 @@ export function CommentActions({ review, access, select, text, conversation, sen
   const provider = review.agent ? providerName(review.agent.provider) : "Review";
   const audience = change ? provider + " writer · " + writer : provider + " · Private · Read-only";
   const scope = change
-    ? [conversation && "The writer sees earlier messages and private answers.",
-        pending ? "Add to pending, then send together from Requests."
+    ? [conversation && "Sending shares earlier messages and private answers with the writer.",
+        pending ? "Send together from Requests."
           : direct ? "Start work sends only this request. Other requests wait."
-          : "Add to pending for later or start work now."].filter(Boolean).join(" ")
+          : "Save for later or start work now."].filter(Boolean).join(" ")
     : peer ? "The author won’t see your question or answer."
     : [route.kind === "clarify" && "Clarify first.",
         conversation && "Includes earlier messages.",
-        "Requesting a change later shares this conversation with the writer."].filter(Boolean).join(" ");
+        "Sending a change later shares this conversation with the writer."].filter(Boolean).join(" ");
   const action = change ? "Start work" : route.kind === "clarify" && text.trim() ? "Clarify" : review.agent ? "Ask " + provider : "Ask privately";
   const addFirst = change && !direct;
   const key = shortcuts ? confirmShortcut : undefined;
@@ -69,23 +70,24 @@ export function CommentActions({ review, access, select, text, conversation, sen
   const idle = !peer && !text.trim() && access === "auto";
   return (
     <div className="grid min-w-0 gap-1.5" data-private-comment={peer ? "read-only" : access} data-route={route.kind}>
-      <div id={id} role="status" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 px-1 text-xs text-fg-muted wrap-anywhere empty:hidden" data-comment-hint data-idle={idle || undefined}>
+      <div id={id} role="status" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-fg-muted wrap-anywhere empty:hidden" data-comment-hint data-idle={idle || undefined}>
         {(!idle || shortcuts) && <>
           <div className="flex items-center gap-1 font-medium text-fg">
             {change ? <PenLine className="size-3" aria-hidden /> : <LockKeyhole className="size-3" aria-hidden />}
-            {idle ? provider + " · Auto" : audience}
+            {idle ? provider : audience}
           </div>
           <p>{sending ? (change ? "Submitting request…" : "Sending privately…") : idle ? "Questions are private. Sent requests go to the writer." : scope}</p>
         </>}
       </div>
+      {change && conversation && <SharedQuestions entries={conversation.entries} before={Infinity} />}
       <ComposerActions lead={!peer && <div inert={sending} className="min-w-0 max-w-full overflow-x-auto">
         <Segmented<Access> fit="content" aria-label="Comment access" itemData="comment-access" options={choices} value={access} onValueChange={select} />
       </div>}>
-        {change && <Hint side="top" label="Save in Requests without starting work" shortcut={addFirst ? key : undefined}>
+        {change && <Hint side="bottom" label="Save in Requests without starting work" shortcut={addFirst ? key : undefined}>
           <Button variant={direct ? "ghost" : "accent"} aria-describedby={id} aria-keyshortcuts={addFirst ? keys : undefined}
             disabled={disabled} onClick={() => send({ access, now: false })} data-add-pending>Add to pending</Button>
         </Hint>}
-        <Hint side="top" label={change ? "Start work on this request only" : "Ask without changing code"} shortcut={addFirst ? undefined : key}>
+        <Hint side="bottom" label={change ? "Start work on this request only" : "Ask without changing code"} shortcut={addFirst ? undefined : key}>
           <Button variant={addFirst ? "outline" : "accent"} aria-describedby={id} aria-keyshortcuts={addFirst ? undefined : keys}
             disabled={disabled || (change && pending)} onClick={() => send({ access, now: change })} data-send-now>
             {!change && <ArrowUp aria-hidden />}{action}

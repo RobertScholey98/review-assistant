@@ -3,8 +3,8 @@ import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverHeader, PopoverTrigger } from "@/components/ui/popover";
 
 /** Keep the full, selectable SHA available even when two prefixes coincide. */
-export function Commit({ head, label, compared, project, branch, passed }: {
-  head: string; label: string; compared?: string; project?: string; branch?: string; passed?: readonly string[];
+export function Commit({ head, label, compared, project, branch, passed, checking }: {
+  head: string; label: string; compared?: string; project?: string; branch?: string; passed?: readonly string[]; checking?: boolean;
 }) {
   const different = compared && compared !== head;
   return (
@@ -17,7 +17,7 @@ export function Commit({ head, label, compared, project, branch, passed }: {
         <PopoverHeader heading={label} description={branch && <>{project} · <span className="font-mono">{branch}</span></>} />
         <p className="font-mono text-xs wrap-anywhere select-all">{head}</p>
         {passed && <div className="grid gap-1 border-t border-border pt-2">
-          <p className="text-xs text-fg-muted">Required suites passed on this commit</p>
+          <p className="text-xs text-fg-muted">{checking && "Last check · "}Required suites passed on this commit</p>
           {passed.map(plan => <p key={plan} className="font-mono text-xs wrap-anywhere">{plan}</p>)}
         </div>}
         {different && <>

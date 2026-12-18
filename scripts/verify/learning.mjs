@@ -987,6 +987,11 @@ async function rounds(text, diff, promoted) {
   await wait("[data-rounds-popup]");
   check("Only the pending request appears in the send menu", await find("[data-round-words]").allInnerTexts(), [change]);
   await shot("pending", "The send menu excludes a second request still in the composer");
+  const sharing = `[data-rounds-popup] [data-round-row="${diff.n}"] [data-shared-questions]`;
+  check("Shared private messages stay folded by default", await find(sharing).evaluate(el => el.open), false);
+  await click(sharing + " summary");
+  await wait(sharing + " ol");
+  const sharedWords = await find(sharing + " li p").allTextContents();
   await page.keyboard.press("Escape");
   await hidden("[data-rounds-popup]");
   await noDelivery("The new draft and pending batch have not been dispatched");
@@ -1015,6 +1020,8 @@ async function rounds(text, diff, promoted) {
   check("The writer can read the selected conversation up to the sent request",
     agentView.rounds?.chains.map((chain) => [chain.n, chain.entries.map((e) => e.text)]),
     [[diff.n, [diff.question, diff.answer, change]]]);
+  check("The pending preview matches the private messages the writer can read",
+    sharedWords, agentView.rounds.chains[0].entries.slice(0, -1).map(e => e.text));
   check("The writer cannot read later requests or unrelated private content",
     [later, ...privateNotes, ...privateLearning, ...privateConversations, text.question, text.answer, promoted].some((s) => context.includes(s)), false);
   await dismissNotice();
@@ -1120,9 +1127,46 @@ async function inspectFix({ writer, pinned }) {
     await find('[data-history-body] [data-row="del"] [data-diff-line]').allTextContents(),
     await find('[data-history-body] [data-row="add"] [data-diff-line]').allTextContents(),
   ], [sha, true, [code], [fixed]]);
+  // A modal can cover or replace the whole workspace. A split must not leave
+  // fragments of the underlying actions along either edge of the patch.
+  check("File history leaves no partial header or verdict controls", await find("[data-history]").evaluate(sheet => {
+    const panel = sheet.getBoundingClientRect();
+    return [...document.querySelectorAll("[data-topbar] button, [data-verdict-bar] button")].filter(button => {
+      if (!button.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false;
+      const r = button.getBoundingClientRect();
+      const overlap = Math.min(panel.right, r.right) - Math.max(panel.left, r.left);
+      return r.bottom > panel.top && r.top < panel.bottom && overlap > 1 && overlap < r.width - 1;
+    }).map(button => button.getAttribute("aria-label") || button.innerText);
+  }), []);
   await shot("patch", "The selected commit shows the four-minute fix in isolation");
   await page.keyboard.press("Escape");
   await hidden("[data-history]");
+  await changed.locator("[data-file-history]:focus").waitFor();
+  check("Returning to View patch leaves Review fix unobstructed", await author.locator("[data-preview-fix]").evaluate(button => {
+    const r = button.getBoundingClientRect();
+    return [...document.querySelectorAll('[role="tooltip"]')].every(hint => {
+      const h = hint.getBoundingClientRect();
+      return h.right <= r.left || h.left >= r.right || h.bottom <= r.top || h.top >= r.bottom;
+    });
+  }), true);
+  // A marker's floating card is removed when the window grows a comment
+  // rail. The open patch and its return destination must outlive that card.
+  const originalSize = page.viewportSize();
+  await page.setViewportSize({ width: 1100, height: 720 });
+  const marker = find(`[data-chain-marker="${n}"]`).first();
+  await marker.waitFor();
+  const patch = changed.locator("[data-file-history]");
+  if (!await patch.isVisible()) await marker.click();
+  await patch.click();
+  await wait("[data-history-body]");
+  await page.setViewportSize(originalSize);
+  await wait(`[data-chain-margin] [data-margin-chain="${n}"]`);
+  check("Resizing to a margin keeps focus and the same patch", await find("[data-history]").evaluate(el =>
+    [el.contains(document.activeElement), el.querySelector('[data-history-commit][aria-current="true"]')?.dataset.historyCommit]
+  ), [true, sha]);
+  await page.keyboard.press("Escape");
+  await hidden("[data-history]");
+  await changed.locator("[data-file-history]:focus").waitFor();
   await noDelivery("Reading the reply and inspecting its patch do not send the later request");
   check("Patch navigation leaves the fixture clean", review.checkout(), [sha, ""]);
   return sha;

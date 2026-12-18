@@ -1,11 +1,16 @@
+import { useCallback } from "react";
 import { Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Truncate } from "@/components/ui/truncate";
 import { supportsEffort, type EffortOption } from "../../core/bridge/models";
-import { effortLabel } from "./modelCatalog";
+import { showSelection } from "./showSelection";
+import { effortLabel, providerName, type Choice } from "./modelCatalog";
 
 /** The column always describes the selected model, even when browsing another provider. */
-export function ReasoningColumn({ model, value, levels, choose, back, checking }: {
+export function ReasoningColumn({ model, writer, provider, unlisted, value, levels, choose, back, checking }: {
+  writer: boolean;
+  provider?: Choice["provider"];
+  unlisted?: boolean;
   model: string;
   value?: string;
   levels?: readonly EffortOption[];
@@ -14,23 +19,34 @@ export function ReasoningColumn({ model, value, levels, choose, back, checking }
   checking: boolean;
 }) {
   const hasValue = levels?.some(l => l.id === value);
+  const positionLevels = useCallback((group: HTMLDivElement | null) => {
+    if (!group) return;
+    const selected = group.querySelector('[aria-checked="true"]');
+    if (selected) return showSelection(group, selected);
+    group.scrollTop = 0;
+  }, [levels, value]);
   return (
     <div className="flex min-h-0 w-2/5 max-w-picker min-w-0 shrink-0 flex-col border-l border-border bg-canvas" data-model-picker-effort>
-      <div className="mx-2 flex min-h-10 shrink-0 items-center gap-2 border-b border-border px-1 text-xs text-fg-muted">
-        <span className="font-medium">Reasoning</span>
-        {value && <Truncate className="ml-auto">{model}</Truncate>}
+      <div className="mx-2 flex min-h-10 shrink-0 items-center border-b border-border px-1 text-sm font-medium">
+        Reasoning
       </div>
-      <div className="min-h-0 overflow-y-auto overscroll-contain p-1.5" key={model}>
+      <div className="flex min-h-0 flex-1 flex-col p-1.5" key={provider + "/" + model}>
+        <div className="grid min-w-0 shrink-0 gap-0.5 px-2 py-1 text-xs">
+          <span className="text-fg-muted">{writer ? "Current writer" : "Current model"}</span>
+          <Truncate className="font-medium text-sm">{provider ? providerName[provider] + " · " + model : model}</Truncate>
+          {unlisted && <span className="text-warning">Unlisted model</span>}
+        </div>
         {!value || !levels?.length ? (
-          <p className="p-2 text-xs text-fg-muted" role="status">
-            {!value ? "Follow review uses low effort. Choose a model to set its reasoning level."
+          <div className="grid min-h-0 gap-1.5 overflow-y-auto overscroll-contain p-2 text-xs text-fg-muted wrap-anywhere" role="status">
+            {value && !levels && <span>Saved effort · {effortLabel(value)}</span>}
+            <p>{!value ? "Follow review uses low effort. Choose a model to set its reasoning level."
               : checking ? "Checking reasoning levels…"
-              : levels && !supportsEffort(levels, value) ? "This model no longer offers reasoning levels. Select it again to use its default."
+              : levels && !supportsEffort(levels, value) ? "Saved " + effortLabel(value) + " is unavailable. Select this model again to use its default."
               : levels ? "This model has no adjustable reasoning levels."
-              : "No levels reported. Refresh models to check availability."}
-          </p>
+              : "No levels reported. Refresh to check availability."}</p>
+          </div>
         ) : (
-          <div role="radiogroup" aria-label={"Reasoning for " + model} className="grid gap-0.5"
+          <div ref={positionLevels} role="radiogroup" aria-label={"Reasoning for " + (provider ? providerName[provider] + " " : "") + model} className="grid min-h-0 auto-rows-max gap-0.5 overflow-y-auto overscroll-contain"
             onKeyDown={e => {
               if (e.altKey || e.metaKey || e.ctrlKey) return;
               if (e.key === "ArrowLeft") { e.preventDefault(); back(); return; }
@@ -43,13 +59,13 @@ export function ReasoningColumn({ model, value, levels, choose, back, checking }
                 (index + (e.key === "ArrowUp" ? -1 : 1) + buttons.length) % buttons.length;
               buttons[next]?.focus();
             }}>
-            {!hasValue && <p className="p-2 text-xs text-warning" role="status">{effortLabel(value)} is unavailable. Choose a level.</p>}
+            {!hasValue && <p className="px-2 py-1 text-xs text-warning wrap-anywhere" role="status">{effortLabel(value)} is unavailable. Choose a level.</p>}
             {levels.map((level, i) => (
               <Button key={level.id} variant="ghost" size="choice" role="radio" aria-checked={value === level.id}
                 tabIndex={(hasValue ? value === level.id : i === 0) ? 0 : -1}
                 data-effort-level={level.id} onClick={() => choose(level.id)}>
                 <span className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-1.5 font-normal wrap-anywhere">
-                  <span>{level.label}</span>
+                  <span>{effortLabel(level.id, level.label)}</span>
                   {level.isDefault && level.label.toLowerCase() !== "default" && <span className="text-xs text-fg-muted">Default</span>}
                 </span>
                 <Check aria-hidden className={value === level.id ? "text-accent" : "invisible"} />

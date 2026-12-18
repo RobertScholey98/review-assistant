@@ -38,7 +38,7 @@ function changedLine(row: DiffRow, pair?: DiffRow | null, tokens?: readonly Toke
 }
 
 /** One file's diff in one column, as git prints it: both line numbers, the sign, the line. It scrolls sideways unless `wrap`. */
-export function Unified({ path = "", rows, wrap, full, marker }: { path?: string; rows: readonly DiffRow[]; wrap: boolean; full?: boolean; marker?: (index: number) => ReactNode }) {
+export function Unified({ path = "", rows, wrap, full, marker, currentLine }: { currentLine?: number; path?: string; rows: readonly DiffRow[]; wrap: boolean; full?: boolean; marker?: (index: number) => ReactNode }) {
   const tokens = useMemo(() => diffTokens(path, rows), [path, rows]);
   // Reuse the split view's line pairing without reordering source rows or change markers.
   const partners = useMemo(() => {
@@ -61,7 +61,7 @@ export function Unified({ path = "", rows, wrap, full, marker }: { path?: string
               <span className="min-w-10 pr-2 text-right">{r.new ?? (full ? r.old : null) ?? ""}</span>
               <span className="w-4 text-center">{SIGN[r.kind]}</span>
             </span>
-            <span className={cn("pr-4", wrap ? "min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere" : "flex-1 whitespace-pre")} {...lineAttrs(r, r.old, r.new)}>
+            <span className={cn("pr-4", wrap ? "min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere" : "flex-1 whitespace-pre")} {...lineAttrs(r, r.old, r.new)} aria-current={currentLine && currentLine === r.new ? "location" : undefined}>
               {changedLine(r, partners.get(r), tokens.get(r))}
             </span>
           </div>

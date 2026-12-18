@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { BookOpen, Library, Search } from "lucide-react";
+import { BookOpen, ChevronRight, Library, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -11,7 +11,7 @@ import type { ChainAnchor, ItemId, ReviewId, ReviewView, SectionId } from "../..
 import type { Api } from "../api";
 import { LearnIntegration } from "./integration";
 import { privateProblem, seenIn, targetName } from "../feedback/conversation";
-import { learnHint, learnMemory, learnStatus, learnTitle, matches, readDraft } from "./model";
+import { activeQuestion, learnHint, learnMemory, learnStatus, learnTitle, matches, readDraft } from "./model";
 import { Document } from "./Document";
 
 export { LearnIntegration } from "./integration";
@@ -92,6 +92,8 @@ export function LearnTools({ about }: { about: ChainAnchor }) {
 export function SourceLinks({ section }: { section?: SectionId }) {
   const tools = useContext(LearnContext);
   const { memory } = useContext(LearnIntegration);
+  const [expanded, setExpanded] = useState(false);
+  const [selected, select] = useState<LearnN>();
   if (!tools) return null;
   const store = learnMemory(tools.review.review.id, memory);
   const docs = tools.review.learning?.filter(({ source: { about } }) => {
@@ -100,12 +102,44 @@ export function SourceLinks({ section }: { section?: SectionId }) {
     return (about.kind === "item" ? undefined : about.kind === "diff" ? "files" : about.section) === section;
   });
   if (!docs?.length) return null;
+  const links = docs.map(doc => {
+    const draft = readDraft(store.load("draft", doc.n));
+    return {
+      doc, status: learnStatus(doc, draft),
+      draft: !!draft.text.trim() || draft.quotes.length > 0,
+      pending: doc.questions.some(activeQuestion) || doc.suggestions.kind === "working",
+    };
+  });
+  const grouped = links.length > 2;
+  // Keep the same keyed opener mounted while the sheet is open, even if
+  // an answer finishes or the draft is submitted before focus returns.
+  const collapsed = grouped && !expanded;
+  const resume = collapsed ? links.find(link => link.doc.n === selected)
+    ?? links.findLast(link => link.draft || link.pending) : undefined;
+  const drafts = links.filter(link => link.draft).length;
+  const pending = links.filter(link => link.pending).length;
   return (
-    <div className="grid w-full min-w-0 gap-0.5" data-no-dive>
-      {docs.map((doc) => <Button key={doc.n} size="choice" variant="ghost" onClick={() => tools.open(doc.n)} data-learn-source={doc.n}>
-        <BookOpen aria-hidden /><Truncate className="min-w-0 flex-1">{learnTitle(doc)}</Truncate>
-        <span className="text-xs text-fg-muted">{learnStatus(doc, readDraft(store.load("draft", doc.n)))}</span>
-      </Button>)}
+    <div className="flex w-full min-w-0 flex-wrap gap-0.5" data-no-dive>
+      {grouped && <Button variant="ghost" size="choice" className="w-fit max-w-full"
+        aria-expanded={expanded} data-learn-sources
+        onClick={() => setExpanded(!expanded)}>
+        <ChevronRight aria-hidden className={expanded ? "rotate-90" : undefined} />
+        <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-fg-muted">
+          <span>{links.length} explanations</span>
+          {drafts > (resume?.draft && !resume.pending ? 1 : 0) && <span className="text-xs">{drafts} {drafts === 1 ? "draft" : "drafts"}</span>}
+          {pending > (resume?.pending ? 1 : 0) && <span className="text-xs">{pending} pending</span>}
+        </span>
+      </Button>}
+      {links.map(link => {
+        if (collapsed && link !== resume) return null;
+        const { doc, status } = link;
+        return <Button key={doc.n} size="choice" variant="ghost" aria-haspopup="dialog" data-learn-source={doc.n}
+          className={collapsed ? "min-w-0 flex-1 basis-picker" : undefined}
+          onClick={() => { select(doc.n); tools.open(doc.n); }}>
+          <BookOpen aria-hidden /><Truncate className={collapsed ? undefined : "flex-1"}>{learnTitle(doc)}</Truncate>
+          <span className="text-xs text-fg-muted">{status}</span>
+        </Button>;
+      })}
     </div>
   );
 }

@@ -83,6 +83,11 @@ export function Effects({ progress: p, effects, preview = false, inWork = false 
     const { path, commit, source } = effect;
     const current = p.review.files.some((f) => f.path === path);
     const task = source.kind === "assignment" ? work.get(source.id) : undefined;
+    const linked = effect.requests.filter(r => r.review === p.review.review.id).map(ref => {
+      const request = requests.get(requestKey(ref));
+      return { ref, request, outcome: request && requestOutcome(request) };
+    });
+    const shared = linked.length > 1 && linked.every(r => r.outcome === linked[0]?.outcome) ? linked[0]?.outcome : undefined;
     return (
       <article key={effect.id} className="grid min-w-0 gap-1 border-b border-border py-2 last:border-b-0" data-file-effect={effect.id}>
         <div className="flex min-w-0 flex-wrap items-center gap-1">
@@ -103,12 +108,12 @@ export function Effects({ progress: p, effects, preview = false, inWork = false 
           {commit && <p className="wrap-anywhere">Commit <code>{commit}</code></p>}
           <p>{effect.attempt !== null && "Attempt " + effect.attempt + " · "}<When at={effect.at} /></p>
         </details>
-        {effect.requests.filter((r) => r.review === p.review.review.id).map((r) => {
-          const request = requests.get(requestKey(r));
+        {shared && <p className="text-xs text-fg-muted">{linked.length} requests · {shared}</p>}
+        {linked.map(({ ref: r, request, outcome }) => {
           return <Button key={requestKey(r)} size="choice" variant="ghost" onClick={() => p.chain(r.chain, r.seq)} data-request-ref={r.chain + "." + r.seq}>
             <span className="min-w-0 flex-1 wrap-anywhere">
               <span className="line-clamp-2">{request?.text ?? "Open request"}</span>
-              <span className="block text-xs font-normal text-fg-muted">{commentLabel(r)}{request && " · " + requestOutcome(request)}</span>
+              <span className="block text-xs font-normal text-fg-muted">{commentLabel(r)}{!shared && outcome && " · " + outcome}</span>
             </span>
             <ArrowRight aria-hidden />
           </Button>;
@@ -214,7 +219,7 @@ const emptyJournal = {
   events: ["No events recorded yet.", "When work starts, you can follow each attempt here."],
 };
 
-export function JournalView({ progress: p, standalone }: { progress: Progress; standalone?: boolean }) {
+export function JournalView({ progress: p }: { progress: Progress }) {
   const { effects, error, loading } = p.journal;
   const requests = useMemo(() => requestHistory(p.review, effects), [p.review, effects]);
   const [section, choose] = useState<"requests" | "files" | "events">(requests.length ? "requests" : "files");
@@ -226,7 +231,7 @@ export function JournalView({ progress: p, standalone }: { progress: Progress; s
     (section === "files" ? !effects.length : !p.journal.events.length && !p.journal.older);
   return <section className="flex min-h-full min-w-0 flex-col gap-2 wrap-anywhere" data-journal>
     <div ref={header} className="flex flex-wrap items-center justify-between gap-2">
-      {standalone ? <nav aria-label="Review activity" data-activity-list>
+      <nav aria-label="Review activity" data-activity-list>
         <h3 className="text-lg font-semibold tracking-tight">
           <button className="flex items-center gap-2 rounded-sm hover:text-accent focus-visible:outline-2 focus-visible:outline-ring"
             data-open-journal aria-pressed="true" onClick={focusSection}
@@ -234,7 +239,7 @@ export function JournalView({ progress: p, standalone }: { progress: Progress; s
             <FileClock aria-hidden className="size-4 text-fg-muted" />Change journal
           </button>
         </h3>
-      </nav> : <h3 className="text-lg font-semibold tracking-tight">Change journal</h3>}
+      </nav>
       <Segmented aria-label="Change journal" fit="content" value={section} onValueChange={choose} itemData="journal-group"
         options={[{ value: "requests", label: "Requests" }, { value: "files", label: "Files" }, { value: "events", label: "Events" }]} />
     </div>

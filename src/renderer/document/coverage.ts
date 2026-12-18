@@ -1,6 +1,6 @@
 import { repeatedExamples } from "../../core/decisions/repeated";
 import { LIMITS } from "../../core/voice";
-import type { FileCoverage, FileView, ItemId, ItemView, ReviewView } from "../../core/types";
+import type { FileCoverage, FileView, ItemId, ItemView, ReviewView, WorkspaceMark } from "../../core/types";
 import type { FileRow } from "../sections";
 
 type RowSummary = {
@@ -67,9 +67,15 @@ function scopeLabel(kind: "code" | "explanation" | "unknown", changes: string, f
   return { kind, changes, files, detail, label: changes + (files ? " · " + files : "") };
 }
 
-function decisionScope(review: Pick<ReviewView, "items" | "files" | "git">, item: Pick<ItemView, "id" | "decisionToken">) {
+function decisionScope(review: Pick<ReviewView, "items" | "files" | "git">,
+  item: Pick<ItemView, "id" | "decisionToken"> & Partial<Pick<ItemView, "approval">>) {
   const listing = review.items.find(i => i.id === item.id);
-  if (review.git.kind !== "ok" || !item.decisionToken || listing?.decisionToken !== item.decisionToken) return scopeLabel("unknown", "Code scope unavailable");
+  // Item and list reads can finish in either order. An annotation supplies
+  // its own token, while a document also has a verdict to reconcile.
+  if (review.git.kind !== "ok" || !item.decisionToken || listing?.decisionToken !== item.decisionToken ||
+    (item.approval && listing.approval && item.approval.state !== listing.approval.state)) {
+    return scopeLabel("unknown", "Code scope unavailable");
+  }
   const linked = review.files.filter(f => f.items.includes(item.id));
   const counts = bindings(item.id, linked);
   if (!counts) return scopeLabel("unknown", "Code scope unavailable");
@@ -88,6 +94,19 @@ export function approvalScope(...args: Parameters<typeof decisionScope>) {
 /** The item may show code even when approval cannot credit any of it. */
 export function approvalLabel(...args: Parameters<typeof decisionScope>) {
   return decisionScope(...args) ?? scopeLabel("explanation", "Explanation only");
+}
+
+/** A local file write reaches the inspector before the next review read.
+ * Use its exact selection for the evidence badge too. This is a display
+ * projection only. The item's matched blocks still come from the review. */
+export function evidenceFiles(files: readonly FileView[], decisions: ReadonlyMap<string, Extract<WorkspaceMark, { kind: "file" }>>) {
+  return files.map(file => {
+    const { coverage, fingerprint } = file;
+    if (!coverage || !fingerprint || coverage.changed) return file;
+    const mark = decisions.get(file.path);
+    const approved = mark?.fingerprint === fingerprint && mark.value === "all";
+    return approved === coverage.approved ? file : { ...file, coverage: { ...coverage, approved } };
+  });
 }
 
 /** A preview of the server's bindings at the current comparison. Counts each

@@ -706,7 +706,7 @@ export function Viewer({
             </div>
             <div className="flex min-w-0 flex-wrap items-center gap-1">{tools}</div>
           </div>
-        ) : tools && <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-border px-2 py-1.5" data-file-layouts>{tools}</div>}
+        ) : tools && <div className="flex min-w-0 flex-wrap items-center gap-2 px-2 py-1" data-file-layouts>{tools}</div>}
       </div>
       {notices}
       <div ref={pane} className="min-h-0 flex-1 overflow-auto bg-canvas focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring" tabIndex={0} aria-label={path ?? "Screenshot"} data-viewer-body>

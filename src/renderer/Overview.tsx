@@ -16,7 +16,7 @@ import { plainProse, prStanding } from "../core/voice";
 import type { Api } from "./api";
 import { noPrDescription, tightenOffer } from "./chainPage";
 import { ReviewComments } from "./Chains";
-import { stateCounts, type ChainFilter } from "./commentsPage";
+import { chainCounts, stateCounts, type ChainFilter } from "./commentsPage";
 import { EditReview } from "./EditReview";
 import { ReviewIndex } from "./document/References";
 import { fileHasGaps } from "./tree";
@@ -36,7 +36,6 @@ import { pendingNow } from "./progress/session";
 import { providerName } from "./progress/labels";
 import type { ReviewMemory } from "./navigation/storage";
 import { ReadingContext } from "./readingState";
-import { NEXT_UNREVIEWED } from "./TopBar";
 import { ActivityButton } from "./SessionActivity";
 import { ClosedThreads, ThreadLine, type Act, type OpenBranchDiff } from "./Threads";
 import { sourceLink } from "./sourceLink";
@@ -310,8 +309,8 @@ export function Overview({
   );
   const empty = review.items.length === 0;
   const activity = review.privateRuntime && onActivity && (
-    <Button size={attention || empty ? "default" : "xs"} variant={empty && needsInput ? "accent" : attention || empty ? "outline" : "ghost"} onClick={onActivity} data-writer-activity>
-      <Activity aria-hidden className={attention && !empty ? "text-warning" : undefined} />
+    <Button size={attention || empty ? "default" : "xs"} variant={attention || (empty && needsInput) ? "accent" : empty ? "outline" : "ghost"} onClick={onActivity} data-writer-activity>
+      <Activity aria-hidden />
       {attention ? `Activity · ${attention} ${attention === 1 ? "needs" : "need"} attention` :
         empty ? "Open Activity" : waiting ? "Writing…" : "Activity"}
     </Button>
@@ -325,8 +324,15 @@ export function Overview({
       keepTighten.current = true;
     });
   const titles = new Map(review.items.map((i) => [i.id, plainProse(i.title)]));
-  const finish = review.privateRuntime && t.approved === t.total && onFinish;
-  const suggested = !finish && guided && path && first && titles.has(first) ? { id: first, why: path.why, title: titles.get(first) } : null;
+  const approved = t.approved === t.total;
+  const finish = review.privateRuntime && approved && onFinish;
+  const stale = review.items.find(item => item.approval.state === "stale");
+  const messages = chainCounts(review);
+  const discussion = messages.waiting ? "waiting" : messages.working ? "working" : messages.open ? "open" : null;
+  const outstanding = review.items.find(item => item.approval.state !== "approved");
+  const suggested = guided && !approved && !stale && (onNext || !discussion) && path && first && titles.has(first)
+    ? { id: first, why: path.why, title: titles.get(first) } : null;
+  const nextVariant = attention ? "outline" : "accent";
   const openBranch: OpenBranchDiff = (path, thread) =>
     onViewer(viewer?.kind === "diff" && viewer.thread === thread && viewer.path === path ? null : { kind: "diff", path, thread, item: null });
   const line = (th: ThreadView) => {
@@ -510,11 +516,12 @@ export function Overview({
               <CommentCounts review={review} onComments={onComments} />
             </>
           )}
+          {!settled && attention > 0 && suggested && <div>{activity}</div>}
           {!settled && (suggested ? (
             <div className="grid min-w-0 gap-1.5 wrap-anywhere">
               <h2 className="text-sm font-semibold">{startedReading ? "Next in the reading order" : "Suggested starting point"}</h2>
               <p className="max-w-sheet text-base/relaxed"><Prose text={suggested.why} /></p>
-              <Button variant="accent" size="choice" className="w-fit min-w-0 max-w-full justify-self-start"
+              <Button variant={nextVariant} size="choice" className="w-fit min-w-0 max-w-full justify-self-start"
                 onClick={() => onItem(suggested.id)} data-continue data-guide-start={suggested.id}>
                 <span className="min-w-0 wrap-anywhere">{suggested.title}</span>
                 <ArrowRight aria-hidden data-icon="inline-end" />
@@ -522,16 +529,30 @@ export function Overview({
             </div>
           ) : (
             <div className="flex flex-wrap items-center gap-2">
+              {attention > 0 && activity}
               {finish ? (
-                <Button variant="accent" onClick={finish} data-check-readiness>
+                <Button variant={nextVariant} onClick={finish} data-check-readiness>
                   {review.completedAt ? "View decision" : "Go to Finish"}<ArrowRight data-icon="inline-end" aria-hidden />
                 </Button>
+              ) : approved ? (
+                <span className="text-sm text-fg-muted" data-all-reviewed>All items approved.</span>
+              ) : stale ? (
+                <Button variant={nextVariant} size="choice" className="w-fit min-w-0 max-w-full" onClick={() => onItem(stale.id)} data-continue>
+                  <span className="line-clamp-2 min-w-0 wrap-anywhere">Recheck changed item · {titles.get(stale.id)}</span>
+                  <ArrowRight data-icon="inline-end" aria-hidden />
+                </Button>
               ) : onNext === null ? (
-                <span className="text-sm text-fg-muted" data-all-reviewed>
-                  {attention ? "The remaining items have open discussions." : NEXT_UNREVIEWED.none + "."}
-                </span>
+                <div className="flex flex-wrap items-center gap-2" data-all-reviewed>
+                  {discussion ? <Button variant={nextVariant} onClick={() => onComments(discussion)}>
+                    {discussion === "waiting" ? (messages.waiting === 1 ? "Review reply" : "Review replies") :
+                      discussion === "working" ? "View messages awaiting replies" : "View open comments"}
+                    <ArrowRight data-icon="inline-end" aria-hidden />
+                  </Button> : outstanding && <Button onClick={() => onItem(outstanding.id)}>
+                    Revisit item <ArrowRight data-icon="inline-end" aria-hidden />
+                  </Button>}
+                </div>
               ) : (
-                <Button variant="accent" onClick={onNext} data-continue>
+                <Button variant={nextVariant} onClick={onNext} data-continue>
                   {t.none < t.total ? "Continue reviewing" : "Start reviewing"}
                   <ArrowRight data-icon="inline-end" aria-hidden />
                 </Button>
@@ -541,14 +562,14 @@ export function Overview({
           {guided && (
             <>
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-fg-muted tabular-nums">
-                <span>{t.approved} of {t.total} approved</span>
+                <span>Items · {t.approved} of {t.total} approved</span>
                 {t.stale > 0 && <span className="text-warning">{t.stale} changed since approval</span>}
                 {!!review.files.length && review.files.every(f => f.coverage) && <span>{fileCount} of {review.files.length} {review.files.length === 1 ? "file" : "files"} approved</span>}
                 {gaps.length > 0 && <button type="button" onClick={onUncovered} data-show-uncovered data-banner="uncovered"
                   className="rounded-sm font-medium text-accent outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
                   {gaps.length} {gaps.length === 1 ? "file" : "files"} with evidence gaps
                 </button>}
-                {activity}
+                {!attention && activity}
               </div>
               {writerLine}
               {(review.chains.length > 0 || review.itemChains.length > 0) && <CommentCounts review={review} onComments={onComments} />}

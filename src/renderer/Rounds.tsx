@@ -1,3 +1,4 @@
+import { SharedQuestions } from "./feedback/SharedQuestions";
 import { Prose } from "./page";
 import { BatchPlan } from "./document/BatchPlan";
 import { ChevronDown, CircleAlert, Clock, History, ListChecks, RotateCw, Send, X, type LucideIcon } from "lucide-react";
@@ -8,7 +9,7 @@ import { Popover, PopoverContent, PopoverHeader, PopoverTrigger } from "@/compon
 import { BlockedHint, Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import { roundRetries } from "../core/machines";
-import type { ChainN, ItemId, ReviewView, RoundChain } from "../core/types";
+import type { ChainEntry, ChainN, ItemId, ReviewView, RoundChain } from "../core/types";
 import { retryBlocked, roundGroups, roundsLook, underwayLine, underwayRounds, underwayTitle, type RoundsLook } from "./chainPage";
 import { useBusy, useSay } from "./hooks";
 import { TONE_TEXT, type Tone } from "./status";
@@ -50,7 +51,15 @@ export function RetryButton({ name, blocked = null, retry, ...props }: { name: s
 
 /** The menu scrolls as a whole. Leave each pending request readable before
  * the user chooses to send, even when its item can no longer be opened. */
-function RoundRow({ row, onOpen, onTakeOut, outcome, requests = 1, pending = false }: { row: RoundChain & { seq?: number | null }; outcome?: string; requests?: number; pending?: boolean; onOpen: (() => void) | null; onTakeOut?: () => Promise<unknown> }) {
+function RoundRow({ row, onOpen, onTakeOut, outcome, requests = 1, pending = false, entries }: {
+  row: RoundChain & { seq?: number | null };
+  entries?: readonly ChainEntry[];
+  outcome?: string;
+  requests?: number;
+  pending?: boolean;
+  onOpen: (() => void) | null;
+  onTakeOut?: () => Promise<unknown>;
+}) {
   const [busy, run] = useBusy();
   const excerpt = <span className={pending ? "min-w-0 font-normal whitespace-pre-wrap wrap-anywhere" : "line-clamp-2 min-w-0 wrap-anywhere"} data-round-words><Prose text={row.words} /></span>;
   const identity = row.seq != null ? commentLabel({ chain: row.chain, seq: row.seq }) : undefined;
@@ -60,7 +69,7 @@ function RoundRow({ row, onOpen, onTakeOut, outcome, requests = 1, pending = fal
   </span> : excerpt;
   const withdraw = requests > 1 ? "Take all " + requests + " pending requests in this conversation out of the round" : undefined;
   return (
-    <li className={pending ? "flex min-w-0 items-start gap-1" : "flex min-w-0 items-center gap-1"} data-round-row={row.chain} data-chain-state={row.state}>
+    <li className={pending ? "flex min-w-0 flex-wrap items-start gap-1" : "flex min-w-0 items-center gap-1"} data-round-row={row.chain} data-chain-state={row.state}>
       {onOpen === null ? (
         <span className="flex min-w-0 flex-1 px-2 py-1 text-fg-muted">
           {words}
@@ -77,6 +86,9 @@ function RoundRow({ row, onOpen, onTakeOut, outcome, requests = 1, pending = fal
           </Button>
         </Hint>
       )}
+      {entries && row.seq != null && <div className="min-w-0 basis-full px-2 pb-1 empty:hidden">
+        <SharedQuestions entries={entries} before={row.seq} />
+      </div>}
     </li>
   );
 }
@@ -95,12 +107,14 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
   const [say, live] = useSay("data-rounds-live");
   const { rounds } = review;
   const settled = review.review.settledAt !== null;
-  const pending = review.privateRuntime ? pendingEntries(review) : rounds.open;
+  const pending: readonly (RoundChain & { seq?: number | null })[] = review.privateRuntime ? pendingEntries(review) : rounds.open;
   const requests = pending.length;
   const activity = review.privateRuntime && onActivity ? (target?: Target) => {
     setOpen(false);
     onActivity(target);
   } : undefined;
+  const logs = review.privateRuntime && review.ownership !== "peer" && open
+    ? new Map([...review.chains, ...review.itemChains].map(chain => [chain.n, chain.entries])) : undefined;
   const counts = new Map<ChainN, number>();
   for (const row of pending) counts.set(row.chain, (counts.get(row.chain) ?? 0) + 1);
   const labelRow = (row: RoundChain) => review.privateRuntime ? { ...row, words: progressLabel(review, row.words) } : row;
@@ -212,7 +226,8 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
                 {group.chains.map((row, index) => {
                   const count = counts.get(row.chain) ?? 1;
                   const last = group.chains[index + 1]?.chain !== row.chain;
-                  return <RoundRow key={row.chain + "/" + index} requests={count} row={row} pending
+                  return <RoundRow key={row.chain + "/" + (row.seq ?? index)} requests={count} row={row} pending
+                    entries={logs?.get(row.chain)}
                     onOpen={opener(row)} onTakeOut={settled || !last ? undefined : () => act({ kind: "withdraw_chain", chain: row.chain })} />;
                 })}
               </ul>

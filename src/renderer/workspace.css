@@ -32,6 +32,58 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Keep the citation identifiable as the guide gives way to the source.
+   Only its tint changes. Text, scroll anchors and hit areas settle together. */
+[data-item-page] [data-excerpt-location] {
+  scroll-margin-block: var(--spacing-4);
+  &[data-source-origin] {
+    background-color: var(--selected);
+    text-decoration: underline;
+    text-underline-offset: var(--spacing-1);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    transition: background-color 150ms ease-out;
+  }
+}
+
+/* Below a full row of labels plus both decisions, keep the reading tools
+   together above a fixed pair of tracks. Park, approval and checkpoint
+   text can change independently without shifting the adjacent controls. */
+[data-verdict-bar] [data-verdict-controls] [data-next] {
+  /* Two lines of checkpoint text fit within the item and scope height. */
+  padding-block: var(--spacing-0\.5);
+}
+@container verdict (17rem < width <= calc(32rem + 76px)) {
+  [data-verdict-bar] [data-verdict-column] [data-verdict-controls] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
+    gap: var(--spacing-1);
+    & [data-reading-actions] {
+      display: grid;
+      grid-template-columns: auto repeat(3, 1fr) 1.35fr;
+      max-width: none;
+    }
+    & [data-reading-action] > span { display: inline; }
+    & [data-reading-action] svg { display: block; }
+    & [data-verdict-decisions] {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) min(34%, 10rem);
+    }
+    & :is([data-verdict-blocked], [data-approved], [data-approve], [data-next]) {
+      min-width: 0;
+      width: 100%;
+    }
+    & [data-next] svg { display: block; }
+  }
+}
+@container verdict (17rem < width < 23rem) {
+  [data-verdict-bar] [data-verdict-column] [data-verdict-controls] {
+    & [data-reading-action] svg, & [data-next] svg { display: none; }
+    & [data-verdict-item] { white-space: normal; }
+  }
+}
+
 ::highlight(writing) {
   background-color: var(--selected);
   text-decoration: underline var(--accent);

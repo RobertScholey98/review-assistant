@@ -12,11 +12,11 @@
 /* Fit the space left by the resizable guide and the native window controls. */
 [data-topbar] { container: review-bar / inline-size; }
 [data-breadcrumb] { container: breadcrumb / inline-size; position: relative; height: 2.125rem; }
-/* Keep the same two landmarks when the guide closes or a tool opens.
-   The switcher has its own column, clear of both lines at large sizes. */
+/* The switcher stays beside the review name as item titles change length.
+   The current location has the entire second line, including at Large. */
 [data-breadcrumb][data-has-page] {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, max-content) max-content minmax(0, 1fr);
   grid-template-rows: auto auto;
   align-content: center;
   row-gap: 0;
@@ -29,8 +29,8 @@
   line-height: var(--text-xs--line-height);
   font-weight: var(--font-weight-normal);
 }
-[data-breadcrumb][data-has-page] [data-review-switcher] { grid-column: 2; grid-row: 1 / 3; }
-[data-breadcrumb][data-has-page] span[aria-current=page] { grid-column: 1; justify-self: start; max-width: 100%; }
+[data-breadcrumb][data-has-page] [data-review-switcher] { grid-column: 2; grid-row: 1; }
+[data-breadcrumb][data-has-page] span[aria-current=page] { grid-column: 1 / -1; justify-self: start; max-width: 100%; }
 [data-breadcrumb]:not([data-has-page]) [data-review-title] { max-width: calc(100% - 36px); }
 /* Keep the location separate from the comparison, even at maximum truncation. */
 [data-breadcrumb] { margin-inline-end: var(--spacing-3); }
@@ -78,25 +78,25 @@
 }
 @container review-bar (max-width: 76rem) {
   [data-header-actions] [data-progress] { display: none; }
-  [data-work-panels] [data-status-open] span { display: none; }
-  [data-work-panels] [data-status-open] { width: var(--spacing-7); }
   [data-send-detail] { display: none; }
 }
-@container review-bar (max-width: 60rem) {
+@container review-bar (max-width: 62rem) {
+  [data-work-panels] [data-status-open] span { display: none; }
+  [data-work-panels] [data-status-open] { width: var(--spacing-7); }
   [data-header-actions] button {
     padding-inline: var(--spacing-1\.5);
     gap: var(--spacing-1);
     font-size: var(--text-xs);
   }
-  [data-next-unreviewed] span span { display: none; }
-  [data-next-unreviewed] > span::first-letter { text-transform: uppercase; }
-  [data-work-panels] [data-activity-open] span { display: none; }
-  [data-work-panels] [data-activity-open] { width: var(--spacing-7); }
 }
 @container review-bar (max-width: 48rem) {
   [data-next-unreviewed] > span { display: none; }
   [data-header-actions] [data-next-unreviewed] { width: var(--spacing-7); }
   [data-send-changes] > svg { display: none; }
+}
+@container review-bar (max-width: 40rem) {
+  [data-work-panels] [data-activity-open] span { display: none; }
+  [data-work-panels] [data-activity-open] { width: var(--spacing-7); }
 }
 @container review-bar (max-width: 37rem) {
   [data-window-start] [data-mark], [data-page-back] > span { display: none; }
@@ -230,10 +230,14 @@
   gap: var(--spacing-0\.5);
   padding-inline: 1px;
 }
+[data-guide-track] > [aria-hidden]:not(.guide-grid) {
+  gap: 1px;
+  padding-inline: var(--spacing-0\.5);
+}
 [data-guide-progress] [data-guide-band] {
   display: grid;
   gap: 0;
-  background: color-mix(in oklab, var(--fg-muted) 21%, var(--app));
+  background: color-mix(in oklab, var(--fg-muted) 44%, var(--app));
   border-radius: var(--spacing-0\.5);
   overflow: hidden;
   grid-auto-flow: column;
@@ -250,7 +254,7 @@
 }
 [data-guide-track] { min-height: var(--spacing-6); cursor: pointer; }
 [data-guide-track]:is(:hover, [aria-expanded=true]) { background: var(--hover); }
-[data-guide-track]:focus-visible { outline-offset: 1px; }
+[data-guide-progress] [data-guide-track]:focus-visible { outline-offset: 1px; }
 [data-guide-detail] > [data-progress-list] {
   max-height: min(52vh, 26rem);
   scroll-padding-block: 3.5rem var(--spacing-2);
@@ -282,7 +286,10 @@
   [data-sidebar-panel=review] :is([data-chapter-label], [data-path-group-label]) { padding-inline: var(--spacing-1); }
 }
 [data-sidebar-panel=review] [data-current-group] [data-group-title] { font-weight: var(--font-weight-semibold); }
-[data-sidebar-panel=review] [data-item-row][aria-current] [data-item-row-title] { -webkit-line-clamp: 3; }
+[data-sidebar-panel=review] [data-item-row][aria-current] [data-item-row-title] {
+  font-weight: var(--font-weight-semibold);
+  -webkit-line-clamp: 3;
+}
 
 /* Hold the frame still between pages. The longer pages scroll independently. */
 [data-settings] {

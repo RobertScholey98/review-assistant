@@ -43,6 +43,11 @@ export type SidebarTab = "items" | "files";
 const TREE_FILTERS: Record<TreeFilter, string> = { all: "All files", open: "Not yet approved", uncovered: "Evidence gaps" };
 const NO_READING_ORDER = "This review has no reading order yet";
 
+function titleFits(row: HTMLElement) {
+  const title = row.querySelector<HTMLElement>("[data-item-row-title]");
+  return !!title && title.scrollHeight <= title.clientHeight && title.scrollWidth <= title.clientWidth;
+}
+
 /** What a shut group says of the threads inside it: one that couldn't start, else that one is open. */
 const THREAD_STATUSES: readonly ItemStatus[] = ["failed", "thread"];
 const groupThreads = (items: readonly ItemListing[]): ItemStatus | null => THREAD_STATUSES.find((s) => items.some((i) => i.status === s)) ?? null;
@@ -506,22 +511,24 @@ export function ReviewPanel({
                                 {replies.has(item.id) && <ReplyMark />}
                               </span>
                             );
-                            const state = [
-                              ready && (read.has(item.id) ? "Seen" : "Unseen"),
+                            const details = [
                               item.status !== "none" && item.status !== "stale" && item.status !== "behind" && STATUS_LABEL[item.status],
                               parked.has(item.id) && "Parked",
                               replies.has(item.id) && "Reply waiting",
                               caution ?? (item.status === "behind" && STATUS_LABEL.behind),
-                            ].filter(Boolean).join(" · ");
+                            ].filter(Boolean);
+                            const seen = ready && (read.has(item.id) ? "Seen" : "Unseen");
+                            const state = [seen, ...details].filter(Boolean).join(" · ");
                             return (
                               <SidebarMenuSubItem key={item.id}>
-                                <Hint label={<span data-scope-hint>{title}{state && <span className="block font-medium">{state}</span>}</span>} side="right">
+                                <Hint label={<span data-scope-hint>{title}{state && <span className="block font-medium">{state}</span>}</span>} side="right"
+                                  hoverOnly={!identity && !details.length && titleFits}>
                                   <SidebarMenuSubButton
                                     render={<button type="button" />}
                                     size="tall"
                                     isActive={item.id === activeItem}
                                     aria-current={item.id === activeItem ? "true" : undefined}
-                                    className="w-full"
+                                    className="w-full focus-visible:ring-inset"
                                     onClick={() => onItem(item.id)}
                                     data-item-row={item.id}
                                     data-status={item.status}

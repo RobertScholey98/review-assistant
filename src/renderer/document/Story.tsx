@@ -61,7 +61,7 @@ function Proposal({ host, label, words, about }: {host: Host; label:string; word
       <Button variant="outline" size="xs" data-propose={label} aria-haspopup="dialog" aria-describedby={hint} onClick={() => {
         fail(""); select("change"); set({text:words,seen:seenIn(host.review),revision:host.item.revision.n});
       }}>{label}</Button>
-      <span id={hint} className={label === "Apply fix" ? "text-sm text-fg-muted" : "sr-only"}>Opens a draft comment</span>
+      <span id={hint} className={label === "Apply fix" ? "text-sm text-fg-muted" : "sr-only"}>Opens an editable draft comment</span>
     </div>
     {draft && <Dialog open onOpenChange={open => {if (!open && !busy) set(undefined);}}>
       <DialogContent size="form" initialFocus={editor} data-no-dive data-proposal>

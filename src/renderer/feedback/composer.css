@@ -8,7 +8,6 @@
 /* Keep the same inset for the reply target in either delivery mode. */
 [data-comments-replying] {
   border-bottom: 1px solid var(--border);
-  padding-inline: var(--spacing-1);
   padding-bottom: var(--spacing-1);
 }
 
@@ -43,4 +42,20 @@
    inline code chips, independent of the surrounding chapter's prose scale. */
 [data-comments] :is([data-comments-list], [data-comments-new]) [data-slot="code"] {
   font-size: var(--text-xs);
+}
+
+/* In the narrow margin both rows use the available width. Keep the primary
+   action in the same place as the route changes. */
+[data-chain-margin] [data-private-comment] [data-composer-actions] {
+  & > div { width: 100%; }
+  & [data-slot="segmented"] {
+    width: 100%;
+    & [data-comment-access] { flex: 1 0 auto; padding-inline: var(--spacing-1); }
+  }
+  & :is([data-send-now], [data-add-pending]) { flex-grow: 1; }
+}
+
+[data-chain-margin] [data-chain-log]:has([data-reply-impact]) {
+  gap: var(--spacing-2);
+  & [data-chain-head] { column-gap: var(--spacing-1\.5); }
 }

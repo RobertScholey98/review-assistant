@@ -54,20 +54,21 @@ export function ChapterCheckpoint({ review, current, next, onItem, onQuestion = 
   const decision = !first && !review.review.settledAt && !review.completedAt ? checkpointDecision(current, review.items) : undefined;
   const questions = decision?.reviewCheck?.questions ?? [];
   const chapter = next?.kind === "chapter" ? review.chapters.find(c => c.n === next.n) : null;
-  const heading = useRef<HTMLElement>(null);
+  const progress = useRef<HTMLParagraphElement>(null);
   useLayoutEffect(() => {
-    const pane = heading.current?.closest("[data-page-scroll]");
+    const pane = progress.current?.closest("[data-page-scroll]");
     if (pane) pane.scrollTop = 0;
-    heading.current?.focus({ preventScroll: true });
+    progress.current?.focus({ preventScroll: true });
   }, [current.key]);
   const flagged = new Set(review.guide?.attentionItems);
   const hasFlag = current.items.some(row => flagged.has(row.id));
-  const cautions = new Set(current.items.filter(item => flagged.has(item.id) || item.reviewCheck ||
-    item.freshness === "behind" || item.approval.state === "stale" || item.status === "failed" || item.dive).map(item => item.id));
-  const row = (item: ContentsGroup["items"][number]) => (
-    <Button key={item.id} size="choice" variant="ghost" onClick={() => onItem(item.id)} data-checkpoint-item={item.id}>
+  type Item = ContentsGroup["items"][number];
+  const caution = (item: Item) => flagged.has(item.id) || item.reviewCheck ||
+    item.freshness === "behind" || item.approval.state === "stale" || item.status === "failed" || item.dive;
+  const itemLabel = (item: Item) => (
+    <>
       <span className="min-w-0 flex-1 text-left wrap-anywhere">
-        {cautions.has(item.id) && <span className="flex items-center gap-1 text-xs font-medium text-warning" data-checkpoint-caution>
+        {caution(item) && <span className="flex items-center gap-1 text-xs font-medium text-warning" data-checkpoint-caution>
           <TriangleAlert aria-hidden className="size-3.5" />
           {item.approval.state === "stale" ? "Changed since approval" : item.freshness === "behind" ? "Earlier revision" :
             item.reviewCheck?.questions.length ? "Open question" : item.dive === "asking" ? "Needs your reply" :
@@ -75,20 +76,34 @@ export function ChapterCheckpoint({ review, current, next, onItem, onQuestion = 
         </span>}
         {plainProse(item.title)}
       </span>
-      <span className="text-xs text-fg-muted">
+      <span className="text-xs font-medium text-fg-muted">
         {parked.has(item.id) ? "Parked" : item.approval.state === "approved" ? "Approved" :
           item.approval.state === "stale" ? "Changed" : ready && !read.has(item.id) ? "Unread" : "Read"}
       </span>
+    </>
+  );
+  const row = (item: Item) => (
+    <Button key={item.id} size="choice" variant="ghost" onClick={() => onItem(item.id)} data-checkpoint-item={item.id}>
+      {itemLabel(item)}
     </Button>
   );
-  const long = current.items.length > 8;
-  const rest = long ? current.items.filter(item => !cautions.has(item.id)) : [];
+  // Keep the item link distinct from the jump to its question. A final
+  // decision can also point back to an item outside this chapter.
+  const local = decision && ids.has(decision.id);
+  const fold = current.items.length > 8 || !!decision;
+  const priority: Item[] = [];
+  const rest: Item[] = [];
+  for (const item of current.items) {
+    if (item.id === decision?.id) continue;
+    if (caution(item) || (fold && parked.has(item.id))) priority.push(item);
+    else rest.push(item);
+  }
   return (
-    <article ref={heading} tabIndex={-1} aria-label="Reading checkpoint" className="mx-auto grid w-full max-w-sheet min-w-0 gap-6 px-4 py-6 wrap-anywhere" data-review-status data-chapter-checkpoint>
+    <article aria-label="Reading checkpoint" className="mx-auto grid w-full max-w-sheet min-w-0 gap-5 px-4 py-6 wrap-anywhere" data-review-status data-chapter-checkpoint>
       <div className="grid gap-2">
-        <p className="text-sm font-medium text-fg-muted">Reading checkpoint</p>
         <PageHeader heading={<Prose text={current.title} />} />
-        <p className="text-sm text-fg-muted tabular-nums">{approved} of {current.items.length} approved
+        <p ref={progress} tabIndex={-1} className="w-fit rounded-sm text-sm text-fg-muted tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+          Reading checkpoint · {approved} of {current.items.length} approved
           {ready && <> · {current.items.filter(i => !read.has(i.id)).length} unread · {current.items.filter(i => parked.has(i.id)).length} parked</>}
         </p>
       </div>
@@ -96,7 +111,36 @@ export function ChapterCheckpoint({ review, current, next, onItem, onQuestion = 
         <span className="font-medium text-warning">Worth checking · </span>
         <Prose text={review.guide.attention} />
       </p>}
-      {long && !!cautions.size && <div className="grid gap-1">{current.items.filter(item => cautions.has(item.id)).map(row)}</div>}
+      {first && !!priority.length && <div className="grid gap-1">{priority.map(row)}</div>}
+      <div className="grid gap-3">
+        {next && first && <>
+          <p className="text-xs font-medium text-fg-muted">Up next · {next.items.length} {next.items.length === 1 ? "item" : "items"}</p>
+          <h2 className="text-lg font-semibold">{plainProse(next.title)}</h2>
+          {chapter?.blurb && <p className="text-base/relaxed"><Prose text={chapter.blurb} /></p>}
+        </>}
+        {decision ? <h2 className="flex items-center gap-2 text-lg font-semibold wrap-anywhere">
+          {questions.length === 1 ? plainProse(questions[0]!) :
+            questions.length ? questions.length + " questions to review" : itemLabel(decision)}
+        </h2> : !first && !review.review.settledAt && <p className="text-sm text-fg-muted">
+          {review.completedAt ? "Finish rechecks the current changes before showing your saved decision."
+            : "Finish checks for outstanding work. You choose when to save a decision."}
+        </p>}
+        <div className="flex flex-wrap gap-2">
+          {decision && <Button variant="accent" data-checkpoint-decision={decision.id}
+            data-checkpoint-item={!questions.length && local ? decision.id : undefined}
+            aria-description={plainProse(decision.title)} onClick={() => (questions.length ? onQuestion : onItem)(decision.id)}>
+            {questions.length ? questions.length === 1 ? "Review question" : "Review questions"
+              : decision.approval.state === "stale" ? "Revisit changes" : "Review unapproved item"}
+            <ArrowRight aria-hidden />
+          </Button>}
+          {first ? <Button variant="accent" onClick={() => onItem(first.id)}>{chapter ? "Begin chapter" : "Continue"} <ArrowRight aria-hidden /></Button>
+            : !review.review.settledAt && <Button variant={decision ? "outline" : "accent"} onClick={onFinish}>
+              {review.completedAt ? "View decision" : "Go to Finish"} {!decision && <ArrowRight aria-hidden />}
+            </Button>}
+          <Button variant="ghost" onClick={onOverview}>Overview</Button>
+        </div>
+        {decision && questions.length > 0 && row(decision)}
+      </div>
       {threads.length > 0 && <section className="grid gap-1">
         <h2 className="font-semibold">Open conversations</h2>
         {threads.map(c => {
@@ -111,35 +155,15 @@ export function ChapterCheckpoint({ review, current, next, onItem, onQuestion = 
           </Button>;
         })}
       </section>}
-      {long ? !!rest.length && <details><summary className="cursor-pointer text-sm font-medium">Revisit an item · {rest.length}</summary>
-        <div className="grid gap-1 pt-2">{rest.map(row)}</div></details> : <div className="grid gap-1">{current.items.map(row)}</div>}
-      <footer className="grid gap-3 border-t border-border pt-4">
-        {next && first && <>
-          <p className="text-xs font-medium text-fg-muted">Up next · {next.items.length} {next.items.length === 1 ? "item" : "items"}</p>
-          <h2 className="text-lg font-semibold">{plainProse(next.title)}</h2>
-          {chapter?.blurb && <p className="text-base/relaxed"><Prose text={chapter.blurb} /></p>}
-        </>}
-        {decision && questions.length ? <p className="text-base font-medium wrap-anywhere">
-          {questions.length === 1 ? plainProse(questions[0]!) : questions.length + " questions · " + plainProse(decision.title)}
-        </p>
-          : !first && !review.review.settledAt && <p className="text-sm text-fg-muted">
-          {review.completedAt ? "Finish rechecks the current changes before showing your saved decision."
-            : "Finish checks for outstanding work. You choose when to save a decision."}
-        </p>}
-        <div className="flex flex-wrap gap-2">
-          {decision && <Button variant="accent" data-checkpoint-decision={decision.id}
-            aria-description={plainProse(decision.title)} onClick={() => (questions.length ? onQuestion : onItem)(decision.id)}>
-            {questions.length ? questions.length === 1 ? "Review question" : "Review questions"
-              : decision.approval.state === "stale" ? "Revisit changes" : "Review unapproved item"}
-            <ArrowRight aria-hidden />
-          </Button>}
-          {first ? <Button variant="accent" onClick={() => onItem(first.id)}>{chapter ? "Begin chapter" : "Continue"} <ArrowRight aria-hidden /></Button>
-            : !review.review.settledAt && <Button variant={decision ? "outline" : "accent"} onClick={onFinish}>
-              {review.completedAt ? "View decision" : "Go to Finish"} {!decision && <ArrowRight aria-hidden />}
-            </Button>}
-          <Button variant="ghost" onClick={onOverview}>Overview</Button>
-        </div>
-      </footer>
+      {((!first && priority.length > 0) || rest.length > 0) && <section className="grid gap-1 border-t border-border pt-3">
+        {!first && priority.map(row)}
+        {fold && rest.length > 0 ? <details>
+          <summary className="min-h-7 cursor-pointer py-1 text-sm font-medium text-fg-muted hover:text-fg">
+            Revisit {rest.length} {priority.length || local ? "other " : ""}{rest.length === 1 ? "item" : "items"}
+          </summary>
+          <div className="grid gap-1 pt-2">{rest.map(row)}</div>
+        </details> : rest.map(row)}
+      </section>}
     </article>
   );
 }

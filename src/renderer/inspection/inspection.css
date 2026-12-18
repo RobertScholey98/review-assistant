@@ -107,13 +107,13 @@
   }
 }
 @container (max-width: 38rem) {
-  [data-viewer="diff"] [data-viewer-title] {
+  [data-viewer="diff"] [data-viewer-title]:has([data-viewer-tabs]) {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-rows: var(--spacing-10) auto;
     row-gap: 0;
   }
-  [data-viewer="diff"] [data-viewer-context] {
+  [data-viewer="diff"] [data-viewer-title]:has([data-viewer-tabs]) [data-viewer-context] {
     grid-row: 2;
     grid-column: 1 / -1;
     min-height: var(--spacing-8);
@@ -121,6 +121,18 @@
   }
   [data-file-layouts] { gap: var(--spacing-1); }
   [data-file-tools] [data-file-history] [data-tool-caption], [data-wrap-unit] { display: none; }
+}
+@container viewer-head (max-width: 28rem) {
+  [data-viewer="diff"] [data-viewer-title]:not(:has([data-viewer-tabs])) {
+    flex-wrap: wrap;
+    row-gap: 0;
+    & [data-viewer-context] {
+      order: 1;
+      flex-basis: 100%;
+      min-height: var(--spacing-8);
+      padding: 0 var(--spacing-1) var(--spacing-1);
+    }
+  }
 }
 @container (max-width: 33rem) {
   [data-file-layouts] [data-open-source] span, [data-return-layout] { display: none; }
@@ -239,13 +251,17 @@
 }
 
 /* The location remains visible alongside the addition or deletion tint. */
-[data-inspection="file"] [data-row] > [data-no-dive]:has(+ [data-diff-line][aria-current="location"]),
-[data-source-line][aria-current="location"] > [aria-hidden] {
-  color: var(--accent);
-  font-weight: var(--font-weight-semibold);
+[data-inspection="file"] [data-diff-line][aria-current="location"],
+[data-source-line][aria-current="location"] > [data-new] {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
 }
-[data-source-line][aria-current="location"] {
-  background-color: var(--hover);
+[data-inspection="file"] [data-row] > [data-no-dive]:has(+ [aria-current="location"]) > :first-child,
+[data-source-line][aria-current="location"] > [aria-hidden] {
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-weight: var(--font-weight-semibold);
+  align-self: flex-start;
 }
 [data-source-line] mark {
   box-shadow: inset 0 -2px var(--accent);
@@ -348,11 +364,24 @@ body [data-history-docked] {
   width: var(--review-track);
   border-radius: 0;
 }
-body [data-history-margin] { inset: 0 auto 0 0; }
+/* A reply occupies its own reading column above the commit list. Keep
+   the outer edge still, including during the shared sheet entrance. */
+body [data-history-margin] {
+  --history-height: 100svh;
+  inset: 0;
+  width: 100%;
+  translate: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+body .overlay-surface.review-sheet[data-history-margin][data-open][data-slot="dialog-content"] { animation: none; }
+[data-history-margin] [data-history-sidebar] { width: clamp(17rem, 25%, 23rem); }
+[data-history-margin][data-history-wide] [data-history-sidebar] { display: none; }
+[data-history-reply] { max-height: 50%; grid-template-columns: minmax(0, 1fr); }
 :root[data-traffic-lights]:not([data-fullscreen]) [data-history-margin] > [data-slot="dialog-header"] {
   padding-left: 90px;
 }
-body [data-history-wide] {
+body [data-history-wide]:not([data-history-margin]) {
   --history-height: calc(100svh - 48px);
   width: calc(100vw - 48px);
   inset: 24px;

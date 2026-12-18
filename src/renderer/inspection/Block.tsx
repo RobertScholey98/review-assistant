@@ -5,10 +5,10 @@ import { Hint } from "@/components/ui/tooltip";
 import type { ItemId } from "../../core/types";
 import { plainProse } from "../../core/voice";
 import { Prose } from "../page";
-import type { Annotation } from "./model";
+import type { Annotation, linkedDecision } from "./model";
 
 export type ItemActions = {
-  describeItem?: (link: Annotation) => { number?: number; scope: string };
+  describeItem?: (link: Annotation) => ReturnType<typeof linkedDecision>;
   onItem?: (item: ItemId) => void;
   /** The parent validates this specific item revision and refreshes both review and reading state. */
   onApproveItem?: (item: ItemId, decisionToken: string) => Promise<unknown>;
@@ -72,27 +72,32 @@ export function Block({
       </div>
       {expanded && links.map((link, i) => {
         const identity = describeItem?.(link);
+        // Tokenless links show the guide's current verdict while the diff reloads.
+        // A token from an older comparison must not advertise its old approval.
+        const staleVerdict = link.approved && link.decisionToken && identity?.unavailable;
         const item = identity?.number ? "Item " + identity.number : "Item";
         const title = plainProse(link.title);
+        const heading = <>{identity?.number && <span className="font-medium text-fg-muted">{item} · </span>}<Prose text={link.title} /></>;
         return (
-          <section key={`${link.item}:${i}`} className="mx-1 grid gap-1 border-t border-border py-2 text-sm wrap-anywhere text-fg" data-block-item={link.item}>
+          <section key={`${link.item}:${i}`} className="mx-1 grid gap-0.5 border-t border-border py-1.5 text-sm wrap-anywhere text-fg" data-block-item={link.item}>
             <h3 className="font-semibold">
-              {identity?.number && <span className="font-medium text-fg-muted">{item} · </span>}
-              <Prose text={link.title} />
+              {onItem ? <button type="button" className="rounded-sm text-left wrap-anywhere hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+                aria-label={`Open ${item.toLowerCase()} · ${title}`} onClick={() => onItem(link.item)}>
+                {heading} <ArrowUpRight className="inline size-3.5 text-fg-muted" aria-hidden />
+              </button> : heading}
             </h3>
             {i > 0 && link.caption && <p data-block-purpose><Prose text={link.caption} /></p>}
-            {link.summary && <p className="leading-relaxed text-fg-muted"><Prose text={link.summary} /></p>}
+            {link.summary && <p className="text-fg-muted"><Prose text={link.summary} /></p>}
             {link.historical && <p className="text-xs text-warning">This item covered an earlier version. Check the current change separately.</p>}
             {!link.historical && link.partial && <p className="text-xs text-warning">The excerpt covers part of this change. Review the block separately.</p>}
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              {onItem && <Button variant="ghost" size="xs" aria-label={`Open ${item.toLowerCase()} · ${title}`} onClick={() => onItem(link.item)}>Open item <ArrowUpRight aria-hidden /></Button>}
-              <span className="ml-auto text-xs text-fg-muted" data-item-scope>
+              <span className="mr-auto text-xs text-fg-muted" data-item-scope>
                 {!link.historical && link.decisionToken && identity?.scope}
               </span>
-              {link.historical ? null : link.approved ? (
+              {link.historical || staleVerdict ? null : link.approved ? (
                 <span className="flex items-center gap-1 text-xs text-success"><Check className="size-3.5" aria-hidden />{item} approved</span>
               ) : onApproveItem && link.decisionToken && (
-                <Button size="xs" disabled={busy} data-approve-item={link.item}
+                <Button size="xs" disabled={busy || !identity || identity.unavailable} data-approve-item={link.item}
                   aria-label={`Approve ${item.toLowerCase()} · ${title}`} aria-description={identity?.scope}
                   onClick={() => void onApproveItem(link.item, link.decisionToken)}>
                   <Check aria-hidden />Approve {item.toLowerCase()}

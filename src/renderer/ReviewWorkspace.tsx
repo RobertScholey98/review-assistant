@@ -17,6 +17,7 @@ import { commentOnWhole } from "./Chains";
 import { CommentsPage } from "./Comments";
 import type { ChainFilter } from "./commentsPage";
 import { DecisionCheck, useDecisionCheck } from "./DecisionCheck";
+import { approvalLabel } from "./document/coverage";
 import type { DiveHandle } from "./Dives";
 import { clampWidth, usePaneWidth, type PaneLimits } from "./hooks/use-pane-width";
 import { ItemPage } from "./ItemPage";
@@ -60,6 +61,17 @@ const CHECK_MS = 15_000;
 const VIEWER: PaneLimits = { fallback: 640, min: 360, max: 1600 };
 /** The least the page keeps beside the panel, so an item is still readable with a diff open. */
 const PAGE_MIN = 400;
+
+type Display = { item: ItemView | null; view: ReviewView | null; ready: boolean };
+
+/** An annotation can refer to a different item from the reading pane.
+ * Neither surface may borrow a newer token from the listing. */
+function canDecide(display: Display | null, source: "document" | "annotation", id: ItemId, expected?: string) {
+  if (!expected || !display?.view || display.view.review.settledAt !== null) return false;
+  return source === "document"
+    ? display.ready && display.item?.id === id && display.item.decisionToken === expected
+    : approvalLabel(display.view, { id, decisionToken: expected }).kind !== "unknown";
+}
 
 /** A page of the review. The Comments page keeps the chain it last opened, whose row takes the focus when Back returns to it. */
 export type Page = { readonly kind: "overview" } | { readonly kind: "item"; readonly item: ItemId; readonly checkpoint?: true } | { readonly kind: "comments"; readonly filter: ChainFilter; readonly at?: ChainN };
@@ -266,7 +278,10 @@ export function ReviewWorkspace({
     sizes.observe(el);
     return () => sizes.disconnect();
   }, [guideOpen, sheet]);
-  const sizing = { ...VIEWER, fallback: clampWidth(room * 0.55, VIEWER) };
+  // Keep the sheet (720px plus its two insets) at reading width when
+  // there's room for both. A dragged width always wins over this default.
+  const fallback = Math.min(room * 0.55, Math.max(560, room - 768));
+  const sizing = { ...VIEWER, fallback: clampWidth(fallback, VIEWER) };
   const [viewerWidth, setViewerWidth] = usePaneWidth(prefs.panes.viewer, sizing, (viewerWidth) => memory.patch({ viewerWidth }));
   const limits = useMemo<PaneLimits>(() => ({ ...sizing, max: Math.max(VIEWER.min, room - PAGE_MIN) }), [room]);
   const stacked = maximised || room > 0 && room < PAGE_MIN + VIEWER.min;
@@ -292,10 +307,18 @@ export function ReviewWorkspace({
     rememberPassage();
     visitPage(page, replace, heldTop);
   }, [rememberPassage, visitPage, heldTop]);
+  const citationRequest = useRef<number | undefined>(undefined);
   const showView = useCallback((state: ViewerState | null, from?: HTMLElement) => {
+    citationRequest.current = state?.kind === "diff" && from?.hasAttribute("data-excerpt-location") ? state.focusRequest : undefined;
     if (state) rememberOrigin(from);
     setTabs(t => state === null ? closeTab(t, t.active) : openTab(t, state));
   }, [setTabs, rememberOrigin]);
+  useLayoutEffect(() => {
+    const trigger = viewerOrigin.current;
+    if (!trigger || viewer?.kind !== "diff" || !viewer.focusRequest || viewer.focusRequest !== citationRequest.current) return;
+    trigger.dataset.sourceOrigin = "";
+    return () => { delete trigger.dataset.sourceOrigin; };
+  }, [viewer, viewerOrigin]);
   const readingRoot = () => activeArticle(scroller.current) ?? scroller.current;
   const dives = useRef<DiveHandle>(null);
   const needs = useRef<NeedsHandle>(null);
@@ -336,29 +359,44 @@ export function ReviewWorkspace({
     };
   }, [api, reviewId, revision, attempt, viewTurn, showNotice, accept]);
 
-  const displayed = useRef<ItemView | null>(null);
+  // The key listener can outlive a render. Check against the committed
+  // document, including when only the guide changed under the same words.
+  const decisionReady = !!view && !!shown && !itemError && !settled && !checkpoint && !maximised &&
+    approvalLabel(view, shown).kind !== "unknown";
+  const displayed = useRef<Display | null>(null);
   useLayoutEffect(() => {
-    displayed.current = shown;
+    displayed.current = { item: shown, view, ready: decisionReady };
     return () => { displayed.current = null; };
-  }, [shown]);
+  }, [shown, view, decisionReady]);
   const decision = useDecisionCheck(view);
   const { checkItem } = decision;
   const send = useCallback(
-    async (action: UserAction): Promise<ReviewView | null> => {
+    async (action: UserAction, source: "document" | "annotation" = "document"): Promise<ReviewView | null> => {
       let request = action;
-      if ((action.kind === "approve" || action.kind === "unapprove") && !action.expected) {
-        if (!shown || shown !== displayed.current || shown.id !== action.item) return null;
-        // Consent applies to exactly what the user saw, including for the approval shortcut.
-        const expected = shown.decisionToken;
-        if (expected) {
-          const guarded = { ...action, expected };
-          request = guarded;
+      // Quick undo is bound to its receipt, even after advancing.
+      if (action.kind === "approve" || (action.kind === "unapprove" && !action.restore)) {
+        if (source === "document" && shown !== displayed.current?.item) return null;
+        const expected = action.expected ?? (source === "document" ? shown?.decisionToken : undefined);
+        if (!canDecide(displayed.current, source, action.item, expected)) {
+          showNotice({ title: "Review the item again", detail: "Couldn’t verify the current scope. No approval changed.", tone: "info" });
+          setViewTurn(n => n + 1);
+          setItemTurn(n => n + 1);
+          return null;
         }
+        request = { ...action, expected };
       }
       if (request.kind === "approve") {
         const confirmed = await checkItem(request.item);
         if (confirmed === null || !mounted.current) return null;
-        if (confirmed) request = { ...request, confirmed };
+        if (confirmed) {
+          // A question may have stayed open through another refresh.
+          // Keep the original consent and recheck its scope before writing.
+          if (!canDecide(displayed.current, source, request.item, request.expected)) {
+            showNotice({ title: "Review the item again", detail: "The item or comparison changed. Nothing was approved.", tone: "info" });
+            return null;
+          }
+          request = { ...request, confirmed };
+        }
       }
       const number = ++issued.current;
       const result = await api.act(reviewId, request);
@@ -549,13 +587,13 @@ export function ReviewWorkspace({
   const pageTurn = useRef(0);
   useLayoutEffect(() => { pageTurn.current++; }, [page]);
   const approveNext = useCallback(async () => {
-    if (shown === null || approving.current) return;
+    if (shown === null || approving.current || !displayed.current?.ready || displayed.current.item !== shown) return;
     const turn = pageTurn.current;
     approving.current = true;
     const already = shown.approval.state === "approved";
     const after = already ? view : await send({ kind: "approve", item: shown.id, ...(view?.privateRuntime && { advance: true }) });
     approving.current = false;
-    if (!mounted.current || after === null || turn !== pageTurn.current || displayed.current?.id !== shown.id) return;
+    if (!mounted.current || after === null || turn !== pageTurn.current || displayed.current?.item?.id !== shown.id) return;
     const receipt = after.justApproved;
     if (!already && receipt && receipt.item === shown.id) {
       const undo = async () => {
@@ -889,7 +927,7 @@ export function ReviewWorkspace({
         ? <RouteLink key={entry.id} service={view.service} head={view.git.kind === "ok" ? view.git.tipSha : null} route={entry.content.route} onRun={() => setVerifying("application")} />
         : undefined} review={view} item={entry} now={now} act={act} tell={tell} refresh={refreshItem} showNotice={showNotice}
         dives={active ? dives : null} viewer={active ? viewer : null} onViewer={showView}
-        continuous={!!continuous} active={active}
+        continuous={!!continuous} active={active} decisionReady={active && decisionReady}
         onAllDiffs={from => { rememberOrigin(from); setTabs({ open: itemDiffs(entry), active: 0 }); }}
         chainAsked={active && chainAsked?.item === entry.id ? chainAsked.n : null} onChainAsked={chainAskedDone}
         onChain={openChain} onItem={go} onShift={shift => move(entry.id, shift)} openFolds={prefs.folds} onFold={setFold}
@@ -915,6 +953,8 @@ export function ReviewWorkspace({
           noteHost={{ review: view, api, tell, refresh: refreshItem, showNotice }}
           review={view}
           item={shown}
+          itemError={itemError}
+          onRetry={() => { refreshView(); refreshItem(); }}
           act={async action => {
             if (continuous && (action.kind === "approve" || action.kind === "unapprove") && !canApprove(scroller.current, action.item)) {
               // A rapid scroll can leave the previous controls on screen for a
@@ -1036,7 +1076,7 @@ export function ReviewWorkspace({
               onChain={(item, n) => { if (maximised) maximise(false); openChain(item, n); }}
               onApproveItem={async (item, expected) => {
                 // send shows a specific error on refusal. Cancelling the question dialog is a normal exit.
-                await send({ kind: "approve", item, expected });
+                await send({ kind: "approve", item, expected }, "annotation");
               }}
               onConflict={() => { refreshView(); refreshItem(); }}
               onSaved={() => { setViewTurn((v) => v + 1); setItemTurn((i) => i + 1); }}

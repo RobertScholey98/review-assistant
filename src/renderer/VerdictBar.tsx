@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, Bookmark, BookmarkCheck, Check, GraduationCap, MessageSquare, StickyNote } from "lucide-react";
+import { ArrowLeft, ArrowRight, Bookmark, BookmarkCheck, Check, CircleHelp, GraduationCap, MessageSquare, StickyNote } from "lucide-react";
 import { useId, useState, type ComponentProps, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader } from "@/components/ui/dialog";
@@ -30,8 +30,10 @@ function Action({ label, text, shortcut, onClick, pressed, children, hint, ...at
   );
 }
 
-export function VerdictBar({ review, noteHost, item, act, onPrevious, onNext, checkpoint, nextTitle, onComment, onLearn, onConversation, column, position }: {
+export function VerdictBar({ review, noteHost, item, itemError, onRetry, act, onPrevious, onNext, checkpoint, nextTitle, onComment, onLearn, onConversation, column, position }: {
   position?: number;
+  itemError?: string | null;
+  onRetry?: () => void;
   review: ReviewView;
   noteHost: NoteHost;
   item: ItemView;
@@ -47,16 +49,18 @@ export function VerdictBar({ review, noteHost, item, act, onPrevious, onNext, ch
 }) {
   const scopeId = useId();
   const { kind, detail, files } = approvalLabel(review, item);
-  const approved = item.approval.state === "approved";
-  const revisit = review.privateRuntime && item.approval.state === "stale";
+  const unavailable = !!itemError || kind === "unknown";
+  const approved = !unavailable && item.approval.state === "approved";
+  const revisit = !unavailable && review.privateRuntime && item.approval.state === "stale";
   const approveLabel = revisit ? "Approve again" : "Approve item";
-  const approvalHint = approved ? "Reopen this item and keep the code decisions"
+  const approvalHint = unavailable ? "Approval needs the current item and a matching comparison. Reopen the item to check again."
+    : approved ? "Reopen this item and keep the code decisions"
     : revisit ? "Review the current revision before approving"
     : kind === "explanation" ? "Approve the explanation and leave code approvals unchanged"
-    : kind === "code" ? "Approve the explanation and only its matched code changes"
-    : "Approve this item and stay here";
+    : "Approve the explanation and only its matched code changes";
   const settled = review.review.settledAt !== null;
-  const ApprovalHint = settled ? BlockedHint : Hint;
+  const blocked = settled || unavailable;
+  const ApprovalHint = blocked ? BlockedHint : Hint;
   const { notes, parked, ready, save } = useReading();
   const privateTools = review.privateRuntime || review.ownership === "peer";
   const [deciding, decide] = useBusy();
@@ -75,6 +79,10 @@ export function VerdictBar({ review, noteHost, item, act, onPrevious, onNext, ch
         <ReminderBar item={item} review={review} onConversation={onConversation} />
       </div>}
       <div className={cn("mx-auto max-w-sheet min-w-0", column.className)} style={column.style} data-verdict-column>
+        {itemError && <div className="mb-2 flex items-center gap-2 text-xs text-danger" role="alert">
+          <span className="min-w-0 flex-1 wrap-anywhere">Couldn’t refresh this item. {itemError}</span>
+          <Button size="xs" onClick={onRetry}>Try again</Button>
+        </div>}
         <div className="flex min-w-0 items-center gap-2" data-verdict-controls>
           <div className="flex shrink-0 items-center gap-0.5" data-reading-actions>
             <Hint label="Previous item" shortcut="K" side="top">
@@ -93,18 +101,18 @@ export function VerdictBar({ review, noteHost, item, act, onPrevious, onNext, ch
             </>}
           </div>
           <div className="flex min-w-0 items-center gap-2" data-verdict-decisions>
-            <ApprovalHint side="top" label={settled ? "This review is settled. Bring it back to change your verdict." : approvalHint} data-verdict-settled={settled || undefined}>
-              <Button variant="outline" aria-describedby={scopeId} aria-label={approved ? "Undo approval" : approveLabel} data-approve-again={revisit || undefined} aria-pressed={approved} disabled={settled} aria-busy={deciding || undefined}
+            <ApprovalHint side="top" label={settled ? "This review is settled. Bring it back to change your verdict." : approvalHint} data-verdict-settled={settled || undefined} data-verdict-blocked={blocked || undefined}>
+              <Button variant="outline" aria-describedby={scopeId} aria-label={unavailable ? "Item approval unavailable" : approved ? "Undo approval" : approveLabel} data-approve-again={revisit || undefined} aria-pressed={unavailable ? undefined : approved} disabled={blocked} aria-busy={deciding || undefined}
                 onKeyDown={event => { if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault(); }}
                 onClick={event => {
-                  if (deciding || event.detail > 1) return;
+                  if (blocked || deciding || event.detail > 1) return;
                   void decide(() => act({ kind: approved ? "unapprove" : "approve", item: item.id, expected: item.decisionToken }));
                 }}
                 {...(approved ? { "data-approved": "" } : { "data-approve": "" })}>
                 <span className="flex items-center gap-1 whitespace-nowrap">
-                  <Check aria-hidden />
+                  {unavailable ? <CircleHelp aria-hidden /> : <Check aria-hidden />}
                   <span className="tabular-nums" data-verdict-item={position !== undefined ? item.id : undefined}>
-                    {approved ? "Approved" : approveLabel}
+                    {unavailable ? "Item" : approved ? "Approved" : approveLabel}
                     {position !== undefined && (approved || revisit ? " · Item " : " ") + (position + 1)}
                   </span>
                 </span>

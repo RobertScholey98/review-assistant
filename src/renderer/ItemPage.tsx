@@ -23,6 +23,8 @@ import { Evidence } from "./Evidence";
 import { Passage, StoryBlocks, ReadingExtras } from "./document/Story";
 import { excerptSources } from "./document/excerpt";
 import { rationale } from "./document/content";
+import { evidenceFiles } from "./document/coverage";
+import { useReading } from "./readingState";
 import type { Notice } from "./notice";
 import type { ReviewMemory } from "./navigation/storage";
 import { Explainers, Revision } from "./planning/Guide";
@@ -338,9 +340,11 @@ export function ItemPage({
   chatControls,
   continuous = false,
   active = true,
+  decisionReady,
 }: {
   continuous?: boolean;
   active?: boolean;
+  decisionReady: boolean;
   memory?: ReviewMemory;
   /** The host resolves routes against its running checkout and owns the live revision warning. */
   demo?: ReactNode;
@@ -424,7 +428,10 @@ export function ItemPage({
   const changes = new Map(item.files.map((f) => [f.path, f.change]));
   const behind = item.freshness === "behind";
   const stale = item.approval.state === "stale";
-  const linked = behind ? review.files.filter(f => f.items.includes(item.id)) : [];
+  const { ready, decisions } = useReading();
+  const evidenceReview = useMemo(() => review.privateRuntime && ready
+    ? { ...review, files: evidenceFiles(review.files, decisions) } : review, [review, ready, decisions]);
+  const linked = behind ? evidenceReview.files.filter(f => f.items.includes(item.id)) : [];
   const codeApproved = review.git.kind === "ok" && linked.length > 0 && linked.every(f => f.coverage?.approved);
   const scope = stale ? item.sinceApproval : undefined;
   const affected = scope?.files[0];
@@ -545,7 +552,7 @@ export function ItemPage({
           review={review.review.id} onClose={() => setComparing(null)} onSaved={refresh} onChain={n => {
             const anchor = review.itemChains.find(c => c.n === n)?.anchor;
             onChain(anchor && anchor.kind !== "review" ? anchor.item : null, n);
-          }} onReview={check?.tip === scope.head
+          }} onReview={decisionReady && check?.tip === scope.head
             ? () => void act({ kind: "approve", item: item.id }) : undefined} />}
         <div className="grid min-w-0">
           <div className="grid min-w-0 gap-5" data-item-blocks data-quiet-comments={review.privateRuntime && !discussion || undefined}>
@@ -623,7 +630,7 @@ export function ItemPage({
                     )}
                     {stale && !scope && leadFile && <HistoryButton label="File history" path={leadFile} api={api}
                       review={review.review.id} onSaved={refresh} />}
-                    {stale && !review.privateRuntime && <Button variant="ghost" size="xs" onClick={() => void act({ kind: "approve", item: item.id })} data-approve-again>
+                    {stale && !review.privateRuntime && <Button variant="ghost" size="xs" disabled={!decisionReady} onClick={() => void act({ kind: "approve", item: item.id })} data-approve-again>
                       Approve again
                     </Button>}
                   </>
@@ -700,7 +707,7 @@ export function ItemPage({
               <div className="grid min-w-0 gap-2" data-document-evidence>
                 <Evidence
                   api={api}
-                  review={review}
+                  review={evidenceReview}
                   memory={memory}
                   item={item.id}
                   inlineExcerpts={c.story?.blocks?.some(block => block.kind === 'excerpt')}

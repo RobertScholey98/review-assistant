@@ -15,7 +15,7 @@ import { Finish } from "./Finish";
 import { ReadingContext } from "../readingState";
 import { WindowControls } from "../navigation/Controls";
 import { plainLabel } from "../navigation/copy";
-import { readyDraft, selectedTest, verificationInputs, verifySummary } from "./status";
+import { readyDraft, selectedTest, verificationInputs, verifySummary, type DraftSource } from "./status";
 
 export type RunTab = "application" | "tests" | "finish";
 
@@ -75,10 +75,15 @@ function ReviewChecks({ review, checkoutCheck, api, initial, route, onClose, onV
   const [error, setError] = useState<{ message: string; action: boolean }>();
   const focused = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
-    if (tab !== "finish" || !focused.current || focused.current.isConnected || document.activeElement !== document.body) return;
+    if (!focused.current || focused.current.isConnected || document.activeElement !== document.body) return;
+    if (tab === "tests") {
+      // A completed command can replace Run or Stop. Focus the selected suite,
+      // never a new command or a changed consent token.
+      dialog.current?.querySelector<HTMLElement>('[data-select-tests][aria-pressed="true"]')?.focus();
+    } else if (tab !== "finish") return;
     // A successful retry, or changed evidence, can remove a recovery or
     // suggestion button. Never override a deliberate move to another control.
-    dialog.current?.querySelector<HTMLElement>("[data-pr-body], [data-finish-home]")?.focus();
+    if (tab === "finish") dialog.current?.querySelector<HTMLElement>("[data-pr-body], [data-finish-home]")?.focus();
     if (document.activeElement === document.body) dialog.current?.querySelector<HTMLElement>("[data-refresh-checks]")?.focus();
   }, [state, tab]);
   const serial = useRef(0);
@@ -172,6 +177,15 @@ function ReviewChecks({ review, checkoutCheck, api, initial, route, onClose, onV
   useEffect(() => {
     if (changed) onRefresh();
   }, [changed, onRefresh]);
+  // A visit to Tests unmounts Finish. Remember the draft the reviewer saw,
+  // never a draft from an unseen check or from another comparison.
+  const current = useMemo(() => state && readyDraft(state), [state]);
+  const [previous, remember] = useState<DraftSource>();
+  useLayoutEffect(() => {
+    if (changed || !state?.head) remember(undefined);
+    else if (tab === "finish" && current) remember(current);
+    else remember(last => last?.head === state.head && last?.ownership === state.ownership ? last : undefined);
+  }, [tab, changed, state, current]);
   const execute = (action: VerificationAction) => void load(action);
   const held = state?.testHold;
   const blocker = held && state?.readiness.blockers.find(b => b.key === "work:" + held.id);
@@ -209,7 +223,7 @@ function ReviewChecks({ review, checkoutCheck, api, initial, route, onClose, onV
               <span className="@max-pair:hidden" aria-hidden>·</span>
               <Truncate className="font-mono">{review.review.tip}</Truncate>
             </DialogDescription>
-            {state?.head && !changed && (tab !== "finish" || !readyDraft(state)) && <Commit head={state.head} label="Reviewed commit" project={review.project.name} branch={review.review.tip} />}
+            {state?.head && !changed && (tab !== "finish" || !current) && <Commit head={state.head} label="Reviewed commit" project={review.project.name} branch={review.review.tip} />}
           </div>
           <Tabs<RunTab> value={tab} onValueChange={(next) => {
             setFromBlocker(false);
@@ -227,7 +241,7 @@ function ReviewChecks({ review, checkoutCheck, api, initial, route, onClose, onV
           {changed && <p role="status" className="text-warning">The comparison changed. Use Refresh checks to load the new revision.</p>}
           {!state ? (!error && <p className="flex items-center gap-2 text-fg-muted"><Spinner />Checking this revision…</p>) :
             changed ? null :
-            tab === "finish" ? <Finish key={state.ownership + "/" + state.head} api={api} review={id} state={state} visit={inspect} busy={checking}
+            tab === "finish" ? <Finish key={state.ownership + "/" + state.head} api={api} review={id} state={state} previous={previous} visit={inspect} busy={checking}
               comparison={review} openFile={path => {
                 onClose();
                 onVisit({ code: "current_file", path });
@@ -262,7 +276,7 @@ function ReviewChecks({ review, checkoutCheck, api, initial, route, onClose, onV
                 )}
                 {tab === "tests" ? <TestCommands held={!!held} selected={plan} select={select} fromBlocker={fromBlocker}
                     refresh={refresh} finish={() => dialog.current?.querySelector<HTMLButtonElement>('[data-verify-tab="finish"]')?.focus()}
-                    decision={!!readyDraft(state)?.completedAt} blockers={state.readiness.blockers} data={data} execute={execute} busy={busy} />
+                    decision={!!current?.completedAt} blockers={state.readiness.blockers} data={data} execute={execute} busy={checking} />
                   : <ServiceCommands data={data} route={route} execute={execute} busy={busy} />}
               </>
             )}

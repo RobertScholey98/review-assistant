@@ -43,7 +43,7 @@ export function WriterFields({ api, scope, agent, disabled, ownership, choose }:
               {access === "write" ? <ShieldAlert aria-hidden className="text-warning" /> : <ShieldCheck aria-hidden />}
               <SelectValue />
             </SelectTrigger>
-            <SelectContent align="start">
+            <SelectContent side="top" align="end">
               <SelectItem value="ask">Ask before commands and edits</SelectItem>
               <SelectItem value="write">Full access · No approval prompts</SelectItem>
             </SelectContent>

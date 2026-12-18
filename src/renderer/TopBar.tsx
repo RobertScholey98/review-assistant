@@ -81,7 +81,7 @@ export function ReviewBar({
   /** Send changes and its dropdown, once the review has loaded. */
   rounds: ReactNode;
 }) {
-  const nextLabel = <><ArrowRightToLine aria-hidden /><span><span>Next </span>unreviewed</span></>;
+  const nextLabel = <><ArrowRightToLine aria-hidden /><span>Next unreviewed</span></>;
   const reviewName = plainLabel(title);
   const location = page === null ? null : plainLabel(page);
   // A pending private batch grows to the left of all panel triggers.

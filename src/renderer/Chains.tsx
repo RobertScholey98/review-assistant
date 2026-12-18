@@ -12,7 +12,8 @@ import { CHAIN_STATE_LABEL } from "../core/machines";
 import { type AddedSection, type ChainAnchor, type ChainEntry, type ChainN, type ChainView, type DisposableThread, type ItemId, type ItemView, type ReviewId, type ReviewView, type RoundN, type SectionId, type UserAction } from "../core/types";
 import { plainProse } from "../core/voice";
 import { CommentActions, ComposerActions, composerField, composerSurface, useAccess } from "./feedback/Composer";
-import { fixPreviewOffset, revealConversation, useComposerPosition } from "./feedback/position";
+import { revealEntry } from "./navigation/positions";
+import { fixPreviewOffset, revealConversation, useComposerPosition, useConversationSpace } from "./feedback/position";
 import { DismissClarification } from "./feedback/Clarification";
 import { commentLabel } from "./progress/work";
 import { entryDetails, replyContext } from "./feedback/evidence";
@@ -523,6 +524,8 @@ function CommentBox({ open, onConfirm, onTuck }: { open: Box; onConfirm: (text: 
   const id = useId();
   const [heading, quote] = [`${id}-heading`, `${id}-quote`];
   const { ref: panel, left, maxWidth } = useLeft(open.at.x, 0);
+  const review = useContext(ChainContext)?.host.review;
+  useConversationSpace(panel, open.at.top, left !== null && !open.surface && !!(review?.privateRuntime || review?.ownership === "peer"));
   const box = useRef<HTMLTextAreaElement>(null);
   useCaret(box, left !== null, "[data-chain-box]");
   return (
@@ -589,6 +592,7 @@ function ChainHead({ chain, heading, children, onReply }: { chain: ChainView; he
   // Group the decision with Reply when the footer belongs to this exact fix.
   // A later side question must leave the decision with the writer's original entry.
   const fixHere = canAccept && aboutWhole(chain.anchor) && work?.request.replySeq === chain.entries.at(-1)?.seq;
+  const replyFirst = privateMode && aboutWhole(chain.anchor);
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-1.5">
       {fixHere ? <FixDecision chains={chains} chain={chain} /> : privateMode ? <PrivateStatus chain={chain} compact={canAccept || inOpenRound(chain)} /> : <ChainStateTag state={chain.state} />}
@@ -606,7 +610,7 @@ function ChainHead({ chain, heading, children, onReply }: { chain: ChainView; he
           }}>Reply</Button>
         <DismissClarification key={pending.seq} chain={chain} resolve={() => chains.approve(chain.n)} />
       </>}
-      {fixHere && children}
+      {replyFirst && children}
       {!chains.settled && !pending && chain.state !== "approved" && (
         <Button
           size="xs"
@@ -624,7 +628,7 @@ function ChainHead({ chain, heading, children, onReply }: { chain: ChainView; he
           {canAccept ? "Resolve only" : privateMode ? "Resolve" : "Approve"}
         </Button>
       )}
-      {fixHere ? <PrivateStatus chain={chain} compact /> : children}
+      {fixHere ? <PrivateStatus chain={chain} compact /> : !replyFirst && children}
     </div>
   );
 }
@@ -896,7 +900,7 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
   return (
     <div className={cn("flex min-w-0 items-start gap-3 rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring", privateMode && mine && ["ml-auto w-fit", aboutWhole(chain.anchor) ? "max-w-bubble" : "max-w-full"], mine && "flex-row-reverse")} data-chain-entry={entry.kind} tabIndex={-1} data-chain-seq={chain.n + "-" + entry.seq}>
       {entry.kind === "reply" && !privateMode && <Face by={entry.by.kind} />}
-      <div className={cn("grid min-w-0 gap-1", privateMode && (mine || !aboutWhole(chain.anchor)) ? "max-w-full" : "max-w-bubble", mine ? "justify-items-end" : "justify-items-start")}>
+      <div className={cn("grid min-w-0 gap-1", privateMode && (mine || !aboutWhole(chain.anchor)) ? "max-w-full" : "max-w-bubble", privateMode && !mine && "w-full", mine ? "justify-items-end" : "justify-items-start")}>
         <p className="sr-only">
           <span data-chain-who>
             {privateMode ? name : entryWho(entry)}
@@ -906,8 +910,9 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
           {privateMode && entry.kind === "request" && entry.round !== null && " · Round " + entry.round}
           , {clock}
         </p>
-        <div className={cn("flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs text-fg-muted", simple && "sr-only")}>
-          <div aria-hidden data-chain-head className={cn("flex min-h-5 min-w-0 flex-wrap items-center gap-x-2", mine && "flex-row-reverse")}>
+        <div className={cn("flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs text-fg-muted", simple && "sr-only",
+          privateMode && !mine && "w-full")}>
+          <div aria-hidden data-chain-head className={cn("flex min-h-5 min-w-0 flex-wrap items-center gap-x-2", mine && "flex-row-reverse", privateMode && !mine && "mr-auto")}>
             {details?.recovered && <History className="size-3.5" />}
             <span className={privateMode && !details?.recovered && name !== "Clarification" ? "font-medium" : "font-semibold text-fg"}>
               {privateMode && entry.kind === "reply" && entry.by.kind === "author" && !details?.recovered && !aboutWhole(chain.anchor) ? "Writer" : name}
@@ -1006,10 +1011,13 @@ function ChainWords({ chain }: { chain: ChainView }) {
 }
 
 function PrivateStatus({ chain, compact }: { chain: ChainView; compact?: boolean }) {
+  const status = outcome(chain);
+  const summary = !compact && status === "Answered privately";
+  const label = <span className={compact ? "sr-only" : chain.ask?.clarification ? "font-semibold text-warning" : "font-medium text-fg"} data-message-outcome>{status}</span>;
   return (
     <div className="mr-auto flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs text-fg-muted">
-      <span className={compact ? "sr-only" : chain.ask?.clarification ? "font-semibold text-warning" : "font-medium text-fg"} data-message-outcome>{outcome(chain)}</span>
-      <OriginLabel origin={chain.origin} chain={chain} />
+      {!summary && label}
+      <OriginLabel origin={chain.origin} chain={chain} label={summary ? label : undefined} />
     </div>
   );
 }
@@ -1068,6 +1076,7 @@ function ChainCard({ chain, at, gone, caret, paints, onClose }: { chain: ChainVi
   const { ref: panel, left, maxWidth } = useLeft(at.x, 0);
   const placed = left !== null;
   const box = useRef<HTMLTextAreaElement>(null);
+  useConversationSpace(panel, at.top, placed && !!(review?.privateRuntime || review?.ownership === "peer"));
   useCaret(box, placed && caret, "[data-chain-card]");
   useLayoutEffect(() => {
     const card = panel.current;
@@ -1887,15 +1896,22 @@ export function ChainLayer({
 
   // A press outside the box tucks it away, and one outside the open card and its marker closes the card.
   useEffect(() => {
-    const onDown = (e: PointerEvent) => {
+    const outside = (e: Event) => {
       const el = e.target instanceof Element ? e.target : null;
+      // Removing the space under a card on pointer down would move
+      // a Comments button before its click lands.
+      if (e.type !== (el?.closest("[data-conversation-space]") ? "click" : "pointerdown")) return;
       if (el === null || el.closest("[data-slot='toast'], [data-slot='dialog-content'], [data-slot='dialog-overlay'], [data-model-picker]") !== null) return;
       if (state.current.box !== null && el.closest("[data-chain-box]") === null) tuck();
       const n = state.current.card;
       if (n !== null && el.closest(`[data-chain-card="${n}"], [data-chain-marker="${n}"], [data-chain-margin] [data-chain-marker]`) === null) setCard(null);
     };
-    document.addEventListener("pointerdown", onDown);
-    return () => document.removeEventListener("pointerdown", onDown);
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("click", outside);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("click", outside);
+    };
   }, []);
   // A settle takes the box away. Its words wait in the drafts, which the settle quotes. The painted words go with the page.
   useEffect(() => {
@@ -2035,6 +2051,17 @@ export function ChainLayer({
     if (privateRail && !aboutWhole(chain.anchor) && measured.current && !samePlaced(placed, measured.current)) return;
     const target = frame.current?.querySelector<HTMLElement>(aboutWhole(chain.anchor) ? commentsCardOf(chain.n) : marginCardOf(chain.n));
     if (target == null) return;
+    // An exact fix link will be restored by the workspace on the next frame.
+    // Land on the same reply immediately instead of visiting the footer first.
+    const work = chains.returned.get(chain.n);
+    if (work && aboutWhole(chain.anchor) && fixForReply(review, chain, work) && work.request.replySeq === chain.entries.at(-1)?.seq) {
+      const entry = target.closest("[data-comments]")?.querySelector<HTMLElement>(`[data-chain-seq="${chain.n}-${work.request.replySeq}"]`);
+      const pane = entry?.closest<HTMLElement>("[data-page-scroll]");
+      if (entry && pane) {
+        revealEntry(pane, entry);
+        return setShowing(null);
+      }
+    }
     target.focus({ preventScroll: true });
     // A card is drawn out of sight until it is placed, and takes no focus until then.
     if (!target.contains(document.activeElement)) return;
@@ -2115,8 +2142,8 @@ export function ChainLayer({
                 })}
             </ul>
           )}
+          {opened !== undefined && placed.opened !== null && <ChainCard key={opened.n} chain={opened} at={placed.opened.at} gone={spots.get(opened.n)?.at === "gone"} caret={reading !== opened.n} paints={paints(opened.n)} onClose={closeCard} />}
         </MarginDialogs>
-        {opened !== undefined && placed.opened !== null && <ChainCard key={opened.n} chain={opened} at={placed.opened.at} gone={spots.get(opened.n)?.at === "gone"} caret={reading !== opened.n} paints={paints(opened.n)} onClose={closeCard} />}
         {box !== null && !settled && where(<CommentBox key={box.id} open={box} onConfirm={(text, as) => startFrom(box, text, as)} onTuck={tuck} />, box.surface)}
       </ChainContext.Provider>
       {live}

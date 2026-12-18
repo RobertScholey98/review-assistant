@@ -45,11 +45,11 @@ export function DirectQuestion({ question, chain }: { question: ChainEntry; chai
   </Hint>;
 }
 
-export function OriginLabel({ origin, chain }: { origin?: Origin; chain?: ListedChain | ChainView }) {
+export function OriginLabel({ origin, chain, label }: { origin?: Origin; chain?: ListedChain | ChainView; label?: ReactNode }) {
   if (!origin?.tip && !chain) return null;
   return <details className="min-w-0 wrap-anywhere" data-origin={origin?.tip}>
     <summary className="cursor-pointer rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-ring">
-      {chain ? "Details" : "Origin"}
+      {label ?? (chain ? "Details" : "Origin")}
     </summary>
     <div className="grid min-w-0 gap-1 py-1">
       {chain && <span className="font-medium text-fg">Comment {chain.n}</span>}

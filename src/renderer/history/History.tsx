@@ -1,5 +1,5 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { FileClock, GitCompareArrows, Maximize2, MessageSquareReply, Minimize2, RotateCcw, Undo2 } from "lucide-react";
+import { FileClock, GitCompareArrows, Maximize2, MessageSquareReply, Minimize2, PanelLeftClose, PanelLeftOpen, RotateCcw, Undo2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, WritingPanel } from "@/components/ui/dialog";
 import { Segmented } from "@/components/ui/segmented";
@@ -8,7 +8,11 @@ import type { ChangeHistory, HistoryCommit, HistoryQuery, ItemChanges } from "..
 import type { ChainN, ReviewId } from "../../core/types";
 import type { Api } from "../api";
 import { FullFile } from "../FullFile";
-import { Lines } from "../page";
+import { LearnContext } from "../learning/Learning";
+import { commentLabel } from "../progress/work";
+import { patchReply } from "./reply";
+import { Markdown } from "../Markdown";
+import { Lines, Prose } from "../page";
 import { FileName } from "../inspection/FileName";
 import { wrapAnchor } from "../inspection/position";
 import { useWiderThan } from "../hooks/use-mobile";
@@ -59,7 +63,7 @@ function HistoryNav({ result, query, saving, select, since }: {
     if (subjects.has(subject)) repeated.add(subject);
     subjects.add(subject);
   }
-  return <nav aria-label="Changes to this file" className="flex min-h-0 w-1/4 shrink-0 flex-col gap-1 overflow-auto border-r border-border bg-app p-2 text-sm">
+  return <nav aria-label="Changes to this file" className="flex min-h-0 flex-1 flex-col gap-1 overflow-auto p-2 text-sm">
     <Button size="choice" variant="ghost" aria-pressed={!query.commit} aria-current={!query.commit ? "true" : undefined} onClick={() => select({ path: query.path, since })} disabled={saving} data-history-total>
       <GitCompareArrows aria-hidden />Total change
     </Button>
@@ -89,55 +93,42 @@ function HistoryView({ api, review, path: first, commit, onClose, onSaved, onCha
   // Take the same snapshot of the reading position as the other side panels.
   // Nested dialogs leave the outer panel and its return target alone.
   const mount = useContext(WritingPanel);
+  const tools = useContext(LearnContext);
   const [trigger] = useState(() => {
     const opener = document.activeElement;
-    return opener?.closest("[data-workspace-layout]") && !opener.closest("[role=dialog]") ? opener : null;
+    return opener?.closest("[data-workspace-layout]") && !opener.closest('[role=dialog]:not([data-chain-card])') ? opener : null;
+  });
+  // A margin card may be replaced by a marker while History is open.
+  // Keep its exact exchange in the sheet, independent of the live rail.
+  const [origin] = useState(() => {
+    const card = trigger?.closest<HTMLElement>("[data-chain-margin] [data-chain-card], [data-chain-card][role=dialog]");
+    const layer = card?.closest("[data-chain-layer]");
+    const entry = trigger?.closest<HTMLElement>("[data-chain-seq]")?.dataset.chainSeq;
+    const pane = layer?.closest<HTMLElement>("[data-page-scroll]");
+    if (!layer || !card || !pane || !trigger) return;
+    const offset = trigger.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+    const reply = entry && commit && tools?.review.review.id === review ? patchReply(tools.review, entry, commit) : undefined;
+    return { layer, pane, offset, entry, chain: card.dataset.chainCard!, reply };
   });
   const room = useWiderThan(1200);
-  const docked = !!mount && room && !!trigger;
-  // Keep the original request on the right when opening a patch from the rail.
-  const [origin] = useState(() => {
-    const layer = trigger?.closest("[data-chain-margin]")?.closest("[data-chain-layer]");
-    const entry = trigger?.closest<HTMLElement>("[data-chain-seq]")?.dataset.chainSeq;
-    return layer ? { layer, entry } : null;
-  });
-  const [marginEdge, setMarginEdge] = useState<number>();
+  const docked = !!mount && room && !!trigger && !origin;
   useLayoutEffect(() => {
-    if (!docked) return;
-    if (!origin) return mount(trigger);
-    // Use the space up to the conversation, including the guide and the
-    // reading column. Leave the original reply and its scroll untouched.
-    const measure = () => {
-      const left = origin.layer.querySelector("[data-chain-margin]")?.getBoundingClientRect().left ?? 0;
-      setMarginEdge(left > 740 ? Math.floor(left) - 12 : undefined);
-    };
-    measure();
-    const resize = new ResizeObserver(measure);
-    resize.observe(document.documentElement);
-    resize.observe(origin.layer);
-    // The rail is re-created when a narrow window switches back from markers.
-    const layout = new MutationObserver(measure);
-    layout.observe(origin.layer, { attributes: true, attributeFilter: ["data-chain-layer"] });
-    // The reading column also translates to make room for a card without
-    // resizing. Track that shift even when no transition runs.
-    const column = origin.layer.closest("[data-page-scroll]")?.firstElementChild;
-    if (column) {
-      layout.observe(column, { attributes: true, attributeFilter: ["style"] });
-      column.addEventListener("transitionend", measure);
-    }
-    return () => {
-      resize.disconnect();
-      layout.disconnect();
-      column?.removeEventListener("transitionend", measure);
-    };
-  }, [docked, mount, trigger, origin]);
+    if (docked) return mount(trigger);
+  }, [docked, mount, trigger]);
   const returnToReply = () => {
-    if (!origin || trigger?.isConnected) return true;
-    const { layer, entry } = origin;
+    if (!origin) return true;
+    const { layer, pane, offset, entry, chain } = origin;
     const patch = entry && commit ? layer.querySelector<HTMLElement>(
-      `[data-chain-seq="${entry}"] [data-changed-in="${CSS.escape(commit)}"] [data-file-history]`
+      `[data-chain-seq="${CSS.escape(entry)}"] [data-changed-in="${CSS.escape(commit)}"] [data-file-history]`
     ) : null;
-    return patch ?? layer.closest<HTMLElement>("[data-page-scroll]");
+    const target = trigger instanceof HTMLElement && trigger.isConnected ? trigger : patch ??
+      layer.querySelector<HTMLElement>(`[data-chain-marker="${CSS.escape(chain)}"]`);
+    if (target && target === patch) {
+      const top = target.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+      pane.scrollTop += top - offset;
+    }
+    target?.scrollIntoView({ block: "nearest" });
+    return target ?? pane;
   };
   const [wide, setWide] = useState(false);
   const restore = useRef<(() => void) | undefined>(undefined);
@@ -206,12 +197,19 @@ function HistoryView({ api, review, path: first, commit, onClose, onSaved, onCha
     if (onFollowUp) onFollowUp(chain, selected.sha);
     else onChain?.(chain);
   };
+  const reply = query.commit === commit ? origin?.reply : undefined;
+  const linked = !wide && reply && !onFollowUp && !onChain
+    ? selected?.chains.filter(n => !reply.requests.some(r => r.chain === n)) : selected?.chains;
+  const expandLabel = origin ? (wide ? "Show history sidebar" : "Hide history sidebar") : (wide ? "Restore history size" : "Expand history");
+  const SizeIcon = origin ? (wide ? PanelLeftOpen : PanelLeftClose) : (wide ? Minimize2 : Maximize2);
   return (
-    <Dialog open onOpenChange={(open) => { if (!open && !writing.current) onClose(); }}>
-      <DialogContent size="page" data-history data-history-mode={view?.mode} data-no-dive data-history-margin={docked && marginEdge !== undefined || undefined}
+    <Dialog open onOpenChange={(open, details) => {
+      if (details.reason === "escape-key" && details.event.repeat) return details.cancel();
+      if (!open && !writing.current) onClose();
+    }}>
+      <DialogContent size="page" data-history data-history-mode={view?.mode} data-no-dive data-history-margin={!!origin || undefined}
         finalFocus={origin ? returnToReply : undefined}
-        style={docked && !wide && marginEdge ? { width: marginEdge } : undefined}
-        className={docked ? "review-sheet" : undefined} data-history-docked={docked || undefined} data-history-wide={wide || undefined}>
+        className={docked || origin ? "review-sheet" : undefined} data-history-docked={docked || undefined} data-history-wide={wide || undefined}>
         <DialogHeader heading={<span data-history-title className={view?.mode === "blocked" ? "text-warning" : undefined}>
           {view?.mode === "blocked" ? "Revert blocked" : query.reverse ? "Preview revert" : "File history"}
         </span>}>
@@ -225,13 +223,13 @@ function HistoryView({ api, review, path: first, commit, onClose, onSaved, onCha
             setLayout(v);
             if ((v === "file") !== query.full) choose({ ...query, full: v === "file" });
           }} />
-          <Hint side="bottom" label={wide ? "Restore history size" : "Expand history"} hoverOnly>
-            <Button variant="ghost" size="icon" aria-label={wide ? "Restore history size" : "Expand history"} data-history-expand
+          <Hint side="bottom" label={expandLabel} hoverOnly>
+            <Button variant="ghost" size="icon" aria-label={expandLabel} aria-expanded={origin ? !wide : undefined} data-history-expand
               onClick={() => {
                 restore.current = wrapAnchor(panel.current?.querySelector("[data-history-body]") ?? null);
                 setWide(!wide);
               }}>
-              {wide ? <Minimize2 aria-hidden /> : <Maximize2 aria-hidden />}
+              <SizeIcon aria-hidden />
             </Button>
           </Hint>
         </DialogHeader>
@@ -241,7 +239,20 @@ function HistoryView({ api, review, path: first, commit, onClose, onSaved, onCha
             : "The item’s file list is from a different revision. Reopen history to refresh it before reviewing the item."}
         </p>}
         <div className="flex min-h-0 flex-auto">
-          <HistoryNav result={loaded?.data.path === path ? loaded.data : undefined} since={since} query={query} saving={saving} select={select} />
+          <div className="flex min-h-0 w-1/4 shrink-0 flex-col border-r border-border bg-app" data-history-sidebar>
+            {reply && <section aria-label="Linked request and reply" tabIndex={0} data-history-reply
+              className="grid shrink-0 gap-3 overflow-auto border-b border-border bg-canvas p-4 text-sm wrap-anywhere focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
+              {reply.requests.map(request => <div key={request.seq} className="grid min-w-0 gap-1">
+                <h3 className="text-xs font-medium text-fg-muted">{commentLabel(request)}</h3>
+                <p className="mine-wash rounded-xl rounded-tr-sm px-3 py-2 whitespace-pre-line"><Prose text={request.text} /></p>
+              </div>)}
+              <div className="grid min-w-0 gap-1">
+                <h3 className="text-xs font-medium text-fg-muted">{reply.label}</h3>
+                <Markdown source={reply.text} className="text-sm/relaxed" />
+              </div>
+            </section>}
+            <HistoryNav result={loaded?.data.path === path ? loaded.data : undefined} since={since} query={query} saving={saving} select={select} />
+          </div>
           <div ref={panel} tabIndex={-1} role="region" aria-label="Comparison" className="flex min-w-0 flex-1 flex-col focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
             aria-busy={(!error && !result) || saving}>
             {error ? (
@@ -282,8 +293,8 @@ function HistoryView({ api, review, path: first, commit, onClose, onSaved, onCha
                     {view.change && <Lines change={view.change} />}
                   </div>
                   {selected && <Subsequent history={result} onSelect={commit => select({ path, commit })} disabled={saving} />}
-                  {!!selected?.chains.length && <div className="flex flex-wrap items-center gap-1">
-                    {selected.chains.map(n => onFollowUp || onChain ?
+                  {!!linked?.length && <div className="flex flex-wrap items-center gap-1">
+                    {linked.map(n => onFollowUp || onChain ?
                       <Hint key={n} side="bottom" label={onFollowUp ? "Draft a further change for this commit" : "Open the conversation to request a further change"}>
                         <Button size="xs" variant="outline" disabled={saving} onClick={() => followUp(n)} data-history-follow-up={n}>
                           <MessageSquareReply aria-hidden />Follow up on #{n}

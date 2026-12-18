@@ -276,9 +276,9 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
         ...(about?.privateRuntime ? [{
           id: "textProvider",
           title: "Short writing tasks",
-          description: "Choose the model and reasoning level for Learn suggestions, writing feedback and drafts in Finish. These tasks are read-only.",
+          description: "Model and reasoning for read-only tasks in Learn, feedback and Finish drafts.",
           control: (
-            <div className="grid w-picker max-w-full grid-cols-1 gap-1">
+            <div className="grid w-inspector max-w-full grid-cols-1 gap-1">
               <ModelPicker scope="text" read={readModels}
                 agent={s.textProvider && s.textProvider !== "review" ? textAgent(s.textProvider) : null}
                 choose={choice => setting("textProvider", choice ?? "review")} />
@@ -391,13 +391,16 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
 
 function SettingRow({ row }: { row: Row }) {
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2 border-b border-border py-3 last:border-b-0" data-setting={row.id}>
+    <div className="group/setting flex min-w-0 flex-wrap items-center has-[[data-text-model]]:items-end gap-x-5 gap-y-2 border-b border-border py-3 last:border-b-0" data-setting={row.id}>
       <div className="grid min-w-path flex-1 gap-0.5 wrap-anywhere">
         <span className="text-sm font-medium">{row.title}</span>
         <p className="text-sm text-fg-muted">{row.description}</p>
         {row.detail}
       </div>
       {row.control !== undefined && <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">{row.control}</div>}
+      {row.id === "textProvider" && (
+        <div data-model-space className="hidden h-thumb basis-full group-has-[[data-text-model][aria-expanded=true]]/setting:block" />
+      )}
     </div>
   );
 }
@@ -469,7 +472,7 @@ export function SettingsDialog({
   const matches = sections.reduce((count, section) => count + section.rows.length, 0);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent aria-describedby={undefined} data-settings>
+      <DialogContent aria-describedby={undefined} className={about?.privateRuntime ? "min-h-dialog" : undefined} data-settings>
         <DialogHeader heading={<span className="flex items-center gap-2 text-base font-medium">
           <span className="text-fg-muted">Settings</span><ChevronRight aria-hidden className="size-3.5 text-fg-muted" />
           {query ? "Search results" : page.label}
@@ -503,7 +506,7 @@ export function SettingsDialog({
               </button>
             ))}
           </nav>
-          <ScrollPane key={query ? "search:" + query : page.id} inset={6} className="grid min-w-0 content-start gap-4 py-4" data-settings-body>
+          <ScrollPane key={query ? "search:" + query : page.id} inset={6} className="grid min-w-0 content-start gap-4 py-4 has-[[data-model-space]]:pt-3 has-[[data-text-model][aria-expanded=true]]:overflow-y-hidden" data-settings-body>
             {query && <p role="status" className="text-sm text-fg-muted">
               {matches ? `${matches} matching ${matches === 1 ? "setting" : "settings"}`
                 : "No settings found. Try a different search."}

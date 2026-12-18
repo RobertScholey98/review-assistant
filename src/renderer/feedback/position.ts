@@ -59,7 +59,12 @@ export function useComposerPosition(words: RefObject<HTMLTextAreaElement | null>
       if ((!active && !restore) || !pane.clientHeight || surface.closest("[inert]")) return;
       const title = surface.hasAttribute("data-comments-new") ? surface.closest("[data-item-page]")?.querySelector("h1") : null;
       const actions = restore ? surface.querySelector("[data-composer-actions]") : null;
-      const offset = composerOffset(pane.getBoundingClientRect(), surface.getBoundingClientRect(), active,
+      const frame = pane.getBoundingClientRect();
+      const box = surface.getBoundingClientRect();
+      // A long draft with expanded history can exceed a short pane. Keep
+      // the focused control in view when tabbing through that composer.
+      const focus = active && box.height > frame.height - 16 ? document.activeElement : null;
+      const offset = composerOffset(frame, focus?.getBoundingClientRect() ?? box, active,
         title?.getBoundingClientRect(), actions?.getBoundingClientRect());
       if (offset) pane.scrollTop += offset;
     };
@@ -97,4 +102,31 @@ export function revealConversation(card: HTMLElement) {
     return entry ? [entry.getBoundingClientRect()] : [];
   });
   alignConversation(pane, comments, { top, bottom }, originals, true);
+}
+
+/** A marker floats just below its passage. If the article ends there,
+ * make room before Comments so both drafts remain visible in a split. */
+export function useConversationSpace(panel: RefObject<HTMLElement | null>, top: number, placed: boolean) {
+  useLayoutEffect(() => {
+    const card = panel.current;
+    const layer = card?.closest("[data-chain-layer]");
+    const comments = layer?.querySelector<HTMLElement>('[data-comments="item"]');
+    if (!placed || !card || !layer || !comments) return;
+    const update = () => {
+      // The section's top is independent of its own padding.
+      const overlap = Math.ceil(card.getBoundingClientRect().bottom + 12 - comments.getBoundingClientRect().top);
+      if (overlap > 0) comments.style.paddingTop = overlap + "px";
+      else comments.style.removeProperty("padding-top");
+      comments.toggleAttribute("data-conversation-space", overlap > 0);
+    };
+    update();
+    const sizes = new ResizeObserver(update);
+    sizes.observe(card);
+    sizes.observe(layer);
+    return () => {
+      sizes.disconnect();
+      comments.style.removeProperty("padding-top");
+      comments.removeAttribute("data-conversation-space");
+    };
+  }, [panel, placed, top]);
 }

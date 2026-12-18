@@ -102,6 +102,7 @@ For an isolated, unpacked build use `REVIEW_PREVIEW_ID=hc-$(git rev-parse --shor
 | `npm run verify:learning`, `npm run verify:orchestration` | Questions, evolving explanations, private notes, assignments, conflicts, interruptions and recovery |
 | `npm run verify:verification` | Demo application, test failures, revision changes, completion blockers and copyable drafts |
 | `npm run verify:private`, `npm run verify:handoff`, `npm run verify:writer-recovery` | Private service lifecycle, linked checkout handoff and recovery from a missing model |
+| `npm run verify:model-settings` | Settings picker fit and keyboard focus, provider reasoning levels, restart and changed availability, using scripted catalogues |
 | `npm run verify:providers`, `npm run verify:provider-window` | Installed clients with local model fixtures, grants, denials, interruption after commit, a queued writer and local reply recovery |
 | `npm run verify:package:mac` | Handoff from the packaged CLI, both local provider fixtures and the writer reply in Activity. Set the same `REVIEW_PREVIEW_ID` used for packaging |
 | `npm run verify:1`, `npm run verify:2` | External bridge compatibility using a fake T3 service |

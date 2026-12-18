@@ -2,11 +2,14 @@ import { type ReactNode, createContext, useCallback, useContext, useEffect, useL
 import { ArrowLeft, BookOpen, Check, ChevronDown, Plus, RefreshCw, Search, Star, TriangleAlert, X } from "lucide-react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
+import { FieldLabel } from "@/components/ui/label";
 import { Kbd } from "@/components/ui/kbd";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Truncate } from "@/components/ui/truncate";
 import { Hint } from "@/components/ui/tooltip";
+import { showSelection } from "./showSelection";
 import { ReasoningColumn } from "./ReasoningColumn";
+import { arrowFocus } from "../arrowFocus";
 import { modelShortcut } from "../navigation/keys";
 import { MODEL, supportsEffort } from "../../core/bridge/models";
 import type { AgentChoice } from "../../core/types";
@@ -29,11 +32,8 @@ export function ModelPicker(props: Props) {
   const initialProvider = agent?.provider ?? "codex";
   const saved = useContext(ModelFavorites);
   const favorites = saved?.favorites ?? [];
-  const [opening, setOpening] = useState<{
-    side: "top" | "bottom" | "right";
-    space?: HTMLElement;
-    room: number;
-  }>();
+  const [opening, setOpening] = useState<"top" | "bottom">();
+  const compact = scope === "plan";
   const open = !!opening;
   const [source, setSource] = useState<Source>(initialProvider);
   const [query, setQuery] = useState("");
@@ -91,17 +91,9 @@ export function ModelPicker(props: Props) {
     const button = trigger.current;
     if (!button) return;
     const rect = button.getBoundingClientRect();
-    const dialog = button.closest('[data-slot="dialog-content"]');
-    const header = dialog?.querySelector('[data-slot="dialog-header"]');
-    const space = dialog?.querySelector<HTMLElement>("[data-model-space]");
+    const header = button.closest('[data-slot="dialog-content"]')?.querySelector('[data-slot="dialog-header"]');
     const above = rect.top - (header?.getBoundingClientRect().bottom ?? 0);
-    const below = window.innerHeight - rect.bottom;
-    const room = Math.max(above, below) - 14; // Trigger gap and an inset from the title or viewport edge.
-    setOpening(space ? {
-      side: "right", space, room: space.clientHeight - 24,
-    } : {
-      room, side: above >= below ? "top" : "bottom",
-    });
+    setOpening(scope === "text" || (scope === "review" && above < window.innerHeight - rect.bottom) ? "bottom" : "top");
     setSource(initialProvider);
     setQuery("");
     setCustomId(null);
@@ -110,17 +102,6 @@ export function ModelPicker(props: Props) {
     if (!checking && !providerList?.models.some(m => m.efforts !== undefined)) void load(true);
   }
 
-  const space = opening?.space;
-  useLayoutEffect(() => {
-    if (!space) return;
-    const sizes = new ResizeObserver(() => {
-      const room = space.clientHeight - 24;
-      setOpening(prev => prev?.space === space && prev.room !== room ? { ...prev, room } : prev);
-    });
-    sizes.observe(space);
-    return () => sizes.disconnect();
-  }, [space]);
-
   const provider = source === "favorites" ? initialProvider : source;
   const entry = catalog?.providers.find(p => p.provider === provider);
   const selection = catalog && agent ? modelOptions(catalog, agent) : undefined;
@@ -128,8 +109,9 @@ export function ModelPicker(props: Props) {
   const current = selection?.match;
   const levels = current?.efforts;
   const staleLevel = !!agent && !supportsEffort(levels, agent.effort);
-  const effort = agent && levels?.length !== 0
-    ? levels?.find(level => level.id === agent.effort)?.label ?? effortLabel(agent.effort) : null;
+  const selectedLevel = levels?.find(level => level.id === agent?.effort);
+  const effort = !agent || (levels?.length === 0 && !staleLevel) ? null
+    : selectedLevel ? effortLabel(agent.effort, selectedLevel.label) : "Saved " + effortLabel(agent.effort);
   const text = agent ? displayModel(agent.model, current?.id === agent.model ? current.title : undefined) : "Follow review";
   const value = customId ?? query;
   const typed = value.trim();
@@ -148,21 +130,49 @@ export function ModelPicker(props: Props) {
   const suggestion = custom ? options?.suggestion : undefined;
   const guidance = typed && !validId ? "Enter a valid model ID of up to 100 characters."
     : options?.guidance || (options?.match ? "Listed by " + providerName[provider] + "." : "Use the exact ID from your provider.");
-  // Size once per opening so changing providers, filtering and choosing a level
-  // leave search in place. Allow enough rows for a full reasoning column.
+  // Give the portal its own space in the form. The setup menu fits above
+  // the writer, leaving the comparison visible. Settings reserves a row below
+  // its trigger, including when reached via a scrolled settings search.
   const fitFrame = useCallback((frame: HTMLDivElement | null) => {
-    if (!frame || !opening) return;
-    const results = frame.querySelector<HTMLElement>("[data-model-list]");
-    const row = results?.querySelector("[data-model-row]")?.getBoundingClientRect().height;
-    if (!row || !results) {
-      frame.style.height = Math.min(opening.room, 380) + "px";
-      return;
-    }
-    const controls = frame.getBoundingClientRect().height - results.getBoundingClientRect().height
-      + parseFloat(getComputedStyle(results).paddingBottom);
-    const count = Math.max(7, results.childElementCount);
-    frame.style.height = modelListHeight(count, row, controls, opening.room) + "px";
-  }, [opening]);
+    const button = trigger.current;
+    const dialog = button?.closest('[data-slot="dialog-content"]');
+    if (!frame || !opening || !button || !dialog) return;
+    const header = dialog.querySelector('[data-slot="dialog-header"]');
+    const space = dialog.querySelector<HTMLElement>("[data-model-space]");
+    const pane = space?.closest<HTMLElement>("[data-settings-body]");
+    const scrollTop = pane?.scrollTop;
+    const resize = () => {
+      const rect = button.getBoundingClientRect();
+      if (space) {
+        const row = space.parentElement;
+        if (pane && row) {
+          const bounds = pane.getBoundingClientRect();
+          if (space.getBoundingClientRect().bottom > bounds.bottom || row.getBoundingClientRect().top < bounds.top) {
+            row.scrollIntoView({ block: "start", behavior: "instant" });
+          }
+        }
+        frame.style.height = space.clientHeight + "px";
+      } else if (compact) {
+        frame.style.height = Math.max(0, rect.top - (header?.getBoundingClientRect().bottom ?? 0) - 18) + "px";
+      } else {
+        const above = rect.top - (header?.getBoundingClientRect().bottom ?? 0);
+        const room = (opening === "top" ? above : window.innerHeight - rect.bottom) - 16;
+        const results = frame.querySelector<HTMLElement>("[data-model-list]");
+        const row = results?.querySelector("[data-model-row]")?.getBoundingClientRect().height;
+        const controls = results ? frame.offsetHeight - results.offsetHeight + parseFloat(getComputedStyle(results).paddingBottom) : 0;
+        frame.style.height = (row ? modelListHeight(7, row, controls, room) : Math.min(room, 380)) + "px";
+      }
+    };
+    resize();
+    const sizes = new ResizeObserver(resize);
+    sizes.observe(dialog);
+    if (space) sizes.observe(space);
+    if (button.parentElement) sizes.observe(button.parentElement);
+    return () => {
+      sizes.disconnect();
+      if (pane && scrollTop !== undefined) pane.scrollTop = scrollTop;
+    };
+  }, [opening, compact]);
 
   // The portal can mount after the trigger renders. Run this when the list is
   // attached and when the visible results change, without scrolling the form.
@@ -172,15 +182,7 @@ export function ModelPicker(props: Props) {
     container.scrollTop = 0;
     if (typed || custom) return;
     const checked = container.querySelector('[data-model-option][aria-pressed="true"]');
-    if (!checked) return;
-    // The positioner can shrink the list again after it chooses a side.
-    const sizes = new ResizeObserver(() => {
-      if (container.contains(document.activeElement)) return;
-      const bottom = checked.getBoundingClientRect().bottom - container.getBoundingClientRect().bottom;
-      if (bottom > 0) container.scrollTop += Math.ceil(bottom);
-    });
-    sizes.observe(container);
-    return () => sizes.disconnect();
+    if (checked) return showSelection(container, checked);
   }, [source, typed, catalog, custom]);
 
   function commit({ provider, model }: Choice, effort: string) {
@@ -226,16 +228,34 @@ export function ModelPicker(props: Props) {
       : [...favorites, { provider: row.provider, model: row.model }]);
   }
 
-  const fillTrigger = !!children || scope === "text";
   return (
     <Popover open={open} onOpenChange={toggle}>
+      {(compact || (warning && agent)) && (
+        <div className={cn("flex min-w-0 basis-full items-center gap-2 text-xs",
+          compact ? "min-h-6 px-2 group-has-[[aria-expanded=true]]/writer:invisible" : "justify-end",
+          scope === "text" && open && "invisible")}>
+          {compact && <span className="shrink-0"><FieldLabel>Review writer</FieldLabel></span>}
+          {warning && agent && <>
+            <span data-model-unlisted className="ml-auto flex min-w-0 items-center gap-1 text-warning" role="status">
+              <span className="shrink-0">Unlisted by {providerName[agent.provider]}</span>
+              {scope === "text" && !correction && <Truncate>{"· " + agent.model}</Truncate>}
+            </span>
+            {correction && <Button size="xs" disabled={disabled} className="min-w-0 shrink" onClick={() => {
+              select({ provider: agent.provider, model: correction.id });
+              trigger.current?.focus();
+            }}>
+              <Truncate>{"Use " + displayModel(correction.id, correction.title)}</Truncate>
+            </Button>}
+          </>}
+        </div>
+      )}
       <div className={cn("flex min-w-0 items-center gap-1", children && "w-full")}>
         <PopoverTrigger render={
-          <Button ref={trigger} variant={scope === "text" ? "outline" : "ghost"} disabled={disabled} className={cn("min-w-0 max-w-picker shrink", fillTrigger && "flex-1")}
+          <Button ref={trigger} variant={scope === "text" ? "outline" : "ghost"} disabled={disabled} className="min-w-0 flex-1"
             aria-label={(scope === "text" ? "Short writing tasks model, " : "Choose model, ") + (agent ? providerName[agent.provider] + " " + agent.model + (effort ? ", " + effort : "") : text) + (warning ? ", unlisted" : "")}
             {...{ ["data-" + scope + "-writer"]: "", ["data-" + scope + "-model"]: agent?.model ?? "review" }}>
             {agent ? <ProviderIcon provider={agent.provider} /> : <BookOpen aria-hidden />}
-            <Truncate className={fillTrigger ? "flex-1 text-left" : undefined}>{text || "Choose model"}</Truncate>
+            <Truncate className="flex-1 text-left">{text || "Choose model"}</Truncate>
             {effort && agent && <Truncate className="max-w-meter text-xs text-fg-muted" {...{ ["data-" + scope + "-effort"]: agent.effort }}>{effort}</Truncate>}
             {(warning || staleLevel) && <TriangleAlert aria-hidden className="text-warning" />}
             <ChevronDown aria-hidden />
@@ -243,23 +263,8 @@ export function ModelPicker(props: Props) {
         } />
         {children}
       </div>
-      {warning && agent && (
-        <div className={cn("flex min-w-0 basis-full items-center gap-2 px-2 text-xs", scope === "plan" ? "order-first" : "order-last flex-wrap")} data-model-unlisted>
-          <span className="text-warning" role="status">Model isn’t listed by {providerName[agent.provider]}.</span>
-          {correction && <span className={cn("min-w-0", open && "invisible")}><Button size="xs" disabled={disabled} className="max-w-full" onClick={() => {
-            select({ provider: agent.provider, model: correction.id });
-            trigger.current?.focus();
-          }}>
-            <Truncate>{"Use " + displayModel(correction.id, correction.title)}</Truncate>
-          </Button></span>}
-        </div>
-      )}
-      <PopoverContent ref={popup} size={space ? "lg" : "picker"} align={scope === "text" ? "end" : "start"} side={opening?.side ?? "bottom"}
-        sideOffset={space ? ({ positioner }) => {
-          const pane = space.getBoundingClientRect();
-          return pane.left - (trigger.current?.getBoundingClientRect().right ?? pane.left) + (pane.width - positioner.width) / 2;
-        } : undefined}
-        alignOffset={space ? () => space.getBoundingClientRect().top + 12 - (trigger.current?.getBoundingClientRect().top ?? 0) : undefined}
+      <PopoverContent ref={popup} size={compact ? "lg" : "picker"} align={scope === "text" ? "end" : "start"} side={opening ?? (compact ? "top" : "bottom")}
+        alignOffset={compact ? ({ positioner }) => ((trigger.current?.parentElement?.clientWidth ?? positioner.width) - positioner.width) / 2 : 0}
         initialFocus={input} aria-label="Choose model" data-model-picker
         onKeyDown={event => {
           if (event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -271,11 +276,23 @@ export function ModelPicker(props: Props) {
             return;
           }
           if (event.altKey || event.ctrlKey || event.metaKey) return;
+          const el = event.target as HTMLElement;
+          const providers = el.closest("[data-model-sources]");
+          if (providers && event.key === "ArrowRight") {
+            event.preventDefault();
+            input.current?.focus();
+            return;
+          }
+          if (event.key === "ArrowLeft" && el === input.current && !value && !custom && !event.shiftKey) {
+            event.preventDefault();
+            popup.current?.querySelector<HTMLButtonElement>('[data-model-sources] [aria-pressed=true]')?.focus();
+            return;
+          }
           if (event.key === "ArrowDown" || event.key === "ArrowUp") {
             event.preventDefault();
-            move(event.key === "ArrowDown" ? 1 : -1);
+            if (providers) arrowFocus(event, "[data-model-sources] button");
+            else move(event.key === "ArrowDown" ? 1 : -1);
           }
-          const el = event.target as HTMLElement;
           // Options and stars take real focus. Return it before the browser processes the
           // edit so selection, deletion and undo still belong to the native input.
           if (list.current?.contains(el) && (event.key === "Backspace" || event.key === "Delete" ||
@@ -299,7 +316,7 @@ export function ModelPicker(props: Props) {
         }}>
         <div ref={fitFrame} className="group/picker -m-3 flex min-h-0 flex-col">
           <div className="flex min-h-0 flex-1">
-            <div role="group" aria-label="Browse models" className="flex shrink-0 flex-col items-center gap-1 border-r border-border bg-canvas p-1.5">
+            <div data-model-sources role="group" aria-label="Browse models" className="flex shrink-0 flex-col items-center gap-1 border-r border-border bg-canvas p-1.5">
               {(["favorites", "codex", "claudeAgent"] as const).map(key => {
                 const label = key === "favorites" ? "Favourites" : providerName[key];
                 return <Hint key={key} label={label} side="left">
@@ -332,7 +349,7 @@ export function ModelPicker(props: Props) {
                 </div>
               </div>
               {props.scope === "text" && !custom && !searching && (
-                <div className="shrink-0 border-b border-border p-1.5">
+                <div className="shrink-0 border-b border-border px-1.5 py-1">
                   <Button variant="ghost" size="choice" data-follow-review aria-pressed={!agent}
                     onClick={() => { props.choose(null); setOpening(undefined); }}>
                     <span className="grid gap-0.5">
@@ -359,7 +376,7 @@ export function ModelPicker(props: Props) {
                 ) : searching ? <span role="status" className="font-medium text-fg">All providers · {rows.length} {rows.length === 1 ? "match" : "matches"}</span>
                   : <>
                     <span>{listHint}{source !== "favorites" && " · " + providerName[provider]}</span>
-                    {!space && rows.length > 0 && <span className="ml-auto">{rows.length} {rows.length === 1 ? "model" : "models"}</span>}
+                    {!compact && rows.length > 0 && <span className="ml-auto">{rows.length} {rows.length === 1 ? "model" : "models"}</span>}
                   </>}
               </div>
               <div ref={positionList} data-model-list className="min-h-7 grow overflow-y-auto overscroll-contain px-1.5 pb-1.5">
@@ -374,7 +391,7 @@ export function ModelPicker(props: Props) {
                       <ProviderIcon provider={provider} />
                       <Truncate>{"Use " + displayModel(suggestion.id, suggestion.title)}</Truncate>
                       <span className="ml-auto flex shrink-0 items-center gap-1.5 text-xs font-normal text-accent group-focus-visible/button:hidden">
-                        {!space && "Suggested"}
+                        {!compact && "Suggested"}
                         <span aria-hidden className="hidden group-has-[[data-model-search]:focus]/picker:flex"><Kbd>↓</Kbd></span>
                       </span>
                       <span aria-hidden className="ml-auto hidden group-focus-visible/button:flex"><Kbd>Enter</Kbd></span>
@@ -400,10 +417,10 @@ export function ModelPicker(props: Props) {
                         : row.provider === agent?.provider && row.model === selection?.suggestion?.id
                         ? <span className="shrink-0 text-xs text-accent">Suggested</span>
                         : row.detail && <span className="shrink-0 text-xs font-normal text-fg-muted">{row.detail}</span>}
-                      {!space && !row.detail && !searching && index < 9 &&
+                      {!compact && !row.detail && !searching && index < 9 &&
                         <span aria-hidden className="text-fg-muted group-focus-visible/button:hidden"><Kbd>{modelShortcut(index)}</Kbd></span>}
-                      <span aria-hidden className={cn("hidden shrink-0 group-focus-visible/button:flex",
-                        searching && index === 0 && "group-has-[[data-model-search]:focus]/picker:flex")}><Kbd>Enter</Kbd></span>
+                      {!compact && <span aria-hidden className={cn("hidden shrink-0 group-focus-visible/button:flex",
+                        searching && index === 0 && "group-has-[[data-model-search]:focus]/picker:flex")}><Kbd>Enter</Kbd></span>}
                       {saved && <span aria-hidden className="w-6 shrink-0" />}
                     </Button>
                     {saved && (
@@ -415,17 +432,17 @@ export function ModelPicker(props: Props) {
                       </div>
                     )}
                   </div>
-                )) : <p role="status" className="px-2 py-3 text-center text-xs text-fg-muted">{typed ? "No matching models" : "Star a model to keep it here."}</p>}
+                )) : <p role="status" className="px-2 py-3 text-center text-xs text-fg-muted">{typed ? "Check the spelling or use a custom " + providerName[provider] + " ID." : "Star a model to keep it here."}</p>}
               </div>
             </div>
-            <ReasoningColumn model={text} value={agent?.effort} levels={levels} checking={checking}
+            <ReasoningColumn model={text} writer={scope !== "text"} provider={agent?.provider} unlisted={warning} value={agent?.effort} levels={levels} checking={checking}
               choose={id => { if (agent) commit(agent, id); }} back={() => input.current?.focus()} />
           </div>
           <div className="flex shrink-0 items-center gap-1 border-t border-border p-1.5">
             <Button variant="ghost" size="xs" data-model-custom onClick={() => {
               setCustomId(custom ? null : typed || (provider === agent?.provider ? agent.model : ""));
               input.current?.focus();
-            }}>{custom ? <><ArrowLeft aria-hidden />Back to models</> : <><Plus aria-hidden />Use a custom {providerName[provider]} ID</>}</Button>
+            }}>{custom ? <><ArrowLeft aria-hidden />Back to models</> : <><Plus aria-hidden />Custom {providerName[provider]} ID</>}</Button>
             {read && <Button variant={problem && !checking ? "outline" : "ghost"} size="xs" className="ml-auto" aria-disabled={checking}
               aria-label={problem && !checking ? "Retry model refresh" : "Refresh available models"} onClick={() => { if (!checking) void load(true); }} data-check-models>
               <RefreshCw aria-hidden className={checking ? "motion-safe:animate-spin" : ""} />{problem && !checking ? "Retry" : "Refresh"}
